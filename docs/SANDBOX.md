@@ -1184,9 +1184,9 @@ What it adds, and what it does not:
   layers. The guest has no VMX or SVM, so it runs no machine of its own and does not reach KVM's
   nested interface.
 - QEMU's 9p server works with QEMU's rights: a compromised guest kernel can send it any request,
-  and it reaches what the sandbox shows QEMU, no more. Its containment was tested with a
-  privileged process of the guest making ordinary calls; requests a compromised kernel would forge
-  were not.
+  and it reaches what the sandbox shows QEMU, no more. Its containment is tested with requests
+  such a kernel could forge (see Forged 9p requests below), and against QEMU's own flaws by the
+  sandbox around it.
 - A compromised guest kernel also controls what the worker reports: results, the hashes of
   outputs, the events of jobs, the paths of parts. The host treats them as untrusted, as it does
   the worker's. The evidence log keeps the host's records and the copies it takes intact; it does
@@ -1243,6 +1243,35 @@ read-only; a device node cannot be made, nor a hard link across exports; `chown`
 and a symbolic link are made as such, which the copies refuse. Writing to `/dev/stderr` when it is a
 socket fails as in Bubblewrap: a socket cannot be opened again through `/proc/self/fd`.
 
+### Forged 9p requests
+
+A test boots a guest whose init keeps root, takes two virtio-9p devices from the guest's kernel and
+drives them from user space, its 9p client out of the way, against QEMU's server with the
+production's options, inside Bubblewrap with the profile's seccomp program. A file QEMU sees beside
+the export, and one of the host it does not see, are the sentinels. Checked, and repeated by CI
+against the QEMU it installs, whose version the test prints:
+
+- `..` at the export's root stays there, ten of them too; a name holding `/`, an empty name, a name
+  with a NUL, are refused; `.` stays at the root.
+- Links to outside the export, absolute and relative, and one the guest makes, are not followed
+  when opened (`ELOOP`); a walk through a link to `/` stops at the link.
+- Creating, renaming, making a directory or removing with names that leave the export is refused;
+  so are character and block devices.
+- The read-only export refuses every change, writing included (`EROFS`).
+- A fid used after its clunk, a new fid already in use, a fid of another export, a fid opened
+  twice: each refused.
+- Three hundred rounds of requests at once on one fid, a create that moves its path to a new file
+  beside walks from it toward the sentinel, and clunks: no walk past the root, every request
+  answered, the device still serving after.
+- Both sentinels unchanged, and nothing made beside the export on the host.
+
+The test was checked to fail with an export one level wider, which holds the sentinel. Passing
+shows these properties held against that QEMU, not its server free of flaws. CVE-2026-93834, a race
+of `Tlcreate` and `Twalk` on one fid that let a guest leave the export, was fixed upstream in QEMU
+10.0.14 and 11.1.2; the race above is of its kind, though a passing run does not show a version
+fixed. At the time of writing, Ubuntu's tracker lists its packages of QEMU as not yet evaluated for
+it.
+
 ### Transport
 
 A launcher's pipes are socket pairs, which cannot be opened again through `/proc/self/fd`. QEMU takes
@@ -1272,16 +1301,21 @@ takes to the namespace's loopback.
 - **QEMU's DNS.** Its virtual resolver answers inside QEMU, which no rule can block. QEMU's view of
   the sandbox has no `resolv.conf`, so it neither answers nor forwards (checked); given one, the
   queries it forwards are QEMU's sockets, which the ruleset refuses (checked).
-- **Its networks.** Chosen at the start among private ones that hold no address of the scope, since
-  such an address would be on the guest's own link. A refresh that reached into them would close
-  the network; names cannot lead there today, a private address needing a cidr of the file, there
+- **Its networks.** First a /29 of the IETF's protocol assignments (192.0.0.16/29) and IPv6's
+  discard-only prefix (100::/64), which no target holds, never being routed; then a /29 of the
+  benchmarking range and a private one, and a unique local prefix. A network of the scope inside one
+  rules it out, since its addresses would be on the guest's own link, where nothing answers for
+  them. One that holds it whole, as 0.0.0.0/0 does, does not: the guest's few addresses are then out
+  of its reach, which the start says. A refresh that brought a network inside the guest's would
+  close the network; names cannot do so today, a private address needing a cidr of the file, there
   from the start.
 - **No raw packets reach the targets:** user networking relays connections, as pasta does.
 
 ### Resources
 
-The guest's memory is the scope's limit less 512 MiB for QEMU, from 256 MiB to 4 GiB, with up to
-four processors; QEMU's memory, the guest's included, counts in the scope. The guest's processes
+The guest's memory is the scope's limit less 512 MiB for QEMU, up to 4 GiB, with up to four
+processors; a limit that leaves the guest less than 256 MiB stops the start. QEMU's memory, the
+guest's included, counts in the scope. The guest's processes
 are not tasks of the host: they are bounded by its memory and processors. Measured: the worker ready
 about 1.3 s after QEMU starts; QEMU's resident memory about 215 MiB with a guest of 512 MiB.
 

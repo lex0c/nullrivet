@@ -190,8 +190,9 @@ describe("the guest's manifest", () => {
 });
 
 describe("the guest's QEMU", () => {
-  const network = guestNetwork([]);
-  if ('error' in network) throw new Error(network.error);
+  const found = guestNetwork([]);
+  if ('error' in found) throw new Error(found.error);
+  const { network } = found;
   const args = (
     exports = manifest().exports,
     paths = { kernel: '/vm/kernel', initrd: '/vm/initrd' },
@@ -259,46 +260,67 @@ describe("the guest's QEMU", () => {
 
 describe("the guest's network", () => {
   const network = (text: string): Network => parseNetwork(text) as Network;
+  const chosen = (networks: Network[]) => {
+    const result = guestNetwork(networks);
+    if ('error' in result) throw new Error(result.error);
+    return result;
+  };
 
-  test('takes the first private networks that hold no address of the scope', () => {
-    expect(guestNetwork([network('198.51.100.0/24'), network('2001:db8::/32')])).toMatchObject({
-      network: '10.0.3.0/24',
-      address: '10.0.3.15',
-      gateway: '10.0.3.2',
-      dns: '10.0.3.3',
+  test('takes networks no target holds, before any other', () => {
+    expect(chosen([network('198.51.100.0/24'), network('2001:db8::/32')])).toEqual({
+      network: {
+        network: '192.0.0.16/29',
+        address: '192.0.0.19',
+        prefix: 29,
+        gateway: '192.0.0.17',
+        dns: '192.0.0.18',
+        network6: '100::/64',
+        address6: '100::15',
+        prefix6: 64,
+        gateway6: '100::2',
+        dns6: '100::3',
+      },
+      shadowed: [],
+    });
+  });
+
+  test('moves to the next network when the scope names addresses inside one', () => {
+    expect(chosen([network('192.0.0.18/32'), network('100::1/128')]).network).toMatchObject({
+      network: '198.18.255.248/29',
+      address: '198.18.255.251',
+      gateway: '198.18.255.249',
       network6: 'fd00:3::/64',
       address6: 'fd00:3::15',
     });
-    // A scope within the first, or around it, moves the guest to the next.
-    expect(guestNetwork([network('10.0.3.50/32'), network('fd00:3::/32')])).toMatchObject({
-      network: '172.30.3.0/24',
-      network6: 'fd4e:7276::/64',
-    });
-    expect(guestNetwork([network('10.0.0.0/8'), network('172.16.0.0/12')])).toMatchObject({
-      network: '192.168.233.0/24',
+  });
+
+  test('keeps the first network under a scope that holds it whole, and says so', () => {
+    const everything = [network('0.0.0.0/0'), network('::/0')];
+    expect(chosen(everything)).toMatchObject({
+      network: { network: '192.0.0.16/29', network6: '100::/64' },
+      shadowed: everything,
     });
   });
 
-  test("finds a scope's network inside the guest's own, as a refresh would bring", () => {
-    const guest = guestNetwork([]);
-    if ('error' in guest) throw new Error(guest.error);
-    expect(guestOverlap(guest, [network('198.51.100.0/24'), network('2001:db8::/32')])).toBeNull();
-    expect(guestOverlap(guest, [network('198.51.100.0/24'), network('10.0.3.50/32')])).toEqual(
-      network('10.0.3.50/32'),
-    );
-    expect(guestOverlap(guest, [network('fd00::/8')])).toEqual(network('fd00::/8'));
-  });
-
-  test('refuses a scope that holds every network the guest could have', () => {
+  test('refuses a scope that names addresses inside every network the guest could have', () => {
     expect(
       guestNetwork([
-        network('10.0.0.0/8'),
-        network('172.16.0.0/12'),
-        network('192.168.0.0/16'),
-        network('100.64.0.0/10'),
+        network('192.0.0.20/32'),
+        network('198.18.255.250/32'),
+        network('10.0.3.20/32'),
       ]),
     ).toMatchObject({
-      error: expect.stringContaining('the scope holds every network the guest could have'),
+      error: expect.stringContaining(
+        'the scope names addresses inside every network the guest could have',
+      ),
     });
+  });
+
+  test("finds a scope's network inside the guest's own, as a refresh would bring, and no broader one", () => {
+    const guest = chosen([]).network;
+    expect(guestOverlap(guest, [network('198.51.100.0/24'), network('2001:db8::/32')])).toBeNull();
+    expect(guestOverlap(guest, [network('192.0.0.20/32')])).toEqual(network('192.0.0.20/32'));
+    expect(guestOverlap(guest, [network('100::7/128')])).toEqual(network('100::7/128'));
+    expect(guestOverlap(guest, [network('0.0.0.0/0'), network('::/0')])).toBeNull();
   });
 });

@@ -15,8 +15,9 @@ import type { GuestExport } from './manifest.ts';
 //
 // The guest's network is QEMU's user networking, whose connections are QEMU's sockets in the
 // sandbox's namespace, under its ruleset. It offers nothing of its own beyond its addresses: no
-// forwarded port, no shared folder, no boot server. Its networks must hold no address of the
-// scope: one would be on the guest's own link, where nothing answers for it.
+// forwarded port, no shared folder, no boot server. An address of the scope inside its networks
+// would be on the guest's own link, where nothing answers for it: they are chosen where no target
+// is.
 
 export interface GuestNetwork {
   network: string;
@@ -31,43 +32,81 @@ export interface GuestNetwork {
   dns6: string;
 }
 
-// Private networks for the guest, each tried in turn, the first that holds no address of the
-// scope taken: the address the guest takes, its gateway and its resolver are its hosts 15, 2 and 3.
-const CANDIDATES_V4 = ['10.0.3', '172.30.3', '192.168.233', '100.115.92'];
-const CANDIDATES_V6 = ['fd00:3', 'fd4e:7276', 'fdcc:6a5'];
+// The guest's networks, each tried in turn: first those no target holds, a /29 of the IETF's
+// protocol assignments (192.0.0.0/24), which is never routed, and IPv6's discard-only prefix
+// (100::/64); then a /29 of the benchmarking range and a private one, and a unique local prefix. In
+// each, the gateway, the resolver and the guest are the hosts 1, 2 and 3 for IPv4, and 2, 3 and
+// 0x15 for IPv6.
+interface Candidate {
+  network: string;
+  // The network's address but for its last part, to which a host's number is appended.
+  base: string;
+  first: number;
+}
+const CANDIDATES_V4: readonly Candidate[] = [
+  { network: '192.0.0.16/29', base: '192.0.0.', first: 16 },
+  { network: '198.18.255.248/29', base: '198.18.255.', first: 248 },
+  { network: '10.0.3.16/29', base: '10.0.3.', first: 16 },
+];
+const CANDIDATES_V6: readonly Candidate[] = [
+  { network: '100::/64', base: '100::', first: 0 },
+  { network: 'fd00:3::/64', base: 'fd00:3::', first: 0 },
+];
 
-// The guest's networks for a scope of `networks`, or why none can be had.
-export const guestNetwork = (networks: readonly Network[]): GuestNetwork | { error: string } => {
-  const free = (text: string) => {
-    const candidate = parseNetwork(text) as Network;
-    return !networks.some((network) => overlaps(network, candidate));
+// Whether `network` lies inside `own`, or is it: its addresses would all be on the guest's link.
+const inside = (network: Network, own: Network): boolean =>
+  overlaps(network, own) && network.family === own.family && network.prefix >= own.prefix;
+
+const host = (candidate: Candidate, offset: number, hex = false): string =>
+  `${candidate.base}${hex ? (candidate.first + offset).toString(16) : candidate.first + offset}`;
+
+// The guest's networks for a scope of `networks`: the first candidate of each family that no
+// network of the scope overlaps, or failing that the first no network of the scope lies inside, as
+// when the scope is the whole internet. `shadowed` lists the scope's networks that hold a guest's
+// network: its few addresses are then out of the guest's reach, which the operator is told.
+export const guestNetwork = (
+  networks: readonly Network[],
+): { network: GuestNetwork; shadowed: Network[] } | { error: string } => {
+  const choose = (candidates: readonly Candidate[]): Candidate | undefined => {
+    const own = (candidate: Candidate) => parseNetwork(candidate.network) as Network;
+    return (
+      candidates.find(
+        (candidate) => !networks.some((network) => overlaps(network, own(candidate))),
+      ) ??
+      candidates.find((candidate) => !networks.some((network) => inside(network, own(candidate))))
+    );
   };
-  const v4 = CANDIDATES_V4.find((prefix) => free(`${prefix}.0/24`));
-  const v6 = CANDIDATES_V6.find((prefix) => free(`${prefix}::/64`));
+  const v4 = choose(CANDIDATES_V4);
+  const v6 = choose(CANDIDATES_V6);
   if (v4 === undefined || v6 === undefined) {
     return {
-      error: `the scope holds every network the guest could have (${[...CANDIDATES_V4.map((prefix) => `${prefix}.0/24`), ...CANDIDATES_V6.map((prefix) => `${prefix}::/64`)].join(', ')})`,
+      error: `the scope names addresses inside every network the guest could have (${[...CANDIDATES_V4, ...CANDIDATES_V6].map(({ network }) => network).join(', ')})`,
     };
   }
+  const own = [v4, v6].map(({ network }) => parseNetwork(network) as Network);
   return {
-    network: `${v4}.0/24`,
-    address: `${v4}.15`,
-    prefix: 24,
-    gateway: `${v4}.2`,
-    dns: `${v4}.3`,
-    network6: `${v6}::/64`,
-    address6: `${v6}::15`,
-    prefix6: 64,
-    gateway6: `${v6}::2`,
-    dns6: `${v6}::3`,
+    network: {
+      network: v4.network,
+      address: host(v4, 3),
+      prefix: (own[0] as Network).prefix,
+      gateway: host(v4, 1),
+      dns: host(v4, 2),
+      network6: v6.network,
+      address6: host(v6, 0x15, true),
+      prefix6: (own[1] as Network).prefix,
+      gateway6: host(v6, 2, true),
+      dns6: host(v6, 3, true),
+    },
+    shadowed: networks.filter((network) => own.some((mine) => overlaps(network, mine))),
   };
 };
 
-// The network of `networks`, a scope's, that holds an address of the guest's own networks, or null.
-// A guest's addresses cannot change while it runs: a scope refreshed onto them is refused.
+// The network of `networks`, a scope's, that lies inside the guest's own networks, or null. A
+// guest's addresses cannot change while it runs: a scope refreshed into them is refused. A broader
+// network that holds them, there since the start, is not.
 export const guestOverlap = (guest: GuestNetwork, networks: readonly Network[]): Network | null => {
   const own = [parseNetwork(guest.network), parseNetwork(guest.network6)] as Network[];
-  return networks.find((network) => own.some((mine) => overlaps(network, mine))) ?? null;
+  return networks.find((network) => own.some((mine) => inside(network, mine))) ?? null;
 };
 
 // The status QEMU ends with when the guest's init fails: its debug-exit device turns the 1 the init
@@ -95,6 +134,18 @@ const plainValue = (value: string): string => {
 const optionValue = (value: string): string => plainValue(value).replaceAll(',', ',,');
 
 const TAG = /^[a-z][a-z0-9]{0,30}$/;
+
+// The options of one 9p export: QEMU's server, and its device, with `device` options of its own
+// besides, such as a slot.
+export const exportArgs = (entry: GuestExport, device = ''): string[] => {
+  if (!TAG.test(entry.tag)) throw new Error(`a 9p export cannot be tagged ${entry.tag}`);
+  return [
+    '-fsdev',
+    `local,id=${entry.tag},path=${optionValue(entry.path)},security_model=none,readonly=${entry.readOnly ? 'on' : 'off'},multidevs=remap`,
+    '-device',
+    `virtio-9p-pci,fsdev=${entry.tag},mount_tag=${entry.tag}${device}`,
+  ];
+};
 
 // The kernel's command line: its console on the first serial port, the init from the initramfs,
 // and a panic that ends the machine at once, which -no-reboot turns into QEMU's exit.
@@ -150,17 +201,9 @@ export const qemuArgs = (options: QemuOptions): string[] => {
     'socket,id=out,fd=4',
     '-device',
     `virtserialport,bus=ports.0,nr=2,chardev=out,name=${PROTOCOL_PORTS.out}`,
-    ...options.exports.flatMap((entry) => {
-      if (!TAG.test(entry.tag)) throw new Error(`a 9p export cannot be tagged ${entry.tag}`);
-      return [
-        '-fsdev',
-        `local,id=${entry.tag},path=${optionValue(entry.path)},security_model=none,readonly=${entry.readOnly ? 'on' : 'off'},multidevs=remap`,
-        '-device',
-        `virtio-9p-pci,fsdev=${entry.tag},mount_tag=${entry.tag}`,
-      ];
-    }),
+    ...options.exports.flatMap((entry) => exportArgs(entry)),
     '-netdev',
-    `user,id=net,net=${net.network},host=${net.gateway},dns=${net.dns},ipv6-net=${net.network6},ipv6-host=${net.gateway6},ipv6-dns=${net.dns6}`,
+    `user,id=net,net=${net.network},host=${net.gateway},dns=${net.dns},dhcpstart=${net.address},ipv6-net=${net.network6},ipv6-host=${net.gateway6},ipv6-dns=${net.dns6}`,
     '-device',
     'virtio-net-pci,netdev=net',
   ];

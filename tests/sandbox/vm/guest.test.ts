@@ -28,7 +28,7 @@ if ('error' in built) throw new Error(built.error);
 const MANIFEST: GuestManifest = built;
 const chosen = guestNetwork([]);
 if ('error' in chosen) throw new Error(chosen.error);
-const NETWORK: GuestNetwork = chosen;
+const NETWORK: GuestNetwork = chosen.network;
 
 const MODULES: GuestModule[] = [
   {
@@ -126,9 +126,9 @@ describe("the guest's plan", () => {
     expect(plan.netlink).toEqual([
       linkUp(1, 1),
       linkUp(2, 2),
-      addAddress(2, NETWORK.address, 24, 3),
+      addAddress(2, NETWORK.address, NETWORK.prefix, 3),
       addDefaultRoute(2, NETWORK.gateway, 4),
-      addAddress(2, NETWORK.address6, 64, 5),
+      addAddress(2, NETWORK.address6, NETWORK.prefix6, 5),
       addDefaultRoute(2, NETWORK.gateway6, 6),
     ]);
     expect(plan.worker).toEqual(WORKER);

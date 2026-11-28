@@ -1172,6 +1172,21 @@ describe.if(linux && runs && vmTestsRun)(
       expect(await probe('192.0.2.1', 80)).toContain('refused');
     }, 60_000);
 
+    test("starts under a scope that holds the guest's own network, and says so", async () => {
+      const ok = await listening();
+      const { session, run } = await inVm({
+        scope: { allow: [{ cidr: '0.0.0.0/0', ports: [ok] }] },
+      });
+      expect(session.warnings.join('\n')).toContain(
+        "the scope's 0.0.0.0/0 holds the virtual machine's own network, 192.0.0.16/29, whose addresses the guest cannot reach",
+      );
+      expect(
+        await run('bash', {
+          command: `timeout 5 bash -c 'exec 3<>/dev/tcp/${host()}/${ok} && echo x >&3 && cat <&3'`,
+        }),
+      ).toContain('ok');
+    }, 60_000);
+
     test("reaches nothing of the namespace's loopback but the proxy's port", async () => {
       const { session, run } = await inVm({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } });
       // A service on the namespace's loopback, which the guest's address of its host leads to.
@@ -1190,7 +1205,7 @@ describe.if(linux && runs && vmTestsRun)(
         await new Promise((resolve) => service.stdout?.once('data', resolve));
         expect(
           await run('bash', {
-            command: `timeout 5 bash -c 'exec 3<>/dev/tcp/10.0.3.2/47301 && cat <&3' 2>&1 || echo refused`,
+            command: `timeout 5 bash -c 'exec 3<>/dev/tcp/192.0.0.17/47301 && cat <&3' 2>&1 || echo refused`,
           }),
         ).toContain('refused');
       } finally {
@@ -1211,7 +1226,7 @@ describe.if(linux && runs && vmTestsRun)(
           proxy: factory,
         },
       );
-      expect(await run('bash', { command: 'echo "$HTTP_PROXY"' })).toMatch(/@10\.0\.3\.2:3128/);
+      expect(await run('bash', { command: 'echo "$HTTP_PROXY"' })).toMatch(/@192\.0\.0\.17:3128/);
       expect(await run('bash', { command: 'curl -s -m 5 http://svc.test/x' })).toContain('ok');
       expect(dialed).toContain('198.51.100.20 80');
     }, 60_000);
@@ -1233,7 +1248,7 @@ describe.if(linux && runs && vmTestsRun)(
         kernelSource: 'distribution',
         kernel: { release: release() },
         machine: 'q35',
-        network: { ipv4: '10.0.3.0/24' },
+        network: { ipv4: '192.0.0.16/29', ipv6: '100::/64' },
       });
       const finished = entries.find((entry) => entry.type === 'tool.finished') as {
         outputs: Record<string, unknown>[];

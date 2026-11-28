@@ -84,17 +84,23 @@ export const guestHost = (options: {
   return { qemu, kernel, modules };
 };
 
-// The guest's memory and processors under the sandbox's memory limit.
+// The guest's memory and processors under the sandbox's memory limit, or why that limit holds too
+// little for QEMU and the smallest guest.
 export const guestResources = (
   memoryBytes: number,
   cpus: number = availableParallelism(),
-): { memoryMiB: number; cpus: number } => ({
-  memoryMiB: Math.max(
-    MIN_GUEST_MIB,
-    Math.min(MAX_GUEST_MIB, Math.floor(memoryBytes / 1024 / 1024) - QEMU_OVERHEAD_MIB),
-  ),
-  cpus: Math.max(1, Math.min(MAX_GUEST_CPUS, cpus)),
-});
+): { memoryMiB: number; cpus: number } | { error: string } => {
+  const left = Math.floor(memoryBytes / 1024 / 1024) - QEMU_OVERHEAD_MIB;
+  if (left < MIN_GUEST_MIB) {
+    return {
+      error: `the sandbox's memory, ${Math.floor(memoryBytes / 1024 / 1024)} MiB, holds less than QEMU's ${QEMU_OVERHEAD_MIB} MiB and the guest's ${MIN_GUEST_MIB} MiB`,
+    };
+  }
+  return {
+    memoryMiB: Math.min(MAX_GUEST_MIB, left),
+    cpus: Math.max(1, Math.min(MAX_GUEST_CPUS, cpus)),
+  };
+};
 
 export interface GuestLaunch {
   // What the sandbox runs in the worker's place, binds for it, and gives it of the host's devices.
@@ -102,6 +108,8 @@ export interface GuestLaunch {
   binds: { source: string; target: string }[];
   devices: string[];
   network: GuestNetwork;
+  // The scope's networks that hold the guest's own, whose addresses there the guest cannot reach.
+  shadowed: Network[];
   // For the evidence: what the guest boots, by its hashes.
   record: Record<string, unknown>;
 }
@@ -123,8 +131,11 @@ export const guestLaunch = (
     hashOutputs: boolean;
   },
 ): GuestLaunch | { error: string } => {
-  const network = guestNetwork(options.networks);
-  if ('error' in network) return network;
+  const resources = guestResources(options.memoryBytes);
+  if ('error' in resources) return resources;
+  const chosen = guestNetwork(options.networks);
+  if ('error' in chosen) return chosen;
+  const { network, shadowed } = chosen;
   const entries = hostEntries();
   if ('error' in entries) return entries;
   const manifest = guestManifest(
@@ -168,7 +179,6 @@ export const guestLaunch = (
   } catch (error) {
     return { error: `the guest's files cannot be written: ${errorMessage(error)}` };
   }
-  const resources = guestResources(options.memoryBytes);
   const args = qemuArgs({
     kernel: `${GUEST_FILES_DIR}/kernel`,
     initrd: `${GUEST_FILES_DIR}/initrd`,
@@ -184,6 +194,7 @@ export const guestLaunch = (
     ],
     devices: ['/dev/kvm'],
     network,
+    shadowed,
     record: {
       qemu: host.qemu,
       machine: 'q35',

@@ -118,7 +118,7 @@ export const missingLimits = (held: ReadonlyMap<string, string>, limits: Limits)
 const CGROUP_VALUES = [
   'while IFS= read -r line; do case $line in 0::*) path=${line#0::};; esac; done < /proc/self/cgroup',
   'cd "/sys/fs/cgroup$path" || exit 1',
-  'for file in memory.max memory.swap.max pids.max cpu.weight; do',
+  'for file in memory.max memory.swap.max pids.max cpu.weight cpu.max; do',
   '  if IFS= read -r value 2>/dev/null < "$file"; then echo "$file=$value"; else echo "$file=absent"; fi',
   'done',
   'parent=$path',

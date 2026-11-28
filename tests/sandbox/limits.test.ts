@@ -223,6 +223,11 @@ describe.if(cgroupTestsRun)('a scope of the service manager', () => {
     },
   );
 
+  test('holds a quota of the processors when given one, as its cgroup reads it back', async () => {
+    const prefix = await started('/usr/bin/systemd-run', { ...TEST_LIMITS, cpuQuotaPercent: 50 });
+    expect(prefix).toContain('CPUQuota=50%');
+  });
+
   test('takes three quarters of the smallest memory limit above it, when that is less', async () => {
     // A slice of its own with a gigabyte, above the scope.
     const slice = `nullrivettest${process.pid}.slice`;

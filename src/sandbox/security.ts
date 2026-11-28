@@ -429,6 +429,7 @@ export class SecuritySession implements EngagementWindow {
       return undo(`the hosts file of the sandbox cannot be written: ${errorMessage(error)}`);
     }
     let guest: GuestLaunch | null = null;
+    const guestWarnings: string[] = [];
     if (guestFor !== null) {
       const { scope } = resolved.value;
       const made = guestLaunch(guestFor, options.launch, {
@@ -439,6 +440,11 @@ export class SecuritySession implements EngagementWindow {
       });
       if ('error' in made) return undo(`the virtual machine cannot start: ${made.error}`);
       guest = made;
+      for (const network of made.shadowed) {
+        guestWarnings.push(
+          `the scope's ${network.address}/${network.prefix} holds the virtual machine's own network, ${network.family === 4 ? made.network.network : made.network.network6}, whose addresses the guest cannot reach`,
+        );
+      }
     }
     // With an evidence log, the sandbox's first process, by its id and its start: the outputs the
     // worker saves in the sandbox's /tmp are read through its root.
@@ -529,6 +535,7 @@ export class SecuritySession implements EngagementWindow {
     };
     const warnings = [
       ...limits.warnings,
+      ...guestWarnings,
       ...created.warnings,
       ...ownAddressesWarning(resolved.value.scope),
       ...(environment?.warnings ?? []),

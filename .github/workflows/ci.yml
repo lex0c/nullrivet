@@ -87,14 +87,22 @@ jobs:
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" >> "$GITHUB_ENV"
           echo NULLRIVET_TEST_REQUIRE_CGROUP=1 >> "$GITHUB_ENV"
       # The virtual machine tests need KVM, QEMU, and a kernel the user can read with its modules,
-      # 9p's among them. /dev/kvm is given to the group kvm alone, as a host would keep it, and the
+      # 9p's among them, which the step lists by where they come from. /dev/kvm is given to the group kvm alone, as a host would keep it, and the
       # user joins it; Ubuntu keeps its kernel readable by root alone. A process does not gain a
       # group it joined after it started, so the tests run through sudo as the same user, which
       # reads the groups again. With NULLRIVET_TEST_REQUIRE_VM set, a guest that cannot start fails
       # those tests instead of skipping them.
       - if: matrix.vm
         run: |
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 "linux-modules-extra-$(uname -r)"
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          # Some kernels of the runner keep 9p in a package of extra modules, which others lack.
+          extra="linux-modules-extra-$(uname -r)"
+          if apt-cache show "$extra" > /dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends "$extra"
+          fi
+          for module in virtio_pci 9pnet_virtio 9p virtio_console virtio_net; do
+            echo "$module: $(modinfo -F filename "$module" 2>&1)"
+          done
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0660"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
