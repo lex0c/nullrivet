@@ -106,8 +106,9 @@ export interface SecurityOptions {
   // For tests: a smaller limit for the evidence log, which fails as a full disk would.
   evidenceMaxBytes?: number;
   // The commands run in a virtual machine with a kernel of its own, QEMU in the worker's place:
-  // the host's kernel, or the one named.
-  vm?: { kernel?: string };
+  // the host's kernel, or the one named; `qemuFixed`, the flaws of QEMU the operator says its
+  // build holds the fix of, which its release does not show.
+  vm?: { kernel?: string; qemuFixed?: readonly string[] };
 }
 
 export interface RefreshReport {
@@ -341,7 +342,10 @@ export class SecuritySession implements EngagementWindow {
     const guestFor =
       options.vm === undefined
         ? null
-        : guestHost(options.vm.kernel === undefined ? {} : { kernel: options.vm.kernel });
+        : guestHost({
+            ...(options.vm.kernel === undefined ? {} : { kernel: options.vm.kernel }),
+            ...(options.vm.qemuFixed === undefined ? {} : { qemuFixed: options.vm.qemuFixed }),
+          });
     if (guestFor !== null && 'error' in guestFor) {
       return { error: `the virtual machine cannot start: ${guestFor.error}` };
     }
@@ -440,6 +444,11 @@ export class SecuritySession implements EngagementWindow {
       });
       if ('error' in made) return undo(`the virtual machine cannot start: ${made.error}`);
       guest = made;
+      for (const id of guestFor.fixedByOperator) {
+        guestWarnings.push(
+          `the operator says QEMU ${guestFor.qemuVersion} holds the fix of ${id}, which its release does not show`,
+        );
+      }
       for (const network of made.shadowed) {
         guestWarnings.push(
           `the scope's ${network.address}/${network.prefix} holds the virtual machine's own network, ${network.family === 4 ? made.network.network : made.network.network6}, whose addresses the guest cannot reach`,

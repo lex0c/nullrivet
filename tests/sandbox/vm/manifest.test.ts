@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -228,6 +229,27 @@ describe("the guest's QEMU", () => {
       expect(netdev).not.toContain(offered);
     }
   });
+
+  test.if(process.platform === 'linux')(
+    "is given sockets, as the launcher's pipes are: QEMU takes the console and the ports as sockets",
+    async () => {
+      const child = spawn(
+        '/bin/sh',
+        ['-c', 'readlink /proc/self/fd/2 /proc/self/fd/3 /proc/self/fd/4'],
+        {
+          stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+        },
+      );
+      let seen = '';
+      child.stdout?.on('data', (chunk: Buffer) => {
+        seen += chunk.toString();
+      });
+      await new Promise((resolve) => child.once('close', resolve));
+      const links = seen.trim().split('\n');
+      expect(links).toHaveLength(3);
+      for (const link of links) expect(link).toMatch(/^socket:\[\d+\]$/);
+    },
+  );
 
   test('runs the protocol on the sockets it inherits, one port each way, on the first slot', () => {
     const line = args().join(' ');

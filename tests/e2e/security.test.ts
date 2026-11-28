@@ -13,6 +13,7 @@ import {
   cgroupTestsRun,
   networkTestsRun,
   overlayTestsRun,
+  QEMU_FIXED_FOR_TESTS,
   vmTestsRun,
 } from '../helpers/sandbox.ts';
 import {
@@ -208,10 +209,22 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun && vmTestsRun)(
       server.handle(
         toolsThenText([{ name: 'bash', args: { command: 'uname -r; cat /proc/1/comm' } }]),
       );
-      const cli = startCli(['--sandbox', 'security', '--engagement', file, '--vm', 'look'], {
-        env: cliEnv(server, { HOME: home, ...bus() }),
-        cwd: project,
-      });
+      const cli = startCli(
+        [
+          '--sandbox',
+          'security',
+          '--engagement',
+          file,
+          '--vm',
+          '--vm-qemu-fixed',
+          QEMU_FIXED_FOR_TESTS.join(','),
+          'look',
+        ],
+        {
+          env: cliEnv(server, { HOME: home, ...bus() }),
+          cwd: project,
+        },
+      );
       const { code } = await cli.finished;
       expect(code).toBe(0);
       const results = toolMessages(server.requests.at(-1) as ChatRequest)

@@ -100,6 +100,33 @@ describe('--vm', () => {
     });
   });
 
+  test('takes the flaws of QEMU the operator says are fixed, by their identifiers', () => {
+    const base = ['--sandbox', 'security', '--engagement', 'scope.json', '--vm'];
+    expect(parseCli([...base, 'go'], {}, '/tmp').vmQemuFixed).toEqual([]);
+    expect(
+      parseCli([...base, '--vm-qemu-fixed', 'CVE-2026-93834,CVE-2026-48004', 'go'], {}, '/tmp')
+        .vmQemuFixed,
+    ).toEqual(['CVE-2026-93834', 'CVE-2026-48004']);
+    expect(() => parseCli([...base, '--vm-qemu-fixed', 'all', 'go'], {}, '/tmp')).toThrow(
+      '--vm-qemu-fixed takes CVE identifiers, as CVE-2026-93834, not all',
+    );
+    expect(() =>
+      parseCli(
+        [
+          '--sandbox',
+          'security',
+          '--engagement',
+          'scope.json',
+          '--vm-qemu-fixed',
+          'CVE-2026-93834',
+          'go',
+        ],
+        {},
+        '/tmp',
+      ),
+    ).toThrow('--vm-qemu-fixed needs --vm, whose QEMU it speaks of');
+  });
+
   test('is refused by any other profile, and --vm-kernel without it', () => {
     for (const argv of [
       ['--vm', 'go'],

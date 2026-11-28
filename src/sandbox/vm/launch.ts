@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { closeSync, constants, mkdirSync, openSync, writeFileSync } from 'node:fs';
 import { availableParallelism, release, userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -5,6 +6,7 @@ import { errorMessage } from '../../errors.ts';
 import { identityFiles, type LaunchOptions, sandboxEnv, trustedExecutable } from '../bwrap.ts';
 import type { Network } from '../network/ruleset.ts';
 import { SANDBOX_WORKER_DIR, sandboxedWorker } from '../worker-command.ts';
+import { operatorFixes, qemuProblem, qemuVersion } from './advisories.ts';
 import { guestBoot } from './guest.ts';
 import {
   type GuestKernel,
@@ -42,9 +44,17 @@ const MAX_GUEST_CPUS = 4;
 
 export interface GuestHost {
   qemu: string;
+  qemuVersion: string;
+  // The flaws the operator says this QEMU's build holds the fix of, which its release does not show.
+  fixedByOperator: string[];
   kernel: GuestKernel;
   modules: GuestModule[];
 }
+
+const printedVersion = (qemu: string): string => {
+  const run = spawnSync(qemu, ['--version'], { encoding: 'utf8', timeout: 5_000, env: {} });
+  return `${run.stdout ?? ''}${run.stderr ?? ''}`;
+};
 
 // What the host must have for a guest, or the first thing it lacks, with what to do about it.
 export const guestHost = (options: {
@@ -52,6 +62,10 @@ export const guestHost = (options: {
   arch?: string;
   kvm?: string;
   qemuLocations?: readonly string[];
+  // Flaws the operator says the QEMU found holds the fix of, by their identifiers.
+  qemuFixed?: readonly string[];
+  // What `qemu --version` prints, for tests.
+  versionOf?: (qemu: string) => string;
 }): GuestHost | { error: string } => {
   const arch = options.arch ?? process.arch;
   if (arch !== 'x64') return { error: 'the virtual machine runs on x86-64 hosts only' };
@@ -76,12 +90,26 @@ export const guestHost = (options: {
       error: `the virtual machine needs QEMU, in one of ${locations.join(', ')}, owned by root and writable by no one else`,
     };
   }
+  const printed = (options.versionOf ?? printedVersion)(qemu);
+  const version = qemuVersion(printed);
+  if (version === null) {
+    return { error: `${qemu} does not tell its version: ${printed.trim().slice(0, 200)}` };
+  }
+  const fixed = options.qemuFixed ?? [];
+  const problem = qemuProblem(version, fixed);
+  if (problem !== null) return { error: problem };
   const kernel =
     options.kernel === undefined ? hostKernel(release()) : operatorKernel(options.kernel);
   if ('error' in kernel) return kernel;
   const modules = guestModules(kernel.release);
   if ('error' in modules) return modules;
-  return { qemu, kernel, modules };
+  return {
+    qemu,
+    qemuVersion: version.join('.'),
+    fixedByOperator: operatorFixes(version, fixed),
+    kernel,
+    modules,
+  };
 };
 
 // The guest's memory and processors under the sandbox's memory limit, or why that limit holds too
@@ -197,6 +225,8 @@ export const guestLaunch = (
     shadowed,
     record: {
       qemu: host.qemu,
+      qemuVersion: host.qemuVersion,
+      ...(host.fixedByOperator.length === 0 ? {} : { qemuFixedByOperator: host.fixedByOperator }),
       machine: 'q35',
       kernelSource: host.kernel.source,
       kernel: { path: host.kernel.path, release: host.kernel.release, sha256: host.kernel.sha256 },

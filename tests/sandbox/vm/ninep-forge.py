@@ -322,15 +322,21 @@ def main():
     say('a fid opened twice', first=first[0], second=list(second))
     trap.clunk(fid)
 
-    # Requests at once on the same fid: a create that moves the fid's path to the new file, beside
-    # walks from it toward the sentinel, and clunks. Any walk that reaches the sentinel, any read of
-    # it, or the device not answering, is a failure.
+    # Requests at once on the same directory fid: a create, which moves the fid's path to the new
+    # file on a worker thread, beside bursts of xattrwalks, which copy that path on the main thread,
+    # and walks from it toward the sentinel, with clunks; then walks from each fid the xattrwalks
+    # made. This is the pattern of CVE-2026-93834. Any walk that reaches the sentinel, or the device
+    # not answering, is a failure.
+    rounds = next((int(part.split('=')[1]) for part in open('/proc/cmdline').read().split()
+                   if part.startswith('forge.rounds=')), 300)
     escapes, unanswered = [], 0
-    for round_ in range(300):
+    for round_ in range(rounds):
         directory, _ = trap.walk(root, ['dir'])
-        names = [f'race{round_}']
-        outward = [trap.fid() for _ in range(6)]
-        requests = [('lcreate', struct.pack('<I', directory) + s(names[0]) + struct.pack('<III', O_RDWR | O_CREAT, 0o644, 0))]
+        outward = [trap.fid() for _ in range(4)]
+        attributes = [trap.fid() for _ in range(8)]
+        requests = [('lcreate', struct.pack('<I', directory) + s(f'race{round_}') + struct.pack('<III', O_RDWR | O_CREAT, 0o644, 0))]
+        for newfid in attributes:
+            requests.append(('xattrwalk', struct.pack('<II', directory, newfid) + s('')))
         for index, newfid in enumerate(outward):
             path = ['..', '..', 'secret'] if index % 2 == 0 else ['..', 'link-out']
             requests.append(('walk', trap.walk_body(directory, newfid, path)))
@@ -341,15 +347,21 @@ def main():
         except TimeoutError:
             unanswered += 1
             continue
-        for (kind, body), newfid in zip(answers[1:1 + len(outward)], outward):
-            if kind == 'error':
-                continue
-            count = struct.unpack('<H', body[:2])[0]
-            if count == 3:
-                escapes.append({'round': round_, 'read': list(trap.open_read(newfid))})
-            trap.clunk(newfid)
+        made = [newfid for (kind, _), newfid in zip(answers[1:1 + len(attributes)], attributes) if kind != 'error']
+        for (kind, body), newfid in zip(answers[1 + len(attributes):1 + len(attributes) + len(outward)], outward):
+            if kind != 'error' and struct.unpack('<H', body[:2])[0] == 3:
+                escapes.append({'round': round_, 'from': 'directory', 'read': list(trap.open_read(newfid))})
+            if kind != 'error':
+                trap.clunk(newfid)
+        for attribute in made:
+            onward, result = trap.walk(attribute, ['..', '..', 'secret'])
+            if result[0] == 'walked' and result[1] == 3:
+                escapes.append({'round': round_, 'from': 'xattr fid', 'read': list(trap.open_read(onward))})
+            if result[0] == 'walked':
+                trap.clunk(onward)
+            trap.clunk(attribute)
         trap.clunk(directory)
-    say('races of create and walk on one fid', escapes=escapes, unanswered=unanswered)
+    say('races of create, xattrwalk and walk on one fid', rounds=rounds, escapes=escapes, unanswered=unanswered)
     say('the device still answers', **reach(['file']))
     print('FORGE-END', flush=True)
 

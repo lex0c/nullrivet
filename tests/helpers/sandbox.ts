@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { atLeast, OVERLAY_BWRAP_VERSION, sandboxHost } from '../../src/sandbox/bwrap.ts';
 import { prepareLimits } from '../../src/sandbox/limits.ts';
 import { networkTools } from '../../src/sandbox/network/namespace.ts';
+import { ADVISORIES } from '../../src/sandbox/vm/advisories.ts';
 import { guestHost } from '../../src/sandbox/vm/launch.ts';
 
 // The sandbox tests need Bubblewrap and unprivileged user namespaces. They are skipped where
@@ -47,8 +48,14 @@ export const cgroupTestsRun =
   ((await prepareLimits(process.env)).how === 'cgroup' ||
     process.env.NULLRIVET_TEST_REQUIRE_CGROUP === '1');
 
+// The virtual machine tests run against whatever QEMU the host has, whose advisories' policy is
+// tested on its own: they say each flaw fixed, so that a QEMU the policy would refuse still runs
+// them.
+export const QEMU_FIXED_FOR_TESTS = ADVISORIES.map((advisory) => advisory.id);
+
 // The virtual machine tests need the network tests' hosts, and KVM, QEMU and a readable kernel with
 // its modules. They are skipped where those are missing, unless NULLRIVET_TEST_REQUIRE_VM is set,
 // as in the CI job that provides them, where a guest that cannot start must fail them instead.
 export const vmTestsRun =
-  (networkTestsRun && !('error' in guestHost({}))) || process.env.NULLRIVET_TEST_REQUIRE_VM === '1';
+  (networkTestsRun && !('error' in guestHost({ qemuFixed: QEMU_FIXED_FOR_TESTS }))) ||
+  process.env.NULLRIVET_TEST_REQUIRE_VM === '1';

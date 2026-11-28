@@ -177,10 +177,12 @@ export const runCli = async (io: CliIO): Promise<number> => {
             notice: (level, text) => tellSecurity(level, text),
             ...(config.vm
               ? {
-                  vm:
-                    config.vmKernel === undefined
+                  vm: {
+                    ...(config.vmKernel === undefined
                       ? {}
-                      : { kernel: resolve(io.cwd, config.vmKernel) },
+                      : { kernel: resolve(io.cwd, config.vmKernel) }),
+                    ...(config.vmQemuFixed.length === 0 ? {} : { qemuFixed: config.vmQemuFixed }),
+                  },
                 }
               : {}),
             signal: io.signal,

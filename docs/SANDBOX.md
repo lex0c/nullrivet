@@ -1260,17 +1260,31 @@ against the QEMU it installs, whose version the test prints:
 - The read-only export refuses every change, writing included (`EROFS`).
 - A fid used after its clunk, a new fid already in use, a fid of another export, a fid opened
   twice: each refused.
-- Three hundred rounds of requests at once on one fid, a create that moves its path to a new file
-  beside walks from it toward the sentinel, and clunks: no walk past the root, every request
-  answered, the device still serving after.
+- Rounds of requests at once on one directory fid, the pattern of CVE-2026-93834: a create that
+  moves its path to a new file on a worker thread, beside bursts of xattrwalks that copy that path
+  on the main thread, walks from it toward the sentinel and clunks, then walks from each fid the
+  xattrwalks made: no walk past the root, every request answered, the device still serving after.
+  Three hundred rounds by default; `NULLRIVET_TEST_9P_ROUNDS` sets more for a run that looks for
+  the race, and the test prints the rounds, their outcome and QEMU's version.
 - Both sentinels unchanged, and nothing made beside the export on the host.
 
-The test was checked to fail with an export one level wider, which holds the sentinel. Passing
-shows these properties held against that QEMU, not its server free of flaws. CVE-2026-93834, a race
-of `Tlcreate` and `Twalk` on one fid that let a guest leave the export, was fixed upstream in QEMU
-10.0.14 and 11.1.2; the race above is of its kind, though a passing run does not show a version
-fixed. At the time of writing, Ubuntu's tracker lists its packages of QEMU as not yet evaluated for
-it.
+A second test runs the harness with an export one level wider, which holds the sentinel, and
+requires it to find the sentinel: the detection itself is tested. Passing shows these properties
+held against that QEMU, not its server free of flaws, and not that it holds a fix: a race that did
+not happen in a run is not one that cannot. The fixes are the advisories' to show, as below; the
+test runs against whatever QEMU the host has.
+
+### QEMU's advisories
+
+Flaws of QEMU's 9p server that let a guest leave its exports are listed with the releases that
+fixed them, and a QEMU released before a fix is refused at the start, the flaw named. Today:
+CVE-2026-93834, a race of `Tlcreate` with `Twalk` or `Txattrwalk` on one fid, fixed in 10.0.14 and
+11.1.2, and on every line after 11.1. Distributions often carry a fix in a release whose number
+predates it, which the version cannot show: the operator who checked the distribution's advisory
+says so with `--vm-qemu-fixed <id>`, which the start states and the evidence records. At the time of
+writing, Debian's trixie (10.0.13) is listed vulnerable, its forky (11.1.3) fixed, and Ubuntu's
+packages not yet evaluated.
+
 
 ### Transport
 
@@ -1322,8 +1336,9 @@ about 1.3 s after QEMU starts; QEMU's resident memory about 215 MiB with a guest
 ### Requirements
 
 Linux x86-64: the machine is q35, and ARM64's `virt` is not done. `/dev/kvm` readable and writable
-by the user; `qemu-system-x86_64` from a system directory, owned by root, taken as Bubblewrap is;
-the kernel readable, with its modules. Each missing one stops the start, with what to do.
+by the user; `qemu-system-x86_64` from a system directory, owned by root, taken as Bubblewrap is, of
+a release that holds the fixes listed under QEMU's advisories or said to by the operator; the kernel
+readable, with its modules. Each missing one stops the start, with what to do.
 
 ## Resources
 

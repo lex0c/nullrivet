@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 import { MAX_TIME_LIMIT_MS } from '../agent/agent.ts';
 import { errorMessage } from '../errors.ts';
 import type { ProviderEffort } from '../providers/types.ts';
+import { ADVISORY_ID } from '../sandbox/vm/advisories.ts';
 import {
   type ExecutionMode,
   isExecutionMode,
@@ -22,6 +23,8 @@ export interface CliConfig {
   // The security profile's commands run in a virtual machine, with the host's kernel or this one.
   vm: boolean;
   vmKernel: string | undefined;
+  // Flaws of QEMU the operator says its build holds the fix of, which its release does not show.
+  vmQemuFixed: string[];
   apply: boolean;
   cwd: string;
   json: boolean;
@@ -63,6 +66,9 @@ Options:
       --vm                    With --sandbox security: run the commands in a virtual machine
                               with a kernel of its own (Linux x86-64, KVM and QEMU)
       --vm-kernel <file>      With --vm: the guest's kernel, the host's own otherwise
+      --vm-qemu-fixed <ids>   With --vm: flaws of QEMU, as CVE identifiers separated by
+                              commas, whose fix the distribution's build holds though its
+                              version predates it
       --apply                 With --sandbox workspace: apply the task's changes to the
                               project if it finishes; without it they are shown and discarded
   -C, --cwd <dir>             Starting directory (does not restrict file access)
@@ -161,6 +167,7 @@ export const parseCli = (
         engagement: { type: 'string' },
         vm: { type: 'boolean' },
         'vm-kernel': { type: 'string' },
+        'vm-qemu-fixed': { type: 'string' },
         apply: { type: 'boolean' },
         cwd: { type: 'string', short: 'C' },
         json: { type: 'boolean' },
@@ -229,6 +236,15 @@ export const parseCli = (
   if (vmKernel !== undefined && !vm) {
     throw new UsageError('--vm-kernel needs --vm, whose guest it boots');
   }
+  const vmQemuFixed = (str('vm-qemu-fixed') ?? '').split(',').filter((id) => id !== '');
+  if (str('vm-qemu-fixed') !== undefined && !vm) {
+    throw new UsageError('--vm-qemu-fixed needs --vm, whose QEMU it speaks of');
+  }
+  for (const id of vmQemuFixed) {
+    if (!ADVISORY_ID.test(id)) {
+      throw new UsageError(`--vm-qemu-fixed takes CVE identifiers, as CVE-2026-93834, not ${id}`);
+    }
+  }
 
   return {
     model: str('model') ?? (env.NULLRIVET_MODEL || undefined),
@@ -243,6 +259,7 @@ export const parseCli = (
     engagement,
     vm,
     vmKernel,
+    vmQemuFixed,
     apply,
     cwd: str('cwd') ?? defaultCwd,
     json: values.json === true,

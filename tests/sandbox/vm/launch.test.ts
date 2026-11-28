@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { guestResources } from '../../../src/sandbox/vm/launch.ts';
+import { guestHost, guestResources } from '../../../src/sandbox/vm/launch.ts';
 
 const MiB = 1024 * 1024;
 
@@ -14,6 +14,35 @@ describe("the guest's resources", () => {
     expect(guestResources(640 * MiB, 2)).toEqual({
       error:
         "the sandbox's memory, 640 MiB, holds less than QEMU's 512 MiB and the guest's 256 MiB",
+    });
+  });
+});
+
+describe.if(process.platform === 'linux' && process.arch === 'x64')("the guest's host", () => {
+  // Any executable only root can replace stands for QEMU, and /dev/null for KVM: what is under
+  // test is the version's check.
+  const host = (printed: string, qemuFixed: string[] = []) =>
+    guestHost({
+      kvm: '/dev/null',
+      qemuLocations: ['/usr/bin/true'],
+      qemuFixed,
+      versionOf: () => printed,
+      kernel: '/nonexistent/vmlinuz',
+    });
+
+  test('refuses a QEMU released before a fix of its 9p server, unless the operator says otherwise', () => {
+    expect(host('QEMU emulator version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)')).toMatchObject({
+      error: expect.stringContaining('QEMU 10.0.13 predates the fix of CVE-2026-93834'),
+    });
+    // Past the version's check, the next requirement speaks: the kernel.
+    expect(host('QEMU emulator version 11.1.2')).toMatchObject({
+      error: expect.stringContaining('/nonexistent/vmlinuz cannot be read'),
+    });
+    expect(host('QEMU emulator version 10.0.13', ['CVE-2026-93834'])).toMatchObject({
+      error: expect.stringContaining('/nonexistent/vmlinuz cannot be read'),
+    });
+    expect(host('no version here')).toMatchObject({
+      error: expect.stringContaining('does not tell its version'),
     });
   });
 });

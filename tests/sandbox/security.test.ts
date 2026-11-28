@@ -40,6 +40,7 @@ import {
   cgroupTestsRun,
   networkTestsRun,
   overlayTestsRun,
+  QEMU_FIXED_FOR_TESTS,
   sandboxTestsRun,
   vmTestsRun,
 } from '../helpers/sandbox.ts';
@@ -1130,7 +1131,8 @@ describe.if(linux && runs && vmTestsRun)(
       if (hostAddress === undefined) throw new Error('the host has no IPv4 address to test with');
       return hostAddress;
     };
-    const inVm = (engagement: unknown) => start(engagement, { vm: {} });
+    const VM = { qemuFixed: QEMU_FIXED_FOR_TESTS };
+    const inVm = (engagement: unknown) => start(engagement, { vm: VM });
 
     test("runs the commands in a guest of the host's kernel, as the user, without what it does not need", async () => {
       const { run } = await inVm({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } });
@@ -1221,7 +1223,7 @@ describe.if(linux && runs && vmTestsRun)(
       const { run } = await start(
         { scope: { allow: [{ host: 'svc.test', ports: [80], via: 'proxy' }] } },
         {
-          vm: {},
+          vm: VM,
           resolve: async (name) => answers[name as keyof typeof answers] ?? [],
           proxy: factory,
         },
@@ -1245,6 +1247,7 @@ describe.if(linux && runs && vmTestsRun)(
         .filter((line) => line !== '')
         .map((line) => JSON.parse(line) as Record<string, unknown>);
       expect(entries[0]?.vm).toMatchObject({
+        qemuVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
         kernelSource: 'distribution',
         kernel: { release: release() },
         machine: 'q35',
@@ -1299,7 +1302,7 @@ describe.if(linux && runs && vmTestsRun)(
       const path = join(scratch, 'not-a-kernel');
       writeFileSync(path, 'text');
       await expect(
-        start({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } }, { vm: { kernel: path } }),
+        start({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } }, { vm: { ...VM, kernel: path } }),
       ).rejects.toThrow(
         `the virtual machine cannot start: ${path} is not an x86 kernel image (bzImage)`,
       );

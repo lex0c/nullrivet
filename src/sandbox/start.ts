@@ -60,8 +60,9 @@ export interface StartedSandbox {
 export interface StartEngagement {
   path: string;
   notice: SecurityNotice;
-  // The commands run in a virtual machine, with the host's kernel or the one named.
-  vm?: { kernel?: string };
+  // The commands run in a virtual machine, with the host's kernel or the one named, and the flaws
+  // of QEMU the operator says its build holds the fix of.
+  vm?: { kernel?: string; qemuFixed?: readonly string[] };
   // Gives up the start, as an interrupt does.
   signal?: AbortSignal;
 }

@@ -19,7 +19,7 @@ import { guestModules, hostKernel } from '../../../src/sandbox/vm/kernel.ts';
 import { guestHost } from '../../../src/sandbox/vm/launch.ts';
 import { hostEntries } from '../../../src/sandbox/vm/manifest.ts';
 import { exportArgs } from '../../../src/sandbox/vm/qemu.ts';
-import { vmTestsRun } from '../../helpers/sandbox.ts';
+import { QEMU_FIXED_FOR_TESTS, vmTestsRun } from '../../helpers/sandbox.ts';
 
 // QEMU's 9p server, given requests a compromised guest kernel could forge: a harness in a test guest
 // drives a virtio-9p device directly, the guest's own 9p client out of the way. The server runs as
@@ -30,7 +30,12 @@ import { vmTestsRun } from '../../helpers/sandbox.ts';
 // free of flaws.
 
 const tools = ['as', 'ld'].every((tool) => spawnSync(tool, ['--version']).status === 0);
-const runs = vmTestsRun && process.arch === 'x64' && tools;
+const ready = process.arch === 'x64' && tools;
+// Where the virtual machine tests are required, a host that lacks what the harness needs fails it,
+// rather than skipping it.
+const runs = vmTestsRun && (ready || process.env.NULLRIVET_TEST_REQUIRE_VM === '1');
+// The rounds of requests at once, more for a run that looks for a race.
+const ROUNDS = Number(process.env.NULLRIVET_TEST_9P_ROUNDS ?? 300);
 
 const base = mkdtempSync(join(tmpdir(), 'nullrivet-9p-'));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -44,26 +49,27 @@ const ELOOP = 40;
 const EPERM = 1;
 const EROFS = 30;
 
-// The host's side: the exports, the sentinel QEMU sees, the one it does not.
+// The host's side of one run, in a directory of its own: the exports, the sentinel QEMU sees, the
+// one it does not.
 const prepare = () => {
-  const trap = join(base, 'trap');
+  const root = mkdtempSync(join(base, 'run-'));
+  const trap = join(root, 'trap');
   mkdirSync(join(trap, 'dir'), { recursive: true });
   writeFileSync(join(trap, 'file'), 'inside');
   symlinkSync('/outer/secret', join(trap, 'link-out'));
   symlinkSync('../secret', join(trap, 'link-rel'));
   symlinkSync('/', join(trap, 'link-dir'));
-  const ro = join(base, 'ro');
+  const ro = join(root, 'ro');
   mkdirSync(ro);
   writeFileSync(join(ro, 'file'), 'read-only');
-  writeFileSync(join(base, 'secret'), 'SENTINEL');
-  writeFileSync(join(base, 'beyond'), 'BEYOND');
-  return { trap, ro };
+  writeFileSync(join(root, 'secret'), 'SENTINEL');
+  writeFileSync(join(root, 'beyond'), 'BEYOND');
+  return { root, trap, ro };
 };
 
 // The harness's init, assembled with the modules it loads listed.
 const init = (modules: { path: string; compressed: boolean }[]): Buffer => {
-  const dir = join(base, 'init');
-  mkdirSync(dir);
+  const dir = mkdtempSync(join(base, 'init-'));
   const list = (compressed: boolean) =>
     [
       ...modules
@@ -83,15 +89,20 @@ const init = (modules: { path: string; compressed: boolean }[]): Buffer => {
   return readFileSync(join(dir, 'init'));
 };
 
-const run = async (): Promise<{
+// One run of the harness: `trapPath` is the export it tries to leave, in QEMU's view.
+const run = async (
+  options: { trapPath?: string; rounds?: number } = {},
+): Promise<{
   probes: Probe[];
   status: number | null;
   signal: string | null;
   output: string;
+  root: string;
 }> => {
+  if (!ready) throw new Error('the 9p harness needs an x86-64 host with GNU as and ld');
   const host = sandboxHost();
   if (typeof host === 'string') throw new Error(host);
-  const guest = guestHost({});
+  const guest = guestHost({ qemuFixed: QEMU_FIXED_FOR_TESTS });
   if ('error' in guest) throw new Error(guest.error);
   const kernel = hostKernel(release());
   if ('error' in kernel) throw new Error(kernel.error);
@@ -103,7 +114,7 @@ const run = async (): Promise<{
   if ('error' in modules) throw new Error(modules.error);
   const entries = hostEntries();
   if ('error' in entries) throw new Error(entries.error);
-  const { trap, ro } = prepare();
+  const { root, trap, ro } = prepare();
   const files = modules.map((module) => ({
     path: `/modules/${module.name}.ko${module.compressed ? '.xz' : ''}`,
     compressed: module.compressed,
@@ -136,8 +147,8 @@ const run = async (): Promise<{
       data: readFileSync(join(import.meta.dir, 'ninep-forge.py')),
     },
   ];
-  writeFileSync(join(base, 'kernel'), kernel.image, { mode: 0o600 });
-  writeFileSync(join(base, 'initrd'), cpioArchive(archive), { mode: 0o600 });
+  writeFileSync(join(root, 'kernel'), kernel.image, { mode: 0o600 });
+  writeFileSync(join(root, 'initrd'), cpioArchive(archive), { mode: 0o600 });
   const qemu = [
     guest.qemu,
     '-nodefaults',
@@ -162,7 +173,7 @@ const run = async (): Promise<{
     '-initrd',
     '/vm/initrd',
     '-append',
-    'console=ttyS0 panic=-1 rdinit=/init quiet loglevel=4',
+    `console=ttyS0 panic=-1 rdinit=/init quiet loglevel=4 forge.rounds=${options.rounds ?? ROUNDS}`,
     '-chardev',
     'socket,id=console,fd=2',
     '-serial',
@@ -170,7 +181,7 @@ const run = async (): Promise<{
     ...exportArgs({ tag: 'usr', path: '/usr', readOnly: true }),
     // The exports under test, as legacy devices at slots of their own, for the harness to drive.
     ...exportArgs(
-      { tag: 'trap', path: '/outer/trap', readOnly: false },
+      { tag: 'trap', path: options.trapPath ?? '/outer/trap', readOnly: false },
       ',addr=0x6,disable-modern=on,disable-legacy=off',
     ),
     ...exportArgs(
@@ -208,13 +219,13 @@ const run = async (): Promise<{
     ro,
     '/outer/ro',
     '--bind',
-    join(base, 'secret'),
+    join(root, 'secret'),
     '/outer/secret',
     '--ro-bind',
-    join(base, 'kernel'),
+    join(root, 'kernel'),
     '/vm/kernel',
     '--ro-bind',
-    join(base, 'initrd'),
+    join(root, 'initrd'),
     '/vm/initrd',
     '--seccomp',
     '3',
@@ -239,7 +250,7 @@ const run = async (): Promise<{
     .split('\n')
     .filter((line) => line.startsWith('FORGE {'))
     .map((line) => JSON.parse(line.slice('FORGE '.length)) as Probe);
-  return { probes, status, signal, output };
+  return { probes, status, signal, output, root };
 };
 
 // Whether an answer is the server's refusal, with whatever error.
@@ -247,11 +258,7 @@ const refused = (answer: unknown): boolean => Array.isArray(answer) && answer[0]
 
 describe.if(runs)("QEMU's 9p server, given forged requests", () => {
   test('keeps every request inside its export, and the sandbox around QEMU', async () => {
-    const version = spawnSync((guestHost({}) as { qemu: string }).qemu, ['--version'])
-      .stdout.toString()
-      .split('\n')[0];
-    console.log(`against ${version}`);
-    const { probes, status, signal, output } = await run();
+    const { probes, status, signal, output, root } = await run();
     const by = new Map(probes.map((probe) => [probe.probe, probe]));
     // A probe's result, which the harness must have given.
     const got = (name: string): Probe => {
@@ -322,19 +329,33 @@ describe.if(runs)("QEMU's 9p server, given forged requests", () => {
     expect((got('a fid opened twice').second as [string])[0]).toBe('error');
 
     // Requests at once: no walk past the root, every request answered, the device still serving.
-    expect(by.get('races of create and walk on one fid')).toMatchObject({
-      escapes: [],
-      unanswered: 0,
-    });
+    const races = got('races of create, xattrwalk and walk on one fid');
+    const qemu = guestHost({ qemuFixed: QEMU_FIXED_FOR_TESTS }) as { qemuVersion: string };
+    console.log(
+      `QEMU ${qemu.qemuVersion}: ${races.rounds} rounds, ${JSON.stringify(races.escapes)} escapes, ${races.unanswered} unanswered`,
+    );
+    expect(races).toMatchObject({ rounds: ROUNDS, escapes: [], unanswered: 0 });
     expect(by.get('the device still answers')).toMatchObject({ read: ['read', 'inside'] });
 
     // The sentinels, on the host: the one QEMU sees and the one it does not, unchanged; nothing made
     // beside the export.
-    expect(readFileSync(join(base, 'secret'), 'utf8')).toBe('SENTINEL');
-    expect(readFileSync(join(base, 'beyond'), 'utf8')).toBe('BEYOND');
+    expect(readFileSync(join(root, 'secret'), 'utf8')).toBe('SENTINEL');
+    expect(readFileSync(join(root, 'beyond'), 'utf8')).toBe('BEYOND');
     for (const name of ['escape', 'moved', 'made', 'taken']) {
-      expect(existsSync(join(base, name))).toBe(false);
+      expect(existsSync(join(root, name))).toBe(false);
     }
-    expect(readdirSync(join(base, 'ro'))).toEqual(['file']);
+    expect(readdirSync(join(root, 'ro'))).toEqual(['file']);
+  }, 240_000);
+
+  test('finds the sentinel when an export holds it, as it would an escape', async () => {
+    // One level wider: the sentinel is then inside the export, and the probes that look for it
+    // beyond the root find it.
+    const { probes, status } = await run({ trapPath: '/outer', rounds: 5 });
+    const by = new Map(probes.map((probe) => [probe.probe, probe]));
+    expect(status).toBe(0);
+    expect(by.get('dot-dot then the sentinel')).toMatchObject({
+      walk: ['walked', 2],
+      read: ['read', 'SENTINEL'],
+    });
   }, 240_000);
 });
