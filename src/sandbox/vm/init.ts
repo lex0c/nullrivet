@@ -51,6 +51,8 @@ export interface InitPlan {
     cwd: string;
     uid: number;
     gid: number;
+    // A classic BPF program, of eight bytes an instruction, which the worker runs under.
+    seccomp: Uint8Array;
   };
 }
 
@@ -95,8 +97,24 @@ const id = (value: number): bigint => {
   return BigInt(value);
 };
 
+// The kernel's limit on the instructions of a classic BPF program.
+const BPF_MAXINSNS = 4096;
+
+// A sock_fprog for `program`: its count of instructions, then a pointer to them.
+const filterOf = (writer: Plan, program: Uint8Array): bigint => {
+  const count = program.length / 8;
+  if (!Number.isInteger(count) || count < 1 || count > BPF_MAXINSNS) {
+    throw new Error(`the guest's worker cannot run under a filter of ${program.length} bytes`);
+  }
+  const instructions = writer.place(Buffer.from(program));
+  const fprog = Buffer.alloc(16);
+  fprog.writeUInt16LE(count, 0);
+  fprog.writeBigUInt64LE(instructions, 8);
+  return writer.place(fprog);
+};
+
 const planBytes = (plan: InitPlan): Buffer => {
-  const header = 16;
+  const header = 17;
   const writer = new Plan(header * 8);
   const mounts = (list: readonly InitMount[]): bigint =>
     writer.words([
@@ -160,6 +178,7 @@ const planBytes = (plan: InitPlan): Buffer => {
     writer.string(plan.worker.cwd),
     id(plan.worker.uid),
     id(plan.worker.gid),
+    filterOf(writer, plan.worker.seccomp),
   ];
   const head = Buffer.alloc(header * 8);
   for (const [index, value] of fields.entries()) head.writeBigUInt64LE(value, index * 8);

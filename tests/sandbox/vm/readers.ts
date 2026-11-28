@@ -122,6 +122,10 @@ export const initPlanOf = (elf: Buffer) => {
       cwd: string(field(13)),
       uid: Number(field(14)),
       gid: Number(field(15)),
+      seccomp: elf.subarray(
+        at(word(field(16) + 8n)),
+        at(word(field(16) + 8n)) + elf.readUInt16LE(at(field(16))) * 8,
+      ) as Uint8Array,
     },
   };
 };

@@ -292,7 +292,8 @@ through `/proc/1/environ`.
 ### Seccomp
 
 Bubblewrap installs a seccomp program (`src/sandbox/seccomp.ts`) before the worker starts, and
-every command inherits it. It denies with EPERM:
+every command inherits it; with `--vm`, the guest's init installs it again for the worker, against
+the guest's kernel. It denies with EPERM:
 
 - `keyctl`, `add_key` and `request_key`: the kernel keyrings are shared with the host, and can
   hold credentials such as Kerberos tickets;
@@ -308,6 +309,13 @@ every command inherits it. It denies with EPERM:
   socket without the `socket` call, so the rule above would not hold. Checked: a command in the
   sandbox created a Unix socket through io_uring and connected to a host socket in the project
   until these calls were denied.
+- `userfaultfd`, `perf_event_open` and `bpf`: what exploits of the kernel lean on, to widen a race
+  or to reach code the kernel runs on a program's behalf, and which the sandbox's tools do not use.
+  The kernel's settings refuse some of them to users on many hosts, not on all; a `userfaultfd`
+  that handles only the program's own faults is allowed whatever they say. Checked: a command in
+  the sandbox opened one until it was denied.
+- `syslog`, which reads the kernel's log: the host's devices, addresses and the messages of its
+  firewall. `dmesg_restrict` keeps it to administrators on many hosts, not on all.
 - on x86_64, any call of the x32 ABI, which shares the architecture value and would otherwise
   reach the same calls under other numbers.
 
@@ -681,6 +689,18 @@ sidecar container sharing the locked namespace could not download nftables to ap
 - A packet with an IPv6 routing header is refused in both directions, before anything else but
   the loopback and the window: it goes on to addresses past the one the rules match. Tested on a
   real packet with a segment routing header, which an unprivileged process can set.
+- Tested against a model of the scope, besides examples: random scopes, installed as the sandbox
+  installs them into a namespace of their own, each replacing the one before, and one packet to
+  each of thousands of destinations at the edges of their networks and just past them, with ports
+  in and out of each entry's, IPv4 addresses written as mapped IPv6 among them. A table after the
+  scope's records what the kernel let through, and a model of the scope that shares nothing with
+  the ruleset's code says what it authorizes; the two must agree. The scopes hold networks of both
+  families and many sizes, denials inside allowances, networks next to and inside others with ports
+  of their own, and windows open, to come and past. The seed is in the test's name;
+  `NULLRIVET_TEST_FIREWALL_SEED` replays one and `NULLRIVET_TEST_FIREWALL_SCOPES` runs more. The
+  test catches a ruleset without its IPv4 or IPv6 denials, with ICMP echo to only some allowed
+  networks, UDP matched by the TCP port, a window without its end, or adjacent networks merged in
+  its sets.
 
 ### Revoking a destination
 
@@ -1208,12 +1228,13 @@ What it adds, and what it does not:
   and the files of `/etc` the profile binds, copied. Nothing of the host's `/etc` is exported.
 - **Init.** A static x86-64 program, PID 1 for the guest's life: the Bun runtime aborts without
   `/proc` (checked, compiled or not), and the guest has no static program of its own. It mounts
-  `/proc`, `/sys` and `/dev`, the latter as Bubblewrap's (pseudo-terminals, shared memory, the
-  links to a process's descriptors); loads the modules; mounts the exports without set-user-ID
-  files or devices; waits for the protocol's ports and the network device by their names;
-  configures the network by netlink, each acknowledgement checked; and starts the worker with the
-  user's ids, its capability bounding set dropped, no supplementary group, no new privileges, its
-  standard input and output on `/dev/null`, its errors on the console. It reaps what is orphaned to
+  `/proc`, `/sys` and `/dev`, the latter the kernel's devtmpfs, with what Bubblewrap's adds
+  (pseudo-terminals of the guest's own, shared memory, the links to a process's descriptors);
+  loads the modules; mounts the exports without set-user-ID files or devices; waits for the
+  protocol's ports and the network device by their names; configures the network by netlink, each
+  acknowledgement checked; and starts the worker with the user's ids, its capability bounding set
+  dropped, no supplementary group, no new privileges, the profile's seccomp program, its standard
+  input and output on `/dev/null`, its errors on the console. It reaps what is orphaned to
   it while the worker runs, and powers the guest off once the worker ends, which ends what is left;
   the host ends QEMU at its own timeout should the guest not end. A failure is written to the
   console and ends QEMU with the status 3, through its debug-exit device, so that the host tells a
@@ -1221,10 +1242,16 @@ What it adds, and what it does not:
   panic. Its code is `src/sandbox/vm/init.s`, embedded assembled, which a test assembles again and
   compares; the session's plan is a table the host writes at a fixed address of it, with absolute
   pointers.
+- **No user namespaces.** The kernel's command line sets `user.max_user_namespaces` to 0, as
+  Bubblewrap leaves the profiles none: one would give a command the capabilities of its root over
+  the guest kernel's code for namespaces, filters and mounts. The init checks the setting took,
+  and refuses to start the worker otherwise, since a kernel older than 5.8 ignores it.
 
 Checked in the guest: the worker's capability sets all zero, its ids the user's, the command's
 descriptors none of the protocol's, `/` not writable, orphans reaped with no zombie left, a failed
-start ending QEMU with 3.
+start ending QEMU with 3. Of the devtmpfs, the user opens what Bubblewrap's `/dev` holds and
+`/dev/autofs`, whose every request but its version's needs `CAP_SYS_ADMIN`; the protocol's ports
+and `/dev/mem` are root's.
 
 ### Files
 
@@ -1532,6 +1559,22 @@ leave a symbolic link to a host file or a FIFO in the saved output directory; co
 by TCP, UDP and ICMP, over IPv4 and IPv6; keep a connection open across `/scope refresh` and the
 end of the window; resolve a name; change the ruleset; create a user namespace; leave a process
 behind; read a provider key from the environment; send the host a malformed or oversized message.
+
+A probe (`tests/sandbox/escape-probe.py`) tries, from a command in the sandbox and in the guest,
+the ways out of a container the kernel has known, and each must be refused by the sandbox's own
+means rather than a setting of the host's: a file by its handle past every mount; `bpf`,
+`perf_event_open`, `userfaultfd`, the keyrings, io_uring and `syslog`; mounting, unmounting,
+`pivot_root`, `chroot`, a user, mount or network namespace, `setns`; loading or removing a module,
+`kexec_load`, `reboot`, `swapon`, `sethostname`, `ioperm` to QEMU's debug-exit port; the socket
+families the program denies and raw sockets; the worker's memory by `process_vm_readv`, `ptrace` and
+`/proc`, and its files in `/proc` owned by root, which holds where `ptrace_scope` does not; the
+controlling terminal, whose input `TIOCSTI` would write to; `/proc/kcore`, `/proc/sysrq-trigger`,
+`core_pattern`, `modprobe`, `uevent_helper`, a cgroup's processes, `/dev/mem` and the protocol's
+ports; making a device; the devices a command can open; the capability sets, `no_new_privs` and the
+filter. Each call is given arguments that make it fail past its check of privilege, so that the
+probe changes nothing should one be let through. It caught `userfaultfd` open to the sandbox, and a
+guest without the filter or with user namespaces; checked to fail with the sandbox's user
+namespaces allowed, or its worker left dumpable.
 
 ## Decisions
 

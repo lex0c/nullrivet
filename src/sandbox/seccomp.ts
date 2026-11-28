@@ -1,5 +1,6 @@
-// The seccomp program bubblewrap installs before the worker starts, inherited by every command.
-// It denies with EPERM:
+// The seccomp program bubblewrap installs before the worker starts, inherited by every command;
+// in a virtual machine the guest's init installs it again for the worker, against the guest's
+// kernel. It denies with EPERM:
 // - the key management calls, because the kernel keyrings are shared with the host and can hold
 //   credentials such as Kerberos tickets;
 // - socket() of any family but IPv4, IPv6 and netlink routing, which the network namespace
@@ -13,6 +14,13 @@
 // - the io_uring calls, because an io_uring operation creates a socket without the socket call,
 //   which would make the rule above ineffective. Programs that use io_uring fall back to the
 //   ordinary calls when it cannot be set up.
+// - userfaultfd, perf_event_open and bpf: what exploits of the kernel lean on, to widen a race or
+//   to reach code the kernel runs on a program's behalf, and which the sandbox's tools do not use.
+//   The kernel's own settings refuse some of them to users on many hosts, not on all, and an
+//   unprivileged userfaultfd that handles only the program's own faults is allowed whatever they
+//   say.
+// - syslog, which reads the kernel's log: the host's devices, addresses and the messages of its
+//   firewall. The dmesg_restrict setting keeps it to administrators on many hosts, not on all.
 // On x86_64 the x32 ABI shares the architecture value and marks its calls with a bit of the
 // number, so a call with that bit is denied outright rather than matched by number. A call made
 // through another architecture's ABI, such as i386 through int 0x80, gets ENOSYS.
@@ -26,11 +34,37 @@ interface ArchTable {
   keyctl: number;
   addKey: number;
   requestKey: number;
+  userfaultfd: number;
+  perfEventOpen: number;
+  bpf: number;
+  syslog: number;
 }
 
 const ARCHES: Record<SyscallArch, ArchTable> = {
-  x64: { audit: 0xc000003e, x32: true, socket: 41, keyctl: 250, addKey: 248, requestKey: 249 },
-  arm64: { audit: 0xc00000b7, x32: false, socket: 198, keyctl: 219, addKey: 217, requestKey: 218 },
+  x64: {
+    audit: 0xc000003e,
+    x32: true,
+    socket: 41,
+    keyctl: 250,
+    addKey: 248,
+    requestKey: 249,
+    userfaultfd: 323,
+    perfEventOpen: 298,
+    bpf: 321,
+    syslog: 103,
+  },
+  arm64: {
+    audit: 0xc00000b7,
+    x32: false,
+    socket: 198,
+    keyctl: 219,
+    addKey: 217,
+    requestKey: 218,
+    userfaultfd: 282,
+    perfEventOpen: 241,
+    bpf: 280,
+    syslog: 116,
+  },
 };
 
 // The architecture the sandbox supports on this host, or null.
@@ -90,6 +124,10 @@ export const seccompProgram = (arch: SyscallArch): Uint8Array => {
     { op: 'jeq', k: IO_URING_SETUP, match: 'deny', miss: 'next' },
     { op: 'jeq', k: IO_URING_ENTER, match: 'deny', miss: 'next' },
     { op: 'jeq', k: IO_URING_REGISTER, match: 'deny', miss: 'next' },
+    { op: 'jeq', k: table.userfaultfd, match: 'deny', miss: 'next' },
+    { op: 'jeq', k: table.perfEventOpen, match: 'deny', miss: 'next' },
+    { op: 'jeq', k: table.bpf, match: 'deny', miss: 'next' },
+    { op: 'jeq', k: table.syslog, match: 'deny', miss: 'next' },
     { op: 'jeq', k: table.socket, match: 'next', miss: 'allow' },
     { op: 'load', offset: ARG0 },
     { op: 'jeq', k: AF_NETLINK, match: 'next', miss: 'inet' },

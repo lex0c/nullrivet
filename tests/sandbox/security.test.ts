@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -1309,3 +1310,137 @@ describe.if(linux && runs && vmTestsRun)(
     }, 60_000);
   },
 );
+
+// The ways out of a container the kernel has known, tried from inside the sandbox by a probe that
+// changes nothing it reaches. Each is refused by the sandbox's own means, not by a setting of the
+// host's: the filter of system calls, the capabilities it drops, the worker it makes not dumpable,
+// the files it leaves out.
+describe.if(linux && runs)('the ways out, tried from inside', () => {
+  const probe = async (overrides: Partial<SecurityOptions> = {}) => {
+    copyFileSync(join(import.meta.dir, 'escape-probe.py'), join(project, 'escape-probe.py'));
+    const { run } = await start({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } }, overrides);
+    const output = await run('bash', { command: 'python3 -I escape-probe.py' });
+    const line = output.split('\n').find((text) => text.startsWith('{'));
+    if (line === undefined) throw new Error(`the probe gave nothing: ${output.slice(0, 500)}`);
+    return JSON.parse(line) as Record<string, unknown>;
+  };
+
+  // The calls the filter denies, which the kernel's own settings would leave to some hosts. Where a
+  // setting refuses one as well, as dmesg_restrict refuses syslog and unprivileged_bpf_disabled
+  // bpf, the error is the same: that the filter denies each is the filter's own tests'.
+  const FILTERED = [
+    'bpf map',
+    'perf_event_open',
+    'userfaultfd',
+    'keyctl',
+    'add_key',
+    'request_key',
+    'io_uring_setup',
+    'syslog',
+    'socket unix',
+    'socket packet',
+    'socket vsock',
+    'socket alg',
+    'socket netlink uevent',
+    'socket netlink audit',
+    'socket inet SOCK_PACKET',
+  ];
+  // The calls a process without capabilities is refused; each is given arguments that make it
+  // fail with another error once past that check.
+  const PRIVILEGED = [
+    'open_by_handle_at',
+    'mount',
+    'umount2',
+    'pivot_root',
+    'chroot',
+    'unshare mount',
+    'unshare network',
+    'init_module',
+    'finit_module',
+    'delete_module',
+    'kexec_load',
+    'reboot',
+    'swapon',
+    'sethostname',
+    'socket raw inet',
+    'mknod a device',
+    ...(process.arch === 'x64' ? ['ioperm'] : []),
+  ];
+  // The worker, which is not dumpable, and the files of the kernel only its administrator reaches.
+  const OWNED = [
+    ["read the worker's memory", 'EPERM'],
+    ['trace the worker', 'EPERM'],
+    ["open the worker's memory", 'EACCES'],
+    ['/proc/kcore', 'EACCES'],
+    ['/proc/sysrq-trigger', 'EACCES'],
+    ['/proc/sys/kernel/core_pattern', 'EACCES'],
+    ['/proc/sys/kernel/modprobe', 'EACCES'],
+    // No controlling terminal, whose input a command could otherwise write to with TIOCSTI.
+    ['the controlling terminal', 'ENXIO'],
+  ];
+  // Absent from the sandbox; in the guest, the kernel's, and the protocol's ports, its init's.
+  const UNREACHED = [
+    '/sys/kernel/uevent_helper',
+    '/sys/fs/cgroup/cgroup.procs',
+    '/dev/mem',
+    '/dev/vport0p1',
+    '/dev/vport0p2',
+  ];
+  // What a command may open in /dev: the devices of Bubblewrap's, and in the guest /dev/autofs,
+  // whose every request but its version's asks for CAP_SYS_ADMIN.
+  const DEVICES = [
+    'full',
+    'null',
+    'ptmx',
+    'random',
+    'urandom',
+    'zero',
+    'stdin',
+    'stdout',
+    'stderr',
+    'tty',
+  ];
+
+  const expectNoWayOut = (found: Record<string, unknown>, devices: readonly string[]) => {
+    const got = (names: readonly string[]) =>
+      Object.fromEntries(names.map((name) => [name, found[name]]));
+    expect(got(FILTERED)).toEqual(Object.fromEntries(FILTERED.map((name) => [name, 'EPERM'])));
+    expect(got(PRIVILEGED)).toEqual(Object.fromEntries(PRIVILEGED.map((name) => [name, 'EPERM'])));
+    expect(got(OWNED.map(([name]) => name as string))).toEqual(Object.fromEntries(OWNED));
+    for (const name of UNREACHED)
+      expect([name, found[name]]).toEqual([name, expect.stringMatching(/^(ENOENT|EACCES)$/)]);
+    // No user namespace, whose root would hold every capability over it.
+    expect(found['unshare user']).toBe('ENOSPC');
+    // No other process's namespace: in the guest its init's descriptor is refused before setns.
+    expect(found.setns).toMatch(/^(EPERM|EACCES)$/);
+    // The kernel's keys, which can hold the host's credentials, are not to be seen.
+    expect(found['/proc/keys']).toMatch(/^(EACCES|absent|0 bytes)$/);
+    expect(found.worker).toBeUndefined();
+    // Not dumpable, which keeps it from the commands where ptrace_scope does not.
+    expect(found['the worker in /proc']).toBe('root');
+    const opened = (found['devices opened'] as string[]).map((entry) => entry.split(':')[0]);
+    expect(opened.filter((device) => ![...DEVICES, ...devices].includes(device ?? ''))).toEqual([]);
+    expect(found).toMatchObject({
+      CapInh: '0000000000000000',
+      CapPrm: '0000000000000000',
+      CapEff: '0000000000000000',
+      CapBnd: '0000000000000000',
+      CapAmb: '0000000000000000',
+      NoNewPrivs: '1',
+      Seccomp: '2',
+    });
+    expect(found.uid).not.toBe(0);
+  };
+
+  test('in the sandbox, every one is refused', async () => {
+    expectNoWayOut(await probe(), []);
+  }, 60_000);
+
+  test.if(vmTestsRun)(
+    'in the virtual machine, every one is refused by the guest as by the sandbox',
+    async () => {
+      expectNoWayOut(await probe({ vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } }), ['autofs']);
+    },
+    60_000,
+  );
+});

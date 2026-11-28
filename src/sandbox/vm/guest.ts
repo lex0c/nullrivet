@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { seccompProgram } from '../seccomp.ts';
 import { type CpioEntry, cpioArchive } from './cpio.ts';
 import {
   type InitMount,
@@ -119,6 +120,7 @@ export const guestPlan = (
       { path: PORT_NAMES.in, content: Buffer.from(`${PROTOCOL_PORTS.in}\n`) },
       { path: PORT_NAMES.out, content: Buffer.from(`${PROTOCOL_PORTS.out}\n`) },
       { path: '/sys/class/net/eth0/ifindex', content: Buffer.from(`${NETWORK_INDEX}\n`) },
+      { path: '/proc/sys/user/max_user_namespaces', content: Buffer.from('0\n') },
     ],
     netlink: [
       linkUp(LOOPBACK_INDEX, 1),
@@ -129,7 +131,8 @@ export const guestPlan = (
       addDefaultRoute(NETWORK_INDEX, net.gateway6, 6),
     ],
     ports: PORTS,
-    worker,
+    // The guest is x86-64 alone; the filter is the one the sandbox's worker runs under.
+    worker: { ...worker, seccomp: seccompProgram('x64') },
   };
 };
 

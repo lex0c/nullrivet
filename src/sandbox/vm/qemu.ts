@@ -148,8 +148,12 @@ export const exportArgs = (entry: GuestExport, device = ''): string[] => {
 };
 
 // The kernel's command line: its console on the first serial port, the init from the initramfs,
-// and a panic that ends the machine at once, which -no-reboot turns into QEMU's exit.
-export const KERNEL_COMMAND_LINE = 'console=ttyS0 panic=-1 rdinit=/init quiet loglevel=4';
+// a panic that ends the machine at once, which -no-reboot turns into QEMU's exit, and no user
+// namespace for anyone, as Bubblewrap leaves the profiles none: one would give the commands the
+// capabilities of its root over the guest kernel's code for namespaces, filters and mounts. The
+// init checks the setting took, since a kernel older than 5.8 ignores it.
+export const KERNEL_COMMAND_LINE =
+  'console=ttyS0 panic=-1 rdinit=/init quiet loglevel=4 sysctl.user.max_user_namespaces=0';
 
 export const qemuArgs = (options: QemuOptions): string[] => {
   if (!Number.isInteger(options.memoryMiB) || options.memoryMiB < 128) {

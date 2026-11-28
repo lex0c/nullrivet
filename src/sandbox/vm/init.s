@@ -21,6 +21,7 @@
 #   0x48 the path of the port the host reads from, given to the worker as descriptor 4
 #   0x50 the worker's path, 0x58 its arguments, 0x60 its environment, 0x68 its directory
 #   0x70 its user id, 0x78 its group id
+#   0x80 the seccomp filter it runs under, as a sock_fprog
 #
 # x86-64 system call numbers.
     .set SYS_read, 0
@@ -49,6 +50,7 @@
     .set SYS_reboot, 169
     .set SYS_exit_group, 231
     .set SYS_finit_module, 313
+    .set SYS_seccomp, 317
 
     .set DATA, 0x600000
     .set O_WRONLY, 1
@@ -62,6 +64,7 @@
     .set NLMSG_ERROR, 2
     .set PR_CAPBSET_DROP, 24
     .set PR_SET_NO_NEW_PRIVS, 38
+    .set SECCOMP_SET_MODE_FILTER, 1
     .set LAST_CAPABILITY, 63
     .set CHECK_TRIES, 500
     # QEMU's isa-debug-exit device: writing 1 to its port ends QEMU with the status (1 << 1) | 1.
@@ -143,7 +146,8 @@ hang:
 
 # The worker, in the child: the ports as descriptors 3 and 4, nothing to read and nowhere to write
 # on 0 and 1, its errors still on the console, its directory, no capability left to gain, no
-# supplementary group, the user's ids, and no new privileges across exec.
+# supplementary group, the user's ids, no new privileges across exec, and the filter of system
+# calls the sandbox's worker runs under.
 worker:
     mov DATA+0x40, %rdi
     xor %esi, %esi
@@ -232,6 +236,16 @@ next_capability:
     xor %r8d, %r8d
     syscall
     lea m_privileges(%rip), %rsi
+    xor %edi, %edi
+    test %rax, %rax
+    js child_fail
+
+    mov $SYS_seccomp, %eax
+    mov $SECCOMP_SET_MODE_FILTER, %edi
+    xor %esi, %esi
+    mov DATA+0x80, %rdx
+    syscall
+    lea m_filter(%rip), %rsi
     xor %edi, %edi
     test %rax, %rax
     js child_fail
@@ -582,6 +596,7 @@ m_groups:       .asciz "cannot drop the supplementary groups"
 m_gid:          .asciz "cannot set the group id"
 m_uid:          .asciz "cannot set the user id"
 m_privileges:   .asciz "cannot refuse new privileges"
+m_filter:       .asciz "cannot install the filter of system calls"
 m_exec:         .asciz "cannot run the worker"
     .balign 8
 ten_ms:         .quad 0, 10000000

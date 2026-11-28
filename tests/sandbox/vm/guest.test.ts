@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { seccompProgram } from '../../../src/sandbox/seccomp.ts';
 import { type GuestWorker, guestBoot, guestPlan } from '../../../src/sandbox/vm/guest.ts';
 import {
   MODULE_INIT_COMPRESSED_FILE,
@@ -113,11 +114,12 @@ describe("the guest's plan", () => {
     }
   });
 
-  test('waits for the ports by their names, and for the network device, before it uses them', () => {
+  test('waits for the ports by their names and for the network device, and checks no user namespace can be made', () => {
     expect(plan.checks.map(({ path, content }) => [path, content.toString()])).toEqual([
       ['/sys/class/virtio-ports/vport0p1/name', 'nullrivet.in\n'],
       ['/sys/class/virtio-ports/vport0p2/name', 'nullrivet.out\n'],
       ['/sys/class/net/eth0/ifindex', '2\n'],
+      ['/proc/sys/user/max_user_namespaces', '0\n'],
     ]);
     expect(plan.ports).toEqual({ in: '/dev/vport0p1', out: '/dev/vport0p2' });
   });
@@ -131,7 +133,10 @@ describe("the guest's plan", () => {
       addAddress(2, NETWORK.address6, NETWORK.prefix6, 5),
       addDefaultRoute(2, NETWORK.gateway6, 6),
     ]);
-    expect(plan.worker).toEqual(WORKER);
+  });
+
+  test("runs the worker it is given under the sandbox's filter of system calls", () => {
+    expect(plan.worker).toEqual({ ...WORKER, seccomp: seccompProgram('x64') });
   });
 });
 

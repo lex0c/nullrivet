@@ -45,9 +45,13 @@ const ALLOW = 0x7fff0000;
 const EPERM = 0x00050000 | 1;
 const ENOSYS = 0x00050000 | 38;
 
-const ARCHES: Record<SyscallArch, { audit: number; socket: number; keyctl: number }> = {
-  x64: { audit: 0xc000003e, socket: 41, keyctl: 250 },
-  arm64: { audit: 0xc00000b7, socket: 198, keyctl: 219 },
+const ARCHES: Record<
+  SyscallArch,
+  { audit: number; socket: number; keyctl: number; leaned: number[]; syslog: number }
+> = {
+  // userfaultfd, perf_event_open and bpf.
+  x64: { audit: 0xc000003e, socket: 41, keyctl: 250, leaned: [323, 298, 321], syslog: 103 },
+  arm64: { audit: 0xc00000b7, socket: 198, keyctl: 219, leaned: [282, 241, 280], syslog: 116 },
 };
 
 const AF_UNIX = 1;
@@ -63,7 +67,7 @@ const SOCK_CLOEXEC = 0x80000;
 
 describe.each(Object.keys(ARCHES) as SyscallArch[])('the seccomp program on %s', (arch) => {
   const program = seccompProgram(arch);
-  const { audit, socket, keyctl } = ARCHES[arch];
+  const { audit, socket, keyctl, leaned, syslog } = ARCHES[arch];
   const make = (...args: number[]) => run(program, { nr: socket, arch: audit, args });
 
   test('allows IPv4, IPv6 and netlink routing sockets, raw ones included', () => {
@@ -84,6 +88,14 @@ describe.each(Object.keys(ARCHES) as SyscallArch[])('the seccomp program on %s',
     expect(make(AF_PACKET, SOCK_RAW, 0x0300)).toBe(EPERM);
     expect(make(AF_NETLINK, SOCK_RAW, 15)).toBe(EPERM);
     expect(make(40, SOCK_STREAM, 0)).toBe(EPERM);
+  });
+
+  test('refuses what exploits of the kernel lean on: userfaultfd, perf_event_open, bpf', () => {
+    for (const nr of leaned) expect(run(program, { nr, arch: audit, args: [] })).toBe(EPERM);
+  });
+
+  test("refuses syslog, which reads the kernel's log", () => {
+    expect(run(program, { nr: syslog, arch: audit, args: [] })).toBe(EPERM);
   });
 
   test('refuses the key calls, allows the rest, and the calls of another architecture', () => {

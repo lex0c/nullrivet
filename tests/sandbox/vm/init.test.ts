@@ -44,6 +44,7 @@ const PLAN: InitPlan = {
     cwd: '/home/ana/app',
     uid: 1000,
     gid: 1001,
+    seccomp: Buffer.from('0600000000000000060000000000ff7f', 'hex'),
   },
 };
 
@@ -71,6 +72,11 @@ describe("the guest's init", () => {
     expect(() => initProgram({ ...PLAN, worker: { ...PLAN.worker, uid: -1 } })).toThrow(
       "the guest's worker cannot run as -1",
     );
+    for (const seccomp of [Buffer.alloc(0), Buffer.alloc(12), Buffer.alloc(8 * 4097)]) {
+      expect(() => initProgram({ ...PLAN, worker: { ...PLAN.worker, seccomp } })).toThrow(
+        "the guest's worker cannot run under a filter of",
+      );
+    }
   });
 
   const tools = ['as', 'ld', 'objcopy'].every(
