@@ -20,6 +20,8 @@ export interface NetworkTools {
   nft: string;
   pasta: string;
   sh: string;
+  mount: string;
+  mkdir: string;
 }
 
 const locations = (name: string): string[] => [
@@ -60,7 +62,7 @@ const runnable = (location: string): boolean => {
 // else can write to, or why one is missing.
 export const networkTools = (): NetworkTools | string => {
   const found: Partial<NetworkTools> = {};
-  for (const name of ['unshare', 'nsenter', 'nft', 'pasta', 'sh'] as const) {
+  for (const name of ['unshare', 'nsenter', 'nft', 'pasta', 'sh', 'mount', 'mkdir'] as const) {
     // pasta is passt run under the name pasta, often a link to it: the name chooses its mode, so
     // it is run by the name checked, not by the file the link leads to.
     const path = locations(name).find(runnable);
@@ -84,6 +86,45 @@ export const inNewNamespaces = (tools: NetworkTools, command: readonly string[])
   '--',
   ...command,
 ];
+
+// The script that mounts a tmpfs of a size on a directory, with the directories an overlay writes
+// to in it, then runs the command; its paths and size come as arguments, never in its text.
+const TMPFS_THEN_COMMAND =
+  '"$1" -t tmpfs -o "size=$4,mode=0700" nullrivet "$3" && "$2" "$3/upper" "$3/work" && shift 4 && exec "$@"';
+
+// As inNewNamespaces, in a mount namespace of its own as well, where a tmpfs of `bytes` is mounted
+// on the host's `directory` before the command runs, holding the `upper` and `work` directories of
+// an overlay. What is written there is memory of that size alone, and the host's view of the
+// directory stays empty. The command keeps the process: it is the one the namespaces are of.
+export const inNewNamespacesWithTmpfs = (
+  tools: NetworkTools,
+  tmpfs: { directory: string; bytes: number },
+  command: readonly string[],
+): string[] => {
+  // A tmpfs of size 0 has no limit.
+  if (!Number.isSafeInteger(tmpfs.bytes) || tmpfs.bytes < 1024 * 1024) {
+    throw new Error(`a tmpfs for the sandbox cannot be ${tmpfs.bytes} bytes`);
+  }
+  return [
+    tools.unshare,
+    '--user',
+    '--map-root-user',
+    '--net',
+    '--mount',
+    '--propagation',
+    'private',
+    '--',
+    tools.sh,
+    '-c',
+    TMPFS_THEN_COMMAND,
+    'sh',
+    tools.mount,
+    tools.mkdir,
+    tmpfs.directory,
+    String(tmpfs.bytes),
+    ...command,
+  ];
+};
 
 // The user and network namespaces a sandbox's network is configured in, held open by this process
 // for as long as the network lives. A helper enters them by these descriptors, which name the same

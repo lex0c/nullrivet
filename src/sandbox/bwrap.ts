@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import type { JobSession } from '../tools/jobs.ts';
 import { isWithinDirectory } from '../tools/paths.ts';
 import type { NetworkTools } from './network/namespace.ts';
-import { inNewNamespaces } from './network/namespace.ts';
+import { inNewNamespacesWithTmpfs } from './network/namespace.ts';
 import { HOST_TO_WORKER_FD, WORKER_TO_HOST_FD } from './protocol.ts';
 import { type SyscallArch, sandboxArch, seccompProgram } from './seccomp.ts';
 import { gateDescriptors, type WorkerLaunch } from './worker-backend.ts';
@@ -16,8 +16,14 @@ type Env = Record<string, string | undefined>;
 // A fixed list: the host's PATH may hold relative entries, which inside the sandbox would resolve
 // against the project and run a program planted there.
 const SANDBOX_PATH = '/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin';
-const TMP_BYTES = 1024 * 1024 * 1024;
-const HOME_BYTES = 256 * 1024 * 1024;
+export const TMP_BYTES = 1024 * 1024 * 1024;
+export const HOME_BYTES = 256 * 1024 * 1024;
+
+// The security profile's writes to the project, a quarter of the sandbox's memory limit, in whole
+// MiB: memory of that limit, which they would otherwise take past it, for the kernel to end the
+// worker or QEMU.
+export const projectWritesBytes = (memoryBytes: number): number =>
+  Math.floor(memoryBytes / 4 / (1024 * 1024)) * 1024 * 1024;
 export const ROOT_LINKS = ['/bin', '/sbin', '/lib', '/lib64', '/lib32'];
 export const ETC_FILES = ['/etc/ld.so.cache', '/etc/alternatives'];
 // Kernel keyring listings; the keys themselves are out of reach through the seccomp program.
@@ -364,6 +370,10 @@ export interface SecurityNetwork {
   tools: NetworkTools;
   // The host's directory that holds the file `hosts`.
   hostsDirectory: string;
+  // The host's directory the project's writes go to, over which the launcher mounts a tmpfs of
+  // `bytes` in a mount namespace of its own: Bubblewrap mounts its own tmpfs at the kernel's
+  // default size, half the memory, and takes no size for an overlay's.
+  writes: { directory: string; bytes: number };
   // With an evidence log: the worker hashes what each command writes, for the log.
   hashOutputs?: boolean;
   // A virtual machine runs in the worker's place: its command, the files bound read-only for it,
@@ -379,7 +389,18 @@ export interface SecurityNetwork {
 // discarded at exit, and the network of user and network namespaces the host makes and configures
 // from outside. Bubblewrap reports itself and waits on its gate until the network is in place.
 export const securityLaunch = (options: LaunchOptions, network: SecurityNetwork): WorkerLaunch =>
-  launch(options, ['--overlay-src', options.root, '--tmp-overlay', options.root], network);
+  launch(
+    options,
+    [
+      '--overlay-src',
+      options.root,
+      '--overlay',
+      join(network.writes.directory, 'upper'),
+      join(network.writes.directory, 'work'),
+      options.root,
+    ],
+    network,
+  );
 
 const launch = (
   options: LaunchOptions,
@@ -474,7 +495,10 @@ const launch = (
   ];
   const command = [options.host.bwrap, ...args, '--', ...(network?.vm?.command ?? worker.command)];
   return {
-    command: network === undefined ? command : inNewNamespaces(network.tools, command),
+    command:
+      network === undefined
+        ? command
+        : inNewNamespacesWithTmpfs(network.tools, network.writes, command),
     env,
     inputs: [...inputs, seccompProgram(options.host.arch)],
     ...(network === undefined ? {} : { gate: true }),

@@ -597,8 +597,13 @@ reviews and applies while it goes on. `--apply` is a usage error there.
   comes while the sandbox stops for an application, the application does not start, and if it
   comes once it ran, the session waits for it and reports it on stderr.
 
-`security` uses the same overlay with its upper layer kept in memory (`--tmp-overlay`): its writes
-are not meant to be applied anywhere, and they are discarded at exit. What outlasts the session is
+`security` uses the same overlay with its upper layer kept in memory: its writes are not meant to be
+applied anywhere, and they are discarded at exit. The memory is a tmpfs of a quarter of the
+sandbox's memory limit, which the launcher mounts on a directory of the session's, in a mount
+namespace of its own, before Bubblewrap starts: Bubblewrap's `--tmp-overlay` writes to the tmpfs of
+its root, which it mounts at the kernel's default size, half the memory, and takes no size for. The
+host sees the directory empty. A command that fills it is told there is no room, as for `/tmp`,
+rather than taking the sandbox past its limit, where the kernel would end the worker or QEMU. What outlasts the session is
 the evidence log, when the engagement file enables it.
 
 ## Network scope
@@ -1354,10 +1359,13 @@ takes to the namespace's loopback.
 
 ### Resources
 
-The guest's memory is the scope's limit less 512 MiB for QEMU, up to 4 GiB, with up to four
-processors; a limit that leaves the guest less than 256 MiB stops the start. QEMU's memory, the
-guest's included, counts in the scope. The guest's processes
-are not tasks of the host: they are bounded by its memory and processors. Measured: the worker ready
+The guest's memory is the scope's limit less 512 MiB for QEMU and the sandbox's storage, its
+`/tmp` of 1 GiB, its home of 256 MiB and its project's writes of a quarter of the limit, up to
+4 GiB, with up to four processors; a limit that leaves the guest less than 256 MiB stops the start.
+QEMU's memory, the guest's included, counts in the scope, and so does the storage, which the guest
+reaches as exports: a guest that used all of its memory and filled it would otherwise take the
+scope past its limit, for the kernel to end QEMU. On a host of 16 GiB the guest has 4 GiB, and on
+one of 8 GiB about 2.7 GiB. The guest's processes are not tasks of the host: they are bounded by its memory and processors. Measured: the worker ready
 about 1.3 s after QEMU starts; QEMU's resident memory about 215 MiB with a guest of 512 MiB.
 
 ### Requirements
@@ -1474,9 +1482,9 @@ hard alike.
   runs more. It found the close of a session whose worker was lost reported the jobs as not
   stopped, when they had ended with the sandbox; a lost worker's jobs are no longer a failure of
   the close.
-- A command that fills `/tmp` (1 GiB) or the home (256 MiB) is told there is no room, in the
-  sandbox and in the guest, and the sandbox goes on. The project's overlay is a tmpfs of the
-  kernel's default size, half the memory.
+- A command that fills `/tmp` (1 GiB), the home (256 MiB) or the project's writes (a quarter of
+  the memory limit) is told there is no room, and the sandbox goes on. Tested in the sandbox and in
+  the guest, where the project's free space is that quarter, to a block of 9p.
 - Timeouts and aborts reach the worker as `tool.cancel`, and the worker signals the command's
   process group inside the namespace, as `src/tools/process.ts` does today.
 - `/clear` keeps the sandbox, as it keeps background jobs; exit destroys it.
@@ -1484,9 +1492,9 @@ hard alike.
 ## Platforms
 
 - **Linux:** Bubblewrap 0.8.0 or later, for `--disable-userns`, and 0.10.0 or later for the
-  overlays the `workspace` and `security` profiles mount (`--overlay-src`, with `--overlay` and
-  `--tmp-overlay`), unprivileged user namespaces enabled, and for `security` nftables, passt, a
-  kernel with `meta time` and the user's service manager. Some distributions restrict
+  overlays the `workspace` and `security` profiles mount (`--overlay-src` with `--overlay`),
+  unprivileged user namespaces enabled, and for `security` nftables, passt, `mount` and `mkdir` in
+  a system directory, a kernel with `meta time` and the user's service manager. Some distributions restrict
   unprivileged user namespaces through AppArmor; the check at start says which requirement is
   missing.
 - Bubblewrap sets the boundary up from outside it, with the user's access, so it is never looked

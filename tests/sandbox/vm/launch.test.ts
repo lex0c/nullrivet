@@ -4,16 +4,20 @@ import { guestHost, guestResources } from '../../../src/sandbox/vm/launch.ts';
 const MiB = 1024 * 1024;
 
 describe("the guest's resources", () => {
-  test("take the sandbox's memory less QEMU's, up to 4 GiB, and up to four processors", () => {
-    expect(guestResources(1024 * MiB, 2)).toEqual({ memoryMiB: 512, cpus: 2 });
+  // The sandbox's /tmp of 1024 MiB, home of 256 MiB and project's writes of a quarter of the limit
+  // are memory of the same limit.
+  test("take the sandbox's memory less QEMU's and its storage, up to 4 GiB, and up to four processors", () => {
+    expect(guestResources(3072 * MiB, 2)).toEqual({ memoryMiB: 512, cpus: 2 });
     expect(guestResources(64 * 1024 * MiB, 32)).toEqual({ memoryMiB: 4096, cpus: 4 });
-    expect(guestResources(768 * MiB, 1)).toEqual({ memoryMiB: 256, cpus: 1 });
+    expect(guestResources(2730 * MiB, 1)).toEqual({ memoryMiB: 256, cpus: 1 });
+    expect(guestResources(7850 * MiB, 1)).toEqual({ memoryMiB: 4096, cpus: 1 });
+    expect(guestResources(7849 * MiB, 1)).toEqual({ memoryMiB: 4095, cpus: 1 });
   });
 
-  test("refuse a sandbox whose memory holds less than QEMU's and the smallest guest", () => {
-    expect(guestResources(640 * MiB, 2)).toEqual({
+  test("refuse a sandbox whose memory holds less than QEMU's, its storage, and the smallest guest", () => {
+    expect(guestResources(2729 * MiB, 2)).toEqual({
       error:
-        "the sandbox's memory, 640 MiB, holds less than QEMU's 512 MiB and the guest's 256 MiB",
+        "the sandbox's memory, 2729 MiB, holds less than QEMU's 512 MiB, the 1962 MiB of the sandbox's /tmp, home and project's writes, and the guest's 256 MiB",
     });
   });
 });

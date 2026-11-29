@@ -22,6 +22,7 @@ import {
   atLeast,
   type LaunchOptions,
   OVERLAY_BWRAP_VERSION,
+  projectWritesBytes,
   type SandboxHost,
   securityLaunch,
 } from './bwrap.ts';
@@ -360,7 +361,12 @@ export class SecuritySession implements EngagementWindow {
       defaultLimits(),
       PASTA_LIMITS.memoryBytes + (proxied ? PROXY_PROCESS_LIMITS.memoryBytes : 0),
     );
-    if (limits.how !== 'cgroup' || limits.scope === undefined || limits.clean === undefined) {
+    if (
+      limits.how !== 'cgroup' ||
+      limits.scope === undefined ||
+      limits.clean === undefined ||
+      limits.memoryBytes === undefined
+    ) {
       return {
         error: `the security sandbox needs the limits of a cgroup: ${limits.warnings.join('; ')}`,
       };
@@ -435,6 +441,12 @@ export class SecuritySession implements EngagementWindow {
       writeFileSync(join(etc, 'hosts'), hostsFile(resolved.value), { mode: 0o644 });
     } catch (error) {
       return undo(`the hosts file of the sandbox cannot be written: ${errorMessage(error)}`);
+    }
+    const writes = join(directory.path, 'writes');
+    try {
+      mkdirSync(writes, { mode: 0o700 });
+    } catch (error) {
+      return undo(`the directory of the project's writes cannot be made: ${errorMessage(error)}`);
     }
     let guest: GuestLaunch | null = null;
     const guestWarnings: string[] = [];
@@ -581,6 +593,7 @@ export class SecuritySession implements EngagementWindow {
           securityLaunch(options.launch, {
             tools,
             hostsDirectory: etc,
+            writes: { directory: writes, bytes: projectWritesBytes(limits.memoryBytes) },
             ...(evidence === null ? {} : { hashOutputs: true }),
             ...(guest === null
               ? {}

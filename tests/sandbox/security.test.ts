@@ -16,7 +16,12 @@ import { connect, createServer, type Server } from 'node:net';
 import { networkInterfaces, release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeToolCall, type ToolExecutionContext } from '../../src/agent/tool-broker.ts';
-import { type LaunchOptions, sandboxHost, sandboxProject } from '../../src/sandbox/bwrap.ts';
+import {
+  type LaunchOptions,
+  projectWritesBytes,
+  sandboxHost,
+  sandboxProject,
+} from '../../src/sandbox/bwrap.ts';
 import { sha256 } from '../../src/sandbox/evidence.ts';
 import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
 import {
@@ -233,12 +238,14 @@ describe.if(linux && runs)('a sandbox of the security profile', () => {
     expect(session.warnings).toContain(
       `the scope authorizes addresses of this host, ${host()}: the sandbox reaches the services of this host listening there`,
     );
-    // Its directory holds the hosts file and the lock, no overlay.
+    // Its directory holds the hosts file, the lock, and where the project's writes go, which the
+    // host sees empty: they are in the launcher's mount namespace alone.
     const own = sandboxDirectories().filter((name) => name.startsWith(`nullrivet-${process.pid}-`));
     expect(own).toHaveLength(1);
-    expect(
-      readdirSync(join(process.env.XDG_RUNTIME_DIR as string, own[0] as string)).sort(),
-    ).toEqual(['etc', 'lock']);
+    const directory = join(process.env.XDG_RUNTIME_DIR as string, own[0] as string);
+    expect(readdirSync(directory).sort()).toEqual(['etc', 'lock', 'writes']);
+    await run('bash', { command: 'echo written > written.txt' });
+    expect(readdirSync(join(directory, 'writes'))).toEqual([]);
   }, 60_000);
 
   test('cannot widen, turn off or go around its network from inside', async () => {
@@ -1736,6 +1743,46 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
 
   // The sandbox's /tmp and home are memory of its own limit, of a size each: a command that fills
   // them is told there is no room, and nothing else of the sandbox ends for it.
+  // The project's writes are a tmpfs of a quarter of the sandbox's memory limit, as its cgroup holds
+  // it: filling it is told there is no room, as for /tmp.
+  const projectWrites = async (overrides: Partial<SecurityOptions>) => {
+    const { session, run } = await start(
+      { scope: { allow: [{ cidr: '198.51.100.0/24' }] } },
+      overrides,
+    );
+    const cgroup = readFileSync(`/proc/${session.pid}/cgroup`, 'utf8')
+      .trim()
+      .split('::')[1] as string;
+    const limit = Number(readFileSync(`/sys/fs/cgroup${cgroup}/memory.max`, 'utf8').trim());
+    const bytes = projectWritesBytes(limit);
+    const size = await run('bash', { command: 'df -k --output=size . | tail -1' });
+    const shown = Number(size.split('\n')[0]?.trim()) * 1024;
+    // The guest's 9p counts in blocks of its msize, 512 KiB, rounded down.
+    const block = overrides.vm === undefined ? 1 : 512 * 1024;
+    expect(shown).toBeLessThanOrEqual(bytes);
+    expect(shown).toBeGreaterThan(bytes - block);
+    return { run, bytes };
+  };
+  test("keeps the project's writes to a quarter of its memory, and tells a command that fills them there is no room", async () => {
+    const { run, bytes } = await projectWrites({});
+    const output = await run('bash', {
+      command: `fallocate -l ${bytes + 1024 * 1024} fill; echo "project $?"; rm -f fill; echo removed`,
+    });
+    expect(output).toContain('No space left on device');
+    expect(output).toContain('project 1');
+    expect(output).toContain('removed');
+    expect(
+      await run('bash', { command: 'echo still here > after.txt && cat after.txt' }),
+    ).toContain('still here');
+  }, 60_000);
+  test.if(vmTestsRun)(
+    "keeps the project's writes to a quarter of its memory in the virtual machine",
+    async () => {
+      await projectWrites({ vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } });
+    },
+    60_000,
+  );
+
   const fill = async (overrides: Partial<SecurityOptions>) => {
     const { run } = await start({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } }, overrides);
     const output = await run('bash', {

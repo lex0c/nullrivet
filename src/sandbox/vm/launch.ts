@@ -3,7 +3,15 @@ import { closeSync, constants, mkdirSync, openSync, writeFileSync } from 'node:f
 import { availableParallelism, release, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { errorMessage } from '../../errors.ts';
-import { identityFiles, type LaunchOptions, sandboxEnv, trustedExecutable } from '../bwrap.ts';
+import {
+  HOME_BYTES,
+  identityFiles,
+  type LaunchOptions,
+  projectWritesBytes,
+  sandboxEnv,
+  TMP_BYTES,
+  trustedExecutable,
+} from '../bwrap.ts';
 import type { Network } from '../network/ruleset.ts';
 import { SANDBOX_WORKER_DIR, sandboxedWorker } from '../worker-command.ts';
 import { operatorFixes, qemuProblem, qemuVersion } from './advisories.ts';
@@ -38,6 +46,11 @@ export const GUEST_FILES_DIR = '/.nullrivet-vm';
 // QEMU's own memory beside the guest's, measured at about 150 MiB, with room: the sandbox's limit
 // holds both.
 const QEMU_OVERHEAD_MIB = 512;
+// The sandbox's /tmp, home and project's writes, which the guest reaches as exports: memory of the
+// same limit, which a guest that used all of its own and filled them would otherwise take past it,
+// for the kernel to end QEMU.
+const storageMiB = (memoryBytes: number): number =>
+  (TMP_BYTES + HOME_BYTES + projectWritesBytes(memoryBytes)) / 1024 / 1024;
 const MIN_GUEST_MIB = 256;
 const MAX_GUEST_MIB = 4096;
 const MAX_GUEST_CPUS = 4;
@@ -118,10 +131,11 @@ export const guestResources = (
   memoryBytes: number,
   cpus: number = availableParallelism(),
 ): { memoryMiB: number; cpus: number } | { error: string } => {
-  const left = Math.floor(memoryBytes / 1024 / 1024) - QEMU_OVERHEAD_MIB;
+  const storage = storageMiB(memoryBytes);
+  const left = Math.floor(memoryBytes / 1024 / 1024) - QEMU_OVERHEAD_MIB - storage;
   if (left < MIN_GUEST_MIB) {
     return {
-      error: `the sandbox's memory, ${Math.floor(memoryBytes / 1024 / 1024)} MiB, holds less than QEMU's ${QEMU_OVERHEAD_MIB} MiB and the guest's ${MIN_GUEST_MIB} MiB`,
+      error: `the sandbox's memory, ${Math.floor(memoryBytes / 1024 / 1024)} MiB, holds less than QEMU's ${QEMU_OVERHEAD_MIB} MiB, the ${storage} MiB of the sandbox's /tmp, home and project's writes, and the guest's ${MIN_GUEST_MIB} MiB`,
     };
   }
   return {

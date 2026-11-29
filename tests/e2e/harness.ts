@@ -19,9 +19,23 @@ export const cliShellCommand = (args: readonly string[]): string =>
 
 // Runs a command in a pseudo-terminal through Python's pty module, which behaves the same on Linux
 // and macOS, unlike script(1). It forwards its stdin to the terminal and exits with the command's
-// status.
-const PTY_RUNNER =
-  'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))';
+// status. When its stdin is a pipe or a socket, as a test that types into the terminal gives it,
+// the end of it means the test closed it or was killed: the runner exits at once and the terminal
+// hangs up, which ends the command as a closed window does. pty.spawn alone stops reading its input
+// once it ends and the command's output once it cannot write it, then waits on nothing for good: a
+// command left waiting for input outlived the test that started it. An input of /dev/null ends at
+// once and means nothing of the kind.
+const PTY_RUNNER = [
+  'import os, pty, stat, sys',
+  'mode = os.fstat(0).st_mode',
+  'driven = stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)',
+  'def read(fd):',
+  '    data = os.read(fd, 1024)',
+  '    if not data and driven:',
+  '        sys.exit(129)',
+  '    return data',
+  'sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:], stdin_read=read)))',
+].join('\n');
 
 // The pseudo-terminal starts without a size, so the command runs after stty gives it a common one
 // and the interface lays out as it would in a real terminal.

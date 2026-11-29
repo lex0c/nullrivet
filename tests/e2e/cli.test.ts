@@ -460,6 +460,42 @@ describe('terminal', () => {
     30_000,
   );
 
+  test.skipIf(Bun.which('python3') === null || process.platform !== 'linux')(
+    'a session in a terminal ends once whoever drives the terminal is gone',
+    async () => {
+      const child = Bun.spawn(inTerminal(cliCommand([])), {
+        env: { ...cliEnv(server), TERM: 'xterm-256color' },
+        cwd: tempDir(),
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      await Bun.sleep(1_500);
+      // The session, the terminal runner's child.
+      const session = readdirSync('/proc')
+        .filter((name) => /^\d+$/.test(name))
+        .find((name) => {
+          try {
+            return (
+              /^PPid:\s+(\d+)$/m.exec(readFileSync(`/proc/${name}/status`, 'utf8'))?.[1] ===
+              String(child.pid)
+            );
+          } catch {
+            // A process that ended while it was read.
+            return false;
+          }
+        });
+      expect(session).toBeDefined();
+      // As when the test driving it is killed: its end of the terminal's input closes.
+      child.stdin.end();
+      await Promise.all([new Response(child.stdout).text(), child.exited]);
+      const deadline = Date.now() + 5_000;
+      while (existsSync(`/proc/${session}`) && Date.now() < deadline) await Bun.sleep(50);
+      expect(existsSync(`/proc/${session}`)).toBe(false);
+    },
+    30_000,
+  );
+
   test.skipIf(Bun.which('python3') === null)(
     'Ctrl+C twice on an idle session exits with code 0',
     async () => {
