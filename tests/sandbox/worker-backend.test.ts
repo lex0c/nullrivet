@@ -297,6 +297,28 @@ describe.if(linux)('WorkerBackend with a worker that breaks the protocol', () =>
     );
   });
 
+  test('a call that runs past its time limit is cancelled, and loses the backend when that goes unanswered', async () => {
+    const backend = track(
+      await WorkerBackend.start({
+        launch: {
+          command: [process.execPath, '--no-env-file', '--config=/dev/null', FAKE_WORKER],
+          env: env({ FAKE_SCENARIO: 'ignore-cancel', FAKE_TOOLS: 'bash' }),
+        },
+        tools: ['bash'],
+        cancelGraceMs: 200,
+      }),
+    );
+    const started = Date.now();
+    await expect(
+      backend.execute(tool('bash'), { command: 'sleep 1', timeout_ms: 100 }, context()),
+    ).rejects.toThrow(
+      'bash did not return within 200 ms of its cancellation, past its time limit of 100 ms',
+    );
+    // Its limit, the grace a command killed at it takes, then the grace of its cancellation.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(500);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   test('a call whose cancellation goes unanswered loses the backend after the grace', async () => {
     const backend = track(await fakeWorker('ignore-cancel', { cancelGraceMs: 200 }));
     const controller = new AbortController();

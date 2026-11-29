@@ -2009,13 +2009,14 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
     await fill({}, ['tmp', 'home']);
   }, 60_000);
   // In the guest, the home is an export of the sandbox's tmpfs: what the writer is told once it is
-  // full is QEMU's 9p server's and the guest kernel's to say. QEMU 11.1.2 says there is no room; on
-  // the CI's, the writer got no answer within 50 seconds, which a server that reports a write of
-  // nothing, and a client that sends it again, would make. What must hold is the sandbox's: the
-  // home takes no more than its size, the writer ends, at its time limit if not told, and the
-  // guest goes on. What the writer got is printed.
+  // full is QEMU's 9p server's and the guest kernel's to say. QEMU 11.1.2 says there is no room. On
+  // the CI's kernel and QEMU, the writer is stuck in the guest's kernel, past SIGKILL, and with it
+  // every request of the guest's 9p, the worker's own: the call never returned, until the host's
+  // limit of a call was made for it. What must hold is the sandbox's: the home takes no more than
+  // its size and the guest goes on, or, where its 9p is stuck, the host ends the call at its limit
+  // and loses the sandbox, rather than wait on it for ever. What happened is printed.
   test.if(vmTestsRun)(
-    'a command that fills its home in the virtual machine is held to its size, and the guest goes on',
+    'a command that fills its home in the virtual machine is held to its size, and never holds the session',
     async () => {
       const { run } = await start(
         { scope: { allow: [{ cidr: '198.51.100.0/24' }] } },
@@ -2024,13 +2025,17 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
       const filled = await run('bash', {
         command: [
           's=$(date +%s%N)',
-          'timeout -k 5 30 dd if=/dev/zero of="$HOME/fill" bs=4M count=75 2>&1 | tail -1',
+          'timeout -k 5 20 dd if=/dev/zero of="$HOME/fill" bs=4M count=75 2>&1 | tail -1',
           'status=${PIPESTATUS[0]}',
           'echo "home $status $(du -k "$HOME/fill" | cut -f1)KiB $(( ($(date +%s%N) - s) / 1000000 ))ms"',
         ].join('; '),
-        timeout_ms: 50_000,
+        timeout_ms: 40_000,
       });
       console.log(`the guest's home filled: ${JSON.stringify(filled)}`);
+      if (filled.includes('the tool sandbox stopped')) {
+        expect(filled).toContain('past its time limit of 40 s');
+        return;
+      }
       const [, status, kib] = /^home (\d+) (\d+)KiB \d+ms$/m.exec(filled) ?? [];
       // No room, or ended at its limit, never a whole write past the home's size.
       expect(['1', '124', '137']).toContain(status ?? '');
@@ -2039,7 +2044,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
         await run('bash', {
           command:
             'rm -f "$HOME/fill" && dd if=/dev/zero of="$HOME/again" bs=4M count=25 2>/dev/null && echo written',
-          timeout_ms: 50_000,
+          timeout_ms: 40_000,
         }),
       ).toContain('written');
     },

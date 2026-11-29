@@ -4,6 +4,11 @@ import { BackendLostError, type ToolBackend } from '../agent/tool-broker.ts';
 import { BoundedCapture } from '../context/bounded-capture.ts';
 import { errorMessage } from '../errors.ts';
 import { terminalText } from '../sanitize/display.ts';
+import {
+  BASH_DEFAULT_TIMEOUT_MS,
+  BASH_MAX_TIMEOUT_MS,
+  BASH_MIN_TIMEOUT_MS,
+} from '../tools/bash.ts';
 import { KILL_GRACE_MS, trackProcessGroup } from '../tools/process.ts';
 import { type Tool, type ToolContext, type ToolResult, toolError } from '../tools/types.ts';
 import { JobProjection } from './job-projection.ts';
@@ -96,6 +101,20 @@ interface PendingCall {
 }
 
 const seconds = (ms: number): string => (ms < 1000 ? `${ms} ms` : `${Math.round(ms / 1000)} s`);
+
+// The longest a call may run in the worker before the host takes it as cancelled: a bash call's
+// time limit, from its input as the bash tool reads it, and for any other tool the longest a bash
+// call may be given, since the host can read no limit of theirs.
+const callLimitMs = (tool: Tool, input: Record<string, unknown>): number => {
+  if (tool.name !== 'bash') return BASH_MAX_TIMEOUT_MS;
+  const asked = input.timeout_ms;
+  return typeof asked === 'number' &&
+    Number.isInteger(asked) &&
+    asked >= BASH_MIN_TIMEOUT_MS &&
+    asked <= BASH_MAX_TIMEOUT_MS
+    ? asked
+    : BASH_DEFAULT_TIMEOUT_MS;
+};
 
 // Values from the worker named in the reason of a loss, which reaches the model in every refused
 // call and the interface, are cut: a line can be megabytes long.
@@ -378,19 +397,30 @@ export class WorkerBackend implements ToolBackend {
     }
     return new Promise((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const onAbort = (): void => {
+      const cancel = (why: string): void => {
+        if (timer !== undefined) return;
         this.send({ type: 'tool.cancel', id });
         timer = setTimeout(
           () =>
             this.lose(
-              `${tool.name} did not return within ${seconds(this.cancelGraceMs)} of its cancellation`,
+              `${tool.name} did not return within ${seconds(this.cancelGraceMs)} of its cancellation${why}`,
             ),
           this.cancelGraceMs,
         );
       };
+      const onAbort = (): void => cancel('');
+      // The worker ends a call at its time limit and returns within the grace. One that does not,
+      // as when a process stuck in the kernel holds what the worker needs, is cancelled then, and
+      // loses the worker when that goes unanswered too: the host never waits on a call for ever.
+      const limit = callLimitMs(tool, input);
+      const watchdog = setTimeout(
+        () => cancel(`, past its time limit of ${seconds(limit)}`),
+        limit + this.cancelGraceMs,
+      );
       const cleanup = (): void => {
         context.signal.removeEventListener('abort', onAbort);
         clearTimeout(timer);
+        clearTimeout(watchdog);
       };
       this.pending.set(id, { resolve, reject, cleanup });
       this.toWorker.write(line);

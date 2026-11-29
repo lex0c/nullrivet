@@ -204,6 +204,13 @@ type WorkerToHost =
   The turn ends with an error after the batch, and a subagent's report says `sandbox_lost`. A tool
   that fails, times out or rejects its arguments is a result, and changes nothing in the
   backend's state.
+- **A call's time.** The worker ends a call at its time limit and returns within the grace a
+  killed command takes. One that does not, as when a process stuck in the kernel holds what the
+  worker needs, is cancelled by the host at its limit and that grace, and loses the worker when the
+  cancellation goes unanswered too: the host never waits on a call for ever. A bash call's limit is
+  its own; any other tool's, the longest a bash call may be given, since the host reads no limit of
+  theirs. Found on the CI, where a guest's command filling a 9p export left the writer stuck in the
+  guest's kernel past SIGKILL, and with it every request of the guest's 9p, the worker's own.
 - **Signals.** Commands run as the same user and can see the worker by name: `pkill bun`, meant
   for a dev server, reaches it too. The host never signals the worker, so the worker ignores
   SIGINT, SIGTERM, SIGHUP and SIGQUIT. SIGKILL cannot be ignored: a command that sends it ends the
@@ -1550,8 +1557,9 @@ hard alike.
   exports of the same tmpfs mounts, held to the same sizes: the project's free space there is that
   quarter, to a block of 9p, and a home filled takes no more than its 256 MiB, after which the
   guest goes on. What the writer is told once one is full is QEMU's 9p server's and the guest
-  kernel's to say: QEMU 11.1.2 says there is no room; with the CI's, the writer got no answer and
-  ended at its time limit.
+  kernel's to say: QEMU 11.1.2 says there is no room. With the CI's kernel and QEMU, the writer is
+  stuck in the guest's kernel past SIGKILL, and with it every request of the guest's 9p: the host
+  ends the call at its limit and loses the sandbox, which leaves nothing, rather than wait.
 - Timeouts and aborts reach the worker as `tool.cancel`, and the worker signals the command's
   process group inside the namespace, as `src/tools/process.ts` does today.
 - `/clear` keeps the sandbox, as it keeps background jobs; exit destroys it.

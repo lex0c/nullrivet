@@ -10,7 +10,7 @@ import { type Tool, type ToolResult, toolError } from './types.ts';
 
 export const BASH_DEFAULT_TIMEOUT_MS = 120_000;
 export const BASH_MAX_TIMEOUT_MS = 600_000;
-const BASH_MIN_TIMEOUT_MS = 100;
+export const BASH_MIN_TIMEOUT_MS = 100;
 // Size of each stream after reduction, which is what reaches the model.
 const MODEL_OUTPUT_BYTES = 16 * 1024;
 
