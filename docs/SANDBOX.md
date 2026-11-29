@@ -752,13 +752,18 @@ would under a rule that accepts established connections.
   which pasta or the host's buffers hold, may still reach the target. Tested: every byte a
   connection wrote and the target received was written before the end, and no datagram of a
   flow opened before the end came in after it.
-- The rest follows as soon as the host sees the end, within a second: the network closes for
-  good (the closing table and pasta's end), the calls of tools that start commands are
-  cancelled, and the jobs stopped, confirmed by the worker, which first waits for the jobs whose
-  start it received before the stop; a worker that does not confirm within fifteen seconds is
-  lost, with its jobs. The operator is told when it happens, and the model with its next
-  request. From then on the session holds it as
-  ended, even if the clock goes back. The broker refuses `bash` and `bash_background` outside
+- The rest follows as soon as the host sees the end, by its watch within a second or by a call
+  before it: the network closes for good (the closing table and pasta's end), the calls of tools
+  that start commands are cancelled, and the jobs stopped, confirmed by the worker, which first
+  waits for the jobs whose start it received before the stop; a worker that does not confirm
+  within fifteen seconds is lost, with its jobs. The operator is told when it happens, and the
+  model with its next request. From then on the session holds it as ended, even if the clock goes
+  back: an end seen is one for good. Tested with the session's clock moved, in a window the
+  kernel's is inside: a jump past the end during a command stops it, and the clock's return opens
+  nothing again, commands, jobs, refreshes or the network; a window the clock reaches opens, and
+  ends when it passes. The test found the end seen by a call and not yet by the watch undone by a
+  clock that went back within the second, as one set ahead and then corrected: the first sight of
+  the end now ends the window. The broker refuses `bash` and `bash_background` outside
   the window, before any backend, for subagents too; glob, grep and git run fixed programs (git
   with every program a repository configures disabled) and stay available, as do reading,
   writing and `bash_jobs`. A process a command left behind loses the network with the rest: tested

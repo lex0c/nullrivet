@@ -662,11 +662,24 @@ export class SecuritySession implements EngagementWindow {
       case 'before':
         return `the engagement window opens at ${iso((window as { from: Date }).from)}`;
       case 'after':
-        // The watch ends it within a second; until then commands are refused all the same.
+        this.endOnce();
         return `the engagement window ended at ${iso((window as { until: Date }).until)}`;
       default:
         return null;
     }
+  }
+
+  // Ends the window the first time it is seen past its end, by a call or by the watch: an end told
+  // is one for good, which a clock that goes back after, as a clock set ahead and then corrected,
+  // does not open again. The watch alone would see it within a second, when the clock may be back.
+  private endOnce(): void {
+    if (this.closing !== null || this.ending.signal.aborted) return;
+    void this.end().catch((error: unknown) =>
+      this.options.notice(
+        'warning',
+        `the end of the engagement window failed: ${errorMessage(error)}`,
+      ),
+    );
   }
 
   // Resolves the names again and puts the new scope in force, then its hosts file. Refreshes run
@@ -958,14 +971,7 @@ export class SecuritySession implements EngagementWindow {
 
   private tick(): void {
     if (this.closing !== null) return;
-    if (!this.ending.signal.aborted && windowState(this.engagement, this.now()) === 'after') {
-      void this.end().catch((error: unknown) =>
-        this.options.notice(
-          'warning',
-          `the end of the engagement window failed: ${errorMessage(error)}`,
-        ),
-      );
-    }
+    if (windowState(this.engagement, this.now()) === 'after') this.endOnce();
     const failure = this.control.failure();
     if (failure !== null && !this.reportedFailure && !this.ending.signal.aborted) {
       this.reportedFailure = true;

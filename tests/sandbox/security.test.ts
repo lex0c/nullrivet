@@ -353,6 +353,85 @@ describe.if(linux && runs)('a sandbox of the security profile', () => {
     ).toBe('');
   }, 60_000);
 
+  // The session's own clock moved by the test, in a window the kernel's clock is well inside, which
+  // the ruleset's times are read by: what follows the session's clock is under test.
+  const clockedWindow = () => {
+    const real = Math.ceil(Date.now() / 1000) * 1000;
+    return {
+      real,
+      window: {
+        from: new Date(real - 3_600_000).toISOString(),
+        until: new Date(real + 3_600_000).toISOString(),
+      },
+    };
+  };
+  const endedRefusal = (until: string) =>
+    `error [engagement.window]: bash was not executed: the engagement window ended at ${until}`;
+
+  test('ends its window when the clock jumps past it, and keeps it ended when the clock goes back', async () => {
+    const ok = await listening();
+    const { real, window } = clockedWindow();
+    let clock = real;
+    const { session, notices, run } = await start(
+      { scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] }, window },
+      { now: () => new Date(clock) },
+    );
+    const reach = `(exec 3<>/dev/tcp/${host()}/${ok}; echo hi >&3; head -c 2 <&3; echo)`;
+    expect(await run('bash', { command: reach })).toContain('ok');
+    // Past the end during a command: the command is stopped as at the end, within the watch's tick.
+    const running = run('bash', { command: 'sleep 30; echo finished' });
+    await Bun.sleep(300);
+    clock = new Date(window.until).getTime() + 1_000;
+    const jumped = Date.now();
+    expect(await running).not.toContain('finished');
+    expect(Date.now() - jumped).toBeLessThan(5_000);
+    const deadline = Date.now() + 15_000;
+    while (!notices.some((notice) => notice.includes('ended')) && Date.now() < deadline) {
+      await Bun.sleep(50);
+    }
+    expect(notices.join('\n')).toContain(`info: The engagement window ended at ${window.until}`);
+    // Back inside the window, where it was at the start: the end stays.
+    clock = real;
+    await Bun.sleep(1_500);
+    expect(await run('bash', { command: 'echo again' })).toStartWith(endedRefusal(window.until));
+    expect(await run('bash_background', { command: 'sleep 1' })).toContain(
+      `the engagement window ended at ${window.until}`,
+    );
+    expect(await session.refresh()).toEqual({
+      error: `the engagement window ended at ${window.until}`,
+    });
+    expect(session.scope().at(-1)).toBe(
+      `None of it is in force: the engagement window ended at ${window.until}.`,
+    );
+    expect(await ruleset(session)).toContain('table inet nullrivet_closed');
+    expect(await run('read_file', { path: join(project, 'notes.txt') })).toContain('project notes');
+    // Once, for the jump past the end; the clock's return tells nothing more.
+    expect(notices.filter((notice) => notice.includes('The engagement window ended'))).toHaveLength(
+      1,
+    );
+  }, 60_000);
+
+  test('opens its window when the clock reaches it, and ends it when the clock passes it', async () => {
+    const ok = await listening();
+    const { real, window } = clockedWindow();
+    let clock = new Date(window.from).getTime() - 600_000;
+    const { run } = await start(
+      { scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] }, window },
+      { now: () => new Date(clock) },
+    );
+    const reach = `(exec 3<>/dev/tcp/${host()}/${ok}; echo hi >&3; head -c 2 <&3; echo)`;
+    expect(await run('bash', { command: reach })).toStartWith(
+      `error [engagement.window]: bash was not executed: the engagement window opens at ${window.from}`,
+    );
+    clock = real;
+    expect(await run('bash', { command: reach })).toContain('ok');
+    clock = new Date(window.until).getTime() + 1_000;
+    expect(await run('bash', { command: reach })).toStartWith(endedRefusal(window.until));
+    clock = new Date(window.from).getTime() - 600_000;
+    await Bun.sleep(1_500);
+    expect(await run('bash', { command: reach })).toStartWith(endedRefusal(window.until));
+  }, 60_000);
+
   test('leaves no way out after the end: to a process left behind, a refresh racing it, a helper hanging', async () => {
     const tools = networkTools() as NetworkTools;
     // An nft that hangs on the table that closes the network.
