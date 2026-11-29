@@ -1591,6 +1591,18 @@ probe changes nothing should one be let through. It caught `userfaultfd` open to
 guest without the filter or with user namespaces; checked to fail with the sandbox's user
 namespaces allowed, or its worker left dumpable.
 
+The parsers of what the sandbox sends, or of what may have been altered since it was written, are
+given valid inputs changed at random (`tests/sandbox/fuzz.test.ts`): the worker's messages and the
+proxy process's, the head of a request to the proxy and the first record of a tunnel, the lines of
+both streams cut anywhere, and the evidence log. Each must never throw and must refuse what it does
+not read exactly; a message it takes must be the one it takes written again; a request it takes
+holds no line break or NUL in a field, and a tunnel's server name only printable characters; lines
+are the same however the stream is cut, characters of several bytes included; and an evidence log
+changed in any way is never complete against its final hash. The seed is in each test's name;
+`NULLRIVET_TEST_FUZZ_SEED` replays one and `NULLRIVET_TEST_FUZZ_CASES` runs more. It found the
+worker's messages taking a number JSON reads as Infinity, such as `1e309`, for a protocol version
+and in a result's `meta`, where the evidence log would record it as null: both are refused.
+
 ## Decisions
 
 1. **Confirmation in `workspace`:** accepted, as the only approval. Applying the ChangeSet is

@@ -123,6 +123,23 @@ export const isTouchedPath = (path: unknown): path is string =>
   isAbsolute(path) &&
   resolve(path) === path;
 
+// Whether every number in `value` is finite. JSON reads a number too large, such as 1e309, as
+// Infinity, which it writes back as null: the worker's own JSON never holds one, and what the host
+// took would not be what it records. Walked without recursion, for a value nested as deep as its
+// size allows.
+const allFinite = (value: unknown): boolean => {
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const item = pending.pop();
+    if (typeof item === 'number') {
+      if (!Number.isFinite(item)) return false;
+    } else if (typeof item === 'object' && item !== null) {
+      for (const inner of Array.isArray(item) ? item : Object.values(item)) pending.push(inner);
+    }
+  }
+  return true;
+};
+
 const readResult = (value: unknown): ToolResult | string => {
   if (!isPlainObject(value)) return 'the result is not an object';
   if (!hasExactKeys(value, ['content', 'isError'], ['meta', 'touchedPaths', 'outputs'])) {
@@ -136,6 +153,7 @@ const readResult = (value: unknown): ToolResult | string => {
     if (Buffer.byteLength(JSON.stringify(meta), 'utf8') > MAX_META_BYTES) {
       return 'the result meta is too large';
     }
+    if (!allFinite(meta)) return 'the result meta holds a number too large for JSON';
   }
   if (touchedPaths !== undefined) {
     if (!Array.isArray(touchedPaths) || touchedPaths.length > MAX_TOUCHED_PATHS) {
@@ -391,7 +409,8 @@ export const parseWorkerMessage = (line: string): Parsed<WorkerToHost> => {
       const { protocol, tools } = value;
       if (
         !hasExactKeys(value, ['type', 'protocol', 'tools']) ||
-        typeof protocol !== 'number' ||
+        // A version is a whole number: JSON reads 1e309 as Infinity, a number of no version.
+        !isCount(protocol) ||
         !Array.isArray(tools) ||
         !tools.every((name) => typeof name === 'string')
       ) {
