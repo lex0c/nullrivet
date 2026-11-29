@@ -115,9 +115,21 @@ check('keyctl', lambda: call('keyctl', 0, -3, 0)[1])
 check('add_key', lambda: call('add_key', b'user', b'probe', None, 0, -3)[1])
 check('request_key', lambda: call('request_key', b'user', b'probe', None, 0)[1])
 check('io_uring_setup', lambda: closing('io_uring_setup', 1, buffer(120)))
-# The checks of privilege come first; past them, a filesystem of no such type, a directory that
-# is no mount point and a root that is none make each call fail without changing a mount.
-check('mount', in_child(lambda: call('mount', b'none', b'/tmp', b'nullrivet-none', 0, None)[1]))
+# A tmpfs on /tmp, in a mount namespace of the child's own when it can make one, which only a
+# process that may mount can: what it mounts then changes nothing of the sandbox's, and one mounted
+# without it is undone. A security module may refuse it first, as AppArmor does with EACCES; a type
+# of filesystem that does not exist would be refused by AppArmor with ENODEV, as if let in.
+def mounted():
+    private = call('unshare', 0x00020000)[0] >= 0
+    value, result = call('mount', b'none', b'/tmp', b'tmpfs', 0, None)
+    if value >= 0 and not private:
+        call('umount2', b'/tmp', 2)
+    return result
+
+
+check('mount', in_child(mounted))
+# The checks of privilege come first; past them, a directory that is no mount point and a root that
+# is none make each call fail without changing a mount.
 check('umount2', in_child(lambda: call('umount2', b'/usr/share', 0)[1]))
 check('pivot_root', in_child(lambda: call('pivot_root', b'/usr/share', b'/usr/share')[1]))
 check('chroot', in_child(lambda: call('chroot', b'/')[1]))

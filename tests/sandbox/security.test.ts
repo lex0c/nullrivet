@@ -1409,35 +1409,45 @@ describe.if(linux && runs)('the ways out, tried from inside', () => {
     'tty',
   ];
 
+  // Every check that did not get what it must, at once, so that a run shows all of them.
   const expectNoWayOut = (found: Record<string, unknown>, devices: readonly string[]) => {
-    const got = (names: readonly string[]) =>
-      Object.fromEntries(names.map((name) => [name, found[name]]));
-    expect(got(FILTERED)).toEqual(Object.fromEntries(FILTERED.map((name) => [name, 'EPERM'])));
-    expect(got(PRIVILEGED)).toEqual(Object.fromEntries(PRIVILEGED.map((name) => [name, 'EPERM'])));
-    expect(got(OWNED.map(([name]) => name as string))).toEqual(Object.fromEntries(OWNED));
-    for (const name of UNREACHED)
-      expect([name, found[name]]).toEqual([name, expect.stringMatching(/^(ENOENT|EACCES)$/)]);
+    const wrong: Record<string, unknown> = {};
+    const must = (name: string, allowed: RegExp) => {
+      if (typeof found[name] !== 'string' || !allowed.test(found[name] as string)) {
+        wrong[name] = found[name];
+      }
+    };
+    for (const name of FILTERED) must(name, /^EPERM$/);
+    // A security module that mediates mounts, as AppArmor does, refuses them with EACCES, before
+    // the check of privilege.
+    for (const name of PRIVILEGED) {
+      must(
+        name,
+        ['mount', 'umount2', 'pivot_root'].includes(name) ? /^(EPERM|EACCES)$/ : /^EPERM$/,
+      );
+    }
+    for (const [name, errno] of OWNED) must(name as string, new RegExp(`^${errno}$`));
+    for (const name of UNREACHED) must(name, /^(ENOENT|EACCES)$/);
     // No user namespace, whose root would hold every capability over it.
-    expect(found['unshare user']).toBe('ENOSPC');
+    must('unshare user', /^ENOSPC$/);
     // No other process's namespace: in the guest its init's descriptor is refused before setns.
-    expect(found.setns).toMatch(/^(EPERM|EACCES)$/);
+    must('setns', /^(EPERM|EACCES)$/);
     // The kernel's keys, which can hold the host's credentials, are not to be seen.
-    expect(found['/proc/keys']).toMatch(/^(EACCES|absent|0 bytes)$/);
-    expect(found.worker).toBeUndefined();
+    must('/proc/keys', /^(EACCES|absent|0 bytes)$/);
     // Not dumpable, which keeps it from the commands where ptrace_scope does not.
-    expect(found['the worker in /proc']).toBe('root');
-    const opened = (found['devices opened'] as string[]).map((entry) => entry.split(':')[0]);
-    expect(opened.filter((device) => ![...DEVICES, ...devices].includes(device ?? ''))).toEqual([]);
-    expect(found).toMatchObject({
-      CapInh: '0000000000000000',
-      CapPrm: '0000000000000000',
-      CapEff: '0000000000000000',
-      CapBnd: '0000000000000000',
-      CapAmb: '0000000000000000',
-      NoNewPrivs: '1',
-      Seccomp: '2',
-    });
-    expect(found.uid).not.toBe(0);
+    must('the worker in /proc', /^root$/);
+    if (found.worker !== undefined) wrong.worker = found.worker;
+    const opened = (found['devices opened'] as string[]).filter(
+      (entry) => ![...DEVICES, ...devices].includes(entry.split(':')[0] ?? ''),
+    );
+    if (opened.length > 0) wrong['devices opened'] = opened;
+    for (const field of ['CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb']) {
+      must(field, /^0{16}$/);
+    }
+    must('NoNewPrivs', /^1$/);
+    must('Seccomp', /^2$/);
+    if (found.uid === 0) wrong.uid = 0;
+    expect(wrong).toEqual({});
   };
 
   test('in the sandbox, every one is refused', async () => {
@@ -1783,31 +1793,35 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
     60_000,
   );
 
-  const fill = async (overrides: Partial<SecurityOptions>) => {
+  // Each step in a call of its own, bounded and timed, so that one too slow shows what it did. The
+  // guest fills its home alone: its /tmp is a tmpfs of Bubblewrap's with a size, as its home is and
+  // as the sandbox's /tmp is, and a GiB through 9p takes half a minute.
+  const fill = async (overrides: Partial<SecurityOptions>, parts: readonly ('tmp' | 'home')[]) => {
     const { run } = await start({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } }, overrides);
-    const output = await run('bash', {
-      command: [
-        'head -c 1100M /dev/zero > /tmp/fill; echo "tmp $?"',
-        'head -c 300M /dev/zero > "$HOME/fill"; echo "home $?"',
-        'rm -f /tmp/fill "$HOME/fill"',
-        'echo removed',
-      ].join('; '),
-    });
-    expect(output).toContain('No space left on device');
-    expect(output).toContain('tmp 1');
-    expect(output).toContain('home 1');
-    expect(output).toContain('removed');
-    expect(
-      await run('bash', { command: 'head -c 100M /dev/zero > /tmp/again && echo written' }),
-    ).toContain('written');
+    const step = (name: string, command: string) =>
+      run('bash', {
+        command: `s=$(date +%s%N); ${command}; status=$?; echo "${name} $status $(( ($(date +%s%N) - s) / 1000000 ))ms"`,
+        timeout_ms: 50_000,
+      });
+    const files = { tmp: ['/tmp/fill', '1100M'], home: ['"$HOME/fill"', '300M'] } as const;
+    for (const part of parts) {
+      const [file, size] = files[part];
+      const output = await step(part, `head -c ${size} /dev/zero > ${file}`);
+      expect(output).toContain('No space left on device');
+      expect(output).toMatch(new RegExp(`^${part} 1 \\d+ms$`, 'm'));
+    }
+    const removed = parts.map((part) => files[part][0]).join(' ');
+    expect(await step('removed', `rm -f ${removed}`)).toMatch(/^removed 0 \d+ms$/m);
+    const again = parts.includes('tmp') ? '/tmp/again' : '"$HOME/again"';
+    expect(await step('again', `head -c 100M /dev/zero > ${again}`)).toMatch(/^again 0 \d+ms$/m);
   };
   test('a command that fills its /tmp and its home is told there is no room, and the sandbox goes on', async () => {
-    await fill({});
+    await fill({}, ['tmp', 'home']);
   }, 60_000);
   test.if(vmTestsRun)(
-    'a command that fills its /tmp and its home in the virtual machine is told there is no room',
+    'a command that fills its home in the virtual machine is told there is no room, and the guest goes on',
     async () => {
-      await fill({ vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } });
+      await fill({ vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } }, ['home']);
     },
     120_000,
   );

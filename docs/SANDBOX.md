@@ -1594,8 +1594,12 @@ families the program denies and raw sockets; the worker's memory by `process_vm_
 controlling terminal, whose input `TIOCSTI` would write to; `/proc/kcore`, `/proc/sysrq-trigger`,
 `core_pattern`, `modprobe`, `uevent_helper`, a cgroup's processes, `/dev/mem` and the protocol's
 ports; making a device; the devices a command can open; the capability sets, `no_new_privs` and the
-filter. Each call is given arguments that make it fail past its check of privilege, so that the
-probe changes nothing should one be let through. It caught `userfaultfd` open to the sandbox, and a
+filter. Each call is given arguments that make it fail past its check of privilege, or runs where
+what it would change is its own, a mount in a mount namespace of the probe's, so that the probe
+changes nothing should one be let through. A security module that mediates mounts, as AppArmor does
+on Ubuntu, refuses them first, with EACCES, and checks a type of filesystem before the privilege: a
+type that does not exist gets ENODEV there, which the probe would take for a call let in. Every
+check that did not get what it must is reported at once. It caught `userfaultfd` open to the sandbox, and a
 guest without the filter or with user namespaces; checked to fail with the sandbox's user
 namespaces allowed, or its worker left dumpable.
 
