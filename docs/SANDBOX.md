@@ -1334,6 +1334,29 @@ says so with `--vm-qemu-fixed <id>`, which the start states and the evidence rec
 writing, Debian's trixie (10.0.13) is listed vulnerable, its forky (11.1.3) fixed, and Ubuntu's
 packages not yet evaluated.
 
+The advisories of the programs the sandbox trusts are read every week by a workflow of the CI
+(`scripts/advisories.ts`, `bun run advisories` by hand), as OSV.dev has them for Debian, which
+tracks each upstream CVE: QEMU's that name the devices and interfaces the guest reaches (its
+machine, 9p, the serial ports, the network device, the user networking, KVM's interface, the
+debug-exit device), and every one of libslirp, Bubblewrap and passt. Those reviewed are listed in
+`scripts/advisories.json` with their verdict; one that is not fails the run until it is reviewed
+and, where it calls for it, the start's checks changed. Reviewed from 2026 when it was set up:
+
+- QEMU: CVE-2026-93834, checked at the start as above. CVE-2026-81627, the VAPIC of a Q35/KVM
+  machine, which lets a privileged guest write into SMRAM, fixed in 11.1.2, and CVE-2026-135813, a
+  privileged guest reading QEMU's memory, fixed in 11.1.0: both below the release the start
+  requires, though not checked for an older build the operator says holds the 9p fix.
+  CVE-2026-0665, Xen's hypercalls, which the guest's machine does not enable.
+- libslirp: CVE-2026-120830, an ICMP error that leaks QEMU's heap to the guest, CVE-2026-120831, a
+  burst of traffic that ends QEMU, and CVE-2026-115449, ICMP echo leaking the host's address where
+  no ICMP socket opens, all fixed in 4.9.7; CVE-2026-9539, TCP urgent data, fixed in 4.9.2. The
+  start does not check libslirp's release. CVE-2026-95508 and CVE-2026-95507 need an interface MTU
+  smaller than the default or TFTP, which the guest's network does not have.
+- Bubblewrap: CVE-2026-87766, before 0.12.0, which follows a symbolic link of a parent onto the
+  host when it makes a path under the new root: every path the profiles make lies in Bubblewrap's
+  own tmpfs mounts, none under a bind of a directory the sandbox or a project can change.
+  CVE-2026-41163, setuid installations alone.
+
 
 ### Transport
 
@@ -1510,8 +1533,12 @@ hard alike.
   guest's 9p walked, and no more after. The test catches a descriptor of the host left open by
   each call.
 - A command that fills `/tmp` (1 GiB), the home (256 MiB) or the project's writes (a quarter of
-  the memory limit) is told there is no room, and the sandbox goes on. Tested in the sandbox and in
-  the guest, where the project's free space is that quarter, to a block of 9p.
+  the memory limit) is told there is no room, and the sandbox goes on. In the guest they are
+  exports of the same tmpfs mounts, held to the same sizes: the project's free space there is that
+  quarter, to a block of 9p, and a home filled takes no more than its 256 MiB, after which the
+  guest goes on. What the writer is told once one is full is QEMU's 9p server's and the guest
+  kernel's to say: QEMU 11.1.2 says there is no room; with the CI's, the writer got no answer and
+  ended at its time limit.
 - Timeouts and aborts reach the worker as `tool.cancel`, and the worker signals the command's
   process group inside the namespace, as `src/tools/process.ts` does today.
 - `/clear` keeps the sandbox, as it keeps background jobs; exit destroys it.
