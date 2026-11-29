@@ -11,7 +11,11 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import packageJson from '../../package.json' with { type: 'json' };
-import type { CallRecorder, EngagementWindow } from '../agent/tool-broker.ts';
+import {
+  BackendLostError,
+  type CallRecorder,
+  type EngagementWindow,
+} from '../agent/tool-broker.ts';
 import { errorMessage } from '../errors.ts';
 import { outputFiles } from '../tools/output-files.ts';
 import {
@@ -786,11 +790,13 @@ export class SecuritySession implements EngagementWindow {
         // With an evidence log, the jobs are stopped and the copies under way waited for while the
         // sandbox, whose /tmp they read, still runs: a job's end brings its log.
         if (this.evidence !== null) {
-          await this.backend
-            .stopJobs()
-            .catch((error: unknown) =>
-              failures.push(`the jobs could not be stopped: ${errorMessage(error)}`),
-            );
+          await this.backend.stopJobs().catch((error: unknown) => {
+            // A lost worker takes its jobs with it: its sandbox's processes are killed with it,
+            // which closing the worker below waits for.
+            if (!(error instanceof BackendLostError)) {
+              failures.push(`the jobs could not be stopped: ${errorMessage(error)}`);
+            }
+          });
           await this.evidence.drain();
         }
         await this.backend.close();

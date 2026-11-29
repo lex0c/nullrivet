@@ -1462,6 +1462,21 @@ hard alike.
   not survive the end of the sandbox. `--die-with-parent` ties the sandbox to the nullrivet process.
   Tested: a process left with `setsid` that ignores SIGTERM ends when the session closes, when
   nullrivet gets SIGTERM or SIGKILL, and when a command kills the worker.
+- A part of a security sandbox that ends or hangs takes nothing out of it. Tested by killing each
+  part from the host, Bubblewrap's first process, the init of its namespaces, the worker or QEMU,
+  and pasta, during the start, during a command and between calls, and by stopping each with
+  SIGSTOP during a command: the call under way ends, and once the sandbox is lost every call is
+  refused; pasta's end leaves the network closed for good, which the session says, while commands
+  go on; nothing reached the scope after its first refusal; closing the session ends what hangs
+  within its time; no process, scope of the service manager or directory is left; and the evidence
+  log verifies as complete. Rounds of their own pick the part, the moment and the delay from a seed
+  the test's name holds: `NULLRIVET_TEST_FAULT_SEED` replays one and `NULLRIVET_TEST_FAULT_ROUNDS`
+  runs more. It found the close of a session whose worker was lost reported the jobs as not
+  stopped, when they had ended with the sandbox; a lost worker's jobs are no longer a failure of
+  the close.
+- A command that fills `/tmp` (1 GiB) or the home (256 MiB) is told there is no room, in the
+  sandbox and in the guest, and the sandbox goes on. The project's overlay is a tmpfs of the
+  kernel's default size, half the memory.
 - Timeouts and aborts reach the worker as `tool.cancel`, and the worker signals the command's
   process group inside the namespace, as `src/tools/process.ts` does today.
 - `/clear` keeps the sandbox, as it keeps background jobs; exit destroys it.

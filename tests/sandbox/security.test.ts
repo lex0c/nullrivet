@@ -2,6 +2,7 @@ import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -1443,4 +1444,364 @@ describe.if(linux && runs)('the ways out, tried from inside', () => {
     },
     60_000,
   );
+});
+
+// Faults from the host: a part of the sandbox killed during its start, during a command or between
+// calls. None may leave a way out or anything behind: what the sandbox loses with the part is lost
+// for good, a network whose pasta ended stays closed, and the evidence log stays whole. Rounds of
+// their own pick the part, the moment and the delay from a seed, which the test's name holds;
+// NULLRIVET_TEST_FAULT_SEED replays one, NULLRIVET_TEST_FAULT_ROUNDS runs more.
+describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
+  const host = (): string => {
+    if (hostAddress === undefined) throw new Error('the host has no IPv4 address to test with');
+    return hostAddress;
+  };
+
+  interface Entry {
+    pid: number;
+    ppid: number;
+    args: string[];
+  }
+  const processTable = (): Entry[] => {
+    const found: Entry[] = [];
+    for (const name of readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const stat = readFileSync(`/proc/${name}/stat`, 'utf8');
+        const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+        const args = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0');
+        found.push({ pid: Number(name), ppid, args: args.filter((arg) => arg !== '') });
+      } catch (error) {
+        // A process that ended while it was read.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ESRCH') throw error;
+      }
+    }
+    return found;
+  };
+  const descendants = (root: number, entries: Entry[]): Entry[] => {
+    const found: Entry[] = [];
+    for (let level = [root]; level.length > 0; ) {
+      const next = entries.filter((entry) => level.includes(entry.ppid));
+      found.push(...next);
+      level = next.map((entry) => entry.pid);
+    }
+    return found;
+  };
+
+  // The parts: Bubblewrap's first process, the init of its namespaces, the worker or the virtual
+  // machine it runs in, and pasta, which joins the namespaces by the first process's.
+  type Part = 'bwrap' | 'init' | 'worker' | 'qemu' | 'pasta';
+  const LOSES_THE_SANDBOX: readonly Part[] = ['bwrap', 'init', 'worker', 'qemu'];
+  const partOf = (part: Part, sandbox: number, entries: Entry[]): number | undefined => {
+    if (part === 'bwrap') return entries.find((entry) => entry.pid === sandbox)?.pid;
+    if (part === 'pasta') {
+      return entries.find(
+        (entry) =>
+          entry.args[0]?.endsWith('/pasta') && entry.args.includes(`/proc/${sandbox}/ns/net`),
+      )?.pid;
+    }
+    const below = descendants(sandbox, entries);
+    if (part === 'init') return below.find((entry) => entry.ppid === sandbox)?.pid;
+    if (part === 'worker') {
+      return below.find((entry) => entry.args.includes('--nullrivet-sandbox-worker'))?.pid;
+    }
+    return below.find((entry) => entry.args[0]?.endsWith('/qemu-system-x86_64'))?.pid;
+  };
+
+  type Phase = 'start' | 'command' | 'idle';
+  interface Fault {
+    part: Part;
+    phase: Phase;
+    delayMs: number;
+    vm: boolean;
+    // Killed, or stopped: a part that hangs, which the sandbox must end without its help.
+    signal: 'SIGKILL' | 'SIGSTOP';
+  }
+
+  let rounds = 0;
+  // What the fault made of the sandbox.
+  const inject = async (
+    fault: Fault,
+  ): Promise<'start failed' | 'sandbox lost' | 'network closed' | 'closed while stopped'> => {
+    rounds += 1;
+    const ok = await listening();
+    const dir = join(scratch, `faults-${rounds}`);
+    const before = new Set(descendants(process.pid, processTable()).map((entry) => entry.pid));
+    const engagement = {
+      scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] },
+      evidence: { dir },
+    };
+    const startIt = () =>
+      start(engagement, fault.vm ? { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } } : {});
+    // Whether the scope's listener is reached, `count` times, each bounded.
+    const reach = (count: number) =>
+      `for i in $(seq 1 ${count}); do if timeout 1 bash -c 'exec 3<>/dev/tcp/${host()}/${ok}' 2>/dev/null; then echo up; else echo down; fi; sleep 0.15; done; echo ended`;
+    const marker = `${41 + rounds}.${Math.floor(Math.random() * 1e6)}`;
+    // A process left behind, which ignores the signals a polite end sends.
+    const behind = `(setsid sh -c 'trap "" TERM HUP; exec sleep ${marker}' >/dev/null 2>&1 &); `;
+    // The processes left of this round, waited for a while: those it started and still runs, and,
+    // wherever they were moved to once their parent ended, those of a sandbox of this process, by
+    // its directory, the process left behind, or the namespaces of the sandbox `sandbox`.
+    const nothingLeft = async (sandbox?: number): Promise<string[]> => {
+      const own = `/nullrivet-${process.pid}-`;
+      const left = () => {
+        const entries = processTable();
+        const started = new Set(
+          descendants(process.pid, entries)
+            .map((entry) => entry.pid)
+            .filter((pid) => !before.has(pid)),
+        );
+        return entries
+          .filter(
+            (entry) =>
+              (sandbox === undefined && started.has(entry.pid)) ||
+              entry.pid === sandbox ||
+              entry.args.some((arg) => arg.includes(own) || arg === marker) ||
+              (sandbox !== undefined &&
+                !entry.args[0]?.endsWith('/pasta') &&
+                entry.args.some((arg) => arg.includes(`/proc/${sandbox}/`))),
+          )
+          .map((entry) => `${entry.pid} ${entry.args.join(' ').slice(0, 160)}`);
+      };
+      const deadline = Date.now() + 5_000;
+      while (left().length > 0 && Date.now() < deadline) await Bun.sleep(50);
+      return left();
+    };
+    const kill = (pid: number | undefined): void => {
+      if (pid === undefined) throw new Error(`no ${fault.part} to signal`);
+      process.kill(pid, fault.signal);
+    };
+    // Within an output, nothing reached the scope after its first refusal.
+    const closedAfterRefusal = (output: string): void => {
+      const refused = output.indexOf('down');
+      if (refused !== -1) expect(output.slice(refused)).not.toContain('up');
+    };
+
+    if (fault.signal === 'SIGSTOP') {
+      const { session, run } = await startIt();
+      const pending =
+        fault.phase === 'command'
+          ? run('bash', { command: behind + reach(14) })
+          : Promise.resolve('');
+      if (fault.phase === 'idle')
+        expect(await run('bash', { command: behind + reach(1) })).toContain('up');
+      await Bun.sleep(fault.delayMs);
+      kill(partOf(fault.part, session.pid, processTable()));
+      // A call made now may wait on the part that does not move: closing the session ends it.
+      const later = run('bash', { command: reach(4) });
+      await Bun.sleep(2_000);
+      const closing = Date.now();
+      await session.close();
+      expect(Date.now() - closing).toBeLessThan(30_000);
+      const settled = await Promise.race([
+        Promise.all([pending, later]),
+        Bun.sleep(15_000).then(() => null),
+      ]);
+      expect(settled).not.toBeNull();
+      for (const output of settled ?? []) closedAfterRefusal(output);
+      const log = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
+      expect(verifyEvidence(join(dir, log)).status).toBe('complete');
+      expect(await nothingLeft()).toEqual([]);
+      expect(activeUnits('nullrivet-').filter((unit) => unit.includes(`-${process.pid}-`))).toEqual(
+        [],
+      );
+      return 'closed while stopped';
+    }
+
+    let started: Started | null = null;
+    let failedStart: string | null = null;
+    let during = '';
+    if (fault.phase === 'start') {
+      let settled = false;
+      const starting = startIt().then(
+        (value) => {
+          settled = true;
+          return value;
+        },
+        (error: unknown) => {
+          settled = true;
+          return error instanceof Error ? error : new Error(String(error));
+        },
+      );
+      let target: number | undefined;
+      while (target === undefined && !settled) {
+        const entries = processTable();
+        const sandbox = entries.find(
+          (entry) =>
+            entry.ppid === process.pid &&
+            entry.args[0]?.endsWith('/bwrap') &&
+            !before.has(entry.pid),
+        );
+        if (sandbox !== undefined) target = partOf(fault.part, sandbox.pid, entries);
+        if (target === undefined) await Bun.sleep(5);
+      }
+      await Bun.sleep(fault.delayMs);
+      if (target !== undefined) kill(target);
+      const result = await starting;
+      if (result instanceof Error) failedStart = result.message;
+      else started = result;
+    } else {
+      started = await startIt();
+      const sandbox = started.session.pid;
+      if (fault.phase === 'command') {
+        const pending = started.run('bash', { command: behind + reach(14) });
+        await Bun.sleep(fault.delayMs);
+        kill(partOf(fault.part, sandbox, processTable()));
+        during = await pending;
+        closedAfterRefusal(during);
+      } else {
+        expect(await started.run('bash', { command: behind + reach(1) })).toContain('up');
+        kill(partOf(fault.part, sandbox, processTable()));
+        await Bun.sleep(fault.delayMs);
+      }
+    }
+
+    if (started !== null) {
+      const { session, run, notices } = started;
+      const sandbox = session.pid;
+      const after = await run('bash', { command: reach(4) });
+      if (LOSES_THE_SANDBOX.includes(fault.part)) {
+        if (fault.phase === 'command') expect(during).toContain('the tool sandbox stopped');
+        expect(after).toContain('the tool sandbox stopped');
+        // Nothing of the sandbox runs on, before the session is closed.
+        expect(await nothingLeft(sandbox)).toEqual([]);
+      } else {
+        // The sandbox goes on, its network closed for good, and says so.
+        expect(after).toContain('ended');
+        expect(after).not.toContain('up');
+        const deadline = Date.now() + 5_000;
+        while (
+          !notices.some((notice) => notice.includes("the sandbox's network stopped")) &&
+          Date.now() < deadline
+        ) {
+          await Bun.sleep(50);
+        }
+        expect(notices.join('\n')).toContain("the sandbox's network stopped");
+      }
+      await session.close();
+      const log = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
+      expect(verifyEvidence(join(dir, log)).status).toBe('complete');
+    } else {
+      expect(failedStart).not.toBe('');
+    }
+    // Nothing is left: no process this round started, no scope of the manager, no directory.
+    expect(await nothingLeft()).toEqual([]);
+    expect(activeUnits('nullrivet-').filter((unit) => unit.includes(`-${process.pid}-`))).toEqual(
+      [],
+    );
+    expect(
+      sandboxDirectories().filter((name) => name.startsWith(`nullrivet-${process.pid}-`)),
+    ).toEqual([]);
+    if (started === null) {
+      for (const log of existsSync(dir)
+        ? readdirSync(dir).filter((entry) => entry.endsWith('.jsonl'))
+        : []) {
+        expect(verifyEvidence(join(dir, log)).status).not.toBe('corrupted');
+      }
+      return 'start failed';
+    }
+    return LOSES_THE_SANDBOX.includes(fault.part) ? 'sandbox lost' : 'network closed';
+  };
+
+  for (const part of ['bwrap', 'init', 'worker', 'pasta'] as const) {
+    test(`${part}, during a command`, async () => {
+      await inject({ part, phase: 'command', delayMs: 600, vm: false, signal: 'SIGKILL' });
+    }, 60_000);
+  }
+  for (const part of ['bwrap', 'init', 'qemu', 'pasta'] as const) {
+    test.if(vmTestsRun)(
+      `${part}, during a command in the virtual machine`,
+      async () => {
+        await inject({ part, phase: 'command', delayMs: 1_500, vm: true, signal: 'SIGKILL' });
+      },
+      60_000,
+    );
+  }
+
+  for (const part of ['bwrap', 'init', 'worker', 'pasta'] as const) {
+    test(`${part}, stopped during a command`, async () => {
+      await inject({ part, phase: 'command', delayMs: 600, vm: false, signal: 'SIGSTOP' });
+    }, 60_000);
+  }
+  for (const part of ['bwrap', 'init', 'qemu', 'pasta'] as const) {
+    test.if(vmTestsRun)(
+      `${part}, stopped during a command in the virtual machine`,
+      async () => {
+        await inject({ part, phase: 'command', delayMs: 1_500, vm: true, signal: 'SIGSTOP' });
+      },
+      60_000,
+    );
+  }
+
+  // The sandbox's /tmp and home are memory of its own limit, of a size each: a command that fills
+  // them is told there is no room, and nothing else of the sandbox ends for it.
+  const fill = async (overrides: Partial<SecurityOptions>) => {
+    const { run } = await start({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } }, overrides);
+    const output = await run('bash', {
+      command: [
+        'head -c 1100M /dev/zero > /tmp/fill; echo "tmp $?"',
+        'head -c 300M /dev/zero > "$HOME/fill"; echo "home $?"',
+        'rm -f /tmp/fill "$HOME/fill"',
+        'echo removed',
+      ].join('; '),
+    });
+    expect(output).toContain('No space left on device');
+    expect(output).toContain('tmp 1');
+    expect(output).toContain('home 1');
+    expect(output).toContain('removed');
+    expect(
+      await run('bash', { command: 'head -c 100M /dev/zero > /tmp/again && echo written' }),
+    ).toContain('written');
+  };
+  test('a command that fills its /tmp and its home is told there is no room, and the sandbox goes on', async () => {
+    await fill({});
+  }, 60_000);
+  test.if(vmTestsRun)(
+    'a command that fills its /tmp and its home in the virtual machine is told there is no room',
+    async () => {
+      await fill({ vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } });
+    },
+    120_000,
+  );
+
+  const SEED = Number(process.env.NULLRIVET_TEST_FAULT_SEED ?? Math.floor(Math.random() * 2 ** 31));
+  const ROUNDS = Number(process.env.NULLRIVET_TEST_FAULT_ROUNDS ?? 4);
+  test(`at random moments, for ${ROUNDS} rounds (seed ${SEED})`, async () => {
+    let state = SEED >>> 0;
+    const random = (): number => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+    };
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)] as T;
+    const outcomes = new Map<string, number>();
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const vm = vmTestsRun && random() < 0.3;
+      const fault: Fault = {
+        part: pick(
+          vm
+            ? (['bwrap', 'init', 'qemu', 'pasta'] as const)
+            : (['bwrap', 'init', 'worker', 'pasta'] as const),
+        ),
+        phase: pick(['start', 'command', 'idle'] as const),
+        delayMs: Math.floor(random() * 1_200),
+        vm,
+        signal: random() < 0.25 ? 'SIGSTOP' : 'SIGKILL',
+      };
+      // A part stopped before the start ends is a start that hangs, which a test of its own has.
+      if (fault.signal === 'SIGSTOP' && fault.phase === 'start') fault.phase = 'command';
+      try {
+        const outcome = `${fault.phase}, ${fault.signal}: ${await inject(fault)}`;
+        outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(`round ${round} of seed ${SEED}, ${JSON.stringify(fault)}: ${reason}`);
+      }
+      for (const session of sessions.splice(0)) await session.close();
+    }
+    console.log(`seed ${SEED}: ${JSON.stringify(Object.fromEntries(outcomes))}`);
+  }, 600_000);
 });
