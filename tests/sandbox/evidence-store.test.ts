@@ -134,6 +134,38 @@ describe.if(linux)('the end of a session', () => {
   });
 });
 
+describe.if(linux)('the jobs of a sandbox that ended', () => {
+  test('are lost with it unless their end was reported, which keeps that end once its log is copied', async () => {
+    const store = open(join(scratch(), 'evidence'));
+    if ('error' in store) throw new Error(store.error);
+    stores.splice(stores.indexOf(store), 1);
+    const recorder = new EvidenceRecorder(store);
+    recorder.sessionStarted({});
+    recorder.toolStarted('c1', {});
+    recorder.toolFinished('c1', {});
+    for (const job of ['j1', 'j2', 'j3']) recorder.jobStarted(job, 'c1');
+    recorder.jobEnding('j1');
+    recorder.jobFinished('j1', { status: 'completed' });
+    // The end of j2 came; its log is still being copied when the sandbox ends.
+    recorder.jobEnding('j2');
+    recorder.jobsLost('the worker exited on SIGKILL');
+    recorder.jobsLost('the sandbox was closed');
+    recorder.jobFinished('j2', { status: 'completed' });
+    await recorder.close();
+    const entries = readFileSync(store.path, 'utf8')
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((entry) => entry.type === 'job.finished' || entry.type === 'job.lost')
+      .map(({ type, jobId, reason }) => [type, jobId, reason ?? null]);
+    expect(entries).toEqual([
+      ['job.finished', 'j1', null],
+      ['job.lost', 'j3', 'the worker exited on SIGKILL'],
+      ['job.finished', 'j2', null],
+    ]);
+  });
+});
+
 describe.if(linux)("the record of the proxy's decisions", () => {
   test('keeps twenty refusals a second one by one, and counts the rest, written at the end too', async () => {
     const base = scratch();

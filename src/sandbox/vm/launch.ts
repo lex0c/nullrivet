@@ -82,7 +82,7 @@ export interface GuestHost {
   slirpVersion: string | null;
   slirp: Identified | null;
   // What runs in the guest before its kernel: the BIOS and the option ROM that boots the kernel.
-  firmware: Identified[];
+  firmware: Firmware;
   // The flaws the operator says these builds hold the fix of, which their releases do not show.
   fixedByOperator: string[];
   kernel: GuestKernel;
@@ -97,15 +97,36 @@ const identified = (path: string): Identified => ({
     .digest('hex'),
 });
 
-// The firmware QEMU loads for the guest, from the first of its data directories that holds each.
+// The firmware QEMU loads for the guest: QEMU's data directories, as `qemu -L help` lists them in
+// the order it searches them, and each file, from the first directory that holds it, or why it was
+// not identified. The start does not refuse a file it cannot identify, which QEMU may still find:
+// the evidence says which was not, and why.
+export interface Firmware {
+  directories: string[];
+  files: ({ name: string } & (Identified | { path?: string; missing: string }))[];
+}
+
 const FIRMWARE = ['bios-256k.bin', 'linuxboot_dma.bin'];
-const firmwareOf = (qemu: string): Identified[] => {
+export const firmwareOf = (qemu: string): Firmware => {
   const run = spawnSync(qemu, ['-L', 'help'], { encoding: 'utf8', timeout: 5_000, env: {} });
+  if (run.error !== undefined || run.status !== 0) {
+    const why = run.error?.message ?? `it exited with ${run.status ?? run.signal}`;
+    const missing = `${qemu} -L help could not list QEMU's data directories: ${why}`;
+    return { directories: [], files: FIRMWARE.map((name) => ({ name, missing })) };
+  }
   const directories = (run.stdout ?? '').split('\n').filter((line) => line.startsWith('/'));
-  return FIRMWARE.flatMap((name) => {
-    const found = directories.map((directory) => join(directory, name)).find(existsSync);
-    return found === undefined ? [] : [identified(found)];
-  });
+  return {
+    directories,
+    files: FIRMWARE.map((name) => {
+      const found = directories.map((directory) => join(directory, name)).find(existsSync);
+      if (found === undefined) return { name, missing: "in none of QEMU's data directories" };
+      try {
+        return { name, ...identified(found) };
+      } catch (error) {
+        return { name, path: found, missing: `it cannot be read: ${errorMessage(error)}` };
+      }
+    }),
+  };
 };
 
 const printedVersion = (qemu: string): string => {

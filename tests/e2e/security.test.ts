@@ -216,8 +216,9 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun && vmTestsRun)(
           '--engagement',
           file,
           '--vm',
-          '--vm-qemu-fixed',
-          QEMU_FIXED_FOR_TESTS.join(','),
+          ...(QEMU_FIXED_FOR_TESTS.length === 0
+            ? []
+            : ['--vm-qemu-fixed', QEMU_FIXED_FOR_TESTS.join(',')]),
           'look',
         ],
         {

@@ -1128,7 +1128,11 @@ synced, before the first entry is written.
 - `job.started`: a background job with the `callId` of the call that started it, which the worker
   reports on the protocol. It is the observation of a start already under way: the durable intent
   is the start of the `bash_background` call. `job.finished`: its status, exit code and log.
-  Recorded as the facts arrive, apart from what the model is told of them.
+  Recorded as the facts arrive, apart from what the model is told of them. `job.lost`, with why:
+  a job whose end the worker never reported, as when the sandbox was lost while it ran, written at
+  the close once the worker's end is confirmed, since every process of a job runs in the sandbox's
+  PID namespace, or in the guest, which end with it; its status and log are not known. A close that
+  cannot confirm it leaves the job without an end, which the verification reports.
 - `scope.refreshed`, with the changes, the SHA-256 of the scope before and after, and the scope
   in force after; `scope.refresh.failed`; `network.stopped`, with why; `window.ended`;
   `proxy.authorized` and `proxy.refused`, twenty refusals a second one by one and the rest counted
@@ -1378,8 +1382,10 @@ directories the sandbox gives QEMU: one the host's loader finds elsewhere, as un
 the one QEMU loads in the sandbox, which falls back to `/usr`'s, as a review showed. A QEMU that
 loads no libslirp as a library, or an `ldd` that fails, shows no release, and so no fix. The
 evidence names what ran: QEMU's first line of `--version`, a distribution's release in it, and its
-SHA-256; libslirp's path and SHA-256; and those of the BIOS and of the option ROM that boots the
-kernel, from QEMU's data directories. Distributions often carry a fix in a release whose number
+SHA-256; libslirp's path and SHA-256; and QEMU's data directories, as `qemu -L help` lists
+them, with the BIOS and the option ROM that boots the kernel, each with the path and SHA-256 of the
+first directory's copy, or why it was not identified: in none of them, unreadable, or a listing
+that failed. The start does not refuse a file it cannot identify, which QEMU may still find. Distributions often carry a fix in a release whose number
 predates it, which the version cannot show: the operator who checked the distribution's advisory
 says so with `--vm-qemu-fixed <id>,...`, for QEMU's flaws and libslirp's alike, which the start
 states and the evidence records with both releases.
@@ -1389,32 +1395,47 @@ The advisories of the programs the sandbox trusts are read every week by a workf
 tracks each upstream CVE: QEMU's, libslirp's, Bubblewrap's and passt's. An advisory is a candidate
 when it was published since the date the list was reviewed from, or when the newest Debian release
 still holds no fix of it, whatever its age; Debian's bulletins, which gather CVEs with records of
-their own, are left out. Most of QEMU's records come with no description, so text is not read to
-sort them: a candidate of QEMU's is sorted by the files the commits that fixed it touch, as
-Debian's tracker names them and gitlab.com lists them, against rules of paths in
-`scripts/advisories.json`. One whose every file is of what the guest's machine does not have is
-told and passes; one that touches what it has, whose fix names no commit, or whose fix cannot be
+their own, are left out. A reviewed one is examined again when what its verdict rested on changed:
+each verdict keeps the SHA-256 of its record's text, names, severity and releases affected and
+fixed, and, for QEMU, the commits the tracker named as its fixes, which every run reads again. The
+record's `modified` time is not what tells: OSV.dev regenerates Debian's records in batches, 94 of
+QEMU's on one day, with nothing new in them.
+
+Most of QEMU's records come with no description, so text is not read to sort them: a candidate of
+QEMU's is sorted by the files the commits that fixed it touch, as Debian's tracker names them and
+gitlab.com lists them, a file renamed by both its names, against rules of paths in
+`scripts/advisories.json`. Only tests, documentation and `MAINTAINERS` tell nothing; a header is
+read as the code it mirrors (`include/hw/usb/` as `hw/usb/`), and one shared, as the main loop's,
+the memory API's or a common header's, places nothing, as build files, generators and the QAPI
+schema outside a directory the rules place do not. One whose every other file is of what the
+guest's machine does not have is told and passes, with what to record for it; one that touches
+what it has or a file the rules do not place, whose fix names no commit, or whose fix cannot be
 read, is left to review, as is every candidate of the other programs. One left to review fails the
 run until its verdict is written in the list and, where it calls for it, its fix added to those the
 start checks. The run fails too when the source gives fewer advisories of a package than it is
 known to have, as a query that no longer lists them would. Tested with planted advisories against
 the list's own rules, and against the sources: a verdict of 9p's taken out was left to review, its
-fix's `hw/9pfs/9p.c` named; one of USB's taken out passed, its fix's file named.
+fix's `hw/9pfs/9p.c` named; one of USB's taken out passed, its fix's file named; a USB verdict whose
+record no longer matched was examined again and passed by its files; a 9p verdict missing two of
+its three fixes, and one by hand without a commit whose record no longer matched, were left to
+review.
 
-When it was set up, 94 of QEMU's advisories were candidates: 76 touched only what the guest's
-machine has not (USB, SCSI, IDE and AHCI, block devices, display, sound, other network cards,
-virtio devices it does not have, NBD, VNC, the guest agent, migration, Xen, other architectures),
-and the other 18 were read by hand. Those that reach the guest are listed above, but for
-CVE-2026-81627, the VAPIC's, which is off; CVE-2020-25742, of PCI, was fixed in 5.1.1; CVE-2023-1386,
-9p's set-user-ID bits, does not apply under `security_model=none`, where QEMU writes as the user and
-the guest mounts every export `nosuid`; the rest are of devices the guest does not have. Of libslirp: CVE-2026-115449, ICMP echo leaking
-the host's address where no ICMP socket opens, does not apply, the namespace giving QEMU's group
-ICMP's own sockets, through which the guest's echo is answered (tested); CVE-2026-95508 and
-CVE-2026-95507 need an interface MTU smaller than the default or TFTP, which the guest's network
-does not have. Of Bubblewrap: CVE-2026-87766, before 0.12.0, which follows a symbolic link of a
-parent onto the host when it makes a path under the new root: every path the profiles make lies in
-Bubblewrap's own tmpfs mounts, none under a bind of a directory the sandbox or a project can change;
-CVE-2026-41163, setuid installations alone.
+When it was set up, 94 of QEMU's advisories were candidates. Sorted under the rules above, which
+read headers and both paths of a rename: 65 touched only what the guest's machine has not (USB,
+SCSI, IDE and AHCI, block devices, display, sound, other network cards, virtio devices it does not
+have, NBD, VNC, the guest agent, migration, Xen, other architectures), 12 touched what it has, and
+the other 17 were read by hand. Those that reach the guest are listed above, but for CVE-2026-81627,
+the VAPIC's, which is off; CVE-2020-25742, of PCI, was fixed in 5.1.1; CVE-2023-1386, 9p's
+set-user-ID bits, does not apply under `security_model=none`, where QEMU writes as the user and the
+guest mounts every export `nosuid`; CVE-2026-6426, of a device's state loaded in a migration, does
+not apply to a QEMU that takes none; the rest are of devices the guest does not have. Of libslirp:
+CVE-2026-115449, ICMP echo leaking the host's address where no ICMP socket opens, does not apply,
+the namespace giving QEMU's group ICMP's own sockets, through which the guest's echo is answered
+(tested); CVE-2026-95508 and CVE-2026-95507 need an interface MTU smaller than the default or TFTP,
+which the guest's network does not have. Of Bubblewrap: CVE-2026-87766, before 0.12.0, which follows
+a symbolic link of a parent onto the host when it makes a path under the new root: every path the
+profiles make lies in Bubblewrap's own tmpfs mounts, none under a bind of a directory the sandbox or
+a project can change; CVE-2026-41163, setuid installations alone.
 
 ### Transport
 
@@ -1597,6 +1618,24 @@ hard alike.
   QEMU's grew from 148 to about 220 over the first 150 calls, a descriptor for each path the
   guest's 9p walked, and no more after. The test catches a descriptor of the host left open by
   each call.
+- A session driven at random holds, step after step, what it said of itself. A seed picks each step:
+  commands that reach for the scope and for a port of the host outside it, reads, background jobs
+  and their list, refreshes, the session's clock past the window's end and back, a part killed (the
+  worker or QEMU, pasta, Bubblewrap's first process) or stopped, and a command past the memory
+  limit, with an evidence log of a limit drawn too; rounds alternate the sandbox and the guest.
+  After each step, from the commands and from a probe the host runs in the sandbox's network
+  namespace: nothing outside the scope is reached; once the session said the window, the evidence or
+  the network ended, the scope is not reached again, and until it said so, it is; a part lost is
+  told by the next call that reaches the worker, and nothing of the sandbox runs on after it, its
+  network left to the close with nothing left to use it. After each round: the close ends within its
+  time, the evidence log verifies as complete, or not corrupted where it failed, and nothing is
+  left. Four rounds of twelve steps by default; `NULLRIVET_TEST_SESSION_SEED` replays one, which the
+  test's name holds, and `NULLRIVET_TEST_SESSION_ROUNDS` and `NULLRIVET_TEST_SESSION_STEPS` run
+  more. It found a job still running when the sandbox was lost left without an end in the evidence
+  log, which then verified as incomplete, though the session had told the model it ended: the close
+  now records it as `job.lost` once the worker's end is confirmed. It found too that the fault
+  tests' lookup of the worker found the init of the namespaces, whose command line holds the
+  worker's: their worker's cases now signal the worker.
 - A command that fills `/tmp` (1 GiB), the home (256 MiB) or the project's writes (a quarter of
   the memory limit) is told there is no room, and the sandbox goes on. In the guest they are
   exports of the same tmpfs mounts, held to the same sizes: the project's free space there is that

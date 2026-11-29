@@ -377,6 +377,19 @@ describe('the verification of an evidence log', () => {
         'entry 5 ends job j1, which was not started, or ended already',
       ],
       [
+        [
+          { type: 'tool.started', callId: 'c1' },
+          { type: 'job.started', jobId: 'j1', callId: 'c1' },
+          { type: 'job.finished', jobId: 'j1', log: { preservation: 'omitted', omitted: 'none' } },
+          { type: 'job.lost', jobId: 'j1', reason: 'the sandbox was closed' },
+        ],
+        'entry 5 ends job j1, which was not started, or ended already',
+      ],
+      [
+        [{ type: 'job.lost', jobId: 'j2', reason: 'the sandbox was closed' }],
+        'entry 2 ends job j2, which was not started, or ended already',
+      ],
+      [
         [{ type: 'session.ended' }, { type: 'tool.started', callId: 'c1' }],
         'entry 3 comes after the end of the session',
       ],
@@ -544,6 +557,17 @@ describe('the verification of an evidence log', () => {
     expect(left({ callsWithoutOutcome: ['c1'], jobsWithoutEnd: ['j1', 'j1'] }).reasons).toEqual([
       'entry 4 does not list the jobs left without an end',
     ]);
+  });
+
+  test('takes a job lost with its sandbox as ended, its status unknown', () => {
+    const { path } = session([
+      { type: 'tool.started', callId: 'c1' },
+      { type: 'tool.finished', callId: 'c1' },
+      { type: 'job.started', jobId: 'j1', callId: 'c1' },
+      { type: 'job.lost', jobId: 'j1', reason: 'the worker exited on SIGKILL' },
+      { type: 'session.ended' },
+    ]);
+    expect(verifyEvidence(path)).toMatchObject({ status: 'complete', reasons: [] });
   });
 
   test('takes an entry of a type the host does not write as corrupted', () => {

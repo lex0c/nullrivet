@@ -48,14 +48,16 @@ export const cgroupTestsRun =
   ((await prepareLimits(process.env)).how === 'cgroup' ||
     process.env.NULLRIVET_TEST_REQUIRE_CGROUP === '1');
 
-// The virtual machine tests run against whatever QEMU the host has, whose advisories' policy is
-// tested on its own: they say each flaw fixed, so that a QEMU the policy would refuse still runs
-// them.
-export const QEMU_FIXED_FOR_TESTS = ADVISORIES.map((advisory) => advisory.id);
+// The virtual machine tests run against whatever QEMU and libslirp the host has: they say fixed
+// the flaws those releases show no fix of, as an operator would, and those alone, so that the
+// check of every other flaw is the start's own. Where no guest can start, every flaw.
+const EVERY_FLAW = ADVISORIES.map((advisory) => advisory.id);
+const testHost = guestHost({ qemuFixed: EVERY_FLAW });
+export const QEMU_FIXED_FOR_TESTS: readonly string[] =
+  'error' in testHost ? EVERY_FLAW : testHost.fixedByOperator;
 
 // The virtual machine tests need the network tests' hosts, and KVM, QEMU and a readable kernel with
 // its modules. They are skipped where those are missing, unless NULLRIVET_TEST_REQUIRE_VM is set,
 // as in the CI job that provides them, where a guest that cannot start must fail them instead.
 export const vmTestsRun =
-  (networkTestsRun && !('error' in guestHost({ qemuFixed: QEMU_FIXED_FOR_TESTS }))) ||
-  process.env.NULLRIVET_TEST_REQUIRE_VM === '1';
+  (networkTestsRun && !('error' in testHost)) || process.env.NULLRIVET_TEST_REQUIRE_VM === '1';

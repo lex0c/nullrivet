@@ -1,7 +1,22 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { ADVISORIES } from '../../../src/sandbox/vm/advisories.ts';
-import { guestHost, guestResources, linkedSlirp } from '../../../src/sandbox/vm/launch.ts';
+import {
+  firmwareOf,
+  guestHost,
+  guestResources,
+  linkedSlirp,
+} from '../../../src/sandbox/vm/launch.ts';
 
 const MiB = 1024 * 1024;
 
@@ -21,6 +36,60 @@ describe("the guest's resources", () => {
       error:
         "the sandbox's memory, 2729 MiB, holds less than QEMU's 512 MiB, the 1962 MiB of the sandbox's /tmp, home and project's writes, and the guest's 256 MiB",
     });
+  });
+});
+
+describe.if(process.platform === 'linux')("the guest's firmware", () => {
+  test('is each file found in the first data directory QEMU lists, or why it was not', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-firmware-')));
+    try {
+      const data = join(dir, 'share');
+      const other = join(dir, 'other');
+      for (const directory of [data, other]) mkdirSync(directory);
+      writeFileSync(join(data, 'bios-256k.bin'), 'bios');
+      writeFileSync(join(other, 'bios-256k.bin'), 'another bios');
+      writeFileSync(join(other, 'linuxboot_dma.bin'), 'rom');
+      chmodSync(join(other, 'linuxboot_dma.bin'), 0o000);
+      const qemu = join(dir, 'qemu');
+      writeFileSync(qemu, `#!/bin/sh\necho ${data}\necho ${other}\n`, { mode: 0o755 });
+      expect(firmwareOf(qemu)).toEqual({
+        directories: [data, other],
+        files: [
+          {
+            name: 'bios-256k.bin',
+            path: join(data, 'bios-256k.bin'),
+            sha256: new Bun.CryptoHasher('sha256').update('bios').digest('hex'),
+          },
+          {
+            name: 'linuxboot_dma.bin',
+            path: join(other, 'linuxboot_dma.bin'),
+            missing: expect.stringContaining('it cannot be read'),
+          },
+        ],
+      });
+      // A QEMU that lists no directory, and one whose listing fails, are told apart.
+      expect(firmwareOf('/usr/bin/true').files).toEqual([
+        { name: 'bios-256k.bin', missing: "in none of QEMU's data directories" },
+        { name: 'linuxboot_dma.bin', missing: "in none of QEMU's data directories" },
+      ]);
+      expect(firmwareOf('/usr/bin/false')).toEqual({
+        directories: [],
+        files: [
+          {
+            name: 'bios-256k.bin',
+            missing:
+              "/usr/bin/false -L help could not list QEMU's data directories: it exited with 1",
+          },
+          {
+            name: 'linuxboot_dma.bin',
+            missing:
+              "/usr/bin/false -L help could not list QEMU's data directories: it exited with 1",
+          },
+        ],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

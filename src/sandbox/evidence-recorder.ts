@@ -57,6 +57,8 @@ export class EvidenceRecorder {
   private readonly ended = new Set<string>();
   private readonly jobs = new Set<string>();
   private readonly jobsEnded = new Set<string>();
+  // Jobs whose end the worker reported, recorded once their log is copied.
+  private readonly jobsEnding = new Set<string>();
   private refusalsSecond = 0;
   private refusalsRecorded = 0;
   private refusalsOmitted = 0;
@@ -126,10 +128,25 @@ export class EvidenceRecorder {
     this.store.log.append({ type: 'job.started', jobId, callId }, true);
   }
 
+  jobEnding(jobId: string): void {
+    this.jobsEnding.add(jobId);
+  }
+
   jobFinished(jobId: string, fields: Record<string, unknown>): void {
     if (!this.jobs.has(jobId) || this.jobsEnded.has(jobId)) return;
     this.jobsEnded.add(jobId);
     this.store.log.append({ type: 'job.finished', jobId, ...fields });
+  }
+
+  // The sandbox's processes are confirmed ended: each job whose end the worker never reported
+  // ended with them, its status and log unknown. A job whose end was reported keeps that end,
+  // recorded once its log is copied.
+  jobsLost(reason: string): void {
+    for (const jobId of this.jobs) {
+      if (this.jobsEnded.has(jobId) || this.jobsEnding.has(jobId)) continue;
+      this.jobsEnded.add(jobId);
+      this.store.log.append({ type: 'job.lost', jobId, reason });
+    }
   }
 
   scopeRefreshed(before: Scope, after: Scope, changes: unknown): void {

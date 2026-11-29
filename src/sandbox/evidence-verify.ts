@@ -320,7 +320,8 @@ export const verifyEvidence = (logPath: string, expectedHash?: string): Verdict 
           jobsStarted.add(jobId);
           break;
         }
-        case 'job.finished': {
+        case 'job.finished':
+        case 'job.lost': {
           const jobId = String(entry.jobId);
           if (!jobsStarted.has(jobId) || jobsEnded.has(jobId)) {
             corrupt(`entry ${seq} ends job ${jobId}, which was not started, or ended already`);

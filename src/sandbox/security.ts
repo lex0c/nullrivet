@@ -111,6 +111,8 @@ export interface SecurityOptions {
   proxy?: ProxyFactory;
   // For tests: a smaller limit for the evidence log, which fails as a full disk would.
   evidenceMaxBytes?: number;
+  // For tests: the sandbox's memory limit, three quarters of the host's otherwise.
+  memoryBytes?: number;
   // The commands run in a virtual machine with a kernel of its own, QEMU in the worker's place:
   // the host's kernel, or the one named; `qemuFixed`, the flaws of QEMU the operator says its
   // build holds the fix of, which its release does not show.
@@ -359,7 +361,10 @@ export class SecuritySession implements EngagementWindow {
     // session's budget stays three quarters.
     const limits = await prepareLimits(
       options.env,
-      defaultLimits(),
+      {
+        ...defaultLimits(),
+        ...(options.memoryBytes === undefined ? {} : { memoryBytes: options.memoryBytes }),
+      },
       PASTA_LIMITS.memoryBytes + (proxied ? PROXY_PROCESS_LIMITS.memoryBytes : 0),
     );
     if (
@@ -833,9 +838,23 @@ export class SecuritySession implements EngagementWindow {
           });
           await this.evidence.drain();
         }
-        await this.backend.close().catch((error: unknown) => failures.push(errorMessage(error)));
+        const workerEnded = await this.backend.close().then(
+          () => true,
+          (error: unknown) => {
+            failures.push(errorMessage(error));
+            return false;
+          },
+        );
         // The calls the worker's end failed come back first: their outcome goes in before the end.
         await new Promise((resolve) => setImmediate(resolve));
+        // The worker's close confirmed Bubblewrap's first process ended. A job's processes all
+        // run in the sandbox's PID namespace, or in the guest, which end with it: a job whose end
+        // the worker never reported, as when the sandbox was lost while it ran, ended with them.
+        // Without that confirmation the job is left without an end, which the verification
+        // reports.
+        if (workerEnded) {
+          this.evidence?.jobsLost(this.backend.failure() ?? 'the sandbox was closed');
+        }
         await this.closeEvidence();
         try {
           removeWorkspaceDirectory(this.directory);
@@ -936,6 +955,7 @@ export class SecuritySession implements EngagementWindow {
     }
     if (fact.type !== 'job.event' || fact.event.type !== 'job.finished') return;
     const { jobId, status, exitCode, signal, durationMs, log } = fact.event;
+    evidence.jobEnding(jobId);
     const owner = `job-${jobId}`;
     const finished = (record: Record<string, unknown>): void =>
       evidence.jobFinished(jobId, { status, exitCode, signal, durationMs, log: record });

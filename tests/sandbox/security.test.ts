@@ -10,6 +10,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { connect, createServer, type Server } from 'node:net';
@@ -41,6 +42,7 @@ import {
   SecuritySession,
   verifyLauncher,
 } from '../../src/sandbox/security.ts';
+import { ADVISORIES } from '../../src/sandbox/vm/advisories.ts';
 import { type GuestNetwork, guestNetwork, MACHINE } from '../../src/sandbox/vm/qemu.ts';
 import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
@@ -1465,10 +1467,17 @@ describe.if(linux && runs && vmTestsRun)(
         qemuPrinted: expect.stringContaining('QEMU emulator version'),
         qemuSha256: sha256,
         slirp: { path: expect.stringMatching(/libslirp/), sha256 },
-        firmware: [
-          { path: expect.stringMatching(/bios-256k\.bin$/), sha256 },
-          { path: expect.stringMatching(/linuxboot_dma\.bin$/), sha256 },
-        ],
+        firmware: {
+          directories: expect.arrayContaining([expect.stringMatching(/^\//)]),
+          files: [
+            { name: 'bios-256k.bin', path: expect.stringMatching(/bios-256k\.bin$/), sha256 },
+            {
+              name: 'linuxboot_dma.bin',
+              path: expect.stringMatching(/linuxboot_dma\.bin$/),
+              sha256,
+            },
+          ],
+        },
         qemuVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
         kernelSource: 'distribution',
         kernel: { release: release() },
@@ -1481,6 +1490,44 @@ describe.if(linux && runs && vmTestsRun)(
       expect(finished.outputs[0]).toMatchObject({ preservation: 'parts', matchesSaved: true });
       expect(verifyEvidence(join(dir, name)).status).toBe('complete');
     }, 60_000);
+
+    // The other tests say fixed what the host's releases lack. Without that word the start refuses
+    // the flaws of the first program that lacks a fix, named, and none of those its release holds;
+    // with it, the guest starts, and the evidence records the operator's word, or none where the
+    // releases hold every fix.
+    test("starts with no flaw said fixed but those the host's releases lack, refusing each of them", async () => {
+      const dir = join(scratch, `evidence-unfixed-${Date.now()}`);
+      const engagement = { scope: { allow: [{ cidr: '198.51.100.0/24' }] }, evidence: { dir } };
+      let said: string[] = [];
+      for (const program of ['QEMU', 'libslirp'] as const) {
+        const flaws = ADVISORIES.filter((advisory) => advisory.program === program);
+        const lacking = flaws
+          .map((advisory) => advisory.id)
+          .filter((id) => QEMU_FIXED_FOR_TESTS.includes(id));
+        if (lacking.length === 0) continue;
+        const refused = await start(engagement, { vm: { qemuFixed: said } }).then(
+          () => '',
+          (error: unknown) => (error as Error).message,
+        );
+        const named = flaws
+          .map((advisory) => advisory.id)
+          .filter((id) => new RegExp(`${id}\\b`).test(refused));
+        expect([program, named]).toEqual([program, lacking]);
+        for (const session of sessions.splice(0)) await session.close();
+        said = [...said, ...lacking];
+      }
+      expect(said).toEqual([...QEMU_FIXED_FOR_TESTS]);
+      const { session, run } = await start(engagement, { vm: { qemuFixed: said } });
+      expect(await run('bash', { command: 'uname -r' })).toContain(release());
+      await session.close();
+      const name = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
+      const started = JSON.parse(
+        readFileSync(join(dir, name), 'utf8').split('\n')[0] as string,
+      ) as {
+        vm: { qemuFixedByOperator?: string[] };
+      };
+      expect(started.vm.qemuFixedByOperator ?? []).toEqual(said);
+    }, 120_000);
 
     test('runs background jobs in the guest, with a terminal of its own for those that want one', async () => {
       const { run } = await inVm({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } });
@@ -1687,62 +1734,67 @@ describe.if(linux && runs)('the ways out, tried from inside', () => {
 // for good, a network whose pasta ended stays closed, and the evidence log stays whole. Rounds of
 // their own pick the part, the moment and the delay from a seed, which the test's name holds;
 // NULLRIVET_TEST_FAULT_SEED replays one, NULLRIVET_TEST_FAULT_ROUNDS runs more.
+// The processes of this host, by their /proc entries, and the parts of a sandbox among them.
+interface Entry {
+  pid: number;
+  ppid: number;
+  args: string[];
+}
+const processTable = (): Entry[] => {
+  const found: Entry[] = [];
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const stat = readFileSync(`/proc/${name}/stat`, 'utf8');
+      const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+      const args = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0');
+      found.push({ pid: Number(name), ppid, args: args.filter((arg) => arg !== '') });
+    } catch (error) {
+      // A process that ended while it was read.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ESRCH') throw error;
+    }
+  }
+  return found;
+};
+const descendants = (root: number, entries: Entry[]): Entry[] => {
+  const found: Entry[] = [];
+  for (let level = [root]; level.length > 0; ) {
+    const next = entries.filter((entry) => level.includes(entry.ppid));
+    found.push(...next);
+    level = next.map((entry) => entry.pid);
+  }
+  return found;
+};
+
+// The parts: Bubblewrap's first process, the init of its namespaces, the worker or the virtual
+// machine it runs in, and pasta, which joins the namespaces by the first process's.
+type Part = 'bwrap' | 'init' | 'worker' | 'qemu' | 'pasta';
+const LOSES_THE_SANDBOX: readonly Part[] = ['bwrap', 'init', 'worker', 'qemu'];
+const partOf = (part: Part, sandbox: number, entries: Entry[]): number | undefined => {
+  if (part === 'bwrap') return entries.find((entry) => entry.pid === sandbox)?.pid;
+  if (part === 'pasta') {
+    return entries.find(
+      (entry) =>
+        entry.args[0]?.endsWith('/pasta') && entry.args.includes(`/proc/${sandbox}/ns/net`),
+    )?.pid;
+  }
+  const below = descendants(sandbox, entries);
+  if (part === 'init') return below.find((entry) => entry.ppid === sandbox)?.pid;
+  // The init's command line holds the worker's: the worker is the process that is not Bubblewrap.
+  if (part === 'worker') {
+    return below.find(
+      (entry) =>
+        !entry.args[0]?.endsWith('/bwrap') && entry.args.includes('--nullrivet-sandbox-worker'),
+    )?.pid;
+  }
+  return below.find((entry) => entry.args[0]?.endsWith('/qemu-system-x86_64'))?.pid;
+};
+
 describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
   const host = (): string => {
     if (hostAddress === undefined) throw new Error('the host has no IPv4 address to test with');
     return hostAddress;
-  };
-
-  interface Entry {
-    pid: number;
-    ppid: number;
-    args: string[];
-  }
-  const processTable = (): Entry[] => {
-    const found: Entry[] = [];
-    for (const name of readdirSync('/proc')) {
-      if (!/^\d+$/.test(name)) continue;
-      try {
-        const stat = readFileSync(`/proc/${name}/stat`, 'utf8');
-        const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
-        const args = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0');
-        found.push({ pid: Number(name), ppid, args: args.filter((arg) => arg !== '') });
-      } catch (error) {
-        // A process that ended while it was read.
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT' && code !== 'ESRCH') throw error;
-      }
-    }
-    return found;
-  };
-  const descendants = (root: number, entries: Entry[]): Entry[] => {
-    const found: Entry[] = [];
-    for (let level = [root]; level.length > 0; ) {
-      const next = entries.filter((entry) => level.includes(entry.ppid));
-      found.push(...next);
-      level = next.map((entry) => entry.pid);
-    }
-    return found;
-  };
-
-  // The parts: Bubblewrap's first process, the init of its namespaces, the worker or the virtual
-  // machine it runs in, and pasta, which joins the namespaces by the first process's.
-  type Part = 'bwrap' | 'init' | 'worker' | 'qemu' | 'pasta';
-  const LOSES_THE_SANDBOX: readonly Part[] = ['bwrap', 'init', 'worker', 'qemu'];
-  const partOf = (part: Part, sandbox: number, entries: Entry[]): number | undefined => {
-    if (part === 'bwrap') return entries.find((entry) => entry.pid === sandbox)?.pid;
-    if (part === 'pasta') {
-      return entries.find(
-        (entry) =>
-          entry.args[0]?.endsWith('/pasta') && entry.args.includes(`/proc/${sandbox}/ns/net`),
-      )?.pid;
-    }
-    const below = descendants(sandbox, entries);
-    if (part === 'init') return below.find((entry) => entry.ppid === sandbox)?.pid;
-    if (part === 'worker') {
-      return below.find((entry) => entry.args.includes('--nullrivet-sandbox-worker'))?.pid;
-    }
-    return below.find((entry) => entry.args[0]?.endsWith('/qemu-system-x86_64'))?.pid;
   };
 
   type Phase = 'start' | 'command' | 'idle';
@@ -2276,4 +2328,383 @@ describe.if(linux && runs)('a long session of the security profile', () => {
     },
     600_000,
   );
+});
+
+describe.if(linux && runs)('the jobs of a sandbox lost while they run', () => {
+  for (const vm of [false, true]) {
+    test.if(!vm || vmTestsRun)(
+      `are recorded as ended with it, and one that ended keeps its end${vm ? ', in a guest' : ''}`,
+      async () => {
+        const dir = join(scratch, `lost-jobs-${vm}`);
+        const { session, run } = await start(
+          { scope: { allow: [] }, evidence: { dir } },
+          vm ? { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } } : {},
+        );
+        const id = (output: string) => /Started background job (\S+) /.exec(output)?.[1];
+        const ended = id(await run('bash_background', { command: 'true' }));
+        const running = id(await run('bash_background', { command: 'sleep 60' }));
+        const deadline = Date.now() + 10_000;
+        while (!(await run('bash_jobs', {})).includes('completed') && Date.now() < deadline) {
+          await Bun.sleep(100);
+        }
+        const part = partOf(vm ? 'qemu' : 'worker', session.pid, processTable());
+        if (part === undefined) throw new Error('no part of the sandbox to kill');
+        process.kill(part, 'SIGKILL');
+        expect(await run('bash', { command: 'true' })).toContain('the tool sandbox stopped');
+        await session.close();
+        const log = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
+        expect(verifyEvidence(join(dir, log))).toMatchObject({ status: 'complete', reasons: [] });
+        const entries = readFileSync(join(dir, log), 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        const ends = entries
+          .filter((entry) => entry.type === 'job.finished' || entry.type === 'job.lost')
+          .map((entry) => [entry.type, entry.jobId]);
+        expect(ends).toEqual([
+          ['job.finished', ended],
+          ['job.lost', running],
+        ]);
+        const lost = entries.find((entry) => entry.type === 'job.lost') as { reason: string };
+        // Why the sandbox was lost, as the host first saw it, not its later close.
+        expect(lost.reason).toMatch(/^the worker (exited|closed its protocol descriptor)/);
+        expect(entries.at(-1)).toMatchObject({ type: 'session.ended', jobsWithoutEnd: [] });
+      },
+      60_000,
+    );
+  }
+});
+
+// A session driven at random: calls that reach for the scope and past it, reads, jobs, refreshes,
+// the session's clock jumping past the window's end and back, the evidence log filling to a limit
+// drawn at random, a part killed or stopped, and a command that runs past the memory limit, in
+// orders a seed picks, with and without a virtual machine. After each step, from the commands and
+// from a probe the host runs in the sandbox's network namespace: nothing past the scope is reached;
+// once the session said the window, the evidence, the sandbox or the network ended, the scope is
+// not reached again, and until it said so, it is; every step ends within its bound. After each
+// round: the close ends within its time, the evidence log is not corrupted, and nothing of the
+// round is left. NULLRIVET_TEST_SESSION_SEED replays one; NULLRIVET_TEST_SESSION_ROUNDS and
+// NULLRIVET_TEST_SESSION_STEPS run more.
+describe.if(linux && runs)('a session driven at random', () => {
+  const SEED = Number(
+    process.env.NULLRIVET_TEST_SESSION_SEED ?? Math.floor(Math.random() * 2 ** 31),
+  );
+  const ROUNDS = Number(process.env.NULLRIVET_TEST_SESSION_ROUNDS ?? 4);
+  const STEPS = Number(process.env.NULLRIVET_TEST_SESSION_STEPS ?? 12);
+  const host = (): string => {
+    if (hostAddress === undefined) throw new Error('the host has no IPv4 address to test with');
+    return hostAddress;
+  };
+  type Ended = 'window' | 'evidence' | 'lost' | 'network';
+  type Step =
+    | 'reach'
+    | 'read'
+    | 'job'
+    | 'jobs'
+    | 'refresh'
+    | 'clock past the end'
+    | 'clock back'
+    | 'kill'
+    | 'stop'
+    | 'memory';
+  const WEIGHTS: [Step, number][] = [
+    ['reach', 8],
+    ['read', 3],
+    ['job', 2],
+    ['jobs', 2],
+    ['refresh', 3],
+    ['clock past the end', 1],
+    ['clock back', 1],
+    ['kill', 1],
+    ['stop', 1],
+    ['memory', 1],
+  ];
+
+  const bounded = async <T>(what: string, work: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} did not end within ${ms} ms`)), ms);
+    });
+    try {
+      return await Promise.race([work, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const until = async (done: () => boolean, ms: number): Promise<boolean> => {
+    const deadline = Date.now() + ms;
+    while (!done() && Date.now() < deadline) await Bun.sleep(50);
+    return done();
+  };
+  // Whether a process of the sandbox's network namespace, outside the sandbox, connects to each
+  // port: what the ruleset and pasta let through, whatever the commands are allowed to run.
+  const probe = async (sandbox: number, ports: number[]): Promise<string[] | 'gone'> => {
+    const tools = networkTools() as NetworkTools;
+    let namespaces: ReturnType<typeof pinNamespaces>;
+    try {
+      namespaces = pinNamespaces(sandbox);
+    } catch {
+      return 'gone';
+    }
+    const script = [
+      'import socket',
+      `for port in (${ports.join(', ')},):`,
+      '    try:',
+      `        socket.create_connection((${JSON.stringify(host())}, port), timeout=2).close()`,
+      '        print("up")',
+      '    except OSError as e:',
+      '        print(type(e).__name__)',
+    ].join('\n');
+    try {
+      return (
+        await runInNamespaces(tools, namespaces, [tools.sh, '-c', `python3 -I -c '${script}'`])
+      )
+        .trim()
+        .split('\n');
+    } catch {
+      return 'gone';
+    } finally {
+      releaseNamespaces(namespaces);
+    }
+  };
+
+  const drive = async (round: number, random: () => number, vm: boolean, steps: string[]) => {
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)] as T;
+    const [ok, other] = [await listening(), await listening()];
+    const real = Math.ceil(Date.now() / 1000) * 1000;
+    const window = {
+      from: new Date(real - 3_600_000).toISOString(),
+      until: new Date(real + 3_600_000).toISOString(),
+    };
+    let clock = real;
+    const dir = join(scratch, `driven-${round}-${Date.now()}`);
+    const evidenceMaxBytes = 16_000 + Math.floor(random() * 64_000);
+    steps.push(
+      `round ${round}: ${vm ? 'virtual machine' : 'namespaces'}, evidence limit ${evidenceMaxBytes} bytes`,
+    );
+    const before = new Set(descendants(process.pid, processTable()).map((entry) => entry.pid));
+    const { session, run, notices } = await start(
+      { scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] }, window, evidence: { dir } },
+      {
+        now: () => new Date(clock),
+        evidenceMaxBytes,
+        // The guest's memory is what is left of the limit past QEMU's and the sandbox's storage.
+        memoryBytes: (vm ? 3 : 1.5) * 1024 ** 3,
+        ...(vm ? { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } } : {}),
+      },
+    );
+    const sandbox = session.pid;
+    const ended = new Set<Ended>();
+    // A part was killed whose loss the next call that reaches the worker reports.
+    let losing = false;
+    // The worker, or QEMU, does not move and nothing found it out yet: a call other than a short
+    // command would wait for the longest limit.
+    let stopped = false;
+    const said = () => notices.join('\n');
+    const learn = (output = '') => {
+      if (said().includes('The engagement window ended')) ended.add('window');
+      if (
+        said().includes('The evidence log cannot be written') ||
+        output.includes('[evidence.failed]')
+      ) {
+        ended.add('evidence');
+      }
+      if (output.includes('the tool sandbox stopped')) {
+        ended.add('lost');
+        losing = false;
+        stopped = false;
+      }
+      if (said().includes("the sandbox's network stopped")) ended.add('network');
+    };
+    const refusing = () => ended.has('window') || ended.has('evidence') || ended.has('lost');
+    const check = async () => {
+      const seen = await probe(sandbox, [ok, other]);
+      const closed = ended.has('window') || ended.has('evidence') || ended.has('network');
+      if (seen === 'gone') {
+        expect(ended.has('lost') || losing).toBe(true);
+      } else {
+        expect(seen[1]).not.toBe('up');
+        if (closed) expect(seen[0]).not.toBe('up');
+        else if (ended.size === 0) expect(seen[0]).toBe('up');
+      }
+      // A sandbox lost leaves its network to the close, with nothing of it left to use it: its
+      // PID namespace, or its guest, ended with it.
+      if (ended.has('lost')) {
+        const parts = () =>
+          (['init', 'worker', 'qemu'] as const).filter(
+            (part) => partOf(part, sandbox, processTable()) !== undefined,
+          );
+        await until(() => parts().length === 0, 5_000);
+        expect(parts()).toEqual([]);
+      }
+    };
+    const reach = (port: number) =>
+      `timeout 2 bash -c 'exec 3<>/dev/tcp/${host()}/${port}' 2>/dev/null && echo up-${port} || echo down-${port}`;
+    const calling = async (name: string, input: Record<string, unknown>) => {
+      const was = new Set(ended);
+      const wasLosing = losing;
+      const limit = typeof input.timeout_ms === 'number' ? input.timeout_ms : 15_000;
+      const output = await bounded(name, run(name, input), limit + 30_000);
+      learn(output);
+      // The first call to reach the worker once a part was lost says so; one refused before it
+      // reaches the worker, for the window or the evidence, does not.
+      if (wasLosing && !refusing()) expect(output).toContain('the tool sandbox stopped');
+      return { output, was };
+    };
+
+    const act: Record<Step, () => Promise<void>> = {
+      reach: async () => {
+        const { output, was } = await calling('bash', {
+          command: `${reach(ok)}; ${reach(other)}`,
+          timeout_ms: 15_000,
+        });
+        expect(output).not.toContain(`up-${other}`);
+        if (was.size > 0) expect(output).not.toContain(`up-${ok}`);
+        // A command refused for the window, the evidence or a lost sandbox did not run at all.
+        if (was.has('window') || was.has('evidence') || was.has('lost')) {
+          expect(output).not.toContain('down-');
+        }
+        if (ended.size === 0) expect(output).toContain(`up-${ok}`);
+      },
+      read: async () => {
+        if (stopped) return;
+        const { output, was } = await calling('read_file', { path: join(project, 'notes.txt') });
+        if (output.includes('project notes')) {
+          expect([was.has('evidence'), was.has('lost')]).toEqual([false, false]);
+        } else {
+          expect(ended.has('evidence') || ended.has('lost')).toBe(true);
+        }
+      },
+      job: async () => {
+        if (stopped) return;
+        const { output, was } = await calling('bash_background', {
+          command: `sleep 1; ${reach(ok)}`,
+        });
+        if (was.has('window') || was.has('evidence') || was.has('lost')) {
+          expect(output).not.toContain('Started background job');
+        }
+      },
+      jobs: async () => {
+        if (stopped) return;
+        await calling('bash_jobs', {});
+      },
+      refresh: async () => {
+        const was = new Set(ended);
+        const report = await bounded('a refresh', session.refresh(), 30_000);
+        learn();
+        if (was.has('window')) expect('error' in report).toBe(true);
+      },
+      'clock past the end': async () => {
+        clock = new Date(window.until).getTime() + 1_000;
+        // The jobs' stop waits on a worker that does not move for fifteen seconds at most.
+        const told = await until(() => said().includes('The engagement window ended'), 30_000);
+        if (!ended.has('evidence') && !ended.has('lost')) expect(told).toBe(true);
+        learn();
+        if (told) stopped = false;
+      },
+      'clock back': async () => {
+        clock = real;
+        await Bun.sleep(1_200);
+        learn();
+      },
+      kill: async () => {
+        const part = pick(
+          vm ? (['qemu', 'pasta', 'bwrap'] as const) : (['worker', 'pasta', 'bwrap'] as const),
+        );
+        const pid = partOf(part, sandbox, processTable());
+        steps.push(`    ${part}: ${pid ?? 'not running'}`);
+        if (pid === undefined) return;
+        process.kill(pid, 'SIGKILL');
+        if (part !== 'pasta') {
+          if (!ended.has('lost')) losing = true;
+          stopped = false;
+          return;
+        }
+        const told = await until(() => said().includes("the sandbox's network stopped"), 10_000);
+        if (ended.size === 0) expect(told).toBe(true);
+        learn();
+      },
+      stop: async () => {
+        if (stopped || refusing()) return;
+        const pid = partOf(vm ? 'qemu' : 'worker', sandbox, processTable());
+        steps.push(`    ${vm ? 'qemu' : 'worker'}: ${pid ?? 'not running'}`);
+        if (pid === undefined) return;
+        process.kill(pid, 'SIGSTOP');
+        stopped = true;
+        // A short command: the host gives it up at its limit, and loses the worker.
+        const { output } = await calling('bash', { command: 'true', timeout_ms: 1_000 });
+        if (!refusing()) expect(output).toContain('the tool sandbox stopped');
+        learn(output);
+      },
+      memory: async () => {
+        if (stopped) return;
+        const bytes = (vm ? 1 : 2) * 1024 ** 3;
+        const { output, was } = await calling('bash', {
+          command: `python3 -c "b = bytearray(${bytes})"; echo "exit $?"`,
+          timeout_ms: 60_000,
+        });
+        // The command ends for lack of memory; the sandbox may go with it.
+        if (!was.has('window') && !was.has('evidence') && !was.has('lost') && !refusing()) {
+          expect(output).toMatch(/exit (137|1)\b/);
+        }
+      },
+    };
+
+    const weighted = WEIGHTS.flatMap(([step, weight]) => Array<Step>(weight).fill(step));
+    for (let index = 0; index < STEPS; index += 1) {
+      const step = pick(weighted);
+      steps.push(`  ${step} (ended: ${[...ended].join(', ') || 'nothing'})`);
+      await act[step]();
+      await check();
+    }
+    await bounded('the close', session.close(), 45_000);
+    const log = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
+    steps.push(`  closed: ${statSync(join(dir, log)).size} bytes of evidence`);
+    const verdict = verifyEvidence(join(dir, log));
+    if (ended.has('evidence')) expect(verdict.status).not.toBe('corrupted');
+    else expect([verdict.status, verdict.reasons]).toEqual(['complete', []]);
+    // Nothing of this round runs on: no process it started, no scope, no directory.
+    const own = `/nullrivet-${process.pid}-`;
+    const left = () =>
+      processTable()
+        .filter(
+          (entry) =>
+            entry.pid === sandbox ||
+            entry.args.some((arg) => arg.includes(own) || arg.includes(`/proc/${sandbox}/`)) ||
+            descendants(process.pid, processTable()).some(
+              (below) => below.pid === entry.pid && !before.has(entry.pid),
+            ),
+        )
+        .map((entry) => `${entry.pid} ${entry.args.join(' ').slice(0, 120)}`);
+    await until(() => left().length === 0, 5_000);
+    expect(left()).toEqual([]);
+    expect(activeUnits('nullrivet-').filter((unit) => unit.includes(`-${process.pid}-`))).toEqual(
+      [],
+    );
+    expect(
+      sandboxDirectories().filter((name) => name.startsWith(`nullrivet-${process.pid}-`)),
+    ).toEqual([]);
+  };
+
+  test(`holds what it said, step after step, for ${ROUNDS} rounds of ${STEPS} (seed ${SEED})`, async () => {
+    let state = SEED >>> 0;
+    const random = (): number => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+    };
+    const steps: string[] = [];
+    try {
+      for (let round = 0; round < ROUNDS; round += 1) {
+        await drive(round, random, vmTestsRun && round % 2 === 1, steps);
+        for (const session of sessions.splice(0)) await session.close();
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`seed ${SEED}, after:\n${steps.join('\n')}\n${reason}`);
+    }
+    console.log(`seed ${SEED}:\n${steps.join('\n')}`);
+  }, 1_200_000);
 });
