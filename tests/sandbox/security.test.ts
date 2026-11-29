@@ -2350,7 +2350,14 @@ describe.if(linux && runs)('the jobs of a sandbox lost while they run', () => {
         const part = partOf(vm ? 'qemu' : 'worker', session.pid, processTable());
         if (part === undefined) throw new Error('no part of the sandbox to kill');
         process.kill(part, 'SIGKILL');
-        expect(await run('bash', { command: 'true' })).toContain('the tool sandbox stopped');
+        const refused = await run('bash', { command: 'true' });
+        // Which sign of the loss the host sees first, the worker's exit, its descriptor closed or
+        // a write to it failing, is a race: the call tells the one it saw.
+        const why = /the tool sandbox stopped \((.+)\)$/m.exec(refused)?.[1];
+        expect([refused, why]).toEqual([
+          expect.stringContaining('the tool sandbox stopped'),
+          expect.any(String),
+        ]);
         await session.close();
         const log = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
         expect(verifyEvidence(join(dir, log))).toMatchObject({ status: 'complete', reasons: [] });
@@ -2366,8 +2373,9 @@ describe.if(linux && runs)('the jobs of a sandbox lost while they run', () => {
           ['job.lost', running],
         ]);
         const lost = entries.find((entry) => entry.type === 'job.lost') as { reason: string };
-        // Why the sandbox was lost, as the host first saw it, not its later close.
-        expect(lost.reason).toMatch(/^the worker (exited|closed its protocol descriptor)/);
+        // Why the sandbox was lost, as the call was told, not its later close.
+        expect(lost.reason).toBe(why as string);
+        expect(lost.reason).not.toBe('the sandbox was closed');
         expect(entries.at(-1)).toMatchObject({ type: 'session.ended', jobsWithoutEnd: [] });
       },
       60_000,
