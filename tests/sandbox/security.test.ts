@@ -41,7 +41,7 @@ import {
   SecuritySession,
   verifyLauncher,
 } from '../../src/sandbox/security.ts';
-import { type GuestNetwork, guestNetwork } from '../../src/sandbox/vm/qemu.ts';
+import { type GuestNetwork, guestNetwork, MACHINE } from '../../src/sandbox/vm/qemu.ts';
 import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
 import type { Tool } from '../../src/tools/types.ts';
@@ -1265,6 +1265,25 @@ describe.if(linux && runs && vmTestsRun)(
       expect(await probe('192.0.2.1', 80)).toContain('refused');
     }, 60_000);
 
+    test('reaches the scope by ICMP echo from the guest, and loads no module once started', async () => {
+      const { run } = await inVm({ scope: { allow: [{ cidr: `${host()}/32` }] } });
+      // An echo of ICMP's own socket, which the guest gives its users' group: in scope, answered;
+      // out of it, refused by the namespace's ruleset.
+      const echo = [
+        'import socket, sys',
+        'for address in sys.argv[1:]:',
+        '    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP); s.settimeout(3)',
+        '    try: s.sendto(bytes([8, 0, 0, 0, 0, 1, 0, 1]) + b"probe", (address, 0)); s.recv(64); print("answered " + address)',
+        '    except OSError as error: print("refused " + address + " " + type(error).__name__)',
+      ].join('\n');
+      const answered = await run('bash', {
+        command: `python3 -I -c '${echo}' ${host()} 192.0.2.1; cat /proc/sys/kernel/modules_disabled /proc/sys/dev/tty/ldisc_autoload`,
+      });
+      expect(answered).toContain(`answered ${host()}`);
+      expect(answered).toContain('refused 192.0.2.1');
+      expect(answered).toMatch(/^1\n0$/m);
+    }, 60_000);
+
     test("starts under a scope that holds the guest's own network, and says so", async () => {
       const ok = await listening();
       const { session, run } = await inVm({
@@ -1441,11 +1460,19 @@ describe.if(linux && runs && vmTestsRun)(
         .split('\n')
         .filter((line) => line !== '')
         .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const sha256 = expect.stringMatching(/^[0-9a-f]{64}$/);
       expect(entries[0]?.vm).toMatchObject({
+        qemuPrinted: expect.stringContaining('QEMU emulator version'),
+        qemuSha256: sha256,
+        slirp: { path: expect.stringMatching(/libslirp/), sha256 },
+        firmware: [
+          { path: expect.stringMatching(/bios-256k\.bin$/), sha256 },
+          { path: expect.stringMatching(/linuxboot_dma\.bin$/), sha256 },
+        ],
         qemuVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
         kernelSource: 'distribution',
         kernel: { release: release() },
-        machine: 'q35',
+        machine: MACHINE,
         network: { ipv4: '192.0.0.16/29', ipv6: '100::/64' },
       });
       const finished = entries.find((entry) => entry.type === 'tool.finished') as {
@@ -1538,6 +1565,9 @@ describe.if(linux && runs)('the ways out, tried from inside', () => {
     'socket netlink uevent',
     'socket netlink audit',
     'socket inet SOCK_PACKET',
+    'socket inet sctp',
+    'socket inet6 l2tp',
+    'TIOCSETD',
   ];
   // The calls a process without capabilities is refused; each is given arguments that make it
   // fail with another error once past that check.
@@ -1633,6 +1663,9 @@ describe.if(linux && runs)('the ways out, tried from inside', () => {
     must('NoNewPrivs', /^1$/);
     must('Seccomp', /^2$/);
     if (found.uid === 0) wrong.uid = 0;
+    // Nothing the requests above asked made the kernel load a module.
+    if ((found['modules loaded'] as string[]).length > 0)
+      wrong['modules loaded'] = found['modules loaded'];
     expect(wrong).toEqual({});
   };
 

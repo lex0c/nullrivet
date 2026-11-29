@@ -18,7 +18,7 @@ import { type CpioEntry, cpioArchive } from '../../../src/sandbox/vm/cpio.ts';
 import { guestModules, hostKernel } from '../../../src/sandbox/vm/kernel.ts';
 import { guestHost } from '../../../src/sandbox/vm/launch.ts';
 import { hostEntries } from '../../../src/sandbox/vm/manifest.ts';
-import { exportArgs } from '../../../src/sandbox/vm/qemu.ts';
+import { exportArgs, MACHINE } from '../../../src/sandbox/vm/qemu.ts';
 import { QEMU_FIXED_FOR_TESTS, vmTestsRun } from '../../helpers/sandbox.ts';
 
 // QEMU's 9p server, given requests a compromised guest kernel could forge: a harness in a test guest
@@ -164,7 +164,7 @@ const run = async (
     '-sandbox',
     'on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny',
     '-machine',
-    'q35,accel=kvm',
+    MACHINE,
     '-cpu',
     'host,vmx=off,svm=off',
     '-m',
@@ -255,7 +255,8 @@ const run = async (
   });
   const timer = setTimeout(() => child.kill('SIGKILL'), 180_000);
   const [status, signal] = await new Promise<[number | null, string | null]>((resolve) =>
-    child.once('exit', (code, killed) => resolve([code, killed])),
+    // Once its output has closed too: the exit can come before the last of what it wrote.
+    child.once('close', (code, killed) => resolve([code, killed])),
   );
   clearTimeout(timer);
   const probes = output

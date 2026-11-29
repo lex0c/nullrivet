@@ -47,11 +47,32 @@ const ENOSYS = 0x00050000 | 38;
 
 const ARCHES: Record<
   SyscallArch,
-  { audit: number; socket: number; keyctl: number; leaned: number[]; syslog: number }
+  {
+    audit: number;
+    socket: number;
+    keyctl: number;
+    leaned: number[];
+    syslog: number;
+    ioctl: number;
+  }
 > = {
   // userfaultfd, perf_event_open and bpf.
-  x64: { audit: 0xc000003e, socket: 41, keyctl: 250, leaned: [323, 298, 321], syslog: 103 },
-  arm64: { audit: 0xc00000b7, socket: 198, keyctl: 219, leaned: [282, 241, 280], syslog: 116 },
+  x64: {
+    audit: 0xc000003e,
+    socket: 41,
+    keyctl: 250,
+    leaned: [323, 298, 321],
+    syslog: 103,
+    ioctl: 16,
+  },
+  arm64: {
+    audit: 0xc00000b7,
+    socket: 198,
+    keyctl: 219,
+    leaned: [282, 241, 280],
+    syslog: 116,
+    ioctl: 29,
+  },
 };
 
 const AF_UNIX = 1;
@@ -60,6 +81,7 @@ const AF_INET6 = 10;
 const AF_NETLINK = 16;
 const AF_PACKET = 17;
 const SOCK_STREAM = 1;
+const SOCK_DGRAM = 2;
 const SOCK_RAW = 3;
 const SOCK_PACKET = 10;
 const SOCK_NONBLOCK = 0x800;
@@ -67,7 +89,7 @@ const SOCK_CLOEXEC = 0x80000;
 
 describe.each(Object.keys(ARCHES) as SyscallArch[])('the seccomp program on %s', (arch) => {
   const program = seccompProgram(arch);
-  const { audit, socket, keyctl, leaned, syslog } = ARCHES[arch];
+  const { audit, socket, keyctl, leaned, syslog, ioctl } = ARCHES[arch];
   const make = (...args: number[]) => run(program, { nr: socket, arch: audit, args });
 
   test('allows IPv4, IPv6 and netlink routing sockets, raw ones included', () => {
@@ -92,6 +114,48 @@ describe.each(Object.keys(ARCHES) as SyscallArch[])('the seccomp program on %s',
 
   test('refuses what exploits of the kernel lean on: userfaultfd, perf_event_open, bpf', () => {
     for (const nr of leaned) expect(run(program, { nr, arch: audit, args: [] })).toBe(EPERM);
+  });
+
+  test('takes IPv4 and IPv6 sockets of the protocols the kernel has built in, and no other', () => {
+    for (const family of [AF_INET, AF_INET6]) {
+      for (const [type, protocol] of [
+        [SOCK_STREAM, 0],
+        [SOCK_STREAM, 6],
+        [SOCK_DGRAM, 17],
+        [SOCK_DGRAM, 1],
+        [SOCK_DGRAM, 58],
+        [SOCK_RAW, 1],
+      ] as const) {
+        expect([family, type, protocol, make(family, type, protocol)]).toEqual([
+          family,
+          type,
+          protocol,
+          ALLOW,
+        ]);
+      }
+      // SCTP, L2TP, UDP-Lite and MPTCP, whose modules the kernel would load for any user.
+      for (const [type, protocol] of [
+        [SOCK_STREAM, 132],
+        [5, 132],
+        [SOCK_DGRAM, 115],
+        [SOCK_DGRAM, 136],
+        [SOCK_STREAM, 262],
+      ] as const) {
+        expect([family, type, protocol, make(family, type, protocol)]).toEqual([
+          family,
+          type,
+          protocol,
+          EPERM,
+        ]);
+      }
+    }
+  });
+
+  test('refuses TIOCSETD, which loads a line discipline, and takes every other ioctl', () => {
+    const request = (...args: number[]) => run(program, { nr: ioctl, arch: audit, args });
+    expect(request(0, 0x5423, 0)).toBe(EPERM);
+    expect(request(0, 0x5401, 0)).toBe(ALLOW);
+    expect(request(0, 0x5413, 0)).toBe(ALLOW);
   });
 
   test("refuses syslog, which reads the kernel's log", () => {

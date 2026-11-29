@@ -48,12 +48,33 @@ describe.if(process.platform === 'linux' && process.arch === 'x64')("the guest's
     expect(host('QEMU emulator version 11.1.2')).toMatchObject({
       error: expect.stringContaining('/nonexistent/vmlinuz cannot be read'),
     });
-    expect(host('QEMU emulator version 10.0.13', ['CVE-2026-93834'])).toMatchObject({
+    expect(
+      host('QEMU emulator version 10.0.13', ['CVE-2026-93834', 'CVE-2026-135813']),
+    ).toMatchObject({
       error: expect.stringContaining('/nonexistent/vmlinuz cannot be read'),
     });
     expect(host('no version here')).toMatchObject({
       error: expect.stringContaining('does not tell its version'),
     });
+  });
+
+  test('refuses to run the guest as root, whose ids would own its kernel settings', () => {
+    for (const user of [
+      { uid: 0, gid: 1000 },
+      { uid: 1000, gid: 0 },
+    ]) {
+      expect(
+        guestHost({
+          kvm: '/dev/null',
+          qemuLocations: ['/usr/bin/true'],
+          versionOf: () => 'QEMU emulator version 11.1.2',
+          slirpOf: () => ({ version: '4.9.7' }),
+          user,
+        }),
+      ).toMatchObject({
+        error: expect.stringContaining('the virtual machine does not run as root'),
+      });
+    }
   });
 
   test('refuses the libslirp QEMU runs released before a fix the guest reaches, or one whose release cannot be read', () => {
@@ -79,8 +100,10 @@ describe.if(process.platform === 'linux' && process.arch === 'x64')("the guest's
     () => {
       const slirp = linkedSlirp('/usr/bin/qemu-system-x86_64');
       console.log(`libslirp of this host's QEMU: ${JSON.stringify(slirp)}`);
-      if ('version' in slirp) expect(slirp.version).toMatch(/^\d+\.\d+\.\d+/);
-      else expect(slirp.unknown).toBe('QEMU loads no libslirp as a library');
+      if ('version' in slirp) {
+        expect(slirp.version).toMatch(/^\d+\.\d+\.\d+/);
+        expect(slirp.path).toMatch(/^\/(usr|lib|lib64)\//);
+      } else expect(slirp.unknown).toBe('QEMU loads no libslirp as a library');
     },
   );
 });

@@ -89,6 +89,7 @@ const INTERNAL: readonly { network: Network; what: string }[] = (
     ['::1/128', 'loopback'],
     ['::/96', 'IPv4-compatible'],
     ['::ffff:0:0/96', 'IPv4-mapped'],
+    ['100::/64', 'discard-only'],
     // An IPv4 address within an IPv6 one, which a translator on the way can reach: a private one
     // as well as a public one.
     ['64:ff9b::/96', 'NAT64'],

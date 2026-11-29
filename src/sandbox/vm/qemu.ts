@@ -109,10 +109,6 @@ export const guestOverlap = (guest: GuestNetwork, networks: readonly Network[]):
   return networks.find((network) => own.some((mine) => inside(network, mine))) ?? null;
 };
 
-// The status QEMU ends with when the guest's init fails: its debug-exit device turns the 1 the init
-// writes into (1 << 1) | 1.
-export const INIT_FAILED_STATUS = 3;
-
 export const PROTOCOL_PORTS = { in: 'nullrivet.in', out: 'nullrivet.out' };
 
 export interface QemuOptions {
@@ -155,6 +151,14 @@ export const exportArgs = (entry: GuestExport, device = ''): string[] => {
 export const KERNEL_COMMAND_LINE =
   'console=ttyS0 panic=-1 rdinit=/init quiet loglevel=4 sysctl.user.max_user_namespaces=0';
 
+// q35 without the devices it makes by itself that the guest has no use for, each a surface a guest
+// with root reaches: the SATA controller, the SMBus and its EEPROMs, VMware's port, the PS/2
+// controller with its keyboard and mouse, the HPET, USB, and the System Management Mode, whose
+// memory a flaw of the VAPIC let a guest write into. What is left: the chipset, the APIC, PIT, PIC
+// and RTC the kernel keeps time with, fw_cfg, which loads the kernel, and the virtio devices.
+export const MACHINE =
+  'q35,accel=kvm,vmport=off,smbus=off,sata=off,i8042=off,hpet=off,usb=off,smm=off';
+
 export const qemuArgs = (options: QemuOptions): string[] => {
   if (!Number.isInteger(options.memoryMiB) || options.memoryMiB < 128) {
     throw new Error(`the guest cannot have ${options.memoryMiB} MiB of memory`);
@@ -174,7 +178,7 @@ export const qemuArgs = (options: QemuOptions): string[] => {
     '-sandbox',
     'on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny',
     '-machine',
-    'q35,accel=kvm',
+    MACHINE,
     '-cpu',
     // The host's processor, but for its virtualization extensions: the guest has no use for virtual
     // machines of its own, and would otherwise reach KVM's nested interface.
@@ -214,6 +218,7 @@ export const qemuArgs = (options: QemuOptions): string[] => {
     '-netdev',
     `user,id=net,net=${net.network},host=${net.gateway},dns=${net.dns},dhcpstart=${net.address},ipv6-net=${net.network6},ipv6-host=${net.gateway6},ipv6-dns=${net.dns6}`,
     '-device',
-    'virtio-net-pci,netdev=net',
+    // No option ROM: QEMU would otherwise load iPXE into the guest for a boot from the network.
+    'virtio-net-pci,netdev=net,romfile=',
   ];
 };

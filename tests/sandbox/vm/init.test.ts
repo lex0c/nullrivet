@@ -35,6 +35,7 @@ const PLAN: InitPlan = {
   checks: [
     { path: '/sys/class/virtio-ports/vport0p1/name', content: Buffer.from('nullrivet.in\n') },
   ],
+  writes: [{ path: '/proc/sys/kernel/modules_disabled', content: Buffer.from('1\n') }],
   netlink: [linkUp(1, 1)],
   ports: { in: '/dev/vport0p1', out: '/dev/vport0p2' },
   worker: {
@@ -71,6 +72,9 @@ describe("the guest's init", () => {
     );
     expect(() => initProgram({ ...PLAN, worker: { ...PLAN.worker, uid: -1 } })).toThrow(
       "the guest's worker cannot run as -1",
+    );
+    expect(() => initProgram({ ...PLAN, worker: { ...PLAN.worker, gid: 0 } })).toThrow(
+      "the guest's worker cannot run as 0",
     );
     for (const seccomp of [Buffer.alloc(0), Buffer.alloc(12), Buffer.alloc(8 * 4097)]) {
       expect(() => initProgram({ ...PLAN, worker: { ...PLAN.worker, seccomp } })).toThrow(

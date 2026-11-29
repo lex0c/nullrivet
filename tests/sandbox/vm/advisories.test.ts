@@ -39,11 +39,13 @@ describe("QEMU's advisories", () => {
   });
 
   test('refuse a QEMU released before a fix, unless the operator says its build holds it', () => {
-    expect(advisoryProblem('QEMU', { version: [10, 0, 13] }, [])).toBe(
+    expect(advisoryProblem('QEMU', { version: [10, 0, 13] }, ['CVE-2026-135813'])).toBe(
       "QEMU 10.0.13 predates the fix of CVE-2026-93834, a race of Tlcreate with Twalk or Txattrwalk on one fid, which lets a guest leave its exports, released in 10.0.14 and 11.1.2: update QEMU, or, when the distribution's build holds the fix, say so with --vm-qemu-fixed CVE-2026-93834",
     );
     expect(advisoryProblem('QEMU', { version: [11, 1, 2] }, [])).toBeNull();
-    expect(advisoryProblem('QEMU', { version: [10, 0, 13] }, ['CVE-2026-93834'])).toBeNull();
+    expect(
+      advisoryProblem('QEMU', { version: [10, 0, 13] }, ['CVE-2026-93834', 'CVE-2026-135813']),
+    ).toBeNull();
     // The operator's word is recorded only where the release does not show the fix.
     expect(operatorFixes('QEMU', { version: [10, 0, 13] }, ['CVE-2026-93834'])).toEqual([
       'CVE-2026-93834',
@@ -100,5 +102,19 @@ describe("libslirp's advisories", () => {
     expect(operatorFixes('libslirp', { unknown: 'none' }, ['CVE-2026-9539'])).toEqual([
       'CVE-2026-9539',
     ]);
+  });
+});
+
+describe("QEMU's advisories of its memory", () => {
+  test('refuse the 10.0 line for CVE-2026-135813, whose fix only 11.1 holds, unless the operator says otherwise', () => {
+    expect(advisoryProblem('QEMU', { version: [10, 0, 14] }, [])).toContain(
+      'QEMU 10.0.14 predates the fix of CVE-2026-135813',
+    );
+    expect(advisoryProblem('QEMU', { version: [10, 0, 14] }, ['CVE-2026-135813'])).toBeNull();
+    expect(advisoryProblem('QEMU', { version: [11, 0, 5] }, ['CVE-2026-93834'])).toContain(
+      'CVE-2026-135813',
+    );
+    expect(advisoryProblem('QEMU', { version: [11, 1, 2] }, [])).toBeNull();
+    expect(advisoryProblem('QEMU', { version: [12, 0, 0] }, [])).toBeNull();
   });
 });

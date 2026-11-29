@@ -21,6 +21,12 @@
 //   say.
 // - syslog, which reads the kernel's log: the host's devices, addresses and the messages of its
 //   firewall. The dmesg_restrict setting keeps it to administrators on many hosts, not on all.
+// - socket() of IPv4 or IPv6 with a protocol but the default, TCP, UDP, ICMP and ICMPv6: the
+//   kernel loads the module of a protocol it does not have for any user who asks, such as SCTP or
+//   L2TP, and with it code a command would otherwise never reach.
+// - the TIOCSETD ioctl, which sets a terminal's line discipline: the kernel loads the module of
+//   one it does not have for any user while dev.tty.ldisc_autoload is 1, its default, and those
+//   modules (HDLC, PPP, SLIP, AX.25, CAN and others) have a history of flaws.
 // On x86_64 the x32 ABI shares the architecture value and marks its calls with a bit of the
 // number, so a call with that bit is denied outright rather than matched by number. A call made
 // through another architecture's ABI, such as i386 through int 0x80, gets ENOSYS.
@@ -38,6 +44,7 @@ interface ArchTable {
   perfEventOpen: number;
   bpf: number;
   syslog: number;
+  ioctl: number;
 }
 
 const ARCHES: Record<SyscallArch, ArchTable> = {
@@ -52,6 +59,7 @@ const ARCHES: Record<SyscallArch, ArchTable> = {
     perfEventOpen: 298,
     bpf: 321,
     syslog: 103,
+    ioctl: 16,
   },
   arm64: {
     audit: 0xc00000b7,
@@ -64,6 +72,7 @@ const ARCHES: Record<SyscallArch, ArchTable> = {
     perfEventOpen: 241,
     bpf: 280,
     syslog: 116,
+    ioctl: 29,
   },
 };
 
@@ -90,6 +99,10 @@ const AF_INET6 = 10;
 const AF_NETLINK = 16;
 const NETLINK_ROUTE = 0;
 const SOCK_PACKET = 10;
+// The protocols of IPv4 and IPv6 sockets the kernel has built in, the default 0 included.
+const INET_PROTOCOLS = [0, 1, 6, 17, 58];
+// The ioctl's request is an unsigned int: the kernel reads the low half of the argument alone.
+const TIOCSETD = 0x5423;
 // The type without SOCK_NONBLOCK and SOCK_CLOEXEC, which the same argument carries.
 const SOCK_TYPE_MASK = 0xf;
 // Offsets in struct seccomp_data: nr, arch, then the arguments from byte 16. The low half of a
@@ -100,7 +113,7 @@ const ARG0 = 16;
 const ARG1 = 24;
 const ARG2 = 32;
 
-type Label = 'allow' | 'deny' | 'foreign' | 'inet' | 'type';
+type Label = 'allow' | 'deny' | 'foreign' | 'inet' | 'type' | 'socket';
 // A label names the instruction a jump goes to; jumps only go forward.
 type Instruction = { label?: Label } & (
   | { op: 'load'; offset: number }
@@ -128,7 +141,10 @@ export const seccompProgram = (arch: SyscallArch): Uint8Array => {
     { op: 'jeq', k: table.perfEventOpen, match: 'deny', miss: 'next' },
     { op: 'jeq', k: table.bpf, match: 'deny', miss: 'next' },
     { op: 'jeq', k: table.syslog, match: 'deny', miss: 'next' },
-    { op: 'jeq', k: table.socket, match: 'next', miss: 'allow' },
+    { op: 'jeq', k: table.ioctl, match: 'next', miss: 'socket' },
+    { op: 'load', offset: ARG1 },
+    { op: 'jeq', k: TIOCSETD, match: 'deny', miss: 'allow' },
+    { op: 'jeq', label: 'socket', k: table.socket, match: 'next', miss: 'allow' },
     { op: 'load', offset: ARG0 },
     { op: 'jeq', k: AF_NETLINK, match: 'next', miss: 'inet' },
     { op: 'load', offset: ARG2 },
@@ -137,7 +153,16 @@ export const seccompProgram = (arch: SyscallArch): Uint8Array => {
     { op: 'jeq', k: AF_INET6, match: 'type', miss: 'deny' },
     { op: 'load', label: 'type', offset: ARG1 },
     { op: 'and', k: SOCK_TYPE_MASK },
-    { op: 'jeq', k: SOCK_PACKET, match: 'deny', miss: 'allow' },
+    { op: 'jeq', k: SOCK_PACKET, match: 'deny', miss: 'next' },
+    { op: 'load', offset: ARG2 },
+    ...INET_PROTOCOLS.map(
+      (protocol, index): Instruction => ({
+        op: 'jeq',
+        k: protocol,
+        match: 'allow',
+        miss: index === INET_PROTOCOLS.length - 1 ? 'deny' : 'next',
+      }),
+    ),
     { op: 'ret', label: 'allow', k: SECCOMP_RET_ALLOW },
     { op: 'ret', label: 'deny', k: SECCOMP_RET_ERRNO | EPERM },
     { op: 'ret', label: 'foreign', k: SECCOMP_RET_ERRNO | ENOSYS },

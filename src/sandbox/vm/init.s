@@ -22,6 +22,8 @@
 #   0x50 the worker's path, 0x58 its arguments, 0x60 its environment, 0x68 its directory
 #   0x70 its user id, 0x78 its group id
 #   0x80 the seccomp filter it runs under, as a sock_fprog
+#   0x88 the files written once the modules are loaded and the exports mounted, before the checks:
+#        path, content, length; ended by a zero path. Each takes its content in one write
 #
 # x86-64 system call numbers.
     .set SYS_read, 0
@@ -93,6 +95,8 @@ _start:
     call load_modules
     mov DATA+0x28, %rbx
     call mount_all
+    mov DATA+0x88, %rbx
+    call write_files
     mov DATA+0x30, %rbx
     call check_files
     mov DATA+0x38, %rbx
@@ -439,6 +443,44 @@ check_next:
 checked:
     ret
 
+# Writes each file of the table at %rbx, its content whole in one write, or fails with its path.
+write_files:
+    mov (%rbx), %rdi
+    test %rdi, %rdi
+    jz written
+    mov $SYS_open, %eax
+    mov $O_WRONLY|O_CLOEXEC, %esi
+    xor %edx, %edx
+    syscall
+    lea m_write(%rip), %rsi
+    mov (%rbx), %rdi
+    test %rax, %rax
+    js fail
+    mov %rax, %r12
+    mov $SYS_write, %eax
+    mov %r12, %rdi
+    mov 8(%rbx), %rsi
+    mov 16(%rbx), %rdx
+    syscall
+    mov %rax, %r13
+    mov $SYS_close, %eax
+    mov %r12, %rdi
+    syscall
+    mov %r13, %rax
+    lea m_write(%rip), %rsi
+    mov (%rbx), %rdi
+    test %rax, %rax
+    js fail
+    cmp 16(%rbx), %rax
+    je write_next
+    xor %eax, %eax
+    jmp fail
+write_next:
+    add $24, %rbx
+    jmp write_files
+written:
+    ret
+
 # Sends each netlink message of the table at %rbx and requires the kernel's acknowledgement of
 # each, with no error.
 configure_network:
@@ -587,6 +629,7 @@ m_directory:    .asciz "cannot make the directory"
 m_link:         .asciz "cannot make the link"
 m_module:       .asciz "cannot load the module"
 m_check:        .asciz "does not hold what was expected"
+m_write:        .asciz "cannot be written"
 m_network:      .asciz "cannot configure the network"
 m_fork:         .asciz "cannot start the worker"
 m_open:         .asciz "cannot open the port"

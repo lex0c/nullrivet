@@ -833,7 +833,7 @@ export class SecuritySession implements EngagementWindow {
           });
           await this.evidence.drain();
         }
-        await this.backend.close();
+        await this.backend.close().catch((error: unknown) => failures.push(errorMessage(error)));
         // The calls the worker's end failed come back first: their outcome goes in before the end.
         await new Promise((resolve) => setImmediate(resolve));
         await this.closeEvidence();

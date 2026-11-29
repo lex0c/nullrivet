@@ -162,15 +162,21 @@ export class WorkerBackend implements ToolBackend {
     this.toWorker = child.stdio[3] as Writable;
     const fromWorker = child.stdio[4] as Readable;
     if (child.pid !== undefined) this.untrack = trackProcessGroup(child.pid);
+    let exited = (): void => undefined;
     this.exited = new Promise((resolve) => {
-      child.once('exit', (code, signal) => {
-        this.untrack();
-        const how = signal === null ? `with code ${code}` : `on ${signal}`;
-        this.lose(`the worker exited ${how}`);
-        resolve();
-      });
+      exited = resolve;
     });
-    child.once('error', (error) => this.lose(`the worker could not start: ${error.message}`));
+    child.once('exit', (code, signal) => {
+      this.untrack();
+      const how = signal === null ? `with code ${code}` : `on ${signal}`;
+      this.lose(`the worker exited ${how}`);
+      exited();
+    });
+    child.once('error', (error) => {
+      this.lose(`the worker could not start: ${error.message}`);
+      // A process that never started sends no exit.
+      if (child.pid === undefined) exited();
+    });
     child.stderr?.on('data', (chunk: Buffer) => this.stderr.push(chunk));
     const splitter = new LineSplitter(
       MAX_LINE_BYTES,
@@ -466,18 +472,27 @@ export class WorkerBackend implements ToolBackend {
   }
 
   // Asks the worker to stop, then kills what remains of its group. Later calls are refused.
+  // Ends the worker: on shutdown, within its grace, then by SIGKILL to its group. Rejects when it
+  // has not exited even then, as a process stuck in the kernel would leave it: its processes may
+  // still run, which the caller says, and nothing that needs them ended goes on.
   async close(): Promise<void> {
     if (this.lost === null) {
       // The worker closes its descriptor and exits on shutdown; that is the close, not a failure.
       this.closing = true;
       this.send({ type: 'worker.shutdown' });
       this.toWorker.end();
-      const timer = setTimeout(() => this.killGroup(), SHUTDOWN_GRACE_MS);
-      await this.exited;
-      clearTimeout(timer);
+      await Promise.race([this.exited, Bun.sleep(SHUTDOWN_GRACE_MS)]);
     }
     this.lose('the sandbox was closed');
-    await this.exited;
+    const ended = await Promise.race([
+      this.exited.then(() => true),
+      Bun.sleep(ENDED_TIMEOUT_MS).then(() => false),
+    ]);
+    if (!ended) {
+      throw new Error(
+        `the worker did not exit within ${seconds(ENDED_TIMEOUT_MS)} of its SIGKILL: its processes may still run`,
+      );
+    }
   }
 
   // Sets variables the worker's commands started from now on inherit; those running keep theirs.

@@ -28,6 +28,13 @@ export const ADVISORIES: readonly Advisory[] = [
     fixedFromLine: [11, 2],
   },
   {
+    id: 'CVE-2026-135813',
+    program: 'QEMU',
+    what: "a guest with root makes QEMU copy parts of its memory into the guest's",
+    fixedIn: [[11, 1, 0]],
+    fixedFromLine: [11, 2],
+  },
+  {
     id: 'CVE-2026-9539',
     program: 'libslirp',
     what: "TCP urgent data, which lets a guest with root read QEMU's memory",

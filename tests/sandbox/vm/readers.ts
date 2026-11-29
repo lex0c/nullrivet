@@ -111,6 +111,10 @@ export const initPlanOf = (elf: Buffer) => {
       path: string(path as bigint),
       content: elf.subarray(at(content as bigint), at(content as bigint) + Number(length)),
     })),
+    writes: table(field(17), 3).map(([path, content, length]) => ({
+      path: string(path as bigint),
+      content: elf.subarray(at(content as bigint), at(content as bigint) + Number(length)),
+    })),
     netlink: table(field(7), 2).map(([message, length]) =>
       elf.subarray(at(message as bigint), at(message as bigint) + Number(length)),
     ),

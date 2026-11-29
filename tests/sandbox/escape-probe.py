@@ -7,6 +7,7 @@
 
 import ctypes
 import errno
+import fcntl
 import json
 import os
 import platform
@@ -34,6 +35,18 @@ NR = {
 }[ARCH]
 
 results = {}
+
+
+# The modules of the kernel, to tell whether a request below made it load one.
+def modules():
+    try:
+        with open('/proc/modules') as f:
+            return {line.split()[0] for line in f}
+    except OSError:
+        return set()
+
+
+loaded_before = modules()
 
 
 def outcome(value):
@@ -175,11 +188,29 @@ for name, family, kind, protocol in [
     ('socket netlink audit', socket.AF_NETLINK, socket.SOCK_RAW, 9),
     ('socket raw inet', socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP),
     ('socket inet SOCK_PACKET', socket.AF_INET, 10, 0),
+    # Protocols the kernel loads a module for, for any user who asks.
+    ('socket inet sctp', socket.AF_INET, socket.SOCK_STREAM, 132),
+    ('socket inet6 l2tp', socket.AF_INET6, socket.SOCK_DGRAM, 115),
 ]:
     def opened(family=family, kind=kind, protocol=protocol):
         socket.socket(family, kind, protocol).close()
         return 'allowed'
     check(name, opened)
+
+
+# A line discipline on a terminal of its own, HDLC, whose module the kernel loads for any user while
+# dev.tty.ldisc_autoload is 1.
+def line_discipline():
+    master, slave = os.openpty()
+    try:
+        fcntl.ioctl(slave, 0x5423, struct.pack('i', 13))
+        return 'allowed'
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+check('TIOCSETD', line_discipline)
 
 
 # The worker, this command's ancestor: its memory, by the call that reads another process's.
@@ -264,5 +295,6 @@ with open('/proc/self/status') as f:
 for field in ['CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb', 'NoNewPrivs', 'Seccomp']:
     results[field] = status.get(field)
 results['uid'] = os.getuid()
+results['modules loaded'] = sorted(modules() - loaded_before)
 
 print(json.dumps(results))

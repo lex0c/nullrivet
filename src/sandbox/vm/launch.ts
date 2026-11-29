@@ -1,6 +1,7 @@
 import { dlopen, FFIType } from 'bun:ffi';
 import { spawnSync } from 'node:child_process';
-import { closeSync, constants, mkdirSync, openSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, constants, existsSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
 import { availableParallelism, release, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { errorMessage } from '../../errors.ts';
@@ -9,6 +10,7 @@ import {
   identityFiles,
   type LaunchOptions,
   projectWritesBytes,
+  ROOT_LINKS,
   sandboxEnv,
   TMP_BYTES,
   trustedExecutable,
@@ -23,6 +25,7 @@ import {
   type Release,
   slirpVersion,
 } from './advisories.ts';
+import { readBounded } from './files.ts';
 import { guestBoot } from './guest.ts';
 import {
   type GuestKernel,
@@ -32,7 +35,7 @@ import {
   operatorKernel,
 } from './kernel.ts';
 import { guestManifest, hostEntries } from './manifest.ts';
-import { type GuestNetwork, guestNetwork, KERNEL_COMMAND_LINE, qemuArgs } from './qemu.ts';
+import { type GuestNetwork, guestNetwork, KERNEL_COMMAND_LINE, MACHINE, qemuArgs } from './qemu.ts';
 
 // What a security session needs of the host to run its commands in a virtual machine, and the
 // files and the command line of that machine. QEMU runs inside the profile's sandbox, in the
@@ -63,16 +66,47 @@ const MIN_GUEST_MIB = 256;
 const MAX_GUEST_MIB = 4096;
 const MAX_GUEST_CPUS = 4;
 
+// A file the guest runs, as the start found it: its path and SHA-256.
+export interface Identified {
+  path: string;
+  sha256: string;
+}
+
 export interface GuestHost {
   qemu: string;
   qemuVersion: string;
+  // The first line `qemu --version` prints, a distribution's own release included.
+  qemuPrinted: string;
+  qemuSha256: string;
   // The libslirp QEMU's user networking runs, null when its release cannot be read.
   slirpVersion: string | null;
+  slirp: Identified | null;
+  // What runs in the guest before its kernel: the BIOS and the option ROM that boots the kernel.
+  firmware: Identified[];
   // The flaws the operator says these builds hold the fix of, which their releases do not show.
   fixedByOperator: string[];
   kernel: GuestKernel;
   modules: GuestModule[];
 }
+
+// A file's SHA-256, of one the start read whole.
+const identified = (path: string): Identified => ({
+  path,
+  sha256: createHash('sha256')
+    .update(readBounded(path, 512 * 1024 * 1024))
+    .digest('hex'),
+});
+
+// The firmware QEMU loads for the guest, from the first of its data directories that holds each.
+const FIRMWARE = ['bios-256k.bin', 'linuxboot_dma.bin'];
+const firmwareOf = (qemu: string): Identified[] => {
+  const run = spawnSync(qemu, ['-L', 'help'], { encoding: 'utf8', timeout: 5_000, env: {} });
+  const directories = (run.stdout ?? '').split('\n').filter((line) => line.startsWith('/'));
+  return FIRMWARE.flatMap((name) => {
+    const found = directories.map((directory) => join(directory, name)).find(existsSync);
+    return found === undefined ? [] : [identified(found)];
+  });
+};
 
 const printedVersion = (qemu: string): string => {
   const run = spawnSync(qemu, ['--version'], { encoding: 'utf8', timeout: 5_000, env: {} });
@@ -83,7 +117,9 @@ const printedVersion = (qemu: string): string => {
 // the library the dynamic loader finds for QEMU, with no variable of the environment, as Bubblewrap
 // starts it, read only when root alone can replace it. QEMU built with libslirp inside it loads
 // none, and shows no release.
-export const linkedSlirp = (qemu: string): { version: string } | { unknown: string } => {
+export const linkedSlirp = (
+  qemu: string,
+): { version: string; path: string } | { unknown: string } => {
   const ldd = trustedExecutable('/usr/bin/ldd') ?? trustedExecutable('/bin/ldd');
   if (ldd === null) return { unknown: 'no ldd owned by root finds the library QEMU loads' };
   const run = spawnSync(ldd, [qemu], {
@@ -91,18 +127,32 @@ export const linkedSlirp = (qemu: string): { version: string } | { unknown: stri
     timeout: 5_000,
     env: { PATH: '/usr/bin:/bin' },
   });
-  const found = /^\s*libslirp\.so\.\d+ => (\/\S+)/m.exec(run.stdout ?? '')?.[1];
-  if (found === undefined) return { unknown: 'QEMU loads no libslirp as a library' };
-  const library = trustedFile(found);
+  if (run.error !== undefined || run.status !== 0) {
+    const why = run.error?.message ?? `it exited with ${run.status ?? run.signal}`;
+    return { unknown: `ldd could not list the libraries QEMU loads: ${why}` };
+  }
+  const named = /^\s*libslirp\.so\.\d+ => (\S+)/m.exec(run.stdout ?? '')?.[1];
+  if (named === undefined) return { unknown: 'QEMU loads no libslirp as a library' };
+  if (!named.startsWith('/'))
+    return { unknown: "the dynamic loader does not find QEMU's libslirp" };
+  const library = trustedFile(named);
   if (library === null) {
-    return { unknown: `${found} is not a file owned by root and writable by no one else` };
+    return { unknown: `${named} is not a file owned by root and writable by no one else` };
+  }
+  // The sandbox gives QEMU /usr and the root directories alone: a library the host's loader finds
+  // elsewhere, as under /opt, is not the one QEMU loads there, which falls back to /usr's.
+  const seen = ['/usr', ...ROOT_LINKS].some((directory) => library.startsWith(`${directory}/`));
+  if (!seen) {
+    return {
+      unknown: `${library} is outside /usr and the root directories the sandbox gives QEMU, which loads another libslirp there`,
+    };
   }
   try {
     const opened = dlopen(library, {
       slirp_version_string: { args: [], returns: FFIType.cstring },
     });
     try {
-      return { version: String(opened.symbols.slirp_version_string()) };
+      return { version: String(opened.symbols.slirp_version_string()), path: library };
     } finally {
       opened.close();
     }
@@ -119,12 +169,23 @@ export const guestHost = (options: {
   qemuLocations?: readonly string[];
   // Flaws the operator says the QEMU found holds the fix of, by their identifiers.
   qemuFixed?: readonly string[];
-  // What `qemu --version` prints, and the release of the libslirp QEMU loads, for tests.
+  // What `qemu --version` prints, the release of the libslirp QEMU loads, and the user, for tests.
   versionOf?: (qemu: string) => string;
-  slirpOf?: (qemu: string) => { version: string } | { unknown: string };
+  slirpOf?: (qemu: string) => { version: string; path?: string } | { unknown: string };
+  user?: { uid: number; gid: number };
 }): GuestHost | { error: string } => {
   const arch = options.arch ?? process.arch;
   if (arch !== 'x64') return { error: 'the virtual machine runs on x86-64 hosts only' };
+  // The worker takes the user's ids in the guest. Root's, without a capability, would still own
+  // the initramfs's root and the guest kernel's settings in /proc/sys, which its checks of
+  // permission give an owner: a command could set the program the kernel runs as root.
+  const user = options.user ?? userInfo();
+  if (user.uid === 0 || user.gid === 0) {
+    return {
+      error:
+        "the virtual machine does not run as root: the guest's worker would keep root's ids, and with them the guest kernel's settings; run nullrivet as a user without privileges",
+    };
+  }
   const kvm = options.kvm ?? '/dev/kvm';
   try {
     closeSync(openSync(kvm, constants.O_RDWR));
@@ -174,7 +235,11 @@ export const guestHost = (options: {
   return {
     qemu,
     qemuVersion: version.join('.'),
+    qemuPrinted: printed.split('\n')[0]?.trim() ?? '',
+    qemuSha256: identified(qemu).sha256,
     slirpVersion: 'version' in slirpRelease ? slirpRelease.version.join('.') : null,
+    slirp: 'path' in slirp ? identified(slirp.path) : null,
+    firmware: firmwareOf(qemu),
     fixedByOperator: [
       ...operatorFixes('QEMU', { version }, fixed),
       ...operatorFixes('libslirp', slirpRelease, fixed),
@@ -299,9 +364,13 @@ export const guestLaunch = (
     record: {
       qemu: host.qemu,
       qemuVersion: host.qemuVersion,
+      qemuPrinted: host.qemuPrinted,
+      qemuSha256: host.qemuSha256,
       slirpVersion: host.slirpVersion,
+      slirp: host.slirp,
+      firmware: host.firmware,
       ...(host.fixedByOperator.length === 0 ? {} : { qemuFixedByOperator: host.fixedByOperator }),
-      machine: 'q35',
+      machine: MACHINE,
       kernelSource: host.kernel.source,
       kernel: { path: host.kernel.path, release: host.kernel.release, sha256: host.kernel.sha256 },
       modules: host.modules.map(({ name, sha256 }) => ({ name, sha256 })),

@@ -211,6 +211,9 @@ type WorkerToHost =
   its own; any other tool's, the longest a bash call may be given, since the host reads no limit of
   theirs. Found on the CI, where a guest's command filling a 9p export left the writer stuck in the
   guest's kernel past SIGKILL, and with it every request of the guest's 9p, the worker's own.
+  Closing the worker is bounded the same way: its shutdown within 3 s, then SIGKILL to its group,
+  then 5 s for it to exit, past which the close fails saying its processes may still run, and
+  nothing that needs them ended, as applying a workspace's changes, goes on.
 - **Signals.** Commands run as the same user and can see the worker by name: `pkill bun`, meant
   for a dev server, reaches it too. The host never signals the worker, so the worker ignores
   SIGINT, SIGTERM, SIGHUP and SIGQUIT. SIGKILL cannot be ignored: a command that sends it ends the
@@ -323,6 +326,14 @@ the guest's kernel. It denies with EPERM:
   the sandbox opened one until it was denied.
 - `syslog`, which reads the kernel's log: the host's devices, addresses and the messages of its
   firewall. `dmesg_restrict` keeps it to administrators on many hosts, not on all.
+- `socket` of `AF_INET` or `AF_INET6` with a protocol but the default, TCP, UDP, ICMP and ICMPv6:
+  the kernel loads the module of a protocol it lacks for any user who asks, as SCTP's or L2TP's,
+  and with it code a command would otherwise never reach.
+- `ioctl` with `TIOCSETD`, which sets a terminal's line discipline: while `dev.tty.ldisc_autoload`
+  is 1, the kernel's default, it loads the module of one it lacks for any user, HDLC's, PPP's,
+  SLIP's, AX.25's or CAN's among them. Found by a review: a command loaded fifteen such modules
+  into a guest's kernel, and the same requests reach the host's without `--vm`. The probe below
+  tries SCTP, L2TP and HDLC, and requires the kernel's modules unchanged.
 - on x86_64, any call of the x32 ABI, which shares the architecture value and would otherwise
   reach the same calls under other numbers.
 
@@ -1254,19 +1265,33 @@ What it adds, and what it does not:
   input and output on `/dev/null`, its errors on the console. It reaps what is orphaned to
   it while the worker runs, and powers the guest off once the worker ends, which ends what is left;
   the host ends QEMU at its own timeout should the guest not end. A failure is written to the
-  console and ends QEMU with the status 3, through its debug-exit device, so that the host tells a
-  failed start from a guest that ended; the init never leaves PID 1, which would make the kernel
-  panic. Its code is `src/sandbox/vm/init.s`, embedded assembled, which a test assembles again and
+  console and ends QEMU with the status 3, through its debug-exit device: the start fails with the
+  init's message, which the console carries to the host, rather than wait for a worker that will
+  not come; the init never leaves PID 1, which would make the kernel panic. Its code is `src/sandbox/vm/init.s`, embedded assembled, which a test assembles again and
   compares; the session's plan is a table the host writes at a fixed address of it, with absolute
   pointers.
 - **No user namespaces.** The kernel's command line sets `user.max_user_namespaces` to 0, as
   Bubblewrap leaves the profiles none: one would give a command the capabilities of its root over
   the guest kernel's code for namespaces, filters and mounts. The init checks the setting took,
   and refuses to start the worker otherwise, since a kernel older than 5.8 ignores it.
+- **No modules after its own.** Once its modules are loaded and the exports mounted, the init
+  writes 1 to `kernel.modules_disabled`, after which the kernel loads no module by any request, and
+  0 to `dev.tty.ldisc_autoload`; and it gives the worker's group ICMP's own echo sockets
+  (`net.ipv4.ping_group_range`). Each value is checked before the worker starts, as the others are.
+- **Not as root.** The guest's worker takes the user's ids, and root's, without a capability, would
+  still own the initramfs's root and the guest kernel's settings in `/proc/sys`, whose checks of
+  permission give an owner: a command could set the program the kernel runs as root. `--vm` stops
+  the start when the user's uid or gid is 0, and the init's plan refuses them too.
+- **Its machine.** q35 makes devices by itself, even with `-nodefaults`, that the guest has no use
+  for and a guest with root reaches; they are turned off: the SATA controller, the SMBus and its
+  EEPROMs, VMware's port, the PS/2 controller with its keyboard and mouse, the HPET, USB, and the
+  System Management Mode. The network device loads no option ROM, which would be iPXE. QEMU's
+  `info qtree` and `info roms` then list the chipset, the APIC, PIT, PIC and RTC, the DMA
+  controller and the PC speaker, fw_cfg, the virtio devices, and the BIOS alone as a ROM.
 
 Checked in the guest: the worker's capability sets all zero, its ids the user's, the command's
 descriptors none of the protocol's, `/` not writable, orphans reaped with no zombie left, a failed
-start ending QEMU with 3. Of the devtmpfs, the user opens what Bubblewrap's `/dev` holds and
+check failing the start with the init's message. Of the devtmpfs, the user opens what Bubblewrap's `/dev` holds and
 `/dev/autofs`, whose every request but its version's needs `CAP_SYS_ADMIN`; the protocol's ports
 and `/dev/mem` are root's.
 
@@ -1336,12 +1361,19 @@ Flaws that let a guest leave its exports or reach QEMU's memory, of QEMU's 9p se
 libslirp its user networking runs, are listed with the releases that fixed them, and a release
 before a fix is refused at the start, the flaw named. Today: QEMU's CVE-2026-93834, a race of
 `Tlcreate` with `Twalk` or `Txattrwalk` on one fid, fixed in 10.0.14 and 11.1.2, and on every line
-after 11.1; libslirp's CVE-2026-9539, TCP urgent data, fixed in 4.9.2, and CVE-2026-120830, an ICMP
-error that returns QEMU's memory to the guest, and CVE-2026-120831, a burst of traffic that ends
+after 11.1; QEMU's CVE-2026-135813, a guest with root making QEMU copy its memory into the
+guest's, which only the 11.1 line holds the fix of, from 11.1.0, so that a 10.0 release needs the
+operator's word; libslirp's CVE-2026-9539, TCP urgent data, fixed in 4.9.2, and CVE-2026-120830, an
+ICMP error that returns QEMU's memory to the guest, and CVE-2026-120831, a burst of traffic that ends
 QEMU, fixed in 4.9.7. libslirp's release is the one the library gives (`slirp_version_string`),
 read through Bun's FFI from the library the dynamic loader finds for QEMU with no variable of the
-environment, as Bubblewrap starts it, and only when root alone can replace it; a QEMU that loads no
-libslirp as a library shows no release, and so no fix. Distributions often carry a fix in a release whose number
+environment, as Bubblewrap starts it, and only when root alone can replace it and it lies in `/usr`
+or the root directories the sandbox gives QEMU: one the host's loader finds elsewhere, as under
+`/opt`, is not the one QEMU loads in the sandbox, which falls back to `/usr`'s, as a review showed.
+A QEMU that loads no libslirp as a library, or an `ldd` that fails, shows no release, and so no
+fix. The evidence names what ran: QEMU's first line of `--version`, a distribution's release in
+it, and its SHA-256; libslirp's path and SHA-256; and those of the BIOS and of the option ROM that
+boots the kernel, from QEMU's data directories. Distributions often carry a fix in a release whose number
 predates it, which the version cannot show: the operator who checked the distribution's advisory
 says so with `--vm-qemu-fixed <id>`, for QEMU's flaws and libslirp's alike, which the start states
 and the evidence records with both releases. At the time of
@@ -1388,7 +1420,8 @@ guest, and the worker is not dumpable: a command, with the worker's ids, opens n
 
 QEMU's user networking turns the guest's connections into QEMU's sockets in the sandbox's
 namespace, which the ruleset filters. The scope, the window, the rate, revocation and the window's
-end hold on them. Checked: TCP, UDP and ICMP echo in scope, a port, an address and IPv6 out of it
+end hold on them. Checked: TCP, UDP and ICMP echo in scope, the last through ICMP's own sockets,
+which the init gives the worker's group with `net.ipv4.ping_group_range`, a port, an address and IPv6 out of it
 refused; an open connection cut at a revocation and at the window's end; five of thirty new
 connections at a rate of five. The guest reaches the proxy at its address of its host, which QEMU
 takes to the namespace's loopback.
@@ -1412,28 +1445,29 @@ takes to the namespace's loopback.
   benchmarking range and a private one, and a unique local prefix. A network of the scope inside one
   rules it out, since its addresses would be on the guest's own link, where nothing answers for
   them. One that holds it whole, as 0.0.0.0/0 does, does not: the guest's few addresses are then out
-  of its reach, which the start says. A refresh that brought a network inside the guest's would
-  close the network; names cannot do so today, a private address needing a cidr of the file, there
-  from the start.
+  of its reach, which the start says. A refresh that brought a network inside the guest's closes
+  the network for good: a name of the scope whose address moves into one, as a cidr of 0.0.0.0/0
+  lets a name's do, ends the session's network rather than reach the guest's own link. The
+  guest's IPv6 prefix, 100::/64, is among the addresses a name needs a cidr of the file for.
 - **No raw packets reach the targets:** user networking relays connections, as pasta does.
 
 ### Resources
 
 The guest's memory is the scope's limit less 512 MiB for QEMU and the sandbox's storage, its
-`/tmp` of 1 GiB, its home of 256 MiB and its project's writes of a quarter of the limit, up to
-4 GiB, with up to four processors; a limit that leaves the guest less than 256 MiB stops the start.
+`/tmp` of 1 GiB, its home of 256 MiB and its project's writes of a quarter of the limit; it is at
+most 4 GiB, with up to four processors; a limit that leaves the guest less than 256 MiB stops the start.
 QEMU's memory, the guest's included, counts in the scope, and so does the storage, which the guest
 reaches as exports: a guest that used all of its memory and filled it would otherwise take the
 scope past its limit, for the kernel to end QEMU. On a host of 16 GiB the guest has 4 GiB, and on
-one of 8 GiB about 2.7 GiB. The guest's processes are not tasks of the host: they are bounded by its memory and processors. Measured: the worker ready
+one of 8 GiB about 2.4 GiB, the proxy's memory taken from the limit too. The guest's processes are not tasks of the host: they are bounded by its memory and processors. Measured: the worker ready
 about 1.3 s after QEMU starts; QEMU's resident memory about 215 MiB with a guest of 512 MiB.
 
 ### Requirements
 
 Linux x86-64: the machine is q35, and ARM64's `virt` is not done. `/dev/kvm` readable and writable
-by the user; `qemu-system-x86_64` from a system directory, owned by root, taken as Bubblewrap is, of
-a release that holds the fixes listed under QEMU's advisories or said to by the operator; the kernel
-readable, with its modules. Each missing one stops the start, with what to do.
+by the user, who is not root; `qemu-system-x86_64` from a system directory, owned by root, taken as
+Bubblewrap is, of a release that holds the fixes listed under QEMU's advisories or said to by the
+operator, with a libslirp in `/usr` that does too; the kernel readable, with its modules. Each missing one stops the start, with what to do.
 
 ## Resources
 

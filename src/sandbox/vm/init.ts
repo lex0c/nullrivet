@@ -42,6 +42,8 @@ export interface InitPlan {
   modules: { path: string; flags: number }[];
   mounts: InitMount[];
   checks: { path: string; content: Buffer }[];
+  // Written once the modules are loaded and the exports mounted, before the checks.
+  writes: { path: string; content: Buffer }[];
   netlink: Buffer[];
   ports: { in: string; out: string };
   worker: {
@@ -90,8 +92,9 @@ class Plan {
   }
 }
 
+// Root's ids, 0, are refused too: without a capability they still own the guest kernel's settings.
 const id = (value: number): bigint => {
-  if (!Number.isInteger(value) || value < 0 || value >= 2 ** 32 - 1) {
+  if (!Number.isInteger(value) || value < 1 || value >= 2 ** 32 - 1) {
     throw new Error(`the guest's worker cannot run as ${value}`);
   }
   return BigInt(value);
@@ -114,7 +117,7 @@ const filterOf = (writer: Plan, program: Uint8Array): bigint => {
 };
 
 const planBytes = (plan: InitPlan): Buffer => {
-  const header = 17;
+  const header = 18;
   const writer = new Plan(header * 8);
   const mounts = (list: readonly InitMount[]): bigint =>
     writer.words([
@@ -179,6 +182,16 @@ const planBytes = (plan: InitPlan): Buffer => {
     id(plan.worker.uid),
     id(plan.worker.gid),
     filterOf(writer, plan.worker.seccomp),
+    writer.words([
+      ...plan.writes.flatMap((write) => [
+        writer.string(write.path),
+        writer.place(write.content),
+        BigInt(write.content.length),
+      ]),
+      0n,
+      0n,
+      0n,
+    ]),
   ];
   const head = Buffer.alloc(header * 8);
   for (const [index, value] of fields.entries()) head.writeBigUInt64LE(value, index * 8);

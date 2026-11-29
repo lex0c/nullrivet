@@ -221,7 +221,10 @@ describe("the guest's QEMU", () => {
       'none',
     ]);
     expect(line[line.indexOf('-sandbox') + 1]).toStartWith('on,');
-    expect(line[line.indexOf('-machine') + 1]).toBe('q35,accel=kvm');
+    expect(line[line.indexOf('-machine') + 1]).toBe(
+      'q35,accel=kvm,vmport=off,smbus=off,sata=off,i8042=off,hpet=off,usb=off,smm=off',
+    );
+    expect(line.find((arg) => arg.startsWith('virtio-net-pci'))).toEndWith(',romfile=');
     // No virtualization extensions: the guest runs no machine of its own.
     expect(line[line.indexOf('-cpu') + 1]).toBe('host,vmx=off,svm=off');
     // No VAPIC, whose option ROM QEMU would load otherwise.
