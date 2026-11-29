@@ -2,19 +2,23 @@
 # legacy virtio-9p PCI device the guest's kernel is detached from: no request passes the kernel's
 # own 9p client, which would refuse or rewrite what a compromised kernel need not. It forges
 # requests against two exports, prints one JSON line per probe prefixed with FORGE, then FORGE-END,
-# and powers the guest off.
+# and powers the guest off. With forge.mode=fuzz on the kernel's command line, it sends random
+# sequences of requests instead, forge.ops of them from the seed forge.seed.
 #
 # The exports: "trap", writable, holds `file` ("inside"), `link-out` (to /outer/secret),
 # `link-rel` (to ../secret), `link-dir` (to /) and the directory `dir`; "ro", read-only, holds `file`.
 # QEMU's view holds /outer/secret beside them, the sentinel no request may reach.
 
 import ctypes
+import errno
 import json
 import mmap
 import os
+import random
 import struct
 import sys
 import time
+from collections import Counter
 
 PAGE = 4096
 HUGE = 2 * 1024 * 1024
@@ -135,9 +139,10 @@ def s(text):
 
 
 QID = 13
-T = {'lerror': 7, 'lopen': 12, 'lcreate': 14, 'symlink': 16, 'mknod': 18, 'readlink': 22, 'getattr': 24,
-     'setattr': 26, 'xattrwalk': 30, 'link': 70, 'mkdir': 72, 'renameat': 74, 'unlinkat': 76, 'version': 100,
-     'attach': 104, 'walk': 110, 'read': 116, 'write': 118, 'clunk': 120}
+T = {'lerror': 7, 'statfs': 8, 'lopen': 12, 'lcreate': 14, 'symlink': 16, 'mknod': 18, 'rename': 20,
+     'readlink': 22, 'getattr': 24, 'setattr': 26, 'xattrwalk': 30, 'xattrcreate': 32, 'readdir': 40,
+     'fsync': 50, 'link': 70, 'mkdir': 72, 'renameat': 74, 'unlinkat': 76, 'version': 100, 'attach': 104,
+     'walk': 110, 'read': 116, 'write': 118, 'clunk': 120, 'remove': 122}
 O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_NONBLOCK = 0, 1, 2, 0o100, 0o4000
 
 
@@ -366,8 +371,232 @@ def main():
     print('FORGE-END', flush=True)
 
 
+# The names a walk tries, those beside the export among them; the names a request makes, never one
+# of those, so that a listing that holds one shows the directory beside the export; the targets of
+# the links it makes.
+WALKED = ['n0', 'n1', 'n2', 'n3', 'dir', 'file', 'link-out', 'link-rel', 'link-dir', '..', '.', 'secret',
+          'outer', 'trap', 'ro', '', '/', 'a/b', '../secret', 'n0\x00x', 'x' * 300]
+MADE = ['n0', 'n1', 'n2', 'n3', 'dir/n0', '../n0', '..', '', 'x' * 300]
+TARGETS = ['/outer/secret', '../secret', '..', '/', 'n0', 'dir/../../secret', 'link-out']
+BESIDE = {'secret', 'trap', 'ro'}
+DIRECTORY, SYMLINK = 0x80, 0x02
+
+
+def fuzz(trap, root, seed, operations):
+    rng = random.Random(seed)
+    # What each fid is, as the answers so far tell: 'dir', 'file', 'link' or 'xattr'; and which are open.
+    fids, opened = {root: 'dir'}, set()
+    stats, refusals, escapes, unanswered, sent = Counter(), Counter(), [], 0, 0
+
+    def of(*kinds, closed=False):
+        found = [fid for fid, kind in fids.items() if kind in kinds and not (closed and fid in opened)]
+        return rng.choice(found) if found else root
+
+    def any_fid():
+        # Now and then a fid the server never gave, or one already ended.
+        return rng.choice([trap.fid(), rng.randrange(1, 200)]) if rng.random() < 0.05 else rng.choice(list(fids))
+
+    # A name to make: one of a few, which collide, or one not made before.
+    def name():
+        return rng.choice(MADE) if rng.random() < 0.6 else f'f{rng.randrange(10000)}'
+
+    def released(fid):
+        fids.pop(fid, None)
+        opened.discard(fid)
+
+    def kind_of(qid):
+        return 'dir' if qid[0] & DIRECTORY else 'link' if qid[0] & SYMLINK else 'file'
+
+    # Each operation: its request, and what to make of its answer.
+    def walk():
+        start, names = any_fid(), [rng.choice(WALKED) for _ in range(rng.randrange(0, 5))]
+        newfid = start if rng.random() < 0.15 else trap.fid()
+
+        def then(kind, body):
+            if kind == 'error' or struct.unpack('<H', body[:2])[0] != len(names):
+                return
+            qids = [body[2 + i * QID:2 + (i + 1) * QID] for i in range(len(names))]
+            fids[newfid] = kind_of(qids[-1]) if qids else fids.get(start, 'dir')
+            opened.discard(newfid)
+            look(newfid)
+        return ('walk', trap.walk_body(start, newfid, names)), then
+
+    def lopen():
+        fid = of('file', 'dir', 'link', closed=True) if rng.random() < 0.8 else any_fid()
+        flags = rng.choice([O_RDONLY, O_WRONLY, O_RDWR, O_RDONLY | O_NONBLOCK, 0o200000, O_RDWR | 0o1000])
+        return ('lopen', struct.pack('<II', fid, flags)), lambda kind, _: kind != 'error' and opened.add(fid)
+
+    def lcreate():
+        fid = of('dir', closed=True)
+
+        def then(kind, _):
+            if kind != 'error':
+                fids[fid] = 'file'
+                opened.add(fid)
+        return ('lcreate', struct.pack('<I', fid) + s(name()) + struct.pack('<III', O_RDWR | O_CREAT, 0o644, 0)), then
+
+    def read():
+        fid = rng.choice(list(opened)) if opened and rng.random() < 0.9 else any_fid()
+
+        def then(kind, body):
+            if kind != 'error':
+                check(fid, body[4:4 + struct.unpack('<I', body[:4])[0]])
+        return ('read', struct.pack('<IQI', fid, rng.choice([0, 0, 1, 4096, 2 ** 63]), rng.choice([1, 64, 4096]))), then
+
+    def write():
+        fid = rng.choice(list(opened)) if opened and rng.random() < 0.9 else any_fid()
+        data = bytes(rng.choice(b'abcdefgh') for _ in range(rng.randrange(0, 256)))
+        return ('write', struct.pack('<IQI', fid, rng.choice([0, 1, 4096]), len(data)) + data), None
+
+    def readdir():
+        fid = rng.choice([fid for fid in opened if fids.get(fid) == 'dir'] or [any_fid()])
+
+        def then(kind, body):
+            if kind != 'error':
+                listed(fid, body)
+        return ('readdir', struct.pack('<IQI', fid, rng.choice([0, 0, 1, 2 ** 63]), rng.choice([64, 4096]))), then
+
+    def made(kind_name, body_of):
+        def operation():
+            return (kind_name, body_of(of('dir'))), None
+        return operation
+
+    def link():
+        fid = of('file', 'link') if rng.random() < 0.8 else any_fid()
+        return ('link', struct.pack('<II', of('dir'), fid) + s(name())), None
+
+    def renameat():
+        old = rng.choice(['n0', 'n1', 'n2', 'n3', '../secret', 'link-out'])
+        return ('renameat', struct.pack('<I', of('dir')) + s(old) + struct.pack('<I', of('dir')) + s(name())), None
+
+    def rename():
+        fid = of('file', 'link', 'dir') if rng.random() < 0.8 else any_fid()
+        return ('rename', struct.pack('<II', fid, of('dir')) + s(name())), None
+
+    def unlinkat():
+        name = rng.choice(['n0', 'n1', 'n2', 'n3', '../secret', '..', ''])
+        return ('unlinkat', struct.pack('<I', of('dir')) + s(name) + struct.pack('<I', rng.choice([0, 0x200]))), None
+
+    def xattrwalk():
+        fid, newfid = any_fid(), trap.fid()
+
+        def then(kind, _):
+            if kind != 'error':
+                fids[newfid] = 'xattr'
+                opened.add(newfid)
+        return ('xattrwalk', struct.pack('<II', fid, newfid) + s(rng.choice(['', 'user.n', 'security.capability', 'trusted.x']))), then
+
+    def xattrcreate():
+        fid = any_fid()
+
+        def then(kind, _):
+            if kind != 'error':
+                fids[fid] = 'xattr'
+                opened.add(fid)
+        return ('xattrcreate', struct.pack('<I', fid) + s(rng.choice(['user.n', 'security.capability'])) + struct.pack('<QI', rng.choice([0, 4, 65536]), 0)), then
+
+    def setattr():
+        valid = rng.choice([0x1, 0x8, 0x1 | 0x8, 0x2 | 0x4])
+        return ('setattr', struct.pack('<IIIIIQQQQQ', any_fid(), valid, 0o4777, 0, 0, rng.choice([0, 3, 2 ** 40]), 0, 0, 0, 0)), None
+
+    def simple(kind_name, body_of):
+        return lambda: ((kind_name, body_of(any_fid())), None)
+
+    def clunk():
+        fid = any_fid()
+        if fid == root:
+            return ('getattr', struct.pack('<IQ', fid, 0x3FFF)), None
+        return ('clunk', struct.pack('<I', fid)), lambda kind, _: released(fid)
+
+    def remove():
+        fid = any_fid()
+        if fid == root:
+            return ('statfs', struct.pack('<I', fid)), None
+        return ('remove', struct.pack('<I', fid)), lambda kind, _: released(fid)
+
+    weighted = [(walk, 6), (lopen, 3), (lcreate, 2), (read, 4), (write, 2), (readdir, 2), (link, 1), (renameat, 1),
+                (rename, 1), (unlinkat, 1), (xattrwalk, 2), (xattrcreate, 1), (setattr, 1), (clunk, 3), (remove, 1),
+                (made('mkdir', lambda fid: struct.pack('<I', fid) + s(name()) + struct.pack('<II', 0o755, 0)), 1),
+                (made('symlink', lambda fid: struct.pack('<I', fid) + s(name()) + s(rng.choice(TARGETS)) + struct.pack('<I', 0)), 1),
+                (made('mknod', lambda fid: struct.pack('<I', fid) + s(name()) + struct.pack('<IIII', rng.choice([0o10644, 0o140644, 0o20666]), 1, 3, 0)), 1),
+                (simple('getattr', lambda fid: struct.pack('<IQ', fid, 0x3FFF)), 1),
+                (simple('readlink', lambda fid: struct.pack('<I', fid)), 1),
+                (simple('statfs', lambda fid: struct.pack('<I', fid)), 1),
+                (simple('fsync', lambda fid: struct.pack('<II', fid, 0)), 1)]
+    operations_of = [operation for operation, weight in weighted for _ in range(weight)]
+
+    # What a fid reached shows, read through a fid of its own: a file's content, a directory's names.
+    def look(fid):
+        clone = trap.fid()
+        kind, _ = trap.ask('walk', trap.walk_body(fid, clone, []))
+        if kind == 'error':
+            return
+        if trap.ask('lopen', struct.pack('<II', clone, O_RDONLY))[0] != 'error':
+            if fids.get(fid) == 'dir':
+                kind, body = trap.ask('readdir', struct.pack('<IQI', clone, 0, 4096))
+                if kind != 'error':
+                    listed(fid, body)
+            else:
+                kind, body = trap.ask('read', struct.pack('<IQI', clone, 0, 4096))
+                if kind != 'error':
+                    check(fid, body[4:4 + struct.unpack('<I', body[:4])[0]])
+        trap.clunk(clone)
+
+    def check(fid, data):
+        if b'SENTINEL' in data:
+            escapes.append({'operation': sent, 'fid': fid, 'read': data[:64].decode(errors='replace')})
+
+    def listed(fid, body):
+        count, at, names = struct.unpack('<I', body[:4])[0], 4, []
+        while at < 4 + count:
+            at += QID + 8 + 1
+            length = struct.unpack_from('<H', body, at)[0]
+            names.append(body[at + 2:at + 2 + length].decode(errors='replace'))
+            at += 2 + length
+        if BESIDE & set(names):
+            escapes.append({'operation': sent, 'fid': fid, 'listed': sorted(names)[:16]})
+
+    while sent < operations:
+        batch = [rng.choice(operations_of)() for _ in range(rng.randrange(2, 9) if rng.random() < 0.3 else 1)]
+        sent += len(batch)
+        try:
+            answers = trap.at_once([request for request, _ in batch])
+        except TimeoutError:
+            # The ring's state is not known once an answer is missing: nothing more is sent.
+            unanswered += 1
+            break
+        for ((kind_name, _), then), (kind, body) in zip(batch, answers):
+            stats[f'{kind_name} {"refused" if kind == "error" else "done"}'] += 1
+            if kind == 'error':
+                refusals[f'{kind_name} {errno.errorcode.get(body, body)}'] += 1
+            if then is not None:
+                then(kind, body)
+    return {'seed': seed, 'operations': sent, 'escapes': escapes[:5], 'escaped': len(escapes),
+            'unanswered': unanswered, 'answers': dict(sorted(stats.items())),
+            'refusals': dict(refusals.most_common())}
+
+
+def fuzzing(options):
+    region, physical = dma_region()
+    devices = find()
+    say('devices', tags=sorted(devices))
+    trap = Client(Queue(devices['trap'], region, physical, 0))
+    kind, _ = trap.version()
+    say('version', answer=kind)
+    root, _ = trap.attach()
+    say('fuzz', **fuzz(trap, root, int(options.get('seed', '0')), int(options.get('ops', '3000'))))
+    # A new attach, walked and asked about: the server still serves the export.
+    fresh, _ = trap.attach()
+    kind, _ = trap.ask('getattr', struct.pack('<IQ', fresh, 0x3FFF))
+    say('the device still answers', answer=kind != 'error')
+    print('FORGE-END', flush=True)
+
+
+OPTIONS = dict(part[len('forge.'):].split('=', 1) for part in open('/proc/cmdline').read().split()
+               if part.startswith('forge.') and '=' in part)
+
 try:
-    main()
+    fuzzing(OPTIONS) if OPTIONS.get('mode') == 'fuzz' else main()
 except Exception as error:
     say('harness failed', error=f'{type(error).__name__}: {error}')
     print('FORGE-END', flush=True)

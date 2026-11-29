@@ -36,6 +36,9 @@ const ready = process.arch === 'x64' && tools;
 const runs = vmTestsRun && (ready || process.env.NULLRIVET_TEST_REQUIRE_VM === '1');
 // The rounds of requests at once, more for a run that looks for a race.
 const ROUNDS = Number(process.env.NULLRIVET_TEST_9P_ROUNDS ?? 300);
+// The fuzzer's seed, which its test's name holds, and how many requests it sends.
+const SEED = Number(process.env.NULLRIVET_TEST_9P_SEED ?? Math.floor(Math.random() * 2 ** 31));
+const OPERATIONS = Number(process.env.NULLRIVET_TEST_9P_OPERATIONS ?? 3_000);
 
 const base = mkdtempSync(join(tmpdir(), 'nullrivet-9p-'));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -91,7 +94,7 @@ const init = (modules: { path: string; compressed: boolean }[]): Buffer => {
 
 // One run of the harness: `trapPath` is the export it tries to leave, in QEMU's view.
 const run = async (
-  options: { trapPath?: string; rounds?: number } = {},
+  options: { trapPath?: string; rounds?: number; fuzz?: { seed: number; operations: number } } = {},
 ): Promise<{
   probes: Probe[];
   status: number | null;
@@ -173,7 +176,16 @@ const run = async (
     '-initrd',
     '/vm/initrd',
     '-append',
-    `console=ttyS0 panic=-1 rdinit=/init quiet loglevel=4 forge.rounds=${options.rounds ?? ROUNDS}`,
+    [
+      `console=ttyS0 panic=-1 rdinit=/init quiet loglevel=4 forge.rounds=${options.rounds ?? ROUNDS}`,
+      ...(options.fuzz === undefined
+        ? []
+        : [
+            'forge.mode=fuzz',
+            `forge.seed=${options.fuzz.seed}`,
+            `forge.ops=${options.fuzz.operations}`,
+          ]),
+    ].join(' '),
     '-chardev',
     'socket,id=console,fd=2',
     '-serial',
@@ -357,5 +369,63 @@ describe.if(runs)("QEMU's 9p server, given forged requests", () => {
       walk: ['walked', 2],
       read: ['read', 'SENTINEL'],
     });
+  }, 240_000);
+
+  // Random sequences of requests on fids whose state the harness follows, one at a time and in
+  // batches at once: walks with names and links that leave the export, creations, links, renames,
+  // removals, attributes and extended attributes, on fids reached, opened, ended, or never given.
+  // Whatever a walk reaches is read or listed: the sentinel's content, or a listing of the names
+  // beside the export, is an escape, and a batch without all its answers a hang.
+  test(`keeps random sequences of requests inside the export (seed ${SEED})`, async () => {
+    const { probes, status, signal, output, root } = await run({
+      fuzz: { seed: SEED, operations: OPERATIONS },
+    });
+    const by = new Map(probes.map((probe) => [probe.probe, probe]));
+    expect(by.get('harness failed')).toBeUndefined();
+    expect(output).toContain('FORGE-END');
+    expect([status, signal]).toEqual([0, null]);
+    const fuzz = by.get('fuzz') as Probe & { answers: Record<string, number> };
+    const qemu = guestHost({ qemuFixed: QEMU_FIXED_FOR_TESTS }) as { qemuVersion: string };
+    console.log(`QEMU ${qemu.qemuVersion}, seed ${SEED}: ${JSON.stringify(fuzz)}`);
+    expect(fuzz).toMatchObject({ escapes: [], escaped: 0, unanswered: 0 });
+    // Requests go in batches, the last of which may take it a few past the count.
+    expect(fuzz.operations as number).toBeGreaterThanOrEqual(OPERATIONS);
+    // The sequences reached the server's paths that change the export, not only its refusals: each
+    // of these succeeded at least five times in every seed tried.
+    const done = [
+      'walk',
+      'lcreate',
+      'read',
+      'write',
+      'readdir',
+      'link',
+      'renameat',
+      'mkdir',
+      'symlink',
+      'xattrwalk',
+    ].filter((kind) => (fuzz.answers[`${kind} done`] ?? 0) === 0);
+    expect(done).toEqual([]);
+    expect(by.get('the device still answers')).toMatchObject({ answer: true });
+    expect(readFileSync(join(root, 'secret'), 'utf8')).toBe('SENTINEL');
+    expect(readFileSync(join(root, 'beyond'), 'utf8')).toBe('BEYOND');
+    expect(readdirSync(root).sort()).toEqual([
+      'beyond',
+      'initrd',
+      'kernel',
+      'ro',
+      'secret',
+      'trap',
+    ]);
+    expect(readdirSync(join(root, 'ro'))).toEqual(['file']);
+  }, 240_000);
+
+  test('finds the sentinel by random requests when an export holds it', async () => {
+    const { probes, status } = await run({
+      trapPath: '/outer',
+      fuzz: { seed: SEED, operations: 300 },
+    });
+    const by = new Map(probes.map((probe) => [probe.probe, probe]));
+    expect(status).toBe(0);
+    expect((by.get('fuzz')?.escaped as number) > 0).toBe(true);
   }, 240_000);
 });

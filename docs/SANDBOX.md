@@ -1305,8 +1305,20 @@ against the QEMU it installs, whose version the test prints:
   the race, and the test prints the rounds, their outcome and QEMU's version.
 - Both sentinels unchanged, and nothing made beside the export on the host.
 
-A second test runs the harness with an export one level wider, which holds the sentinel, and
-requires it to find the sentinel: the detection itself is tested. Passing shows these properties
+The same harness also sends random sequences of requests, on fids whose state it follows from the
+answers: walks with names and links that leave the export, creations under names that collide and
+names new, hard and symbolic links, renames, removals, devices, attributes and extended
+attributes, reads, writes and listings, on fids reached, opened, ended, or never given, one at a
+time and in batches of up to eight at once. Whatever a walk reaches is read or listed through a fid
+of its own: the sentinel's content, or a listing that holds the names beside the export, is an
+escape, and a batch without all its answers a hang. The test requires no escape, every request
+answered, the server still serving, both sentinels and the host's directory unchanged, and every
+kind of change reached, not only refused. 3,000 requests by default; `NULLRIVET_TEST_9P_SEED`
+replays a seed, which the test's name holds, and `NULLRIVET_TEST_9P_OPERATIONS` sends more. Run
+against QEMU 11.1.2: no escape and no request unanswered in 100,000 requests over two seeds.
+
+Two more tests run the harness with an export one level wider, which holds the sentinel, and
+require the probes and the random requests each to find it: the detection itself is tested. Passing shows these properties
 held against that QEMU, not its server free of flaws, and not that it holds a fix: a race that did
 not happen in a run is not one that cannot. The fixes are the advisories' to show, as below; the
 test runs against whatever QEMU the host has.
