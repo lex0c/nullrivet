@@ -42,9 +42,12 @@ def outcome(value):
     return errno.errorcode.get(ctypes.get_errno(), str(ctypes.get_errno()))
 
 
+# syscall() takes its arguments as longs, through C's variable arguments, where ctypes passes a
+# Python int as a 32-bit int: the upper half of the register is then whatever it held, which made
+# process_vm_readv see flags it was not given. Each int goes as a long.
 def call(name, *args):
     ctypes.set_errno(0)
-    value = libc.syscall(NR[name], *args)
+    value = libc.syscall(ctypes.c_long(NR[name]), *[ctypes.c_long(arg) if isinstance(arg, int) else arg for arg in args])
     return value, outcome(value)
 
 

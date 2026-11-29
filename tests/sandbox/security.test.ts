@@ -1795,7 +1795,9 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
 
   // Each step in a call of its own, bounded and timed, so that one too slow shows what it did. The
   // guest fills its home alone: its /tmp is a tmpfs of Bubblewrap's with a size, as its home is and
-  // as the sandbox's /tmp is, and a GiB through 9p takes half a minute.
+  // as the sandbox's /tmp is, and a GiB through 9p takes half a minute. Written in blocks of 4 MiB:
+  // without a cache, each write is a round trip of 9p, and the 8 KiB of head's took 38,000 of them
+  // for the home, past 50 seconds in a nested virtual machine of the CI.
   const fill = async (overrides: Partial<SecurityOptions>, parts: readonly ('tmp' | 'home')[]) => {
     const { run } = await start({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } }, overrides);
     const step = (name: string, command: string) =>
@@ -1803,17 +1805,19 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
         command: `s=$(date +%s%N); ${command}; status=$?; echo "${name} $status $(( ($(date +%s%N) - s) / 1000000 ))ms"`,
         timeout_ms: 50_000,
       });
-    const files = { tmp: ['/tmp/fill', '1100M'], home: ['"$HOME/fill"', '300M'] } as const;
+    const files = { tmp: ['/tmp/fill', 275], home: ['"$HOME/fill"', 75] } as const;
     for (const part of parts) {
-      const [file, size] = files[part];
-      const output = await step(part, `head -c ${size} /dev/zero > ${file}`);
+      const [file, blocks] = files[part];
+      const output = await step(part, `dd if=/dev/zero of=${file} bs=4M count=${blocks}`);
       expect(output).toContain('No space left on device');
       expect(output).toMatch(new RegExp(`^${part} 1 \\d+ms$`, 'm'));
     }
     const removed = parts.map((part) => files[part][0]).join(' ');
     expect(await step('removed', `rm -f ${removed}`)).toMatch(/^removed 0 \d+ms$/m);
     const again = parts.includes('tmp') ? '/tmp/again' : '"$HOME/again"';
-    expect(await step('again', `head -c 100M /dev/zero > ${again}`)).toMatch(/^again 0 \d+ms$/m);
+    expect(await step('again', `dd if=/dev/zero of=${again} bs=4M count=25`)).toMatch(
+      /^again 0 \d+ms$/m,
+    );
   };
   test('a command that fills its /tmp and its home is told there is no room, and the sandbox goes on', async () => {
     await fill({}, ['tmp', 'home']);
@@ -1865,4 +1869,157 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
     }
     console.log(`seed ${SEED}: ${JSON.stringify(Object.fromEntries(outcomes))}`);
   }, 600_000);
+});
+
+// A long session: calls through the network, reads, searches, background jobs, calls ended at
+// their time limit and refreshes, many times over. What the host and the sandbox hold must not grow
+// with it: the host's descriptors and heap, the sandbox's processes once it rests, the descriptors
+// of pasta or of QEMU, and the ruleset each refresh replaces. NULLRIVET_TEST_SOAK_CALLS runs more.
+describe.if(linux && runs)('a long session of the security profile', () => {
+  const CALLS = Number(process.env.NULLRIVET_TEST_SOAK_CALLS ?? 300);
+  const host = (): string => {
+    if (hostAddress === undefined) throw new Error('the host has no IPv4 address to test with');
+    return hostAddress;
+  };
+  const count = (directory: string): number => readdirSync(directory).length;
+  // The processes below `root`, by their parents in /proc.
+  const below = (root: number): number[] => {
+    const parents = new Map<number, number>();
+    for (const name of readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const stat = readFileSync(`/proc/${name}/stat`, 'utf8');
+        parents.set(Number(name), Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]));
+      } catch (error) {
+        // A process that ended while it was read.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ESRCH') throw error;
+      }
+    }
+    const found: number[] = [];
+    for (let level = [root]; level.length > 0; ) {
+      level = [...parents].filter(([, parent]) => level.includes(parent)).map(([pid]) => pid);
+      found.push(...level);
+    }
+    return found;
+  };
+  const pastaOf = (sandbox: number): number => {
+    for (const name of readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const args = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0');
+        if (args[0]?.endsWith('/pasta') && args.includes(`/proc/${sandbox}/ns/net`))
+          return Number(name);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ESRCH') throw error;
+      }
+    }
+    throw new Error('no pasta for the sandbox');
+  };
+
+  const soak = async (calls: number, overrides: Partial<SecurityOptions>) => {
+    const ok = await listening();
+    const dir = join(scratch, `soak-${Date.now()}`);
+    const { session, run } = await start(
+      { scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] }, evidence: { dir } },
+      overrides,
+    );
+    const qemu = () =>
+      below(session.pid).find((pid) =>
+        readFileSync(`/proc/${pid}/cmdline`, 'utf8').startsWith('/usr/bin/qemu-system'),
+      );
+    // What is held, once the jobs started have ended and nothing runs.
+    const sample = async () => {
+      await Bun.sleep(400);
+      Bun.gc(true);
+      const machine = overrides.vm === undefined ? undefined : qemu();
+      return {
+        hostDescriptors: count('/proc/self/fd'),
+        heapMiB: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
+        sandboxProcesses: below(session.pid).length,
+        pastaDescriptors: count(`/proc/${pastaOf(session.pid)}/fd`),
+        ...(machine === undefined ? {} : { qemuDescriptors: count(`/proc/${machine}/fd`) }),
+        rulesetChars: (await ruleset(session)).length,
+      };
+    };
+    const reach = `(exec 3<>/dev/tcp/${host()}/${ok}; echo hi >&3; head -c 2 <&3; echo)`;
+    let reached = 0;
+    let timedOut = 0;
+    const samples: Record<string, number>[] = [await sample()];
+    for (let index = 1; index <= calls; index += 1) {
+      if (index % 20 === 0) {
+        const output = await run('bash', { command: 'sleep 5', timeout_ms: 300 });
+        if (output.includes('timed out')) timedOut += 1;
+      } else if (index % 10 === 0) {
+        expect(await run('read_file', { path: join(project, 'notes.txt') })).toContain(
+          'project notes',
+        );
+      } else if (index % 25 === 0) {
+        expect(await run('bash_background', { command: `echo job-${index}; sleep 0.1` })).toContain(
+          'job',
+        );
+      } else if (index % 15 === 0) {
+        expect(await run('grep', { pattern: 'project', path: project })).toContain('notes.txt');
+      } else {
+        if ((await run('bash', { command: `echo call-${index}; ${reach}` })).includes('ok'))
+          reached += 1;
+      }
+      if (index % 50 === 0) expect(await session.refresh()).toEqual({ changes: [] });
+      if ((index >= 150 && index % 100 === 50) || index === calls) samples.push(await sample());
+    }
+    await session.close();
+    const log = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
+    expect(verifyEvidence(join(dir, log)).status).toBe('complete');
+    const started = readFileSync(join(dir, log), 'utf8')
+      .split('\n')
+      .filter((line) => line.includes('"type":"tool.started"'));
+    expect(started).toHaveLength(calls);
+    return { reached, timedOut, samples };
+  };
+
+  // The sandbox's processes at rest and its ruleset are the same from the start, before the first
+  // refresh. The rest is compared from the sample after 150 calls, once every kind of call has
+  // run: the guest's 9p keeps a fid, and QEMU a descriptor, for each path the guest has walked,
+  // about 75 more by then, and pasta's descriptors come and go with its flows, by about 32 between
+  // samples here. Past that, nothing may grow but within those bounds.
+  const expectSteady = (samples: Record<string, number>[]) => {
+    for (const key of ['sandboxProcesses', 'rulesetChars']) {
+      expect([key, new Set(samples.map((sample) => sample[key])).size]).toEqual([key, 1]);
+    }
+    const warm = samples[1] as Record<string, number>;
+    const last = samples.at(-1) as Record<string, number>;
+    for (const [key, limit] of [
+      ['hostDescriptors', 8],
+      ['heapMiB', 32],
+      ['pastaDescriptors', 40],
+      ['qemuDescriptors', 16],
+    ] as const) {
+      const grown = (last[key] ?? 0) - (warm[key] ?? 0);
+      if (grown > limit) throw new Error(`${key} grew by ${grown}: ${JSON.stringify(samples)}`);
+    }
+  };
+
+  test(`holds what it held after ${CALLS} calls`, async () => {
+    const { reached, timedOut, samples } = await soak(CALLS, {});
+    console.log(`soak: ${JSON.stringify(samples)}`);
+    expect(reached).toBeGreaterThan(CALLS / 2);
+    expect(timedOut).toBe(Math.floor(CALLS / 20));
+    expectSteady(samples);
+  }, 600_000);
+
+  test.if(vmTestsRun)(
+    `holds what it held after ${CALLS} calls in the virtual machine`,
+    async () => {
+      const calls = CALLS;
+      const { reached, timedOut, samples } = await soak(calls, {
+        vm: { qemuFixed: QEMU_FIXED_FOR_TESTS },
+      });
+      console.log(`soak in the guest: ${JSON.stringify(samples)}`);
+      expect(reached).toBeGreaterThan(calls / 2);
+      expect(timedOut).toBe(Math.floor(calls / 20));
+      expectSteady(samples);
+    },
+    600_000,
+  );
 });

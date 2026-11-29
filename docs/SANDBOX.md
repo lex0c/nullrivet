@@ -1482,6 +1482,16 @@ hard alike.
   runs more. It found the close of a session whose worker was lost reported the jobs as not
   stopped, when they had ended with the sandbox; a lost worker's jobs are no longer a failure of
   the close.
+- A long session holds what it held: calls through the network, reads, searches, background jobs,
+  calls ended at their time limit and refreshes, 300 by default and as many as
+  `NULLRIVET_TEST_SOAK_CALLS` asks, in the sandbox and in the guest. The sandbox's processes at
+  rest and the ruleset are the same from the start; the host's descriptors and heap, pasta's
+  descriptors and QEMU's may not grow past small bounds once every kind of call has run. Measured
+  over 1600 calls, 800 in the guest: the host's descriptors, its heap, the processes and the
+  ruleset did not change; pasta's descriptors came and went with its flows, between 186 and 218;
+  QEMU's grew from 148 to about 220 over the first 150 calls, a descriptor for each path the
+  guest's 9p walked, and no more after. The test catches a descriptor of the host left open by
+  each call.
 - A command that fills `/tmp` (1 GiB), the home (256 MiB) or the project's writes (a quarter of
   the memory limit) is told there is no room, and the sandbox goes on. Tested in the sandbox and in
   the guest, where the project's free space is that quarter, to a block of 9p.
