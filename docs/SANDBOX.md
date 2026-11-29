@@ -1357,53 +1357,64 @@ test runs against whatever QEMU the host has.
 
 ### QEMU's advisories
 
-Flaws that let a guest leave its exports or reach QEMU's memory, of QEMU's 9p server and of the
-libslirp its user networking runs, are listed with the releases that fixed them, and a release
-before a fix is refused at the start, the flaw named. Today: QEMU's CVE-2026-93834, a race of
-`Tlcreate` with `Twalk` or `Txattrwalk` on one fid, fixed in 10.0.14 and 11.1.2, and on every line
-after 11.1; QEMU's CVE-2026-135813, a guest with root making QEMU copy its memory into the
-guest's, which only the 11.1 line holds the fix of, from 11.1.0, so that a 10.0 release needs the
-operator's word; libslirp's CVE-2026-9539, TCP urgent data, fixed in 4.9.2, and CVE-2026-120830, an
-ICMP error that returns QEMU's memory to the guest, and CVE-2026-120831, a burst of traffic that ends
-QEMU, fixed in 4.9.7. libslirp's release is the one the library gives (`slirp_version_string`),
-read through Bun's FFI from the library the dynamic loader finds for QEMU with no variable of the
-environment, as Bubblewrap starts it, and only when root alone can replace it and it lies in `/usr`
-or the root directories the sandbox gives QEMU: one the host's loader finds elsewhere, as under
-`/opt`, is not the one QEMU loads in the sandbox, which falls back to `/usr`'s, as a review showed.
-A QEMU that loads no libslirp as a library, or an `ldd` that fails, shows no release, and so no
-fix. The evidence names what ran: QEMU's first line of `--version`, a distribution's release in
-it, and its SHA-256; libslirp's path and SHA-256; and those of the BIOS and of the option ROM that
-boots the kernel, from QEMU's data directories. Distributions often carry a fix in a release whose number
+Flaws a guest reaches, of the devices QEMU gives it and of the libslirp its user networking runs,
+are listed with the releases that fixed them, and a release before a fix is refused at the start,
+the flaws named, with what to say for all of them. Any of them gives a guest at least what leaving
+its exports would: QEMU's view of the host's files. Today, of QEMU: the 9p server's CVE-2026-93834
+(a race of `Tlcreate` with `Twalk` or `Txattrwalk`, fixed in 10.0.14 and 11.1.2), CVE-2026-63318 (an
+open that truncates a file of a read-only export, 11.1.0), CVE-2026-48004 (11.0.2), CVE-2026-8348
+and CVE-2026-9238 (10.0.12 and 11.0.3); virtio-net's CVE-2026-63320, CVE-2026-63321 and
+CVE-2026-66022 (11.0.4 and 11.1.0) and CVE-2026-66900 (10.0.14 and 11.1.2); the virtio core's
+CVE-2026-16457 and CVE-2026-50626 (11.1.0); the socket channel of the serial ports, CVE-2026-84788
+(10.0.14 and 11.1.2); and CVE-2026-135813, a guest making QEMU copy its memory into the guest's
+(11.1.0). Of libslirp: CVE-2026-9539 (4.9.2), CVE-2026-120830 and CVE-2026-120831 (4.9.7). A
+release of each line holds a fix from the one listed, and every line made after the last. QEMU 11.1.2
+holds them all; a 10.0 release needs the operator's word for eight.
+
+libslirp's release is the one the library gives (`slirp_version_string`), read through Bun's FFI
+from the library the dynamic loader finds for QEMU with no variable of the environment, as
+Bubblewrap starts it, and only when root alone can replace it and it lies in `/usr` or the root
+directories the sandbox gives QEMU: one the host's loader finds elsewhere, as under `/opt`, is not
+the one QEMU loads in the sandbox, which falls back to `/usr`'s, as a review showed. A QEMU that
+loads no libslirp as a library, or an `ldd` that fails, shows no release, and so no fix. The
+evidence names what ran: QEMU's first line of `--version`, a distribution's release in it, and its
+SHA-256; libslirp's path and SHA-256; and those of the BIOS and of the option ROM that boots the
+kernel, from QEMU's data directories. Distributions often carry a fix in a release whose number
 predates it, which the version cannot show: the operator who checked the distribution's advisory
-says so with `--vm-qemu-fixed <id>`, for QEMU's flaws and libslirp's alike, which the start states
-and the evidence records with both releases. At the time of
-writing, Debian's trixie (10.0.13) is listed vulnerable, its forky (11.1.3) fixed, and Ubuntu's
-packages not yet evaluated.
+says so with `--vm-qemu-fixed <id>,...`, for QEMU's flaws and libslirp's alike, which the start
+states and the evidence records with both releases.
 
 The advisories of the programs the sandbox trusts are read every week by a workflow of the CI
 (`scripts/advisories.ts`, `bun run advisories` by hand), as OSV.dev has them for Debian, which
-tracks each upstream CVE: QEMU's that name the devices and interfaces the guest reaches (its
-machine, 9p, the serial ports, the network device, the user networking, KVM's interface, the
-debug-exit device), and every one of libslirp, Bubblewrap and passt. Those reviewed are listed in
-`scripts/advisories.json` with their verdict; one that is not fails the run until it is reviewed
-and, where it calls for it, the start's checks changed. Reviewed from 2026 when it was set up:
+tracks each upstream CVE: QEMU's, libslirp's, Bubblewrap's and passt's. An advisory is a candidate
+when it was published since the date the list was reviewed from, or when the newest Debian release
+still holds no fix of it, whatever its age; Debian's bulletins, which gather CVEs with records of
+their own, are left out. Most of QEMU's records come with no description, so text is not read to
+sort them: a candidate of QEMU's is sorted by the files the commits that fixed it touch, as
+Debian's tracker names them and gitlab.com lists them, against rules of paths in
+`scripts/advisories.json`. One whose every file is of what the guest's machine does not have is
+told and passes; one that touches what it has, whose fix names no commit, or whose fix cannot be
+read, is left to review, as is every candidate of the other programs. One left to review fails the
+run until its verdict is written in the list and, where it calls for it, its fix added to those the
+start checks. The run fails too when the source gives fewer advisories of a package than it is
+known to have, as a query that no longer lists them would. Tested with planted advisories against
+the list's own rules, and against the sources: a verdict of 9p's taken out was left to review, its
+fix's `hw/9pfs/9p.c` named; one of USB's taken out passed, its fix's file named.
 
-- QEMU: CVE-2026-93834, checked at the start as above. CVE-2026-81627, the VAPIC of a Q35/KVM
-  machine, which lets a privileged guest write into SMRAM: the guest runs with the VAPIC off
-  (`-global apic-common.vapic=off`), which loads no `kvmvapic.bin`, whatever the release, as
-  QEMU's `info qtree` and `info roms` showed; fixed besides in 11.1.2. CVE-2026-135813, a
-  privileged guest reading QEMU's memory, fixed in 11.1.0, below the release the start requires,
-  though not checked for an older build the operator says holds the 9p fix. CVE-2026-0665, Xen's
-  hypercalls, which the guest's machine does not enable.
-- libslirp: CVE-2026-120830, CVE-2026-120831 and CVE-2026-9539, checked at the start as above.
-  CVE-2026-115449, ICMP echo leaking the host's address where no ICMP socket opens, fixed in 4.9.7
-  as well. CVE-2026-95508 and CVE-2026-95507 need an interface MTU smaller than the default or
-  TFTP, which the guest's network does not have.
-- Bubblewrap: CVE-2026-87766, before 0.12.0, which follows a symbolic link of a parent onto the
-  host when it makes a path under the new root: every path the profiles make lies in Bubblewrap's
-  own tmpfs mounts, none under a bind of a directory the sandbox or a project can change.
-  CVE-2026-41163, setuid installations alone.
-
+When it was set up, 94 of QEMU's advisories were candidates: 76 touched only what the guest's
+machine has not (USB, SCSI, IDE and AHCI, block devices, display, sound, other network cards,
+virtio devices it does not have, NBD, VNC, the guest agent, migration, Xen, other architectures),
+and the other 18 were read by hand. Those that reach the guest are listed above, but for
+CVE-2026-81627, the VAPIC's, which is off; CVE-2020-25742, of PCI, was fixed in 5.1.1; CVE-2023-1386,
+9p's set-user-ID bits, does not apply under `security_model=none`, where QEMU writes as the user and
+the guest mounts every export `nosuid`; the rest are of devices the guest does not have. Of libslirp: CVE-2026-115449, ICMP echo leaking
+the host's address where no ICMP socket opens, does not apply, the namespace giving QEMU's group
+ICMP's own sockets, through which the guest's echo is answered (tested); CVE-2026-95508 and
+CVE-2026-95507 need an interface MTU smaller than the default or TFTP, which the guest's network
+does not have. Of Bubblewrap: CVE-2026-87766, before 0.12.0, which follows a symbolic link of a
+parent onto the host when it makes a path under the new root: every path the profiles make lies in
+Bubblewrap's own tmpfs mounts, none under a bind of a directory the sandbox or a project can change;
+CVE-2026-41163, setuid installations alone.
 
 ### Transport
 
