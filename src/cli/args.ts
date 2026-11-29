@@ -66,9 +66,9 @@ Options:
       --vm                    With --sandbox security: run the commands in a virtual machine
                               with a kernel of its own (Linux x86-64, KVM and QEMU)
       --vm-kernel <file>      With --vm: the guest's kernel, the host's own otherwise
-      --vm-qemu-fixed <ids>   With --vm: flaws of QEMU, as CVE identifiers separated by
-                              commas, whose fix the distribution's build holds though its
-                              version predates it
+      --vm-qemu-fixed <ids>   With --vm: flaws of QEMU or of the libslirp it runs, as CVE
+                              identifiers separated by commas, whose fix the distribution's
+                              build holds though its version predates it
       --apply                 With --sandbox workspace: apply the task's changes to the
                               project if it finishes; without it they are shown and discarded
   -C, --cwd <dir>             Starting directory (does not restrict file access)

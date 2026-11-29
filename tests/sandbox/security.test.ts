@@ -26,6 +26,7 @@ import { sha256 } from '../../src/sandbox/evidence.ts';
 import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
 import {
   enterArgs,
+  inNewNamespaces,
   type NetworkTools,
   networkTools,
   pinNamespaces,
@@ -34,11 +35,13 @@ import {
 } from '../../src/sandbox/network/namespace.ts';
 import { ScopeProxy } from '../../src/sandbox/network/proxy.ts';
 import type { ProxyFactory } from '../../src/sandbox/network/proxy-process.ts';
+import { parseNetwork } from '../../src/sandbox/network/ruleset.ts';
 import {
   type SecurityOptions,
   SecuritySession,
   verifyLauncher,
 } from '../../src/sandbox/security.ts';
+import { type GuestNetwork, guestNetwork } from '../../src/sandbox/vm/qemu.ts';
 import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
 import type { Tool } from '../../src/tools/types.ts';
@@ -1300,6 +1303,110 @@ describe.if(linux && runs && vmTestsRun)(
         ).toContain('refused');
       } finally {
         service.kill('SIGKILL');
+        releaseNamespaces(namespaces);
+      }
+    }, 60_000);
+
+    // A resolver on the namespace's loopback, port 53, for UDP and TCP and both families, which
+    // answers every query and says it was asked. Two things keep the guest's queries to its virtual
+    // resolver from it: QEMU's view of the sandbox has no resolv.conf, without which QEMU forwards
+    // nothing; and given one that names the loopback, the loopback's table refuses the queries
+    // QEMU forwards there. Checked: with either alone the test passes, and with neither it fails, the
+    // guest answered.
+    const RESOLVER = [
+      'import socket, threading',
+      'def udp(family, address):',
+      '    s = socket.socket(family, socket.SOCK_DGRAM); s.bind((address, 53))',
+      '    while True:',
+      '        data, peer = s.recvfrom(512); print("asked udp " + address, flush=True)',
+      '        s.sendto(data[:2] + bytes([0x81, 0x80]) + data[4:], peer)',
+      'def tcp(family, address):',
+      '    s = socket.socket(family, socket.SOCK_STREAM); s.bind((address, 53)); s.listen()',
+      '    while True:',
+      '        c, _ = s.accept(); print("asked tcp " + address, flush=True); c.sendall(b"\\x00\\x02ok"); c.close()',
+      'for family, address in [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")]:',
+      '    for serve in (udp, tcp):',
+      '        threading.Thread(target=serve, args=(family, address), daemon=True).start()',
+      'print("listening", flush=True)',
+      'threading.Event().wait()',
+    ].join('\n');
+    // A query of an address for each resolver given, by UDP and by TCP: what each answered.
+    const ASK = [
+      'import socket, struct, sys',
+      'query = struct.pack(">HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + b"\\x07example\\x04test\\x00" + struct.pack(">HH", 1, 1)',
+      'for address in sys.argv[1:]:',
+      '    family = socket.AF_INET6 if ":" in address else socket.AF_INET',
+      '    u = socket.socket(family, socket.SOCK_DGRAM); u.settimeout(3); u.sendto(query, (address, 53))',
+      '    try: u.recv(512); print("udp answered " + address)',
+      '    except OSError: print("udp silent " + address)',
+      '    t = socket.socket(family, socket.SOCK_STREAM); t.settimeout(3)',
+      '    try: t.connect((address, 53)); t.sendall(struct.pack(">H", len(query)) + query); print(("tcp answered " if t.recv(64) else "tcp closed ") + address)',
+      '    except OSError: print("tcp refused " + address)',
+    ].join('\n');
+    const resolver = (command: string[]) => {
+      const [file, ...args] = command;
+      const child = spawn(file as string, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+      let heard = '';
+      child.stdout?.on('data', (chunk: Buffer) => {
+        heard += chunk.toString();
+      });
+      const listening = new Promise((resolve) => child.stdout?.once('data', resolve));
+      return { child, listening, heard: () => heard };
+    };
+
+    test('gives the guest no resolver: its virtual one forwards nothing, to a resolver listening where QEMU would send it', async () => {
+      // The control: the resolver and the questions, in a namespace of their own with no rule, find
+      // each other.
+      const tools = networkTools() as NetworkTools;
+      const control = Bun.spawnSync(
+        inNewNamespaces(tools, [
+          'sh',
+          '-c',
+          '{ ip link set lo up || /usr/sbin/ip link set lo up; } 2>/dev/null; python3 -I -u -c "$0" & sleep 1; python3 -I -c "$1" 127.0.0.1 ::1; kill $!',
+          RESOLVER,
+          ASK,
+        ]),
+        { timeout: 30_000 },
+      );
+      const asked = control.stdout.toString();
+      for (const answer of [
+        'udp answered 127.0.0.1',
+        'tcp answered 127.0.0.1',
+        'udp answered ::1',
+        'tcp answered ::1',
+      ]) {
+        expect(asked).toContain(answer);
+      }
+
+      const scope = { allow: [{ cidr: '198.51.100.0/24' }] };
+      const { session, run } = await inVm({ scope });
+      const chosen = guestNetwork([
+        parseNetwork('198.51.100.0/24') as NonNullable<ReturnType<typeof parseNetwork>>,
+      ]);
+      if ('error' in chosen) throw new Error(chosen.error);
+      const { dns, dns6 } = chosen.network as GuestNetwork;
+      const namespaces = pinNamespaces(session.pid);
+      const listening = resolver([
+        ...enterArgs(tools, namespaces),
+        'python3',
+        '-I',
+        '-u',
+        '-c',
+        RESOLVER,
+      ]);
+      try {
+        await listening.listening;
+        const answered = await run('bash', {
+          command: `python3 -I -c '${ASK.replaceAll("'", "'\\''")}' ${dns} ${dns6}`,
+        });
+        for (const address of [dns, dns6]) {
+          expect(answered).toContain(`udp silent ${address}`);
+          expect(answered).not.toContain(`tcp answered ${address}`);
+        }
+        await Bun.sleep(500);
+        expect(listening.heard()).toBe('listening\n');
+      } finally {
+        listening.child.kill('SIGKILL');
         releaseNamespaces(namespaces);
       }
     }, 60_000);

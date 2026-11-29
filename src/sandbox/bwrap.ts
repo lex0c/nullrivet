@@ -44,10 +44,11 @@ const MIN_BWRAP_VERSION = [0, 8, 0];
 // The overlay options the workspace profile mounts the project with came in Bubblewrap 0.10.0.
 export const OVERLAY_BWRAP_VERSION = [0, 10, 0];
 
-// The real path of `path` when it is an executable that only root can replace: the file and every
-// directory above it owned by root and writable by no one else, unless the directory is sticky,
-// where an entry owned by root cannot be replaced either. Null otherwise.
-export const trustedExecutable = (path: string): string | null => {
+// The real path of `path` when it is a file that only root can replace, and an executable when
+// `executable` says so: the file and every directory above it owned by root and writable by no one
+// else, unless the directory is sticky, where an entry owned by root cannot be replaced either.
+// Null otherwise.
+export const trustedFile = (path: string, executable = false): string | null => {
   let real: string;
   try {
     real = realpathSync(path);
@@ -69,13 +70,17 @@ export const trustedExecutable = (path: string): string | null => {
     if (info.uid !== 0) return null;
     const writableByOthers = (info.mode & 0o022) !== 0;
     if (level === real) {
-      if (!info.isFile() || writableByOthers || (info.mode & 0o111) === 0) return null;
+      if (!info.isFile() || writableByOthers || (executable && (info.mode & 0o111) === 0)) {
+        return null;
+      }
     } else if (!info.isDirectory() || (writableByOthers && (info.mode & 0o1000) === 0)) {
       return null;
     }
   }
   return real;
 };
+
+export const trustedExecutable = (path: string): string | null => trustedFile(path, true);
 
 export const findBwrap = (locations: readonly string[] = BWRAP_LOCATIONS): string | null => {
   for (const location of locations) {

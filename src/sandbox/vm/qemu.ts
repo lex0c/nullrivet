@@ -179,6 +179,11 @@ export const qemuArgs = (options: QemuOptions): string[] => {
     // The host's processor, but for its virtualization extensions: the guest has no use for virtual
     // machines of its own, and would otherwise reach KVM's nested interface.
     'host,vmx=off,svm=off',
+    // No VAPIC: the option ROM through which QEMU patches the accesses of old guests to the APIC's
+    // task priority, which a Linux guest under KVM does not need, and whose setup let a privileged
+    // guest write past the ROM into the memory of the System Management Mode (CVE-2026-81627).
+    '-global',
+    'apic-common.vapic=off',
     '-m',
     String(options.memoryMiB),
     '-smp',

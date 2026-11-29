@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import {
   ADVISORIES,
+  advisoryProblem,
   holdsFix,
   operatorFixes,
-  qemuProblem,
   qemuVersion,
+  slirpVersion,
 } from '../../../src/sandbox/vm/advisories.ts';
 
 const cve = ADVISORIES.find((advisory) => advisory.id === 'CVE-2026-93834');
@@ -38,13 +39,66 @@ describe("QEMU's advisories", () => {
   });
 
   test('refuse a QEMU released before a fix, unless the operator says its build holds it', () => {
-    expect(qemuProblem([10, 0, 13], [])).toBe(
+    expect(advisoryProblem('QEMU', { version: [10, 0, 13] }, [])).toBe(
       "QEMU 10.0.13 predates the fix of CVE-2026-93834, a race of Tlcreate with Twalk or Txattrwalk on one fid, which lets a guest leave its exports, released in 10.0.14 and 11.1.2: update QEMU, or, when the distribution's build holds the fix, say so with --vm-qemu-fixed CVE-2026-93834",
     );
-    expect(qemuProblem([11, 1, 2], [])).toBeNull();
-    expect(qemuProblem([10, 0, 13], ['CVE-2026-93834'])).toBeNull();
+    expect(advisoryProblem('QEMU', { version: [11, 1, 2] }, [])).toBeNull();
+    expect(advisoryProblem('QEMU', { version: [10, 0, 13] }, ['CVE-2026-93834'])).toBeNull();
     // The operator's word is recorded only where the release does not show the fix.
-    expect(operatorFixes([10, 0, 13], ['CVE-2026-93834'])).toEqual(['CVE-2026-93834']);
-    expect(operatorFixes([11, 1, 2], ['CVE-2026-93834'])).toEqual([]);
+    expect(operatorFixes('QEMU', { version: [10, 0, 13] }, ['CVE-2026-93834'])).toEqual([
+      'CVE-2026-93834',
+    ]);
+    expect(operatorFixes('QEMU', { version: [11, 1, 2] }, ['CVE-2026-93834'])).toEqual([]);
+  });
+});
+
+describe("libslirp's advisories", () => {
+  test('read the release libslirp gives', () => {
+    expect(slirpVersion('4.9.5')).toEqual([4, 9, 5]);
+    expect(slirpVersion('4.10.0-rc1')).toEqual([4, 10, 0]);
+    expect(slirpVersion('libslirp')).toBeNull();
+  });
+
+  test('refuse a libslirp released before a fix the guest reaches, unless the operator says its build holds it', () => {
+    const slirp = ADVISORIES.filter((advisory) => advisory.program === 'libslirp').map(
+      (advisory) => advisory.id,
+    );
+    expect(slirp).toEqual(['CVE-2026-9539', 'CVE-2026-120830', 'CVE-2026-120831']);
+    const problem = advisoryProblem('libslirp', { version: [4, 9, 5] }, []) ?? '';
+    expect(problem).toContain('libslirp 4.9.5 predates the fix of CVE-2026-120830');
+    expect(problem).toContain('CVE-2026-120831');
+    expect(problem).not.toContain('CVE-2026-9539');
+    expect(advisoryProblem('libslirp', { version: [4, 9, 7] }, [])).toBeNull();
+    expect(advisoryProblem('libslirp', { version: [4, 10, 0] }, [])).toBeNull();
+    expect(advisoryProblem('libslirp', { version: [4, 8, 0] }, [])).toContain('CVE-2026-9539');
+    expect(
+      advisoryProblem('libslirp', { version: [4, 9, 5] }, ['CVE-2026-120830', 'CVE-2026-120831']),
+    ).toBeNull();
+    expect(
+      operatorFixes('libslirp', { version: [4, 9, 5] }, ['CVE-2026-120830', 'CVE-2026-93834']),
+    ).toEqual(['CVE-2026-120830']);
+    // The flaws of one program are not the other's to refuse.
+    expect(advisoryProblem('QEMU', { version: [11, 1, 2] }, [])).toBeNull();
+  });
+
+  test('take a release that cannot be read as one that shows no fix, saying why', () => {
+    const problem = advisoryProblem(
+      'libslirp',
+      { unknown: 'QEMU loads no libslirp as a library' },
+      [],
+    );
+    expect(problem).toContain(
+      'the release of libslirp cannot be read, QEMU loads no libslirp as a library, so it shows no fix of CVE-2026-9539',
+    );
+    expect(
+      advisoryProblem('libslirp', { unknown: 'none' }, [
+        'CVE-2026-9539',
+        'CVE-2026-120830',
+        'CVE-2026-120831',
+      ]),
+    ).toBeNull();
+    expect(operatorFixes('libslirp', { unknown: 'none' }, ['CVE-2026-9539'])).toEqual([
+      'CVE-2026-9539',
+    ]);
   });
 });

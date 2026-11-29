@@ -1325,12 +1325,19 @@ test runs against whatever QEMU the host has.
 
 ### QEMU's advisories
 
-Flaws of QEMU's 9p server that let a guest leave its exports are listed with the releases that
-fixed them, and a QEMU released before a fix is refused at the start, the flaw named. Today:
-CVE-2026-93834, a race of `Tlcreate` with `Twalk` or `Txattrwalk` on one fid, fixed in 10.0.14 and
-11.1.2, and on every line after 11.1. Distributions often carry a fix in a release whose number
+Flaws that let a guest leave its exports or reach QEMU's memory, of QEMU's 9p server and of the
+libslirp its user networking runs, are listed with the releases that fixed them, and a release
+before a fix is refused at the start, the flaw named. Today: QEMU's CVE-2026-93834, a race of
+`Tlcreate` with `Twalk` or `Txattrwalk` on one fid, fixed in 10.0.14 and 11.1.2, and on every line
+after 11.1; libslirp's CVE-2026-9539, TCP urgent data, fixed in 4.9.2, and CVE-2026-120830, an ICMP
+error that returns QEMU's memory to the guest, and CVE-2026-120831, a burst of traffic that ends
+QEMU, fixed in 4.9.7. libslirp's release is the one the library gives (`slirp_version_string`),
+read through Bun's FFI from the library the dynamic loader finds for QEMU with no variable of the
+environment, as Bubblewrap starts it, and only when root alone can replace it; a QEMU that loads no
+libslirp as a library shows no release, and so no fix. Distributions often carry a fix in a release whose number
 predates it, which the version cannot show: the operator who checked the distribution's advisory
-says so with `--vm-qemu-fixed <id>`, which the start states and the evidence records. At the time of
+says so with `--vm-qemu-fixed <id>`, for QEMU's flaws and libslirp's alike, which the start states
+and the evidence records with both releases. At the time of
 writing, Debian's trixie (10.0.13) is listed vulnerable, its forky (11.1.3) fixed, and Ubuntu's
 packages not yet evaluated.
 
@@ -1343,15 +1350,16 @@ debug-exit device), and every one of libslirp, Bubblewrap and passt. Those revie
 and, where it calls for it, the start's checks changed. Reviewed from 2026 when it was set up:
 
 - QEMU: CVE-2026-93834, checked at the start as above. CVE-2026-81627, the VAPIC of a Q35/KVM
-  machine, which lets a privileged guest write into SMRAM, fixed in 11.1.2, and CVE-2026-135813, a
-  privileged guest reading QEMU's memory, fixed in 11.1.0: both below the release the start
-  requires, though not checked for an older build the operator says holds the 9p fix.
-  CVE-2026-0665, Xen's hypercalls, which the guest's machine does not enable.
-- libslirp: CVE-2026-120830, an ICMP error that leaks QEMU's heap to the guest, CVE-2026-120831, a
-  burst of traffic that ends QEMU, and CVE-2026-115449, ICMP echo leaking the host's address where
-  no ICMP socket opens, all fixed in 4.9.7; CVE-2026-9539, TCP urgent data, fixed in 4.9.2. The
-  start does not check libslirp's release. CVE-2026-95508 and CVE-2026-95507 need an interface MTU
-  smaller than the default or TFTP, which the guest's network does not have.
+  machine, which lets a privileged guest write into SMRAM: the guest runs with the VAPIC off
+  (`-global apic-common.vapic=off`), which loads no `kvmvapic.bin`, whatever the release, as
+  QEMU's `info qtree` and `info roms` showed; fixed besides in 11.1.2. CVE-2026-135813, a
+  privileged guest reading QEMU's memory, fixed in 11.1.0, below the release the start requires,
+  though not checked for an older build the operator says holds the 9p fix. CVE-2026-0665, Xen's
+  hypercalls, which the guest's machine does not enable.
+- libslirp: CVE-2026-120830, CVE-2026-120831 and CVE-2026-9539, checked at the start as above.
+  CVE-2026-115449, ICMP echo leaking the host's address where no ICMP socket opens, fixed in 4.9.7
+  as well. CVE-2026-95508 and CVE-2026-95507 need an interface MTU smaller than the default or
+  TFTP, which the guest's network does not have.
 - Bubblewrap: CVE-2026-87766, before 0.12.0, which follows a symbolic link of a parent onto the
   host when it makes a path under the new root: every path the profiles make lies in Bubblewrap's
   own tmpfs mounts, none under a bind of a directory the sandbox or a project can change.
@@ -1385,8 +1393,13 @@ takes to the namespace's loopback.
   service listening on the namespace's loopback is not reached; after the close, neither is a
   listener on the proxy's port.
 - **QEMU's DNS.** Its virtual resolver answers inside QEMU, which no rule can block. QEMU's view of
-  the sandbox has no `resolv.conf`, so it neither answers nor forwards (checked); given one, the
-  queries it forwards are QEMU's sockets, which the ruleset refuses (checked).
+  the sandbox has no `resolv.conf`, so it neither answers nor forwards; given one, the queries it
+  forwards are QEMU's sockets, which the ruleset refuses. Tested: a resolver listening on the
+  namespace's loopback, port 53, for UDP and TCP and both families, which answers every query,
+  hears nothing of the guest's queries to its virtual resolver, which get no answer; in a namespace
+  without rules, the same resolver and queries find each other. With a `resolv.conf` naming the
+  loopback in QEMU's view, the loopback's table still refuses what QEMU forwards; with that and
+  port 53 let through the loopback, the guest gets its answers and the test fails.
 - **Its networks.** First a /29 of the IETF's protocol assignments (192.0.0.16/29) and IPv6's
   discard-only prefix (100::/64), which no target holds, never being routed; then a /29 of the
   benchmarking range and a private one, and a unique local prefix. A network of the scope inside one

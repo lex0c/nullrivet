@@ -21,15 +21,15 @@
   },
   "reviewed": {
     "CVE-2026-93834": "QEMU's 9p: a race of Tlcreate with Twalk or Txattrwalk on one fid lets a guest leave its exports. Checked at the start: a QEMU before 10.0.14 or 11.1.2 is refused, unless the operator says its build holds the fix.",
-    "CVE-2026-81627": "QEMU's VAPIC on a Q35/KVM machine, the guest's: a privileged guest writes past the option ROM window into SMRAM. Fixed in 11.1.2, the release the start requires for 9p; a build of an older release the operator says holds the 9p fix must hold this one too, which the start does not check.",
+    "CVE-2026-81627": "QEMU's VAPIC on a Q35/KVM machine, the guest's: a privileged guest writes past the option ROM window into SMRAM. The guest runs with the VAPIC off, which loads no such ROM, whatever QEMU's release; fixed besides in 11.1.2.",
     "CVE-2026-135813": "QEMU: a privileged guest makes QEMU copy parts of its memory into the guest's. Fixed in 11.1.0, below the release the start requires; not checked for an operator's build of an older release.",
     "CVE-2026-0665": "QEMU's emulation of Xen hypercalls under KVM, which the guest's machine does not enable.",
-    "CVE-2026-9539": "libslirp's TCP urgent data, before 4.9.2: a guest with root or CAP_NET_RAW, as one whose kernel is compromised, reads QEMU's heap. Not checked at the start.",
+    "CVE-2026-9539": "libslirp's TCP urgent data, before 4.9.2: a guest with root or CAP_NET_RAW, as one whose kernel is compromised, reads QEMU's heap. Checked at the start: a libslirp before 4.9.2 is refused, unless the operator says its build holds the fix.",
     "CVE-2026-95508": "libslirp's DHCPv6 and TFTP replies, with an interface MTU smaller than the default: the guest's network has the default MTU and no TFTP server.",
     "CVE-2026-95507": "libslirp, fixed in 4.9.5 with CVE-2026-95508; no description published.",
-    "CVE-2026-115449": "libslirp's ICMP echo where an ICMP socket cannot be opened leaks the host's address to the guest. Fixed in 4.9.7; not checked at the start.",
-    "CVE-2026-120830": "libslirp's ICMP errors: a truncated packet makes it read past its buffer, into the error it returns to the guest, which leaks QEMU's heap. Fixed in 4.9.7; not checked at the start.",
-    "CVE-2026-120831": "libslirp's queues: a guest's burst of traffic corrupts them and ends QEMU, which loses the sandbox with nothing left. Fixed in 4.9.7; not checked at the start.",
+    "CVE-2026-115449": "libslirp's ICMP echo where an ICMP socket cannot be opened leaks the host's address to the guest. Fixed in 4.9.7, which the start requires for CVE-2026-120830.",
+    "CVE-2026-120830": "libslirp's ICMP errors: a truncated packet makes it read past its buffer, into the error it returns to the guest, which leaks QEMU's heap. Checked at the start: a libslirp before 4.9.7 is refused, unless the operator says its build holds the fix.",
+    "CVE-2026-120831": "libslirp's queues: a guest's burst of traffic corrupts them and ends QEMU, which loses the sandbox with nothing left. Checked at the start: a libslirp before 4.9.7 is refused, unless the operator says its build holds the fix.",
     "CVE-2026-41163": "Bubblewrap installed setuid, from 0.11.0 to 0.11.2: the user ptraces it. The attacker is the local user, not the sandbox's code.",
     "CVE-2026-87766": "Bubblewrap before 0.12.0 follows a symbolic link of a parent onto the host when it makes a path under the new root. Every path the profiles make lies in Bubblewrap's own tmpfs mounts, the root, /tmp and the home, none under a bind of a directory the sandbox or a project can change."
   }

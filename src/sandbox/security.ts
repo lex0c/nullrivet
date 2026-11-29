@@ -57,6 +57,7 @@ import {
 import type { Scope } from './network/ruleset.ts';
 import type { JobMessage } from './protocol.ts';
 import { hostSecrets } from './redaction.ts';
+import { ADVISORIES } from './vm/advisories.ts';
 import { type GuestLaunch, guestHost, guestLaunch } from './vm/launch.ts';
 import { type GuestNetwork, guestOverlap } from './vm/qemu.ts';
 import { type Launched, WorkerBackend } from './worker-backend.ts';
@@ -461,8 +462,15 @@ export class SecuritySession implements EngagementWindow {
       if ('error' in made) return undo(`the virtual machine cannot start: ${made.error}`);
       guest = made;
       for (const id of guestFor.fixedByOperator) {
+        const program = ADVISORIES.find((advisory) => advisory.id === id)?.program ?? 'QEMU';
+        const release =
+          program === 'QEMU'
+            ? `QEMU ${guestFor.qemuVersion}`
+            : guestFor.slirpVersion === null
+              ? 'the libslirp QEMU runs, whose release cannot be read,'
+              : `libslirp ${guestFor.slirpVersion}`;
         guestWarnings.push(
-          `the operator says QEMU ${guestFor.qemuVersion} holds the fix of ${id}, which its release does not show`,
+          `the operator says ${release} holds the fix of ${id}, which its release does not show`,
         );
       }
       for (const network of made.shadowed) {

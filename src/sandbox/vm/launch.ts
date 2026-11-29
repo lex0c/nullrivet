@@ -1,3 +1,4 @@
+import { dlopen, FFIType } from 'bun:ffi';
 import { spawnSync } from 'node:child_process';
 import { closeSync, constants, mkdirSync, openSync, writeFileSync } from 'node:fs';
 import { availableParallelism, release, userInfo } from 'node:os';
@@ -11,10 +12,17 @@ import {
   sandboxEnv,
   TMP_BYTES,
   trustedExecutable,
+  trustedFile,
 } from '../bwrap.ts';
 import type { Network } from '../network/ruleset.ts';
 import { SANDBOX_WORKER_DIR, sandboxedWorker } from '../worker-command.ts';
-import { operatorFixes, qemuProblem, qemuVersion } from './advisories.ts';
+import {
+  advisoryProblem,
+  operatorFixes,
+  qemuVersion,
+  type Release,
+  slirpVersion,
+} from './advisories.ts';
 import { guestBoot } from './guest.ts';
 import {
   type GuestKernel,
@@ -58,7 +66,9 @@ const MAX_GUEST_CPUS = 4;
 export interface GuestHost {
   qemu: string;
   qemuVersion: string;
-  // The flaws the operator says this QEMU's build holds the fix of, which its release does not show.
+  // The libslirp QEMU's user networking runs, null when its release cannot be read.
+  slirpVersion: string | null;
+  // The flaws the operator says these builds hold the fix of, which their releases do not show.
   fixedByOperator: string[];
   kernel: GuestKernel;
   modules: GuestModule[];
@@ -69,6 +79,38 @@ const printedVersion = (qemu: string): string => {
   return `${run.stdout ?? ''}${run.stderr ?? ''}`;
 };
 
+// The release of the libslirp QEMU loads, as the library itself gives it, or why it cannot be read:
+// the library the dynamic loader finds for QEMU, with no variable of the environment, as Bubblewrap
+// starts it, read only when root alone can replace it. QEMU built with libslirp inside it loads
+// none, and shows no release.
+export const linkedSlirp = (qemu: string): { version: string } | { unknown: string } => {
+  const ldd = trustedExecutable('/usr/bin/ldd') ?? trustedExecutable('/bin/ldd');
+  if (ldd === null) return { unknown: 'no ldd owned by root finds the library QEMU loads' };
+  const run = spawnSync(ldd, [qemu], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    env: { PATH: '/usr/bin:/bin' },
+  });
+  const found = /^\s*libslirp\.so\.\d+ => (\/\S+)/m.exec(run.stdout ?? '')?.[1];
+  if (found === undefined) return { unknown: 'QEMU loads no libslirp as a library' };
+  const library = trustedFile(found);
+  if (library === null) {
+    return { unknown: `${found} is not a file owned by root and writable by no one else` };
+  }
+  try {
+    const opened = dlopen(library, {
+      slirp_version_string: { args: [], returns: FFIType.cstring },
+    });
+    try {
+      return { version: String(opened.symbols.slirp_version_string()) };
+    } finally {
+      opened.close();
+    }
+  } catch (error) {
+    return { unknown: `${library} does not give its release: ${errorMessage(error)}` };
+  }
+};
+
 // What the host must have for a guest, or the first thing it lacks, with what to do about it.
 export const guestHost = (options: {
   kernel?: string;
@@ -77,8 +119,9 @@ export const guestHost = (options: {
   qemuLocations?: readonly string[];
   // Flaws the operator says the QEMU found holds the fix of, by their identifiers.
   qemuFixed?: readonly string[];
-  // What `qemu --version` prints, for tests.
+  // What `qemu --version` prints, and the release of the libslirp QEMU loads, for tests.
   versionOf?: (qemu: string) => string;
+  slirpOf?: (qemu: string) => { version: string } | { unknown: string };
 }): GuestHost | { error: string } => {
   const arch = options.arch ?? process.arch;
   if (arch !== 'x64') return { error: 'the virtual machine runs on x86-64 hosts only' };
@@ -109,8 +152,20 @@ export const guestHost = (options: {
     return { error: `${qemu} does not tell its version: ${printed.trim().slice(0, 200)}` };
   }
   const fixed = options.qemuFixed ?? [];
-  const problem = qemuProblem(version, fixed);
+  const problem = advisoryProblem('QEMU', { version }, fixed);
   if (problem !== null) return { error: problem };
+  const slirp = (options.slirpOf ?? linkedSlirp)(qemu);
+  const slirpRelease: Release =
+    'unknown' in slirp
+      ? slirp
+      : (() => {
+          const parsed = slirpVersion(slirp.version);
+          return parsed === null
+            ? { unknown: `libslirp gives ${JSON.stringify(slirp.version.slice(0, 40))}` }
+            : { version: parsed };
+        })();
+  const slirpProblem = advisoryProblem('libslirp', slirpRelease, fixed);
+  if (slirpProblem !== null) return { error: slirpProblem };
   const kernel =
     options.kernel === undefined ? hostKernel(release()) : operatorKernel(options.kernel);
   if ('error' in kernel) return kernel;
@@ -119,7 +174,11 @@ export const guestHost = (options: {
   return {
     qemu,
     qemuVersion: version.join('.'),
-    fixedByOperator: operatorFixes(version, fixed),
+    slirpVersion: 'version' in slirpRelease ? slirpRelease.version.join('.') : null,
+    fixedByOperator: [
+      ...operatorFixes('QEMU', { version }, fixed),
+      ...operatorFixes('libslirp', slirpRelease, fixed),
+    ],
     kernel,
     modules,
   };
@@ -240,6 +299,7 @@ export const guestLaunch = (
     record: {
       qemu: host.qemu,
       qemuVersion: host.qemuVersion,
+      slirpVersion: host.slirpVersion,
       ...(host.fixedByOperator.length === 0 ? {} : { qemuFixedByOperator: host.fixedByOperator }),
       machine: 'q35',
       kernelSource: host.kernel.source,

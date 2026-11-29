@@ -388,13 +388,20 @@ def fuzz(trap, root, seed, operations):
     fids, opened = {root: 'dir'}, set()
     stats, refusals, escapes, unanswered, sent = Counter(), Counter(), [], 0, 0
 
-    def of(*kinds, closed=False):
-        found = [fid for fid, kind in fids.items() if kind in kinds and not (closed and fid in opened)]
-        return rng.choice(found) if found else root
+    # The root stays the export's root for the whole run, every fid coming from it: a request that
+    # would turn its fid into another, open it, make it an attribute's, change its mode or end it
+    # is given another fid, `changes` says so. Without one, a fid the server never gave.
+    def of(*kinds, closed=False, changes=False):
+        found = [fid for fid, kind in fids.items() if kind in kinds and not (closed and fid in opened)
+                 and not (changes and fid == root)]
+        return rng.choice(found) if found else trap.fid()
 
-    def any_fid():
+    def any_fid(changes=False):
         # Now and then a fid the server never gave, or one already ended.
-        return rng.choice([trap.fid(), rng.randrange(1, 200)]) if rng.random() < 0.05 else rng.choice(list(fids))
+        if rng.random() < 0.05:
+            return rng.choice([trap.fid(), rng.randrange(1, 200)])
+        found = [fid for fid in fids if not (changes and fid == root)]
+        return rng.choice(found) if found else trap.fid()
 
     # A name to make: one of a few, which collide, or one not made before.
     def name():
@@ -410,7 +417,9 @@ def fuzz(trap, root, seed, operations):
     # Each operation: its request, and what to make of its answer.
     def walk():
         start, names = any_fid(), [rng.choice(WALKED) for _ in range(rng.randrange(0, 5))]
-        newfid = start if rng.random() < 0.15 else trap.fid()
+        # Never the root in place: every fid comes from it, and the node it moved to could be removed,
+        # leaving the rest of the run nothing to walk from.
+        newfid = start if start != root and rng.random() < 0.15 else trap.fid()
 
         def then(kind, body):
             if kind == 'error' or struct.unpack('<H', body[:2])[0] != len(names):
@@ -422,12 +431,12 @@ def fuzz(trap, root, seed, operations):
         return ('walk', trap.walk_body(start, newfid, names)), then
 
     def lopen():
-        fid = of('file', 'dir', 'link', closed=True) if rng.random() < 0.8 else any_fid()
+        fid = of('file', 'dir', 'link', closed=True, changes=True) if rng.random() < 0.8 else any_fid(changes=True)
         flags = rng.choice([O_RDONLY, O_WRONLY, O_RDWR, O_RDONLY | O_NONBLOCK, 0o200000, O_RDWR | 0o1000])
         return ('lopen', struct.pack('<II', fid, flags)), lambda kind, _: kind != 'error' and opened.add(fid)
 
     def lcreate():
-        fid = of('dir', closed=True)
+        fid = of('dir', closed=True, changes=True)
 
         def then(kind, _):
             if kind != 'error':
@@ -470,7 +479,7 @@ def fuzz(trap, root, seed, operations):
         return ('renameat', struct.pack('<I', of('dir')) + s(old) + struct.pack('<I', of('dir')) + s(name())), None
 
     def rename():
-        fid = of('file', 'link', 'dir') if rng.random() < 0.8 else any_fid()
+        fid = of('file', 'link', 'dir', changes=True) if rng.random() < 0.8 else any_fid(changes=True)
         return ('rename', struct.pack('<II', fid, of('dir')) + s(name())), None
 
     def unlinkat():
@@ -487,7 +496,7 @@ def fuzz(trap, root, seed, operations):
         return ('xattrwalk', struct.pack('<II', fid, newfid) + s(rng.choice(['', 'user.n', 'security.capability', 'trusted.x']))), then
 
     def xattrcreate():
-        fid = any_fid()
+        fid = any_fid(changes=True)
 
         def then(kind, _):
             if kind != 'error':
@@ -497,21 +506,17 @@ def fuzz(trap, root, seed, operations):
 
     def setattr():
         valid = rng.choice([0x1, 0x8, 0x1 | 0x8, 0x2 | 0x4])
-        return ('setattr', struct.pack('<IIIIIQQQQQ', any_fid(), valid, 0o4777, 0, 0, rng.choice([0, 3, 2 ** 40]), 0, 0, 0, 0)), None
+        return ('setattr', struct.pack('<IIIIIQQQQQ', any_fid(changes=True), valid, 0o4777, 0, 0, rng.choice([0, 3, 2 ** 40]), 0, 0, 0, 0)), None
 
     def simple(kind_name, body_of):
         return lambda: ((kind_name, body_of(any_fid())), None)
 
     def clunk():
-        fid = any_fid()
-        if fid == root:
-            return ('getattr', struct.pack('<IQ', fid, 0x3FFF)), None
+        fid = any_fid(changes=True)
         return ('clunk', struct.pack('<I', fid)), lambda kind, _: released(fid)
 
     def remove():
-        fid = any_fid()
-        if fid == root:
-            return ('statfs', struct.pack('<I', fid)), None
+        fid = any_fid(changes=True)
         return ('remove', struct.pack('<I', fid)), lambda kind, _: released(fid)
 
     weighted = [(walk, 6), (lopen, 3), (lcreate, 2), (read, 4), (write, 2), (readdir, 2), (link, 1), (renameat, 1),
