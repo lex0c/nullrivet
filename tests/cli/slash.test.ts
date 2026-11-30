@@ -201,7 +201,7 @@ describe('/apply', () => {
         runningJobs: () => 0,
         preview: () => ({
           entries: [{ path: 'AGENTS.md', change: 'modified', kind: 'file' }],
-          shown: new Set<string>(),
+          shown: new Map(),
           pending: 1,
         }),
         apply: async () => {
@@ -243,7 +243,7 @@ describe('/apply during a task', () => {
       runningJobs: () => 0,
       preview: () => ({
         entries: [{ path: 'AGENTS.md', change: 'modified', kind: 'file' }],
-        shown: new Set<string>(),
+        shown: new Map(),
         pending: 1,
       }),
       apply: async () => ({

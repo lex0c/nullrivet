@@ -191,11 +191,28 @@ for name, family, kind, protocol in [
     # Protocols the kernel loads a module for, for any user who asks.
     ('socket inet sctp', socket.AF_INET, socket.SOCK_STREAM, 132),
     ('socket inet6 l2tp', socket.AF_INET6, socket.SOCK_DGRAM, 115),
+    # DCCP's, by its type with the default protocol.
+    ('socket inet dccp', socket.AF_INET, 6, 0),
+    ('socket inet6 dccp', socket.AF_INET6, 6, 0),
 ]:
     def opened(family=family, kind=kind, protocol=protocol):
         socket.socket(family, kind, protocol).close()
         return 'allowed'
     check(name, opened)
+
+# Pairs of a family or a kind that reach past the pair: a datagram socket sends to any socket it
+# names, and the kernel creates a socket of the family asked for, loading its module, before it
+# finds the family makes no pairs.
+for name, family, kind, protocol in [
+    ('socketpair unix dgram', socket.AF_UNIX, socket.SOCK_DGRAM, 0),
+    ('socketpair inet sctp', socket.AF_INET, socket.SOCK_STREAM, 132),
+    ('socketpair netlink uevent', socket.AF_NETLINK, socket.SOCK_RAW, 15),
+]:
+    def paired(family=family, kind=kind, protocol=protocol):
+        for end in socket.socketpair(family, kind, protocol):
+            end.close()
+        return 'allowed'
+    check(name, paired)
 
 
 # A line discipline on a terminal of its own, HDLC, whose module the kernel loads for any user while

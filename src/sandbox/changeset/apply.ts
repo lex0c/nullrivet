@@ -61,11 +61,13 @@ export interface ApplyOptions {
   // Only tests use it, to make that change, fail or end the process at that moment.
   step?: (step: ApplyStep, change: Change) => void;
   // The changes the operator was shown and confirmed, by changeKey, when they were read before the
-  // worker stopped: a change with another key was made or changed after that, and is left out.
-  shown?: ReadonlySet<string>;
+  // worker stopped: a change with another key was made or changed after that, and is left out,
+  // and one shown that is no longer among the changes is reported.
+  shown?: ReadonlyMap<string, Change>;
 }
 
 export const CHANGED_SINCE_SHOWN = 'it changed after the changes were shown';
+export const GONE_SINCE_SHOWN = 'it was undone after the changes were shown';
 
 // Everything a change applies: two changes with the same key apply the same thing. A file is
 // named by the hash of its content.
@@ -191,7 +193,15 @@ export const applyChanges = (changes: readonly Change[], options: ApplyOptions):
   // Right before a change is written: the directory held open is still the one at its path in
   // the project. A directory can be moved after it was opened, out of the project included.
   const ensureInside = (dir: number, path: readonly Buffer[]): void => {
-    const again = openDirectoryPath(options.projectRoot, path.slice(0, -1));
+    let again: number;
+    try {
+      again = openDirectoryPath(options.projectRoot, path.slice(0, -1));
+    } catch (error) {
+      if (error instanceof SysError && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+        throw new Conflict('its directory was moved on the host');
+      }
+      throw error;
+    }
     try {
       const held = fstatSync(dir, { bigint: true });
       const now = fstatSync(again, { bigint: true });
@@ -513,6 +523,9 @@ export const applyChanges = (changes: readonly Change[], options: ApplyOptions):
             const temp = writeTemp(dir, change.path, change.node.hash, change.mode);
             try {
               options.step?.('moving', change);
+              // Copying a large file takes time, in which its directory can be moved out of the
+              // project: checked again right before the file takes its name.
+              ensureInside(dir, change.path);
               renameBeneath(dir, temp, dir, name, RENAME_NOREPLACE);
             } catch (error) {
               unlinkAt(dir, temp);
@@ -640,6 +653,21 @@ export const applyChanges = (changes: readonly Change[], options: ApplyOptions):
     }
     return false;
   };
+  // A change shown that is no longer among the changes is reported; one the sandbox changed again
+  // is reported as the change it is now. Where an entry shown is gone, a removal that made room for
+  // it is left out with it.
+  const gone = new Set<string>();
+  if (options.shown !== undefined) {
+    const side = (change: Change): string =>
+      `${change.op === 'remove' ? 'remove' : 'entry'} ${pathKey(change.path)}`;
+    const keys = new Set(changes.map(changeKey));
+    const sides = new Set(changes.map(side));
+    for (const [key, change] of options.shown) {
+      if (keys.has(key) || sides.has(side(change))) continue;
+      outcome.conflicts.push({ change, reason: GONE_SINCE_SHOWN });
+      gone.add(pathKey(change.path));
+    }
+  }
   const removed = new Set<string>();
   const created = new Set<string>();
   const toApply: Change[] = [];
@@ -668,7 +696,10 @@ export const applyChanges = (changes: readonly Change[], options: ApplyOptions):
   // left out, the project's one stays.
   const ready: Change[] = [];
   for (const change of toApply) {
-    if (change.op === 'remove' && left.has(pathKey(change.path))) {
+    if (
+      change.op === 'remove' &&
+      (left.has(pathKey(change.path)) || gone.has(pathKey(change.path)))
+    ) {
       outcome.conflicts.push({ change, reason: REPLACEMENT_LEFT_OUT });
     } else {
       ready.push(change);

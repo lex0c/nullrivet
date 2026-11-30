@@ -218,7 +218,7 @@ describe.if(runs)('the inspect sandbox', () => {
     expect(status).toContain('unshare-failed');
   });
 
-  test('the seccomp program denies keyrings, the x32 ABI, io_uring and sockets other than IP', async () => {
+  test('the seccomp program denies keyrings, the x32 ABI, io_uring, and sockets and pairs other than those it names', async () => {
     const python = [
       'import ctypes, errno, socket',
       'libc = ctypes.CDLL(None, use_errno=True)',
@@ -246,6 +246,22 @@ describe.if(runs)('the inspect sandbox', () => {
       '        print(name, errno.errorcode[e.errno])',
       'socket.socketpair()',
       'print("socketpair", "ok")',
+      // Without the program, a datagram pair is made, a pair of IPv4 is refused with EOPNOTSUPP once
+      // the kernel created its sockets, and DCCP with ESOCKTNOSUPPORT where its module is absent.
+      'pairs = (("pair seqpacket", socket.AF_UNIX, socket.SOCK_SEQPACKET),',
+      '    ("pair dgram", socket.AF_UNIX, socket.SOCK_DGRAM),',
+      '    ("pair inet", socket.AF_INET, socket.SOCK_STREAM))',
+      'for name, family, kind in pairs:',
+      '    try:',
+      '        for end in socket.socketpair(family, kind): end.close()',
+      '        print(name, "created")',
+      '    except OSError as e:',
+      '        print(name, errno.errorcode[e.errno])',
+      'try:',
+      '    socket.socket(socket.AF_INET, 6, 0).close()',
+      '    print("dccp created")',
+      'except OSError as e:',
+      '    print("dccp", errno.errorcode[e.errno])',
     ].join('\n');
     const out = await sh(backend, `python3 -c '${python}'`);
     if (process.arch === 'x64') {
@@ -257,6 +273,9 @@ describe.if(runs)('the inspect sandbox', () => {
       expect(out).toContain(`${denied} EPERM`);
     for (const allowed of ['route', 'inet', 'inet6']) expect(out).toContain(`${allowed} created`);
     expect(out).toContain('socketpair ok');
+    expect(out).toContain('pair seqpacket created');
+    for (const denied of ['pair dgram', 'pair inet', 'dccp'])
+      expect(out).toContain(`${denied} EPERM`);
   });
 
   test('a host Unix socket inside the project, created after the start, gets no connection', async () => {
@@ -462,32 +481,41 @@ describe('the sandbox launch', () => {
     expect(Buffer.from(seccompProgram('x64')).toString('hex')).toBe(
       [
         '2000000004000000',
-        '150000213e0000c0',
+        '1500002a3e0000c0',
         '2000000000000000',
-        '45001e0000000040',
-        '15001d00fa000000',
-        '15001c00f8000000',
-        '15001b00f9000000',
-        '15001a00a9010000',
-        '15001900aa010000',
-        '15001800ab010000',
-        '1500170043010000',
-        '150016002a010000',
-        '1500150041010000',
-        '1500140067000000',
+        '4500270000000040',
+        '15002600fa000000',
+        '15002500f8000000',
+        '15002400f9000000',
+        '15002300a9010000',
+        '15002200aa010000',
+        '15002100ab010000',
+        '1500200043010000',
+        '15001f002a010000',
+        '15001e0041010000',
+        '15001d0067000000',
         '1500000210000000',
         '2000000018000000',
-        '1500111023540000',
-        '1500000f29000000',
+        '15001a1923540000',
+        '1500000635000000',
+        '2000000010000000',
+        '1500001701000000',
+        '2000000018000000',
+        '540000000f000000',
+        '1500130001000000',
+        '1500121305000000',
+        '1500001129000000',
         '2000000010000000',
         '1500000210000000',
         '2000000020000000',
-        '15000b0c00000000',
+        '15000d0e00000000',
         '1500010002000000',
-        '1500000a0a000000',
+        '1500000c0a000000',
         '2000000018000000',
         '540000000f000000',
-        '150007000a000000',
+        '1500020001000000',
+        '1500010002000000',
+        '1500000703000000',
         '2000000020000000',
         '1500040000000000',
         '1500030001000000',
@@ -500,6 +528,6 @@ describe('the sandbox launch', () => {
       ].join(''),
     );
     // No x32 ABI on arm64, so one instruction less.
-    expect(seccompProgram('arm64').length).toBe(35 * 8);
+    expect(seccompProgram('arm64').length).toBe(44 * 8);
   });
 });

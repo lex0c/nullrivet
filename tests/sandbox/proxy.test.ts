@@ -8,7 +8,7 @@ import {
   ScopeProxy,
 } from '../../src/sandbox/network/proxy.ts';
 import { type Network, parseNetwork } from '../../src/sandbox/network/ruleset.ts';
-import { captureClientHello } from '../helpers/client-hello.ts';
+import { captureClientHello, RETRY_RANDOM, serverHelloRecord } from '../helpers/client-hello.ts';
 
 const net = (text: string): Network => parseNetwork(text) as Network;
 const TOKEN = 'a'.repeat(64);
@@ -130,6 +130,19 @@ const until = (socket: Socket, wanted: string): Promise<string> =>
 
 const settle = (ms = 100): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+const RETRY = serverHelloRecord(RETRY_RANDOM);
+const SERVER_HELLO = serverHelloRecord();
+// What a client in middlebox compatibility mode sends before its second ClientHello.
+const CHANGE_CIPHER_SPEC = Buffer.from([20, 3, 3, 0, 1, 1]);
+// A target that answers the first bytes it receives with `first`, once.
+const answered = new WeakSet<Socket>();
+const answering = (first: Buffer) => (socket: Socket, bytes: Buffer) => {
+  if (bytes.length > 0 && !answered.has(socket)) {
+    answered.add(socket);
+    socket.write(first);
+  }
+};
+
 const ask = async (port: number, request: string): Promise<string> => {
   const socket = await open(port);
   const answer = closing(socket);
@@ -179,13 +192,16 @@ describe('the proxy of the scope', () => {
   });
 
   test('opens a tunnel to the address it checked, and relays it once the ClientHello names the host', async () => {
-    const { proxy, upstream, dialed, events } = await setUp();
+    const { proxy, upstream, dialed, events } = await setUp({ answer: answering(SERVER_HELLO) });
     const socket = await tunnel(proxy.port);
     const hello = await captureClientHello('app.test');
+    const received = until(socket, SERVER_HELLO.toString('latin1'));
     socket.write(hello);
-    // Past the ClientHello nothing is inspected: these bytes reach the target as they are, as a
-    // request to another authority inside TLS would.
+    // Past the ClientHello and a target's answer that asks for no other, nothing is inspected:
+    // these bytes reach the target as they are, as a request to another authority inside TLS
+    // would.
     socket.write('GET / HTTP/1.1\r\nHost: other.test\r\n\r\n');
+    expect(await received).toBe(SERVER_HELLO.toString('latin1'));
     await settle();
     expect(dialed).toEqual(['198.51.100.7 443']);
     expect(isIP('198.51.100.7')).toBe(4);
@@ -198,10 +214,73 @@ describe('the proxy of the scope', () => {
     socket.destroy();
   });
 
+  // A target that answers with a HelloRetryRequest takes the server name of the second
+  // ClientHello; what the client sends after its first waits for that answer, since a client can
+  // send its second before the request reached it.
+  test('holds the second ClientHello a HelloRetryRequest asks for to the host, sent early or late', async () => {
+    const other = await captureClientHello('other.test');
+    for (const early of [true, false]) {
+      const { proxy, upstream, events } = await setUp({ answer: answering(RETRY) });
+      const socket = await tunnel(proxy.port);
+      const hello = await captureClientHello('app.test');
+      const closed = closing(socket);
+      socket.write(early ? Buffer.concat([hello, CHANGE_CIPHER_SPEC, other]) : hello);
+      if (!early) {
+        await settle();
+        socket.write(Buffer.concat([CHANGE_CIPHER_SPEC, other]));
+      }
+      expect(await closed).toBe(RETRY.toString('latin1'));
+      await settle();
+      expect(upstream.received).toEqual([Buffer.from(hello)]);
+      expect(events).toEqual([
+        { type: 'authorized', host: 'app.test', port: 443, address: '198.51.100.7' },
+        {
+          type: 'refused',
+          reason: 'the tunnel to app.test names another server in its second ClientHello',
+        },
+      ]);
+    }
+  });
+
+  test('relays a second ClientHello that names the host, with what follows it', async () => {
+    const { proxy, upstream, events } = await setUp({ answer: answering(RETRY) });
+    const socket = await tunnel(proxy.port);
+    const hello = await captureClientHello('app.test');
+    const again = await captureClientHello('APP.test');
+    const received = until(socket, RETRY.toString('latin1'));
+    socket.write(hello);
+    expect(await received).toBe(RETRY.toString('latin1'));
+    socket.write(Buffer.concat([CHANGE_CIPHER_SPEC, again, Buffer.from('after')]));
+    await settle();
+    expect(upstream.received).toEqual([
+      Buffer.concat([hello, CHANGE_CIPHER_SPEC, again, Buffer.from('after')]),
+    ]);
+    expect(events).toEqual([
+      { type: 'authorized', host: 'app.test', port: 443, address: '198.51.100.7' },
+    ]);
+    socket.destroy();
+  });
+
+  test('closes a tunnel whose target does not answer its ClientHello in time, sending nothing after it', async () => {
+    const { proxy, upstream, events } = await setUp({ limits: { helloMs: 200 } });
+    const socket = await tunnel(proxy.port);
+    const hello = await captureClientHello('app.test');
+    const closed = closing(socket);
+    socket.write(Buffer.concat([hello, Buffer.from('held')]));
+    expect(await closed).toBe('');
+    expect(upstream.received).toEqual([Buffer.from(hello)]);
+    expect(events.at(-1)).toEqual({
+      type: 'refused',
+      reason: 'the tunnel to app.test: the target did not answer the ClientHello in time',
+    });
+  });
+
   test('closes a tunnel whose ClientHello names another server, or that is not TLS, sending nothing on', async () => {
     const { proxy, upstream, events } = await setUp();
     for (const first of [
       await captureClientHello('other.test'),
+      // With a final dot the target may read another name, or none.
+      await captureClientHello('app.test.'),
       Buffer.from('GET / HTTP/1.1\r\n\r\n'),
     ]) {
       const socket = await tunnel(proxy.port);
@@ -213,6 +292,7 @@ describe('the proxy of the scope', () => {
     expect(upstream.received.every((bytes) => bytes.length === 0)).toBe(true);
     // Refused, and never reported as authorized: the connection to the target authorized nothing.
     expect(events).toEqual([
+      { type: 'refused', reason: 'the tunnel to app.test names another server in its ClientHello' },
       { type: 'refused', reason: 'the tunnel to app.test names another server in its ClientHello' },
       {
         type: 'refused',

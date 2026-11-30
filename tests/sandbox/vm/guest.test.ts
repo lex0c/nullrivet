@@ -114,19 +114,23 @@ describe("the guest's plan", () => {
     }
   });
 
-  test('waits for the ports by their names and for the network device, and checks no user namespace can be made', () => {
+  test('waits for the ports by their names and for the network device, and checks no user namespace, module helper or kernel log is left to users', () => {
     expect(plan.checks.map(({ path, content }) => [path, content.toString()])).toEqual([
       ['/sys/class/virtio-ports/vport0p1/name', 'nullrivet.in\n'],
       ['/sys/class/virtio-ports/vport0p2/name', 'nullrivet.out\n'],
       ['/sys/class/net/eth0/ifindex', '2\n'],
       ['/proc/sys/user/max_user_namespaces', '0\n'],
       ['/proc/sys/kernel/modules_disabled', '1\n'],
+      ['/proc/sys/kernel/modprobe', '\n'],
+      ['/proc/sys/kernel/dmesg_restrict', '1\n'],
       ['/proc/sys/dev/tty/ldisc_autoload', '0\n'],
       ['/proc/sys/net/ipv4/ping_group_range', '1000\t1000\n'],
     ]);
     // Written once the modules are loaded, before the checks read them.
     expect(plan.writes.map(({ path, content }) => [path, content.toString()])).toEqual([
       ['/proc/sys/kernel/modules_disabled', '1\n'],
+      ['/proc/sys/kernel/modprobe', '\n'],
+      ['/proc/sys/kernel/dmesg_restrict', '1\n'],
       ['/proc/sys/dev/tty/ldisc_autoload', '0\n'],
       ['/proc/sys/net/ipv4/ping_group_range', '1000 1000\n'],
     ]);

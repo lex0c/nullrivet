@@ -11,6 +11,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -323,6 +324,36 @@ describe.if(overlayTestsRun)('the workspace ChangeSet', () => {
     ]);
   });
 
+  // Each component a check resolves costs its budget: a target of thousands of components under
+  // /usr, which the check resolves from its longest part down, or links that walk a deep chain of
+  // directories again and again, are refused once it runs out, rather than hold the host for hours.
+  test('links that cost the check more than its budget are refused, within seconds', () => {
+    const w = workspace();
+    w.start();
+    w.agent(
+      [
+        "D=$(printf 'a/%.0s' $(seq 60)); U=$(printf '../%.0s' $(seq 60)); B=''",
+        'for k in $(seq 10); do B="$B$D$U"; done',
+        'mkdir -p "$D"',
+        `T="/usr/none$(printf '/a%.0s' $(seq 2040))"`,
+        'for i in $(seq 300); do ln -s "$T" deep$i; done',
+        'for i in $(seq 40); do n=""; [ $i -lt 40 ] && n="c$((i + 1))/../"; ln -s "$n${B}a" c$i; done',
+      ].join('\n'),
+    );
+    const started = performance.now();
+    const outcome = w.apply();
+    expect(performance.now() - started).toBeLessThan(15_000);
+    const costly = outcome.refused.filter(
+      ({ reason }) => reason === 'the links take too many steps to resolve',
+    );
+    expect(costly.length).toBeGreaterThan(0);
+    expect(
+      outcome.applied.filter(
+        (change) => change.op === 'symlink' && change.path[0]?.toString().startsWith('deep'),
+      ),
+    ).toEqual([]);
+  }, 30_000);
+
   test('a link is checked again over what was applied, and refused when an entry it passes is not', () => {
     const outside = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-outside-')));
     dirs.push(outside);
@@ -536,6 +567,19 @@ describe.if(overlayTestsRun)('the workspace ChangeSet', () => {
     expect(outcome.applied.map((c) => c.path.join('/'))).toEqual(['after.txt']);
     expect(outcome.notReached).toEqual([]);
     expect(readdirSync(w.project).filter((name) => name.startsWith('.nullrivet-'))).toEqual([]);
+  });
+
+  test('a file added to a directory the host moves out of the project while it is copied is not placed there', () => {
+    const w = workspace({ 'out/keep.txt': 'k\n' });
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-outside-')));
+    dirs.push(outside);
+    w.start();
+    w.agent('echo new > out/new.txt');
+    const outcome = w.apply(undefined, (step) => {
+      if (step === 'moving') renameSync(w.file('out'), join(outside, 'out'));
+    });
+    expect(outcome.stopped?.reason).toBe('its directory was moved on the host');
+    expect(readdirSync(join(outside, 'out'))).toEqual(['keep.txt']);
   });
 
   test('a file the host deletes between its check and its replacement stays deleted, with no leftover', () => {

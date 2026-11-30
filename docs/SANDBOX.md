@@ -256,10 +256,15 @@ guest's kernel. It denies with EPERM:
 - `socket` of any family but `AF_INET`, `AF_INET6` and `AF_NETLINK` with `NETLINK_ROUTE`, which the
   network namespace isolates. Others are not all isolated by it: an `AF_UNIX` connection reaches a
   host socket inside the project despite a read-only bind, and `AF_VSOCK` can reach the hypervisor.
-  Families are allowed by name, so one the kernel adds later is denied. `socketpair` stays allowed.
-- `socket` of `AF_INET` or `AF_INET6` with the type `SOCK_PACKET`, under which the kernel makes a
-  packet socket, or with a protocol other than the default, TCP, UDP, ICMP and ICMPv6: the kernel
-  loads the module of a protocol it lacks, as SCTP's or L2TP's, for any user who asks.
+  Families are allowed by name, so one the kernel adds later is denied.
+- `socketpair` but of `AF_UNIX` with `SOCK_STREAM` or `SOCK_SEQPACKET`, whose two ends stay
+  connected to each other alone: a datagram socket of a pair sends to any socket the process reaches
+  by its name, and for another family the kernel creates the socket, loading its module, before it
+  finds the family makes no pairs.
+- `socket` of `AF_INET` or `AF_INET6` with a type other than `SOCK_STREAM`, `SOCK_DGRAM` and
+  `SOCK_RAW`, as `SOCK_PACKET`, under which the kernel makes a packet socket, or with a protocol
+  other than the default, TCP, UDP, ICMP and ICMPv6: the kernel loads the module of a protocol it
+  lacks, as SCTP's, L2TP's or DCCP's, for any user who asks, DCCP's by its type alone.
 - `io_uring_setup`, `io_uring_enter` and `io_uring_register`: an io_uring operation creates a socket
   without the `socket` call, so the rules above would not hold.
 - `userfaultfd`, `perf_event_open` and `bpf`, which kernel exploits lean on and the tools do not
@@ -343,9 +348,10 @@ change it.
   with no `..` and staying under `/usr` once resolved on the host. It is resolved over the tree the
   project would have, following every link on the way, up to 40, and only its last part may be
   absent or other than a directory: past an absent part, whatever is made there later would decide
-  where it leads. One check takes at most a million lookups. Links are created last, each checked
-  again over the project as it then is, after the links it leads through; one that leads through a
-  link refused is refused too.
+  where it leads. One check takes at most a million lookups, a path of the project costing one per
+  component opened, each read once, and a target under `/usr` one per component it resolves; past
+  them, a link is refused. Links are created last, each checked again over the project as it then
+  is, after the links it leads through; one that leads through a link refused is refused too.
 - **Resolution.** Every target path is resolved from a descriptor of the project directory, one
   component at a time, beneath it, without following a symbolic link or crossing a mount (`openat2`
   with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS` and `RESOLVE_NO_XDEV`,
@@ -405,9 +411,11 @@ each run, and it is a usage error without the `workspace` profile.
   did not finish shows its size only, marked as not compared. Files that run or steer an agent
   without being invoked (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.claude/` and `.cursor/`
   settings, `.envrc`, CI workflows, editor tasks, development containers, git hook directories) are
-  marked, listed even inside a new directory. Additions that others than the owner can write, or
-  that are sticky, show their modes. Names are shown with control characters, default-ignorable
-  code points and the line and paragraph separators escaped, so two names never look the same.
+  marked, listed even inside a new directory. Additions that are executable, that others than the
+  owner can write, or that are sticky, show their modes, and are listed even inside a new
+  directory. Names are shown with control characters, default-ignorable code points and the line
+  and paragraph separators escaped, a C1 control as a code point and a byte that is not UTF-8 as
+  `\xNN`, so two names never look the same.
   With `--json`, `changes:preview`, then `changes:discarded`, `changes:applied` or
   `changes:failed`, carry the same lists with line counts and no file content.
 - **Exit codes.** With `--apply` and a finished task: 0 when everything was applied, 4 when some or
@@ -440,8 +448,10 @@ reviews and applies while it goes on. `--apply` is a usage error there.
   layer. Once confirmed, the sandbox stops and the changes are read again, each named by what it
   applies, a file by the hash of its content: only those the operator was shown are applied, and
   one made or changed after the summary is a conflict (`it changed after the changes were shown`),
-  as is what depends on it. The rest is the one-shot task's application, conflicts with the host
-  included.
+  as is what depends on it. One shown that is gone, as a file the sandbox deleted again, is
+  reported (`it was undone after the changes were shown`), and a removal shown with the entry that
+  replaced it is not applied without that entry. The rest is the one-shot task's application,
+  conflicts with the host included.
 - **A new sandbox each time.** Applying or discarding stops the sandbox and its jobs, removes its
   directory and starts a new one over the project as it is then, in a directory of its own
   (`nullrivet-<pid>-<start>-<n>`). What was not applied is discarded with the old one. The stopped
@@ -595,12 +605,17 @@ still holds to the scope.
 An entry of the engagement file marked `"via": "proxy"` authorizes a host name rather than its
 addresses. The proxy runs on the host side and checks, for each connection, the name it opens with:
 
-- `CONNECT name:port`, then a TLS ClientHello whose server name is the same name: one host name in
-  the server name extension, without Encrypted Client Hello, which would hide the real name behind a
-  front, and without a repeated extension. The ClientHello must arrive whole in its first record. A
-  tunnel that does not start with TLS is refused. Chromium sends an unused ECH extension when a
-  server has no ECH configuration, which the proxy cannot tell from one in use: a browser reaches a
-  name of the proxy with ECH turned off, as with `--disable-features=EncryptedClientHello`.
+- `CONNECT name:port`, then a TLS ClientHello whose server name is the same name, but for case: one
+  host name in the server name extension, without a final dot, which a target may read as another
+  name or none, without Encrypted Client Hello, which would hide the real name behind a front, and
+  without a repeated extension. The ClientHello must arrive whole in its first record. A tunnel that
+  does not start with TLS is refused. A target that answers with a HelloRetryRequest takes the
+  server name of the client's second ClientHello, which is held to the same, behind the
+  ChangeCipherSpec record a client may send first; what the client sends after its first ClientHello
+  waits for the target's first record, since it could hold that second one. Chromium sends an unused
+  ECH extension when a server has no ECH configuration, which the proxy cannot tell from one in use:
+  a browser reaches a name of the proxy with ECH turned off, as with
+  `--disable-features=EncryptedClientHello`.
 - A plain HTTP request in absolute form, `GET http://name[:port]/...`, with `Host` equal to the
   URL's host and port. The proxy sends the target one request, rebuilt in origin form, with the
   client's fields but the hop-by-hop ones, its validated `Host` and `Content-Length`, and
@@ -629,9 +644,10 @@ directly, as the operator authorized it, and the session warns once per name and
 **What it does not guarantee:** that every request inside a TLS tunnel is for the name. The proxy
 sees the name a tunnel opens with, not the requests inside: HTTP/2 can send requests for another
 authority the certificate covers, and a server that routes by the inner `Host` serves another site.
-Intercepting TLS would need a certificate authority in the sandbox and would alter the evidence. Nor
-does it stop a front behind the name from routing a plain request by `Forwarded`,
-`X-Forwarded-Host` and the like, which pass as the client sent them.
+Intercepting TLS would need a certificate authority in the sandbox and would alter the evidence. A
+renegotiation of TLS 1.2 sends its ClientHello encrypted, out of the proxy's sight. Nor does it stop
+a front behind the name from routing a plain request by `Forwarded`, `X-Forwarded-Host` and the
+like, which pass as the client sent them.
 
 **How the sandbox reaches it.** The proxy listens on the host's loopback, on a port the system
 chooses, and pasta forwards port 3128 of the sandbox's loopback to it (`-T 3128:<port>`). pasta
@@ -662,13 +678,14 @@ Bubblewrap of its own, through `env -i` with `PATH` and `TZ` alone. That Bubblew
 host's network, to resolve and connect, and nothing else: `/usr` and its links, the files the
 resolver reads, its own program, `/proc`, `/dev` and an empty `/tmp`; no capability, no user
 namespace, a session of its own, and the sandbox's seccomp program, which keeps it from the host's
-abstract Unix sockets. Its scope takes `TasksMax=256`, `MemoryMax` of 256 MiB, no swap,
-`CPUWeight=20` and `CPUQuota=50%`. The host makes the proxy's listening socket and holds it for the
-whole session: owned by the proxy, the port would be freed by its end while pasta still forwards
-there, and any program could take it, with what the sandbox sends, the credential included. A proxy
-that ends by itself closes the network, and the session says so. A close, the end of the window and
-a start given up close the network before they stop the proxy. The proxy reports each connection it
-authorizes and each it refuses, for the evidence log.
+abstract Unix sockets, though a socket of a pair can still bind a free abstract name. Its scope
+takes `TasksMax=256`, `MemoryMax` of 256 MiB, no swap, `CPUWeight=20` and `CPUQuota=50%`. The host
+makes the proxy's listening socket and holds it for the whole session: owned by the proxy, the port
+would be freed by its end while pasta still forwards there, and any program could take it, with what
+the sandbox sends, the credential included. A proxy that ends by itself closes the network, and the
+session says so. A close, the end of the window and a start given up close the network before they
+stop the proxy. The proxy reports each connection it authorizes and each it refuses, for the
+evidence log.
 
 **Its window.** The kernel refuses the proxy's port outside the window. The connections the proxy
 opens leave from the host's network, which the ruleset does not see, so the proxy checks the window
@@ -678,11 +695,14 @@ stops it with the network.
 **Its limits.** 256 connections at once, and as many lookups under way, a lookup counting until the
 resolver answers it. 16 KiB and ten seconds for a request head; ten seconds for the resolver, for
 the connection to the target, all the addresses of a name together, each checked against the scope
-again right before it is tried, and for the ClientHello; five minutes without a byte in either
-direction closes a connection. It relays with backpressure. The rate applies per address on each
-way: the kernel counts what the sandbox opens directly, the proxy what it opens, with a bucket per
-address of burst N refilled at N per second, 65,536 addresses at most. Wildcard names, WebSocket
-over plain HTTP, HTTP/2 to the proxy itself and the interception of TLS are not supported.
+again right before it is tried, for the ClientHello, for the target's first record and for a second
+ClientHello; five minutes without a byte in either direction closes a connection. It relays with
+backpressure, but what a connection holds for a side that does not read counts in the proxy's
+`MemoryMax`: a sandbox that stalls many connections ends the proxy, and so its own network. The rate
+applies per address on each way: the kernel counts what the sandbox opens directly, the proxy what
+it opens, with a bucket per address of burst N refilled at N per second, 65,536 addresses at most.
+Wildcard names, WebSocket over plain HTTP, HTTP/2 to the proxy itself and the interception of TLS
+are not supported.
 
 ### Raw sockets
 
@@ -891,8 +911,13 @@ as they are, and the guest's kernel stands between the commands and the host's.
   Bubblewrap leaves the profiles none: one would give a command its root's capabilities over the
   guest kernel's code for namespaces, filters and mounts. The init checks the setting took.
 - **No modules after its own.** Once its modules are loaded and the exports mounted, the init writes
-  1 to `kernel.modules_disabled` and 0 to `dev.tty.ldisc_autoload`, and gives the worker's group
-  ICMP's echo sockets (`net.ipv4.ping_group_range`); each value is checked before the worker starts.
+  1 to `kernel.modules_disabled`, an empty `kernel.modprobe` and 0 to `dev.tty.ldisc_autoload`, and
+  gives the worker's group ICMP's echo sockets (`net.ipv4.ping_group_range`); each value is checked
+  before the worker starts. Disabling modules does not keep the kernel from running its helper as
+  root for a request, as the exec of a file of no known format makes; without a helper it runs none.
+- **No kernel log.** The init writes 1 to `kernel.dmesg_restrict`, whatever the kernel's default:
+  the guest's `/dev` is the kernel's devtmpfs, whose `/dev/kmsg` would otherwise read the log the
+  filter refuses `syslog` for.
 - **Not as root.** The guest's worker takes the user's ids, and root's, even without a capability,
   would own the guest kernel's settings in `/proc/sys`: `--vm` refuses a uid or gid of 0.
 - **Its machine.** q35, with what it makes by itself turned off: the SATA controller, the SMBus,

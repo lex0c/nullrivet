@@ -72,8 +72,8 @@ describe('the ClientHello of a tunnel', () => {
     expect(reasons(hello(serverName('a.test', 'b.test')))).toBe(
       'the ClientHello names more than one server',
     );
-    // Encrypted Client Hello, one of its drafts, and the encrypted server name it replaced.
-    for (const code of [0xfe0d, 0xfe0a, 0xffce]) {
+    // Encrypted Client Hello, its drafts, and the encrypted server name it replaced.
+    for (const code of [0xfe0d, 0xfe0a, 0xff02, 0xffce]) {
       expect(reasons(hello([...serverName('a.test'), ...extension(code, [0])]))).toBe(
         'the ClientHello encrypts the name of the server',
       );

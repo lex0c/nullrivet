@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeToolCall } from '../../src/agent/tool-broker.ts';
@@ -241,6 +241,53 @@ describe.if(process.platform === 'linux')('the changes of a workspace session', 
     expect(notes[0]?.data).toContain(
       'not applied (conflict, it changed after the changes were shown): late.txt',
     );
+  }, 30_000);
+
+  // A sandbox that runs on while the operator reads the changes can undo some before they are
+  // applied: what was shown and is gone is reported, and a removal shown with the entry that
+  // replaces it is not applied alone.
+  test('reports what was undone after the changes were shown, and applies no replacement in half', async () => {
+    const w = setup();
+    mkdirSync(join(w.project, 'lib'));
+    writeFileSync(join(w.project, 'lib', 'one.txt'), 'one\n');
+    writeFileSync(join(w.project, 'lib', 'two.txt'), 'two\n');
+    const session = await start(w);
+    const changes = new WorkspaceSession(w.project, session, () => undefined);
+    const upper = session.workspace?.directory.upper ?? '';
+    // The directory replaced by a file, and a file added.
+    writeFileSync(join(upper, 'lib'), 'a file now\n');
+    writeFileSync(join(upper, 'added.txt'), 'added\n');
+    const preview = changes.preview();
+    if ('error' in preview) throw new Error(preview.error);
+    expect(preview.shown.size).toBe(3);
+    // Then the file added is deleted, and the file that replaced the directory with it, which
+    // leaves the removal of the directory alone: a whiteout, as overlayfs writes one.
+    rmSync(join(upper, 'added.txt'));
+    rmSync(join(upper, 'lib'));
+    writeFileSync(join(upper, 'lib'), '');
+    const marked = Bun.spawnSync([
+      'python3',
+      '-I',
+      '-c',
+      'import os, sys; os.setxattr(sys.argv[1], "user.overlay.whiteout", b"")',
+      join(upper, 'lib'),
+    ]);
+    expect(marked.exitCode).toBe(0);
+    const applied = await changes.apply(preview);
+    expect(applied.failure).toBeNull();
+    expect(applied.report?.applied).toEqual([]);
+    expect(applied.report?.notApplied).toEqual([
+      {
+        path: 'added.txt',
+        status: 'conflict',
+        reason: 'it was undone after the changes were shown',
+      },
+      { path: 'lib', status: 'conflict', reason: 'it was undone after the changes were shown' },
+      { path: 'lib', status: 'conflict', reason: 'the entry that replaces it is not applied' },
+    ]);
+    expect(readFileSync(join(w.project, 'lib', 'one.txt'), 'utf8')).toBe('one\n');
+    expect(readFileSync(join(w.project, 'lib', 'two.txt'), 'utf8')).toBe('two\n');
+    expect(existsSync(join(w.project, 'added.txt'))).toBe(false);
   }, 30_000);
 
   test('applies a file again once the new sandbox changed it again', async () => {

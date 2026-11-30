@@ -19,8 +19,8 @@ import { readChanges } from './workspace-changes.ts';
 
 export interface Preview {
   entries: ChangeEntry[];
-  // The changes shown, by changeKey: applying takes these only.
-  shown: ReadonlySet<string>;
+  // The changes shown, by changeKey: applying takes these only, and reports those that are gone.
+  shown: ReadonlyMap<string, Change>;
   // Entries that applying would change in the project: refusals, such as .git, are never applied.
   pending: number;
 }
@@ -119,7 +119,7 @@ export class WorkspaceSession {
       const { changes, entries } = readChanges(workspace, root, true);
       return {
         entries,
-        shown: new Set(changes.map(changeKey)),
+        shown: new Map(changes.map((change) => [changeKey(change), change])),
         pending: entries.filter((entry) => entry.change !== 'refused').length,
       };
     } catch (error) {
@@ -203,7 +203,7 @@ const touchesInstructions = (
 // Never throws: the sandbox is replaced whatever happens here.
 const applyShown = (
   workspace: StartedWorkspace,
-  shown: ReadonlySet<string>,
+  shown: ReadonlyMap<string, Change>,
   instructionFiles: readonly string[],
 ): Pick<Applied, 'report' | 'failure' | 'instructionsChanged'> => {
   let root: number;

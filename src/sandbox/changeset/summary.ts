@@ -69,7 +69,10 @@ const escapeControls = (text: string, exact = true): string =>
     .replace(CONTROLS, (c) => {
       if (c === '\n') return '\\n';
       if (c === '\t') return '\\t';
-      return `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`;
+      const code = c.charCodeAt(0);
+      // The C1 controls as code points: \xNN stands for a byte of a name that is not UTF-8.
+      if (code >= 0x80) return `\\u{${code.toString(16)}}`;
+      return `\\x${code.toString(16).padStart(2, '0')}`;
     })
     .replace(INVISIBLE, (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`);
 
@@ -142,6 +145,11 @@ const kindOf = (before: Exclude<Before, 'absent'>): EntryKind => {
 const notableMode = (mode: number): boolean => (mode & 0o1022) !== 0;
 
 const octal = (mode: number): string => (mode & 0o7777).toString(8).padStart(3, '0');
+
+// Whether an addition shows its mode.
+const modeShown = (change: Change): boolean =>
+  (change.op === 'write' && ((change.mode & 0o111) !== 0 || notableMode(change.mode))) ||
+  (change.op === 'mkdir' && notableMode(change.mode));
 
 const droppedText = (bits: number): string | undefined => {
   const names = [
@@ -269,8 +277,9 @@ export const describeChanges = (
     if (above !== undefined && change.op !== 'refuse') {
       above.entries = (above.entries ?? 0) + 1;
       if (change.op === 'write') above.bytes = (above.bytes ?? 0) + change.node.size;
-      // Counted under it, and listed as well when it deserves a look.
-      if (attention === undefined) continue;
+      // Counted under it, and listed as well when it deserves a look: by its name, or by a mode an
+      // addition shows, as executable, writable by others or sticky.
+      if (attention === undefined && !modeShown(change)) continue;
     }
     const entry: ChangeEntry = (() => {
       const path = displayPath(change.path);

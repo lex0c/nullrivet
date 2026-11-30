@@ -4,13 +4,15 @@
 // - the key management calls, because the kernel keyrings are shared with the host and can hold
 //   credentials such as Kerberos tickets;
 // - socket() of any family but IPv4, IPv6 and netlink routing, which the network namespace
-//   isolates, and of IPv4 or IPv6 with the type SOCK_PACKET, under which the kernel makes a
-//   packet socket, as AF_PACKET does. The others are not all isolated by it: AF_UNIX reaches a host socket inside the
+//   isolates. The others are not all isolated by it: AF_UNIX reaches a host socket inside the
 //   project, since a read-only bind does not stop a connection, including to a socket created
 //   after the sandbox started; AF_VSOCK can reach the hypervisor or other machines when vsock
 //   namespaces are global, which is the default. A family is allowed by name, so one added to
-//   the kernel later is denied. socketpair stays allowed: it only makes a pair already connected
-//   to itself.
+//   the kernel later is denied.
+// - socketpair() but of AF_UNIX streams and sequenced packets, whose two ends stay connected to
+//   each other alone. A datagram socket of a pair sends to any socket the process reaches by its
+//   name, and after a disconnect receives from them. Of another family, the kernel creates the
+//   socket before it finds the family makes no pairs, loading its module first, as for socket().
 // - the io_uring calls, because an io_uring operation creates a socket without the socket call,
 //   which would make the rule above ineffective. Programs that use io_uring fall back to the
 //   ordinary calls when it cannot be set up.
@@ -21,9 +23,11 @@
 //   say.
 // - syslog, which reads the kernel's log: the host's devices, addresses and the messages of its
 //   firewall. The dmesg_restrict setting keeps it to administrators on many hosts, not on all.
-// - socket() of IPv4 or IPv6 with a protocol but the default, TCP, UDP, ICMP and ICMPv6: the
-//   kernel loads the module of a protocol it does not have for any user who asks, such as SCTP or
-//   L2TP, and with it code a command would otherwise never reach.
+// - socket() of IPv4 or IPv6 with a type but stream, datagram and raw, or a protocol but the
+//   default, TCP, UDP, ICMP and ICMPv6: the kernel loads the module of a protocol it does not have
+//   for any user who asks, such as SCTP, L2TP or DCCP, and with it code a command would otherwise
+//   never reach. DCCP's is loaded by its type with the default protocol. The type SOCK_PACKET
+//   makes a packet socket, as AF_PACKET does.
 // - the TIOCSETD ioctl, which sets a terminal's line discipline: the kernel loads the module of
 //   one it does not have for any user while dev.tty.ldisc_autoload is 1, its default, and those
 //   modules (HDLC, PPP, SLIP, AX.25, CAN and others) have a history of flaws.
@@ -37,6 +41,7 @@ interface ArchTable {
   audit: number;
   x32: boolean;
   socket: number;
+  socketpair: number;
   keyctl: number;
   addKey: number;
   requestKey: number;
@@ -52,6 +57,7 @@ const ARCHES: Record<SyscallArch, ArchTable> = {
     audit: 0xc000003e,
     x32: true,
     socket: 41,
+    socketpair: 53,
     keyctl: 250,
     addKey: 248,
     requestKey: 249,
@@ -65,6 +71,7 @@ const ARCHES: Record<SyscallArch, ArchTable> = {
     audit: 0xc00000b7,
     x32: false,
     socket: 198,
+    socketpair: 199,
     keyctl: 219,
     addKey: 217,
     requestKey: 218,
@@ -94,11 +101,15 @@ const X32_SYSCALL_BIT = 0x40000000;
 const IO_URING_SETUP = 425;
 const IO_URING_ENTER = 426;
 const IO_URING_REGISTER = 427;
+const AF_UNIX = 1;
 const AF_INET = 2;
 const AF_INET6 = 10;
 const AF_NETLINK = 16;
 const NETLINK_ROUTE = 0;
-const SOCK_PACKET = 10;
+const SOCK_STREAM = 1;
+const SOCK_DGRAM = 2;
+const SOCK_RAW = 3;
+const SOCK_SEQPACKET = 5;
 // The protocols of IPv4 and IPv6 sockets the kernel has built in, the default 0 included.
 const INET_PROTOCOLS = [0, 1, 6, 17, 58];
 // The ioctl's request is an unsigned int: the kernel reads the low half of the argument alone.
@@ -113,7 +124,7 @@ const ARG0 = 16;
 const ARG1 = 24;
 const ARG2 = 32;
 
-type Label = 'allow' | 'deny' | 'foreign' | 'inet' | 'type' | 'socket';
+type Label = 'allow' | 'deny' | 'foreign' | 'inet' | 'type' | 'protocol' | 'pair' | 'socket';
 // A label names the instruction a jump goes to; jumps only go forward.
 type Instruction = { label?: Label } & (
   | { op: 'load'; offset: number }
@@ -141,9 +152,16 @@ export const seccompProgram = (arch: SyscallArch): Uint8Array => {
     { op: 'jeq', k: table.perfEventOpen, match: 'deny', miss: 'next' },
     { op: 'jeq', k: table.bpf, match: 'deny', miss: 'next' },
     { op: 'jeq', k: table.syslog, match: 'deny', miss: 'next' },
-    { op: 'jeq', k: table.ioctl, match: 'next', miss: 'socket' },
+    { op: 'jeq', k: table.ioctl, match: 'next', miss: 'pair' },
     { op: 'load', offset: ARG1 },
     { op: 'jeq', k: TIOCSETD, match: 'deny', miss: 'allow' },
+    { op: 'jeq', label: 'pair', k: table.socketpair, match: 'next', miss: 'socket' },
+    { op: 'load', offset: ARG0 },
+    { op: 'jeq', k: AF_UNIX, match: 'next', miss: 'deny' },
+    { op: 'load', offset: ARG1 },
+    { op: 'and', k: SOCK_TYPE_MASK },
+    { op: 'jeq', k: SOCK_STREAM, match: 'allow', miss: 'next' },
+    { op: 'jeq', k: SOCK_SEQPACKET, match: 'allow', miss: 'deny' },
     { op: 'jeq', label: 'socket', k: table.socket, match: 'next', miss: 'allow' },
     { op: 'load', offset: ARG0 },
     { op: 'jeq', k: AF_NETLINK, match: 'next', miss: 'inet' },
@@ -153,8 +171,10 @@ export const seccompProgram = (arch: SyscallArch): Uint8Array => {
     { op: 'jeq', k: AF_INET6, match: 'type', miss: 'deny' },
     { op: 'load', label: 'type', offset: ARG1 },
     { op: 'and', k: SOCK_TYPE_MASK },
-    { op: 'jeq', k: SOCK_PACKET, match: 'deny', miss: 'next' },
-    { op: 'load', offset: ARG2 },
+    { op: 'jeq', k: SOCK_STREAM, match: 'protocol', miss: 'next' },
+    { op: 'jeq', k: SOCK_DGRAM, match: 'protocol', miss: 'next' },
+    { op: 'jeq', k: SOCK_RAW, match: 'protocol', miss: 'deny' },
+    { op: 'load', label: 'protocol', offset: ARG2 },
     ...INET_PROTOCOLS.map(
       (protocol, index): Instruction => ({
         op: 'jeq',

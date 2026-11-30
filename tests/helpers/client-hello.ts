@@ -21,3 +21,16 @@ export const captureClientHello = (servername: string): Promise<Uint8Array> =>
       connect({ host: '127.0.0.1', port: address.port, servername }).on('error', () => {});
     });
   });
+
+// The random value of a ServerHello that is a HelloRetryRequest.
+export const RETRY_RANDOM = Buffer.from(
+  'cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c',
+  'hex',
+);
+
+// A target's first TLS record: a ServerHello, a HelloRetryRequest with RETRY_RANDOM.
+export const serverHelloRecord = (random: Buffer = Buffer.alloc(32, 7)): Buffer => {
+  const body = Buffer.concat([Buffer.from([3, 3]), random, Buffer.from([0, 0x13, 0x01, 0, 0, 0])]);
+  const message = Buffer.concat([Buffer.from([2, 0, 0, body.length]), body]);
+  return Buffer.concat([Buffer.from([22, 3, 3, 0, message.length]), message]);
+};

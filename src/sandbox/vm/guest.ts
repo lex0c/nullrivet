@@ -19,9 +19,9 @@ import { type GuestNetwork, PROTOCOL_PORTS } from './qemu.ts';
 // The guest's initramfs: its init, with the session's plan, the kernel's modules, and the root the
 // manifest describes. The kernel's virtual filesystems are mounted without set-user-ID files,
 // devices or programs; the exports without set-user-ID files or devices, since /usr holds programs
-// set-user-ID root that the guest's kernel would otherwise honour. /dev holds what Bubblewrap's
-// gives the profiles: pseudo-terminals of the guest's own, shared memory, and the links to a
-// process's descriptors.
+// set-user-ID root that the guest's kernel would otherwise honour. /dev is the kernel's devtmpfs,
+// whose nodes keep the modes the kernel gives them, with pseudo-terminals of the guest's own, shared
+// memory, and the links to a process's descriptors added.
 
 const OPTIONS_9P = 'trans=virtio,version=9p2000.L,msize=524288,cache=none';
 // The protocol's device is the guest's first virtio device; the network device is its only one.
@@ -31,9 +31,15 @@ const PORT_NAMES = {
   out: '/sys/class/virtio-ports/vport0p2/name',
 };
 // Once the init has loaded its modules, the kernel loads no other, by any request; nor a terminal's
-// line discipline for a user who sets one, which the filter refuses too. The worker's group opens
-// the ICMP echo sockets ping uses, which the namespace's ruleset holds to the scope.
+// line discipline for a user who sets one, which the filter refuses too. With no helper, a request
+// for a module, as the exec of a file of no known format makes, runs no program as root either:
+// refusing to load modules does not keep the kernel from starting the helper. The kernel's log,
+// which syslog() reads and the filter refuses, is refused through /dev/kmsg too, whatever the
+// kernel's default. The worker's group opens the ICMP echo sockets ping uses, which the namespace's
+// ruleset holds to the scope.
 const MODULES_DISABLED = '/proc/sys/kernel/modules_disabled';
+const MODPROBE = '/proc/sys/kernel/modprobe';
+const DMESG_RESTRICT = '/proc/sys/kernel/dmesg_restrict';
 const LDISC_AUTOLOAD = '/proc/sys/dev/tty/ldisc_autoload';
 const PING_GROUP_RANGE = '/proc/sys/net/ipv4/ping_group_range';
 const LOOPBACK_INDEX = 1;
@@ -128,12 +134,17 @@ export const guestPlan = (
       { path: '/sys/class/net/eth0/ifindex', content: Buffer.from(`${NETWORK_INDEX}\n`) },
       { path: '/proc/sys/user/max_user_namespaces', content: Buffer.from('0\n') },
       { path: MODULES_DISABLED, content: Buffer.from('1\n') },
+      { path: MODPROBE, content: Buffer.from('\n') },
+      { path: DMESG_RESTRICT, content: Buffer.from('1\n') },
       { path: LDISC_AUTOLOAD, content: Buffer.from('0\n') },
       // The kernel reads two numbers and writes them back separated by a tab.
       { path: PING_GROUP_RANGE, content: Buffer.from(`${worker.gid}\t${worker.gid}\n`) },
     ],
     writes: [
       { path: MODULES_DISABLED, content: Buffer.from('1\n') },
+      // An empty name, which the kernel reads as no helper.
+      { path: MODPROBE, content: Buffer.from('\n') },
+      { path: DMESG_RESTRICT, content: Buffer.from('1\n') },
       { path: LDISC_AUTOLOAD, content: Buffer.from('0\n') },
       { path: PING_GROUP_RANGE, content: Buffer.from(`${worker.gid} ${worker.gid}\n`) },
     ],

@@ -1,14 +1,17 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createServer, type Server, type Socket } from 'node:net';
 import { errorMessage } from '../../errors.ts';
+import { type LookupAll, type ProxiedName, proxyRefusal, withTimeout } from '../engagement.ts';
 import {
-  type LookupAll,
-  normalizedHost,
-  type ProxiedName,
-  proxyRefusal,
-  withTimeout,
-} from '../engagement.ts';
-import { type ClientHello, MAX_CLIENT_HELLO_BYTES, readClientHello } from './client-hello.ts';
+  type ClientHello,
+  MAX_CLIENT_HELLO_BYTES,
+  MAX_SECOND_CLIENT_HELLO_BYTES,
+  readClientHello,
+  readSecondClientHello,
+  readServerHello,
+  SERVER_HELLO_BYTES,
+  type ServerHello,
+} from './client-hello.ts';
 import {
   type Authority,
   connectTarget,
@@ -502,8 +505,9 @@ export class ScopeProxy {
       this.end(pair);
       throw new Error(reason);
     });
-    const named = normalizedHost(hello.serverName);
-    if (!('name' in named) || named.name !== target.host) {
+    // The name as the target receives it, but for case: one with a final dot, which RFC 6066
+    // forbids, can reach the target as another name or as none.
+    if (hello.serverName.toLowerCase() !== target.host) {
       this.deps.report({
         type: 'refused',
         reason: `the tunnel to ${target.host} names another server in its ClientHello`,
@@ -512,8 +516,65 @@ export class ScopeProxy {
       return;
     }
     this.deps.report({ type: 'authorized', host: target.host, port: target.port, address });
-    this.relay(pair, pair.client, upstream, bytes);
-    this.relay(pair, upstream, pair.client);
+    // What the client sends after its ClientHello waits for the target's first record: a target
+    // that answers with a HelloRetryRequest takes the server name of the client's second
+    // ClientHello, which the client could send before the request reached it.
+    if (this.pass(pair, upstream, bytes.subarray(0, hello.length)) === 'ended') return;
+    const held = bytes.subarray(hello.length);
+    const answer = await this.collect<Extract<ServerHello, { kind: 'retry' | 'other' }>>(
+      pair,
+      upstream,
+      Buffer.alloc(0),
+      (data) => readServerHello(data),
+      () => true,
+      SERVER_HELLO_BYTES,
+      this.limits.helloMs,
+    ).catch((error: unknown) => {
+      // A target that closes says no more than that; one that is silent, or sends what cannot be
+      // read, is refused.
+      if (error instanceof Refused) {
+        const reason =
+          error.reason === 'the client did not send in time'
+            ? 'the target did not answer the ClientHello in time'
+            : error.reason;
+        this.deps.report({ type: 'refused', reason: `the tunnel to ${target.host}: ${reason}` });
+      }
+      this.end(pair);
+      return null;
+    });
+    if (answer === null) return;
+    this.relay(pair, upstream, pair.client, answer.bytes);
+    if (answer.value.kind === 'other') {
+      this.relay(pair, pair.client, upstream, held);
+      return;
+    }
+    const second = await this.collect<Extract<ClientHello, { kind: 'hello' }>>(
+      pair,
+      pair.client,
+      held,
+      (data) => readSecondClientHello(data),
+      () => true,
+      MAX_SECOND_CLIENT_HELLO_BYTES,
+      this.limits.helloMs,
+    ).catch((error: unknown) => {
+      const reason = error instanceof Refused ? error.reason : 'the client ended';
+      this.deps.report({
+        type: 'refused',
+        reason: `the tunnel to ${target.host}, asked for another ClientHello: ${reason}`,
+      });
+      this.end(pair);
+      return null;
+    });
+    if (second === null) return;
+    if (second.value.serverName.toLowerCase() !== target.host) {
+      this.deps.report({
+        type: 'refused',
+        reason: `the tunnel to ${target.host} names another server in its second ClientHello`,
+      });
+      this.end(pair);
+      return;
+    }
+    this.relay(pair, pair.client, upstream, second.bytes);
   }
 
   private async forward(pair: Pair, head: RequestHead, rest: Buffer): Promise<void> {

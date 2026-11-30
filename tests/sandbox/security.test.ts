@@ -49,7 +49,7 @@ import { type GuestNetwork, guestNetwork, MACHINE } from '../../src/sandbox/vm/q
 import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
 import type { Tool } from '../../src/tools/types.ts';
-import { captureClientHello } from '../helpers/client-hello.ts';
+import { captureClientHello, serverHelloRecord } from '../helpers/client-hello.ts';
 import {
   cgroupTestsRun,
   networkTestsRun,
@@ -658,12 +658,16 @@ describe.if(linux && runs)('a sandbox of the security profile', () => {
 });
 
 // A target that records what each connection sent it, and answers a plain HTTP request.
+// A target that records what it receives, answers a plain request, and answers a ClientHello as
+// a TLS server would, with its ServerHello, which the proxy waits for before it relays more.
 const recorder = async (): Promise<{ port: number; received: Buffer[] }> => {
   const received: Buffer[] = [];
   const server = createServer((socket) => {
     const index = received.push(Buffer.alloc(0)) - 1;
     socket.on('data', (chunk: Buffer) => {
+      const first = (received[index] as Buffer).length === 0;
       received[index] = Buffer.concat([received[index] as Buffer, chunk]);
+      if (first && chunk[0] === 22) socket.write(serverHelloRecord());
       if (
         /^[A-Z]+ \//.test(received[index].toString('latin1')) &&
         received[index].includes('\r\n\r\n')
@@ -1616,6 +1620,11 @@ describe.if(linux && runs)('the ways out, tried from inside', () => {
     'socket inet SOCK_PACKET',
     'socket inet sctp',
     'socket inet6 l2tp',
+    'socket inet dccp',
+    'socket inet6 dccp',
+    'socketpair unix dgram',
+    'socketpair inet sctp',
+    'socketpair netlink uevent',
     'TIOCSETD',
   ];
   // The calls a process without capabilities is refused; each is given arguments that make it

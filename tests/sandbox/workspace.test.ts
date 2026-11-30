@@ -338,10 +338,20 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
     writeFileSync(join(upper, '.claude', 'settings.json'), '{}');
     mkdirSync(join(upper, '.vscode'));
     writeFileSync(join(upper, '.vscode', 'tasks.json'), '{}');
+    // Inside a new directory, an entry whose mode deserves a look is listed too.
+    mkdirSync(join(upper, 'tools', 'cache'), { recursive: true });
+    chmodSync(join(upper, 'tools', 'cache'), 0o777);
+    writeFileSync(join(upper, 'tools', 'build.sh'), 'make\n');
+    chmodSync(join(upper, 'tools', 'build.sh'), 0o755);
+    writeFileSync(join(upper, 'tools', 'notes.txt'), 'n\n');
     const root = openDirectory(project);
     try {
       const entries = describeChanges(classify(readUpper(upper), root), root);
       const byPath = new Map(entries.map((entry) => [entry.path, entry]));
+      expect(byPath.get('tools')).toMatchObject({ change: 'added', entries: 3 });
+      expect(byPath.get('tools/build.sh')?.mode).toBe('755');
+      expect(byPath.get('tools/cache')?.mode).toBe('777');
+      expect(byPath.has('tools/notes.txt')).toBe(false);
       expect(byPath.get('open')?.mode).toBe('777');
       expect(byPath.get('shared.txt')?.mode).toBe('666');
       expect(byPath.get('src')).toMatchObject({
@@ -637,6 +647,9 @@ describe('the summary of the changes', () => {
       'a\\u{e0041}b\\u{fe0f}c\\u{3164}d\\u{34f}e\\u{2028}f',
     );
     expect(displayPath([Buffer.from('package.json')])).toBe('package.json');
+    // A C1 control of UTF-8 and a byte that is not UTF-8.
+    expect(displayPath([Buffer.from('a\u0080')])).toBe('a\\u{80}');
+    expect(displayPath([Buffer.from([0x61, 0x80])])).toBe('a\\x80');
   });
 
   test('lists each entry with what changes, and marks what runs without being invoked', () => {

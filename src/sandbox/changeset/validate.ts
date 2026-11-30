@@ -52,12 +52,15 @@ const SLASH = Buffer.from('/');
 
 // An absolute target under /usr, with no `..` component that would lead back out of it, that stays
 // under /usr on the host: links there can lead elsewhere, as to /etc. What counts is where the
-// longest existing part of the target resolves; the rest does not exist, and holds no link.
-const underSystem = (target: Buffer): boolean => {
+// longest existing part of the target resolves; the rest does not exist, and holds no link. Each
+// resolution costs the budget a lookup per component; null when the budget ran out first.
+const underSystem = (target: Buffer, budget: { lookups: number }): boolean | null => {
   if (!target.subarray(0, SYSTEM_PREFIX.length).equals(SYSTEM_PREFIX)) return false;
   const parts = split(target);
   if (parts.some((part) => part.equals(DOTDOT))) return false;
   for (let length = parts.length; length > 0; length--) {
+    budget.lookups -= length;
+    if (budget.lookups < 0) return null;
     const path = Buffer.concat(parts.slice(0, length).flatMap((part) => [SLASH, part]));
     let real: Buffer;
     try {
@@ -70,6 +73,26 @@ const underSystem = (target: Buffer): boolean => {
     return real.equals(SYSTEM) || real.subarray(0, SYSTEM_PREFIX.length).equals(SYSTEM_PREFIX);
   }
   return false;
+};
+
+// What the project holds at each path, read once in a check, since a resolution passes the same
+// directories again and again; each path read costs the budget a lookup per component opened.
+// Once the budget ran out, nothing more is read.
+const projectReader = (
+  projectRoot: number,
+  budget: { lookups: number },
+): ((path: Buffer[]) => Final) => {
+  const read = new Map<string, Final>();
+  return (path) => {
+    const key = pathKey(path);
+    const known = read.get(key);
+    if (known !== undefined) return known;
+    budget.lookups -= path.length;
+    if (budget.lookups < 0) return { kind: 'unknown' };
+    const found = projectAt(projectRoot, path);
+    read.set(key, found);
+    return found;
+  };
 };
 
 // What the project holds at a path, read through descriptors beneath its root.
@@ -131,7 +154,7 @@ const leadsInside = (
   let resolved: Buffer[] = [...linkDir];
   let queue: Buffer[];
   if (isAbsolute(target.toString('latin1'))) {
-    if (!insideRoot(target)) return underSystem(target);
+    if (!insideRoot(target)) return underSystem(target, budget);
     resolved = [];
     queue = split(target.subarray(rootPrefix.length));
   } else {
@@ -150,6 +173,7 @@ const leadsInside = (
     budget.lookups -= 1;
     if (budget.lookups < 0) return null;
     const found = lookup(candidate);
+    if (budget.lookups < 0) return null;
     if (found.kind === 'unknown') return false;
     if (found.kind !== 'symlink') {
       // Only the last part may be absent or other than a directory: an entry made there later, by
@@ -163,7 +187,10 @@ const leadsInside = (
     if (hops > MAX_HOPS) return false;
     const rest = queue;
     if (isAbsolute(found.target.toString('latin1'))) {
-      if (!insideRoot(found.target)) return underSystem(found.target) && rest.length === 0;
+      if (!insideRoot(found.target)) {
+        const system = underSystem(found.target, budget);
+        return system === null ? null : system && rest.length === 0;
+      }
       resolved = [];
       queue = [...split(found.target.subarray(rootPrefix.length)), ...rest];
     } else {
@@ -177,8 +204,8 @@ const refuseLeaving = (
   changes: readonly Change[],
   lookup: Lookup,
   projectPath: string,
+  budget: { lookups: number },
 ): Change[] => {
-  const budget = { lookups: MAX_LOOKUPS };
   return changes.map((change) => {
     if (change.op !== 'symlink') return change;
     const reason = refusal(lookup, projectPath, change.path.slice(0, -1), change.target, budget);
@@ -199,6 +226,8 @@ export const symlinkTargetsInside = (
   const refused = new Set(
     changes.filter((change) => change.op === 'refuse').map((change) => pathKey(change.path)),
   );
+  const budget = { lookups: MAX_LOOKUPS };
+  const projectAtPath = projectReader(projectRoot, budget);
   const lookup: Lookup = (path) => {
     let node: UpperNode | undefined = upper;
     let hidden = false;
@@ -208,11 +237,11 @@ export const symlinkTargetsInside = (
       key = i === 0 ? childKey(part) : `${key}/${childKey(part)}`;
       if (refused.has(key)) return { kind: 'unknown' };
       if (node === undefined || node.kind !== 'dir') {
-        return hidden ? { kind: 'absent' } : projectAt(projectRoot, path);
+        return hidden ? { kind: 'absent' } : projectAtPath(path);
       }
       hidden = hidden || node.opaque;
       node = node.children.get(childKey(part))?.node;
-      if (node === undefined) return hidden ? { kind: 'absent' } : projectAt(projectRoot, path);
+      if (node === undefined) return hidden ? { kind: 'absent' } : projectAtPath(path);
       if (node.kind === 'whiteout') return { kind: 'absent' };
       if (i < path.length - 1 && node.kind !== 'dir') return { kind: 'absent' };
     }
@@ -221,7 +250,7 @@ export const symlinkTargetsInside = (
     if (node.kind === 'dir') return { kind: 'dir' };
     return { kind: 'other' };
   };
-  const checked = refuseLeaving(changes, lookup, projectPath);
+  const checked = refuseLeaving(changes, lookup, projectPath, budget);
   // A refused link leaves the project's entry at its path in place.
   const leaving = new Set(
     checked
@@ -251,14 +280,15 @@ export const linksInsideProject = (
   const pending = new Map(links.map((link) => [pathKey(link.path), link.target]));
   // The pending links each resolution passed through.
   let through = new Set<string>();
+  const budget = { lookups: MAX_LOOKUPS };
+  const projectAtPath = projectReader(projectRoot, budget);
   const lookup: Lookup = (path) => {
     const key = pathKey(path);
     const target = pending.get(key);
-    if (target === undefined) return projectAt(projectRoot, path);
+    if (target === undefined) return projectAtPath(path);
     through.add(key);
     return { kind: 'symlink', target };
   };
-  const budget = { lookups: MAX_LOOKUPS };
   const checked = new Map<string, { change: Change; through: Set<string> }>();
   for (const link of links) {
     through = new Set();
