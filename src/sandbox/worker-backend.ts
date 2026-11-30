@@ -66,6 +66,9 @@ export interface WorkerBackendOptions {
   environment?: Record<string, string>;
   // Each fact of a background job as it arrives, for the evidence log.
   onJobFact?: (fact: JobMessage) => void;
+  // Told once, with why, when a worker that was ready is lost: not for its close, nor for a start
+  // that fails, which the caller undoes.
+  onLost?: (reason: string) => void;
 }
 
 const DEFAULT_READY_TIMEOUT_MS = 10_000;
@@ -135,6 +138,7 @@ export class WorkerBackend implements ToolBackend {
   // The background jobs the worker runs, when it was started with them.
   readonly jobs: JobProjection | undefined;
   private readonly onJobFact: ((fact: JobMessage) => void) | undefined;
+  private readonly onLost: ((reason: string) => void) | undefined;
   private ready = false;
   private sequence = 0;
   private untrack: () => void = () => undefined;
@@ -159,6 +163,7 @@ export class WorkerBackend implements ToolBackend {
     this.cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
     this.jobs = options.jobs === true ? new JobProjection() : undefined;
     this.onJobFact = options.onJobFact;
+    this.onLost = options.onLost;
     this.toWorker = child.stdio[3] as Writable;
     const fromWorker = child.stdio[4] as Readable;
     if (child.pid !== undefined) this.untrack = trackProcessGroup(child.pid);
@@ -604,6 +609,7 @@ export class WorkerBackend implements ToolBackend {
     this.onReady?.(new Error(this.lost));
     this.toWorker.destroy();
     this.killGroup();
+    if (!this.closing && this.ready) this.onLost?.(this.lost);
   }
 
   private killGroup(): void {

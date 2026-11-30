@@ -319,7 +319,7 @@ nullrivet --sandbox security --engagement acme.json "scan the web server in scop
 nullrivet --sandbox security --engagement acme.json --vm "analyze the sample in ./samples"
 ```
 
-Details, the engagement file and what remains planned: [docs/SANDBOX.md](docs/SANDBOX.md).
+Details and the engagement file: [docs/SANDBOX.md](docs/SANDBOX.md).
 
 ## Tools
 
@@ -435,7 +435,7 @@ as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
 - [docs/TUI.md](docs/TUI.md): the interactive interface: rendering, streaming Markdown, keys.
 - [docs/EVALS.md](docs/EVALS.md): evaluations against real models.
 - [docs/SANDBOX.md](docs/SANDBOX.md): the `inspect`, `workspace` and `security` sandboxes, the
-  ChangeSet, the network scope of an engagement, and what remains planned.
+  ChangeSet, the network scope of an engagement, the evidence log and the virtual machine.
 
 ## License
 

@@ -292,6 +292,8 @@ export class SecuritySession implements EngagementWindow {
     // The sandbox's first process, through whose root the copies read its /tmp.
     private readonly sandboxProcess: SandboxProcess | null,
     jobFacts: { handle: (fact: JobMessage) => void },
+    // Told when the worker is lost.
+    sandboxLoss: { handle: (reason: string) => void },
     // The networks of the guest, when the commands run in a virtual machine.
     private readonly guestNetwork: GuestNetwork | null,
   ) {
@@ -313,6 +315,9 @@ export class SecuritySession implements EngagementWindow {
     }
     const early = evidence?.failed() ?? null;
     if (early !== null) this.evidenceFailed(early);
+    sandboxLoss.handle = (reason) => this.sandboxLost(reason);
+    const lost = backend.failure();
+    if (lost !== null) this.sandboxLost(lost);
     // A proxy that ends by itself frees its port of the host, where pasta still forwards the
     // sandbox's: whatever listens there next would receive the sandbox's requests and its
     // credential. The network closes, as when pasta ends, and the watch tells it.
@@ -488,6 +493,7 @@ export class SecuritySession implements EngagementWindow {
     // worker saves in the sandbox's /tmp are read through its root.
     const root: { process: SandboxProcess | null } = { process: null };
     const jobFacts: { handle: (fact: JobMessage) => void } = { handle: () => undefined };
+    const sandboxLoss: { handle: (reason: string) => void } = { handle: () => undefined };
     units += 1;
     const unit = `nullrivet-pasta-${process.pid}-${units}.scope`;
     const proxyUnit = `nullrivet-proxy-${process.pid}-${units}.scope`;
@@ -620,6 +626,7 @@ export class SecuritySession implements EngagementWindow {
         // A guest boots before its worker is ready.
         ...(guest === null ? {} : { readyTimeoutMs: GUEST_READY_TIMEOUT_MS }),
         ...(evidence === null ? {} : { onJobFact: (fact: JobMessage) => jobFacts.handle(fact) }),
+        onLost: (reason: string) => sandboxLoss.handle(reason),
         ...(environment === null ? {} : { environment: environment.variables }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
         ...(options.prepareTimeoutMs === undefined
@@ -644,6 +651,7 @@ export class SecuritySession implements EngagementWindow {
       evidenceFailure,
       root.process,
       jobFacts,
+      sandboxLoss,
       guest?.network ?? null,
     );
   }
@@ -908,6 +916,14 @@ export class SecuritySession implements EngagementWindow {
       'warning',
       `The evidence log cannot be written, so the network is closed and commands are refused: ${reason}`,
     );
+  }
+
+  // The worker was lost, and its sandbox with it: the network closes now rather than at the close,
+  // so that what is in force is what the session says, and the watch tells it. After the window's
+  // end or the session's close the network is closed already.
+  private sandboxLost(reason: string): void {
+    if (this.closing !== null || this.ending.signal.aborted) return;
+    void this.closeNetwork(`the tool sandbox stopped (${reason})`);
   }
 
   // Copies an output the worker saved into the evidence directory, and tells the operator when the

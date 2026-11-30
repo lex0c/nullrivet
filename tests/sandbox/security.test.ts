@@ -1958,18 +1958,28 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
         // The sandbox goes on, its network closed for good, and says so.
         expect(after).toContain('ended');
         expect(after).not.toContain('up');
-        const deadline = Date.now() + 5_000;
-        while (
-          !notices.some((notice) => notice.includes("the sandbox's network stopped")) &&
-          Date.now() < deadline
-        ) {
-          await Bun.sleep(50);
-        }
-        expect(notices.join('\n')).toContain("the sandbox's network stopped");
       }
+      // Either way the network closes, now rather than at the close, and the session says why.
+      const deadline = Date.now() + 5_000;
+      while (
+        !notices.some((notice) => notice.includes("the sandbox's network stopped")) &&
+        Date.now() < deadline
+      ) {
+        await Bun.sleep(50);
+      }
+      expect(notices.join('\n')).toContain(
+        LOSES_THE_SANDBOX.includes(fault.part)
+          ? "the sandbox's network stopped: the tool sandbox stopped ("
+          : "the sandbox's network stopped",
+      );
       await session.close();
       const log = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
       expect(verifyEvidence(join(dir, log)).status).toBe('complete');
+      expect(
+        readFileSync(join(dir, log), 'utf8')
+          .split('\n')
+          .filter((line) => line.includes('"type":"network.stopped"')).length,
+      ).toBe(1);
     } else {
       expect(failedStart).not.toBe('');
     }
@@ -2533,10 +2543,12 @@ describe.if(linux && runs)('a session driven at random', () => {
       } else {
         expect(seen[1]).not.toBe('up');
         if (closed) expect(seen[0]).not.toBe('up');
-        else if (ended.size === 0) expect(seen[0]).toBe('up');
+        // A part killed and not yet told may have closed the network already: the loss closes it
+        // as soon as the host sees it, before a call or the watch says so.
+        else if (ended.size === 0 && !losing) expect(seen[0]).toBe('up');
       }
-      // A sandbox lost leaves its network to the close, with nothing of it left to use it: its
-      // PID namespace, or its guest, ended with it.
+      // A sandbox lost leaves nothing of it running, its PID namespace, or its guest, ended with
+      // it, and closes its network, which the session says at its next watch.
       if (ended.has('lost')) {
         const parts = () =>
           (['init', 'worker', 'qemu'] as const).filter(
@@ -2544,6 +2556,21 @@ describe.if(linux && runs)('a session driven at random', () => {
           );
         await until(() => parts().length === 0, 5_000);
         expect(parts()).toEqual([]);
+        if (!ended.has('network') && !ended.has('window')) {
+          expect(await until(() => said().includes("the sandbox's network stopped"), 5_000)).toBe(
+            true,
+          );
+          learn();
+          // The close begins at the loss, and the watch tells it once the network control holds
+          // its reason, which can be a few milliseconds before the closing table is in.
+          const deadline = Date.now() + 1_000;
+          let after = await probe(sandbox, [ok]);
+          while (after !== 'gone' && after[0] === 'up' && Date.now() < deadline) {
+            await Bun.sleep(100);
+            after = await probe(sandbox, [ok]);
+          }
+          if (after !== 'gone') expect(after[0]).not.toBe('up');
+        }
       }
     };
     const reach = (port: number) =>

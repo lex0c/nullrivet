@@ -213,6 +213,53 @@ describe.if(linux)('WorkerBackend with the real worker', () => {
   });
 });
 
+describe.if(linux)("WorkerBackend's loss, as it tells its owner", () => {
+  test('is told once, with why, for a worker killed or breaking the protocol, and never for its close', async () => {
+    const told: string[] = [];
+    const killed = track(
+      await WorkerBackend.start({
+        ...realWorker(['bash']),
+        onLost: (reason) => told.push(reason),
+      }),
+    );
+    await expect(
+      killed.execute(tool('bash'), { command: 'kill -9 $PPID; sleep 5' }, context()),
+    ).rejects.toThrow(BackendLostError);
+    await expect(killed.execute(tool('bash'), { command: 'true' }, context())).rejects.toThrow(
+      BackendLostError,
+    );
+    await killed.close();
+    expect(told).toEqual([killed.failure() ?? '']);
+    expect(told[0]).toMatch(/^the worker|^the protocol descriptor failed/);
+
+    const broken: string[] = [];
+    const violating = track(
+      await fakeWorker('malformed', { onLost: (reason) => broken.push(reason) }),
+    );
+    await expect(violating.execute(tool('read_file'), { path: '/' }, context())).rejects.toThrow(
+      BackendLostError,
+    );
+    expect(broken).toEqual([expect.stringContaining('the worker broke the protocol')]);
+
+    const closed: string[] = [];
+    const ending = await WorkerBackend.start({
+      ...realWorker(['bash']),
+      onLost: (reason) => closed.push(reason),
+    });
+    await ending.close();
+    expect(closed).toEqual([]);
+    expect(ending.failure()).toBe('the sandbox was closed');
+  });
+
+  test('is not told for a start that fails, which the caller undoes', async () => {
+    const told: string[] = [];
+    await expect(
+      fakeWorker('stderr-then-exit', { onLost: (reason) => told.push(reason) }),
+    ).rejects.toThrow(/the worker/);
+    expect(told).toEqual([]);
+  });
+});
+
 describe.if(linux)('WorkerBackend with a worker that breaks the protocol', () => {
   const violations: [string, string][] = [
     ['malformed', 'the worker broke the protocol: a line that is not a JSON object'],
