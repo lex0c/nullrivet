@@ -909,7 +909,11 @@ the home and the project, its overlay in memory, writable and discarded at exit.
 the sandbox has mounted under it, and a read-only bind inside a writable export stays read-only. The
 exports use `security_model=none`, under which QEMU writes as the user. The hosts file is read
 without a cache, so that a refresh shows in the guest at once. The evidence's copies read the
-guest's `/tmp`, which is the sandbox's tmpfs, through QEMU's root.
+guest's `/tmp`, which is the sandbox's tmpfs, through QEMU's root. A writable export takes no more
+than its size. What a writer that fills it is told comes from QEMU's 9p server and the guest's
+kernel: with some of their releases it is not told there is no room, and it and the export stay
+blocked until the call's time limit, where the worker ends the command or the host loses the
+sandbox.
 
 ### Transport
 

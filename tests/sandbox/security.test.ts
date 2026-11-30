@@ -2107,9 +2107,12 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
   // full is QEMU's 9p server's and the guest kernel's to say. QEMU 11.1.2 says there is no room. On
   // the CI's kernel and QEMU, the writer is stuck in the guest's kernel, past SIGKILL, and with it
   // every request of the guest's 9p, the worker's own: the call never returned, until the host's
-  // limit of a call was made for it. What must hold is the sandbox's: the home takes no more than
-  // its size and the guest goes on, or, where its 9p is stuck, the host ends the call at its limit
-  // and loses the sandbox, rather than wait on it for ever. What happened is printed.
+  // limit of a call was made for it. In another run the writer, never told, ended at its limit, and
+  // removing its file and writing again stayed stuck past that call's limit. What must hold is the
+  // sandbox's: the home takes no more than its size, and every call ends within its limit, by the
+  // worker or by the host, which loses the sandbox rather than wait on it for ever. A guest that
+  // told the writer there was no room frees its home and writes to it again; one that did not
+  // still answers a call that leaves the home alone. What happened is printed.
   test.if(vmTestsRun)(
     'a command that fills its home in the virtual machine is held to its size, and never holds the session',
     async () => {
@@ -2135,15 +2138,30 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
       // No room, or ended at its limit, never a whole write past the home's size.
       expect(['1', '124', '137']).toContain(status ?? '');
       expect(Number(kib)).toBeLessThanOrEqual(256 * 1024);
-      expect(
-        await run('bash', {
-          command:
-            'rm -f "$HOME/fill" && dd if=/dev/zero of="$HOME/again" bs=4M count=25 2>/dev/null && echo written',
-          timeout_ms: 40_000,
-        }),
-      ).toContain('written');
+      const again = await run('bash', {
+        command:
+          'rm -f "$HOME/fill"; echo "removed $?"; dd if=/dev/zero of="$HOME/again" bs=4M count=25 2>/dev/null; echo "again $?"',
+        timeout_ms: 30_000,
+      });
+      console.log(`the guest's home written again: ${JSON.stringify(again)}`);
+      if (status === '1') {
+        expect(again).toMatch(/^removed 0$/m);
+        expect(again).toMatch(/^again 0$/m);
+        return;
+      }
+      if (again.includes('the tool sandbox stopped')) {
+        expect(again).toContain('past its time limit of 30 s');
+        return;
+      }
+      if (!/^again 0$/m.test(again)) expect(again).toContain('[timed out after 30000ms;');
+      const alive = await run('bash', { command: 'echo alive', timeout_ms: 10_000 });
+      if (alive.includes('the tool sandbox stopped')) {
+        expect(alive).toContain('past its time limit of 10 s');
+      } else {
+        expect(alive).toMatch(/^alive$/m);
+      }
     },
-    120_000,
+    150_000,
   );
 
   const SEED = Number(process.env.NULLRIVET_TEST_FAULT_SEED ?? Math.floor(Math.random() * 2 ** 31));
