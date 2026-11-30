@@ -155,6 +155,24 @@ describe('bash tool', () => {
     expect(await waitUntil(() => !isAlive(pid))).toBe(true);
   });
 
+  test('a timeout says it reached the process group alone, and leaves a process of a group of its own', async () => {
+    const pidFile = join(dir, 'own-group.pid');
+    // Job control puts the background sleep in a process group of its own.
+    const result = await bashTool.execute(
+      { command: `set -m; sleep 30 & echo $! > ${pidFile}; set +m; sleep 30`, timeout_ms: 300 },
+      ctx(),
+    );
+    const pid = Number((await readFile(pidFile, 'utf8')).trim());
+    try {
+      expect(result.content).toContain(
+        '[timed out after 300ms; the command and its process group were terminated, not processes it started in a group or session of their own]',
+      );
+      expect(isAlive(pid)).toBe(true);
+    } finally {
+      process.kill(pid, 'SIGKILL');
+    }
+  });
+
   test('large output keeps the first and last lines', async () => {
     const result = await bashTool.execute({ command: 'seq 1 100000' }, ctx());
     expect(result.content).toStartWith('1\n2\n');

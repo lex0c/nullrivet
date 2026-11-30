@@ -13,6 +13,10 @@ export const BASH_MAX_TIMEOUT_MS = 600_000;
 export const BASH_MIN_TIMEOUT_MS = 100;
 // Size of each stream after reduction, which is what reaches the model.
 const MODEL_OUTPUT_BYTES = 16 * 1024;
+// A timeout or an abort signals the command's process group alone: a process the command put in a
+// group or a session of its own, as `timeout`, `setsid` and job control do, is not reached.
+const TERMINATED =
+  'the command and its process group were terminated, not processes it started in a group or session of their own';
 
 // The command reaches bash through the environment instead of argv, because argv is readable by
 // every local user through /proc and commands may embed tokens. The variable is unset before the
@@ -86,11 +90,9 @@ const formatResult = (
   }
   if (sections.length === 0) sections.push('[no output]');
   if (run.termination === 'timeout') {
-    sections.push(
-      `[timed out after ${timeoutMs}ms; the command and its child processes were terminated]`,
-    );
+    sections.push(`[timed out after ${timeoutMs}ms; ${TERMINATED}]`);
   } else if (run.termination === 'aborted') {
-    sections.push('[aborted; the command and its child processes were terminated]');
+    sections.push(`[aborted; ${TERMINATED}]`);
   } else if (run.exitCode !== null) {
     sections.push(`[exit code ${run.exitCode}]`);
   } else {
