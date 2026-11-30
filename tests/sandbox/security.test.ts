@@ -10,6 +10,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  statfsSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -18,6 +19,7 @@ import { networkInterfaces, release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeToolCall, type ToolExecutionContext } from '../../src/agent/tool-broker.ts';
 import {
+  HOME_BYTES,
   type LaunchOptions,
   projectWritesBytes,
   sandboxHost,
@@ -2103,23 +2105,38 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
   test('a command that fills its /tmp and its home is told there is no room, and the sandbox goes on', async () => {
     await fill({}, ['tmp', 'home']);
   }, 60_000);
-  // In the guest, the home is an export of the sandbox's tmpfs: what the writer is told once it is
-  // full is QEMU's 9p server's and the guest kernel's to say. QEMU 11.1.2 says there is no room. On
-  // the CI's kernel and QEMU, the writer is stuck in the guest's kernel, past SIGKILL, and with it
-  // every request of the guest's 9p, the worker's own: the call never returned, until the host's
-  // limit of a call was made for it. In another run the writer, never told, ended at its limit, and
-  // removing its file and writing again stayed stuck past that call's limit. What must hold is the
-  // sandbox's: the home takes no more than its size, and every call ends within its limit, by the
-  // worker or by the host, which loses the sandbox rather than wait on it for ever. A guest that
-  // told the writer there was no room frees its home and writes to it again; one that did not
-  // still answers a call that leaves the home alone. What happened is printed.
+  // In the guest, the home is an export of the sandbox's tmpfs: what a writer that fills it is told
+  // is QEMU's 9p server's and the guest kernel's to say. QEMU 11.1 on this host's kernel says there
+  // is no room, and the guest frees its home and writes to it again. On the CI's kernel and QEMU the
+  // writer is not told, and runs differ: it ended at its time limit and the home stayed stuck after
+  // it; it stayed stuck past SIGKILL until the worker ended the call; it held every request of the
+  // guest's 9p until the host lost the sandbox. Each of those is the guest's. What must hold is the
+  // sandbox's, read from the host where the guest may be stuck: the home is a tmpfs of its size,
+  // every call ends at its limit, by the worker or by the host, which then loses the sandbox, and
+  // the close ends with nothing of the sandbox left. A guest that told the writer there was no room
+  // frees its home and writes to it again. What happened is printed.
   test.if(vmTestsRun)(
     'a command that fills its home in the virtual machine is held to its size, and never holds the session',
     async () => {
-      const { run } = await start(
+      const { session, run } = await start(
         { scope: { allow: [{ cidr: '198.51.100.0/24' }] } },
         { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } },
       );
+      const { home } = await launchOptions();
+      const entries = processTable();
+      const init = partOf('init', session.pid, entries);
+      if (init === undefined) throw new Error("the sandbox's init cannot be found");
+      const parts = [session.pid, ...descendants(session.pid, entries).map((entry) => entry.pid)];
+      // Answered, ended at its limit by the worker, or past it by the host, which loses the sandbox.
+      const outcome = (output: string, limitMs: number): 'answered' | 'timed out' | 'lost' => {
+        if (output.includes('the tool sandbox stopped')) {
+          expect(output).toContain(`past its time limit of ${limitMs / 1000} s`);
+          return 'lost';
+        }
+        if (!output.includes('[timed out after ')) return 'answered';
+        expect(output).toContain(`[timed out after ${limitMs}ms;`);
+        return 'timed out';
+      };
       const filled = await run('bash', {
         command: [
           's=$(date +%s%N)',
@@ -2130,36 +2147,42 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
         timeout_ms: 40_000,
       });
       console.log(`the guest's home filled: ${JSON.stringify(filled)}`);
-      if (filled.includes('the tool sandbox stopped')) {
-        expect(filled).toContain('past its time limit of 40 s');
-        return;
+      const fill = outcome(filled, 40_000);
+      let told = false;
+      if (fill !== 'lost') {
+        const { blocks, bfree, bsize } = statfsSync(`/proc/${init}/root${home}`);
+        console.log(
+          `the home, from the host: ${(blocks - bfree) * bsize} of ${blocks * bsize} bytes`,
+        );
+        expect(blocks * bsize).toBe(HOME_BYTES);
       }
-      const [, status, kib] = /^home (\d+) (\d+)KiB \d+ms$/m.exec(filled) ?? [];
-      // No room, or ended at its limit, never a whole write past the home's size.
-      expect(['1', '124', '137']).toContain(status ?? '');
-      expect(Number(kib)).toBeLessThanOrEqual(256 * 1024);
-      const again = await run('bash', {
-        command:
-          'rm -f "$HOME/fill"; echo "removed $?"; dd if=/dev/zero of="$HOME/again" bs=4M count=25 2>/dev/null; echo "again $?"',
-        timeout_ms: 30_000,
-      });
-      console.log(`the guest's home written again: ${JSON.stringify(again)}`);
-      if (status === '1') {
+      if (fill === 'answered') {
+        const [, status, kib] = /^home (\d+) (\d+)KiB \d+ms$/m.exec(filled) ?? [];
+        // No room, or ended at its limit, never a whole write past the home's size.
+        expect(['1', '124', '137']).toContain(status ?? '');
+        expect(Number(kib) * 1024).toBeLessThanOrEqual(HOME_BYTES);
+        told = status === '1';
+      }
+      if (told) {
+        const again = await run('bash', {
+          command:
+            'rm -f "$HOME/fill"; echo "removed $?"; dd if=/dev/zero of="$HOME/again" bs=4M count=25 2>/dev/null; echo "again $?"',
+          timeout_ms: 30_000,
+        });
         expect(again).toMatch(/^removed 0$/m);
         expect(again).toMatch(/^again 0$/m);
-        return;
+      } else if (fill !== 'lost') {
+        const alive = await run('bash', { command: 'echo alive', timeout_ms: 10_000 });
+        console.log(`the guest after the fill: ${JSON.stringify(alive)}`);
+        if (outcome(alive, 10_000) === 'answered') expect(alive).toMatch(/^alive$/m);
       }
-      if (again.includes('the tool sandbox stopped')) {
-        expect(again).toContain('past its time limit of 30 s');
-        return;
-      }
-      if (!/^again 0$/m.test(again)) expect(again).toContain('[timed out after 30000ms;');
-      const alive = await run('bash', { command: 'echo alive', timeout_ms: 10_000 });
-      if (alive.includes('the tool sandbox stopped')) {
-        expect(alive).toContain('past its time limit of 10 s');
-      } else {
-        expect(alive).toMatch(/^alive$/m);
-      }
+      const closing = Date.now();
+      await session.close();
+      expect(Date.now() - closing).toBeLessThan(20_000);
+      const left = () => parts.filter((pid) => existsSync(`/proc/${pid}`));
+      const deadline = Date.now() + 5_000;
+      while (left().length > 0 && Date.now() < deadline) await Bun.sleep(50);
+      expect(left()).toEqual([]);
     },
     150_000,
   );

@@ -911,9 +911,9 @@ exports use `security_model=none`, under which QEMU writes as the user. The host
 without a cache, so that a refresh shows in the guest at once. The evidence's copies read the
 guest's `/tmp`, which is the sandbox's tmpfs, through QEMU's root. A writable export takes no more
 than its size. What a writer that fills it is told comes from QEMU's 9p server and the guest's
-kernel: with some of their releases it is not told there is no room, and it and the export stay
-blocked until the call's time limit, where the worker ends the command or the host loses the
-sandbox.
+kernel: with some of their releases it is not told there is no room and can stay blocked in the
+guest's kernel, the export with it. The call still ends at its time limit, by the worker or by the
+host, which then loses the sandbox, and what stays blocked in the guest ends with the session.
 
 ### Transport
 
