@@ -219,8 +219,14 @@ describe('the proxy of the scope', () => {
   // send its second before the request reached it.
   test('holds the second ClientHello a HelloRetryRequest asks for to the host, sent early or late', async () => {
     const other = await captureClientHello('other.test');
-    for (const early of [true, false]) {
-      const { proxy, upstream, events } = await setUp({ answer: answering(RETRY) });
+    // A target may send a ChangeCipherSpec record before its answer, which a client drops.
+    for (const [early, answer] of [
+      [true, RETRY],
+      [false, RETRY],
+      [true, Buffer.concat([CHANGE_CIPHER_SPEC, RETRY])],
+      [false, Buffer.concat([CHANGE_CIPHER_SPEC, RETRY])],
+    ] as const) {
+      const { proxy, upstream, events } = await setUp({ answer: answering(answer) });
       const socket = await tunnel(proxy.port);
       const hello = await captureClientHello('app.test');
       const closed = closing(socket);
@@ -229,7 +235,7 @@ describe('the proxy of the scope', () => {
         await settle();
         socket.write(Buffer.concat([CHANGE_CIPHER_SPEC, other]));
       }
-      expect(await closed).toBe(RETRY.toString('latin1'));
+      expect(await closed).toBe(answer.toString('latin1'));
       await settle();
       expect(upstream.received).toEqual([Buffer.from(hello)]);
       expect(events).toEqual([

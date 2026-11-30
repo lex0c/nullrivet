@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  type BigIntStats,
   closeSync,
   constants,
   fchmodSync,
@@ -90,8 +91,9 @@ export const changeKey = (change: Change): string => {
 
 // `checked`: the project's entry was checked, and the new one is about to be made. `moving`: the
 // new one is made, and the rename or exchange is next. `moved`: the project's entry was moved
-// out, and is about to be checked again. `deleting`: it was confirmed, and is about to be deleted.
-// An added file goes through `moving` only.
+// out, or an added entry or a mode was put in place, and is about to be checked again.
+// `deleting`: it was confirmed, and is about to be deleted. An added file goes through `moving`
+// and `moved`; an added directory or link, and a mode, through `moved` alone.
 export type ApplyStep = 'checked' | 'moving' | 'moved' | 'deleting';
 
 export interface NotApplied {
@@ -397,6 +399,9 @@ export const applyChanges = (changes: readonly Change[], options: ApplyOptions):
       let same = false;
       try {
         options.step?.('moved', change);
+        // A directory moved out of the project since the check took the entry with it: it goes
+        // back to its name there.
+        ensureInside(dir, change.path);
         same = stillHeld(dir, trash, held);
       } finally {
         if (!same) putBack(() => renameBeneath(dir, trash, dir, name, RENAME_NOREPLACE), trash);
@@ -448,6 +453,9 @@ export const applyChanges = (changes: readonly Change[], options: ApplyOptions):
         let same = false;
         try {
           options.step?.('moved', change);
+          // A directory moved out of the project since the check took the exchange with it: it
+          // is undone there.
+          ensureInside(dir, change.path);
           same = stillHeld(dir, temp, held);
         } finally {
           if (!same) {
@@ -481,6 +489,30 @@ export const applyChanges = (changes: readonly Change[], options: ApplyOptions):
     }
   };
 
+  // An entry made where nothing was stays only in a directory still inside the project once it is
+  // made: one moved out since the check took the entry with it, and it is deleted there again when
+  // it is still the one made.
+  const keptInside = (dir: number, name: Buffer, change: Change, made: BigIntStats): void => {
+    options.step?.('moved', change);
+    try {
+      ensureInside(dir, change.path);
+    } catch (error) {
+      if (!(error instanceof Conflict)) throw error;
+      const now = lstatAtOrNull(dir, name);
+      if (now !== null && now.dev === made.dev && now.ino === made.ino) {
+        try {
+          if (now.isDirectory()) rmdirAt(dir, name);
+          else unlinkAt(dir, name);
+        } catch (undone) {
+          throw new Error(
+            `its directory was moved on the host, and the entry made there could not be deleted: ${errorMessage(undone)}`,
+          );
+        }
+      }
+      throw error;
+    }
+  };
+
   // Applies one change; `replacing` is the removal that makes room for it, done in the same step.
   const applyOne = (change: Change, replacing?: RemoveChange): void => {
     if (change.op === 'refuse') return;
@@ -510,6 +542,7 @@ export const applyChanges = (changes: readonly Change[], options: ApplyOptions):
           ensureInside(dir, change.path);
           if (change.op === 'mkdir') {
             mkdirAt(dir, name, 0o700);
+            keptInside(dir, name, change, lstatAt(dir, name));
             const fd = openDirectoryBeneath(dir, name);
             try {
               fchmodSync(fd, writableDirectory(change.path, change.mode));
@@ -519,8 +552,10 @@ export const applyChanges = (changes: readonly Change[], options: ApplyOptions):
             }
           } else if (change.op === 'symlink') {
             symlinkAt(change.target, dir, name);
+            keptInside(dir, name, change, lstatAt(dir, name));
           } else {
             const temp = writeTemp(dir, change.path, change.node.hash, change.mode);
+            const made = lstatAt(dir, temp);
             try {
               options.step?.('moving', change);
               // Copying a large file takes time, in which its directory can be moved out of the
@@ -534,6 +569,7 @@ export const applyChanges = (changes: readonly Change[], options: ApplyOptions):
               }
               throw error;
             }
+            keptInside(dir, name, change, made);
             recordAt(dir, name);
           }
           break;
@@ -546,7 +582,17 @@ export const applyChanges = (changes: readonly Change[], options: ApplyOptions):
               throw new Conflict('the directory changed on the host');
             }
             ensureInside(dir, change.path);
+            const queued = finalModes.length;
             chmodFd(fd, writableDirectory(change.path, change.mode));
+            options.step?.('moved', change);
+            try {
+              ensureInside(dir, change.path);
+            } catch (error) {
+              // Moved out of the project since the check: the directory gets its mode back.
+              finalModes.length = queued;
+              chmodFd(fd, Number(pre.mode & 0o7777n));
+              throw error;
+            }
             record(fd);
           } finally {
             closeSync(fd);

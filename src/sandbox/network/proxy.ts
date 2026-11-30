@@ -6,10 +6,10 @@ import {
   type ClientHello,
   MAX_CLIENT_HELLO_BYTES,
   MAX_SECOND_CLIENT_HELLO_BYTES,
+  MAX_SERVER_HELLO_BYTES,
   readClientHello,
   readSecondClientHello,
   readServerHello,
-  SERVER_HELLO_BYTES,
   type ServerHello,
 } from './client-hello.ts';
 import {
@@ -527,7 +527,7 @@ export class ScopeProxy {
       Buffer.alloc(0),
       (data) => readServerHello(data),
       () => true,
-      SERVER_HELLO_BYTES,
+      MAX_SERVER_HELLO_BYTES,
       this.limits.helloMs,
     ).catch((error: unknown) => {
       // A target that closes says no more than that; one that is silent, or sends what cannot be

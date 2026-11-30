@@ -368,11 +368,16 @@ change it.
   time: the path holds one or the other at every moment, and the entry moved out must be the one
   checked, or the exchange is undone. An addition goes in only where nothing is
   (`RENAME_NOREPLACE`). A removal moves the entry to a hidden name, checks what it moved, and
-  deletes it or moves it back. The application is atomic per entry, not across the project: a
-  failure, a new conflict or an interruption stops it, leaving what was applied before, and the
-  report says what was and was not applied. Killed at any point, it leaves each path as it was or as
-  the change makes it, and possibly an entry under a hidden name starting with `.nullrivet-`. There
-  is no journal to finish or undo the rest.
+  deletes it or moves it back. Each change goes through a descriptor of its directory, which the
+  host can move out of the project between the check and the write, and no call makes the two one:
+  the directory is checked again inside the project once the entry is in place, and where it left,
+  the change is undone there, the addition deleted, the exchange or the removal reversed and the
+  mode restored, and reported as a conflict (`its directory was moved on the host`). A directory
+  moved out and back in between keeps the change, inside the project again. The application is
+  atomic per entry, not across the project: a failure, a new conflict or an interruption stops it,
+  leaving what was applied before, and the report says what was and was not applied. Killed at any
+  point, it leaves each path as it was or as the change makes it, and possibly an entry under a
+  hidden name starting with `.nullrivet-`. There is no journal to finish or undo the rest.
 - **Discarding** removes the upper layer.
 
 Editing the project on the host during a `workspace` session is not supported: the kernel leaves

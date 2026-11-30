@@ -12,6 +12,7 @@ export type ClientHello =
   | { kind: 'hello'; serverName: string; length: number };
 
 const CHANGE_CIPHER_SPEC = 20;
+const ALERT = 21;
 const HANDSHAKE = 22;
 const CLIENT_HELLO = 1;
 const SERVER_HELLO = 2;
@@ -21,13 +22,20 @@ const RETRY_RANDOM = Buffer.from(
   'hex',
 );
 // A record's header, a handshake message's, the version and the random value.
-export const SERVER_HELLO_BYTES = 5 + 4 + 2 + 32;
-// The ChangeCipherSpec record a client in middlebox compatibility mode may send before its second
-// ClientHello.
+const SERVER_HELLO_BYTES = 5 + 4 + 2 + 32;
+// The ChangeCipherSpec record of middlebox compatibility mode, which a client may send before its
+// second ClientHello, and a target before or after its ServerHello.
 const CHANGE_CIPHER_SPEC_BYTES = 6;
+const changeCipherSpec = (bytes: Uint8Array): boolean =>
+  bytes[0] === CHANGE_CIPHER_SPEC &&
+  bytes[1] === 3 &&
+  bytes[3] === 0 &&
+  bytes[4] === 1 &&
+  bytes[5] === 1;
 const MAX_RECORD_BODY = 16_384;
 export const MAX_CLIENT_HELLO_BYTES = 5 + MAX_RECORD_BODY;
 export const MAX_SECOND_CLIENT_HELLO_BYTES = CHANGE_CIPHER_SPEC_BYTES + MAX_CLIENT_HELLO_BYTES;
+export const MAX_SERVER_HELLO_BYTES = CHANGE_CIPHER_SPEC_BYTES + SERVER_HELLO_BYTES;
 const SERVER_NAME = 0x0000;
 const HOST_NAME = 0;
 // With them, the name that matters is encrypted, and the one in the clear names only a front: the
@@ -159,21 +167,36 @@ export type ServerHello =
   | { kind: 'retry' }
   | { kind: 'other' };
 
-// Whether the target's first record asks the client for another ClientHello. Whatever else it is,
-// the client reads it.
+// Whether the target's first handshake message asks the client for another ClientHello. A client
+// drops a ChangeCipherSpec record that comes before it, so one is passed over; an alert ends the
+// handshake. Anything else is refused: the check of the second ClientHello holds only while the
+// target's answer is read as the client reads it.
 export const readServerHello = (bytes: Uint8Array): ServerHello => {
   if (bytes.length < 1) return { kind: 'incomplete' };
-  if (bytes[0] !== HANDSHAKE) return { kind: 'other' };
-  if (bytes.length < SERVER_HELLO_BYTES) return { kind: 'incomplete' };
-  if (bytes[5] !== SERVER_HELLO) return { kind: 'other' };
+  let at = 0;
+  if (bytes[0] === CHANGE_CIPHER_SPEC) {
+    if (bytes.length < CHANGE_CIPHER_SPEC_BYTES + 1) return { kind: 'incomplete' };
+    if (!changeCipherSpec(bytes)) {
+      return { kind: 'refused', reason: 'the target sent a malformed ChangeCipherSpec record' };
+    }
+    at = CHANGE_CIPHER_SPEC_BYTES;
+  }
+  if (bytes[at] === ALERT) return { kind: 'other' };
+  if (bytes[at] !== HANDSHAKE) {
+    return { kind: 'refused', reason: 'the target does not answer with a TLS handshake' };
+  }
+  if (bytes.length < at + SERVER_HELLO_BYTES) return { kind: 'incomplete' };
+  if (bytes[at + 5] !== SERVER_HELLO) {
+    return { kind: 'refused', reason: 'the first message of the target is not a ServerHello' };
+  }
   // A ServerHello split across records could hide a HelloRetryRequest; servers send it whole.
-  if ((((bytes[3] as number) << 8) | (bytes[4] as number)) < SERVER_HELLO_BYTES - 5) {
+  if ((((bytes[at + 3] as number) << 8) | (bytes[at + 4] as number)) < SERVER_HELLO_BYTES - 5) {
     return {
       kind: 'refused',
       reason: 'the first record of the target is too short to hold its ServerHello',
     };
   }
-  return Buffer.from(bytes.subarray(11, SERVER_HELLO_BYTES)).equals(RETRY_RANDOM)
+  return Buffer.from(bytes.subarray(at + 11, at + SERVER_HELLO_BYTES)).equals(RETRY_RANDOM)
     ? { kind: 'retry' }
     : { kind: 'other' };
 };
@@ -184,9 +207,7 @@ export const readSecondClientHello = (bytes: Uint8Array): ClientHello => {
   if (bytes.length < 1) return { kind: 'incomplete' };
   if (bytes[0] !== CHANGE_CIPHER_SPEC) return readClientHello(bytes);
   if (bytes.length < CHANGE_CIPHER_SPEC_BYTES) return { kind: 'incomplete' };
-  if (bytes[1] !== 3 || bytes[3] !== 0 || bytes[4] !== 1 || bytes[5] !== 1) {
-    return refused('the ChangeCipherSpec record is malformed');
-  }
+  if (!changeCipherSpec(bytes)) return refused('the ChangeCipherSpec record is malformed');
   const hello = readClientHello(bytes.subarray(CHANGE_CIPHER_SPEC_BYTES));
   return hello.kind === 'hello'
     ? { ...hello, length: hello.length + CHANGE_CIPHER_SPEC_BYTES }

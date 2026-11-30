@@ -569,17 +569,73 @@ describe.if(overlayTestsRun)('the workspace ChangeSet', () => {
     expect(readdirSync(w.project).filter((name) => name.startsWith('.nullrivet-'))).toEqual([]);
   });
 
-  test('a file added to a directory the host moves out of the project while it is copied is not placed there', () => {
-    const w = workspace({ 'out/keep.txt': 'k\n' });
-    const outside = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-outside-')));
-    dirs.push(outside);
-    w.start();
-    w.agent('echo new > out/new.txt');
-    const outcome = w.apply(undefined, (step) => {
-      if (step === 'moving') renameSync(w.file('out'), join(outside, 'out'));
+  // The host moves the directory out of the project at a step of the apply. Whatever the change, and
+  // whether the move comes before or after the entry is put in place, nothing of it is left in the
+  // directory moved out, and the project's entries there are as they were.
+  describe('a directory the host moves out of the project during the apply', () => {
+    const moved = (
+      files: Record<string, string>,
+      agent: string,
+      at: ApplyStep,
+      dir = 'out',
+    ): { outcome: ApplyOutcome; outside: string } => {
+      const w = workspace(files);
+      const outside = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-outside-')));
+      dirs.push(outside);
+      w.start();
+      w.agent(agent);
+      let done = false;
+      const outcome = w.apply(undefined, (step) => {
+        if (step === at && !done) {
+          done = true;
+          renameSync(w.file(dir), join(outside, 'out'));
+        }
+      });
+      expect(done).toBe(true);
+      return { outcome, outside: join(outside, 'out') };
+    };
+    const leftovers = (dir: string) =>
+      readdirSync(dir).filter((name) => name.startsWith('.nullrivet-'));
+
+    for (const at of ['moving', 'moved'] as const) {
+      test(`takes a file added there out again, moved at ${at}`, () => {
+        const { outcome, outside } = moved({ 'out/keep.txt': 'k\n' }, 'echo new > out/new.txt', at);
+        expect(outcome.stopped?.reason).toBe('its directory was moved on the host');
+        expect(readdirSync(outside)).toEqual(['keep.txt']);
+      });
+
+      test(`puts back a file removed there, moved at ${at}`, () => {
+        const { outcome, outside } = moved(
+          { 'out/keep.txt': 'k\n', 'out/old.txt': 'old\n' },
+          'rm out/old.txt',
+          at,
+        );
+        expect(outcome.stopped?.reason).toBe('its directory was moved on the host');
+        expect(readdirSync(outside).sort()).toEqual(['keep.txt', 'old.txt']);
+        expect(readFileSync(join(outside, 'old.txt'), 'utf8')).toBe('old\n');
+      });
+
+      test(`undoes a file replaced there, moved at ${at}`, () => {
+        const { outcome, outside } = moved({ 'out/f.txt': 'old\n' }, 'echo new > out/f.txt', at);
+        expect(outcome.stopped?.reason).toBe('its directory was moved on the host');
+        expect(readFileSync(join(outside, 'f.txt'), 'utf8')).toBe('old\n');
+        expect(leftovers(outside)).toEqual([]);
+      });
+    }
+
+    test('takes a directory and a link added there out again', () => {
+      for (const agent of ['mkdir out/made', 'ln -s keep.txt out/link']) {
+        const { outcome, outside } = moved({ 'out/keep.txt': 'k\n' }, agent, 'moved');
+        expect(outcome.stopped?.reason).toBe('its directory was moved on the host');
+        expect(readdirSync(outside)).toEqual(['keep.txt']);
+      }
     });
-    expect(outcome.stopped?.reason).toBe('its directory was moved on the host');
-    expect(readdirSync(join(outside, 'out'))).toEqual(['keep.txt']);
+
+    test('gives a directory whose mode changed its mode back', () => {
+      const { outcome, outside } = moved({ 'out/sub/a.txt': 'a\n' }, 'chmod 700 out/sub', 'moved');
+      expect(outcome.stopped?.reason).toBe('its directory was moved on the host');
+      expect(statSync(join(outside, 'sub')).mode & 0o777).toBe(0o755);
+    });
   });
 
   test('a file the host deletes between its check and its replacement stays deleted, with no leftover', () => {

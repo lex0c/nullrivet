@@ -107,7 +107,7 @@ export const bashTool: Tool = {
     'Run a shell command with bash and return its stdout, stderr and exit code.',
     'Use it for building, running tests, git operations that change state, and any other CLI tool. Find and search files with glob and grep instead.',
     'Commands run non-interactively: stdin is empty, so never run commands that wait for input.',
-    'Background processes started by the command are terminated when the command finishes.',
+    'When the command finishes, its process group is terminated, background processes included; a process it puts in a group or session of its own, as setsid and timeout do, keeps running.',
     `Default timeout is ${BASH_DEFAULT_TIMEOUT_MS / 1000}s, maximum ${BASH_MAX_TIMEOUT_MS / 1000}s.`,
     'Large output is reduced to its first and last lines, and the complete output is saved to files named in the result: read or search them instead of running the command again.',
   ].join(' '),

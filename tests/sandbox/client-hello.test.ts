@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { readClientHello } from '../../src/sandbox/network/client-hello.ts';
-import { captureClientHello } from '../helpers/client-hello.ts';
+import {
+  readClientHello,
+  readSecondClientHello,
+  readServerHello,
+} from '../../src/sandbox/network/client-hello.ts';
+import { captureClientHello, RETRY_RANDOM, serverHelloRecord } from '../helpers/client-hello.ts';
 
 const u16 = (value: number): number[] => [(value >> 8) & 0xff, value & 0xff];
 const extension = (type: number, data: number[]): number[] => [
@@ -128,5 +132,61 @@ describe('the ClientHello of a tunnel', () => {
       kind: 'refused',
       reason: 'the first TLS message is not a ClientHello',
     });
+  });
+});
+
+// The target's answer read as a client reads it: past a ChangeCipherSpec record, which a client
+// drops there, a HelloRetryRequest is still one.
+describe("the target's answer to a ClientHello", () => {
+  const CHANGE_CIPHER_SPEC = [20, 3, 3, 0, 1, 1];
+  const retry = serverHelloRecord(RETRY_RANDOM);
+  const other = serverHelloRecord();
+
+  test('tells a HelloRetryRequest, behind a ChangeCipherSpec record or not', () => {
+    expect(readServerHello(retry)).toEqual({ kind: 'retry' });
+    expect(readServerHello(Buffer.concat([Buffer.from(CHANGE_CIPHER_SPEC), retry]))).toEqual({
+      kind: 'retry',
+    });
+    expect(readServerHello(other)).toEqual({ kind: 'other' });
+    expect(readServerHello(Buffer.concat([Buffer.from(CHANGE_CIPHER_SPEC), other]))).toEqual({
+      kind: 'other',
+    });
+    expect(readServerHello(retry.subarray(0, 20))).toEqual({ kind: 'incomplete' });
+    expect(readServerHello(Buffer.from(CHANGE_CIPHER_SPEC))).toEqual({ kind: 'incomplete' });
+    // An alert ends the handshake.
+    expect(readServerHello(Buffer.from([21, 3, 3, 0, 2, 2, 40]))).toEqual({ kind: 'other' });
+  });
+
+  test('refuses what a client would not read as the start of a TLS answer', () => {
+    const refusal = (bytes: Buffer) => (readServerHello(bytes) as { reason?: string }).reason;
+    expect(
+      refusal(
+        Buffer.concat([Buffer.from(CHANGE_CIPHER_SPEC), Buffer.from(CHANGE_CIPHER_SPEC), retry]),
+      ),
+    ).toBe('the target does not answer with a TLS handshake');
+    expect(refusal(Buffer.concat([Buffer.from([20, 3, 3, 0, 1, 2]), retry]))).toBe(
+      'the target sent a malformed ChangeCipherSpec record',
+    );
+    expect(refusal(Buffer.from('HTTP/1.1 400 Bad Request\r\n\r\n'))).toBe(
+      'the target does not answer with a TLS handshake',
+    );
+    const notServerHello = Buffer.from(other);
+    notServerHello[5] = 11;
+    expect(refusal(notServerHello)).toBe('the first message of the target is not a ServerHello');
+  });
+
+  test('reads the second ClientHello behind the ChangeCipherSpec record a client may send first', async () => {
+    const again = await captureClientHello('app.test');
+    expect(readSecondClientHello(again)).toMatchObject({ kind: 'hello', serverName: 'app.test' });
+    expect(readSecondClientHello(Buffer.concat([Buffer.from(CHANGE_CIPHER_SPEC), again]))).toEqual({
+      kind: 'hello',
+      serverName: 'app.test',
+      length: again.length + 6,
+    });
+    expect(
+      readSecondClientHello(
+        Buffer.concat([Buffer.from(CHANGE_CIPHER_SPEC), Buffer.from(CHANGE_CIPHER_SPEC), again]),
+      ),
+    ).toEqual({ kind: 'refused', reason: 'the tunnel does not start with a TLS handshake' });
   });
 });
