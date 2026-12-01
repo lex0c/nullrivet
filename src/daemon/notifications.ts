@@ -4,7 +4,7 @@ import { redactText, type Secret } from '../sandbox/redaction.ts';
 import type { FindingSeverity } from '../tools/report-finding.ts';
 import type { DaemonConfig, NotificationType } from './config.ts';
 import { type Batch, severityRank } from './events.ts';
-import type { SessionRecord } from './session.ts';
+import { type SessionRecord, sessionFailed } from './session.ts';
 import type { OutputRecord } from './supervisor.ts';
 
 // What the daemon tells its channels. Every field but the title is a fact of the runtime; the
@@ -239,11 +239,7 @@ export const notificationsOf = (
           : digest(['finding', session.rule, finding.category, titleKey(finding.title), ...keys]),
     });
   }
-  // A session cancelled was stopped by the daemon, as at a drain or at the end of its window.
-  if (
-    session.reason === 'error' ||
-    (session.failure !== undefined && session.failure !== 'cancelled')
-  ) {
+  if (sessionFailed(session)) {
     const how = session.failure === undefined ? 'ended with an error' : FAILURES[session.failure];
     const ended =
       session.exit !== null

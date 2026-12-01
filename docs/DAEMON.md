@@ -451,13 +451,17 @@ loginctl enable-linger "$USER"
 - The daemon reads `~/.config/nullrivet/daemon.json`, and its environment from
   `~/.config/nullrivet/daemon.env`. The configuration names a socket under the user's runtime
   directory, as `/run/user/1000/nullrivet/daemon.sock`, written to by the shims.
-- `Restart=on-failure` starts it again after a failure, at most three times in ten minutes
-  (`StartLimitBurst=3`), since each start begins the hourly budget again; an invalid configuration,
-  exit code 2, is not started again. On a failure, `nullrivet-daemon-failed.service` sends a
+- `Restart=on-failure` starts it again after a failure, at most three times in an hour
+  (`StartLimitIntervalSec=3600`, `StartLimitBurst=3`): each start begins the hourly budget again, so
+  a daemon that keeps failing, however slowly, spends three budgets an hour at most. An invalid
+  configuration, exit code 2, is not started again. `daemon.env` is required, empty if nothing is
+  to be in it. On a failure, `nullrivet-daemon-failed.service` sends a
   message with `curl`, whose `~/.config/nullrivet/failed.curl` holds where to and with which
   credential, so that no credential is part of a command line.
 - `systemctl --user stop nullrivet-daemon` drains: the sessions end by their own steps, and the
-  daemon exits with 0. A daemon killed outright is started again, and the unit's cgroup ends its
+  daemon exits with 0. A drain past its 60 seconds kills the sessions left and exits with 1, which
+  the failure unit reports: a session was killed, and an offensive one's evidence log may be
+  incomplete. A daemon killed outright is started again, and the unit's cgroup ends its
   sessions with it; the new daemon removes the socket the old one left.
 
 ### Running it
@@ -477,6 +481,10 @@ loginctl enable-linger "$USER"
 - A failure to write the records, such as a full disk, can leave the records file's last line cut
   short where the write stopped: a program that reads the file skips a last line that is not JSON.
 
+- The channels' credentials and the providers' keys go in the daemon's environment, as an
+  `EnvironmentFile=` of the unit in the user's home, with mode 0600 and outside every rule's
+  project. The daemon gives a task its own provider's key only, and never a channel's credential.
+
 ### Long runs
 
 `scripts/daemon-soak.ts` runs the daemon for a time against a local stand-in for a model, with
@@ -488,6 +496,3 @@ bookkeeping over hours or days:
 ```sh
 bun scripts/daemon-soak.ts --minutes 1440 --rate 0.5 --sample 60 > soak.csv
 ```
-- The channels' credentials and the providers' keys go in the daemon's environment, as an
-  `EnvironmentFile=` of the unit in the user's home, with mode 0600 and outside every rule's
-  project. The daemon gives a task its own provider's key only, and never a channel's credential.

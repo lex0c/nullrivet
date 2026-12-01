@@ -507,9 +507,11 @@ describe('Supervisor statistics', () => {
     const outcomes: Partial<SessionRecord>[] = [
       { failure: 'cancelled', reason: 'aborted' },
       { reason: 'error' },
+      // Cancelled once its task had ended with an error: it failed, as its notification says.
+      { failure: 'cancelled', reason: 'error' },
     ];
     const supervisor = new Supervisor({
-      config: config([rule()], { concurrency: 2 }),
+      config: config([rule()], { concurrency: 3 }),
       now: () => 0,
       write: () => {},
       start: (batch) => ({
@@ -538,9 +540,8 @@ describe('Supervisor statistics', () => {
         } as SessionRecord),
       }),
     });
-    supervisor.event(line());
-    supervisor.event(line());
+    for (let index = 0; index < 3; index += 1) supervisor.event(line());
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(supervisor.stats()).toMatchObject({ sessions: { started: 2, failed: 1, cancelled: 1 } });
+    expect(supervisor.stats()).toMatchObject({ sessions: { started: 3, failed: 2, cancelled: 1 } });
   });
 });

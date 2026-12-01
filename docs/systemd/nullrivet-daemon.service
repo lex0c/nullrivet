@@ -11,8 +11,9 @@
 
 [Unit]
 Description=nullrivet daemon
-# Restarts in a row are bounded: each one starts the hourly budget again.
-StartLimitIntervalSec=600
+# Each start begins the hourly budget again: three starts in an hour at most bound the spending of
+# a daemon that keeps failing to three budgets an hour, however slowly it fails.
+StartLimitIntervalSec=3600
 StartLimitBurst=3
 # The daemon cannot tell of its own death.
 OnFailure=nullrivet-daemon-failed.service
@@ -20,7 +21,8 @@ OnFailure=nullrivet-daemon-failed.service
 [Service]
 Type=exec
 ExecStart=%h/.local/bin/nullrivet --daemon %h/.config/nullrivet/daemon.json
-# The providers' keys and the channels' credentials, mode 0600, outside every rule's project.
+# The providers' keys and the channels' credentials, mode 0600, outside every rule's project. It
+# is required, empty if nothing is to be in it: a file of keys that is missing fails the start.
 EnvironmentFile=%h/.config/nullrivet/daemon.env
 # SIGTERM to the daemon alone, which ends its sessions by their own steps; once TimeoutStopSec has
 # passed, the whole cgroup is killed. The daemon's longest end takes 91 seconds.

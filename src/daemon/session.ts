@@ -75,6 +75,12 @@ export interface SessionRecord {
   stderr?: string;
 }
 
+// Whether a session failed: its task ended with an error, or the daemon saw it fail. A session
+// the daemon cancelled, which it does at a drain only, did not, unless its task had ended with an
+// error already. The statistics and the notifications count by this alone.
+export const sessionFailed = (record: Pick<SessionRecord, 'reason' | 'failure'>): boolean =>
+  record.reason === 'error' || (record.failure !== undefined && record.failure !== 'cancelled');
+
 export const sessionTokens = (record: Pick<SessionRecord, 'tokens'>): number =>
   record.tokens.input + record.tokens.output + record.tokens.cacheRead + record.tokens.cacheWrite;
 

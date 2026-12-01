@@ -8,7 +8,12 @@ import {
   parseEnvelope,
   RuleBatcher,
 } from './events.ts';
-import { type RunningSession, type SessionRecord, sessionTokens } from './session.ts';
+import {
+  type RunningSession,
+  type SessionRecord,
+  sessionFailed,
+  sessionTokens,
+} from './session.ts';
 
 export type OutputRecord = { type: string } & Record<string, unknown>;
 
@@ -246,9 +251,8 @@ export class Supervisor {
       // reserved: what it spent unseen is not given back.
       const spent = sessionTokens(record);
       settle(record.accounting === 'complete' ? spent : Math.max(spent, batch.rule.maxTokens));
-      // A session the daemon cancelled, at a drain or at the end of its window, did not fail.
-      if (record.failure === 'cancelled') this.totals.cancelled += 1;
-      else if (record.failure !== undefined || record.reason === 'error') this.totals.failed += 1;
+      if (sessionFailed(record)) this.totals.failed += 1;
+      else if (record.failure === 'cancelled') this.totals.cancelled += 1;
       this.totals.findings += record.findings.length;
       this.deps.write(record as unknown as OutputRecord, batch);
       this.pump();

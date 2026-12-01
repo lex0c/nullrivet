@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { createConnection, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { type SessionRecord, sessionFailed } from '../src/daemon/session.ts';
 
 const option = (name: string, fallback: string): string => {
   const index = process.argv.indexOf(`--${name}`);
@@ -133,29 +134,57 @@ const daemon = Bun.spawn(
 );
 const stderr = new Response(daemon.stderr).text();
 
-// The processes under the daemon, by their parents.
-const descendants = (root: number): number[] => {
+// The daemon's processes: those under it by their parents, and those whose command line names the
+// soak's directory, as every session's does, which a process that outlived its parent keeps when
+// it is given another. Each is known by its pid and its start time, so that a pid used again by
+// another process is not taken for it.
+const tracked = new Map<number, string>();
+
+const scan = (root: number): { under: number; outside: number } => {
   const children = new Map<number, number[]>();
+  const started = new Map<number, string>();
+  const marked: number[] = [];
   for (const name of readdirSync('/proc')) {
     if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
     try {
-      const stat = readFileSync(`/proc/${name}/stat`, 'utf8');
-      const parent = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
-      children.set(parent, [...(children.get(parent) ?? []), Number(name)]);
+      const fields = readFileSync(`/proc/${name}/stat`, 'utf8');
+      const after = fields.slice(fields.lastIndexOf(')') + 2).split(' ');
+      const parent = Number(after[1]);
+      children.set(parent, [...(children.get(parent) ?? []), pid]);
+      started.set(pid, after[19] ?? '');
+      if (readFileSync(`/proc/${name}/cmdline`, 'utf8').includes(base)) marked.push(pid);
     } catch {
       // Ended while it was read.
     }
   }
-  const found: number[] = [];
+  const under = new Set<number>();
   const pending = [root];
   while (pending.length > 0) {
     for (const child of children.get(pending.pop() as number) ?? []) {
-      found.push(child);
+      under.add(child);
       pending.push(child);
     }
   }
-  return found;
+  for (const pid of [...under, ...marked]) {
+    if (pid !== root) tracked.set(pid, started.get(pid) ?? '');
+  }
+  return {
+    under: under.size,
+    outside: marked.filter((pid) => pid !== root && !under.has(pid)).length,
+  };
 };
+
+// The tracked processes still alive, each the same process as was seen.
+const alive = (): number[] =>
+  [...tracked].flatMap(([pid, start]) => {
+    try {
+      const fields = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return fields.slice(fields.lastIndexOf(')') + 2).split(' ')[19] === start ? [pid] : [];
+    } catch {
+      return [];
+    }
+  });
 
 const field = (status: string, name: string): number =>
   Number(new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(status)?.[1] ?? Number.NaN);
@@ -163,9 +192,17 @@ const field = (status: string, name: string): number =>
 // Why sessions failed, by cause, with the first message and stderr of each cause.
 const failures = new Map<string, { count: number; example: string }>();
 
+const DROPPED = ['invalid', 'unrouted', 'queue', 'window', 'stopped', 'memory'];
+
 const counts = (): Record<string, number> => {
   failures.clear();
-  const found: Record<string, number> = { session: 0, failed: 0, findings: 0, dropped: 0 };
+  const found: Record<string, number> = {
+    session: 0,
+    failed: 0,
+    cancelled: 0,
+    findings: 0,
+    dropped: 0,
+  };
   let text = '';
   try {
     text = readFileSync(records, 'utf8');
@@ -174,10 +211,19 @@ const counts = (): Record<string, number> => {
   }
   for (const line of text.split('\n')) {
     if (line === '') continue;
-    const record = JSON.parse(line) as Record<string, unknown>;
+    // A line the daemon is writing as the file is read, or one a failed write cut short.
+    let record: Record<string, unknown>;
+    try {
+      record = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
     if (record.type === 'session') {
       found.session = (found.session ?? 0) + 1;
-      if (record.failure !== undefined || record.reason === 'error') {
+      if (record.failure === 'cancelled' && !sessionFailed(record as Partial<SessionRecord>)) {
+        found.cancelled = (found.cancelled ?? 0) + 1;
+      }
+      if (sessionFailed(record as Partial<SessionRecord>)) {
         found.failed = (found.failed ?? 0) + 1;
         const cause = String(record.failure ?? `reason ${record.reason}`);
         const known = failures.get(cause);
@@ -191,7 +237,8 @@ const counts = (): Record<string, number> => {
       found.findings = (found.findings ?? 0) + (record.findings as unknown[]).length;
     }
     if (record.type === 'events.dropped') {
-      for (const value of Object.values(record)) {
+      for (const name of DROPPED) {
+        const value = record[name];
         if (typeof value === 'number') found.dropped = (found.dropped ?? 0) + value;
       }
     }
@@ -215,9 +262,16 @@ const socketReady = await waitFor(() => {
     return false;
   }
 }, 30_000);
+const cleanUp = (): void => {
+  model.stop(true);
+  rmSync(socketDirectory, { recursive: true, force: true });
+  rmSync(base, { recursive: true, force: true });
+};
+
 if (!socketReady) {
   daemon.kill('SIGKILL');
   process.stderr.write(`the daemon did not open its socket:\n${await stderr}\n`);
+  cleanUp();
   process.exit(1);
 }
 
@@ -239,7 +293,7 @@ const writer = setInterval(() => {
 const samples: { rss: number; fds: number }[] = [];
 const started = Date.now();
 process.stdout.write(
-  'elapsed_s,rss_kib,fds,threads,descendants,events_sent,sessions,failed,findings,dropped\n',
+  'elapsed_s,rss_kib,fds,threads,descendants,outside,events_sent,sessions,failed,findings,dropped\n',
 );
 const sample = (): void => {
   const pid = daemon.pid;
@@ -254,8 +308,10 @@ const sample = (): void => {
   const rss = field(status, 'VmRSS');
   samples.push({ rss, fds });
   const seen = counts();
+  const processes = scan(pid);
+  // `outside`: processes of the daemon no longer under it, which a leak would make grow.
   process.stdout.write(
-    `${Math.round((Date.now() - started) / 1000)},${rss},${fds},${field(status, 'Threads')},${descendants(pid).length},${sent},${seen.session},${seen.failed},${seen.findings},${seen.dropped}\n`,
+    `${Math.round((Date.now() - started) / 1000)},${rss},${fds},${field(status, 'Threads')},${processes.under},${processes.outside},${sent},${seen.session},${seen.failed},${seen.findings},${seen.dropped}\n`,
   );
 };
 sample();
@@ -267,7 +323,7 @@ producer.end();
 
 const problems: string[] = [];
 if (daemon.exitCode !== null) problems.push(`the daemon ended by itself, with ${daemon.exitCode}`);
-const under = descendants(daemon.pid);
+scan(daemon.pid);
 daemon.kill('SIGTERM');
 const code = await Promise.race([daemon.exited, Bun.sleep(150_000).then(() => null)]);
 if (code === null) {
@@ -276,19 +332,13 @@ if (code === null) {
 } else if (code !== 0) {
   problems.push(`the daemon exited with ${code}`);
 }
-// Its sessions end with it; a process of it still alive a few seconds later was left behind.
+// Its sessions end with it; a process of it still alive a few seconds later was left behind,
+// whoever its parent is by then. A last scan finds those started during the drain.
 await Bun.sleep(5_000);
-const left = under.filter((pid) => {
-  try {
-    readFileSync(`/proc/${pid}/stat`);
-    return true;
-  } catch {
-    return false;
-  }
-});
+scan(daemon.pid);
+const left = alive();
 if (left.length > 0) problems.push(`processes of the daemon left: ${left.join(', ')}`);
 if (readdirSync(socketDirectory).includes('daemon.sock')) problems.push('the socket was left');
-model.stop(true);
 
 const tenth = Math.max(1, Math.floor(samples.length / 10));
 const mean = (values: number[]): number =>
@@ -298,7 +348,7 @@ const last = samples.slice(-tenth);
 const seen = counts();
 process.stdout.write(
   [
-    `# ${minutes} min, ${sent} events, ${seen.session} sessions (${seen.failed} failed), ${seen.findings} findings, ${seen.dropped} events dropped`,
+    `# ${minutes} min, ${sent} events, ${seen.session} sessions (${seen.failed} failed, ${seen.cancelled} cancelled at the end), ${seen.findings} findings, ${seen.dropped} events dropped`,
     `# rss KiB: first tenth ${mean(first.map((s) => s.rss))}, last tenth ${mean(last.map((s) => s.rss))}, max ${Math.max(...samples.map((s) => s.rss))}`,
     `# fds: first tenth ${mean(first.map((s) => s.fds))}, last tenth ${mean(last.map((s) => s.fds))}, max ${Math.max(...samples.map((s) => s.fds))}`,
     ...[...failures].map(
@@ -309,6 +359,5 @@ process.stdout.write(
   ].join('\n'),
 );
 if (problems.length > 0) process.stderr.write(`${await stderr}\n`);
-rmSync(socketDirectory, { recursive: true, force: true });
-rmSync(base, { recursive: true, force: true });
+cleanUp();
 process.exit(problems.length === 0 ? 0 : 1);
