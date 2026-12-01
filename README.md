@@ -317,12 +317,33 @@ profile, and the guest's kernel stands between the commands and the host's. It s
 tools of unknown origin. On distributions that keep the kernel readable by root alone, as Ubuntu
 does, make it readable or name another with `--vm-kernel`.
 
+A minimal engagement file, `acme.json`: the networks and host names in scope with their ports, a
+time window, and an evidence directory. `dir` is relative to the file.
+
+```json
+{
+  "name": "ACME external test",
+  "scope": { "allow": [
+    { "cidr": "203.0.113.0/28", "ports": [80, 443] },
+    { "host": "app.acme.example", "ports": [443] }
+  ] },
+  "window": { "from": "2026-11-20T09:00:00-03:00", "until": "2026-11-20T18:00:00-03:00" },
+  "evidence": { "dir": "./evidence" }
+}
+```
+
+Run a task against it, or open a session; `/scope refresh` resolves the names again, and the end of
+the session prints the evidence log's final hash. `--verify-evidence` checks a log afterwards,
+exit 0 when it is complete, 4 when consistent but incomplete, 1 when corrupted.
+
 ```sh
 nullrivet --sandbox security --engagement acme.json "scan the web server in scope"
 nullrivet --sandbox security --engagement acme.json --vm "analyze the sample in ./samples"
+nullrivet --verify-evidence ./evidence/<utc>-<pid>.jsonl --expected-hash <final-hash>
 ```
 
-Details and the engagement file: [docs/SANDBOX.md](docs/SANDBOX.md).
+The engagement file's fields and validation, and the evidence log's format and what it records, are
+in [docs/SANDBOX.md](docs/SANDBOX.md).
 
 ## Tools
 
