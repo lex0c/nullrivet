@@ -398,6 +398,8 @@ describe('output files', () => {
 });
 
 describe('directories left by a process that was killed', () => {
+  // The start time the directory is named by: where there is no /proc, 0, and the id alone decides.
+  const ownStart = processStart(process.pid) ?? '0';
   // A process id that ran and is gone.
   const gonePid = (): number => {
     const child = Bun.spawnSync(['true']);
@@ -411,7 +413,7 @@ describe('directories left by a process that was killed', () => {
   test('names its directory by its process, its id and its start time', () => {
     const { files } = store();
     expect(files.directory().split('/').at(-1)).toMatch(
-      new RegExp(`^nullrivet-${process.pid}-${processStart(process.pid)}-[A-Za-z0-9]{6}$`),
+      new RegExp(`^nullrivet-${process.pid}-${ownStart}-[A-Za-z0-9]{6}$`),
     );
   });
 
@@ -419,7 +421,7 @@ describe('directories left by a process that was killed', () => {
     const root = temp.create('left');
     const gone = join(root, `nullrivet-${gonePid()}-1234-AbCd12`);
     const recent = join(root, `nullrivet-${gonePid()}-1234-XyZ789`);
-    const live = join(root, `nullrivet-${process.pid}-${processStart(process.pid)}-Live00`);
+    const live = join(root, `nullrivet-${process.pid}-${ownStart}-Live00`);
     // Made before directories were named by their process: whose it is cannot be told.
     const legacy = join(root, 'nullrivet-Ab12Cd');
     for (const path of [gone, recent, live, legacy]) mkdirSync(path);

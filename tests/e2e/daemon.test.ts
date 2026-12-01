@@ -120,7 +120,8 @@ const startDaemon = (
 const events = (lines: Record<string, unknown>[]): string =>
   lines.map((line) => `${JSON.stringify(line)}\n`).join('');
 
-describe('--daemon --check', () => {
+// The daemon runs on Linux only; elsewhere it refuses to start, which the last block tests.
+describe.if(process.platform === 'linux')('--daemon --check', () => {
   test('says a configuration is valid, and names the item of one that is not', async () => {
     const { config, home } = setUp();
     const valid = await startDaemon([config, '--check'], home, '').finished;
@@ -133,7 +134,7 @@ describe('--daemon --check', () => {
   }, 30_000);
 });
 
-describe('--daemon input', () => {
+describe.if(process.platform === 'linux')('--daemon input', () => {
   test('takes a last event without its line break, and counts what no rule takes', async () => {
     const { config, home } = setUp();
     const input = `${JSON.stringify({ source: 'other', data: 1 })}\n${JSON.stringify({ source: 'other', data: 2 })}`;
@@ -337,7 +338,7 @@ const channelsOf = (urls: { siem: string; phone: string; tg: string; gone: strin
   { id: 'gone', type: 'webhook', url: urls.gone, secretEnv: 'SIEM_HMAC' },
 ];
 
-describe('--daemon --test-notifications', () => {
+describe.if(process.platform === 'linux')('--daemon --test-notifications', () => {
   test('sends a test notification to each channel, and fails when one was not delivered', async () => {
     const siem = receiver();
     const phone = receiver();
@@ -477,7 +478,7 @@ const waitFor = async (done: () => boolean, ms = 30_000): Promise<void> => {
   }
 };
 
-describe('--daemon without an input', () => {
+describe.if(process.platform === 'linux')('--daemon without an input', () => {
   test('refuses to start with stdin at /dev/null and neither a socket nor a periodic rule', async () => {
     const { config, home } = setUp();
     const { code, stderr } = await startDaemon([config], home, null).finished;
@@ -486,7 +487,7 @@ describe('--daemon without an input', () => {
   }, 30_000);
 });
 
-describe('--daemon inputs', () => {
+describe.if(process.platform === 'linux')('--daemon inputs', () => {
   const started = async (base: string) => {
     const recordsFile = join(base, 'records.jsonl');
     await waitFor(
@@ -661,3 +662,12 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun)(
     }, 60_000);
   },
 );
+
+describe.if(process.platform !== 'linux')('--daemon off Linux', () => {
+  test('refuses to start, saying why', async () => {
+    const { config, home } = setUp();
+    const { code, stderr } = await startDaemon([config, '--check'], home, '').finished;
+    expect(code).toBe(2);
+    expect(stderr).toContain('the daemon runs on Linux only');
+  }, 30_000);
+});

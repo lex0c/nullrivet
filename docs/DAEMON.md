@@ -70,10 +70,11 @@ it was delivered.
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
 | `1` | The socket could not be opened, failed, or could not be removed at the end, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, or a second signal ended them at once. With `--test-notifications`, a channel did not take its test notification. |
-| `2` | Invalid usage or configuration, or no input: stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule. |
+| `2` | Invalid usage or configuration, a system other than Linux, or no input: stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule. |
 
-The daemon refuses to run as root: the sandboxes need an unprivileged user, and a daemon of root
-would hold every file of the host.
+The daemon runs on Linux only, where its tasks' sandboxes do, and refuses to start elsewhere. It
+refuses to run as root: the sandboxes need an unprivileged user, and a daemon of root would hold
+every file of the host.
 
 ## Sessions
 

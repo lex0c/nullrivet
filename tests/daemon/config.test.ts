@@ -51,7 +51,9 @@ const refusal = async (config: unknown, raw?: string): Promise<string> => {
   return loaded.ok ? 'accepted' : loaded.error.slice(loaded.error.indexOf(': ') + 2);
 };
 
-describe('loadConfig', () => {
+// The daemon runs on Linux only: its configuration is checked against what a sandbox would
+// expose, which reads the mount table.
+describe.if(process.platform === 'linux')('loadConfig', () => {
   test('reads a configuration, with the defaults of what it leaves out', async () => {
     const { path, project } = setUp(valid([rule()], { output: './results.jsonl' }));
     const loaded = await loadConfig(path);
@@ -240,7 +242,7 @@ describe('loadConfig', () => {
   });
 });
 
-describe('loadConfig notifications', () => {
+describe.if(process.platform === 'linux')('loadConfig notifications', () => {
   const env = {
     SIEM_HMAC: 'k'.repeat(32),
     NTFY_TOKEN: 'tk_phone_token',
@@ -405,7 +407,7 @@ describe('loadConfig notifications', () => {
   });
 });
 
-describe('loadConfig inputs', () => {
+describe.if(process.platform === 'linux')('loadConfig inputs', () => {
   test('reads a socket and a periodic rule', async () => {
     const { dir, path } = setUp(null, '{}');
     writeFileSync(

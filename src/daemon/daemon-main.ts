@@ -68,6 +68,14 @@ const run = async (args: readonly string[]): Promise<number> => {
     process.stderr.write(`${USAGE}\n`);
     return EXIT.usage;
   }
+  // Every rule runs in a preset, and every preset in a sandbox, which needs Linux; so does the check
+  // of what a sandbox would expose, which reads the mount table.
+  if (process.platform !== 'linux') {
+    process.stderr.write(
+      'error: the daemon runs on Linux only: its tasks run in sandboxes, which need Linux, where they use Bubblewrap\n',
+    );
+    return EXIT.usage;
+  }
   // The sandboxes need an unprivileged user, and a daemon of root would hold every file of the host.
   if (process.getuid?.() === 0) {
     process.stderr.write(
