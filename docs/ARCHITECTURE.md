@@ -153,11 +153,15 @@ before the provider began to answer, on an HTTP error or a refused connection, i
 limit is a budget held on estimates and reports: a request can be counted above the estimate that
 let it start. Before each request:
 
-- The request is made as it is when its estimated cost (the prompt's estimate and the output limit)
-  leaves room for a last request after it: the prompt it leaves, its own answer and a report of
-  4,096 tokens at most. The tool results of the step are not known yet; the next request's check
-  counts them.
-- Otherwise it becomes the last step, as at the step limit: it gets the final step note and, in an
+- The request is made when its estimated cost (the prompt's estimate and its answer's room) leaves
+  room for a last request after it: the prompt it leaves, which grows by its answer, and a report
+  of 4,096 tokens at most. Its answer gets the most that leaves that room, up to the output limit,
+  and never less than 8,192 tokens (or the output limit, when it is smaller): reserving the whole
+  output limit twice would let a limit below twice that size allow no step that works, while
+  models that reason need part of the answer's room before they answer. An answer cut at the room
+  the token limit gave it ends the turn at the token limit. The tool results of the step are not
+  known yet; the next request's check counts them.
+- When that room falls below the floor, it becomes the last step, as at the step limit: it gets the final step note and, in an
   unattended task, only `report_finding`, whose prompt, with fewer tools, is the one measured. Its
   answer takes what remains, up to the output limit,
   since a model that reasons spends part of it before the report; an answer cut there ends the

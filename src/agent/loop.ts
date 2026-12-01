@@ -76,14 +76,19 @@ export interface LoopLimits {
   lastStepTools?: readonly string[];
   // Tokens the turn may spend: what the provider reports of every request, prompt, cache and
   // answer, summaries and requests that failed part-way included. No request starts unless its
-  // estimate fits; a step that would leave no room for a last one becomes the last, its answer
-  // taking what remains, and when not even that fits the turn ends at the limit without another
-  // request.
+  // estimate fits. A step's answer is given the room that leaves a last request after it, down to
+  // STEP_OUTPUT_FLOOR_TOKENS; below that the step becomes the last, its answer taking what
+  // remains, and when not even that fits the turn ends at the limit without another request.
   maxTokens?: number;
 }
 
 // The report a last request is planned to hold: the room a step keeps for one after it.
 export const REPORT_OUTPUT_TOKENS = 4_096;
+
+// The least answer a step that is not the last gets under a token limit, when the limit leaves it
+// less than the output limit. Models that reason spend part of the answer's room before they
+// answer, so a smaller one would end most steps cut at their output limit.
+export const STEP_OUTPUT_FLOOR_TOKENS = 8_192;
 
 export interface TurnDependencies {
   provider: Provider;
@@ -593,21 +598,33 @@ export const runTurn = async (
     // apart from the others.
     const lastShape =
       limits.lastStepTools === undefined ? shape : promptShape(deps, new Set(limits.lastStepTools));
+    // Set when the token limit gave this step's answer less than the output limit.
+    let answerHeldByTokens = false;
     if (limits.maxTokens !== undefined) {
       const remaining = limits.maxTokens - spent;
       const report = Math.min(REPORT_OUTPUT_TOKENS, maxTokens);
-      // This request, then a last one on the conversation it leaves: its prompt, this answer and
-      // the report. Tool results are not known yet; the next step counts them.
-      if (
-        steps < maxSteps &&
-        conversation.estimateTokens(shape) +
-          maxTokens +
-          (conversation.estimateTokens(lastShape) + maxTokens + report) >
-          remaining
-      ) {
-        maxSteps = steps;
-        lastStepSetBy ??= 'tokens';
-        addFinalStepNote();
+      if (steps < maxSteps) {
+        // This request, then a last one on the conversation it leaves: its prompt, which grows
+        // by this answer, and the report. The answer gets the most that leaves room for both,
+        // not the whole output limit, so a limit the output limit would fill twice still allows
+        // steps that work. Tool results are not known yet; the next step counts them.
+        const room = Math.floor(
+          (remaining -
+            conversation.estimateTokens(shape) -
+            conversation.estimateTokens(lastShape) -
+            report) /
+            2,
+        );
+        if (room >= Math.min(STEP_OUTPUT_FLOOR_TOKENS, maxTokens)) {
+          if (room < maxTokens) {
+            maxTokens = room;
+            answerHeldByTokens = true;
+          }
+        } else {
+          maxSteps = steps;
+          lastStepSetBy ??= 'tokens';
+          addFinalStepNote();
+        }
       }
       // The last step's answer takes what remains, up to the output limit: a model that reasons
       // spends part of it before the report.
@@ -762,6 +779,15 @@ export const runTurn = async (
       if (collected.stop_reason === 'max_tokens') {
         // The answer of a last step set by the token limit is cut by that limit's room.
         if (steps === maxSteps && lastStepSetBy === 'tokens') return atLastStep();
+        // An answer the token limit gave less than the output limit is cut by the token limit:
+        // raising the output limit would not have helped.
+        if (answerHeldByTokens) {
+          return end(
+            'budget',
+            `the response reached the room the token limit of ${limits.maxTokens} left it`,
+            'tokens',
+          );
+        }
         return end('budget', 'the response reached the output token limit', 'output');
       }
       if (steps === maxSteps && limits.lastStepEndsAtLimit === true) return atLastStep();

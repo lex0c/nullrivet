@@ -507,6 +507,57 @@ describe('runTurn', () => {
       expect(fewer.key).not.toBe(all.key);
     });
 
+    test('gives a step the room that leaves a last request after it, not the whole output limit', async () => {
+      const h = harness([toolTurn([{ id: 't1', name: 'read_file', args: {} }]), textTurn('done')]);
+      h.deps.limits = {
+        ...h.deps.limits,
+        maxOutputTokens: 16_000,
+        maxTokens: 30_000,
+        finalStepNote: 'last step',
+      };
+      const result = await runTurn('go', h.deps);
+      // Twice the output limit and a report would not fit in 30,000; half of what remains does.
+      const first = h.provider.calls[0]?.req.max_tokens ?? 0;
+      expect(first).toBeGreaterThanOrEqual(8_192);
+      expect(first).toBeLessThan(16_000);
+      expect(JSON.stringify(h.provider.calls[0]?.req.messages)).not.toContain('last step');
+      expect(h.provider.calls).toHaveLength(2);
+      expect(result.reason).toBe('done');
+    });
+
+    test('makes the step the last when that room falls below the floor', async () => {
+      const h = harness([textTurn('report')]);
+      h.deps.limits = {
+        ...h.deps.limits,
+        maxOutputTokens: 16_000,
+        maxTokens: 20_000,
+        finalStepNote: 'last step',
+        lastStepEndsAtLimit: true,
+      };
+      const result = await runTurn('go', h.deps);
+      expect(JSON.stringify(h.provider.calls[0]?.req.messages.at(-1))).toContain('last step');
+      // The last step takes what remains, which the output limit bounds here.
+      expect(h.provider.calls[0]?.req.max_tokens).toBe(16_000);
+      expect(result).toMatchObject({ reason: 'budget', limit: 'tokens' });
+    });
+
+    test('ends at the token limit an answer cut by the room that limit gave it', async () => {
+      const cut: StreamEvent[] = [
+        { kind: 'start', message_id: 'm' },
+        { kind: 'text_delta', text: 'a long answer' },
+        { kind: 'stop', reason: 'max_tokens' },
+      ];
+      const h = harness([cut]);
+      h.deps.limits = { ...h.deps.limits, maxOutputTokens: 16_000, maxTokens: 30_000 };
+      const result = await runTurn('go', h.deps);
+      expect(result).toMatchObject({ reason: 'budget', limit: 'tokens' });
+      expect(result.message).toBe('the response reached the room the token limit of 30000 left it');
+      // An answer cut at the output limit itself is the output limit's.
+      const plain = harness([cut]);
+      plain.deps.limits = { ...plain.deps.limits, maxOutputTokens: 16_000, maxTokens: 500_000 };
+      expect(await runTurn('go', plain.deps)).toMatchObject({ reason: 'budget', limit: 'output' });
+    });
+
     test('holds the answer of a last step set by the step limit to what remains', async () => {
       const h = harness([textTurn('report')], { maxSteps: 1 });
       h.deps.limits = { ...h.deps.limits, maxOutputTokens: 4_000, maxTokens: 3_000 };
