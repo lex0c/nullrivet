@@ -240,3 +240,164 @@ describe('loadConfig', () => {
     expect(loaded.ok ? 'accepted' : loaded.error).toContain('holds the configuration');
   });
 });
+
+describe('loadConfig notifications', () => {
+  const env = {
+    SIEM_HMAC: 'k'.repeat(32),
+    NTFY_TOKEN: 'tk_phone_token',
+    TELEGRAM_BOT_TOKEN: '123456:telegram-bot-token',
+  };
+  const channels = [
+    { id: 'siem', type: 'webhook', url: 'https://siem.example/in', secretEnv: 'SIEM_HMAC' },
+    { id: 'phone', type: 'ntfy', url: 'https://ntfy.example/base/sec', tokenEnv: 'NTFY_TOKEN' },
+    { id: 'tg', type: 'telegram', tokenEnv: 'TELEGRAM_BOT_TOKEN', chat: '-100123' },
+  ];
+  const routes = [
+    { events: ['finding'], minSeverity: 'high', channels: ['siem', 'phone', 'tg'] },
+  ] as const;
+  const load = async (
+    notifications: unknown,
+    rules: unknown[] = [rule()],
+    given: Record<string, string> = env,
+  ) => loadConfig(setUp(valid(rules, { notifications })).path, given);
+  const refused = async (notifications: unknown, given: Record<string, string> = env) => {
+    const loaded = await load(notifications, [rule()], given);
+    return loaded.ok ? 'accepted' : loaded.error.slice(loaded.error.indexOf(': ') + 2);
+  };
+
+  test('reads channels and routes, with the credentials their variables hold', async () => {
+    const loaded = await load({ channels, routes }, [rule({ maxSeverity: 'medium' })]);
+    expect(loaded.ok ? 'accepted' : loaded.error).toBe('accepted');
+    if (!loaded.ok) return;
+    expect(loaded.value.rules[0]?.maxSeverity).toBe('medium');
+    expect(loaded.value.notifications).toEqual({
+      channels: [
+        {
+          id: 'siem',
+          type: 'webhook',
+          url: 'https://siem.example/in',
+          secret: env.SIEM_HMAC,
+          perMinute: 10,
+        },
+        // The topic is posted in the body, to the server.
+        {
+          id: 'phone',
+          type: 'ntfy',
+          url: 'https://ntfy.example/base/',
+          topic: 'sec',
+          secret: env.NTFY_TOKEN,
+          perMinute: 10,
+        },
+        {
+          id: 'tg',
+          type: 'telegram',
+          url: 'https://api.telegram.org/',
+          secret: env.TELEGRAM_BOT_TOKEN,
+          chat: '-100123',
+          perMinute: 10,
+        },
+      ],
+      routes: [{ events: ['finding'], minSeverity: 'high', channels: ['siem', 'phone', 'tg'] }],
+    });
+  });
+
+  test('refuses a channel it cannot reach safely or without its credential, naming the item', async () => {
+    const cases: [unknown, string][] = [
+      [
+        [{ ...channels[0], url: 'http://siem.example/in' }],
+        'notifications.channels[0].url: must be an https:// URL, or an http:// one of this host',
+      ],
+      [
+        [{ ...channels[0], url: 'https://user:pass@siem.example/in' }],
+        'notifications.channels[0].url: must not hold a user or a password',
+      ],
+      [
+        [{ ...channels[0], secretEnv: undefined }],
+        'notifications.channels[0].secretEnv: is required',
+      ],
+      [
+        [{ ...channels[0], secretEnv: 'UNSET_VARIABLE' }],
+        'notifications.channels[0].secretEnv: the variable UNSET_VARIABLE is not set',
+      ],
+      [
+        [{ ...channels[0], secretEnv: 'NTFY_TOKEN' }],
+        'notifications.channels[0].secretEnv: must name a key of at least 16 characters',
+      ],
+      // A variable the daemon gives its tasks would take the credential to them.
+      [
+        [{ ...channels[1], tokenEnv: 'NULLRIVET_OLLAMA_TOKEN' }],
+        'notifications.channels[0].tokenEnv: names NULLRIVET_OLLAMA_TOKEN, which the daemon gives its tasks',
+      ],
+      [[{ ...channels[1], tokenEnv: 'ANTHROPIC_API_KEY' }], 'which the daemon gives its tasks'],
+      [
+        [{ ...channels[1], url: 'https://ntfy.example/' }],
+        'notifications.channels[0].url: must end with its topic',
+      ],
+      [
+        [{ ...channels[1], chat: '-1' }],
+        'notifications.channels[0].chat: is not a field of a ntfy channel',
+      ],
+      [[{ ...channels[2], chat: 'everyone' }], 'notifications.channels[0].chat: must be a chat id'],
+      [
+        [{ ...channels[2], tokenEnv: 'NTFY_TOKEN' }],
+        'notifications.channels[0].tokenEnv: must name a bot token',
+      ],
+      [
+        [{ ...channels[2], type: 'slack' }],
+        'notifications.channels[0].type: must be webhook, ntfy or telegram',
+      ],
+      [[channels[0], channels[0]], 'notifications.channels[1].id: repeats siem'],
+    ];
+    for (const [given, expected] of cases) {
+      const routed = { channels: given, routes: [{ events: ['finding'], channels: ['siem'] }] };
+      expect(await refused(routed)).toContain(expected);
+    }
+    // The value of a variable is never part of an error.
+    const short = await refused(
+      { channels: [{ ...channels[0], secretEnv: 'NTFY_TOKEN' }], routes },
+      env,
+    );
+    expect(short).not.toContain(env.NTFY_TOKEN);
+  });
+
+  test('takes HTTP to this host, for a receiver beside the daemon', async () => {
+    const local = [{ ...channels[0], url: 'http://127.0.0.1:8080/in' }];
+    expect(
+      await refused({ channels: local, routes: [{ events: ['finding'], channels: ['siem'] }] }),
+    ).toBe('accepted');
+  });
+
+  test('refuses an HTTP channel of this host the proxy would take, unless NO_PROXY names it', async () => {
+    const local = {
+      channels: [{ ...channels[0], url: 'http://127.0.0.1:8080/in' }],
+      routes: [{ events: ['finding'], channels: ['siem'] }],
+    };
+    const proxied = { ...env, HTTP_PROXY: 'http://proxy.example:3128' };
+    expect(await refused(local, proxied)).toContain(
+      'notifications.channels[0].url: goes through HTTP_PROXY in clear; add 127.0.0.1 to NO_PROXY',
+    );
+    expect(await refused(local, { ...proxied, NO_PROXY: 'localhost, 127.0.0.1' })).toBe('accepted');
+    // HTTPS goes through the proxy as a tunnel, its content unread.
+    expect(await refused({ channels, routes }, proxied)).toBe('accepted');
+  });
+
+  test('refuses a route to a channel it does not have, or of a failed notification', async () => {
+    expect(
+      await refused({ channels, routes: [{ events: ['finding'], channels: ['pager'] }] }),
+    ).toContain('notifications.routes[0].channels[0]: must be the id of a channel');
+    expect(
+      await refused({ channels, routes: [{ events: ['notification.failed'], channels: ['tg'] }] }),
+    ).toContain('notifications.routes[0].events[0]: is never routed');
+    expect(
+      await refused({
+        channels,
+        routes: [{ events: ['finding'], minSeverity: 'urgent', channels: ['tg'] }],
+      }),
+    ).toContain(
+      'notifications.routes[0].minSeverity: must be one of info, low, medium, high, critical',
+    );
+    expect(await refused({ channels, routes: [] })).toContain(
+      'notifications.routes: must list 1 to 64 routes',
+    );
+  });
+});

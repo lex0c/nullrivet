@@ -15,6 +15,8 @@ import { readEngagement, repeatedKey } from '../sandbox/engagement.ts';
 import { sha256 } from '../sandbox/evidence.ts';
 import { isWithinDirectory } from '../tools/paths.ts';
 import { isUnattendedPreset, type UnattendedPreset } from '../tools/policy.ts';
+import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
+import { passedToSomeTask } from './task-env.ts';
 
 // The daemon's configuration, validated whole before anything starts. A field it does not know,
 // a key repeated in one object, a wrong type or a value out of its range is refused, and the error
@@ -45,6 +47,47 @@ export interface DaemonRule {
   // `sha256` the hash of the file's bytes as validated, which each session's file must still have.
   engagement?: { path: string; from: Date; until: Date; evidence?: string; sha256: string };
   vm: boolean;
+  // The highest severity the rule's findings are routed as: the model read events anyone may have
+  // written, and this bounds the channels such events can reach.
+  maxSeverity?: FindingSeverity;
+}
+
+// What the daemon can notify of. A failed notification is not among them: it goes to the records
+// only, so that a failing channel does not notify of itself.
+export const NOTIFICATION_TYPES = [
+  'finding',
+  'session.failed',
+  'sandbox.failed',
+  'budget.exceeded',
+  'scope.expired',
+  'events.dropped',
+  'input.closed',
+  'daemon.started',
+  'daemon.stopping',
+] as const;
+
+export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
+
+export interface DaemonChannel {
+  id: string;
+  type: 'webhook' | 'ntfy' | 'telegram';
+  // Where its requests go: the webhook's URL, the ntfy server, or the Telegram Bot API server.
+  url: string;
+  // The ntfy topic, the last segment of the URL given.
+  topic?: string;
+  // The Telegram chat: its numeric id, or @ and a channel's name.
+  chat?: string;
+  // The value of the variable the channel names, read at the start: the webhook's HMAC key, the
+  // ntfy token or the Telegram bot token. It is never written and never given to a task.
+  secret?: string;
+  // Notifications sent in a minute; past it they are told as one message at the minute's end.
+  perMinute: number;
+}
+
+export interface DaemonRoute {
+  events: NotificationType[];
+  minSeverity?: FindingSeverity;
+  channels: string[];
 }
 
 export interface DaemonConfig {
@@ -57,12 +100,27 @@ export interface DaemonConfig {
   // Where each session's record is appended, besides stdout.
   output?: string;
   rules: DaemonRule[];
+  notifications?: { channels: DaemonChannel[]; routes: DaemonRoute[] };
 }
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_RULES = 100;
+const MAX_CHANNELS = 16;
+const MAX_ROUTES = 64;
+const MAX_URL_CHARS = 2048;
+const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+// A credential goes in a header or in a URL's path: printable characters, without spaces.
+const CREDENTIAL = /^[\x21-\x7e]+$/;
+// Shorter keys can be guessed, and with one a receiver would take forged notifications.
+const MIN_HMAC_KEY_CHARS = 16;
+const TELEGRAM_API = 'https://api.telegram.org/';
+const NTFY_TOPIC = /^[-_A-Za-z0-9]{1,64}$/;
+const TELEGRAM_CHAT = /^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$/;
+// The bot token goes in the path of the request's URL, where a slash, a question mark or a hash
+// would change where it goes.
+const TELEGRAM_TOKEN = /^[0-9]{1,20}:[A-Za-z0-9_-]{1,128}$/;
 const MAX_OBJECTIVE_CHARS = 16 * 1024;
 const ID = /^[a-z0-9-]{1,64}$/;
 export const SOURCE = /^[a-z0-9._-]{1,64}$/;
@@ -238,6 +296,7 @@ const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonR
     'engagement',
     'environment',
     'vm',
+    'maxSeverity',
   ]);
   const preset =
     typeof rule.preset === 'string' && isUnattendedPreset(rule.preset)
@@ -340,6 +399,238 @@ const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonR
     maxTokens: integer(rule.maxTokens, `${at}.maxTokens`, 1, Number.MAX_SAFE_INTEGER),
     ...(engagement === undefined ? {} : { engagement }),
     vm: rule.vm === true,
+    ...(rule.maxSeverity === undefined
+      ? {}
+      : { maxSeverity: severity(rule.maxSeverity, `${at}.maxSeverity`) }),
+  };
+};
+
+const severity = (value: unknown, at: string): FindingSeverity =>
+  (FINDING_SEVERITIES as readonly unknown[]).includes(value)
+    ? (value as FindingSeverity)
+    : fail(at, `must be one of ${FINDING_SEVERITIES.join(', ')}`);
+
+const PLAIN_PROXY_VARIABLES = ['HTTP_PROXY', 'http_proxy'];
+
+// Whether a request to `hostname` over HTTP goes through the proxy of the environment: the runtime
+// takes HTTP_PROXY for every http:// URL, this host's included, unless NO_PROXY names the host.
+const proxied = (hostname: string, env: Readonly<Record<string, string | undefined>>): boolean => {
+  if (!PLAIN_PROXY_VARIABLES.some((name) => (env[name] ?? '') !== '')) return false;
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const exempt = `${env.NO_PROXY ?? ''},${env.no_proxy ?? ''}`.split(',').map((entry) =>
+    entry
+      .trim()
+      .replace(/^\[|\]$/g, '')
+      .toLowerCase(),
+  );
+  return !exempt.includes(host);
+};
+
+const isLoopback = (hostname: string): boolean =>
+  hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(hostname);
+
+// A channel's URL. Its requests carry the notifications and the channel's credential, so it is
+// HTTPS, or HTTP to this host only. A user or password in it would be a credential in the
+// configuration: it belongs in the channel's variable.
+const channelUrl = (
+  value: unknown,
+  at: string,
+  env: Readonly<Record<string, string | undefined>>,
+): URL => {
+  if (typeof value !== 'string' || value.length > MAX_URL_CHARS)
+    return fail(at, `must be a URL of at most ${MAX_URL_CHARS} characters`);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return fail(at, 'must be a URL');
+  }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url.hostname))) {
+    fail(at, 'must be an https:// URL, or an http:// one of this host');
+  }
+  if (url.username !== '' || url.password !== '') {
+    fail(at, "must not hold a user or a password: a credential goes in the channel's variable");
+  }
+  // The proxy would take the request, its credential with it, in clear, and the receiver beside
+  // the daemon would never get it.
+  if (url.protocol === 'http:' && proxied(url.hostname, env)) {
+    fail(at, `goes through HTTP_PROXY in clear; add ${url.hostname} to NO_PROXY`);
+  }
+  if (url.hash !== '') fail(at, 'must not hold a fragment');
+  return url;
+};
+
+// The value of the variable a channel names, read now: a variable not set is an error of the
+// configuration, so that no channel sends without its credential. A variable the daemon gives its
+// tasks is refused, since a channel's credential must never reach a task. The value is never
+// part of an error.
+const credential = (
+  name: unknown,
+  at: string,
+  env: Readonly<Record<string, string | undefined>>,
+): string => {
+  const variable = matching(name, at, VARIABLE, 'the name of an environment variable');
+  if (passedToSomeTask(variable)) {
+    fail(at, `names ${variable}, which the daemon gives its tasks; name a variable of its own`);
+  }
+  const value = env[variable];
+  if (value === undefined || value === '') return fail(at, `the variable ${variable} is not set`);
+  if (!CREDENTIAL.test(value)) {
+    fail(at, `the variable ${variable} must hold printable characters only, without spaces`);
+  }
+  return value;
+};
+
+const CHANNEL_FIELDS = {
+  webhook: ['url', 'secretEnv'],
+  ntfy: ['url', 'tokenEnv'],
+  telegram: ['url', 'tokenEnv', 'chat'],
+} as const;
+
+const channelOf = (
+  value: unknown,
+  at: string,
+  env: Readonly<Record<string, string | undefined>>,
+): DaemonChannel => {
+  const given = object(value, at, [
+    'id',
+    'type',
+    'perMinute',
+    'url',
+    'secretEnv',
+    'tokenEnv',
+    'chat',
+  ]);
+  const id = matching(given.id, `${at}.id`, ID, '1 to 64 lower-case letters, digits or hyphens');
+  const type =
+    given.type === 'webhook' || given.type === 'ntfy' || given.type === 'telegram'
+      ? given.type
+      : fail(`${at}.type`, 'must be webhook, ntfy or telegram');
+  for (const field of ['url', 'secretEnv', 'tokenEnv', 'chat']) {
+    if (
+      given[field] !== undefined &&
+      !(CHANNEL_FIELDS[type] as readonly string[]).includes(field)
+    ) {
+      fail(`${at}.${field}`, `is not a field of a ${type} channel`);
+    }
+  }
+  const perMinute = optionalInteger(given.perMinute, `${at}.perMinute`, 1, 600, 10);
+  if (type === 'webhook') {
+    const url = channelUrl(given.url, `${at}.url`, env);
+    if (given.secretEnv === undefined) {
+      fail(
+        `${at}.secretEnv`,
+        'is required: the receiver checks each notification by its signature',
+      );
+    }
+    const secret = credential(given.secretEnv, `${at}.secretEnv`, env);
+    if (secret.length < MIN_HMAC_KEY_CHARS) {
+      fail(`${at}.secretEnv`, `must name a key of at least ${MIN_HMAC_KEY_CHARS} characters`);
+    }
+    return { id, type, url: url.href, secret, perMinute };
+  }
+  if (type === 'ntfy') {
+    const url = channelUrl(given.url, `${at}.url`, env);
+    if (url.search !== '') fail(`${at}.url`, 'must not hold a query');
+    const segments = url.pathname.split('/');
+    const topic = segments.pop() ?? '';
+    if (!NTFY_TOPIC.test(topic)) {
+      fail(`${at}.url`, 'must end with its topic: 1 to 64 letters, digits, hyphens or underscores');
+    }
+    // A JSON message is posted to the server, the topic in its body.
+    url.pathname = `${segments.join('/')}/`;
+    return {
+      id,
+      type,
+      url: url.href,
+      topic,
+      ...(given.tokenEnv === undefined
+        ? {}
+        : { secret: credential(given.tokenEnv, `${at}.tokenEnv`, env) }),
+      perMinute,
+    };
+  }
+  const url =
+    given.url === undefined ? new URL(TELEGRAM_API) : channelUrl(given.url, `${at}.url`, env);
+  if (url.search !== '') fail(`${at}.url`, 'must not hold a query');
+  if (!url.pathname.endsWith('/')) url.pathname = `${url.pathname}/`;
+  if (given.tokenEnv === undefined) fail(`${at}.tokenEnv`, 'is required: it names the bot token');
+  const token = credential(given.tokenEnv, `${at}.tokenEnv`, env);
+  if (!TELEGRAM_TOKEN.test(token)) {
+    fail(`${at}.tokenEnv`, 'must name a bot token, digits, a colon and letters, digits, - or _');
+  }
+  return {
+    id,
+    type,
+    url: url.href,
+    secret: token,
+    chat: matching(
+      given.chat,
+      `${at}.chat`,
+      TELEGRAM_CHAT,
+      'a chat id such as "-100123", or a channel such as "@alerts", as a text',
+    ),
+    perMinute,
+  };
+};
+
+const routeOf = (value: unknown, at: string, channels: readonly DaemonChannel[]): DaemonRoute => {
+  const given = object(value, at, ['events', 'minSeverity', 'channels']);
+  if (!Array.isArray(given.events) || given.events.length === 0)
+    fail(`${at}.events`, 'must list at least one type of event');
+  const events = (given.events as unknown[]).map((event, index) => {
+    if (event === 'notification.failed') {
+      fail(
+        `${at}.events[${index}]`,
+        'is never routed: a failed notification is told in the records only',
+      );
+    }
+    return (NOTIFICATION_TYPES as readonly unknown[]).includes(event)
+      ? (event as NotificationType)
+      : fail(`${at}.events[${index}]`, `must be one of ${NOTIFICATION_TYPES.join(', ')}`);
+  });
+  if (!Array.isArray(given.channels) || given.channels.length === 0)
+    fail(`${at}.channels`, 'must list at least one channel');
+  const ids = (given.channels as unknown[]).map((id, index) =>
+    typeof id === 'string' && channels.some((channel) => channel.id === id)
+      ? id
+      : fail(`${at}.channels[${index}]`, 'must be the id of a channel of notifications.channels'),
+  );
+  return {
+    events,
+    ...(given.minSeverity === undefined
+      ? {}
+      : { minSeverity: severity(given.minSeverity, `${at}.minSeverity`) }),
+    channels: ids,
+  };
+};
+
+const notificationsOf = (
+  value: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+): NonNullable<DaemonConfig['notifications']> => {
+  const given = object(value, 'notifications', ['channels', 'routes']);
+  if (
+    !Array.isArray(given.channels) ||
+    given.channels.length === 0 ||
+    given.channels.length > MAX_CHANNELS
+  ) {
+    fail('notifications.channels', `must list 1 to ${MAX_CHANNELS} channels`);
+  }
+  const channels: DaemonChannel[] = [];
+  for (const [index, channel] of (given.channels as unknown[]).entries()) {
+    const parsed = channelOf(channel, `notifications.channels[${index}]`, env);
+    if (channels.some((other) => other.id === parsed.id))
+      fail(`notifications.channels[${index}].id`, `repeats ${parsed.id}`);
+    channels.push(parsed);
+  }
+  if (!Array.isArray(given.routes) || given.routes.length === 0 || given.routes.length > MAX_ROUTES)
+    fail('notifications.routes', `must list 1 to ${MAX_ROUTES} routes`);
+  return {
+    channels,
+    routes: (given.routes as unknown[]).map((route, index) =>
+      routeOf(route, `notifications.routes[${index}]`, channels),
+    ),
   };
 };
 
@@ -444,6 +735,7 @@ export const loadConfig = async (
       'budget',
       'output',
       'rules',
+      'notifications',
     ]);
     const budget = object(root.budget ?? fail('budget', 'is required'), 'budget', [
       'sessionsPerHour',
@@ -474,6 +766,9 @@ export const loadConfig = async (
       },
       rules,
       ...(root.output === undefined ? {} : { output: pathIn(base, root.output, 'output') }),
+      ...(root.notifications === undefined
+        ? {}
+        : { notifications: notificationsOf(root.notifications, env) }),
     };
     // A rule whose sessions the hourly budget could never hold would wait without end.
     for (const [index, rule] of rules.entries()) {

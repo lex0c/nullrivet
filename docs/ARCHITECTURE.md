@@ -100,8 +100,12 @@ src/
     events.ts              the input's events, a rule's batches and its deduplication
     budget.ts              the hourly budget of sessions and tokens
     session.ts             one session: the task's process, its NDJSON, its deadline and record
+    task-env.ts            the variables a task's environment is given
     supervisor.ts          routing, the queue, the budget, engagement windows and stopping
     output.ts              the records, on stdout and in a file
+    notifications.ts       the notifications a record makes, and their plain text
+    channels.ts            one attempt to send to a webhook, an ntfy topic or a Telegram chat
+    notifier.ts            routes, repeats, each channel's limit, queue and attempts
   instructions/
     agents-loader.ts       AGENTS.md discovery and rendering
   context/

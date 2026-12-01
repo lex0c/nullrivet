@@ -15,6 +15,7 @@ the events.
 
 ```sh
 nullrivet --daemon daemon.json --check
+nullrivet --daemon daemon.json --test-notifications
 journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", key: ._PID, data: .MESSAGE}' | nullrivet --daemon daemon.json
 ```
 
@@ -22,11 +23,13 @@ A program between the source and the daemon must not hold its output back: `jq` 
 `--unbuffered` writes to a pipe in blocks, and a few events an hour would wait in its buffer.
 
 `--daemon` must be the first argument. `--check` validates the configuration and exits.
+`--test-notifications` sends one test notification to each channel, once, and says for each whether
+it was delivered.
 
 | Code | Meaning |
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
-| `1` | The records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, or a second signal ended them at once. |
+| `1` | The records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, or a second signal ended them at once. With `--test-notifications`, a channel did not take its test notification. |
 | `2` | Invalid usage or configuration. |
 
 The daemon refuses to run as root: the sandboxes need an unprivileged user, and a daemon of root
@@ -99,9 +102,21 @@ the file's directory.
       "batch": { "events": 50, "seconds": 60, "bytes": 65536 },
       "dedupSeconds": 600,
       "timeout": "10m",
-      "maxTokens": 200000
+      "maxTokens": 200000,
+      "maxSeverity": "high"
     }
-  ]
+  ],
+  "notifications": {
+    "channels": [
+      { "id": "phone", "type": "ntfy", "url": "https://ntfy.example/sec", "tokenEnv": "NTFY_TOKEN" },
+      { "id": "tg", "type": "telegram", "tokenEnv": "TELEGRAM_BOT_TOKEN", "chat": "-100123" },
+      { "id": "siem", "type": "webhook", "url": "https://siem.example/in", "secretEnv": "SIEM_HMAC" }
+    ],
+    "routes": [
+      { "events": ["finding"], "minSeverity": "high", "channels": ["phone", "tg", "siem"] },
+      { "events": ["session.failed", "sandbox.failed"], "channels": ["tg"] }
+    ]
+  }
 }
 ```
 
@@ -123,6 +138,8 @@ the file's directory.
 | `rules[].maxSteps`, `rules[].timeout` | As `--max-steps` and `--timeout`; the timeout defaults to 30 minutes. |
 | `rules[].maxTokens` | Required; as `--max-tokens`. At most `budget.tokensPerHour`, or no session could ever start. |
 | `rules[].engagement`, `rules[].environment`, `rules[].vm` | With `offensive` only, where `engagement` and `"environment": "lab"` are required. The engagement file is read when the daemon starts, and must have a `window`. |
+| `rules[].maxSeverity` | The highest severity the rule's findings are routed as; see [Notifications](#notifications). |
+| `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
 unattended offensive task belongs in laboratories and disposable environments. The scope, the rate
@@ -234,7 +251,8 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `scope.expired` | An offensive rule's window ended | `rule`, `until` |
 | `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory` |
 | `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, running, queued), `findings`, `budget` |
+| `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, running, queued), `findings`, `budget`, and with channels `notifications`: the repeats `suppressed`, and per channel what was `sent`, `failed`, `dropped` from a full queue and `limited` |
 
 A `session` record holds `id`, `rule`, `preset`, `startedAt`, `endedAt`, `events`, `reduced`
 (whether the batch was reduced), `exit` and `signal` of the process, the task's `reason`, `limit`
@@ -254,14 +272,103 @@ A failure to write a record, on stdout or in the file, stops the daemon, which d
 without its records, and it exits with 1. So does a reader of stdout that leaves more than 16 MiB
 of records unread; at the end, the last records wait 10 seconds at most for it.
 
+## Notifications
+
+The daemon notifies its channels of what its records say. The model chooses no channel, no
+recipient and no format.
+
+| Type | From | Severity |
+|---|---|---|
+| `finding` | Each finding of a session | The finding's |
+| `session.failed` | A session whose task ended with an error, or that failed (`unsafe`, `spawn`, `protocol`, `deadline`, `no end`, `inconsistent`); not one the daemon cancelled | `medium` |
+| `sandbox.failed` | A session whose task gave the code `sandbox.start`, `sandbox.lost` or `network.stopped` | `high` |
+| `budget.exceeded` | The record of that type | `medium` |
+| `scope.expired` | The record of that type | `info` |
+| `events.dropped` | The record of that type | `medium` |
+| `input.closed` | The record of that type | `low` |
+| `daemon.started`, `daemon.stopping` | The records of those types | `info` |
+
+A failed notification is told in the records only, as `notification.failed`, and never routed: a
+failing channel does not notify of itself. The daemon cannot notify of its own death; a unit's
+`OnFailure=` can.
+
+- **Routes.** Each route lists the `events` it takes, an optional `minSeverity`, and its
+  `channels`. A notification goes to every channel of every route that takes it, once each. Without
+  a route, nothing is sent.
+- **Severity.** A notification is routed by its `routeSeverity`. For a finding it is the model's
+  severity, at most its rule's `maxSeverity`, and never below the floor the shim gave; for the
+  daemon's own notifications, the severity the table says. The model reads events anyone may have
+  written, and the ceiling bounds the channels such events can reach; the floor is the operator's,
+  and no ceiling lowers it. A text shows the severity, and "routed as" the other when they
+  differ.
+- **Repeats.** A notification that repeats one sent within 10 minutes is not sent, unless it routes
+  higher, which sends it and holds again from it. Only a notification a channel queued holds its
+  repeats back: one every channel held back past its limit or dropped does not. A finding repeats one of the same rule and
+  category from events of the same keys; a batch without keys has nothing that tells a repeat. A
+  notification of the daemon repeats one of the same type and rule.
+- **Limit.** A channel sends `perMinute` notifications a minute, 1 to 600, 10 by default. The rest
+  are told at the minute's end in one message, which counts against the next minute:
+  `+N notifications from the rule <id>`, or `+N notifications: 3 from the rule <id>, ...` when they
+  came from several, at the highest severity they stand for.
+- **Queue.** Each channel sends in turn from a queue of its own, of 100: a channel that does not
+  answer holds back neither the others nor the sessions. A full queue drops its least severe
+  notification for a more severe one, and the new one otherwise, and counts it: a `critical` one
+  never leaves for a less severe one.
+- **Attempts.** Each attempt waits 10 seconds for its answer. An answer of 408, 429 or 5xx, or none,
+  is tried again after 1, 4 and 16 seconds, or after the time the server asks for (`Retry-After`,
+  Telegram's `retry_after`), up to 60 seconds, four attempts in all; any other answer is final, a
+  redirect among them, which is not followed. A notification given up is told as
+  `notification.failed`, with the last error.
+- **Requests.** Every request is an HTTP POST to an `https://` URL, or an `http://` one of this
+  host. The proxy variables of the environment apply, to this host's addresses too: an `http://`
+  channel the proxy would take is refused unless `NO_PROXY` names its host, since its credential
+  would go to the proxy in clear. Errors never hold a URL, since a Telegram URL holds the bot
+  token.
+
+| `type` | Fields | Request |
+|---|---|---|
+| `webhook` | `url`, `secretEnv` | The notification as JSON, with the headers below. |
+| `ntfy` | `url` (the topic's), `tokenEnv` optional | A JSON message to the server: `topic`, `title`, `message`, `priority` (1 for `info` to 5 for `critical`). No text reaches a header. |
+| `telegram` | `tokenEnv`, `chat`, `url` optional (a Bot API server; `https://api.telegram.org` by default) | `sendMessage` without `parse_mode` and without a link preview. |
+
+**Text.** Every field but one is a fact of the runtime: the type, the severity, the rule, its
+preset and source, the session's id and the reason its task ended, the hash its evidence log ends
+with, and where the full record is. The one text of the model is a finding's title, made plain: the
+daemon's secrets taken out, control and format characters removed, links disabled (`hxxps://`, and
+every dot between letters or digits written `[.]`, since chats make links of host names without a
+scheme too), mentions broken (`@` and `<` replaced by look-alikes), at most 200 characters. The summary, the
+evidence and the report stay in the records. Each channel is a way out to a third party, and the
+title was written by a model that read the events.
+
+**Credentials.** `tokenEnv` and `secretEnv` name environment variables, read when the daemon starts:
+a variable not set is an error of the configuration. A variable the daemon gives its tasks, such as
+a provider's key or `NULLRIVET_<FAMILY>_*`, is refused, so that a credential never reaches a task.
+The values are taken out of every text and error the daemon sends or tells.
+
+**Webhook.** Each request carries:
+
+| Header | Value |
+|---|---|
+| `X-Nullrivet-Delivery` | The notification's id, the same in every attempt: a receiver drops a repeat by it. |
+| `X-Nullrivet-Timestamp` | When the request was made, in seconds since the epoch. |
+| `X-Nullrivet-Signature` | `sha256=` and the hexadecimal HMAC-SHA256, with the key of `secretEnv`, of the timestamp, a dot and the body. |
+
+A receiver recomputes the signature over the body as received and compares it in constant time,
+and refuses a timestamp a few minutes away from its clock, which a replayed request would have.
+The key must hold at least 16 characters.
+
 ## Signals and stopping
 
 The first SIGINT, SIGTERM or SIGHUP drains: the daemon stops reading events, drops and counts the
 batches waiting, cancels the sessions running by their steps of ending, waits for them up to 60
 seconds, and exits with 0. Sessions still running then are sent SIGKILL, their records are waited
-for 10 seconds more, and the daemon exits with 1. A second signal sends SIGKILL to every session and exits with 1; a
-session's sandbox ends with it. A daemon killed by SIGKILL leaves its sessions to end by their own
-limits, since they run in process groups of their own.
+for 10 seconds more, and the daemon exits with 1. A second signal sends SIGKILL to every session and
+exits with 1; a session's sandbox ends with it. A daemon killed by SIGKILL leaves its sessions to
+end by their own limits, since they run in process groups of their own.
+
+Before it exits, after a drain or once the input ended and every session ran, the daemon gives the
+notifications still waiting 10 seconds; a notification not sent by then is told as
+`notification.failed`. Those of a daemon ended by a second signal or by SIGKILL are lost.
 
 ## Operation
 
@@ -276,3 +383,6 @@ limits, since they run in process groups of their own.
   file rotated by `logrotate` with `copytruncate` loses what is written between the copy and the
   truncation. The evidence logs are the engagement's, apart from both.
 - The daemon cannot report its own death: a unit's `OnFailure=` can.
+- The channels' credentials and the providers' keys go in the daemon's environment, as an
+  `EnvironmentFile=` of the unit in the user's home, with mode 0600 and outside every rule's
+  project. The daemon gives a task its own provider's key only, and never a channel's credential.

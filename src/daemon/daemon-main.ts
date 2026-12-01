@@ -2,32 +2,65 @@ import { resolve } from 'node:path';
 import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
+import { hostSecrets, type Secret } from '../sandbox/redaction.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
-import { engagementChanged, exposureProblem, loadConfig } from './config.ts';
-import { MAX_EVENT_LINE_BYTES } from './events.ts';
+import { type DaemonConfig, engagementChanged, exposureProblem, loadConfig } from './config.ts';
+import { type Batch, MAX_EVENT_LINE_BYTES } from './events.ts';
+import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
 import { evidenceVerifier, startSession } from './session.ts';
-import { Supervisor } from './supervisor.ts';
+import { type OutputRecord, Supervisor } from './supervisor.ts';
 
-// `nullrivet --daemon <config.json> [--check]`: runs a session for the events read on stdin, one
-// NDJSON line each, as the configuration says. It is a separate entry point because the CLI's
-// handlers end the process at once on SIGTERM, while the daemon drains: it stops taking events and
-// ends its sessions by their own steps, so each closes its sandbox and its evidence log.
+// `nullrivet --daemon <config.json> [--check | --test-notifications]`: runs a session for the
+// events read on stdin, one NDJSON line each, as the configuration says, and notifies its channels.
+// It is a separate entry point because the CLI's handlers end the process at once on SIGTERM,
+// while the daemon drains: it stops taking events and ends its sessions by their own steps, so
+// each closes its sandbox and its evidence log.
 
 const EXIT = { drained: 0, failure: 1, usage: 2 } as const;
 // How long a drain waits for the sessions it cancelled: longer than their steps of ending.
 const DRAIN_MS = 60_000;
 // How long, after a late drain sent SIGKILL, the records of those sessions are waited for.
 const KILL_WAIT_MS = 10_000;
+// How long the notifications still waiting at the end are given to be sent.
+const NOTIFY_DRAIN_MS = 10_000;
 
-const USAGE = 'usage: nullrivet --daemon <config.json> [--check]';
+const USAGE = 'usage: nullrivet --daemon <config.json> [--check | --test-notifications]';
+
+// The secrets the daemon holds, taken out of what it sends and of the errors it tells: the
+// providers' keys, the proxy's password and the channels' credentials.
+const daemonSecrets = (config: DaemonConfig): Secret[] => [
+  ...hostSecrets(process.env),
+  ...(config.notifications?.channels ?? []).flatMap((channel) =>
+    channel.secret === undefined
+      ? []
+      : [{ value: channel.secret, what: `credential of the channel ${channel.id}` }],
+  ),
+];
+
+// Sends a test notification to every channel, and exits with 1 when one was not delivered.
+const testNotifications = async (config: DaemonConfig): Promise<number> => {
+  const notifications = config.notifications;
+  if (notifications === undefined) {
+    process.stderr.write('error: the configuration has no notification channels\n');
+    return EXIT.usage;
+  }
+  const results = await testChannels({ ...config, notifications }, daemonSecrets(config));
+  for (const { channel, error } of results) {
+    process.stdout.write(
+      `channel ${channel.id} (${channel.type}): ${error === null ? 'delivered' : `not delivered: ${error}`}\n`,
+    );
+  }
+  return results.every((result) => result.error === null) ? EXIT.drained : EXIT.failure;
+};
 
 const run = async (args: readonly string[]): Promise<number> => {
   const [path, ...options] = args;
   if (
     path === undefined ||
     path.startsWith('-') ||
-    options.some((option) => option !== '--check')
+    options.length > 1 ||
+    options.some((option) => option !== '--check' && option !== '--test-notifications')
   ) {
     process.stderr.write(`${USAGE}\n`);
     return EXIT.usage;
@@ -47,10 +80,11 @@ const run = async (args: readonly string[]): Promise<number> => {
   const config = loaded.value;
   if (options.includes('--check')) {
     process.stdout.write(
-      `the configuration ${config.path} is valid: ${config.rules.length} rule(s)\n`,
+      `the configuration ${config.path} is valid: ${config.rules.length} rule(s), ${config.notifications?.channels.length ?? 0} notification channel(s)\n`,
     );
     return EXIT.drained;
   }
+  if (options.includes('--test-notifications')) return testNotifications(config);
 
   // What stops the daemon: a signal, or records it cannot write, which may fail at the first one.
   let stopping: (why: string) => void = () => {};
@@ -70,6 +104,21 @@ const run = async (args: readonly string[]): Promise<number> => {
     return EXIT.failure;
   }
 
+  const notifications = config.notifications;
+  const notifier =
+    notifications === undefined
+      ? null
+      : new Notifier({
+          config: { ...config, notifications },
+          // A failed notification goes to the records only, never to a channel.
+          write: (record) => output.write(record),
+          secrets: daemonSecrets(config),
+        });
+  const record = (written: OutputRecord, batch?: Batch): void => {
+    output.write(written);
+    notifier?.observe(written, batch);
+  };
+
   const supervisor = new Supervisor({
     config,
     start: (batch) =>
@@ -80,16 +129,20 @@ const run = async (args: readonly string[]): Promise<number> => {
           (await engagementChanged(rule)) ?? (await exposureProblem(rule, config, process.env)),
         verify: evidenceVerifier(nullrivetCommand, process.env),
       }),
-    write: (record) => output.write(record),
+    write: record,
+    ...(notifier === null ? {} : { notificationStats: () => notifier.stats() }),
   });
-  output.write({
+  record({
     type: 'daemon.started',
     version: packageJson.version,
     pid: process.pid,
     config: config.path,
     rules: config.rules.map((rule) => rule.id),
   });
-  const ticker = setInterval(() => supervisor.tick(), 1000);
+  const ticker = setInterval(() => {
+    supervisor.tick();
+    notifier?.tick();
+  }, 1000);
 
   // The first signal drains; a second one ends the sessions at once.
   let signals = 0;
@@ -130,7 +183,7 @@ const run = async (args: readonly string[]): Promise<number> => {
 
   const outcome = await Promise.race([supervisor.idle.then(() => 'input closed'), stopped]);
   process.stdin.destroy();
-  output.write({ type: 'daemon.stopping', reason: outcome });
+  record({ type: 'daemon.stopping', reason: outcome });
   let drainedInTime = true;
   if (outcome !== 'input closed') {
     const drained = supervisor.stop();
@@ -149,7 +202,8 @@ const run = async (args: readonly string[]): Promise<number> => {
   }
   clearInterval(ticker);
   const dropped = supervisor.pendingDropped();
-  if (dropped !== null) output.write(dropped);
+  if (dropped !== null) record(dropped);
+  await notifier?.drain(NOTIFY_DRAIN_MS);
   output.write(supervisor.stats());
   output.close();
   return outputFailed === null && drainedInTime ? EXIT.drained : EXIT.failure;

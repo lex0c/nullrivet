@@ -374,3 +374,47 @@ describe('LineSplitter with resync', () => {
     expect(cut).toEqual([]);
   });
 });
+
+describe('Supervisor and its notifications', () => {
+  test("writes a session's record with the batch it ran, and the notifications in the statistics", async () => {
+    const written: [OutputRecord, Batch | undefined][] = [];
+    const supervisor = new Supervisor({
+      config: config([rule({ dedupSeconds: 60 })]),
+      now: () => 0,
+      write: (record, batch) => written.push([record, batch]),
+      notificationStats: () => ({ suppressed: 2 }),
+      start: (batch) => ({
+        id: 's',
+        batch,
+        cancel: () => {},
+        kill: () => {},
+        record: Promise.resolve({
+          v: 1,
+          type: 'session',
+          id: 's',
+          rule: batch.rule.id,
+          preset: batch.rule.preset,
+          startedAt: '',
+          endedAt: '',
+          events: batch.events.length,
+          reduced: false,
+          exit: 0,
+          reason: 'done',
+          codes: [],
+          tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estimated: 0 },
+          accounting: 'complete',
+          findings: [],
+          report: '',
+          evidence: null,
+        } as SessionRecord),
+      }),
+    });
+    supervisor.event(line({ key: '10.0.0.7' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const [record, batch] = written.find(([candidate]) => candidate.type === 'session') ?? [];
+    expect(record?.id).toBe('s');
+    // Repeats of its findings are told by the keys of the batch's events.
+    expect(batch?.events.map((event) => event.key)).toEqual(['10.0.0.7']);
+    expect(supervisor.stats().notifications).toEqual({ suppressed: 2 });
+  });
+});

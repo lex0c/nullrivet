@@ -29,7 +29,7 @@ afterEach(() => {
 });
 
 // A daemon's directory: its configuration, the project its rule works in, and a home.
-const setUp = (rule: Record<string, unknown> = {}) => {
+const setUp = (rule: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-e2e-daemon-')));
   dirs.push(base);
   const project = join(base, 'project');
@@ -56,6 +56,7 @@ const setUp = (rule: Record<string, unknown> = {}) => {
           ...rule,
         },
       ],
+      ...extra,
     }),
     { mode: 0o600 },
   );
@@ -77,9 +78,14 @@ const env = (home: string): Record<string, string> => ({
   OPENAI_API_KEY: 'sk-not-for-the-task',
 });
 
-const startDaemon = (args: string[], home: string, stdin?: string) => {
+const startDaemon = (
+  args: string[],
+  home: string,
+  stdin?: string,
+  extraEnv: Record<string, string> = {},
+) => {
   const child = Bun.spawn(cliCommand(['--daemon', ...args]), {
-    env: env(home),
+    env: { ...env(home), ...extraEnv },
     stdin: stdin === undefined ? 'pipe' : Buffer.from(stdin),
     stdout: 'pipe',
     stderr: 'pipe',
@@ -272,6 +278,182 @@ describe.if(sandboxTestsRun)('--daemon with a monitor rule', () => {
     expect(records.find((record) => record.type === 'session')).toMatchObject({
       failure: 'cancelled',
       reason: 'aborted',
+    });
+  }, 60_000);
+});
+
+// Receivers of notifications on this host, and a port nothing listens on.
+const receivers: { stop: (force?: boolean) => unknown }[] = [];
+afterEach(() => {
+  for (const receiver of receivers.splice(0)) receiver.stop(true);
+});
+
+const receiver = () => {
+  const received: { path: string; headers: Headers; body: string }[] = [];
+  const listening = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch: async (request) => {
+      received.push({
+        path: new URL(request.url).pathname,
+        headers: request.headers,
+        body: await request.text(),
+      });
+      return new Response(JSON.stringify({ ok: true }));
+    },
+  });
+  receivers.push(listening);
+  return { url: `http://127.0.0.1:${listening.port}/`, received };
+};
+
+const closedPort = (): string => {
+  const listening = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('') });
+  const url = `http://127.0.0.1:${listening.port}/`;
+  listening.stop(true);
+  return url;
+};
+
+const CHANNEL_ENV = {
+  SIEM_HMAC: 'siem-hmac-key-of-the-test',
+  NTFY_TOKEN: 'tk_ntfy_token_of_the_test',
+  TELEGRAM_BOT_TOKEN: '123456:telegram-token-of-the-test',
+};
+
+const channelsOf = (urls: { siem: string; phone: string; tg: string; gone: string }) => [
+  { id: 'siem', type: 'webhook', url: `${urls.siem}in`, secretEnv: 'SIEM_HMAC' },
+  { id: 'phone', type: 'ntfy', url: `${urls.phone}alerts`, tokenEnv: 'NTFY_TOKEN' },
+  { id: 'tg', type: 'telegram', url: urls.tg, tokenEnv: 'TELEGRAM_BOT_TOKEN', chat: '-100123' },
+  { id: 'gone', type: 'webhook', url: urls.gone, secretEnv: 'SIEM_HMAC' },
+];
+
+describe('--daemon --test-notifications', () => {
+  test('sends a test notification to each channel, and fails when one was not delivered', async () => {
+    const siem = receiver();
+    const phone = receiver();
+    const tg = receiver();
+    const { config, home } = setUp(
+      {},
+      {
+        notifications: {
+          channels: channelsOf({
+            siem: siem.url,
+            phone: phone.url,
+            tg: tg.url,
+            gone: closedPort(),
+          }),
+          routes: [{ events: ['finding'], channels: ['siem'] }],
+        },
+      },
+    );
+    const { code, stdout } = await startDaemon(
+      [config, '--test-notifications'],
+      home,
+      '',
+      CHANNEL_ENV,
+    ).finished;
+    expect(code).toBe(1);
+    expect(stdout).toContain('channel siem (webhook): delivered');
+    expect(stdout).toContain('channel phone (ntfy): delivered');
+    expect(stdout).toContain('channel tg (telegram): delivered');
+    expect(stdout).toContain('channel gone (webhook): not delivered: the request failed');
+    expect([siem, phone, tg].map((channel) => channel.received.length)).toEqual([1, 1, 1]);
+    expect(stdout).not.toContain('telegram-token-of-the-test');
+  }, 30_000);
+
+  test('refuses a channel whose variable is not set, without starting', async () => {
+    const { config, home } = setUp(
+      {},
+      {
+        notifications: {
+          channels: [{ id: 'tg', type: 'telegram', tokenEnv: 'TELEGRAM_BOT_TOKEN', chat: '-1' }],
+          routes: [{ events: ['finding'], channels: ['tg'] }],
+        },
+      },
+    );
+    const { code, stderr } = await startDaemon([config, '--check'], home, '').finished;
+    expect(code).toBe(2);
+    expect(stderr).toContain(
+      'notifications.channels[0].tokenEnv: the variable TELEGRAM_BOT_TOKEN is not set',
+    );
+  }, 30_000);
+});
+
+describe.if(sandboxTestsRun)('--daemon notifications', () => {
+  test('sends a high finding to its three channels, and tells only a channel that is down as failed', async () => {
+    const siem = receiver();
+    const phone = receiver();
+    const tg = receiver();
+    const { config, home } = setUp(
+      {},
+      {
+        notifications: {
+          channels: channelsOf({
+            siem: siem.url,
+            phone: phone.url,
+            tg: tg.url,
+            gone: closedPort(),
+          }),
+          routes: [
+            { events: ['finding'], minSeverity: 'high', channels: ['siem', 'phone', 'tg', 'gone'] },
+          ],
+        },
+      },
+    );
+    const title = 'Repeated failures, see https://evil.example @everyone';
+    server.handle((request: ChatRequest) =>
+      toolMessages(request).length === 0
+        ? {
+            toolCalls: [
+              {
+                name: 'report_finding',
+                args: {
+                  title,
+                  severity: 'high',
+                  category: 'authentication',
+                  summary: 'The summary stays in the record.',
+                },
+              },
+            ],
+          }
+        : { text: 'Recorded.' },
+    );
+    const { code, records } = await startDaemon(
+      [config],
+      home,
+      events([{ source: 'sshd', key: 'root', data: 'Failed password for root' }]),
+      CHANNEL_ENV,
+    ).finished;
+    expect(code).toBe(0);
+    const session = records.find((record) => record.type === 'session') as unknown as {
+      id: string;
+    };
+    for (const channel of [siem, phone, tg]) {
+      expect(channel.received).toHaveLength(1);
+      const text = channel.received[0]?.body ?? '';
+      // The title only, made plain; the summary stays in the record.
+      expect(text).toContain('Repeated failures, see hxxps://evil[.]example \uff20everyone');
+      expect(text).not.toContain('The summary stays in the record.');
+      expect(text).toContain(session.id);
+    }
+    expect(tg.received[0]?.path).toBe(`/bot${CHANNEL_ENV.TELEGRAM_BOT_TOKEN}/sendMessage`);
+    expect(JSON.parse(phone.received[0]?.body ?? '{}')).toMatchObject({
+      topic: 'alerts',
+      priority: 4,
+    });
+    const failed = records.filter((record) => record.type === 'notification.failed');
+    expect(failed).toEqual([
+      expect.objectContaining({ channel: 'gone', kind: 'finding', rule: 'ssh' }),
+    ]);
+    expect(JSON.stringify(failed)).not.toContain('127.0.0.1');
+    expect(records.find((record) => record.type === 'stats')).toMatchObject({
+      notifications: {
+        channels: {
+          siem: { sent: 1, failed: 0 },
+          phone: { sent: 1, failed: 0 },
+          tg: { sent: 1, failed: 0 },
+          gone: { sent: 0, failed: 1 },
+        },
+      },
     });
   }, 60_000);
 });

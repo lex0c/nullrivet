@@ -2,7 +2,6 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { AgentEndReason, TurnLimit } from '../agent/events.ts';
 import { EVIDENCE_EXIT_CODES, EXIT_CODES } from '../cli/exit-codes.ts';
-import { FAMILY_ADAPTERS } from '../providers/catalog.ts';
 import type { ProviderFamily } from '../providers/types.ts';
 import type { VerdictStatus } from '../sandbox/evidence-verify.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
@@ -14,6 +13,7 @@ import {
 } from '../tools/report-finding.ts';
 import type { DaemonRule } from './config.ts';
 import { type Batch, batchInput, severityRank } from './events.ts';
+import { passedToTask } from './task-env.ts';
 
 // A finding as the session record gives it: the model's severity and the floor the events' shims
 // gave are kept as they came, and the severity is the higher of the two.
@@ -130,45 +130,14 @@ export const sessionArgs = (rule: DaemonRule): string[] => [
   rule.objective,
 ];
 
-// What the task's environment holds, named one by one: the daemon's environment may hold the keys
-// of every provider and the credentials of its channels, and the task gets none of them but the
-// key of its own model's family, with that family's settings.
-const PASSED = [
-  'HOME',
-  'PATH',
-  'XDG_RUNTIME_DIR',
-  'DBUS_SESSION_BUS_ADDRESS',
-  'LANG',
-  'LC_ALL',
-  'LC_CTYPE',
-  'TZ',
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'ALL_PROXY',
-  'NO_PROXY',
-  'http_proxy',
-  'https_proxy',
-  'all_proxy',
-  'no_proxy',
-  'NODE_EXTRA_CA_CERTS',
-];
-
 export const sessionEnv = (
   rule: DaemonRule,
   env: Readonly<Record<string, string | undefined>>,
 ): Record<string, string> => {
   const family = rule.model.slice(0, rule.model.indexOf('/')) as ProviderFamily;
-  const prefix = `NULLRIVET_${family.toUpperCase()}_`;
   const passed: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
-    if (value === undefined) continue;
-    if (
-      PASSED.includes(name) ||
-      name === FAMILY_ADAPTERS[family].apiKeyEnv ||
-      name.startsWith(prefix)
-    ) {
-      passed[name] = value;
-    }
+    if (value !== undefined && passedToTask(name, family)) passed[name] = value;
   }
   return passed;
 };

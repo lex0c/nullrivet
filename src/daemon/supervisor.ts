@@ -15,7 +15,10 @@ export type OutputRecord = { type: string } & Record<string, unknown>;
 export interface SupervisorDeps {
   config: DaemonConfig;
   start: (batch: Batch) => RunningSession;
-  write: (record: OutputRecord) => void;
+  // Writes a record of the daemon; a session's record comes with the batch it ran.
+  write: (record: OutputRecord, batch?: Batch) => void;
+  // What the notifications came to, for the statistics.
+  notificationStats?: () => Record<string, unknown>;
   now?: () => number;
   // For tests: a smaller limit of the bytes held than MAX_RETAINED_BYTES.
   retainedLimit?: number;
@@ -226,7 +229,7 @@ export class Supervisor {
       settle(record.accounting === 'complete' ? spent : Math.max(spent, batch.rule.maxTokens));
       if (record.failure !== undefined || record.reason === 'error') this.totals.failed += 1;
       this.totals.findings += record.findings.length;
-      this.deps.write(record as unknown as OutputRecord);
+      this.deps.write(record as unknown as OutputRecord, batch);
       this.pump();
       this.checkIdle();
     });
@@ -316,6 +319,9 @@ export class Supervisor {
       },
       findings: this.totals.findings,
       budget: this.budget.usage(),
+      ...(this.deps.notificationStats === undefined
+        ? {}
+        : { notifications: this.deps.notificationStats() }),
     };
   }
 
