@@ -370,9 +370,10 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
   unattended task often reads material that anyone could have written, such as a log line, and it
   must never become the task.
 - Without `--timeout`, the task gets 30 minutes. Its last step, at the step limit or once four
-  fifths of its time have passed, asks for the report, and for the findings not recorded yet,
-  without running anything more. A task that reaches that step ends at its limit, with exit code
-  3, even when the model answers in it: it was cut short, and its caller can tell.
+  fifths of its time have passed, asks for the report and for the findings not recorded yet: it
+  offers `report_finding` alone, and any other call is refused without running. A task that
+  reaches that step ends at its limit, with exit code 3, even when the model answers in it: it was
+  cut short, and its caller can tell.
 - The system prompt says that nobody can answer or confirm, and gives the preset's conduct. That
   conduct is asked, not enforced: what is enforced is the mode and the sandbox. With `offensive`,
   the scope, the rate and the window limit where, how fast and when commands reach the targets, not
@@ -436,7 +437,7 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `thinking:delta` | `text` |
 | `tool:start` | `id`, `name`, `args`, `step` (the model request of the turn that made the call) |
 | `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)); for `report_finding`, `meta.finding` holds the finding |
-| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request); `compaction: true` for a summary request |
+| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `compaction: true` for a summary request |
 | `context:compact:start` | `reason` (`auto`, `manual`, `overflow`) |
 | `context:compact` | `reason`, `strategy` (`llm`, `fallback`), `before`, `after` (estimated tokens) |
 | `notice` | `text`: a runtime note added for the model, such as a background job that ended |
@@ -450,7 +451,8 @@ Configuration errors found before the task starts, such as an unknown model or m
 credentials, are reported as an `error` event as well, with a `code`: `usage` (no prompt, a
 working directory that does not exist), `model` (no model, an unknown one, missing credentials),
 `session` (a session file that cannot be used), `sandbox.start` (a sandbox that could not start)
-or `aborted`. Invalid options are reported on stderr.
+or `aborted`. Invalid options are reported on stderr, and with `--json` also as an `error` event
+with the code `usage`.
 
 ## Sessions
 

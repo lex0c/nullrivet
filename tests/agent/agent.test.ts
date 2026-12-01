@@ -631,6 +631,8 @@ describe('an unattended task', () => {
     const provider = createMockProvider([textTurn('report')]);
     const result = await (await start(provider, { maxSteps: 1 })).run('go');
     expect(lastMessage(provider, 0)).toContain(UNATTENDED_FINAL_STEP_NOTE);
+    // The last step finishes the task: it can only record findings.
+    expect(provider.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual(['report_finding']);
     // The answer is the report of a task cut short, which its caller must be able to tell.
     expect(result).toMatchObject({ reason: 'budget', limit: 'steps' });
     const attended = createMockProvider([textTurn('answer')]);

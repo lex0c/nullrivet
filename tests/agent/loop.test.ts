@@ -345,6 +345,62 @@ describe('runTurn', () => {
     expect((await runTurn('work', early.deps)).reason).toBe('done');
   });
 
+  test('with lastStepTools, the last step offers and runs only those tools', async () => {
+    let bashRuns = 0;
+    const h = harness(
+      [
+        toolTurn([
+          { id: 't1', name: 'bash', args: {} },
+          { id: 't2', name: 'report_finding', args: {} },
+        ]),
+      ],
+      {
+        maxSteps: 1,
+        tools: [
+          fakeTool('bash', 'exec', async () => {
+            bashRuns += 1;
+            return { content: 'ran', isError: false };
+          }),
+          fakeTool('report_finding', 'read'),
+        ],
+      },
+    );
+    h.deps.limits = { ...h.deps.limits, lastStepTools: ['report_finding'] };
+    await runTurn('work', h.deps);
+    expect(h.provider.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual(['report_finding']);
+    expect(bashRuns).toBe(0);
+    const ends = h.events.filter((event) => event.type === 'tool:end');
+    expect(ends.map((event) => [event.name, event.isError])).toEqual([
+      ['bash', true],
+      ['report_finding', false],
+    ]);
+  });
+
+  test('counts and reports the usage of a request that failed part-way', async () => {
+    const h = harness([]);
+    h.deps.provider = {
+      ...h.deps.provider,
+      async *generate() {
+        yield { kind: 'start', message_id: 'm' };
+        yield {
+          kind: 'usage',
+          usage: { input: 900, output: 12, cache_read: 300, cache_creation: 0 },
+        };
+        throw new Error('connection reset');
+      },
+    };
+    const result = await runTurn('go', h.deps);
+    expect(result.reason).toBe('error');
+    expect(result.usage).toMatchObject({ input: 900, output: 12, cache_read: 300 });
+    expect(h.events).toContainEqual({
+      type: 'usage',
+      input: 900,
+      output: 12,
+      cacheRead: 300,
+      cacheWrite: 0,
+    });
+  });
+
   test('a last step set by the time ends the turn normally when the model answers', async () => {
     const h = harness([textTurn('report')]);
     h.deps.limits = { ...h.deps.limits, finalStepAt: 0 };

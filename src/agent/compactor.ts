@@ -16,7 +16,7 @@ import { errorMessage } from '../errors.ts';
 import type { GenerateRequest, Provider, UsageInfo } from '../providers/types.ts';
 import { addUsage, emptyUsage } from '../providers/usage.ts';
 import { AbortError, abortableIterable, stallWatchdog } from './abortable.ts';
-import { type CollectedStep, collectStep } from './collect.ts';
+import { type CollectedStep, CollectStepError, collectStep, usageEvent } from './collect.ts';
 import {
   type Conversation,
   type PromptShape,
@@ -140,20 +140,18 @@ const summarize = async (
           options.signal,
         ),
       );
+    } catch (error) {
+      if (error instanceof CollectStepError && error.partial.usageSeen) {
+        options.emit(usageEvent(error.partial.usage, true));
+      }
+      throw error;
     } finally {
       options.signal.removeEventListener('abort', forwardAbort);
       stepController.abort();
     }
     if (step.usageSeen) {
       usage = addUsage(usage, step.usage);
-      options.emit({
-        type: 'usage',
-        input: step.usage.input,
-        output: step.usage.output,
-        cacheRead: step.usage.cache_read,
-        cacheWrite: step.usage.cache_creation,
-        compaction: true,
-      });
+      options.emit(usageEvent(step.usage, true));
     }
     if (step.errors.length > 0 || !isUsableSummary(step.text)) return { text: null, usage };
     summary = withOmittedSections(step.text.trim(), summary);

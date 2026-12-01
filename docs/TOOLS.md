@@ -359,8 +359,13 @@ tool, so the request prefix of other sessions stays the same.
   model can repeat it.
 - **Limit.** 20 findings per task, counted anew for each task of an agent; past that, the call is
   refused with `finding.limit`.
-- **The last step.** The note of an unattended task's last step lets the model record the
-  findings it has not recorded yet, in the same response as its report, since no step follows.
+- **The last step.** An unattended task's last step offers `report_finding` alone, and the
+  broker refuses a call to any other tool with `step.last`, recording the refusal in the evidence
+  log like any other. Its note asks for the findings not recorded yet, in the same response as the
+  report, since no step follows.
+- **References.** The references are the model's: nothing checks them, and an empty list means it
+  gave none. They are not required, since a model made to give one would write one it does not
+  have, which would read as checked.
 - **Where it runs.** On the host, whatever the sandbox: a finding is the task's output, as the
   final reply is. Its effect is `read`, since it changes no file and runs no command, so `monitor`,
   which runs in `readonly`, has it too. The tool knows no channel, recipient or credential: what

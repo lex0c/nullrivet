@@ -6,6 +6,7 @@ import type {
   UsageInfo,
 } from '../providers/types.ts';
 import { emptyUsage } from '../providers/usage.ts';
+import type { AgentEvent } from './events.ts';
 
 export interface CollectedToolUse {
   id: string;
@@ -42,6 +43,18 @@ export interface CollectedStep {
   // decides whether the usage can anchor the context measurement.
   usageSeen: boolean;
 }
+
+// The usage event of one model request. It is emitted for a request that failed part-way too:
+// what the provider reported before the failure was billed, and a program that limits spending
+// counts it from these events.
+export const usageEvent = (usage: UsageInfo, compaction = false): AgentEvent => ({
+  type: 'usage',
+  input: usage.input,
+  output: usage.output,
+  cacheRead: usage.cache_read,
+  cacheWrite: usage.cache_creation,
+  ...(compaction ? { compaction: true as const } : {}),
+});
 
 // Carries what was collected before the stream threw, including usage that some adapters emit
 // from a `finally` block for turns that were billed but failed.

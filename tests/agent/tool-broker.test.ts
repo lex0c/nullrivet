@@ -64,6 +64,24 @@ describe('executeToolCall', () => {
     expect(calls).toEqual([]);
   });
 
+  test('runs only the tools a step allows, whatever the mode allows', async () => {
+    calls.length = 0;
+    const tools = [ok('bash', 'exec'), ok('report_finding', 'read')];
+    const only = new Set(['report_finding']);
+    const refused = await executeToolCall(
+      { id: 'c1', name: 'bash', input: {} },
+      context(tools, { onlyTools: only }),
+    );
+    expect(refused.meta?.errorCode).toBe('step.last');
+    expect(refused.content).toContain('only report_finding can run');
+    const allowed = await executeToolCall(
+      { id: 'c2', name: 'report_finding', input: {} },
+      context(tools, { onlyTools: only }),
+    );
+    expect(allowed.isError).toBe(false);
+    expect(calls).toEqual(['report_finding']);
+  });
+
   test('reports unknown tools with the available names', async () => {
     const result = await run('rm_rf', 'auto', [ok('bash', 'exec')]);
     expect(result.meta?.errorCode).toBe('tool.unknown');

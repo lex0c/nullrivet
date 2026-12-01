@@ -327,6 +327,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           : {
               finalStepNote: UNATTENDED_FINAL_STEP_NOTE,
               lastStepEndsAtLimit: true,
+              lastStepTools: ['report_finding'],
               ...(timeLimitMs === undefined
                 ? {}
                 : { finalStepAt: Date.now() + timeLimitMs * FINAL_STEP_TIME_SHARE }),

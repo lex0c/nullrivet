@@ -392,6 +392,24 @@ describe('sessions', () => {
     expect(readFileSync(join(cwd, 'notes.json'), 'utf8')).toBe('{"keep":"me"}');
   }, 30_000);
 
+  test('an invalid option reaches a --json reader as an event, besides stderr', async () => {
+    const cli = startCli(['--permission', 'sometimes', 'hello'], {
+      env: cliEnv(server),
+      cwd: tempDir(),
+    });
+    const { code, stderr } = await cli.finished;
+    expect(code).toBe(2);
+    expect(stderr).toContain("--permission must be auto or readonly, got 'sometimes'");
+    expect(cli.events).toEqual([
+      {
+        v: 1,
+        type: 'error',
+        message: "--permission must be auto or readonly, got 'sometimes'",
+        code: 'usage',
+      },
+    ]);
+  }, 30_000);
+
   test('a task that cannot start names its cause, apart from the message', async () => {
     const cwd = tempDir();
     const { NULLRIVET_MODEL: _, ...withoutModel } = cliEnv(server);

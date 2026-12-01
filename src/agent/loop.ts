@@ -35,6 +35,7 @@ import {
   type CollectedToolUse,
   CollectStepError,
   collectStep,
+  usageEvent,
 } from './collect.ts';
 import { compactConversation } from './compactor.ts';
 import {
@@ -67,6 +68,9 @@ export interface LoopLimits {
   // model answers in it: the task was cut short, whatever the answer says. Without it, an answer
   // in the last step ends the turn as done, as for a subagent, whose parent reads its report.
   lastStepEndsAtLimit?: boolean;
+  // The tools of the last step: only these are offered then, and the broker refuses a call to any
+  // other, so the step finishes the task instead of going on with it. All tools when unset.
+  lastStepTools?: readonly string[];
 }
 
 export interface TurnDependencies {
@@ -259,6 +263,7 @@ const executeToolCalls = async (
   calls: readonly CollectedToolUse[],
   deps: TurnDependencies,
   step: number,
+  onlyTools: ReadonlySet<string> | undefined,
 ): Promise<ProviderToolResultBlock[]> => {
   const { emit, signal } = deps;
   const results: ProviderToolResultBlock[] = [];
@@ -294,6 +299,7 @@ const executeToolCalls = async (
       newInstructions: unseenBeforeWrite,
       ...(deps.engagement === undefined ? {} : { engagement: deps.engagement }),
       ...(deps.agent === undefined ? {} : { agent: deps.agent }),
+      ...(onlyTools === undefined ? {} : { onlyTools }),
     });
     let content = result.content;
     const attached = await discover(result.touchedPaths ?? []);
@@ -501,11 +507,18 @@ export const runTurn = async (
     }
     // Again after any compaction of this step, which changes the earlier messages.
     conversation.dropStaleReasoning(prefix, bound);
+    const onlyTools =
+      steps === maxSteps && limits.lastStepTools !== undefined
+        ? new Set(limits.lastStepTools)
+        : undefined;
     const request: GenerateRequest = {
       model: deps.provider.id,
       system: shape.system,
       messages: withProjectContext(conversation.messages(), shape.context),
-      tools: [...shape.tools],
+      tools:
+        onlyTools === undefined
+          ? [...shape.tools]
+          : shape.tools.filter((tool) => onlyTools.has(tool.name)),
       max_tokens: maxTokens,
       ...(deps.effort === undefined ? {} : { effort: deps.effort }),
     };
@@ -516,7 +529,10 @@ export const runTurn = async (
     } catch (error) {
       const partial = error instanceof CollectStepError ? error.partial : undefined;
       const cause = error instanceof CollectStepError ? error.cause : error;
-      if (partial?.usageSeen === true) usage = addUsage(usage, partial.usage);
+      if (partial?.usageSeen === true) {
+        usage = addUsage(usage, partial.usage);
+        emit(usageEvent(partial.usage));
+      }
       if (signal.aborted || cause instanceof AbortError) {
         // Text already shown to the user stays in the history so the next prompt has context.
         // Tool calls of an unfinished response are dropped because their arguments may be partial.
@@ -555,13 +571,7 @@ export const runTurn = async (
 
     if (collected.usageSeen) {
       usage = addUsage(usage, collected.usage);
-      emit({
-        type: 'usage',
-        input: collected.usage.input,
-        output: collected.usage.output,
-        cacheRead: collected.usage.cache_read,
-        cacheWrite: collected.usage.cache_creation,
-      });
+      emit(usageEvent(collected.usage));
     }
 
     if (isOverflowFailure(collected)) {
@@ -639,7 +649,9 @@ export const runTurn = async (
       return end('done');
     }
 
-    conversation.appendToolResults(await executeToolCalls(collected.tool_uses, deps, steps));
+    conversation.appendToolResults(
+      await executeToolCalls(collected.tool_uses, deps, steps, onlyTools),
+    );
     if (invalidCalls.length > 0) {
       emit({ type: 'warning', message: `invalid tool call: ${describeErrors(invalidCalls)}` });
       conversation.appendUser(invalidToolCallFeedback(invalidCalls));

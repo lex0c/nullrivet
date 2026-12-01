@@ -69,6 +69,12 @@ export const runCli = async (io: CliIO): Promise<number> => {
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
     io.stderr(`error: ${error.message}\n\n${USAGE}\n`);
+    // A program that asked for --json reads stdout: the error reaches it there too, with its cause.
+    // The options end at `--`, after which --json is a word of the task.
+    const end = io.argv.indexOf('--');
+    if ((end === -1 ? io.argv : io.argv.slice(0, end)).includes('--json')) {
+      createJsonSink(io.stdout).notice('error', error.message, 'usage');
+    }
     return EXIT_CODES.usage;
   }
   if (config.help) {

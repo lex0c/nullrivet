@@ -143,6 +143,33 @@ describe('compactConversation', () => {
     expect(events.some((e) => e.type === 'warning')).toBe(true);
   });
 
+  test('reports the usage of a summary request that failed part-way', async () => {
+    const conversation = filled();
+    const provider = createMockProvider([], { context_window: 16_000, output_max_tokens: 4_000 });
+    provider.generate = async function* () {
+      yield { kind: 'start', message_id: 'm' };
+      yield { kind: 'usage', usage: { input: 700, output: 9, cache_read: 0, cache_creation: 0 } };
+      throw new Error('connection reset');
+    };
+    const events: AgentEvent[] = [];
+    await compactConversation({
+      provider,
+      conversation,
+      shape,
+      reason: 'manual',
+      emit: (e) => events.push(e),
+      signal: new AbortController().signal,
+    });
+    expect(events).toContainEqual({
+      type: 'usage',
+      input: 700,
+      output: 9,
+      cacheRead: 0,
+      cacheWrite: 0,
+      compaction: true,
+    });
+  });
+
   test('an abort leaves the conversation unchanged', async () => {
     const conversation = filled();
     const snapshot = [...conversation.messages()];

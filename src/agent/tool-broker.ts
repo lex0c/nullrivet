@@ -116,6 +116,9 @@ export interface ToolExecutionContext {
   engagement?: EngagementWindow;
   // Which agent makes the call: main, or a subagent's id.
   agent?: string;
+  // When set, only these tools may run, whatever the mode allows: a step that only finishes the
+  // task. Any other call is refused before its backend.
+  onlyTools?: ReadonlySet<string>;
 }
 
 // Every tool call passes here: it is authorized in this process, then dispatched to the backend,
@@ -160,6 +163,14 @@ export const executeToolCall = async (
         'policy.denied',
         `tool '${call.name}' is not available in ${context.mode} mode`,
         'only read tools can be used in readonly mode',
+      ),
+    );
+  }
+  if (context.onlyTools !== undefined && !context.onlyTools.has(call.name)) {
+    return refuse(
+      toolError(
+        'step.last',
+        `${call.name} was not executed: this is the last step, where only ${[...context.onlyTools].join(', ')} can run`,
       ),
     );
   }
