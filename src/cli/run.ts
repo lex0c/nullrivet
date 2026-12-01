@@ -21,7 +21,7 @@ import { outputFiles } from '../tools/output-files.ts';
 import { parseCli, USAGE, UsageError } from './args.ts';
 import { EVIDENCE_EXIT_CODES, EXIT_CODES } from './exit-codes.ts';
 import { formatModelList } from './list-models.ts';
-import { createJsonSink, createPlainSink } from './output.ts';
+import { createJsonSink, createPlainSink, type NoticeCode } from './output.ts';
 import { PromptHistory } from './prompt-history.ts';
 import { runRepl } from './repl.ts';
 import { type SessionData, SessionFile, SessionLink } from './session-file.ts';
@@ -93,8 +93,8 @@ export const runCli = async (io: CliIO): Promise<number> => {
   const sink = config.json
     ? createJsonSink(io.stdout)
     : createPlainSink({ stdout: io.stdout, stderr: io.stderr, color: io.color });
-  const fail = (message: string, code: number = EXIT_CODES.usage): number => {
-    sink.notice('error', message);
+  const fail = (message: string, cause: NoticeCode, code: number = EXIT_CODES.usage): number => {
+    sink.notice('error', message, cause);
     sink.finish();
     return code;
   };
@@ -103,30 +103,31 @@ export const runCli = async (io: CliIO): Promise<number> => {
     io.readStdin === null
       ? { prompt: config.prompt, input: undefined }
       : composePrompt(config.prompt, await io.readStdin());
-  if (io.signal.aborted) return fail('aborted while reading stdin', EXIT_CODES.aborted);
+  if (io.signal.aborted) return fail('aborted while reading stdin', 'aborted', EXIT_CODES.aborted);
   const interactive = prompt.length === 0 && io.terminal !== null && !config.json;
   const jobSession: JobSession = interactive ? 'interactive' : 'one-shot';
   if (prompt.length === 0 && !interactive) {
-    return fail('no prompt given; pass the task as an argument or on stdin');
+    return fail('no prompt given; pass the task as an argument or on stdin', 'usage');
   }
   if (interactive && config.apply) {
     return fail(
       '--apply applies the changes of a task given on the command line; in the interactive session, /apply applies them',
+      'usage',
     );
   }
 
   const cwd = resolve(io.cwd, config.cwd);
   try {
-    if (!(await stat(cwd)).isDirectory()) return fail(`--cwd is not a directory: ${cwd}`);
+    if (!(await stat(cwd)).isDirectory()) return fail(`--cwd is not a directory: ${cwd}`, 'usage');
   } catch {
-    return fail(`--cwd does not exist: ${cwd}`);
+    return fail(`--cwd does not exist: ${cwd}`, 'usage');
   }
 
   // Relative to where nullrivet was started, like any other path given on the command line.
   let session: { file: SessionFile; data: SessionData | null } | null = null;
   if (config.session !== undefined) {
     const opened = await SessionFile.open(resolve(io.cwd, config.session));
-    if (!opened.ok) return fail(opened.error);
+    if (!opened.ok) return fail(opened.error, 'session');
     session = { file: opened.file, data: opened.data };
   }
   const resumed = session?.data ?? null;
@@ -135,7 +136,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
   // this invocation, never from the file.
   const model = config.model ?? resumed?.model;
   if (model === undefined) {
-    return fail('no model selected; pass --model <family>/<model> or set NULLRIVET_MODEL');
+    return fail('no model selected; pass --model <family>/<model> or set NULLRIVET_MODEL', 'model');
   }
   const effort = config.effort ?? resumed?.effort;
   // The sandbox starts before the model is resolved, so a session that cannot have one stops
@@ -144,13 +145,13 @@ export const runCli = async (io: CliIO): Promise<number> => {
   let sandbox: StartedSandbox | null = null;
   // What the security sandbox says of its window and its network: to the operator, and to the
   // model once the agent runs.
-  let tellSecurity: SecurityNotice = (level, text) => sink.notice(level, text);
+  let tellSecurity: SecurityNotice = (level, text, code) => sink.notice(level, text, code);
   if (config.sandbox === 'workspace' && session !== null) {
     // Checked before anything starts.
     const project = await sandboxProject(cwd, io.env);
     const refused =
       'error' in project ? null : await sessionFileError(session.file.path, project.root);
-    if (refused !== null) return fail(refused);
+    if (refused !== null) return fail(refused, 'session');
   }
   if (config.sandbox !== undefined) {
     let reports: string;
@@ -159,6 +160,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
     } catch (error) {
       return fail(
         `cannot create the directory for saved output: ${errorMessage(error)}`,
+        'sandbox.start',
         EXIT_CODES.error,
       );
     }
@@ -174,7 +176,8 @@ export const runCli = async (io: CliIO): Promise<number> => {
             // Relative to where nullrivet was started, like any other path given on the command
             // line.
             path: resolve(io.cwd, config.engagement),
-            notice: (level, text) => tellSecurity(level, text),
+            notice: (level, text, code) => tellSecurity(level, text, code),
+            onEvidence: (fact) => sink.evidence(fact),
             ...(config.vm
               ? {
                   vm: {
@@ -189,7 +192,9 @@ export const runCli = async (io: CliIO): Promise<number> => {
           },
     );
     if ('error' in started) {
-      return fail(started.error, io.signal.aborted ? EXIT_CODES.aborted : EXIT_CODES.error);
+      return io.signal.aborted
+        ? fail(started.error, 'aborted', EXIT_CODES.aborted)
+        : fail(started.error, 'sandbox.start', EXIT_CODES.error);
     }
     sandbox = started;
   }
@@ -220,8 +225,8 @@ export const runCli = async (io: CliIO): Promise<number> => {
       if (io.signal.aborted) return null;
       throw error;
     });
-    if (resolved === null) return fail('aborted', EXIT_CODES.aborted);
-    if (!resolved.ok) return fail(resolved.error);
+    if (resolved === null) return fail('aborted', 'aborted', EXIT_CODES.aborted);
+    if (!resolved.ok) return fail(resolved.error, 'model');
 
     const security = sandbox?.security;
     const agent = await createAgent({
@@ -251,10 +256,10 @@ export const runCli = async (io: CliIO): Promise<number> => {
     const notes = sandbox?.security === undefined ? [] : [sandbox.security.scope().join('\n')];
     // Shown when it happens, by the interactive session once it runs; the model reads it with its
     // next request.
-    let show: SecurityNotice = (level, text) => sink.notice(level, text);
+    let show: SecurityNotice = (level, text, code) => sink.notice(level, text, code);
     if (sandbox?.security !== undefined) {
-      tellSecurity = (level, text) => {
-        show(level, text);
+      tellSecurity = (level, text, code) => {
+        show(level, text, code);
         agent.notify({ text, shown: true });
       };
     }

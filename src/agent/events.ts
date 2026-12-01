@@ -1,5 +1,11 @@
 export type AgentEndReason = 'done' | 'aborted' | 'error' | 'budget';
 
+// Which limit ended a turn with `budget`.
+export type TurnLimit = 'steps' | 'time' | 'context' | 'output';
+
+// The cause of an error, for a consumer that acts on it without reading the message.
+export type AgentErrorCode = 'sandbox.lost';
+
 export type CompactReason = 'auto' | 'manual' | 'overflow';
 
 export type CompactStrategy = 'llm' | 'fallback';
@@ -10,7 +16,7 @@ export type SubagentStatus = 'completed' | 'failed' | 'cancelled' | 'budget';
 // all observe the agent exclusively through these events.
 export type AgentEvent =
   | { type: 'agent:start' }
-  | { type: 'agent:end'; reason: AgentEndReason; message?: string }
+  | { type: 'agent:end'; reason: AgentEndReason; message?: string; limit?: TurnLimit }
   | { type: 'text:delta'; text: string }
   | { type: 'thinking:delta'; text: string }
   // `step` counts the model requests of the turn that produced a response, retries excluded.
@@ -56,7 +62,7 @@ export type AgentEvent =
   // A runtime notice added to the conversation for the model, such as a background job that ended.
   | { type: 'notice'; text: string }
   | { type: 'warning'; message: string }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string; code?: AgentErrorCode };
 
 export type AgentEventListener = (event: AgentEvent) => void;
 

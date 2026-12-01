@@ -41,7 +41,12 @@ import {
 } from './engagement.ts';
 import { sha256 } from './evidence.ts';
 import { COPIES_LIMIT_BYTES, preserveOutput, type ReportedOutput } from './evidence-copy.ts';
-import { callRecorder, EvidenceRecorder, scopeRecord } from './evidence-recorder.ts';
+import {
+  callRecorder,
+  EvidenceRecorder,
+  type EvidenceSummary,
+  scopeRecord,
+} from './evidence-recorder.ts';
 import { openEvidenceStore } from './evidence-store.ts';
 import { defaultLimits, type LimitedStart, limitedLaunch, prepareLimits } from './limits.ts';
 import { NetworkControl } from './network/control.ts';
@@ -81,7 +86,29 @@ import {
 
 const TICK_MS = 1_000;
 
-export type SecurityNotice = (level: 'info' | 'warning', text: string) => void;
+// The cause of a notice, for a consumer that acts on it without reading the text.
+export type SecurityNoticeCode = 'network.stopped' | 'window.ended' | 'evidence.failed';
+
+export type SecurityNotice = (
+  level: 'info' | 'warning',
+  text: string,
+  code?: SecurityNoticeCode,
+) => void;
+
+// The evidence log as a consumer of the session follows it: its path once it is opened, before the
+// sandbox starts, since a session killed later never reports its end; and its end, with the final
+// hash to check it against, whether the session started or not.
+export type EvidenceFact =
+  | { state: 'opened'; path: string }
+  | { state: 'closed'; path: string; entries: number; hash: string; failure?: string };
+
+const closedFact = (summary: EvidenceSummary, failure: string | null): EvidenceFact => ({
+  state: 'closed',
+  path: summary.path,
+  entries: summary.entries,
+  hash: summary.finalHash,
+  ...(failure === null ? {} : { failure }),
+});
 
 // A process of the sandbox, by its id and its start, which tells it from a later one of the id.
 interface SandboxProcess {
@@ -96,6 +123,9 @@ export interface SecurityOptions {
   engagementPath: string;
   // Told what happens to the window and the network, for the operator and the model.
   notice: SecurityNotice;
+  // Told where the evidence log is once it is opened, before anything runs, and its end. It must
+  // not throw: it is called between the steps that open and close the log.
+  onEvidence?: (fact: EvidenceFact) => void;
   // For tests: what the network is made with, the namespace's address to reach the host's own,
   // the resolver, and the clock.
   tools?: NetworkTools;
@@ -404,10 +434,17 @@ export class SecuritySession implements EngagementWindow {
       });
       if ('error' in store) return store;
       evidence = new EvidenceRecorder(store, now);
+      options.onEvidence?.({ state: 'opened', path: evidence.path });
     }
+    // Ends the log of a session that did not start, and tells its end.
+    const closeUnstarted = async (reason: string): Promise<void> => {
+      if (evidence === null) return;
+      const summary = await evidence.close({ outcome: 'not started', reason });
+      options.onEvidence?.(closedFact(summary, evidence.failed()));
+    };
     const created = createSandboxDirectory(options.env);
     if ('error' in created) {
-      await evidence?.close({ outcome: 'not started', reason: created.error });
+      await closeUnstarted(created.error);
       return created;
     }
     const { directory } = created;
@@ -444,7 +481,7 @@ export class SecuritySession implements EngagementWindow {
         left.push(`the sandbox directory was not removed: ${errorMessage(error)}`);
       }
       const error = [why, ...left].join('; ');
-      await evidence?.close({ outcome: 'not started', reason: error });
+      await closeUnstarted(error);
       return { error };
     };
     try {
@@ -699,6 +736,7 @@ export class SecuritySession implements EngagementWindow {
       this.options.notice(
         'warning',
         `the end of the engagement window failed: ${errorMessage(error)}`,
+        'window.ended',
       ),
     );
   }
@@ -915,6 +953,7 @@ export class SecuritySession implements EngagementWindow {
     this.options.notice(
       'warning',
       `The evidence log cannot be written, so the network is closed and commands are refused: ${reason}`,
+      'evidence.failed',
     );
   }
 
@@ -1006,6 +1045,7 @@ export class SecuritySession implements EngagementWindow {
             level: 'warning',
             text: `The evidence log ${summary.path} stopped at ${summary.entries} entries, ${failure}; ${anchor}.`,
           };
+    this.options.onEvidence?.(closedFact(summary, failure));
   }
 
   // What the operator is told of the evidence log once the session is closed; null without one.
@@ -1020,7 +1060,11 @@ export class SecuritySession implements EngagementWindow {
     if (failure !== null && !this.reportedFailure && !this.ending.signal.aborted) {
       this.reportedFailure = true;
       this.evidence?.networkStopped(failure);
-      this.options.notice('warning', `the sandbox's network stopped: ${failure}`);
+      this.options.notice(
+        'warning',
+        `the sandbox's network stopped: ${failure}`,
+        'network.stopped',
+      );
     }
   }
 
@@ -1054,6 +1098,7 @@ export class SecuritySession implements EngagementWindow {
     this.options.notice(
       problems.length === 0 ? 'info' : 'warning',
       `The engagement window ended at ${until}: the network is closed, commands are refused, and the running ones were stopped.${problems.length === 0 ? '' : ` ${problems.join('; ')}`}`,
+      'window.ended',
     );
   }
 }

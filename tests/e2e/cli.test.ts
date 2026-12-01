@@ -387,8 +387,23 @@ describe('sessions', () => {
     expect(cli.events.at(-1)).toMatchObject({
       type: 'error',
       message: expect.stringContaining('not a nullrivet session file'),
+      code: 'session',
     });
     expect(readFileSync(join(cwd, 'notes.json'), 'utf8')).toBe('{"keep":"me"}');
+  }, 30_000);
+
+  test('a task that cannot start names its cause, apart from the message', async () => {
+    const cwd = tempDir();
+    const { NULLRIVET_MODEL: _, ...withoutModel } = cliEnv(server);
+    const noModel = startCli(['hello'], { env: withoutModel, cwd });
+    expect((await noModel.finished).code).toBe(2);
+    expect(noModel.events.at(-1)).toMatchObject({ type: 'error', code: 'model' });
+    const noDirectory = startCli(['--cwd', join(cwd, 'missing'), 'hello'], {
+      env: cliEnv(server),
+      cwd,
+    });
+    expect((await noDirectory.finished).code).toBe(2);
+    expect(noDirectory.events.at(-1)).toMatchObject({ type: 'error', code: 'usage' });
   }, 30_000);
 });
 

@@ -48,6 +48,7 @@ describe('time limit', () => {
       type: 'agent:end',
       reason: 'budget',
       message: 'time limit of 1s reached',
+      limit: 'time',
     });
   });
 

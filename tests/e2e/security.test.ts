@@ -22,6 +22,7 @@ import {
   cliEnv,
   type FakeOllama,
   inTerminal,
+  processGone,
   startCli,
   startFakeOllama,
   toolMessages,
@@ -139,8 +140,39 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun)('--sandbox sec
     expect(cli.events.filter((e) => e.type === 'error').map((e) => e.message)).toEqual([
       'the engagement window ended at 2020-01-02T00:00:00.000Z',
     ]);
+    expect(cli.events.find((e) => e.type === 'error')?.code).toBe('sandbox.start');
     expect(server.requests.length).toBe(before);
   }, 30_000);
+
+  test('tells the end of the window during a task with its cause', async () => {
+    const until = new Date(Date.now() + 5_000).toISOString();
+    const { home, project, file } = setUp({
+      scope: { allow: [{ cidr: '198.51.100.0/24', ports: [443] }] },
+      window: { from: '2020-01-01T00:00:00Z', until },
+    });
+    const sleep = uniqueSleep();
+    let replies = 0;
+    let told: Promise<unknown> = Promise.resolve();
+    server.handle(async () => {
+      replies += 1;
+      if (replies === 1) return { toolCalls: [{ name: 'bash', args: { command: sleep } }] };
+      // The command ends with the window; the task goes on until the end is told, so that its
+      // own end does not come first.
+      await told;
+      return { text: 'done' };
+    });
+    const cli = startCli(['--sandbox', 'security', '--engagement', file, 'look'], {
+      env: cliEnv(server, { HOME: home, ...bus() }),
+      cwd: project,
+    });
+    told = cli.waitFor((event) => event.code === 'window.ended', 30_000).catch(() => null);
+    expect((await cli.finished).code).toBe(0);
+    expect(cli.events.find((event) => event.code === 'window.ended')).toMatchObject({
+      type: 'info',
+      message: expect.stringContaining(`The engagement window ended at ${until}`),
+    });
+    expect(await processGone(sleep)).toBe(true);
+  }, 60_000);
 
   test('does not start when a name reached through the proxy resolves off the public internet', async () => {
     const { home, project, file } = setUp({
@@ -285,6 +317,16 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun)(
         notice ?? '',
       )?.[1] as string;
       const log = logOf(join(file, '..', 'evidence'));
+      // The log is named before the task runs anything, and its end carries the hash the notice
+      // gives.
+      const opened = cli.events.findIndex((event) => event.type === 'evidence');
+      expect(cli.events[opened]).toMatchObject({ state: 'opened', path: log });
+      expect(opened).toBeLessThan(cli.events.findIndex((event) => event.type === 'tool:start'));
+      expect(cli.events.filter((event) => event.type === 'evidence').at(-1)).toMatchObject({
+        state: 'closed',
+        path: log,
+        hash: finalHash,
+      });
       const checked = verify([log, '--expected-hash', finalHash]);
       expect(checked.code).toBe(0);
       expect(checked.stdout).toStartWith('complete: ');
@@ -307,6 +349,10 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun)(
       await Bun.sleep(300);
       cli.child.kill('SIGKILL');
       await cli.finished;
+      // A process killed never tells the end of its log, only where the log is, from the start.
+      expect(cli.events.filter((event) => event.type === 'evidence')).toEqual([
+        expect.objectContaining({ state: 'opened', path: logOf(join(file, '..', 'evidence')) }),
+      ]);
       const checked = verify([logOf(join(file, '..', 'evidence'))]);
       expect(checked.code).toBe(4);
       expect(checked.stdout).toContain('- the session has no end recorded');

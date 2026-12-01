@@ -12,7 +12,7 @@ import {
   workspaceLaunch,
 } from './bwrap.ts';
 import { limitedLaunch, prepareLimits } from './limits.ts';
-import { type SecurityNotice, SecuritySession } from './security.ts';
+import { type EvidenceFact, type SecurityNotice, SecuritySession } from './security.ts';
 import { WorkerBackend } from './worker-backend.ts';
 import {
   createWorkspaceDirectory,
@@ -60,6 +60,9 @@ export interface StartedSandbox {
 export interface StartEngagement {
   path: string;
   notice: SecurityNotice;
+  // Told where the evidence log is once it is opened, and its end, when the engagement asks for
+  // one.
+  onEvidence?: (fact: EvidenceFact) => void;
   // The commands run in a virtual machine, with the host's kernel or the one named, and the flaws
   // of QEMU the operator says its build holds the fix of.
   vm?: { kernel?: string; qemuFixed?: readonly string[] };
@@ -113,6 +116,7 @@ export const startSandbox = async (
       env,
       engagementPath: engagement.path,
       notice: engagement.notice,
+      ...(engagement.onEvidence === undefined ? {} : { onEvidence: engagement.onEvidence }),
       ...(engagement.vm === undefined ? {} : { vm: engagement.vm }),
       ...(engagement.signal === undefined ? {} : { signal: engagement.signal }),
     });

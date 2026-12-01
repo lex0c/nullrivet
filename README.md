@@ -400,13 +400,17 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `context:compact:start` | `reason` (`auto`, `manual`, `overflow`) |
 | `context:compact` | `reason`, `strategy` (`llm`, `fallback`), `before`, `after` (estimated tokens) |
 | `notice` | `text`: a runtime note added for the model, such as a background job that ended |
-| `info` | `message`: a fact the operator is told, such as the scope of an engagement at the start or the end of its window |
-| `warning` | `message` |
-| `error` | `message` |
-| `agent:end` | `reason` (`done`, `aborted`, `error`, `budget`), `message` |
+| `info` | `message`: a fact the operator is told, such as the scope of an engagement at the start or the end of its window; `code` as for `warning` |
+| `warning` | `message`; `code` on the notices that tell, as it happens, that the network of a `security` sandbox stopped (`network.stopped`), that its window ended (`window.ended`) or that its evidence log cannot be written (`evidence.failed`) |
+| `error` | `message`; `code` when the cause is known: `sandbox.lost` when the tool sandbox stopped during the task, and the causes of a task that did not start (below) |
+| `evidence` | The evidence log of a `security` sandbox: `state` `opened` with its `path`, once it is opened and before the sandbox runs anything; then `closed` with `path`, `entries`, `hash` (the final hash, as in the closing message) and `failure` when the log stopped early, also when the sandbox did not start. A process killed gives only `opened`. |
+| `agent:end` | `reason` (`done`, `aborted`, `error`, `budget`), `message`; `limit` when the reason is `budget`: `steps`, `time`, `output` or `context` |
 
 Configuration errors found before the task starts, such as an unknown model or missing
-credentials, are reported as an `error` event as well. Invalid options are reported on stderr.
+credentials, are reported as an `error` event as well, with a `code`: `usage` (no prompt, a
+working directory that does not exist), `model` (no model, an unknown one, missing credentials),
+`session` (a session file that cannot be used), `sandbox.start` (a sandbox that could not start)
+or `aborted`. Invalid options are reported on stderr.
 
 ## Sessions
 

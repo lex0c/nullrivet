@@ -239,6 +239,7 @@ describe.if(overlayTestsRun)('--sandbox workspace', () => {
       expect.objectContaining({
         type: 'error',
         message: expect.stringContaining('is in the project'),
+        code: 'session',
       }),
     );
     expect(readdirSync(w.runtime)).toEqual([]);
@@ -254,6 +255,7 @@ describe.if(overlayTestsRun)('--sandbox workspace', () => {
       expect.objectContaining({
         type: 'error',
         message: expect.stringContaining('XDG_RUNTIME_DIR'),
+        code: 'sandbox.start',
       }),
     );
   }, 30_000);

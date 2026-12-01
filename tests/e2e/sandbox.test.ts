@@ -396,6 +396,7 @@ describe.if(sandboxTestsRun)('--sandbox inspect', () => {
       expect.objectContaining({
         type: 'error',
         message: expect.stringContaining('contains the home directory'),
+        code: 'sandbox.start',
       }),
     );
   }, 30_000);

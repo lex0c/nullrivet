@@ -180,6 +180,7 @@ describe('runTurn', () => {
     expect(h.events).toContainEqual({
       type: 'error',
       message: 'the tool sandbox stopped: the worker exited',
+      code: 'sandbox.lost',
     });
   });
 
@@ -286,6 +287,12 @@ describe('runTurn', () => {
     expect(result.reason).toBe('budget');
     expect(result.limit).toBe('steps');
     expect(result.message).toContain('3 steps');
+    expect(h.events.at(-1)).toEqual({
+      type: 'agent:end',
+      reason: 'budget',
+      message: 'stopped after reaching the limit of 3 steps',
+      limit: 'steps',
+    });
   });
 
   test('from finalStepAt on, the step in progress is the last, with the final step note', async () => {
@@ -331,6 +338,7 @@ describe('runTurn', () => {
     const result = await runTurn('work', h.deps);
     expect(result.reason).toBe('done');
     expect(result.limit).toBeUndefined();
+    expect(h.events.at(-1)).toEqual({ type: 'agent:end', reason: 'done' });
   });
 
   test('a provider error ends the turn and leaves a valid history', async () => {
@@ -551,6 +559,7 @@ describe('runTurn', () => {
     expect(result.reason).toBe('budget');
     expect(result.message).toContain('context window');
     expect(h.provider.calls).toHaveLength(0);
+    expect(h.events.at(-1)).toMatchObject({ type: 'agent:end', limit: 'context' });
   });
 
   test('a stalled stream cancels the provider request', async () => {
@@ -583,6 +592,7 @@ describe('runTurn', () => {
     expect(result.reason).toBe('budget');
     expect(result.limit).toBe('output');
     expect(result.message).toContain('output token limit');
+    expect(h.events.at(-1)).toMatchObject({ type: 'agent:end', limit: 'output' });
   });
 
   test('a response cut short before any output is requested again', async () => {

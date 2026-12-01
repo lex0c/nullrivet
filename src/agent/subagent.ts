@@ -18,13 +18,13 @@ import type {
   AgentEventListener,
   PendingEventSource,
   SubagentStatus,
+  TurnLimit,
 } from './events.ts';
 import {
   formatDuration,
   type RuntimeNotice,
   runTurn,
   TimeLimitReached,
-  type TurnLimit,
   type TurnResult,
 } from './loop.ts';
 import { buildSystemPrompt, localDate, renderProjectContext } from './system-prompt.ts';

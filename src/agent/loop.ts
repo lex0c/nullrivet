@@ -43,7 +43,7 @@ import {
   interruptedResult,
   type PromptShape,
 } from './conversation.ts';
-import type { AgentEndReason, AgentEventListener, CompactReason } from './events.ts';
+import type { AgentEndReason, AgentEventListener, CompactReason, TurnLimit } from './events.ts';
 import { generateWithRetry } from './retry.ts';
 import { DISCOVERED_INSTRUCTIONS_HEADER } from './system-prompt.ts';
 import { type EngagementWindow, executeToolCall, type ToolBackend } from './tool-broker.ts';
@@ -106,9 +106,6 @@ export interface RuntimeNotice {
   // The user was told already, when it happened: the note goes to the model alone.
   shown?: boolean;
 }
-
-// Which limit ended a turn with `budget`.
-export type TurnLimit = 'steps' | 'time' | 'context' | 'output';
 
 export interface TurnResult {
   reason: AgentEndReason;
@@ -350,11 +347,12 @@ export const runTurn = async (
     const reason = timedOut ? 'budget' : endReason;
     const message = timedOut ? (signal.reason as TimeLimitReached).message : endMessage;
     const limit = timedOut ? 'time' : endLimit;
-    emit(
-      message === undefined
-        ? { type: 'agent:end', reason }
-        : { type: 'agent:end', reason, message },
-    );
+    emit({
+      type: 'agent:end',
+      reason,
+      ...(message === undefined ? {} : { message }),
+      ...(limit === undefined ? {} : { limit }),
+    });
     return {
       reason,
       ...(message === undefined ? {} : { message }),
@@ -644,7 +642,7 @@ export const runTurn = async (
     const lost = deps.toolBackend.failure?.() ?? null;
     if (lost !== null) {
       const message = `the tool sandbox stopped: ${lost}`;
-      emit({ type: 'error', message });
+      emit({ type: 'error', message, code: 'sandbox.lost' });
       return end('error', message, undefined, true);
     }
     overflowRecovered = false;
