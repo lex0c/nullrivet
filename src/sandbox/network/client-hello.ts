@@ -32,10 +32,18 @@ const changeCipherSpec = (bytes: Uint8Array): boolean =>
   bytes[3] === 0 &&
   bytes[4] === 1 &&
   bytes[5] === 1;
+// An alert record: its header, its level and its description.
+const ALERT_BYTES = 7;
+const WARNING = 1;
+const CLOSE_NOTIFY = 0;
+// Warnings before the ServerHello: clients take a few, and a server sends none in a handshake that
+// goes well.
+const MAX_WARNINGS = 4;
 const MAX_RECORD_BODY = 16_384;
 export const MAX_CLIENT_HELLO_BYTES = 5 + MAX_RECORD_BODY;
 export const MAX_SECOND_CLIENT_HELLO_BYTES = CHANGE_CIPHER_SPEC_BYTES + MAX_CLIENT_HELLO_BYTES;
-export const MAX_SERVER_HELLO_BYTES = CHANGE_CIPHER_SPEC_BYTES + SERVER_HELLO_BYTES;
+export const MAX_SERVER_HELLO_BYTES =
+  CHANGE_CIPHER_SPEC_BYTES + MAX_WARNINGS * ALERT_BYTES + SERVER_HELLO_BYTES;
 const SERVER_NAME = 0x0000;
 const HOST_NAME = 0;
 // With them, the name that matters is encrypted, and the one in the clear names only a front: the
@@ -165,23 +173,50 @@ export type ServerHello =
   | { kind: 'incomplete' }
   | { kind: 'refused'; reason: string }
   | { kind: 'retry' }
-  | { kind: 'other' };
+  | { kind: 'other' }
+  // The target ended the handshake with an alert, in the first `length` bytes.
+  | { kind: 'closing'; length: number };
 
-// Whether the target's first handshake message asks the client for another ClientHello. A client
-// drops a ChangeCipherSpec record that comes before it, so one is passed over; an alert ends the
-// handshake. Anything else is refused: the check of the second ClientHello holds only while the
-// target's answer is read as the client reads it.
+const refusedAnswer = (reason: string): ServerHello => ({ kind: 'refused', reason });
+
+// Whether the target's first handshake message asks the client for another ClientHello, read as a
+// client reads what comes before it: a client drops one ChangeCipherSpec record there, and goes on
+// past a warning alert, user_canceled included, so those are passed over; a fatal alert, a
+// close_notify or an alert of no known level ends the handshake. Anything else is refused: the
+// check of the second ClientHello holds only while the target's answer is read as the client
+// reads it.
 export const readServerHello = (bytes: Uint8Array): ServerHello => {
-  if (bytes.length < 1) return { kind: 'incomplete' };
   let at = 0;
-  if (bytes[0] === CHANGE_CIPHER_SPEC) {
-    if (bytes.length < CHANGE_CIPHER_SPEC_BYTES + 1) return { kind: 'incomplete' };
-    if (!changeCipherSpec(bytes)) {
-      return { kind: 'refused', reason: 'the target sent a malformed ChangeCipherSpec record' };
+  let changed = false;
+  let warnings = 0;
+  for (;;) {
+    if (bytes.length <= at) return { kind: 'incomplete' };
+    if (bytes[at] === CHANGE_CIPHER_SPEC) {
+      if (changed) return refusedAnswer('the target sent a second ChangeCipherSpec record');
+      if (bytes.length < at + CHANGE_CIPHER_SPEC_BYTES) return { kind: 'incomplete' };
+      if (!changeCipherSpec(bytes.subarray(at))) {
+        return refusedAnswer('the target sent a malformed ChangeCipherSpec record');
+      }
+      changed = true;
+      at += CHANGE_CIPHER_SPEC_BYTES;
+      continue;
     }
-    at = CHANGE_CIPHER_SPEC_BYTES;
+    if (bytes[at] !== ALERT) break;
+    if (bytes.length < at + ALERT_BYTES) return { kind: 'incomplete' };
+    if (bytes[at + 1] !== 3 || bytes[at + 3] !== 0 || bytes[at + 4] !== 2) {
+      return refusedAnswer('the target sent a malformed alert');
+    }
+    if (bytes[at + 5] !== WARNING || bytes[at + 6] === CLOSE_NOTIFY) {
+      return { kind: 'closing', length: at + ALERT_BYTES };
+    }
+    warnings += 1;
+    if (warnings > MAX_WARNINGS) {
+      return refusedAnswer(
+        `the target sent more than ${MAX_WARNINGS} warnings before its ServerHello`,
+      );
+    }
+    at += ALERT_BYTES;
   }
-  if (bytes[at] === ALERT) return { kind: 'other' };
   if (bytes[at] !== HANDSHAKE) {
     return { kind: 'refused', reason: 'the target does not answer with a TLS handshake' };
   }

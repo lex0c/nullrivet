@@ -516,12 +516,14 @@ export class ScopeProxy {
       return;
     }
     this.deps.report({ type: 'authorized', host: target.host, port: target.port, address });
-    // What the client sends after its ClientHello waits for the target's first record: a target
+    // What the client sends after its ClientHello waits for the target's ServerHello: a target
     // that answers with a HelloRetryRequest takes the server name of the client's second
     // ClientHello, which the client could send before the request reached it.
     if (this.pass(pair, upstream, bytes.subarray(0, hello.length)) === 'ended') return;
     const held = bytes.subarray(hello.length);
-    const answer = await this.collect<Extract<ServerHello, { kind: 'retry' | 'other' }>>(
+    const answer = await this.collect<
+      Extract<ServerHello, { kind: 'retry' | 'other' | 'closing' }>
+    >(
       pair,
       upstream,
       Buffer.alloc(0),
@@ -543,6 +545,14 @@ export class ScopeProxy {
       return null;
     });
     if (answer === null) return;
+    if (answer.value.kind === 'closing') {
+      // The target ended the handshake: its alerts reach the client, and nothing passes after them.
+      const alerts = answer.bytes.subarray(0, answer.value.length);
+      if (this.pass(pair, pair.client, alerts) === 'ended') return;
+      upstream.destroy();
+      pair.client.end(() => this.end(pair));
+      return;
+    }
     this.relay(pair, upstream, pair.client, answer.bytes);
     if (answer.value.kind === 'other') {
       this.relay(pair, pair.client, upstream, held);

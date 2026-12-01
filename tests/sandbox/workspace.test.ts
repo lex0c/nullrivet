@@ -30,10 +30,15 @@ import {
   close,
   openBeneath,
   openDirectory,
+  readdirSome,
   setXattr,
   tryLock,
 } from '../../src/sandbox/changeset/dirfd.ts';
-import { MAX_DEPTH, readUpper } from '../../src/sandbox/changeset/snapshot.ts';
+import {
+  DEFAULT_SNAPSHOT_LIMITS,
+  MAX_DEPTH,
+  readUpper,
+} from '../../src/sandbox/changeset/snapshot.ts';
 import {
   describeChanges,
   displayPath,
@@ -103,6 +108,15 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
       directory.upper,
     ]);
     expect(made.exitCode).toBe(0);
+    // Directories of more names than the removal reads at once.
+    const wide = Bun.spawnSync([
+      'python3',
+      '-I',
+      '-c',
+      'import os, sys\nfor d in (sys.argv[1], os.path.join(sys.argv[1], "wide")):\n    os.makedirs(d, exist_ok=True)\n    for i in range(9000): open(os.path.join(d, f"f{i}"), "w").close()',
+      directory.upper,
+    ]);
+    expect(wide.exitCode).toBe(0);
     removeWorkspaceDirectory(directory);
     expect(readdirSync(runtime)).toEqual([]);
   }, 30_000);
@@ -274,6 +288,52 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
     });
   });
 
+  test('reads the names of a directory a buffer at a time, up to the number asked for', () => {
+    const dir = join(runtimeDir(), 'names');
+    mkdirSync(dir);
+    // Long names, so that they take several reads of the directory.
+    const names = Array.from(
+      { length: 3000 },
+      (_, i) => `${String(i).padStart(4, '0')}${'n'.repeat(200)}`,
+    );
+    for (const name of names) writeFileSync(join(dir, name), '');
+    const raw = Buffer.from([0x6e, 0xff, 0x0a]);
+    writeFileSync(Buffer.concat([Buffer.from(`${dir}/`), raw]), '');
+    const fd = openDirectory(dir);
+    try {
+      const all = readdirSome(fd, 3001);
+      expect(all.more).toBe(false);
+      expect(all.names).toEqual([...names.map((name) => Buffer.from(name)), raw]);
+      const some = readdirSome(fd, 100);
+      expect(some.more).toBe(true);
+      expect(some.names).toHaveLength(100);
+      expect(readdirSome(fd, 3000).more).toBe(true);
+    } finally {
+      close(fd);
+    }
+  });
+
+  test('stops reading the changes past the entries or the link targets they may hold', () => {
+    const upper = join(runtimeDir(), 'upper');
+    mkdirSync(join(upper, 'dir'), { recursive: true });
+    for (let i = 0; i < 300; i++) writeFileSync(join(upper, 'dir', `f${i}`), '');
+    for (let i = 0; i < 10; i++) symlinkSync('t'.repeat(100), join(upper, `link-${i}`));
+    // 311 entries: the directory, its files and the links.
+    expect(() => readUpper(upper, { ...DEFAULT_SNAPSHOT_LIMITS, maxEntries: 310 })).toThrow(
+      'the sandbox changed more than 310 entries',
+    );
+    expect(() => readUpper(upper, { ...DEFAULT_SNAPSHOT_LIMITS, maxLinkTargetBytes: 999 })).toThrow(
+      "the targets of the sandbox's links hold more than 999 bytes in all",
+    );
+    const snapshot = readUpper(upper, {
+      ...DEFAULT_SNAPSHOT_LIMITS,
+      maxEntries: 311,
+      maxLinkTargetBytes: 1000,
+    });
+    if (snapshot.kind !== 'dir') throw new Error('not a directory');
+    expect(snapshot.children.size).toBe(11);
+  });
+
   test('reads no more of the changes than the storage holds: sparse files and hard links', () => {
     const upper = join(runtimeDir(), 'upper');
     mkdirSync(upper);
@@ -368,6 +428,63 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
         dim: (text: string) => text,
       };
       expect(formatChanges(entries, plain)).toContain('replaces a directory of 2 entries, 3B');
+    } finally {
+      close(root);
+    }
+  });
+
+  test('marks the configuration and the hooks of a git repository wherever it is', () => {
+    const runtime = runtimeDir();
+    const project = join(runtime, 'project');
+    const upper = join(runtime, 'upper');
+    // A repository the project already holds, one whose objects and refs another names in its
+    // commondir, and one whose refs the sandbox removes.
+    for (const dir of ['fixtures/bare', 'shared', 'old']) {
+      mkdirSync(join(project, dir, 'objects'), { recursive: true });
+      mkdirSync(join(project, dir, 'refs'));
+    }
+    writeFileSync(join(project, 'fixtures/bare/HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(project, 'fixtures/bare/config'), '[core]\n');
+    mkdirSync(join(project, 'src/hooks'), { recursive: true });
+    // A repository the sandbox makes.
+    mkdirSync(join(upper, 'vendor/repo/objects'), { recursive: true });
+    mkdirSync(join(upper, 'vendor/repo/refs'));
+    mkdirSync(join(upper, 'vendor/repo/hooks'));
+    writeFileSync(join(upper, 'vendor/repo/HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(upper, 'vendor/repo/config'), '[core]\n\tfsmonitor = ./run\n');
+    writeFileSync(join(upper, 'vendor/repo/hooks/post-checkout'), '#!/bin/sh\n');
+    mkdirSync(join(upper, 'fixtures/bare'), { recursive: true });
+    writeFileSync(join(upper, 'fixtures/bare/config'), '[core]\n\tpager = ./run\n');
+    mkdirSync(join(upper, 'shared'));
+    writeFileSync(join(upper, 'shared/config'), '[core]\n');
+    mkdirSync(join(upper, 'old'));
+    writeFileSync(join(upper, 'old/config'), '[core]\n');
+    // Removed, as the overlay records a removal.
+    writeFileSync(join(upper, 'old/refs'), '');
+    setXattr(join(upper, 'old/refs'), 'user.overlay.whiteout', Buffer.alloc(0));
+    // Names git gives meaning to only in a repository.
+    mkdirSync(join(upper, 'app'));
+    writeFileSync(join(upper, 'app/config'), 'key = value\n');
+    mkdirSync(join(upper, 'src/hooks'), { recursive: true });
+    writeFileSync(join(upper, 'src/hooks/useThing.ts'), 'export {};\n');
+    const root = openDirectory(project);
+    try {
+      const changes = classify(readUpper(upper), root);
+      expect(
+        changes.some((change) => change.op === 'remove' && displayPath(change.path) === 'old/refs'),
+      ).toBe(true);
+      const byPath = new Map(describeChanges(changes, root).map((entry) => [entry.path, entry]));
+      const configuration = 'the configuration of a git repository, which can run commands';
+      expect(byPath.get('vendor/repo/config')?.attention).toBe(configuration);
+      expect(byPath.get('vendor/repo/hooks/post-checkout')?.attention).toBe('a git hook');
+      expect(byPath.get('fixtures/bare/config')).toMatchObject({
+        change: 'modified',
+        attention: configuration,
+      });
+      expect(byPath.get('shared/config')?.attention).toBe(configuration);
+      expect(byPath.get('old/config')?.attention).toBeUndefined();
+      expect(byPath.get('app/config')?.attention).toBeUndefined();
+      expect(byPath.get('src/hooks/useThing.ts')?.attention).toBeUndefined();
     } finally {
       close(root);
     }

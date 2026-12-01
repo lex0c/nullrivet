@@ -280,9 +280,12 @@ command line, when the task ends, the changes are listed on stderr (files added,
 removed, lines changed, modes, links), with files that run without being invoked, such as `.envrc`
 or CI workflows, marked. Without `--apply` they are then discarded; with it, they are applied if the
 task finished, each file whole or not at all, and a file you changed during the task is left as you
-made it and reported (exit code 4). `.git` is never changed. `Ctrl+C` after the task finished and
-before the changes are applied discards them; once applying has started, it runs to its end. The
-overlay lives in your runtime directory (`$XDG_RUNTIME_DIR`), which the profile requires on a tmpfs.
+made it and reported (exit code 4). Editing the project, or moving its directories, while the
+sandbox runs or while the changes are applied is not supported: what the overlay shows of a project
+that changes under it is undefined, and the application finds such edits only on the paths it
+changes. `.git` is never changed. `Ctrl+C` after the task finished and before the changes are
+applied discards them; once applying has started, it runs to its end. The overlay lives in your
+runtime directory (`$XDG_RUNTIME_DIR`), which the profile requires on a tmpfs.
 
 In an interactive session, `/changes` shows the changes so far, `/apply` applies them after you
 type the code its question shows, and `/discard` throws them away; either one starts a new sandbox

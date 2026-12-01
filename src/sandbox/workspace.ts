@@ -21,7 +21,7 @@ import {
   openDirectoryBeneath,
   openPathBeneath,
   RENAME_NOREPLACE,
-  readdirAt,
+  readdirSome,
   renameBeneath,
   rmdirAt,
   SysError,
@@ -165,6 +165,11 @@ const openOwned = (dir: number, name: Buffer): number => {
   return openDirectoryBeneath(dir, name);
 };
 
+// Names read at a time from a directory being deleted, which the sandbox can have filled.
+const REMOVED_AT_ONCE = 4096;
+// The first names of a directory, which the caller deletes before it reads the next.
+const firstNames = (dir: number): Buffer[] => readdirSome(dir, REMOVED_AT_ONCE).names;
+
 // Deletes a directory and everything in it, by descriptor and without recursion: each directory
 // found inside one is moved up beside it, into the directory removed, before that one is emptied.
 // The walk never holds more than two directories open, whatever the depth of the tree the sandbox
@@ -175,7 +180,7 @@ const removeDirectory = (path: string): void => {
   try {
     const top = openOwned(parent, name);
     try {
-      for (let entries = readdirAt(top); entries.length > 0; entries = readdirAt(top)) {
+      for (let entries = firstNames(top); entries.length > 0; entries = firstNames(top)) {
         for (const entry of entries) {
           if (!lstatAt(top, entry).isDirectory()) {
             unlinkAt(top, entry);
@@ -183,14 +188,16 @@ const removeDirectory = (path: string): void => {
           }
           const dir = openOwned(top, entry);
           try {
-            for (const child of readdirAt(dir)) {
-              const info = lstatAt(dir, child);
-              if (info.isDirectory()) {
-                grantOwner(dir, child, Number(info.mode));
-                const moved = Buffer.from(`.removing-${randomBytes(8).toString('hex')}`);
-                renameBeneath(dir, child, top, moved, RENAME_NOREPLACE);
-              } else {
-                unlinkAt(dir, child);
+            for (let children = firstNames(dir); children.length > 0; children = firstNames(dir)) {
+              for (const child of children) {
+                const info = lstatAt(dir, child);
+                if (info.isDirectory()) {
+                  grantOwner(dir, child, Number(info.mode));
+                  const moved = Buffer.from(`.removing-${randomBytes(8).toString('hex')}`);
+                  renameBeneath(dir, child, top, moved, RENAME_NOREPLACE);
+                } else {
+                  unlinkAt(dir, child);
+                }
               }
             }
           } finally {

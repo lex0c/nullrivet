@@ -136,11 +136,16 @@ describe('the ClientHello of a tunnel', () => {
 });
 
 // The target's answer read as a client reads it: past a ChangeCipherSpec record, which a client
-// drops there, a HelloRetryRequest is still one.
+// drops there, and past warning alerts, which it goes on after, a HelloRetryRequest is still one.
 describe("the target's answer to a ClientHello", () => {
   const CHANGE_CIPHER_SPEC = [20, 3, 3, 0, 1, 1];
   const retry = serverHelloRecord(RETRY_RANDOM);
   const other = serverHelloRecord();
+  const alert = (level: number, description: number) =>
+    Buffer.from([21, 3, 3, 0, 2, level, description]);
+  // unrecognized_name and user_canceled, as warnings.
+  const UNRECOGNIZED_NAME = alert(1, 112);
+  const USER_CANCELED = alert(1, 90);
 
   test('tells a HelloRetryRequest, behind a ChangeCipherSpec record or not', () => {
     expect(readServerHello(retry)).toEqual({ kind: 'retry' });
@@ -153,8 +158,33 @@ describe("the target's answer to a ClientHello", () => {
     });
     expect(readServerHello(retry.subarray(0, 20))).toEqual({ kind: 'incomplete' });
     expect(readServerHello(Buffer.from(CHANGE_CIPHER_SPEC))).toEqual({ kind: 'incomplete' });
-    // An alert ends the handshake.
-    expect(readServerHello(Buffer.from([21, 3, 3, 0, 2, 2, 40]))).toEqual({ kind: 'other' });
+  });
+
+  test('tells a HelloRetryRequest behind warning alerts, which a client goes on after', () => {
+    for (const before of [
+      [UNRECOGNIZED_NAME],
+      [USER_CANCELED],
+      [UNRECOGNIZED_NAME, Buffer.from(CHANGE_CIPHER_SPEC), USER_CANCELED],
+      [Buffer.from(CHANGE_CIPHER_SPEC), UNRECOGNIZED_NAME, UNRECOGNIZED_NAME],
+    ]) {
+      expect(readServerHello(Buffer.concat([...before, retry]))).toEqual({ kind: 'retry' });
+      expect(readServerHello(Buffer.concat(before))).toEqual({ kind: 'incomplete' });
+    }
+    expect(readServerHello(UNRECOGNIZED_NAME.subarray(0, 6))).toEqual({ kind: 'incomplete' });
+  });
+
+  test('ends at an alert that ends the handshake, and says where it ends', () => {
+    // handshake_failure as fatal, close_notify as a warning, and a level that is neither.
+    for (const ending of [alert(2, 40), alert(1, 0), alert(3, 112)]) {
+      expect(readServerHello(Buffer.concat([ending, retry]))).toEqual({
+        kind: 'closing',
+        length: 7,
+      });
+      expect(readServerHello(Buffer.concat([UNRECOGNIZED_NAME, ending, retry]))).toEqual({
+        kind: 'closing',
+        length: 14,
+      });
+    }
   });
 
   test('refuses what a client would not read as the start of a TLS answer', () => {
@@ -163,7 +193,13 @@ describe("the target's answer to a ClientHello", () => {
       refusal(
         Buffer.concat([Buffer.from(CHANGE_CIPHER_SPEC), Buffer.from(CHANGE_CIPHER_SPEC), retry]),
       ),
-    ).toBe('the target does not answer with a TLS handshake');
+    ).toBe('the target sent a second ChangeCipherSpec record');
+    expect(
+      refusal(Buffer.concat([...Array.from({ length: 5 }, () => UNRECOGNIZED_NAME), retry])),
+    ).toBe('the target sent more than 4 warnings before its ServerHello');
+    expect(refusal(Buffer.concat([Buffer.from([21, 3, 3, 0, 3, 1, 112, 0]), retry]))).toBe(
+      'the target sent a malformed alert',
+    );
     expect(refusal(Buffer.concat([Buffer.from([20, 3, 3, 0, 1, 2]), retry]))).toBe(
       'the target sent a malformed ChangeCipherSpec record',
     );

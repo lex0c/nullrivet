@@ -30,6 +30,7 @@
     .set SYS_write, 1
     .set SYS_open, 2
     .set SYS_close, 3
+    .set SYS_mmap, 9
     .set SYS_dup2, 33
     .set SYS_pause, 34
     .set SYS_nanosleep, 35
@@ -42,6 +43,7 @@
     .set SYS_chdir, 80
     .set SYS_mkdir, 83
     .set SYS_symlink, 88
+    .set SYS_setsid, 112
     .set SYS_setgroups, 116
     .set SYS_setresuid, 117
     .set SYS_setresgid, 119
@@ -58,6 +60,8 @@
     .set O_WRONLY, 1
     .set O_RDWR, 2
     .set O_CLOEXEC, 0x80000
+    .set PROT_READ_WRITE, 3
+    .set MAP_SHARED_ANONYMOUS, 0x21
     .set EINTR, 4
     .set EEXIST, 17
     .set EINVAL, 22
@@ -71,9 +75,11 @@
     .set CHECK_TRIES, 500
     # QEMU's isa-debug-exit device: writing 1 to its port ends QEMU with the status (1 << 1) | 1.
     .set DEBUG_EXIT_PORT, 0x501
-    # What the worker's child exits with when it cannot run the worker.
+    # What the worker's child exits with when it cannot run the worker. The init tells that by the
+    # page the child sets, not by the status, which the worker can exit with too.
     .set CHILD_FAILED, 127
     .set BUFFER, 4096
+    .set PAGE, 4096
 
     .globl _start
     .text
@@ -102,6 +108,23 @@ _start:
     mov DATA+0x38, %rbx
     call configure_network
 
+    # A page the worker's child shares with the init, which the child sets when it cannot run the
+    # worker. The worker's exec replaces the address space that holds it, so nothing the worker
+    # runs can set it.
+    mov $SYS_mmap, %eax
+    xor %edi, %edi
+    mov $PAGE, %esi
+    mov $PROT_READ_WRITE, %edx
+    mov $MAP_SHARED_ANONYMOUS, %r10d
+    mov $-1, %r8
+    xor %r9d, %r9d
+    syscall
+    lea m_map(%rip), %rsi
+    xor %edi, %edi
+    test %rax, %rax
+    js fail
+    mov %rax, %r15
+
     mov $SYS_fork, %eax
     syscall
     lea m_fork(%rip), %rsi
@@ -112,7 +135,7 @@ _start:
     mov %rax, %r14
 
 # Reaps every child until the worker is among them, or none is left. A worker's child that could
-# not run the worker is a failed start.
+# not run the worker, as its page says, is a failed start.
 reap:
     mov $SYS_wait4, %eax
     mov $-1, %rdi
@@ -128,10 +151,8 @@ reap:
     jns reap
     jmp power_off
 worker_ended:
-    mov BUFFER(%rbp), %eax
-    and $0xffff, %eax
-    cmp $CHILD_FAILED << 8, %eax
-    je failed
+    cmpb $0, (%r15)
+    jne failed
 
 power_off:
     mov $SYS_sync, %eax
@@ -149,9 +170,9 @@ hang:
     jmp hang
 
 # The worker, in the child: the ports as descriptors 3 and 4, nothing to read and nowhere to write
-# on 0 and 1, its errors still on the console, its directory, no capability left to gain, no
-# supplementary group, the user's ids, no new privileges across exec, and the filter of system
-# calls the sandbox's worker runs under.
+# on 0 and 1, its errors still on the console, its directory, a session of its own, as in the
+# sandbox, no capability left to gain, no supplementary group, the user's ids, no new privileges
+# across exec, and the filter of system calls the sandbox's worker runs under.
 worker:
     mov DATA+0x40, %rdi
     xor %esi, %esi
@@ -179,6 +200,13 @@ worker:
     syscall
     lea m_chdir(%rip), %rsi
     mov DATA+0x68, %rdi
+    test %rax, %rax
+    js child_fail
+
+    mov $SYS_setsid, %eax
+    syscall
+    lea m_session(%rip), %rsi
+    xor %edi, %edi
     test %rax, %rax
     js child_fail
 
@@ -557,6 +585,7 @@ failed:
     jmp power_off
 child_fail:
     call report
+    movb $1, (%r15)
     mov $SYS_exit_group, %eax
     mov $CHILD_FAILED, %edi
     syscall
@@ -631,9 +660,11 @@ m_module:       .asciz "cannot load the module"
 m_check:        .asciz "does not hold what was expected"
 m_write:        .asciz "cannot be written"
 m_network:      .asciz "cannot configure the network"
+m_map:          .asciz "cannot map the page of the worker's start"
 m_fork:         .asciz "cannot start the worker"
 m_open:         .asciz "cannot open the port"
 m_chdir:        .asciz "cannot enter the worker's directory"
+m_session:      .asciz "cannot start a session"
 m_capability:   .asciz "cannot drop a capability"
 m_groups:       .asciz "cannot drop the supplementary groups"
 m_gid:          .asciz "cannot set the group id"

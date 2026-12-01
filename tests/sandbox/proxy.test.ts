@@ -134,6 +134,9 @@ const RETRY = serverHelloRecord(RETRY_RANDOM);
 const SERVER_HELLO = serverHelloRecord();
 // What a client in middlebox compatibility mode sends before its second ClientHello.
 const CHANGE_CIPHER_SPEC = Buffer.from([20, 3, 3, 0, 1, 1]);
+// unrecognized_name as a warning, which a client goes on after; handshake_failure, which ends it.
+const WARNING = Buffer.from([21, 3, 3, 0, 2, 1, 112]);
+const FATAL = Buffer.from([21, 3, 3, 0, 2, 2, 40]);
 // A target that answers the first bytes it receives with `first`, once.
 const answered = new WeakSet<Socket>();
 const answering = (first: Buffer) => (socket: Socket, bytes: Buffer) => {
@@ -219,12 +222,15 @@ describe('the proxy of the scope', () => {
   // send its second before the request reached it.
   test('holds the second ClientHello a HelloRetryRequest asks for to the host, sent early or late', async () => {
     const other = await captureClientHello('other.test');
-    // A target may send a ChangeCipherSpec record before its answer, which a client drops.
+    // A target may send a ChangeCipherSpec record before its answer, which a client drops, and
+    // warning alerts, which a client goes on after.
     for (const [early, answer] of [
       [true, RETRY],
       [false, RETRY],
       [true, Buffer.concat([CHANGE_CIPHER_SPEC, RETRY])],
       [false, Buffer.concat([CHANGE_CIPHER_SPEC, RETRY])],
+      [true, Buffer.concat([WARNING, RETRY])],
+      [false, Buffer.concat([WARNING, CHANGE_CIPHER_SPEC, WARNING, RETRY])],
     ] as const) {
       const { proxy, upstream, events } = await setUp({ answer: answering(answer) });
       const socket = await tunnel(proxy.port);
@@ -246,6 +252,23 @@ describe('the proxy of the scope', () => {
         },
       ]);
     }
+  });
+
+  test('relays the alert of a target that ends the handshake, and nothing after it', async () => {
+    const { proxy, upstream, events } = await setUp({
+      answer: answering(Buffer.concat([WARNING, FATAL, RETRY])),
+    });
+    const socket = await tunnel(proxy.port);
+    const hello = await captureClientHello('app.test');
+    const other = await captureClientHello('other.test');
+    const closed = closing(socket);
+    socket.write(Buffer.concat([hello, CHANGE_CIPHER_SPEC, other]));
+    expect(await closed).toBe(Buffer.concat([WARNING, FATAL]).toString('latin1'));
+    await settle();
+    expect(upstream.received).toEqual([Buffer.from(hello)]);
+    expect(events).toEqual([
+      { type: 'authorized', host: 'app.test', port: 443, address: '198.51.100.7' },
+    ]);
   });
 
   test('relays a second ClientHello that names the host, with what follows it', async () => {

@@ -332,11 +332,12 @@ change it.
   features the reader does not handle (`metacopy`, `redirect`) stop it. A rename appears as a
   deletion and an addition. Each file is checked against its hash again when written, so what is
   written is what was shown.
-- **Bounds of the reading.** The walk stops past 200,000 entries; a directory more than 64 levels
-  deep is refused unread; a file larger than 1 GiB, and a sparse file, are refused unread. A file is
-  read up to the size its descriptor showed, and one that changes size meanwhile is refused. The
-  files' sizes, counted for each name, stay within the storage's size. The summary's lines come
-  from the bytes this reading hashed, up to 1 MiB per file and 32 MiB in all.
+- **Bounds of the reading.** The walk stops past 200,000 entries, and reads no name past them; the
+  targets of the links hold 32 MiB in all; a directory more than 64 levels deep is refused unread; a
+  file larger than 1 GiB, and a sparse file, are refused unread. A file is read up to the size its
+  descriptor showed, and one that changes size meanwhile is refused. The files' sizes, counted for
+  each name, stay within the storage's size. The summary's lines come from the bytes this reading
+  hashed, up to 1 MiB per file and 32 MiB in all.
 - **Classification.** An entry whose content and mode equal the project's is no change. Modes are
   kept, and the set-user-ID and set-group-ID bits never added beyond what the project's entry has.
   `.git` is never changed, at any depth, and a directory holding one, or a mount point, is never
@@ -416,11 +417,15 @@ each run, and it is a usage error without the `workspace` profile.
   did not finish shows its size only, marked as not compared. Files that run or steer an agent
   without being invoked (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.claude/` and `.cursor/`
   settings, `.envrc`, CI workflows, editor tasks, development containers, git hook directories) are
-  marked, listed even inside a new directory. Additions that are executable, that others than the
-  owner can write, or that are sticky, show their modes, and are listed even inside a new
-  directory. Names are shown with control characters, default-ignorable code points and the line
-  and paragraph separators escaped, a C1 control as a code point and a byte that is not UTF-8 as
-  `\xNN`, so two names never look the same.
+  marked, listed even inside a new directory. So are the `config` and the `hooks/` of a git
+  repository anywhere in the project: git takes a directory for one when it holds a `HEAD`,
+  `objects` and `refs`, or when another's `commondir` names it, and runs commands its configuration
+  names, wherever the user runs git in it. The mark goes on a `config` or a `hooks/` entry whose
+  directory holds `objects` and `refs` once the changes are applied. Additions that are executable,
+  that others than the owner can write, or that are sticky, show their modes, and are listed even
+  inside a new directory. Names are shown with control characters, default-ignorable code points and
+  the line and paragraph separators escaped, a C1 control as a code point and a byte that is not
+  UTF-8 as `\xNN`, so two names never look the same.
   With `--json`, `changes:preview`, then `changes:discarded`, `changes:applied` or
   `changes:failed`, carry the same lists with line counts and no file content.
 - **Exit codes.** With `--apply` and a finished task: 0 when everything was applied, 4 when some or
@@ -617,7 +622,11 @@ addresses. The proxy runs on the host side and checks, for each connection, the 
   does not start with TLS is refused. A target that answers with a HelloRetryRequest takes the
   server name of the client's second ClientHello, which is held to the same, behind the
   ChangeCipherSpec record a client may send first; what the client sends after its first ClientHello
-  waits for the target's first record, since it could hold that second one. Chromium sends an unused
+  waits for the target's ServerHello, since it could hold that second one. The target's answer is
+  read as a client reads it: past one ChangeCipherSpec record and up to four warning alerts,
+  `user_canceled` included, which clients go on after. A fatal alert, a `close_notify` or an alert
+  of no known level reaches the client and closes the tunnel, nothing passing after it; any other
+  record, a second ChangeCipherSpec or a fifth warning is refused. Chromium sends an unused
   ECH extension when a server has no ECH configuration, which the proxy cannot tell from one in use:
   a browser reaches a name of the proxy with ECH turned off, as with
   `--disable-features=EncryptedClientHello`.
@@ -700,7 +709,7 @@ stops it with the network.
 **Its limits.** 256 connections at once, and as many lookups under way, a lookup counting until the
 resolver answers it. 16 KiB and ten seconds for a request head; ten seconds for the resolver, for
 the connection to the target, all the addresses of a name together, each checked against the scope
-again right before it is tried, for the ClientHello, for the target's first record and for a second
+again right before it is tried, for the ClientHello, for the target's ServerHello and for a second
 ClientHello; five minutes without a byte in either direction closes a connection. It relays with
 backpressure, but what a connection holds for a side that does not read counts in the proxy's
 `MemoryMax`: a sandbox that stalls many connections ends the proxy, and so its own network. The rate
@@ -907,11 +916,13 @@ as they are, and the guest's kernel stands between the commands and the host's.
 - **Init.** A static x86-64 program (`src/sandbox/vm/init.s`), PID 1 for the guest's life. It mounts
   `/proc`, `/sys` and `/dev`; loads the modules; mounts the exports without set-user-ID files or
   devices; waits for the protocol's ports and the network device by their names; configures the
-  network by netlink, each acknowledgement checked; and starts the worker with the user's ids, its
-  capability bounding set dropped, no supplementary group, no new privileges and the profile's
-  seccomp program. It reaps what is orphaned to it, and powers the guest off once the worker ends. A
-  failure is written to the console and ends QEMU through its debug-exit device, so the start fails
-  with the init's message.
+  network by netlink, each acknowledgement checked; and starts the worker in a session of its own,
+  as Bubblewrap does, with the user's ids, its capability bounding set dropped, no supplementary
+  group, no new privileges and the profile's seccomp program. It reaps what is orphaned to it, and
+  powers the guest off once the worker ends. A failure is written to the console and ends QEMU
+  through its debug-exit device, so the start fails with the init's message. The init's child that
+  cannot run the worker says so in a page it shares with the init, which the worker's exec leaves
+  behind: the worker's own exit status, whatever it is, is never taken for a failed start.
 - **No user namespaces.** The kernel's command line sets `user.max_user_namespaces` to 0, as
   Bubblewrap leaves the profiles none: one would give a command its root's capabilities over the
   guest kernel's code for namespaces, filters and mounts. The init checks the setting took.

@@ -8,7 +8,7 @@ import {
   openDirectory,
   openDirectoryBeneath,
   openPathBeneath,
-  readdirAt,
+  readdirSome,
   readlinkAt,
   xattrsAt,
 } from './dirfd.ts';
@@ -35,11 +35,15 @@ export interface UpperChild {
 export interface SnapshotLimits {
   maxEntries: number;
   maxFileBytes: number;
+  // The targets of all the links together, which the reading holds to apply them: a target can
+  // take 4 KiB, so as many links as entries could hold a gigabyte.
+  maxLinkTargetBytes: number;
 }
 
 export const DEFAULT_SNAPSHOT_LIMITS: SnapshotLimits = {
   maxEntries: 200_000,
   maxFileBytes: 1024 * 1024 * 1024,
+  maxLinkTargetBytes: 32 * 1024 * 1024,
 };
 
 export class SnapshotError extends Error {
@@ -174,13 +178,14 @@ export const readUpper = (
   const sizeLimit = storageBytes(upperPath);
   let named = 0;
   let kept = 0;
+  let linked = 0;
   const readDir = (fd: number, mode: number, opaque: boolean, depth: number): UpperNode => {
     const children = new Map<string, UpperChild>();
-    for (const name of readdirAt(fd)) {
-      entries += 1;
-      if (entries > limits.maxEntries) {
-        throw new SnapshotError(`the sandbox changed more than ${limits.maxEntries} entries`);
-      }
+    // The names past the limit are never read.
+    const { names, more } = readdirSome(fd, limits.maxEntries - entries);
+    if (more) throw new SnapshotError(`the sandbox changed more than ${limits.maxEntries} entries`);
+    entries += names.length;
+    for (const name of names) {
       let node: UpperNode;
       try {
         node = readEntry(fd, name, depth + 1);
@@ -197,7 +202,16 @@ export const readUpper = (
     const stat = lstatAt(dir, name);
     const mode = Number(stat.mode) & 0o7777;
     if (stat.isCharacterDevice() && stat.rdev === 0n) return { kind: 'whiteout' };
-    if (stat.isSymbolicLink()) return { kind: 'symlink', target: readlinkAt(dir, name) };
+    if (stat.isSymbolicLink()) {
+      const target = readlinkAt(dir, name);
+      linked += target.length;
+      if (linked > limits.maxLinkTargetBytes) {
+        throw new SnapshotError(
+          `the targets of the sandbox's links hold more than ${limits.maxLinkTargetBytes} bytes in all`,
+        );
+      }
+      return { kind: 'symlink', target };
+    }
     if (stat.isDirectory()) {
       const found = markers(dir, name);
       const opaque = found.get('opaque');

@@ -495,19 +495,24 @@ describe('the verification of an evidence log', () => {
     ]);
   });
 
+  // The verifier reads past the limit to find it, 64 MiB twice: a slow runner's disk takes
+  // seconds for it.
   test('takes an entry longer than its limit as corrupted, without holding it', () => {
     const { path } = session([]);
-    const head = readFileSync(path, 'utf8');
-    writeFileSync(path, `${head}${'x'.repeat(MAX_ENTRY_BYTES + 1)}`);
+    const head = readFileSync(path);
+    writeFileSync(path, Buffer.concat([head, Buffer.alloc(MAX_ENTRY_BYTES + 1, 'x')]));
     expect(verifyEvidence(path).reasons).toEqual([
       `entry 2 is longer than ${MAX_ENTRY_BYTES} bytes`,
     ]);
     // Under the limit at the end of a chunk, its line feed in the next one: still longer than it.
-    writeFileSync(path, `${head}${'x'.repeat(MAX_ENTRY_BYTES + 9)}\n`);
+    writeFileSync(
+      path,
+      Buffer.concat([head, Buffer.alloc(MAX_ENTRY_BYTES + 9, 'x'), Buffer.from('\n')]),
+    );
     expect(verifyEvidence(path).reasons).toEqual([
       `entry 2 is longer than ${MAX_ENTRY_BYTES} bytes`,
     ]);
-  });
+  }, 30_000);
 
   test('follows the scope from its start through each refresh, by its hash', () => {
     const next = { allow: [{ network: '203.0.113.9/32', ports: [443] }], deny: [] };

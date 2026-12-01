@@ -59,6 +59,7 @@ const load = () =>
       returns: FFIType.i32,
     },
     flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    getdents64: { args: [FFIType.i32, FFIType.ptr, FFIType.u64], returns: FFIType.i64 },
     __errno_location: { args: [], returns: FFIType.ptr },
   });
 const lib = () => {
@@ -208,6 +209,38 @@ export const lstatAtOrNull = (dir: number, name: Buffer) => {
 
 export const readdirAt = (dir: number): Buffer[] =>
   readdirSync(at(dir), { encoding: 'buffer' }).sort(Buffer.compare);
+
+const DIRENTS_BYTES = 64 * 1024;
+// In a linux_dirent64: the record's length, then its type, then the name, ended by a NUL.
+const DIRENT_LENGTH = 16;
+const DIRENT_NAME = 19;
+const DOT = Buffer.from('.');
+const DOT_DOT = Buffer.from('..');
+
+// Up to `max` names of the directory, sorted, and whether it holds more. The directory is read a
+// buffer at a time, so one the sandbox filled with names costs no more than `max` of them.
+export const readdirSome = (dir: number, max: number): { names: Buffer[]; more: boolean } => {
+  // A descriptor of its own, whose position the listing moves.
+  const fd = openBeneath(dir, DOT, constants.O_RDONLY | constants.O_DIRECTORY);
+  const buffer = Buffer.alloc(DIRENTS_BYTES);
+  const names: Buffer[] = [];
+  try {
+    for (;;) {
+      const length = Number(lib().getdents64(fd, ptr(buffer), BigInt(buffer.length)));
+      if (length < 0) fail('getdents64');
+      if (length === 0) return { names: names.sort(Buffer.compare), more: false };
+      for (let offset = 0; offset < length; offset += buffer.readUInt16LE(offset + DIRENT_LENGTH)) {
+        const end = buffer.indexOf(0, offset + DIRENT_NAME);
+        const name = Buffer.from(buffer.subarray(offset + DIRENT_NAME, end));
+        if (name.equals(DOT) || name.equals(DOT_DOT)) continue;
+        if (names.length === max) return { names: names.sort(Buffer.compare), more: true };
+        names.push(name);
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+};
 
 export const readlinkAt = (dir: number, name: Buffer): Buffer =>
   readlinkSync(at(dir, name), { encoding: 'buffer' });

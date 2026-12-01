@@ -134,6 +134,63 @@ const attentionFor = (path: readonly Buffer[]): string | undefined => {
   return undefined;
 };
 
+const OBJECTS = Buffer.from('objects');
+const REFS = Buffer.from('refs');
+const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
+
+// The configuration and the hooks of a git repository, which run commands. Only `.git` is
+// refused, but git takes any directory for a repository when it holds a HEAD, objects and refs,
+// or when the `commondir` of one names it, and then reads the configuration and the hooks beside
+// the objects and refs. A file named so is marked when its directory holds both once the changes
+// are applied.
+const repositoryAttention = (
+  changes: readonly Change[],
+  projectRoot: number,
+): ((path: readonly Buffer[]) => string | undefined) => {
+  const after = new Map<string, boolean>();
+  for (const change of changes) {
+    if (change.op !== 'refuse') after.set(pathKey(change.path), change.op !== 'remove');
+  }
+  // An entry that cannot be looked at counts as there: the mark is the safer error.
+  const inProject = (dir: readonly Buffer[], name: Buffer): boolean => {
+    let fd: number;
+    try {
+      fd = openDirectoryPath(projectRoot, dir);
+    } catch (error) {
+      return !(error instanceof SysError && ABSENT.has(error.code));
+    }
+    try {
+      return lstatAtOrNull(fd, name) !== null;
+    } catch (error) {
+      return !ABSENT.has((error as NodeJS.ErrnoException).code ?? '');
+    } finally {
+      close(fd);
+    }
+  };
+  const holds = (dir: readonly Buffer[], name: Buffer): boolean =>
+    after.get(pathKey([...dir, name])) ?? inProject(dir, name);
+  const repositories = new Map<string, boolean>();
+  const repository = (dir: readonly Buffer[]): boolean => {
+    const key = pathKey(dir);
+    let found = repositories.get(key);
+    if (found === undefined) {
+      found = holds(dir, OBJECTS) && holds(dir, REFS);
+      repositories.set(key, found);
+    }
+    return found;
+  };
+  return (path) => {
+    const parts = path.map((part) => part.toString('latin1'));
+    if (parts.at(-1) === 'config' && repository(path.slice(0, -1))) {
+      return 'the configuration of a git repository, which can run commands';
+    }
+    for (let index = 0; index < parts.length - 1; index++) {
+      if (parts[index] === 'hooks' && repository(path.slice(0, index))) return 'a git hook';
+    }
+    return undefined;
+  };
+};
+
 const kindOf = (before: Exclude<Before, 'absent'>): EntryKind => {
   if (before === 'dir') return 'directory';
   if (before === 'symlink') return 'link';
@@ -246,6 +303,7 @@ export const describeChanges = (
   };
 
   const entries: ChangeEntry[] = [];
+  const inRepository = repositoryAttention(changes, projectRoot);
   // New directories, by path key: what is created inside one is counted under it.
   const created = new Map<string, ChangeEntry>();
   const createdAbove = (path: readonly Buffer[]): ChangeEntry | undefined => {
@@ -272,7 +330,7 @@ export const describeChanges = (
         : null;
     const change = replacing === null ? first : (next as Change);
     if (replacing !== null) index += 1;
-    const attention = attentionFor(change.path);
+    const attention = attentionFor(change.path) ?? inRepository(change.path);
     const above = createdAbove(change.path);
     if (above !== undefined && change.op !== 'refuse') {
       above.entries = (above.entries ?? 0) + 1;

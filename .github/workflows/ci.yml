@@ -73,7 +73,9 @@ jobs:
       # The sandbox tests need Bubblewrap and unprivileged user namespaces, which Ubuntu's
       # AppArmor policy restricts by default, and the network tests nftables and passt. With
       # NULLRIVET_TEST_REQUIRE_SANDBOX and NULLRIVET_TEST_REQUIRE_NETWORK set, a sandbox or a
-      # network that cannot start fails those tests instead of skipping them.
+      # network that cannot start fails those tests instead of skipping them. The proxy's tests
+      # against real TLS implementations need OpenSSL 3, which Ubuntu ships: with
+      # NULLRIVET_TEST_REQUIRE_OPENSSL set, its absence fails them.
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -83,6 +85,7 @@ jobs:
           sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
           echo NULLRIVET_TEST_REQUIRE_SANDBOX=1 >> "$GITHUB_ENV"
           echo NULLRIVET_TEST_REQUIRE_NETWORK=1 >> "$GITHUB_ENV"
+          echo NULLRIVET_TEST_REQUIRE_OPENSSL=1 >> "$GITHUB_ENV"
       - if: matrix.overlays
         run: echo NULLRIVET_TEST_REQUIRE_OVERLAY=1 >> "$GITHUB_ENV"
       # A runner does not start the user's service manager: lingering starts it, and
