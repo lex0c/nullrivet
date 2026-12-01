@@ -1,5 +1,14 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
@@ -78,15 +87,16 @@ const env = (home: string): Record<string, string> => ({
   OPENAI_API_KEY: 'sk-not-for-the-task',
 });
 
+// `stdin` is a pipe left open when undefined, and /dev/null, as a unit gives, when null.
 const startDaemon = (
   args: string[],
   home: string,
-  stdin?: string,
+  stdin?: string | null,
   extraEnv: Record<string, string> = {},
 ) => {
   const child = Bun.spawn(cliCommand(['--daemon', ...args]), {
     env: { ...env(home), ...extraEnv },
-    stdin: stdin === undefined ? 'pipe' : Buffer.from(stdin),
+    stdin: stdin === undefined ? 'pipe' : stdin === null ? 'ignore' : Buffer.from(stdin),
     stdout: 'pipe',
     stderr: 'pipe',
   });
@@ -455,6 +465,131 @@ describe.if(sandboxTestsRun)('--daemon notifications', () => {
         },
       },
     });
+  }, 60_000);
+});
+
+const waitFor = async (done: () => boolean, ms = 30_000): Promise<void> => {
+  const end = Date.now() + ms;
+  while (!done()) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await Bun.sleep(50);
+  }
+};
+
+describe('--daemon without an input', () => {
+  test('refuses to start with stdin at /dev/null and neither a socket nor a periodic rule', async () => {
+    const { config, home } = setUp();
+    const { code, stderr } = await startDaemon([config], home, null).finished;
+    expect(code).toBe(2);
+    expect(stderr).toContain('the daemon has no input');
+  }, 30_000);
+});
+
+describe('--daemon inputs', () => {
+  const started = async (base: string) => {
+    const recordsFile = join(base, 'records.jsonl');
+    await waitFor(
+      () => existsSync(recordsFile) && readFileSync(recordsFile, 'utf8').includes('daemon.started'),
+    );
+  };
+
+  test('with a periodic rule alone and stdin at /dev/null, runs until it is stopped', async () => {
+    const { base, config, home } = setUp({ source: undefined, batch: undefined, every: '24h' });
+    const { child, finished } = startDaemon([config], home, null);
+    await started(base);
+    await Bun.sleep(1_000);
+    expect(child.exitCode).toBeNull();
+    child.kill('SIGTERM');
+    const { code, records } = await finished;
+    expect(code).toBe(0);
+    expect(records.find((record) => record.type === 'daemon.started')).toMatchObject({
+      inputs: [],
+    });
+    expect(records.find((record) => record.type === 'daemon.stopping')).toMatchObject({
+      reason: 'signal SIGTERM',
+    });
+  }, 30_000);
+
+  test('goes on reading its socket when stdin ends, telling which input closed', async () => {
+    const { base, config, home } = setUp({}, { socket: './run/daemon.sock' });
+    // A pipe closed at once: an empty buffer would be /dev/null to the daemon, no input.
+    const { child, finished } = startDaemon([config], home);
+    (child.stdin as Bun.FileSink).end();
+    await started(base);
+    await waitFor(() => readFileSync(join(base, 'records.jsonl'), 'utf8').includes('input.closed'));
+    await Bun.sleep(500);
+    expect(child.exitCode).toBeNull();
+    child.kill('SIGTERM');
+    const { code, records } = await finished;
+    expect(code).toBe(0);
+    expect(records.filter((record) => record.type === 'input.closed')).toEqual([
+      { v: 1, type: 'input.closed', input: 'stdin' },
+    ]);
+  }, 30_000);
+
+  test('exits with 1 when its socket cannot be opened, leaving what is at its path', async () => {
+    const { base, config, home } = setUp({}, { socket: './run/daemon.sock' });
+    mkdirSync(join(base, 'run'), { mode: 0o700 });
+    writeFileSync(join(base, 'run', 'daemon.sock'), 'not a socket');
+    const { code, stderr } = await startDaemon([config], home, null).finished;
+    expect(code).toBe(1);
+    expect(stderr).toContain('is not a socket; the daemon removes only a socket it left');
+    expect(readFileSync(join(base, 'run', 'daemon.sock'), 'utf8')).toBe('not a socket');
+  }, 30_000);
+});
+
+describe.if(sandboxTestsRun)('--daemon socket', () => {
+  test("takes events on its socket with stdin at /dev/null, as a unit, out of its tasks' reach", async () => {
+    const { base, config, home } = setUp({ preset: 'defensive' }, { socket: './run/daemon.sock' });
+    const directory = join(base, 'run');
+    const socket = join(directory, 'daemon.sock');
+    server.handle((request: ChatRequest) =>
+      toolMessages(request).length === 0
+        ? {
+            toolCalls: [
+              { name: 'bash', args: { command: `ls ${directory} 2>&1; ls ${socket} 2>&1` } },
+            ],
+          }
+        : { text: 'done' },
+    );
+    const before = server.requests.length;
+    const { child, finished } = startDaemon([config], home, null);
+    await waitFor(() => existsSync(socket));
+    const client = createConnection(socket);
+    client.end(
+      events([
+        { source: 'sshd', data: 'Failed password for root' },
+        { source: 'sshd', data: 'Failed password for admin' },
+      ]),
+    );
+    const recordsFile = join(base, 'records.jsonl');
+    await waitFor(
+      () =>
+        existsSync(recordsFile) && readFileSync(recordsFile, 'utf8').includes('"type":"session"'),
+    );
+    child.kill('SIGTERM');
+    const { code, records } = await finished;
+    expect(code).toBe(0);
+    expect(records.find((record) => record.type === 'daemon.started')).toMatchObject({
+      inputs: ['socket'],
+    });
+    expect(records.find((record) => record.type === 'session')).toMatchObject({
+      events: 2,
+      reason: 'done',
+    });
+    // The socket is a listener: the end of one connection is no end of the input.
+    expect(records.some((record) => record.type === 'input.closed')).toBe(false);
+    expect(records.find((record) => record.type === 'stats')).toMatchObject({
+      inputs: { socket: { connections: 0, refused: 0 } },
+    });
+    const result = toolMessages(server.requests.at(-1))
+      .map((m) => m.content)
+      .join('\n');
+    expect(server.requests.length).toBeGreaterThan(before);
+    expect(result).toContain('No such file');
+    expect(result).not.toContain('daemon.sock.lock');
+    // Removed at the end, while its lock still kept another daemon from the path.
+    expect(existsSync(socket)).toBe(false);
   }, 60_000);
 });
 

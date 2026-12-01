@@ -391,8 +391,8 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
 
 ### Daemon
 
-`nullrivet --daemon <config.json>` runs unattended tasks for the events read on stdin, one NDJSON
-line each: it routes them to the rules of the configuration, gathers them into batches, starts a
+`nullrivet --daemon <config.json>` runs unattended tasks for the events read on stdin or on a Unix
+socket, one NDJSON line each, and for rules that run every so often: it routes them to the rules of the configuration, gathers them into batches, starts a
 `--unattended` task for each batch within a concurrency, a queue and an hourly budget of sessions
 and tokens, and writes a record of each session, with its findings, on stdout and to a file. It
 notifies webhooks, ntfy topics and Telegram chats of findings and failures, by routes of the

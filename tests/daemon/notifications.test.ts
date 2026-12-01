@@ -163,6 +163,13 @@ describe('notificationsOf', () => {
       derive(session({ findings: [finding() as never] }), batchOf(['a', 'b']))[0]
         ?.fingerprint as string,
     );
+    // A periodic rule's sessions have no events: their findings repeat by category and title.
+    const { source: _, ...periodicRule } = rule();
+    expect(
+      derive(session({ findings: [finding() as never] }), batchOf([]), [
+        { ...periodicRule, everyMs: 3_600_000 },
+      ])[0]?.fingerprint,
+    ).not.toBeNull();
     // Events without keys have nothing that tells a repeat.
     expect(
       derive(session({ findings: [finding() as never] }), batchOf([undefined]))[0]?.fingerprint,
@@ -246,7 +253,14 @@ describe('notificationsOf', () => {
       rule: 'ssh',
       preset: 'defensive',
     });
-    expect(of({ type: 'input.closed' })[0]?.severity).toBe('low');
+    expect(of({ type: 'input.closed', input: 'stdin' })[0]).toMatchObject({
+      severity: 'low',
+      title: "the daemon's input stdin closed",
+    });
+    // The close of one input is no repeat of another's.
+    expect(derive({ type: 'input.closed', input: 'stdin' })[0]?.fingerprint).not.toBe(
+      derive({ type: 'input.closed', input: 'socket' })[0]?.fingerprint as string,
+    );
     expect(of({ type: 'stats', events: {} })).toEqual([]);
     expect(of({ type: 'notification.failed', channel: 'tg' })).toEqual([]);
     // A daemon event repeats one of the same type and rule.

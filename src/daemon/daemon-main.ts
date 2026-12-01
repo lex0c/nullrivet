@@ -1,3 +1,4 @@
+import { fstatSync } from 'node:fs';
 import { resolve } from 'node:path';
 import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
@@ -9,10 +10,12 @@ import { type Batch, MAX_EVENT_LINE_BYTES } from './events.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
 import { evidenceVerifier, startSession } from './session.ts';
+import { EventSocket } from './socket.ts';
 import { type OutputRecord, Supervisor } from './supervisor.ts';
 
 // `nullrivet --daemon <config.json> [--check | --test-notifications]`: runs a session for the
-// events read on stdin, one NDJSON line each, as the configuration says, and notifies its channels.
+// events read on stdin and on the configuration's socket, one NDJSON line each, and for its
+// periodic rules, as the configuration says, and notifies its channels.
 // It is a separate entry point because the CLI's handlers end the process at once on SIGTERM,
 // while the daemon drains: it stops taking events and ends its sessions by their own steps, so
 // each closes its sandbox and its evidence log.
@@ -86,12 +89,31 @@ const run = async (args: readonly string[]): Promise<number> => {
   }
   if (options.includes('--test-notifications')) return testNotifications(config);
 
+  // stdin is an input unless it is a terminal, or the /dev/null a unit gives: a character device.
+  let stdinIsInput = false;
+  try {
+    stdinIsInput = !fstatSync(0).isCharacterDevice();
+  } catch {
+    stdinIsInput = false;
+  }
+  if (
+    !stdinIsInput &&
+    config.socket === undefined &&
+    config.rules.every((rule) => rule.everyMs === undefined)
+  ) {
+    process.stderr.write(
+      'error: the daemon has no input: stdin is a terminal or /dev/null, and the configuration has no socket and no rule with every\n',
+    );
+    return EXIT.usage;
+  }
+
   // What stops the daemon: a signal, or records it cannot write, which may fail at the first one.
   let stopping: (why: string) => void = () => {};
   const stopped = new Promise<string>((resolveStop) => {
     stopping = resolveStop;
   });
   let outputFailed: string | null = null;
+  let socketFailed: string | null = null;
   let output: RecordOutput;
   try {
     output = RecordOutput.open(config.output, (why) => {
@@ -119,6 +141,7 @@ const run = async (args: readonly string[]): Promise<number> => {
     notifier?.observe(written, batch);
   };
 
+  let socket: EventSocket | null = null;
   const supervisor = new Supervisor({
     config,
     start: (batch) =>
@@ -131,14 +154,58 @@ const run = async (args: readonly string[]): Promise<number> => {
       }),
     write: record,
     ...(notifier === null ? {} : { notificationStats: () => notifier.stats() }),
+    ...(config.socket === undefined
+      ? {}
+      : { inputStats: () => ({ socket: socket?.stats() ?? null }) }),
   });
+
+  // An event that throws must not take the rest of its chunk with it.
+  const onLine = (line: string): void => {
+    try {
+      supervisor.event(line);
+    } catch (error) {
+      process.stderr.write(`error: an event could not be handled: ${errorMessage(error)}\n`);
+    }
+  };
+  if (config.socket !== undefined) {
+    try {
+      socket = await EventSocket.open(config.socket, {
+        line: onLine,
+        invalidLine: () => supervisor.invalidLine(),
+        failed: (why) => {
+          socketFailed = why;
+          process.stderr.write(`error: the socket ${config.socket} failed: ${why}\n`);
+          stopping('socket failed');
+        },
+      });
+    } catch (error) {
+      process.stderr.write(
+        `error: the socket ${config.socket} cannot be opened: ${errorMessage(error)}\n`,
+      );
+      output.close();
+      return EXIT.failure;
+    }
+  }
+  // The inputs still open; once none is, the batches still open run, and the daemon ends once
+  // they did, unless a rule runs every so often.
+  const inputs = new Set<string>([
+    ...(stdinIsInput ? ['stdin'] : []),
+    ...(socket === null ? [] : ['socket']),
+  ]);
+  const closeInput = (name: string): void => {
+    if (!inputs.delete(name)) return;
+    record({ type: 'input.closed', input: name });
+    if (inputs.size === 0) supervisor.closeInput();
+  };
   record({
     type: 'daemon.started',
     version: packageJson.version,
     pid: process.pid,
     config: config.path,
     rules: config.rules.map((rule) => rule.id),
+    inputs: [...inputs],
   });
+  if (inputs.size === 0) supervisor.closeInput();
   const ticker = setInterval(() => {
     supervisor.tick();
     notifier?.tick();
@@ -158,31 +225,26 @@ const run = async (args: readonly string[]): Promise<number> => {
   for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
     process.on(name, () => onSignal(name));
 
-  // An event that throws must not take the rest of its chunk with it.
-  const onLine = (line: string): void => {
-    try {
-      supervisor.event(line);
-    } catch (error) {
-      process.stderr.write(`error: an event could not be handled: ${errorMessage(error)}\n`);
-    }
-  };
-  const splitter = new LineSplitter(
-    MAX_EVENT_LINE_BYTES,
-    onLine,
-    () => supervisor.invalidLine(),
-    true,
-  );
-  const endInput = (): void => {
-    // A last event without its line break is still an event.
-    splitter.end();
-    supervisor.closeInput();
-  };
-  process.stdin.on('data', (chunk: Buffer) => splitter.push(chunk));
-  process.stdin.once('end', endInput);
-  process.stdin.once('error', endInput);
+  if (stdinIsInput) {
+    const splitter = new LineSplitter(
+      MAX_EVENT_LINE_BYTES,
+      onLine,
+      () => supervisor.invalidLine(),
+      true,
+    );
+    const endStdin = (): void => {
+      // A last event without its line break is still an event.
+      splitter.end();
+      closeInput('stdin');
+    };
+    process.stdin.on('data', (chunk: Buffer) => splitter.push(chunk));
+    process.stdin.once('end', endStdin);
+    process.stdin.once('error', endStdin);
+  }
 
   const outcome = await Promise.race([supervisor.idle.then(() => 'input closed'), stopped]);
   process.stdin.destroy();
+  socket?.close();
   record({ type: 'daemon.stopping', reason: outcome });
   let drainedInTime = true;
   if (outcome !== 'input closed') {
@@ -206,7 +268,9 @@ const run = async (args: readonly string[]): Promise<number> => {
   await notifier?.drain(NOTIFY_DRAIN_MS);
   output.write(supervisor.stats());
   output.close();
-  return outputFailed === null && drainedInTime ? EXIT.drained : EXIT.failure;
+  return outputFailed === null && socketFailed === null && drainedInTime
+    ? EXIT.drained
+    : EXIT.failure;
 };
 
 // How long the last records may wait for stdout's reader before the daemon exits without it.

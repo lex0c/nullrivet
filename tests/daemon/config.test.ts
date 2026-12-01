@@ -80,7 +80,6 @@ describe('loadConfig', () => {
 
   test('refuses what it does not know or cannot use, naming the item', async () => {
     const cases: [unknown, string][] = [
-      [{ ...valid(), socket: '/run/x.sock' }, 'the configuration: unknown field "socket"'],
       [{ rules: [rule()] }, 'budget: is required'],
       [valid([]), 'rules: must list 1 to 100 rules'],
       [
@@ -398,6 +397,64 @@ describe('loadConfig notifications', () => {
     );
     expect(await refused({ channels, routes: [] })).toContain(
       'notifications.routes: must list 1 to 64 routes',
+    );
+  });
+});
+
+describe('loadConfig inputs', () => {
+  test('reads a socket and a periodic rule', async () => {
+    const { dir, path } = setUp(null, '{}');
+    writeFileSync(
+      path,
+      JSON.stringify(
+        valid([rule(), rule({ id: 'recheck', source: undefined, every: '24h' })], {
+          socket: './run/daemon.sock',
+        }),
+      ),
+      { mode: 0o600 },
+    );
+    const loaded = await loadConfig(path);
+    expect(loaded.ok ? 'accepted' : loaded.error).toBe('accepted');
+    if (!loaded.ok) return;
+    expect(loaded.value.socket).toBe(join(dir, 'run', 'daemon.sock'));
+    expect(loaded.value.rules[1]).toMatchObject({ id: 'recheck', everyMs: 86_400_000 });
+    expect(loaded.value.rules[1]?.source).toBeUndefined();
+  });
+
+  test('refuses a rule with both or neither of source and every, or with what only a source takes', async () => {
+    const cases: [unknown, string][] = [
+      [valid([rule({ every: '1h' })]), 'rules[0]: must have either a source'],
+      [valid([rule({ source: undefined })]), 'rules[0]: must have either a source'],
+      [
+        valid([rule({ source: undefined, every: '1h', batch: { events: 2 } })]),
+        'rules[0].batch: is given only with a source',
+      ],
+      [valid([rule({ source: undefined, every: '30s' })]), 'rules[0].every: must be at least 1m'],
+      [valid([rule({ source: undefined, every: 'daily' })]), 'rules[0].every: must be a duration'],
+      // An empty duration is no duration: the default is had by leaving the field out.
+      [valid([rule({ timeout: '' })]), 'rules[0].timeout: must be a duration'],
+    ];
+    for (const [config, expected] of cases) expect(await refusal(config)).toContain(expected);
+  });
+
+  test('refuses a socket a sandbox would show, in a directory others can enter, or with too long a path', async () => {
+    // In the rule's project, a task could give the daemon events.
+    const inProject = setUp(valid([rule()], { socket: './project/daemon.sock' }));
+    chmodSync(inProject.project, 0o700);
+    const exposed = await loadConfig(inProject.path);
+    expect(exposed.ok ? 'accepted' : exposed.error).toContain("holds the socket's directory");
+    const { dir, path } = setUp(valid([rule()], { socket: './shared/daemon.sock' }));
+    mkdirSync(join(dir, 'shared'), { mode: 0o755 });
+    chmodSync(join(dir, 'shared'), 0o755);
+    const shared = await loadConfig(path);
+    expect(shared.ok ? 'accepted' : shared.error).toContain("socket: the socket's directory");
+    expect(shared.ok ? '' : shared.error).toContain('give it mode 0700');
+    expect(await refusal(valid([rule()], { socket: `/tmp/${'s'.repeat(120)}.sock` }))).toContain(
+      'socket: must be at most 107 bytes',
+    );
+    // The socket is made at a longer name of its directory first.
+    expect(await refusal(valid([rule()], { socket: `/tmp/${'d'.repeat(95)}/s` }))).toContain(
+      'in a directory of at most 94',
     );
   });
 });

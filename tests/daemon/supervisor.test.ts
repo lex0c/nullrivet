@@ -275,7 +275,8 @@ describe('Supervisor', () => {
     h.started[0]?.end();
     await h.settle();
     expect(idle).toBe(true);
-    expect(h.written.map((record) => record.type)).toEqual(['input.closed', 'session']);
+    // Which input closed is the daemon's to tell; the supervisor writes the session.
+    expect(h.written.map((record) => record.type)).toEqual(['session']);
   });
 
   test('when stopped, drops what waits and cancels what runs', async () => {
@@ -416,5 +417,87 @@ describe('Supervisor and its notifications', () => {
     // Repeats of its findings are told by the keys of the batch's events.
     expect(batch?.events.map((event) => event.key)).toEqual(['10.0.0.7']);
     expect(supervisor.stats().notifications).toEqual({ suppressed: 2 });
+  });
+});
+
+// A rule that runs every `everyMs`, without a source.
+const periodic = (everyMs: number, extra: Partial<DaemonRule> = {}): DaemonRule => {
+  const { source: _, ...rest } = rule({ id: 'p', ...extra });
+  return { ...rest, everyMs };
+};
+
+describe('Supervisor with a periodic rule', () => {
+  test('runs it a whole interval after the start and every interval after, without events', async () => {
+    const h = harness(config([periodic(60_000)]));
+    h.advance(59_000);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(0);
+    h.advance(1_000);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(1);
+    expect(h.started[0]?.batch.events).toEqual([]);
+    h.started[0]?.end();
+    await h.settle();
+    h.advance(60_000);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(2);
+  });
+
+  test('passes a run over while its last session has not ended, and counts it', async () => {
+    const h = harness(config([periodic(60_000)]));
+    h.advance(60_000);
+    h.supervisor.tick();
+    h.advance(60_000);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(1);
+    expect(h.supervisor.stats()).toMatchObject({ sessions: { skipped: 1 } });
+    h.started[0]?.end();
+    await h.settle();
+    h.advance(60_000);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(2);
+  });
+
+  test('keeps the daemon going when the input ends, until no periodic rule can run', async () => {
+    const window = { path: '/e.json', from: new Date(0), until: new Date(90_000), sha256: '' };
+    const h = harness(config([periodic(60_000, { preset: 'offensive', engagement: window })]));
+    let idle = false;
+    void h.supervisor.idle.then(() => {
+      idle = true;
+    });
+    h.supervisor.closeInput();
+    await h.settle();
+    expect(idle).toBe(false);
+    h.advance(60_000);
+    h.supervisor.tick();
+    h.started[0]?.end();
+    await h.settle();
+    h.advance(60_000);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(1);
+    // Its window ended: nothing is left to run.
+    await h.settle();
+    expect(idle).toBe(true);
+  });
+
+  test('runs a long interval first an hour after the start, so that daily restarts do not starve it', () => {
+    const h = harness(config([periodic(24 * 3_600_000)]));
+    h.advance(3_600_000 - 1_000);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(0);
+    h.advance(1_000);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(1);
+  });
+
+  test('counts a run the full queue has no room for', () => {
+    const h = harness(config([periodic(60_000), rule({ id: 'busy' })], { queue: 1 }));
+    // One session runs, one batch waits: the queue is full.
+    h.supervisor.event(line());
+    h.supervisor.event(line());
+    h.advance(60_000);
+    h.supervisor.tick();
+    expect(h.started.map((session) => session.batch.rule.id)).toEqual(['busy']);
+    expect(h.supervisor.stats()).toMatchObject({ sessions: { skipped: 1, queued: 1 } });
   });
 });

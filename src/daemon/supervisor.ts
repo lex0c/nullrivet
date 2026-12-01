@@ -19,6 +19,8 @@ export interface SupervisorDeps {
   write: (record: OutputRecord, batch?: Batch) => void;
   // What the notifications came to, for the statistics.
   notificationStats?: () => Record<string, unknown>;
+  // What the inputs other than stdin came to, for the statistics.
+  inputStats?: () => Record<string, unknown>;
   now?: () => number;
   // For tests: a smaller limit of the bytes held than MAX_RETAINED_BYTES.
   retainedLimit?: number;
@@ -33,6 +35,10 @@ export const MAX_RETAINED_BYTES = 64 * 1024 * 1024;
 const windowEnded = (rule: DaemonRule, now: number): boolean =>
   rule.engagement !== undefined && now >= rule.engagement.until.getTime();
 const STATS_EVERY_MS = 15 * MINUTE_MS;
+// A periodic rule's first run waits its interval, and an hour at most: a daemon restarted more
+// often than a rule's interval would otherwise never run it, and restarts in a row, which a
+// unit's StartLimitBurst bounds, do not each start a session.
+const FIRST_RUN_MAX_MS = 60 * MINUTE_MS;
 
 // Events dropped, by why: lines that are not events, events of a source no rule takes, events
 // that came when the queue was full, events of a rule whose engagement window ended, and events
@@ -65,6 +71,8 @@ export class Supervisor {
   private readonly now: () => number;
   // Rules whose engagement window ended: they take no more events.
   private readonly expired = new Set<string>();
+  // The rules that run every so often, and when each runs next.
+  private readonly periodic: { rule: DaemonRule; nextAt: number }[];
   private inputClosed = false;
   // Bytes of the events held in open batches and in the queue.
   private retained = 0;
@@ -81,6 +89,8 @@ export class Supervisor {
     dropped: noneDropped(),
     sessions: 0,
     failed: 0,
+    // Runs of a periodic rule passed over: its last session had not ended, or the queue was full.
+    skipped: 0,
     findings: 0,
   };
   private finish: () => void = () => {};
@@ -90,13 +100,20 @@ export class Supervisor {
   constructor(private readonly deps: SupervisorDeps) {
     this.now = deps.now ?? Date.now;
     this.budget = new HourlyBudget(deps.config.budget, this.now);
-    // Every rule holds its share of the daemon's deduplication keys.
-    const keysPerRule = Math.max(1, Math.floor(MAX_HELD_KEYS / deps.config.rules.length));
+    // Every rule of a source holds its share of the daemon's deduplication keys.
+    const sources = deps.config.rules.filter((rule) => rule.source !== undefined).length;
+    const keysPerRule = Math.max(1, Math.floor(MAX_HELD_KEYS / Math.max(1, sources)));
     for (const rule of deps.config.rules) {
+      if (rule.source === undefined) continue;
       const list = this.batchers.get(rule.source) ?? [];
       list.push(new RuleBatcher(rule, keysPerRule));
       this.batchers.set(rule.source, list);
     }
+    this.periodic = deps.config.rules.flatMap((rule) =>
+      rule.everyMs === undefined
+        ? []
+        : [{ rule, nextAt: this.now() + Math.min(rule.everyMs, FIRST_RUN_MAX_MS) }],
+    );
     this.lastDroppedReport = this.now();
     this.lastStats = this.now();
     this.idle = new Promise((resolve) => {
@@ -153,6 +170,7 @@ export class Supervisor {
   }
 
   private batcherOf(rule: DaemonRule): RuleBatcher | undefined {
+    if (rule.source === undefined) return undefined;
     return this.batchers.get(rule.source)?.find((batcher) => batcher.rule.id === rule.id);
   }
 
@@ -235,11 +253,11 @@ export class Supervisor {
     });
   }
 
-  // The input ended: the batches still open are closed and run, and the daemon ends once they did.
+  // Every input ended: the batches still open are closed and run, and the daemon ends once they
+  // did, unless a rule runs every so often.
   closeInput(): void {
     if (this.inputClosed || this.stopping) return;
     this.inputClosed = true;
-    this.deps.write({ type: 'input.closed' });
     for (const batchers of this.batchers.values()) {
       for (const batcher of batchers) {
         const batch = batcher.flush();
@@ -249,9 +267,39 @@ export class Supervisor {
     this.checkIdle();
   }
 
+  // A periodic rule whose engagement window ended runs no more.
+  private canRun(rule: DaemonRule, now: number): boolean {
+    return !this.expired.has(rule.id) && !windowEnded(rule, now);
+  }
+
   private checkIdle(): void {
-    if (!this.inputClosed || this.queue.length > 0 || this.running.size > 0) return;
+    if (!this.inputClosed) return;
+    const now = this.now();
+    if (this.periodic.some((entry) => this.canRun(entry.rule, now))) return;
+    if (this.queue.length > 0 || this.running.size > 0) return;
     this.finish();
+  }
+
+  // Starts the runs of the periodic rules that are due. A rule whose last session is still waiting
+  // or running passes its run over: two sessions of one rule would do the same work at once. A
+  // clock set back would otherwise hold the next run off by as much.
+  private runPeriodic(now: number): void {
+    for (const entry of this.periodic) {
+      const every = entry.rule.everyMs as number;
+      if (entry.nextAt - now > every) entry.nextAt = now + every;
+      if (now < entry.nextAt) continue;
+      entry.nextAt = now + every;
+      if (!this.canRun(entry.rule, now)) continue;
+      const busy =
+        this.queue.some((batch) => batch.rule.id === entry.rule.id) ||
+        [...this.running].some((session) => session.batch.rule.id === entry.rule.id);
+      // A full queue would drop the run with no event to count it by.
+      if (busy || this.queue.length >= this.deps.config.queue) {
+        this.totals.skipped += 1;
+        continue;
+      }
+      this.enqueue({ rule: entry.rule, events: [] });
+    }
   }
 
   // Once a second: batches due by their time are closed, rules whose engagement window ended are
@@ -269,6 +317,7 @@ export class Supervisor {
         batcher.sweep(now);
       }
     }
+    if (!this.stopping) this.runPeriodic(now);
     for (const rule of this.deps.config.rules) {
       if (rule.engagement === undefined || this.expired.has(rule.id)) continue;
       if (now < rule.engagement.until.getTime()) continue;
@@ -314,11 +363,13 @@ export class Supervisor {
       sessions: {
         started: this.totals.sessions,
         failed: this.totals.failed,
+        skipped: this.totals.skipped,
         running: this.running.size,
         queued: this.queue.length,
       },
       findings: this.totals.findings,
       budget: this.budget.usage(),
+      ...(this.deps.inputStats === undefined ? {} : { inputs: this.deps.inputStats() }),
       ...(this.deps.notificationStats === undefined
         ? {}
         : { notifications: this.deps.notificationStats() }),

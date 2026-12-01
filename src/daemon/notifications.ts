@@ -137,7 +137,7 @@ const operationalTitle = (record: OutputRecord): string | null => {
     case 'events.dropped':
       return `events were dropped: ${counts(record)}`;
     case 'input.closed':
-      return "the daemon's input closed";
+      return `the daemon's input ${record.input} closed`;
     case 'daemon.started':
       return `the daemon ${record.version} started with ${(record.rules as unknown[]).length} rule(s)`;
     case 'daemon.stopping':
@@ -176,7 +176,12 @@ export const notificationsOf = (
           title: plainText(title, secrets),
           at,
         },
-        fingerprint: digest([type, rule?.id ?? '']),
+        // Each input closes once: the close of one is no repeat of another's.
+        fingerprint: digest([
+          type,
+          rule?.id ?? '',
+          typeof record.input === 'string' ? record.input : '',
+        ]),
       },
     ];
   }
@@ -185,7 +190,7 @@ export const notificationsOf = (
   const facts = {
     rule: session.rule,
     preset: session.preset,
-    ...(rule === undefined ? {} : { source: rule.source }),
+    ...(rule?.source === undefined ? {} : { source: rule.source }),
     session: session.id,
     ...(session.reason === undefined ? {} : { reason: session.reason }),
     ...(session.evidence === null
@@ -226,8 +231,10 @@ export const notificationsOf = (
         title: inertText(finding.title, secrets),
         at,
       },
+      // A periodic rule's sessions have no events: their findings repeat by rule, category and
+      // title alone.
       fingerprint:
-        keys.length === 0
+        keys.length === 0 && rule?.everyMs === undefined
           ? null
           : digest(['finding', session.rule, finding.category, titleKey(finding.title), ...keys]),
     });

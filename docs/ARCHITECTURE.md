@@ -103,6 +103,7 @@ src/
     task-env.ts            the variables a task's environment is given
     supervisor.ts          routing, the queue, the budget, engagement windows and stopping
     output.ts              the records, on stdout and in a file
+    socket.ts              the Unix socket events are read on, its directory and its lock
     notifications.ts       the notifications a record makes, and their plain text
     channels.ts            one attempt to send to a webhook, an ntfy topic or a Telegram chat
     notifier.ts            routes, repeats, each channel's limit, queue and attempts

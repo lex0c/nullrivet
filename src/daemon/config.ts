@@ -24,8 +24,10 @@ import { passedToSomeTask } from './task-env.ts';
 
 export interface DaemonRule {
   id: string;
-  // The source of the events the rule takes.
-  source: string;
+  // A rule takes the events of its source, or runs a session every `everyMs` without events:
+  // exactly one of the two.
+  source?: string;
+  everyMs?: number;
   preset: UnattendedPreset;
   // The working directory of its tasks, with symbolic links resolved.
   cwd: string;
@@ -100,6 +102,8 @@ export interface DaemonConfig {
   budget: { sessionsPerHour: number; tokensPerHour: number };
   // Where each session's record is appended, besides stdout.
   output?: string;
+  // The Unix socket events are read on, besides stdin.
+  socket?: string;
   rules: DaemonRule[];
   notifications?: { channels: DaemonChannel[]; routes: DaemonRoute[] };
 }
@@ -123,6 +127,11 @@ const TELEGRAM_CHAT = /^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$/;
 // would change where it goes.
 const TELEGRAM_TOKEN = /^[0-9]{1,20}:[A-Za-z0-9_-]{1,128}$/;
 const MAX_OBJECTIVE_CHARS = 16 * 1024;
+// A Unix socket's path, in bytes, as the kernel's address holds it with its terminating NUL. The
+// socket is made at a name of its directory of up to 13 bytes more, before it takes its path.
+const MAX_SOCKET_PATH_BYTES = 107;
+const MAX_SOCKET_DIRECTORY_BYTES = MAX_SOCKET_PATH_BYTES - 13;
+const MIN_EVERY_MS = 60_000;
 const ID = /^[a-z0-9-]{1,64}$/;
 export const SOURCE = /^[a-z0-9._-]{1,64}$/;
 // Words of the operator: tabs and line breaks, and no other control or format character.
@@ -249,7 +258,7 @@ export const engagementChanged = async (rule: DaemonRule): Promise<string | null
 // later in an ancestor moves the directory up.
 export const exposureProblem = async (
   rule: DaemonRule,
-  config: Pick<DaemonConfig, 'path' | 'output' | 'rules'>,
+  config: Pick<DaemonConfig, 'path' | 'output' | 'socket' | 'rules'>,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<string | null> => {
   const project = await sandboxProject(rule.cwd, env);
@@ -264,6 +273,8 @@ export const exposureProblem = async (
   const kept: [string, string | undefined][] = [
     ['the configuration', config.path],
     ['the records file', config.output],
+    // A task that could reach the socket could give the daemon events.
+    ["the socket's directory", config.socket === undefined ? undefined : dirname(config.socket)],
     ...config.rules.map((other): [string, string | undefined] => [
       `the evidence directory of the rule ${other.id}`,
       other.engagement?.evidence,
@@ -280,10 +291,22 @@ export const exposureProblem = async (
   return null;
 };
 
+// A duration as --timeout takes it: 90s, 30m, 2h.
+const duration = (value: unknown, at: string): number => {
+  if (typeof value !== 'string') return fail(at, 'must be a duration such as 90s, 30m or 2h');
+  try {
+    return parseDuration(value, at) ?? fail(at, 'must be a duration such as 90s, 30m or 2h');
+  } catch (error) {
+    if (error instanceof UsageError) return fail(at, error.message.replace(/^\S+ /, ''));
+    throw error;
+  }
+};
+
 const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonRule> => {
   const rule = object(value, at, [
     'id',
     'source',
+    'every',
     'preset',
     'cwd',
     'model',
@@ -315,6 +338,17 @@ const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonR
       : (EFFORT_LEVELS as readonly unknown[]).includes(rule.effort)
         ? (rule.effort as ProviderEffort)
         : fail(`${at}.effort`, `must be one of ${EFFORT_LEVELS.join(', ')}`);
+  if ((rule.source === undefined) === (rule.every === undefined)) {
+    fail(at, 'must have either a source, whose events it takes, or every, an interval to run at');
+  }
+  let everyMs: number | undefined;
+  if (rule.every !== undefined) {
+    for (const field of ['batch', 'dedupSeconds'] as const) {
+      if (rule[field] !== undefined) fail(`${at}.${field}`, 'is given only with a source');
+    }
+    everyMs = duration(rule.every, `${at}.every`);
+    if (everyMs < MIN_EVERY_MS) fail(`${at}.every`, 'must be at least 1m');
+  }
   const batch =
     rule.batch === undefined
       ? { events: 1, seconds: 60, bytes: 65_536 }
@@ -326,17 +360,10 @@ const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonR
             bytes: optionalInteger(given.bytes, `${at}.batch.bytes`, 1024, 131_072, 65_536),
           };
         })();
-  let timeoutMs = UNATTENDED_DEFAULT_TIME_LIMIT_MS;
-  if (rule.timeout !== undefined) {
-    if (typeof rule.timeout !== 'string')
-      fail(`${at}.timeout`, 'must be a duration such as 90s, 30m or 2h');
-    try {
-      timeoutMs = parseDuration(rule.timeout as string, `${at}.timeout`) ?? timeoutMs;
-    } catch (error) {
-      if (error instanceof UsageError) fail(`${at}.timeout`, error.message.replace(/^\S+ /, ''));
-      throw error;
-    }
-  }
+  const timeoutMs =
+    rule.timeout === undefined
+      ? UNATTENDED_DEFAULT_TIME_LIMIT_MS
+      : duration(rule.timeout, `${at}.timeout`);
   const offensive = preset === 'offensive';
   for (const field of ['engagement', 'environment', 'vm'] as const) {
     if (!offensive && rule[field] !== undefined) {
@@ -380,12 +407,16 @@ const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonR
     fail(`${at}.vm`, 'must be true or false');
   return {
     id: matching(rule.id, `${at}.id`, ID, '1 to 64 lower-case letters, digits or hyphens'),
-    source: matching(
-      rule.source,
-      `${at}.source`,
-      SOURCE,
-      '1 to 64 lower-case letters, digits, dots, underscores or hyphens',
-    ),
+    ...(rule.source === undefined
+      ? { everyMs: everyMs as number }
+      : {
+          source: matching(
+            rule.source,
+            `${at}.source`,
+            SOURCE,
+            '1 to 64 lower-case letters, digits, dots, underscores or hyphens',
+          ),
+        }),
     preset,
     cwd: ruleDirectory(pathIn(base, rule.cwd, `${at}.cwd`), `${at}.cwd`),
     model,
@@ -706,6 +737,25 @@ const existingOutput = (path: string): void => {
   if (refused !== null) fail('output', `${path} ${refused}`);
 };
 
+// Why the directory of the socket cannot hold it, or null; one that does not exist yet is made by
+// the daemon. Only this user may reach the socket, and its directory says so: a directory, not a
+// link, of this user, that neither its group nor others can enter.
+export const socketDirectoryProblem = (directory: string): string | null => {
+  let info: ReturnType<typeof lstatSync>;
+  try {
+    info = lstatSync(directory);
+  } catch {
+    return null;
+  }
+  return !info.isDirectory()
+    ? `the socket's directory ${directory} is not a directory`
+    : info.uid !== process.getuid?.()
+      ? `the socket's directory ${directory} belongs to another user`
+      : (info.mode & 0o077) !== 0
+        ? `the socket's directory ${directory} can be entered by its group or by others; give it mode 0700`
+        : null;
+};
+
 export const loadConfig = async (
   path: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -735,6 +785,7 @@ export const loadConfig = async (
       'queue',
       'budget',
       'output',
+      'socket',
       'rules',
       'notifications',
     ]);
@@ -767,6 +818,7 @@ export const loadConfig = async (
       },
       rules,
       ...(root.output === undefined ? {} : { output: pathIn(base, root.output, 'output') }),
+      ...(root.socket === undefined ? {} : { socket: pathIn(base, root.socket, 'socket') }),
       ...(root.notifications === undefined
         ? {}
         : { notifications: notificationsOf(root.notifications, env) }),
@@ -784,6 +836,21 @@ export const loadConfig = async (
     if (config.output !== undefined) {
       outsideSystem(config.output, 'output');
       existingOutput(config.output);
+    }
+    if (config.socket !== undefined) {
+      if (
+        Buffer.byteLength(config.socket) > MAX_SOCKET_PATH_BYTES ||
+        Buffer.byteLength(dirname(config.socket)) > MAX_SOCKET_DIRECTORY_BYTES
+      ) {
+        fail(
+          'socket',
+          `must be at most ${MAX_SOCKET_PATH_BYTES} bytes, in a directory of at most ${MAX_SOCKET_DIRECTORY_BYTES}, as a Unix socket's path is`,
+        );
+      }
+      // The daemon makes the socket's directory, which may not exist yet: its parent must.
+      outsideSystem(dirname(config.socket), 'socket');
+      const problem = socketDirectoryProblem(dirname(config.socket));
+      if (problem !== null) fail('socket', problem);
     }
     for (const [index, rule] of rules.entries()) {
       const evidence = rule.engagement?.evidence;

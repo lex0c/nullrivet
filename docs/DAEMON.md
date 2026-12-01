@@ -1,6 +1,7 @@
 # Daemon
 
-`nullrivet --daemon <config.json>` runs unattended tasks for events read on stdin. It is a
+`nullrivet --daemon <config.json>` runs unattended tasks for events read on stdin or on a Unix
+socket, and for rules that run every so often. It is a
 supervisor of one-shot runs: each session is a `nullrivet --unattended` process of its own, with
 its own sandbox, conversation and evidence log, and nothing passes from one session to the next.
 The daemon adds what a task cannot do alone: taking events, gathering them into batches, deciding
@@ -29,8 +30,8 @@ it was delivered.
 | Code | Meaning |
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
-| `1` | The records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, or a second signal ended them at once. With `--test-notifications`, a channel did not take its test notification. |
-| `2` | Invalid usage or configuration. |
+| `1` | The socket could not be opened or failed, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, or a second signal ended them at once. With `--test-notifications`, a channel did not take its test notification. |
+| `2` | Invalid usage or configuration, or no input: stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule. |
 
 The daemon refuses to run as root: the sandboxes need an unprivileged user, and a daemon of root
 would hold every file of the host.
@@ -104,8 +105,18 @@ the file's directory.
       "timeout": "10m",
       "maxTokens": 200000,
       "maxSeverity": "high"
+    },
+    {
+      "id": "deps-audit",
+      "every": "24h",
+      "preset": "monitor",
+      "cwd": "/srv/app",
+      "model": "anthropic/claude-sonnet-5-5",
+      "objective": "Check the project's dependencies against the advisories in its lock files and record what needs an update.",
+      "maxTokens": 200000
     }
   ],
+  "socket": "/run/user/1000/nullrivet/daemon.sock",
   "notifications": {
     "channels": [
       { "id": "phone", "type": "ntfy", "url": "https://ntfy.example/sec", "tokenEnv": "NTFY_TOKEN" },
@@ -126,9 +137,11 @@ the file's directory.
 | `queue` | Batches waiting to start, 1 to 10,000; default 256. |
 | `budget.sessionsPerHour`, `budget.tokensPerHour` | Required. |
 | `output` | A file the records are appended to, besides stdout. |
+| `socket` | A Unix socket events are read on, besides stdin; see [Input](#input). At most 107 bytes, in a directory of at most 94: the socket is made at a longer name of its directory first. |
 | `rules` | 1 to 100. |
 | `rules[].id` | Lower-case letters, digits and hyphens, 1 to 64; unique. |
 | `rules[].source` | The source of the events the rule takes. Several rules may take one source. |
+| `rules[].every` | Instead of a source: the interval the rule runs a session at, without events, as `--timeout` takes it, at least `1m`. `batch` and `dedupSeconds` are given only with a source. |
 | `rules[].preset` | `monitor`, `defensive` or `offensive`. |
 | `rules[].cwd` | The working directory of its tasks. |
 | `rules[].model`, `rules[].effort` | As `--model` and `--effort`. |
@@ -152,8 +165,8 @@ A sandbox shows the project around its rule's working directory, `/usr` read-onl
 of `/etc`; the home directory is a tmpfs, and `/run` and `$XDG_RUNTIME_DIR` are never shown. The
 project is not the working directory itself but what the sandbox finds from it: the nearest
 ancestor with a `.git` entry, or the directory itself. A rule working in `src/` of a repository
-exposes the whole repository. The configuration, the records and every evidence directory must
-therefore be outside the directory each rule's sandbox exposes, and outside `/usr`, which is
+exposes the whole repository. The configuration, the records, the socket's directory and every
+evidence directory must therefore be outside the directory each rule's sandbox exposes, and outside `/usr`, which is
 checked on their real paths, links resolved, when the configuration is read and again before each
 session.
 
@@ -182,7 +195,8 @@ engagement is taken by restarting the daemon.
 
 ## Input
 
-One event per line of stdin, of at most 256 KiB; the last may end without a line break:
+One event per line, of at most 256 KiB, on stdin or on the socket; the last line of a stream may
+end without a line break:
 
 ```json
 {"source":"sshd","key":"203.0.113.77","severity":"high","data":"Failed password for root from 203.0.113.77"}
@@ -203,10 +217,41 @@ with Wazuh, Suricata, the journal or a repository are shims that write these lin
 the daemon would parse hostile input in the process that holds every provider's key, and the
 source's own tools keep their cursors.
 
-When stdin ends, the batches still open are closed and run, and the daemon exits once their
-sessions ended.
+- **stdin** is an input unless it is a character device: a terminal, or the `/dev/null` a systemd
+  unit gives. A line too long is dropped, and reading goes on at the next one.
+- **The socket**, with `socket`, is the input of a daemon run as a unit. Its directory is made with
+  mode 0700 when it does not exist, and must otherwise be a directory of the user that neither its
+  group nor others can enter; the socket has mode 0600. Under `$XDG_RUNTIME_DIR`, which no sandbox
+  shows, it is out of every task's reach. Any number of programs may write to it, up to 64
+  connections at once; one more is closed at once, and counted. A line too long closes its
+  connection only. The end of a connection is not the end of the input.
+- **One daemon per socket.** The daemon holds a lock on `<socket>.lock` while it runs, which ends
+  with its process however it ends. A socket a killed daemon left is removed at the next start; a
+  daemon alive keeps another from starting on its socket; a file at the socket's path that is not a
+  socket is never removed. The daemon removes its socket when it stops.
+
+When every input has ended (stdin, as the socket never does), the batches still open are closed
+and run, and the daemon exits once their sessions ended, unless a periodic rule can still run:
+then it runs until it is stopped, or until the windows of its periodic rules have all ended.
+
+- **The socket's path.** The runtime removes whatever file is at the path a server listened on
+  when the server closes, without asking whether it is still the server's socket. The daemon
+  therefore listens on a name of its own in the socket's directory, `.<pid>.tmp`, and links the
+  socket to its path, which fails on a file already there, before removing that name. When it
+  stops, it removes the path only while it still holds its socket, so a file that took the
+  socket's place is never removed.
 
 ## From events to sessions
+
+- **Periodic rules.** A rule with `every` runs a session without events, its objective alone: the
+  first after its interval or an hour, whichever is shorter, and then every interval. The wait
+  keeps restarts in a row, which a unit's `StartLimitBurst` bounds, from each starting one; its
+  bound keeps a daemon restarted more often than the interval, as daily, from never running a
+  daily rule. A run due while the rule's last session is still waiting or running, or while the
+  queue is full, is passed over and counted (`skipped`). An offensive rule runs only within its
+  window. Periodic sessions go through the queue, the concurrency and the budget as any other. The
+  findings of a periodic rule repeat by rule, category and title, since its sessions have no
+  events.
 
 - **Deduplication.** With `dedupSeconds`, an event with the same source and key as one taken
   within that time is dropped, unless its severity is higher than every one seen, which takes it
@@ -244,15 +289,15 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 
 | `type` | When | Fields |
 |---|---|---|
-| `daemon.started` | At the start | `version`, `pid`, `config`, `rules` |
+| `daemon.started` | At the start | `version`, `pid`, `config`, `rules`, `inputs` (`stdin`, `socket`) |
 | `session` | A session ended | See below |
-| `input.closed` | stdin ended | — |
+| `input.closed` | An input ended | `input`: `stdin` |
 | `budget.exceeded` | The budget began to hold a session back | `sessions`, `tokens`, `limits` |
 | `scope.expired` | An offensive rule's window ended | `rule`, `until` |
 | `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory` |
-| `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed` |
+| `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed` |
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, running, queued), `findings`, `budget`, and with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections` and those `refused`), and with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat |
 
 A `session` record holds `id`, `rule`, `preset`, `startedAt`, `endedAt`, `events`, `reduced`
 (whether the batch was reduced), `exit` and `signal` of the process, the task's `reason`, `limit`
@@ -386,9 +431,8 @@ notifications still waiting 10 seconds; a notification not sent by then is told 
 - Under a systemd unit, `KillMode=mixed` sends SIGTERM to the daemon alone, which drains its
   sessions. Its longest end takes 91 seconds: 60 for the sessions, 10 for their records after
   SIGKILL, 10 and 1 for the notifications, 10 for stdout's reader. `TimeoutStopSec=120` lets it
-  finish. A unit's stdin is
-  `/dev/null` by default, on which the daemon ends at once: the daemon reads events on stdin, so it
-  runs at the end of the pipeline that produces them.
+  finish. A unit's stdin is `/dev/null`, which is no input: a daemon run as a unit reads its events
+  on its socket, under `$XDG_RUNTIME_DIR`, written by the shims, and runs its periodic rules.
 - The daemon rotates nothing. Its stdout under the journal keeps the journal's retention; a records
   file rotated by `logrotate` with `copytruncate` loses what is written between the copy and the
   truncation. The evidence logs are the engagement's, apart from both.
