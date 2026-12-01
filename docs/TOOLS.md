@@ -302,7 +302,7 @@ subagent's report reaches the model later, as data.
   request, as for [background jobs](#background-jobs). The note holds only what the runtime
   observed: the id, the status (`completed`, `failed`, `cancelled` or `budget`), the reason when it
   stopped early (`cancelled`, `time_limit`, `step_limit`, `context_full`, `output_limit`,
-  `provider_error`, `sandbox_lost`, `internal_error`), the steps, tool errors and tokens. The
+  `token_limit`, `provider_error`, `sandbox_lost`, `internal_error`), the steps, tool errors and tokens. The
   title, any message that came with the stop and the report follow as data, fenced like piped
   stdin: they are text from models and services, not from the runtime. The session shows a line
   with the subagent's title and the same facts. While the session is idle, a report starts a turn

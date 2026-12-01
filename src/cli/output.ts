@@ -135,8 +135,14 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
           const finding = recordedFinding(event.meta);
           if (finding !== null) {
             diagnostic(yellow(`  finding (${finding.severity}): ${terminalText(finding.title)}`));
+            for (const line of terminalText(finding.summary).split('\n')) diagnostic(`    ${line}`);
+            if (finding.action !== undefined) {
+              const [first = '', ...rest] = terminalText(finding.action).split('\n');
+              diagnostic(yellow(`    action: ${first}`));
+              for (const line of rest) diagnostic(yellow(`            ${line}`));
+            }
             for (const reference of finding.evidence) {
-              diagnostic(grey(`    ${terminalText(reference)}`));
+              diagnostic(grey(`    evidence: ${terminalText(reference)}`));
             }
             return;
           }

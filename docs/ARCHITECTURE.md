@@ -140,7 +140,32 @@ The turn ends with one of four reasons, reported in the `agent:end` event:
 | `done` | The model answered without tool calls. |
 | `aborted` | The user interrupted the turn. |
 | `error` | A provider failure or a stream error that cannot be corrected by the model. |
-| `budget` | The step limit, the time limit, the output token limit, or the context window was reached. A time limit stops the task like an interrupt (running commands are terminated) before ending it here. |
+| `budget` | The step limit, the time limit, the token limit, the output token limit, or the context window was reached. A time limit stops the task like an interrupt (running commands are terminated) before ending it here. |
+
+### Token limit
+
+`--max-tokens` bounds what a task spends, and each subagent apart. The turn counts what the provider
+reports of every request (prompt, cache read and written, answer), summary requests and requests
+that failed part-way included, from the usage events it emits. Before each request:
+
+- The request is made as it is when its estimated cost (the prompt's estimate and the output limit)
+  leaves room for a last request after it: the prompt it leaves, its own answer and a report of
+  4,096 tokens at most. The tool results of the step are not known yet; the next request's check
+  counts them.
+- Otherwise it becomes the last step, as at the step limit: it gets the final step note and, in an
+  unattended task, only `report_finding`. Its answer takes what remains, up to the output limit,
+  since a model that reasons spends part of it before the report; an answer cut there ends the
+  turn at the token limit, not at the output limit.
+- When not even that fits, no request is made: the turn ends with `budget` and the limit `tokens`.
+
+The answer of a last step set by another limit is also held to what remains. A summary request is
+made only while it leaves room for a last request on the conversation it is planned to leave (the
+kept tail, the summary and what a request sends besides); otherwise it falls back to what the code
+keeps, without a request, and the summary of the chunks already made is kept. The estimate after a
+response starts from the prompt the provider reported for it, so a request the provider counted
+large is followed by one counted at least as large. A provider that reports no usage, as some
+compatible endpoints do, has each request counted at its estimate and its whole output limit, and
+the operator is told once.
 
 ## Provider step and retries
 
@@ -405,7 +430,7 @@ only reads: the main agent is the only one that changes files or runs commands.
 - **Report.** When a run ends, the registry announces a pending event, like a job that ended. The
   runtime note holds only facts the runtime observed: id, status, a reason it chose itself when
   the run stopped early (`cancelled`, `time_limit`, `step_limit`, `context_full`, `output_limit`,
-  `provider_error`, `sandbox_lost`, `internal_error`), steps, tool errors and tokens. The title,
+  `token_limit`, `provider_error`, `sandbox_lost`, `internal_error`), steps, tool errors and tokens. The title,
   any message that came with the stop (possibly from a provider) and the report follow as fenced
   data: a model's text never gets the authority of a note. The user is shown the title and the
   same facts instead of the note (`display` of a runtime notice).

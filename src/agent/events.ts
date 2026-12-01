@@ -1,7 +1,7 @@
 export type AgentEndReason = 'done' | 'aborted' | 'error' | 'budget';
 
 // Which limit ended a turn with `budget`.
-export type TurnLimit = 'steps' | 'time' | 'context' | 'output';
+export type TurnLimit = 'steps' | 'time' | 'context' | 'output' | 'tokens';
 
 // The cause of an error, for a consumer that acts on it without reading the message.
 export type AgentErrorCode = 'sandbox.lost';

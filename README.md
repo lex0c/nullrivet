@@ -112,6 +112,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--json` | Emit agent events as NDJSON on stdout. |
 | `--no-agents` | Do not load `AGENTS.md` files. |
 | `--max-steps <n>` | Maximum number of model requests for the task, and for each subagent (default 200). |
+| `--max-tokens <n>` | Tokens the task may spend, and each subagent apart: prompt, cache and answer of every request the provider reports, summaries and requests that failed part-way included. No request starts unless its estimate fits, with room for a last one that writes the report. No limit by default. |
 | `--timeout <time>` | Time limit for the task, and for each subagent from when it starts running: `90s`, `30m`, `2h`, or seconds without a unit, at most `596h`. Exit code 3 when reached. By default, no limit for the task and 30 minutes for each subagent. |
 | `--session <file>` | Save the conversation to this file and continue it if the file already holds one. See [Sessions](#sessions). |
 | `--context-window <n>` | Override the model's context window, in tokens. |
@@ -139,6 +140,7 @@ Flags take precedence over environment variables, which take precedence over the
 | `NULLRIVET_PERMISSION` | Default execution mode. |
 | `NULLRIVET_SANDBOX` | Default sandbox profile. |
 | `NULLRIVET_MAX_STEPS` | Default step limit, per task and per subagent. |
+| `NULLRIVET_MAX_TOKENS` | Default token limit, per task and per subagent. |
 | `NULLRIVET_TIMEOUT` | Default time limit per task and per subagent (without it, 30 minutes per subagent). |
 | `NULLRIVET_<FAMILY>_BASE_URL` | Endpoint of a provider family, e.g. `NULLRIVET_OPENAI_BASE_URL`. |
 
@@ -172,7 +174,7 @@ the Bun runtime reads when nullrivet starts:
 | `0` | The task finished. |
 | `1` | The task failed (provider error, unrecoverable stream error). |
 | `2` | Invalid usage or configuration (bad flag, unknown model, missing credentials). |
-| `3` | A limit was reached: step limit, time limit, output limit, or the conversation no longer fits the context window. |
+| `3` | A limit was reached: step limit, time limit, token limit, output limit, or the conversation no longer fits the context window. |
 | `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied (a conflict with a change made on the host during the task, a refusal, or changes that could not be read); the project holds those reported as applied. |
 | `5` | With `--sandbox workspace --apply`: applying the changes stopped part-way, on a failure or on a change made on the host during the application itself; the project holds those reported as applied. |
 | `130` | Interrupted. |
@@ -369,9 +371,10 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
 - The task is the argument, which is required; text piped on stdin is sent after it as data. An
   unattended task often reads material that anyone could have written, such as a log line, and it
   must never become the task.
-- Without `--timeout`, the task gets 30 minutes. Its last step, at the step limit or once four
-  fifths of its time have passed, asks for the report and for the findings not recorded yet: it
-  offers `report_finding` alone, and any other call is refused without running. A task that
+- Without `--timeout`, the task gets 30 minutes, and `--max-tokens` bounds what it spends. Its last
+  step, at the step limit, once four fifths of its time have passed, or when the token limit would
+  leave no room for another, asks for the report and for the findings not recorded yet: it offers
+  `report_finding` alone, and any other call is refused without running. A task that
   reaches that step ends at its limit, with exit code 3, even when the model answers in it: it was
   cut short, and its caller can tell.
 - The system prompt says that nobody can answer or confirm, and gives the preset's conduct. That
@@ -445,7 +448,7 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `warning` | `message`; `code` on the notices that tell, as it happens, that the network of a `security` sandbox stopped (`network.stopped`), that its window ended (`window.ended`) or that its evidence log cannot be written (`evidence.failed`) |
 | `error` | `message`; `code` when the cause is known: `sandbox.lost` when the tool sandbox stopped during the task, and the causes of a task that did not start (below) |
 | `evidence` | The evidence log of a `security` sandbox: `state` `opened` with its `path`, once it is opened and before the sandbox runs anything; then `closed` with `path`, `entries`, `hash` (the final hash, as in the closing message) and `failure` when the log stopped early, also when the sandbox did not start. A process killed gives only `opened`. |
-| `agent:end` | `reason` (`done`, `aborted`, `error`, `budget`), `message`; `limit` when the reason is `budget`: `steps`, `time`, `output` or `context` |
+| `agent:end` | `reason` (`done`, `aborted`, `error`, `budget`), `message`; `limit` when the reason is `budget`: `steps`, `time`, `tokens`, `output` or `context` |
 
 Configuration errors found before the task starts, such as an unknown model or missing
 credentials, are reported as an `error` event as well, with a `code`: `usage` (no prompt, a

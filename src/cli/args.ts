@@ -35,6 +35,7 @@ export interface CliConfig {
   json: boolean;
   agentsMd: boolean;
   maxSteps: number | undefined;
+  maxTokens: number | undefined;
   timeLimitMs: number | undefined;
   session: string | undefined;
   contextWindow: number | undefined;
@@ -84,6 +85,8 @@ Options:
       --json                  Emit agent events as NDJSON on stdout
       --no-agents             Do not load AGENTS.md project instructions
       --max-steps <n>         Maximum model requests per task and per subagent
+      --max-tokens <n>        Tokens a task may spend, and each subagent apart: prompt, cache
+                              and answer of every request, summaries included
       --timeout <time>        Time limit per task and per subagent: 90s, 30m, 2h (seconds
                               without a unit)
       --session <file>        Save the conversation to this file, continuing it if it exists
@@ -102,7 +105,7 @@ Options:
 
 Environment:
   NULLRIVET_MODEL, NULLRIVET_EFFORT, NULLRIVET_PERMISSION, NULLRIVET_SANDBOX,
-  NULLRIVET_MAX_STEPS, NULLRIVET_TIMEOUT
+  NULLRIVET_MAX_STEPS, NULLRIVET_MAX_TOKENS, NULLRIVET_TIMEOUT
   ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, OLLAMA_API_KEY,
   GEMINI_API_KEY, XAI_API_KEY
                               Credentials of each provider family`;
@@ -214,6 +217,7 @@ export const parseCli = (
         json: { type: 'boolean' },
         'no-agents': { type: 'boolean' },
         'max-steps': { type: 'string' },
+        'max-tokens': { type: 'string' },
         timeout: { type: 'string' },
         session: { type: 'string' },
         'context-window': { type: 'string' },
@@ -356,6 +360,9 @@ export const parseCli = (
     maxSteps:
       positiveInteger(str('max-steps'), '--max-steps') ??
       positiveInteger(env.NULLRIVET_MAX_STEPS, 'NULLRIVET_MAX_STEPS'),
+    maxTokens:
+      positiveInteger(str('max-tokens'), '--max-tokens') ??
+      positiveInteger(env.NULLRIVET_MAX_TOKENS, 'NULLRIVET_MAX_TOKENS'),
     session: str('session'),
     timeLimitMs:
       parseDuration(str('timeout'), '--timeout') ??

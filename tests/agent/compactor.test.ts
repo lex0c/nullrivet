@@ -143,6 +143,60 @@ describe('compactConversation', () => {
     expect(events.some((e) => e.type === 'warning')).toBe(true);
   });
 
+  test('falls back without a request when a summary request is not allowed', async () => {
+    const conversation = filled();
+    const provider = createMockProvider(summaries(), {
+      context_window: 16_000,
+      output_max_tokens: 4_000,
+    });
+    const costs: number[] = [];
+    const events: AgentEvent[] = [];
+    const outcome = await compactConversation({
+      provider,
+      conversation,
+      shape,
+      reason: 'auto',
+      mayRequest: (tokens) => {
+        costs.push(tokens);
+        return false;
+      },
+      emit: (e) => events.push(e),
+      signal: new AbortController().signal,
+    });
+    expect(outcome?.strategy).toBe('fallback');
+    expect(provider.calls).toHaveLength(0);
+    // The cost asked about holds the prompt and the room for the answer.
+    expect(costs[0]).toBeGreaterThan(4_000);
+    expect(events.some((e) => e.type === 'warning')).toBe(true);
+  });
+
+  test('keeps the summary of the chunks made before one that is not allowed', async () => {
+    const conversation = filled();
+    const provider = createMockProvider(summaries(), {
+      context_window: 8_000,
+      output_max_tokens: 1_000,
+    });
+    let asked = 0;
+    const outcome = await compactConversation({
+      provider,
+      conversation,
+      shape,
+      reason: 'auto',
+      mayRequest: () => {
+        asked += 1;
+        return asked === 1;
+      },
+      emit: () => undefined,
+      signal: new AbortController().signal,
+    });
+    expect(asked).toBeGreaterThan(1);
+    expect(provider.calls).toHaveLength(1);
+    expect(outcome?.strategy).toBe('llm');
+    const head = JSON.stringify(conversation.messages()[0]);
+    expect(head).toContain('fix the parser');
+    expect(head).toContain('could not be summarized under the token limit');
+  });
+
   test('reports the usage of a summary request that failed part-way', async () => {
     const conversation = filled();
     const provider = createMockProvider([], { context_window: 16_000, output_max_tokens: 4_000 });

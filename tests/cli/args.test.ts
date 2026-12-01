@@ -35,6 +35,20 @@ describe('--timeout', () => {
   });
 });
 
+describe('--max-tokens', () => {
+  test('takes a positive integer, from the flag before the environment', () => {
+    expect(parseCli(['--max-tokens', '50000', 'go'], {}, '/tmp').maxTokens).toBe(50_000);
+    expect(parseCli(['go'], { NULLRIVET_MAX_TOKENS: '9000' }, '/tmp').maxTokens).toBe(9_000);
+    expect(
+      parseCli(['--max-tokens', '100', 'go'], { NULLRIVET_MAX_TOKENS: '9000' }, '/tmp').maxTokens,
+    ).toBe(100);
+    expect(parseCli(['go'], {}, '/tmp').maxTokens).toBeUndefined();
+    for (const value of ['0', '-5', '1.5', 'many']) {
+      expect(() => parseCli(['--max-tokens', value, 'go'], {}, '/tmp')).toThrow(UsageError);
+    }
+  });
+});
+
 describe('--sandbox', () => {
   test('takes a known profile, from the flag before the environment', () => {
     expect(parseCli(['--sandbox', 'inspect', 'go'], {}, '/tmp').sandbox).toBe('inspect');

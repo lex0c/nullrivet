@@ -65,6 +65,9 @@ export interface AgentOptions {
   instructions: InstructionsLoader | null;
   effort?: ProviderEffort;
   maxSteps?: number;
+  // Tokens each task may spend, and each subagent apart; no limit when unset. See
+  // LoopLimits.maxTokens.
+  maxTokens?: number;
   // Offers the delegate tool, which starts subagents in the background. Off unless set to true:
   // their reports reach the model only through runOnBackgroundEvents or a later turn, so only a
   // caller that keeps the agent for more turns, such as the interactive session, should set it.
@@ -253,6 +256,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           stallMs: options.stallMs ?? DEFAULT_STALL_MS,
           maxSteps,
           timeLimitMs,
+          ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
           isGitRepo: isInsideGitRepo,
         });
   const delegate = subagents === null ? [] : [createDelegateTool(subagents)];
@@ -322,6 +326,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
         maxSteps,
         maxOutputTokens: contextBudget(agent.provider.capabilities).maxOutput,
         stallMs: options.stallMs ?? DEFAULT_STALL_MS,
+        ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
         ...(options.unattended === undefined
           ? {}
           : {

@@ -91,6 +91,12 @@ describe('report_finding', () => {
     expect((await tool.execute(valid, ctx)).content).toBe('Finding 1 recorded.');
   });
 
+  test('trims the severity, as every other field', async () => {
+    const tool = createReportFindingTool();
+    const result = await tool.execute({ ...valid, severity: ' high\n' }, ctx);
+    expect((result.meta as { finding: { severity: string } }).finding.severity).toBe('high');
+  });
+
   test('keeps the lines and tabs of a summary, and takes a blank action as none', async () => {
     const tool = createReportFindingTool();
     const result = await tool.execute(

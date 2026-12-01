@@ -256,6 +256,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
         : null,
       ...(effort === undefined ? {} : { effort }),
       ...(config.maxSteps === undefined ? {} : { maxSteps: config.maxSteps }),
+      ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),
       ...(config.timeLimitMs === undefined ? {} : { timeLimitMs: config.timeLimitMs }),
       ...(config.unattended === undefined ? {} : { unattended: config.unattended }),
     });

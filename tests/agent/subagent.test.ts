@@ -403,6 +403,14 @@ describe('subagent registry', () => {
     expect(await waitUntil(() => registry.active() === 0)).toBe(true);
   });
 
+  test("a run is held to the session's token limit, apart from its parent's", async () => {
+    const provider = routedProvider(async () => textTurn('never'));
+    const registry = new SubagentRegistry(runtimeFor(provider, { maxTokens: 300 }));
+    registry.start(spec);
+    expect(await waitUntil(() => registry.hasPendingEvents())).toBe(true);
+    expect(drain(registry)[0]).toMatchObject({ status: 'budget', reason: 'token_limit' });
+  });
+
   test('a run past its time limit ends at a limit; a cancelled run ends as cancelled', async () => {
     const provider = routedProvider(async (_req, signal) => {
       await held(never, signal);

@@ -73,7 +73,7 @@ const checked = (value: string, key: string, max: number, refused: RegExp): stri
 
 const readFinding = (input: Record<string, unknown>): Finding => {
   const title = text(input, 'title', TITLE_MAX_CHARS, NOT_ONE_LINE);
-  const severity = requireNonEmptyString(input, 'severity');
+  const severity = requireNonEmptyString(input, 'severity').trim();
   if (!(FINDING_SEVERITIES as readonly string[]).includes(severity)) {
     throw new InvalidArgumentError(
       `'severity' must be one of ${FINDING_SEVERITIES.join(', ')}, got '${severity}'`,

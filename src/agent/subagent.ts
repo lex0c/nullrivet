@@ -72,11 +72,12 @@ export interface SubagentRuntime {
   // Null when AGENTS.md loading is disabled.
   instructions: InstructionsLoader | null;
   stallMs: number;
-  // The session's limits for a task, which apply to each subagent too: model requests, and time
-  // counted from when it starts running. Without a session time limit, a subagent gets
-  // SUBAGENT_DEFAULT_TIME_LIMIT_MS.
+  // The session's limits for a task, which apply to each subagent too: model requests, time
+  // counted from when it starts running, and tokens counted apart from the parent's. Without a
+  // session time limit, a subagent gets SUBAGENT_DEFAULT_TIME_LIMIT_MS.
   maxSteps: number;
   timeLimitMs: number | undefined;
+  maxTokens?: number;
   isGitRepo: (cwd: string) => Promise<boolean>;
 }
 
@@ -126,6 +127,7 @@ export type SubagentStopReason =
   | 'step_limit'
   | 'context_full'
   | 'output_limit'
+  | 'token_limit'
   | 'provider_error'
   | 'sandbox_lost'
   | 'internal_error';
@@ -135,6 +137,7 @@ const LIMIT_REASONS: Record<TurnLimit, SubagentStopReason> = {
   steps: 'step_limit',
   context: 'context_full',
   output: 'output_limit',
+  tokens: 'token_limit',
 };
 
 export interface SubagentEvent {
@@ -600,6 +603,7 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
             stallMs: runtime.stallMs,
             finalStepNote: FINAL_STEP_NOTE,
             finalStepAt: startedAt + timeLimitMs * FINAL_STEP_TIME_SHARE,
+            ...(runtime.maxTokens === undefined ? {} : { maxTokens: runtime.maxTokens }),
           },
           ...(effort === undefined ? {} : { effort }),
           emit: onEvent,

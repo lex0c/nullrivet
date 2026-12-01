@@ -1,4 +1,4 @@
-import { contextBudget } from '../context/budget.ts';
+import { type ContextBudget, contextBudget } from '../context/budget.ts';
 import {
   assembleHistory,
   bodyOf,
@@ -33,6 +33,12 @@ const SUMMARY_TEXT_TOKENS = 2_048;
 const DEFAULT_STALL_MS = 120_000;
 // Room assumed for the summary when sizing the kept tail before the summary exists.
 const SUMMARY_ESTIMATE_TOKENS = 2_048;
+
+// The prompt a compaction is planned to leave: what a request sends besides the history, the
+// summary and the tail kept verbatim. An estimate: the tail is cut at message boundaries, and a
+// compaction that cannot shrink the conversation leaves more.
+export const compactedEstimate = (shape: PromptShape, budget: ContextBudget): number =>
+  estimatePromptTokens([], requestOverhead(shape)) + SUMMARY_ESTIMATE_TOKENS + budget.keepRecent;
 // Chars per token used to size transcript chunks; conservative so a chunk always fits.
 const CHARS_PER_TOKEN = 3;
 
@@ -70,6 +76,9 @@ export interface CompactionOptions {
   tailFactor?: number;
   // A summary stream silent for this long is treated as failed.
   stallMs?: number;
+  // Asked before each summary request with its estimated cost, prompt and output limit: false
+  // leaves the summary to the fallback, which needs no request. Set under a token limit.
+  mayRequest?: (tokens: number) => boolean;
   emit: AgentEventListener;
   signal: AbortSignal;
 }
@@ -123,8 +132,22 @@ const summarize = async (
 ): Promise<{ text: string | null; usage: UsageInfo }> => {
   let summary = previous;
   let usage = emptyUsage();
-  for (const chunk of chunks) {
+  for (const [index, chunk] of chunks.entries()) {
     const request = summaryRequest(options.provider, summary, chunk, options.instructions);
+    const cost =
+      estimatePromptTokens(request.messages, { system: SUMMARIZER_SYSTEM }) + request.max_tokens;
+    if (options.mayRequest !== undefined && !options.mayRequest(cost)) {
+      options.emit({
+        type: 'warning',
+        message: 'the conversation was not summarized: the token limit leaves no room for it',
+      });
+      if (index === 0) return { text: null, usage };
+      // The summary of the earlier chunks was paid for and is kept; what follows it is dropped,
+      // as the fallback drops a whole span, and the summary says so.
+      const left = chunks.slice(index).reduce((sum, rest) => sum + rest.length, 0);
+      const note = `Note: the last ${left} entries of this part of the session could not be summarized under the token limit and were removed.`;
+      return { text: `${summary}\n\n${note}`, usage };
+    }
     // A step-scoped controller lets a stall cancel the HTTP request, not only stop waiting.
     const stepController = new AbortController();
     const forwardAbort = (): void => stepController.abort();

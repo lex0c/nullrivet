@@ -113,16 +113,21 @@ describe('findings in one-shot output', () => {
           title: 'Brute force from 10.0.0.7\u001b[31m',
           severity: 'high',
           category: 'authentication',
-          summary: 'Forty failures.',
+          summary: 'Forty failures.\nThen a login.',
           evidence: ['auth.log:12', 'batch:3'],
-          actionRequired: false,
+          actionRequired: true,
+          action: 'Block the address.\nRotate the password.',
         },
       },
     });
     expect(stderr).toEqual([
       '  finding (high): Brute force from 10.0.0.7\n',
-      '    auth.log:12\n',
-      '    batch:3\n',
+      '    Forty failures.\n',
+      '    Then a login.\n',
+      '    action: Block the address.\n',
+      '            Rotate the password.\n',
+      '    evidence: auth.log:12\n',
+      '    evidence: batch:3\n',
     ]);
   });
 });
