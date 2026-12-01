@@ -1,0 +1,770 @@
+{
+  "since": "2026-01-01",
+  "packages": {
+    "qemu": {
+      "ecosystem": "Debian",
+      "atLeast": 400,
+      "why": "The guest reaches QEMU's machine, as turned down, its virtio devices (9p, the serial ports, the network device), the user networking, the ISA serial port of the console, the debug-exit device and KVM's interface. Its advisories are sorted by the files the commits that fixed them touch.",
+      "fixes": "qemu-project/qemu",
+      "reachable": [
+        "^(include/)?hw/9pfs/",
+        "^(include/)?fsdev/",
+        "^(include/)?hw/char/(virtio-serial|virtio-console|serial)",
+        "^(include/)?chardev/",
+        "^(include/)?io/channel-socket",
+        "^(include/)?hw/net/virtio-net",
+        "^(include/)?net/(net|queue|slirp|filter|eth|checksum|util)",
+        "^hw/virtio/(virtio|virtio-pci|virtio-bus|virtio-serial-pci|virtio-net-pci)\\.c",
+        "^include/hw/virtio/(virtio|virtio-pci|virtio-bus|virtio-net|virtio-serial|virtio-access)\\.h",
+        "^(include/)?hw/pci/",
+        "^(include/)?hw/pci-host/q35",
+        "^(include/)?hw/isa/(lpc_ich9|isa-bus)",
+        "^(include/)?hw/acpi/",
+        "^(include/)?hw/i386/(pc|pc_q35|x86|x86-common|fw_cfg|acpi-build|e820)\\b",
+        "^(include/)?hw/i386/kvm/(?!xen)",
+        "^(include/)?hw/intc/(apic|ioapic|i8259|kvm)",
+        "^(include/)?hw/timer/i8254",
+        "^(include/)?hw/rtc/mc146818",
+        "^(include/)?hw/dma/i8257",
+        "^(include/)?hw/audio/pcspk",
+        "^(include/)?hw/nvram/fw_cfg",
+        "^(include/)?hw/misc/debugexit",
+        "^(include/)?hw/core/",
+        "^(include/)?hw/smbios/",
+        "^target/i386/(kvm|cpu|cpuid|machine|host)",
+        "^accel/kvm/",
+        "^system/",
+        "^softmmu/"
+      ],
+      "away": [
+        "^(include/)?hw/(usb|scsi|ide|block|display|sd|arm|riscv|ppc|s390x|mips|xen|uefi|remote|cxl|mem|rdma|ufs|nvme|input|watchdog|tpm|vfio|hyperv|i2c|ipmi|sparc|m68k|loongarch|hppa|xtensa|openrisc|avr|tricore|rx|sh4|alpha|microblaze|gpio|ssi|adc|ccid)/",
+        "^(include/)?hw/dma/(?!i8257)",
+        "^(include/)?hw/misc/(?!debugexit)",
+        "^(include/)?hw/audio/(?!pcspk)",
+        "^(include/)?hw/net/(?!virtio-net)",
+        "^(include/)?hw/char/(?!virtio-|serial)",
+        "^(include/)?hw/virtio/(vhost|virtio-(crypto|balloon|iommu|mem|pmem|rng|input|snd|gpu|scsi|blk|fs|vsock|md|nsm|spi|qmp|mmio))",
+        "^(include/)?hw/i386/(vapic|xen|sgx|intel_iommu|amd_iommu|microvm|vmport|kvm/xen)",
+        "^(include/)?hw/isa/(?!lpc_ich9|isa-bus)",
+        "^(include/)?hw/pci-bridge/",
+        "^(include/)?hw/timer/(?!i8254)",
+        "^(include/)?hw/rtc/(?!mc146818)",
+        "^(include/)?hw/intc/(?!apic|ioapic|i8259|kvm)",
+        "^(include/)?hw/nvram/(?!fw_cfg)",
+        "^(block|nbd|qemu-nbd|storage-daemon|qga|ui|audio|migration|monitor|gdbstub|linux-user|bsd-user|crypto|backends|contrib|subprojects|tools|plugins|replay|semihosting|stubs)/",
+        "^include/(ui|audio|qga|gdbstub|user|semihosting)/",
+        "^(include/)?io/channel-websock",
+        "^target/(?!i386)",
+        "^target/i386/(tcg|hvf|whpx|nvmm|sev|emulate)",
+        "^accel/(?!kvm)",
+        "^net/(tap|vhost|l2tpv3|socket|stream|dgram|passt|netmap|af-xdp|vmnet|colo|hub|dump)",
+        "^qemu-(img|io|nbd|bridge|pr-helper|edid|keymap)",
+        "^rust/hw/(char/pl011|timer/hpet)"
+      ],
+      "quiet": ["^tests/", "^docs/", "^MAINTAINERS$"]
+    },
+    "libslirp": {
+      "ecosystem": "Debian",
+      "atLeast": 10,
+      "why": "The guest's user networking, in QEMU's process, which the guest sends every packet to."
+    },
+    "bubblewrap": {
+      "ecosystem": "Debian",
+      "atLeast": 5,
+      "why": "Every sandbox profile."
+    },
+    "passt": {
+      "ecosystem": "Debian",
+      "atLeast": 0,
+      "why": "The security profile's network, which the sandbox's packets reach."
+    }
+  },
+  "reviewed": {
+    "CVE-2019-12067": {
+      "verdict": "Not reachable: AHCI, which the guest's machine has turned off (sata=off).",
+      "record": "3812a304f4013662d323e2018646ff71b5855309fbf10bcf8ccfaf99ea367555",
+      "fixes": []
+    },
+    "CVE-2019-12247": {
+      "verdict": "Not reachable: the QEMU guest agent, which the guest does not run.",
+      "record": "9929e3636323fad4d1b2f7a871697875206c73964b1d101d4f5da910d1d43d58",
+      "fixes": []
+    },
+    "CVE-2019-12928": {
+      "verdict": "Not reachable: QMP's migrate command: QEMU runs with no monitor and no QMP.",
+      "record": "6aabe3d75299ed3e6d147d5a2829287b55c6cc7b1a3b4c1d8c1aebaeea4a68a7",
+      "fixes": []
+    },
+    "CVE-2019-12929": {
+      "verdict": "Not reachable: QMP's guest_exec command: QEMU runs with no monitor and no QMP, and the guest runs no agent.",
+      "record": "57b8671f7d6e4471be37c470a433204bc87f1d42b07313a160cec31be1df781e",
+      "fixes": []
+    },
+    "CVE-2020-25741": {
+      "verdict": "Not reachable: the floppy controller, which the guest's machine does not have.",
+      "record": "9682adaecb9d4275e1ccd40f0ddbe6fb2354309c2e1ad9b04e58c0fd293f2576",
+      "fixes": []
+    },
+    "CVE-2020-25742": {
+      "verdict": "Not reachable: PCI's interrupt level with no bus, fixed in 5.1.1, below every release the start takes.",
+      "record": "43f5b64c42afb87aa3c52e4f9bd98fea81b081e08e012de511d4e090864e2f19",
+      "fixes": []
+    },
+    "CVE-2020-25743": {
+      "verdict": "Not reachable: IDE, which the guest's machine does not have (sata=off).",
+      "record": "26ccd2a2755a7d33392e0e138db6e5f62a56df9364dbf7e8c2e6ff559b3d129d",
+      "fixes": []
+    },
+    "CVE-2020-35503": {
+      "verdict": "Not reachable: the megasas SCSI adapter, which the guest does not have.",
+      "record": "3ccb352b20d02e1abc06777c68179b99b870222d3ec3c5d131a4009c23a0b022",
+      "fixes": []
+    },
+    "CVE-2021-3735": {
+      "verdict": "Not reachable: AHCI, which the guest's machine has turned off (sata=off).",
+      "record": "8af559797ffecd46854d73885dc795f7f84034dd5715b2e7ead3fcca821c1526",
+      "fixes": []
+    },
+    "CVE-2022-36648": {
+      "verdict": "Not reachable: the rocker switch, which the guest does not have.",
+      "record": "31724a5bae7a226a2cb887703e911694e53fb8758864053a0dfa6e6e676a93b6",
+      "fixes": []
+    },
+    "CVE-2022-3872": {
+      "verdict": "Not reachable: the SDHCI controller, which the guest does not have.",
+      "record": "85d52db319517e8c0e4fe7bb2bde68a628b81f4657f7b0afa7d3a3d44df9d10d",
+      "fixes": []
+    },
+    "CVE-2023-1386": {
+      "verdict": "Not reachable: 9p's set-user-ID bits under the passthrough and mapped models: the exports use security_model=none, where QEMU writes as the user, whose own files those bits would run as, and the guest mounts every export nosuid.",
+      "record": "d4999fcddf2ff71b5e5e594c52f22a09e1fbe8f165e37d41e1974cf92a0d7d1a",
+      "fixes": []
+    },
+    "CVE-2024-8612": {
+      "verdict": "Not reachable: virtio-scsi, virtio-blk and virtio-crypto, which the guest does not have.",
+      "record": "1442e7d8283d7e04a665963f6d6eb1d5916997e9c13ae3282a05065d20623603",
+      "fixes": []
+    },
+    "CVE-2025-14876": {
+      "verdict": "Not reachable: virtio-crypto, which the guest does not have.",
+      "record": "7ceabf0a1b4a525230621e5a0191a652e7d49c72fae54561b204e6b73a46956e",
+      "fixes": []
+    },
+    "CVE-2025-8860": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-core.c alone, of what the guest's machine does not have.",
+      "record": "d92bea9a16260e04ce6e40f1fd5c2cdfc5bd5be52bcc57fb0178908841e76591",
+      "fixes": ["f757d9d90d19b914d4023663bfc4da73bbbf007e"]
+    },
+    "CVE-2026-0665": {
+      "verdict": "QEMU's emulation of Xen hypercalls under KVM, which the guest's machine does not enable.",
+      "record": "b333b7ee14b8f93ba356ba1050a4b58d216bde2ad6f7b90385e8c32c1e275d4a",
+      "fixes": []
+    },
+    "CVE-2026-101291": {
+      "verdict": "Not reachable: its fix touches io/channel-websock.c alone, of what the guest's machine does not have.",
+      "record": "2ea1f960ac61479f6cef953fec5f24ee002bfbcf514b0ff6690cda348c1409dc",
+      "fixes": [
+        "68df2cefcfe6eb3df4c0531cea4d9125742bc9df",
+        "fddbc5808a066f2204089dddd0b41456ae1cfdb2"
+      ]
+    },
+    "CVE-2026-111819": {
+      "verdict": "Not reachable: its fix touches hw/usb/hcd-xhci.c alone, of what the guest's machine does not have.",
+      "record": "21a62c87f1a48fba9514d65bd36cced3ce03d613c2d30640abca53231a77520f",
+      "fixes": [
+        "d8cc56e9a28d4d95b43b681e373b77f6ec247a7e",
+        "bbe891ad260612c04f9a41af533ac2a931ce3247"
+      ]
+    },
+    "CVE-2026-115449": {
+      "verdict": "libslirp's ICMP echo where an ICMP socket cannot be opened leaks the host's address to the guest. Does not apply: the namespace gives QEMU's group ICMP's own sockets, through which the guest's echo is answered (tested). Fixed besides in 4.9.7.",
+      "record": "8c02b5d2e71cd6837ccaf2493c9d4c509e6a600dfb806dda4e7a9e7b889c0817"
+    },
+    "CVE-2026-12080": {
+      "verdict": "Not reachable: its fix touches qga/commands-posix-ssh.c alone, of what the guest's machine does not have.",
+      "record": "dee3ce124d356b4ea5006fa7dedeb7d2286cc079ac1e7544ea77a13906b322cf",
+      "fixes": [
+        "de05f5d842c52120f736bb6a5b0d169ae5136f56",
+        "332ab334bc6b0b43bc17c90820fec068b63a666b"
+      ]
+    },
+    "CVE-2026-120830": {
+      "verdict": "libslirp's ICMP errors: a truncated packet makes it read past its buffer, into the error it returns to the guest, which leaks QEMU's heap. Checked at the start: a libslirp before 4.9.7 is refused, unless the operator says its build holds the fix.",
+      "record": "ca0bf8bbc75f08f41c86b3bc5150c55041cffef81129da8e27304f4599cb4d1c"
+    },
+    "CVE-2026-120831": {
+      "verdict": "libslirp's queues: a guest's burst of traffic corrupts them and ends QEMU, which loses the sandbox with nothing left. Checked at the start: a libslirp before 4.9.7 is refused, unless the operator says its build holds the fix.",
+      "record": "b8a064d2ab3cdc7c9f16987c18c5d080a4061e7f9d62ec45c0d4dc3bbeb4f818"
+    },
+    "CVE-2026-124559": {
+      "verdict": "Not reachable: its fix touches nbd/server.c alone, of what the guest's machine does not have.",
+      "record": "36d30b38abf219f5973d0a6759dfe1863667da7ebff57cdd263b99f66b8a878d",
+      "fixes": [
+        "3ec7bb19359c9368ac3e1556ffb156ab5f915ea3",
+        "59a9cfd6a48b490d393c3eb949fc4de0232f3a3c",
+        "ac4ec9f9655739fd8d85d979a24e157ed4363c18"
+      ]
+    },
+    "CVE-2026-125683": {
+      "verdict": "Not reachable: its fix touches nbd/server.c alone, of what the guest's machine does not have.",
+      "record": "2b516563f3c5c0876b501692cfd4c83198f6febf5d347af6a53ed72aea682212",
+      "fixes": [
+        "325b8b75d508468f3d443673017acb0eba08e844",
+        "3acea01a25bea6c5be206fec020222c2cc477823",
+        "189990493b0accf5c9bfa0fbf41ed4e21f37d383"
+      ]
+    },
+    "CVE-2026-126657": {
+      "verdict": "Not reachable: its fix touches block/nbd.c alone, of what the guest's machine does not have.",
+      "record": "45e1eebe8a1f059df7ae897970188504850f3c5a862f45cc1f842b6e9aa8631c",
+      "fixes": [
+        "470888ffb0220911a0ab58f9ffd41d95f36e4a22",
+        "387f1dec68f7923944c172c950756032394de35d",
+        "a2c1bbb2e1c61b42802e25dfcf24f05d44d31253"
+      ]
+    },
+    "CVE-2026-135813": {
+      "verdict": "QEMU: a guest with root makes QEMU copy parts of its memory into the guest's. Checked at the start: only the 11.1 line holds the fix, from 11.1.0, so that a 10.0 release is refused unless the operator says its build holds it.",
+      "record": "c3b4230e736d3f913fd3e2fa9c0905825ed3f0d7be3fae544e9b495b5ba54cff",
+      "fixes": [
+        "060ef8cac1153e3c84ca3d43254c03de3c75b593",
+        "4e61c89262aa7fad36df39daf5d7ab759079bd9a",
+        "c85f42703df6249452ca249bddbfb0eaa5a11c5c"
+      ]
+    },
+    "CVE-2026-15264": {
+      "verdict": "Not reachable: its fix touches contrib/vhost-user-gpu/vhost-user-gpu.c, contrib/vhost-user-gpu/vugbm.c alone, of what the guest's machine does not have.",
+      "record": "a1db854a6b53ac5e19ed1fe0bd7d92228f72fcd08cbfdc45f134c1834f1d519f",
+      "fixes": [
+        "a113e0c53fb50d78529fd5ea79e3b8313a7ddcaa",
+        "7cd760867bdf753ac8d41c9567a1d36eb6d7aee8"
+      ]
+    },
+    "CVE-2026-15578": {
+      "verdict": "Not reachable: its fix touches ui/vnc.c alone, of what the guest's machine does not have.",
+      "record": "d6b85ab7ff518786667939a59b23b56014e460219d5bffa323486cfed23c333d",
+      "fixes": [
+        "147e214e9cbd701c0569193004800c4f75bf9575",
+        "7467c162c0b19a0ac1822172e131d34943ca54ad"
+      ]
+    },
+    "CVE-2026-15705": {
+      "verdict": "Not reachable: its fix touches hw/usb/redirect.c alone, of what the guest's machine does not have.",
+      "record": "7b4791f624843558526d38a410f094eedf8b80dd9c15e7cc87627e7079235b26",
+      "fixes": [
+        "6229fbcef1f878b2df081c7911c7eaae12e54da5",
+        "e3da91c85971de1d5a31f5f2a5b0f6ef34a4e8a7"
+      ]
+    },
+    "CVE-2026-16043": {
+      "verdict": "Not reachable: its fix touches hw/usb/hcd-xhci-sysbus.c, hw/usb/hcd-xhci.c alone, of what the guest's machine does not have.",
+      "record": "3e8468b85d6f83d9c593ea166b3de3d549fbbc11745ec3a21db9d3eaec3093ea",
+      "fixes": [
+        "2a5bc4de0f544a3739c32a99b11a9e78e71472c2",
+        "b0411a1747ac9b205633011f62ac85436f354f35"
+      ]
+    },
+    "CVE-2026-16271": {
+      "verdict": "Not reachable: its fix touches hw/display/qxl-render.c, hw/display/qxl.c, hw/display/qxl.h alone, of what the guest's machine does not have.",
+      "record": "1c0df90c3bc88d8fbb43fa4054b4ab4578e02346b378176dfb169427cefbf078",
+      "fixes": [
+        "f39ebe53c3f319132cfb60030de12c8547426ace",
+        "e6d0120e039a961392eea2c566a4b110884a1b60"
+      ]
+    },
+    "CVE-2026-16288": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-auth.c alone, of what the guest's machine does not have.",
+      "record": "146a94b0281cfa5288f18d7d1c11e734b37483bba499c012e8509a67d46dde69",
+      "fixes": [
+        "bd9b3c50f458ce24fee084916cf0eba58bd9a33b",
+        "26d21226515b89a9039b168fd0511f1945fe8b72"
+      ]
+    },
+    "CVE-2026-16457": {
+      "verdict": "QEMU: a packed virtqueue that makes QEMU loop for ever. Reaches the guest. Checked at the start: fixed in 11.1.0; an earlier release is refused unless the operator says its build holds the fix.",
+      "record": "18d0bb9b8ed0af65a543ee62588afc5c0d6cf69d67daaadddb050d6c6c28e800",
+      "fixes": ["6682ea3391277e732a6d74c5758206ba834e1615"]
+    },
+    "CVE-2026-17516": {
+      "verdict": "Not reachable: its fix touches hw/display/vga.c alone, of what the guest's machine does not have.",
+      "record": "d09599d71695cf78e62226d89965260c8afe82d572925693e331fb88accede7f",
+      "fixes": [
+        "95687639e647ec917226e6d3a6713a2b373e1ffe",
+        "3ecb483c4c727d382b856c70f47ff54a68ce2bf5"
+      ]
+    },
+    "CVE-2026-17588": {
+      "verdict": "Not reachable: its fix touches hw/usb/hcd-xhci.c alone, of what the guest's machine does not have.",
+      "record": "1467cd9aaa887089cea683ff15dfa1597d21226fb3b4a935a6c13b627a848cca",
+      "fixes": [
+        "ed582623e2372fdf862a804d122766052aba81c7",
+        "1622c9abec17d5cba63383d4d4cb1419cedf8158"
+      ]
+    },
+    "CVE-2026-18054": {
+      "verdict": "Not reachable: its fix touches contrib/vhost-user-gpu/vhost-user-gpu.c, contrib/vhost-user-gpu/vugpu.h, include/hw/virtio/virtio-gpu.h alone, of what the guest's machine does not have.",
+      "record": "d596d94606f468ca710863c019981ebba33b0c39e207b03868cc9389dbf402fd",
+      "fixes": [
+        "1f24066fc88d33455ee54a20f29994d9e69997ba",
+        "5fbd2fe1cc54259d045d00d4966aa2db1ba990d6"
+      ]
+    },
+    "CVE-2026-18204": {
+      "verdict": "Not reachable: its fix touches hw/usb/dev-smartcard-reader.c alone, of what the guest's machine does not have.",
+      "record": "5f84f9c252acd33be04bcc5db8bdffa59817f9424980390ab8afd86de1ad59be",
+      "fixes": [
+        "43a624d2753d73116db570e5bb238b9b5c9bb016",
+        "74ee55b345c38d3f36965ac83c1b5fc5b6c49ab8"
+      ]
+    },
+    "CVE-2026-18410": {
+      "verdict": "Not reachable: its fix touches hw/usb/dev-smartcard-reader.c alone, of what the guest's machine does not have.",
+      "record": "96b9cc89523f5355d0afab4aa77e7a524bf9298cf336a3c45de56e994f44c51b",
+      "fixes": [
+        "67cd05f4bb6090bea0d97cd2534d5e7c2a3e3e9a",
+        "d5b0c53ef65ab2b0da9a42d77843b268459ccbe1"
+      ]
+    },
+    "CVE-2026-18609": {
+      "verdict": "Not reachable: its fix touches hw/usb/dev-smartcard-reader.c alone, of what the guest's machine does not have.",
+      "record": "9955ecd55c5a812a9052fb1bbb447f1c257310845e4fbbd0e180f3a9b4c8e37c",
+      "fixes": [
+        "4823a3093b3542834e1a4103a37f4ed9f4ad3c44",
+        "b4db9809f874eb6ad21d35d5b84337468d0d2cb3"
+      ]
+    },
+    "CVE-2026-2243": {
+      "verdict": "Not reachable: its fix touches block/vmdk.c alone, of what the guest's machine does not have.",
+      "record": "d72eff48738224356b1f464cecfa2944e0729088ce3d48a7c63c089dbfc855c6",
+      "fixes": ["86b5130fefbe476f3c0a85b9e136f9e3fd518689"]
+    },
+    "CVE-2026-3195": {
+      "verdict": "Not reachable: its fix touches hw/audio/virtio-snd.c alone, of what the guest's machine does not have.",
+      "record": "81b2cfa4508b7a8c78ed29106d85f191d20cf5f048ce60afae0859dea74ea910",
+      "fixes": [
+        "bcb53328aa70023f1405fade4e253e7f77567261",
+        "7994203bb1b83a6604f3ab00fe9598909bb66164",
+        "a730f98a7a199706c44dd86a39d961e80e2ad18f",
+        "298986525140149bd749c236c17cfbb507c69e23"
+      ]
+    },
+    "CVE-2026-3196": {
+      "verdict": "Not reachable: its fix touches hw/audio/virtio-snd.c alone, of what the guest's machine does not have.",
+      "record": "e210a9e3e955931cc21f0db53489e3620d33a87a5ec6eb02142a674f4126bf26",
+      "fixes": [
+        "61679d7dcfa2dffc8fb115aa19b09e0e7cf5ea5c",
+        "d84fbf241d0322f19adfbe466c60bed5f50de262"
+      ]
+    },
+    "CVE-2026-3842": {
+      "verdict": "Not reachable: its fix touches hw/hyperv/syndbg.c alone, of what the guest's machine does not have.",
+      "record": "0913b3d82ef719be73279410f12dad9207356c62a0fa9b687fb02c51a17e2d81",
+      "fixes": ["85af4e937016ed2f20122eb116597d1abb30c5c0"]
+    },
+    "CVE-2026-3886": {
+      "verdict": "Not reachable: its fix touches hw/display/virtio-gpu.c alone, of what the guest's machine does not have.",
+      "record": "4676f0d9456823a6f44357f0d9137594788dd783e060fe8910e706fd36fa3072",
+      "fixes": ["c035d5eadf400670593a76778f98f052d7482968"]
+    },
+    "CVE-2026-3890": {
+      "verdict": "Not reachable: its fix touches hw/usb/hcd-ohci.c alone, of what the guest's machine does not have.",
+      "record": "6b5df2afd454447c73b64a9ae3d932b818795fb5da45f81e97c52bf13d494cb4",
+      "fixes": ["129922c2bc398b656a9180150e667f98fdf0d402"]
+    },
+    "CVE-2026-41163": {
+      "verdict": "Bubblewrap installed setuid, from 0.11.0 to 0.11.2: the user ptraces it. The attacker is the local user, not the sandbox's code.",
+      "record": "7241ebf4b07abd7f753c6db5e28038ad0ffd9040a812c5a5ea6ad980911a4716"
+    },
+    "CVE-2026-41435": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-vars.c alone, of what the guest's machine does not have.",
+      "record": "8f93e520be87e7c470292ab9b951b1dda782b3ebe1a3a2f2a3dfca79288130f2",
+      "fixes": ["4c6e8882e4915ee9afe4116e4eaa7857912f18cb"]
+    },
+    "CVE-2026-41436": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-core.c alone, of what the guest's machine does not have.",
+      "record": "fe9440d85cc4fa55328dcaa4dc585d48131eb8e998d2c6287deafd0bdb209634",
+      "fixes": ["023f87ab68cea5c08c73bd79545149fe77dc3f0c"]
+    },
+    "CVE-2026-41437": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-utils.c alone, of what the guest's machine does not have.",
+      "record": "70f140cf1a9c1b3a01017371b73b375fe4f6bfa51777af46f84ce5a2d972a03e",
+      "fixes": ["5c358eabe637699c9b1bf852931b58a78c681ff0"]
+    },
+    "CVE-2026-41438": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-vars.c alone, of what the guest's machine does not have.",
+      "record": "47a6379a4af6866079fa409b0da9a7f5870bde70188f71479496025c87587a4d",
+      "fixes": ["2c4c582f3f179b2508ca259fda9e722adc973b40"]
+    },
+    "CVE-2026-41439": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-pkcs7.c alone, of what the guest's machine does not have.",
+      "record": "2158e3242b9948f9fdd1c9eb78c67195de555502df758a2837f25cd7c2982f58",
+      "fixes": ["02b593d4dccbb4a9684720d9ef07f0ac8d6da716"]
+    },
+    "CVE-2026-41440": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-auth.c, hw/uefi/var-service-pkcs7.c alone, of what the guest's machine does not have.",
+      "record": "bb9884484a8e3969cce6bfec27842fe4a5cd3047031d0f6cc81184430d176e18",
+      "fixes": ["4139cf452f546b95172b3bad93714d380cd0f4ef"]
+    },
+    "CVE-2026-48002": {
+      "verdict": "Not reachable: its fix touches ui/vnc.h, ui/vnc.c alone, of what the guest's machine does not have.",
+      "record": "ab4237359d167644c8231db0c5c68f454d931854a7a34689ca90f1943d3845ee",
+      "fixes": [
+        "00589953cc263ed8098fa9c0a007a9b04d470f85",
+        "52155a6affd077f7e50fd0aca99a391d6e9e7066",
+        "738927b263c7dcd14edff148826b28990b18ae46",
+        "21782c170d68dee6e3296e91286a01e56ad73c53",
+        "fa7c684371ea28e869ed2e745868d98ad909c6ca",
+        "5ab666fda9d9f4995fafc2bff0439d4f25277269"
+      ]
+    },
+    "CVE-2026-48003": {
+      "verdict": "Not reachable: its fix touches ui/vnc.c alone, of what the guest's machine does not have.",
+      "record": "5053590841059e37554c36482d22b708b73e132ef2de100d816565d61aa14b63",
+      "fixes": ["5228799f15b28c0780375701236098d7c07261d4"]
+    },
+    "CVE-2026-48004": {
+      "verdict": "QEMU: a 9p read of a directory racing a rename, without its lock. Reaches the guest. Checked at the start: fixed in 11.0.2; an earlier release is refused unless the operator says its build holds the fix.",
+      "record": "3619e9f923994a51662ee2dc505d84b6521864374d08155cb1a350aed0d72bf6",
+      "fixes": ["c394949ff2ec8db218e2a1a2b592d7f8efde68c7"]
+    },
+    "CVE-2026-48914": {
+      "verdict": "Not reachable: its fix touches hw/block/virtio-blk.c alone, of what the guest's machine does not have.",
+      "record": "e897be89819f7d4307528240ea9e69adad41901e2fb0c87f1e7478a3c6efa5ac",
+      "fixes": ["f5e2c6906cad9a84140e232f2e3eb7a46bf07f62"]
+    },
+    "CVE-2026-48915": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-json.c alone, of what the guest's machine does not have.",
+      "record": "2b5a47ae59d882c4f83f83286dc1f0d41f8493beeceb51957ccd9d98b1a9bb13",
+      "fixes": ["41d5a45d24ed3e18605d3f6569d9446dad3ebf65"]
+    },
+    "CVE-2026-50624": {
+      "verdict": "Not reachable: its fix touches virtio-rng and its backend (backends/rng.c, hw/virtio/virtio-rng.c, include/system/rng.h), which the guest does not have.",
+      "record": "54ffb06e0522db441c76cedeb1b6e7aef903a922241863c51aa93cf9285035ae",
+      "fixes": [
+        "0be94d8d9c28e6b7235b34133d057090fe93be6c",
+        "88a0e5e45b41d407cf9adf1f2cf6f20f394a578d"
+      ]
+    },
+    "CVE-2026-50626": {
+      "verdict": "QEMU: a virtqueue's size past what QEMU allocated for it. Reaches the guest. Checked at the start: fixed in 11.1.0; an earlier release is refused unless the operator says its build holds the fix.",
+      "record": "b427fc14f70b2c29e0f673475dd335770f5c0501eb7eca93a41cc25b9f6abafc",
+      "fixes": [
+        "a5cff318f06cd06b37224e15ee74d64d1df8b12b",
+        "d530f2dfbd2d973b17a6d0ffbfe2afb692bdd69c"
+      ]
+    },
+    "CVE-2026-5744": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-core.c alone, of what the guest's machine does not have.",
+      "record": "48ac4a9a97b28f9cae11733494faa5c7477f3351e4b1d093ec66fcc83c65250e",
+      "fixes": ["af74c9e46bb55e2da042315a0c65666f59c61686"]
+    },
+    "CVE-2026-5761": {
+      "verdict": "Not reachable: its fix touches hw/block/virtio-blk.c alone, of what the guest's machine does not have.",
+      "record": "441c0a6c9380d814efce57be03868b62ab19e034734015a27e234efb29ab77d2",
+      "fixes": ["4913ae36f9796c55d434dcbfa6bdb9ebb3e5e4b1"]
+    },
+    "CVE-2026-5763": {
+      "verdict": "Not reachable: its fix touches hw/scsi/virtio-scsi.c alone, of what the guest's machine does not have.",
+      "record": "7542b35b46bc83d0d610a0fa1c565d95b5ef63c7782c2a5c93dd16879ef28c57",
+      "fixes": ["79971302935472232a68073faddb085177e3ca54"]
+    },
+    "CVE-2026-58581": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-policy.c alone, of what the guest's machine does not have.",
+      "record": "944fe1ab46c70299a6ababf907f748e21513a28b6f2a1b3e148501bd00242b09",
+      "fixes": [
+        "702216619e2a1afd5039520114f4d245d7011f09",
+        "e0397dbe1a295e037f16f154aaaa3cff3341fc3d"
+      ]
+    },
+    "CVE-2026-58582": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-policy.c alone, of what the guest's machine does not have.",
+      "record": "6b5f545111ddf6f914e1c34f32eee3160d25136ff77bf4c276c110c42c8b1066",
+      "fixes": [
+        "ff5a9eb13c862ed274ea0d0682a6573411e31543",
+        "db51779dc442cab2d95d64795b0cec64da4d47b2"
+      ]
+    },
+    "CVE-2026-61402": {
+      "verdict": "Not reachable: its fix touches subprojects/libvduse/libvduse.c alone, of what the guest's machine does not have.",
+      "record": "fd807c07966565fb4a77db11b5d467bb2fcc568eae2ad3e125ab290636d12439",
+      "fixes": [
+        "733a98a552e4bd68932de1f58bd6ea39b57b261c",
+        "6680c5612401c1eaa49eba134d14d374fefeb9d4"
+      ]
+    },
+    "CVE-2026-61404": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-core.c, hw/uefi/var-service-json.c, hw/uefi/var-service-policy.c, hw/uefi/var-service-vars.c alone, of what the guest's machine does not have.",
+      "record": "7d524564328b6b82cee43b2b5c2456cd3a63c4f3eab9b647608976490fd01464",
+      "fixes": [
+        "acba2d78176d8235b81fd886b37642ae6c464982",
+        "d91e0141c52b0f39c8d0cb4b0f1cbb0d9aee6550"
+      ]
+    },
+    "CVE-2026-61405": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-policy.c, hw/uefi/var-service-vars.c alone, of what the guest's machine does not have.",
+      "record": "bf44fb4320f9c80383610ab9866c54690f9b1c685521e1331e372f3796e8d361",
+      "fixes": [
+        "8e0ddb4a6ebd1c3d2dfd067f82b6d92de5b23e30",
+        "a7d7f39ddb6abf4cec8e6eed94599065855137bd"
+      ]
+    },
+    "CVE-2026-61406": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-siglist.c alone, of what the guest's machine does not have.",
+      "record": "09589aee083019995f5bab39158c4c0ef8fb41f78c85a7733b6e0a3a0895850d",
+      "fixes": [
+        "647ba95eda5a21518f84c6593ed97e0447f38a90",
+        "550725189217c23b31de47d917135303981c1f7c"
+      ]
+    },
+    "CVE-2026-61475": {
+      "verdict": "Not reachable: its fix touches ui/vnc.c alone, of what the guest's machine does not have.",
+      "record": "f9dafad95139fdbe10da3dd94c582ba96f51753f00123db722e8df341fdbceb3",
+      "fixes": [
+        "24767bcf0fdcd19415cb07c06f637ea29a5cebbb",
+        "6c2f9592dec667796dacdffd7adbd065948fe212"
+      ]
+    },
+    "CVE-2026-61476": {
+      "verdict": "Not reachable: its fix touches hw/scsi/scsi-bus.c, hw/scsi/virtio-scsi.c, include/hw/scsi/scsi.h alone, of what the guest's machine does not have.",
+      "record": "594ca9372bcbc405a66d6656de1b28c10e986d78ab984dfcdea43850a2bfcde0",
+      "fixes": [
+        "f404bf0e6504e0412a00ea64708f17d2a5e3f869",
+        "a4abe1f1fa6f465b64fb400bea14c72bd5e32ac9"
+      ]
+    },
+    "CVE-2026-63109": {
+      "verdict": "Not reachable: its fix touches hw/display/virtio-gpu.c alone, of what the guest's machine does not have.",
+      "record": "3dcac5377f02f616053e7a3f978e8bf177fcf1b51dd5be004f8d21b7b924f23d",
+      "fixes": [
+        "861372428b05f74a1cf9a8af22a863aa7b46c7ce",
+        "37cec1fe0e4e14385a19e3c13012e8b06387758a"
+      ]
+    },
+    "CVE-2026-63110": {
+      "verdict": "Not reachable: its fix touches subprojects/libvhost-user/libvhost-user.c alone, of what the guest's machine does not have.",
+      "record": "9cb8ac3daf5593455d9cbeef3317c8a75b6f798844474b1122905acdb2b1adba",
+      "fixes": [
+        "b9d248dfaca5e31377ea4f7204aae788a050bafd",
+        "82520d7759557062a5fae2211e3c79bbd5f01ed3"
+      ]
+    },
+    "CVE-2026-63318": {
+      "verdict": "QEMU: a 9p open that truncates a file of a read-only export. Reaches the guest. Checked at the start: fixed in 11.1.0; an earlier release is refused unless the operator says its build holds the fix.",
+      "record": "32164bc7e4bc07a46b02cf6d509b868ecd2c89f921e1ac4fc0ada4d07935651f",
+      "fixes": ["a0414545a212e27058fab7b057b018e75b8c4b13"]
+    },
+    "CVE-2026-63319": {
+      "verdict": "Not reachable: its fix touches hw/usb/redirect.c alone, of what the guest's machine does not have.",
+      "record": "9d293fdb877f61d6ed78ab6191ce9e738cd87e8db4629ec03f294a6fcacadb3e",
+      "fixes": [
+        "1e54185745ba896af2beb5259b61ba6473e9881e",
+        "6970b91d905f72ba952c4d224ab8d6192ef9b39d"
+      ]
+    },
+    "CVE-2026-63320": {
+      "verdict": "QEMU: virtio-net reading past the end of a short frame. Reaches the guest. Checked at the start: fixed in 11.0.4 and 11.1.0; an earlier release is refused unless the operator says its build holds the fix.",
+      "record": "ab63d08699f7bf1684f80f5ece5664a99d339221eed316f7a96ccb3f51c35f00",
+      "fixes": [
+        "772488562053c1299fc3667a49b3ff1858f83979",
+        "c159357f8c38cc4c64bacaebe8eeaf68af2a4b69"
+      ]
+    },
+    "CVE-2026-63321": {
+      "verdict": "QEMU: virtio-net's coalescing of received segments reading past its buffer. Reaches the guest. Checked at the start: fixed in 11.0.4 and 11.1.0; an earlier release is refused unless the operator says its build holds the fix.",
+      "record": "51d464f57f1d192f2bcead0e27e8587339f8708e5df54566f595539a25219993",
+      "fixes": [
+        "a6e0519ea8ed6fc84fab9bf9ca82c7a55780f880",
+        "52c7bb369b23dfcafb6e6d90665c777797b55e88",
+        "f348425fddae38e0c1d6823501890acfb2a3bfb1",
+        "9a06bb17256c0a38f0b53025bf804d2e2035f93f"
+      ]
+    },
+    "CVE-2026-63322": {
+      "verdict": "Not reachable: its fix touches hw/display/qxl.c, hw/display/qxl.h alone, of what the guest's machine does not have.",
+      "record": "d74d87b7a9b6ebd0f8d1b11ee6798f0a31aa89dea69eda7ae7c85f169e4c427a",
+      "fixes": [
+        "4727cc883b7e81d2c30b9801af54482d65b84292",
+        "95b9a1bf26fef7c44f4925f78ade7fa824ed5e76"
+      ]
+    },
+    "CVE-2026-63323": {
+      "verdict": "Not reachable: its fix touches hw/virtio/virtio-pmem.c, include/hw/virtio/virtio-pmem.h alone, of what the guest's machine does not have.",
+      "record": "3dc434cbc59a1344941b77496a61d3af971bb6b63524a9a49de805d135cc5c13",
+      "fixes": [
+        "5cc182ba39a3ca8ec9ba0576de9696be76dc087d",
+        "a7f027cff81c8047707d574f0e4ec57e66c63452"
+      ]
+    },
+    "CVE-2026-6425": {
+      "verdict": "Not reachable: its fix touches subprojects/libvhost-user/libvhost-user.c, subprojects/libvduse/libvduse.c alone, of what the guest's machine does not have.",
+      "record": "9102a300b11186762b07ec4b0929f9a2f127dbd274cb22dfaabe8e2304cf4b48",
+      "fixes": [
+        "92d7bb038e011e76b631a6213807469c6b5edd51",
+        "cb326591b3da050fa676cf06a6d5346a976d3844"
+      ]
+    },
+    "CVE-2026-6426": {
+      "verdict": "Not reachable: its fix touches the loading of a device's state in a migration (migration/savevm.c, migration/vmstate.c, include/migration/vmstate.h and their Rust bindings): QEMU runs with no monitor and takes no incoming migration.",
+      "record": "598047e41b30c77789001634ce697497d03430d766f97ab8a0bb2b013a1ee9ba",
+      "fixes": ["f9f70b50e3eb7782a7662653e93fb4c3dec56423"]
+    },
+    "CVE-2026-6502": {
+      "verdict": "Not reachable: its fix touches hw/display/virtio-gpu-virgl.c alone, of what the guest's machine does not have.",
+      "record": "5c9e86fa9edfc398a60065d9773dfb8c8c2c3410d08a375b24b28118438ae91b",
+      "fixes": ["30fad722ce68316d22b926ba0e6017f0440465df"]
+    },
+    "CVE-2026-65928": {
+      "verdict": "Not reachable: its fix touches block/dmg.c alone, of what the guest's machine does not have.",
+      "record": "7003a6bec0111c87a4bd05bb7ee3fe41ecac817090869ea30589510e223049a9",
+      "fixes": [
+        "370882d0869567e5f21b95229a763171e319d0db",
+        "e00b9c9193de00f5782cb919d91eb80d255017fe"
+      ]
+    },
+    "CVE-2026-65929": {
+      "verdict": "Not reachable: its fix touches block/dmg.c alone, of what the guest's machine does not have.",
+      "record": "c353a2b61c3a49d4e05b4df83dfaf9204eec69f245638542544b036be51e21c6",
+      "fixes": [
+        "0c43f801c0d7a31ef05bc22914cca0b0e28210a8",
+        "ffe6640f445cf27513627e9295fa3de23b000261"
+      ]
+    },
+    "CVE-2026-66020": {
+      "verdict": "Not reachable: its fix touches hw/display/virtio-gpu.c alone, of what the guest's machine does not have.",
+      "record": "8b5997c89ea7eb97a81cd7f83f16e8789f55251770de1f8e44b2727b18601f0a",
+      "fixes": [
+        "3ece85b53c124142c7d5cbb1165d4da125b7c369",
+        "8eebc546bbd54fdd7b6fa2ebb3b54036ab397564"
+      ]
+    },
+    "CVE-2026-66021": {
+      "verdict": "Not reachable: its fix touches hw/display/virtio-gpu.c alone, of what the guest's machine does not have.",
+      "record": "8fb30c694825979b196fce6c4cff55631e30d1b1387886bd4d2f81903ddf0a9f",
+      "fixes": ["241095547a5d87ad6fa68cd674fe524e6596b958"]
+    },
+    "CVE-2026-66022": {
+      "verdict": "QEMU: virtio-net's DMA entering it again. Reaches the guest. Checked at the start: fixed in 11.0.4 and 11.1.0; an earlier release is refused unless the operator says its build holds the fix.",
+      "record": "1ca645c9d7e4f3a055c6e46f03b62da641944c952624722768338330bb35695f",
+      "fixes": [
+        "df12999cc81339ffb252875608919c72ccc37bcd",
+        "5b105521527ec01dc7cf2f3834ddef935ab127f0"
+      ]
+    },
+    "CVE-2026-66899": {
+      "verdict": "Not reachable: its fix touches hw/virtio/virtio-balloon.c, include/hw/virtio/virtio-balloon.h alone, of what the guest's machine does not have.",
+      "record": "2630c3ccd0a0e111558d091f6803140b3ea365d0e81050892afbc7f53226f7db",
+      "fixes": [
+        "f731c7d2d4cc511abba74607bea4184c207a069e",
+        "be1244c42390de95fa5201a722f3db1302ccef2d"
+      ]
+    },
+    "CVE-2026-66900": {
+      "verdict": "QEMU: virtio-net's coalesced segment kept with its padding. Reaches the guest. Checked at the start: fixed in 10.0.14 and 11.1.2; an earlier release is refused unless the operator says its build holds the fix.",
+      "record": "8a234727e5156533446d819e4cdd8364c053e4464b4e7c9d2d41486701142e6b",
+      "fixes": [
+        "ec2fdc85829a5090ebaea2f4094b9616a4ea6309",
+        "cc48e48a3a3a836ce712305bbeeb9515900dd4ef"
+      ]
+    },
+    "CVE-2026-7180": {
+      "verdict": "Not reachable: its fix touches hw/usb/hcd-ohci.c, hw/usb/trace-events alone, of what the guest's machine does not have.",
+      "record": "15152056a71dacade6fe78bbaeebacf0bf971a2cc833a25f8a3feb46853f49fc",
+      "fixes": [
+        "e118248d9c92632204d5fda61fbf629b9ef856f4",
+        "1492ccd15a3e0edbe66fde31c80653f699fe455f"
+      ]
+    },
+    "CVE-2026-77913": {
+      "verdict": "Not reachable: its fix touches hw/display/vga.c, hw/display/vga_int.h alone, of what the guest's machine does not have.",
+      "record": "7772f073e24eeaa69e481d95c250f3c53f981b2725a6f42059bb23c22abcf494",
+      "fixes": [
+        "f3c6a0a6dcae7b6beef21a9ee332c1c6e8035c8a",
+        "931861685366c372e1c12faf8e10786409ee4d12"
+      ]
+    },
+    "CVE-2026-81627": {
+      "verdict": "QEMU's VAPIC on a Q35/KVM machine, the guest's: a privileged guest writes past the option ROM window into SMRAM. The guest runs with the VAPIC off, which loads no such ROM, whatever QEMU's release; fixed besides in 11.1.2.",
+      "record": "812b488858d8029c71273f1c630a1bb86f8322e5deb7cfb4dfcc265a9297659c",
+      "fixes": [
+        "d61c8a6fb7388486353aa267ba0d75b098f16662",
+        "d79bb5387c137fc6603ecfd56a47d47138ed9adf",
+        "c9cfa87402ca7ec40817397416b6567d76bb8611"
+      ]
+    },
+    "CVE-2026-8341": {
+      "verdict": "Not reachable: its fix touches hw/uefi/var-service-auth.c, hw/uefi/var-service-pkcs7.c alone, of what the guest's machine does not have.",
+      "record": "11e89b05163c107e9a988221441dd8d8e3ec37ed3b3fb238e8de7626ae3561ee",
+      "fixes": ["6a15005290ee1187f8ae9aa44e99b40cae07be45"]
+    },
+    "CVE-2026-8343": {
+      "verdict": "Not reachable: its fix touches ui/vnc-clipboard.c alone, of what the guest's machine does not have.",
+      "record": "03024aaa57820f89e0fe40119ea372b2545c4dbeedd4778ebccb528321349046",
+      "fixes": ["bccd2c7d602d17d6786872a8aa0706855c07e684"]
+    },
+    "CVE-2026-8348": {
+      "verdict": "QEMU: 9p fids of extended attributes without a limit, which exhaust QEMU's memory. Reaches the guest. Checked at the start: fixed in 10.0.12 and 11.0.3; an earlier release is refused unless the operator says its build holds the fix.",
+      "record": "77c809a2755f68ab6b22108f85c2043c0a7720b6997c90cc39ae194c89990551",
+      "fixes": [
+        "c57644a542b11e578309b07b3bf7623d566e6a81",
+        "4f9e9601d0ec69748b2019a34dde148578b2c5a4"
+      ]
+    },
+    "CVE-2026-84788": {
+      "verdict": "QEMU: a write of nothing that ends a socket channel, as the guest's serial ports'. Reaches the guest. Checked at the start: fixed in 10.0.14 and 11.1.2; an earlier release is refused unless the operator says its build holds the fix.",
+      "record": "d38d03a3a4e34a4de8a0a2b4fd03b076a33619e43e6eb5c8a0ad23358c12d0ac",
+      "fixes": [
+        "98b79943b28d417327e36281dca180dd2b95c75d",
+        "756836f32a394b3cd29dff540a7dd907600dc589",
+        "a1bc6e49b357458eecd94e05ca9eea00336c4dce",
+        "0fdf54ddd5021e51be0dc6eb0119cfee35b8006f",
+        "c6f7053d768581974e95d4215ae298ccd25733f0",
+        "f86e368f256e37513dabf949c3141eb5551abd82",
+        "ade3c1a1000315ac0f58a217063829796cd15cfe",
+        "d95c50ff7a031db996cb77f7af3e2d7719d71a18",
+        "833d5a50360c317ce4542142fe60cdee6c29dc46",
+        "316989d81e9bb4d253c8e726d462c7bb7031d04c"
+      ]
+    },
+    "CVE-2026-87766": {
+      "verdict": "Bubblewrap before 0.12.0 follows a symbolic link of a parent onto the host when it makes a path under the new root. Every path the profiles make lies in Bubblewrap's own tmpfs mounts, the root, /tmp and the home, none under a bind of a directory the sandbox or a project can change.",
+      "record": "292622403317b91d14f1d6f43d82c3a1184ff17743beb28fa77c1daa5af0abe9"
+    },
+    "CVE-2026-9238": {
+      "verdict": "QEMU: a 9p read of a directory of a size without a limit. Reaches the guest. Checked at the start: fixed in 10.0.12 and 11.0.3; an earlier release is refused unless the operator says its build holds the fix.",
+      "record": "99f21d2e4eba54fe754aee40dcf96b838aa67081cd8cf4163518b804ba8cddf3",
+      "fixes": [
+        "d2a298f359477fd6fa30dd6aa7357115b596012d",
+        "169537e616a894175cd7c876c83b4801fe099232"
+      ]
+    },
+    "CVE-2026-93834": {
+      "verdict": "QEMU's 9p: a race of Tlcreate with Twalk or Txattrwalk on one fid lets a guest leave its exports. Checked at the start: a QEMU before 10.0.14 or 11.1.2 is refused, unless the operator says its build holds the fix.",
+      "record": "74295dde831602eb46c5e1f02028fb40107b2613f54579847090c285a19aef47",
+      "fixes": [
+        "fe9e30899ffceef25cf345ec83f76546afca19dd",
+        "abae50de244a51ae4e959274e2ef6cbf373464ff",
+        "d27cd8d5a1c6ef5a506cd89cdda5c809f63e3eab"
+      ]
+    },
+    "CVE-2026-9539": {
+      "verdict": "libslirp's TCP urgent data, before 4.9.2: a guest with root or CAP_NET_RAW, as one whose kernel is compromised, reads QEMU's heap. Checked at the start: a libslirp before 4.9.2 is refused, unless the operator says its build holds the fix.",
+      "record": "b18c3fc0a2b9e23a8ed6ff7b6091be409404ce9c8c63aa7868171a8a901c2b78"
+    },
+    "CVE-2026-95507": {
+      "verdict": "libslirp, fixed in 4.9.5 with CVE-2026-95508; no description published.",
+      "record": "77ec149e5f5384c6940b83221838357d407f93e73725c31a7788bba016fa268e"
+    },
+    "CVE-2026-95508": {
+      "verdict": "libslirp's DHCPv6 and TFTP replies, with an interface MTU smaller than the default: the guest's network has the default MTU and no TFTP server.",
+      "record": "4739d24453bd0749070402f618ac226ad5151ef18f52a5f024bf0570f82da6fb"
+    },
+    "CVE-2026-97889": {
+      "verdict": "Not reachable: its fix touches hw/display/vga.c alone, of what the guest's machine does not have.",
+      "record": "b122299f2e6f980d6338a5ce6a66cb39b061638832204b3de6906f631cf53161",
+      "fixes": [
+        "64c20eeb9962957c01ab993177a9c07890f73930",
+        "b2ddd7f25f68dbeeef656a9a839991c0caf55135"
+      ]
+    }
+  }
+}

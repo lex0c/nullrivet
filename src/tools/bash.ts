@@ -10,9 +10,13 @@ import { type Tool, type ToolResult, toolError } from './types.ts';
 
 export const BASH_DEFAULT_TIMEOUT_MS = 120_000;
 export const BASH_MAX_TIMEOUT_MS = 600_000;
-const BASH_MIN_TIMEOUT_MS = 100;
+export const BASH_MIN_TIMEOUT_MS = 100;
 // Size of each stream after reduction, which is what reaches the model.
 const MODEL_OUTPUT_BYTES = 16 * 1024;
+// A timeout or an abort signals the command's process group alone: a process the command put in a
+// group or a session of its own, as `timeout`, `setsid` and job control do, is not reached.
+const TERMINATED =
+  'the command and its process group were terminated, not processes it started in a group or session of their own';
 
 // The command reaches bash through the environment instead of argv, because argv is readable by
 // every local user through /proc and commands may embed tokens. The variable is unset before the
@@ -86,11 +90,9 @@ const formatResult = (
   }
   if (sections.length === 0) sections.push('[no output]');
   if (run.termination === 'timeout') {
-    sections.push(
-      `[timed out after ${timeoutMs}ms; the command and its child processes were terminated]`,
-    );
+    sections.push(`[timed out after ${timeoutMs}ms; ${TERMINATED}]`);
   } else if (run.termination === 'aborted') {
-    sections.push('[aborted; the command and its child processes were terminated]');
+    sections.push(`[aborted; ${TERMINATED}]`);
   } else if (run.exitCode !== null) {
     sections.push(`[exit code ${run.exitCode}]`);
   } else {
@@ -105,7 +107,7 @@ export const bashTool: Tool = {
     'Run a shell command with bash and return its stdout, stderr and exit code.',
     'Use it for building, running tests, git operations that change state, and any other CLI tool. Find and search files with glob and grep instead.',
     'Commands run non-interactively: stdin is empty, so never run commands that wait for input.',
-    'Background processes started by the command are terminated when the command finishes.',
+    'When the command finishes, its process group is terminated, background processes included; a process it puts in a group or session of its own, as setsid and timeout do, keeps running.',
     `Default timeout is ${BASH_DEFAULT_TIMEOUT_MS / 1000}s, maximum ${BASH_MAX_TIMEOUT_MS / 1000}s.`,
     'Large output is reduced to its first and last lines, and the complete output is saved to files named in the result: read or search them instead of running the command again.',
   ].join(' '),
@@ -125,6 +127,7 @@ export const bashTool: Tool = {
     required: ['command'],
   },
   effect: 'exec',
+  startsCommands: true,
   async execute(input, ctx): Promise<ToolResult> {
     const command = requireNonEmptyString(input, 'command');
     const cwdArg = optionalString(input, 'cwd');
@@ -159,8 +162,9 @@ export const bashTool: Tool = {
         return toolError('bash.spawn_failed', `could not start bash: ${message}`);
       }
 
+      const content = formatResult(run, timeoutMs, spools);
       return {
-        content: formatResult(run, timeoutMs, spools),
+        content,
         isError: run.termination !== 'exited',
         meta: {
           exitCode: run.exitCode,
@@ -172,6 +176,10 @@ export const bashTool: Tool = {
           cwd,
         },
         touchedPaths: [cwd],
+        // For an evidence log only, whose worker hashes what the commands write.
+        ...(outputFiles.hashing
+          ? { outputs: [spools.stdout.capture('stdout'), spools.stderr.capture('stderr')] }
+          : {}),
       };
     } finally {
       // Discards whatever a path above did not keep; a finished spool ignores the call.

@@ -185,8 +185,11 @@ describe('saved output', () => {
     server.handle(toolsThenText([{ name: 'bash', args: { command: `seq 1 100000; ${sleep}` } }]));
     const cli = startCli(['run it'], { env: cliEnv(server, { TMPDIR: tmp }), cwd: tempDir() });
     await cli.waitFor((e) => e.type === 'tool:start');
+    // The saved output appears while seq still writes, before the sleep after it starts.
     const deadline = Date.now() + 10_000;
-    while (readdirSync(tmp).length === 0 && Date.now() < deadline) await Bun.sleep(20);
+    const ready = () => readdirSync(tmp).length > 0 && processRunning(sleep);
+    while (!ready() && Date.now() < deadline) await Bun.sleep(20);
+    expect(readdirSync(tmp).length).toBeGreaterThan(0);
     expect(processRunning(sleep)).toBe(true);
     cli.child.kill('SIGHUP');
     const { code } = await cli.finished;
@@ -457,6 +460,42 @@ describe('terminal', () => {
     30_000,
   );
 
+  test.skipIf(Bun.which('python3') === null || process.platform !== 'linux')(
+    'a session in a terminal ends once whoever drives the terminal is gone',
+    async () => {
+      const child = Bun.spawn(inTerminal(cliCommand([])), {
+        env: { ...cliEnv(server), TERM: 'xterm-256color' },
+        cwd: tempDir(),
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      await Bun.sleep(1_500);
+      // The session, the terminal runner's child.
+      const session = readdirSync('/proc')
+        .filter((name) => /^\d+$/.test(name))
+        .find((name) => {
+          try {
+            return (
+              /^PPid:\s+(\d+)$/m.exec(readFileSync(`/proc/${name}/status`, 'utf8'))?.[1] ===
+              String(child.pid)
+            );
+          } catch {
+            // A process that ended while it was read.
+            return false;
+          }
+        });
+      expect(session).toBeDefined();
+      // As when the test driving it is killed: its end of the terminal's input closes.
+      child.stdin.end();
+      await Promise.all([new Response(child.stdout).text(), child.exited]);
+      const deadline = Date.now() + 5_000;
+      while (existsSync(`/proc/${session}`) && Date.now() < deadline) await Bun.sleep(50);
+      expect(existsSync(`/proc/${session}`)).toBe(false);
+    },
+    30_000,
+  );
+
   test.skipIf(Bun.which('python3') === null)(
     'Ctrl+C twice on an idle session exits with code 0',
     async () => {
@@ -637,9 +676,12 @@ describe('terminal', () => {
       expect(await session.until(() => session.screen().includes('Subagent find the parser'))).toBe(
         true,
       );
-      // The footer counts the subagent and says how to cancel it.
+      // The footer counts the subagent and, once the turn that started it has ended, says how to
+      // cancel it; the count can show while that turn still runs.
       expect(await session.until(() => session.screen().includes('1 subagent'))).toBe(true);
-      expect(session.screen()).toContain('esc to cancel subagents');
+      expect(await session.until(() => session.screen().includes('esc to cancel subagents'))).toBe(
+        true,
+      );
       session.release();
       expect(await session.turnsEnded(2)).toBe(true);
       const requests = session.parentRequests();
@@ -660,7 +702,9 @@ describe('terminal', () => {
     'Esc on an idle session cancels its subagents without starting a turn',
     async () => {
       const session = await sessionWithSubagent();
-      expect(await session.until(() => session.screen().includes('Subagent find the parser'))).toBe(
+      // The session is idle once the turn that started the subagent has ended; before, Esc
+      // interrupts that turn instead.
+      expect(await session.until(() => session.screen().includes('esc to cancel subagents'))).toBe(
         true,
       );
       session.type('\x1b');
