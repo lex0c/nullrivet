@@ -11,11 +11,13 @@ import type { OutputRecord } from './supervisor.ts';
 // neither the others nor the sessions.
 
 const MINUTE_MS = 60_000;
-// A notification that repeats one sent within this is not sent, unless it routes higher.
+// A notification that repeats one a channel delivered within this is not given to it again,
+// unless it routes higher.
 const REPEAT_MS = 10 * MINUTE_MS;
 // The notifications a channel holds waiting; past it the least severe is dropped.
 export const MAX_QUEUED = 100;
-// Notifications sent, held to tell their repeats; past it the oldest leave.
+// What the channels hold of the notifications they were given, to tell repeats, each channel its
+// share; past it the oldest leave.
 const MAX_FINGERPRINTS = 10_000;
 // After the drain's time, how long the attempts it ended are given to return.
 const STOP_WAIT_MS = 1_000;
@@ -35,8 +37,13 @@ export const DEFAULT_NOTIFIER_TIMING: NotifierTiming = {
   maxRetryAfterMs: 60_000,
 };
 
+// Of a minute's places, the share only a critical notification takes: a flood of less severe ones
+// does not leave a critical one a mere count at the minute's end. The limit holds for every
+// notification, critical ones included.
+export const criticalReserve = (perMinute: number): number => Math.floor(perMinute / 5);
+
 // Every notification a channel is given is sent, told as failed in a notification.failed record,
-// or dropped from its full queue and counted.
+// dropped from its full queue, held back past its limit, or held back as a repeat, and counted.
 export interface ChannelStats {
   sent: number;
   // Given up after its attempts, or not sent when the daemon stopped.
@@ -45,6 +52,8 @@ export interface ChannelStats {
   dropped: number;
   // Past the channel's limit of a minute, told by count at the minute's end.
   limited: number;
+  // Repeats of one it delivered, or has still to send.
+  suppressed: number;
 }
 
 export type NotifierConfig = Pick<DaemonConfig, 'rules' | 'output'> & {
@@ -89,11 +98,29 @@ interface SenderDeps {
   timing: NotifierTiming;
   send: SendDeps;
   write: (record: OutputRecord) => void;
+  now: () => number;
+  maxHolds: number;
+}
+
+// What a channel was given of one fingerprint: the highest severity it delivered and until when
+// that holds repeats back, and the notifications of it queued or under way, by id, with the rank
+// of their severity. Only what was delivered, or is still to be, holds a repeat back: one that
+// failed or was dropped holds nothing.
+interface Hold {
+  delivered: { rank: number; until: number } | null;
+  pending: Map<string, number>;
+}
+
+interface Queued {
+  notification: Notification;
+  fingerprint: string | null;
 }
 
 class ChannelSender {
-  readonly stats: ChannelStats = { sent: 0, failed: 0, dropped: 0, limited: 0 };
-  private readonly queue: Notification[] = [];
+  readonly stats: ChannelStats = { sent: 0, failed: 0, dropped: 0, limited: 0, suppressed: 0 };
+  private readonly queue: Queued[] = [];
+  // Per fingerprint, in the order of their last delivery, which is the order they expire in.
+  private readonly holds = new Map<string, Hold>();
   private windowStart = Number.NEGATIVE_INFINITY;
   private sentInWindow = 0;
   // What this minute held back, per rule, '' for the daemon's own notifications.
@@ -107,13 +134,41 @@ class ChannelSender {
     private readonly deps: SenderDeps,
   ) {}
 
-  // Whether the notification was queued: one past the minute's limit, or dropped from a full
-  // queue, was not.
-  admit(notification: Notification, now: number): boolean {
+  // A delivery that still holds repeats back; one more than REPEAT_MS ahead was made before the
+  // clock was set back, and has ended.
+  private inTime(
+    delivered: Hold['delivered'],
+    now: number,
+  ): delivered is { rank: number; until: number } {
+    return delivered !== null && now < delivered.until && delivered.until - now <= REPEAT_MS;
+  }
+
+  // Whether a notification of this fingerprint and rank repeats one the channel delivered, or has
+  // still to send, at no lower a severity.
+  private isRepeat(fingerprint: string, rank: number, now: number): boolean {
+    const hold = this.holds.get(fingerprint);
+    if (hold === undefined) return false;
+    const delivered = this.inTime(hold.delivered, now) ? hold.delivered.rank : -1;
+    return rank <= Math.max(delivered, ...hold.pending.values());
+  }
+
+  admit(notification: Notification, fingerprint: string | null, now: number): void {
+    if (
+      fingerprint !== null &&
+      this.isRepeat(fingerprint, severityRank(notification.routeSeverity), now)
+    ) {
+      this.stats.suppressed += 1;
+      return;
+    }
     if (this.windowEnded(now)) this.closeWindow(now);
-    if (this.sentInWindow < this.channel.perMinute) {
+    const room =
+      notification.routeSeverity === 'critical'
+        ? this.channel.perMinute
+        : this.channel.perMinute - criticalReserve(this.channel.perMinute);
+    if (this.sentInWindow < room) {
       this.sentInWindow += 1;
-      return this.enqueue(notification);
+      this.enqueue({ notification, fingerprint });
+      return;
     }
     this.stats.limited += 1;
     const key = notification.rule ?? '';
@@ -125,7 +180,6 @@ class ChannelSender {
           ? notification.routeSeverity
           : held.severity,
     });
-    return false;
   }
 
   // A clock set back would otherwise keep the minute from ending.
@@ -149,7 +203,7 @@ class ChannelSender {
     const from = (rule: string): string => (rule === '' ? 'the daemon' : `the rule ${rule}`);
     const [only] = held;
     this.sentInWindow = 1;
-    this.enqueue({
+    const summary: Notification = {
       id: notificationId(),
       type: 'notifications.limited',
       severity,
@@ -160,43 +214,96 @@ class ChannelSender {
           ? `+${total} notifications from ${from(only[0])}`
           : `+${total} notifications: ${held.map(([rule, { count }]) => `${count} from ${from(rule)}`).join(', ')}`,
       at: new Date(now).toISOString(),
-    });
+    };
+    this.enqueue({ notification: summary, fingerprint: null });
     this.limited.clear();
   }
 
-  // A minute that held notifications back ends on time, not at the next notification.
+  // Once a second: a minute that held notifications back ends on time, not at the next
+  // notification, and the holds past their time are removed, the oldest first.
   tick(now: number): void {
     if (this.limited.size > 0 && this.windowEnded(now)) this.closeWindow(now);
+    for (const [fingerprint, hold] of this.holds) {
+      if (hold.pending.size > 0) continue;
+      if (this.inTime(hold.delivered, now)) break;
+      this.holds.delete(fingerprint);
+    }
+  }
+
+  // Keeps the holds within the channel's share, the oldest leaving first.
+  private bound(): void {
+    if (this.holds.size <= this.deps.maxHolds) return;
+    const oldest = this.holds.keys().next().value;
+    if (oldest !== undefined) this.holds.delete(oldest);
+  }
+
+  private pending(item: Queued): void {
+    if (item.fingerprint === null) return;
+    let hold = this.holds.get(item.fingerprint);
+    if (hold === undefined) {
+      hold = { delivered: null, pending: new Map() };
+      this.holds.set(item.fingerprint, hold);
+      this.bound();
+    }
+    hold.pending.set(item.notification.id, severityRank(item.notification.routeSeverity));
+  }
+
+  // A notification that failed, or was dropped, holds its repeats back no more.
+  private release(item: Queued): void {
+    if (item.fingerprint === null) return;
+    const hold = this.holds.get(item.fingerprint);
+    if (hold === undefined) return;
+    hold.pending.delete(item.notification.id);
+    if (hold.pending.size === 0 && hold.delivered === null) this.holds.delete(item.fingerprint);
+  }
+
+  // A notification delivered holds its repeats back from now on, at the highest severity
+  // delivered of it within that time.
+  private delivered(item: Queued): void {
+    if (item.fingerprint === null) return;
+    const now = this.deps.now();
+    const hold = this.holds.get(item.fingerprint) ?? { delivered: null, pending: new Map() };
+    hold.pending.delete(item.notification.id);
+    const rank = severityRank(item.notification.routeSeverity);
+    hold.delivered = {
+      rank: this.inTime(hold.delivered, now) ? Math.max(rank, hold.delivered.rank) : rank,
+      until: now + REPEAT_MS,
+    };
+    // Moved to the end, the order the holds expire in.
+    this.holds.delete(item.fingerprint);
+    this.holds.set(item.fingerprint, hold);
+    this.bound();
   }
 
   // A full queue drops its least severe notification, the oldest of them, for a more severe one,
   // and drops the new one otherwise: a critical one never leaves for a less severe one.
-  private enqueue(notification: Notification): boolean {
+  private enqueue(item: Queued): void {
     if (this.stopped.signal.aborted) {
-      this.fail(notification, 0, '');
-      return false;
+      this.fail(item, 0, '');
+      return;
     }
+    const rankOf = (index: number): number =>
+      severityRank((this.queue[index] as Queued).notification.routeSeverity);
     if (this.queue.length >= MAX_QUEUED) {
       let lowest = 0;
       for (let index = 1; index < this.queue.length; index += 1) {
-        const rank = severityRank((this.queue[index] as Notification).routeSeverity);
-        if (rank < severityRank((this.queue[lowest] as Notification).routeSeverity)) lowest = index;
+        if (rankOf(index) < rankOf(lowest)) lowest = index;
       }
       this.stats.dropped += 1;
-      const least = (this.queue[lowest] as Notification).routeSeverity;
-      if (severityRank(notification.routeSeverity) <= severityRank(least)) return false;
-      this.queue.splice(lowest, 1);
+      if (severityRank(item.notification.routeSeverity) <= rankOf(lowest)) return;
+      const [evicted] = this.queue.splice(lowest, 1);
+      if (evicted !== undefined) this.release(evicted);
     }
-    this.queue.push(notification);
+    this.queue.push(item);
+    this.pending(item);
     void this.sendAll();
-    return true;
   }
 
   private async sendAll(): Promise<void> {
     if (this.sending) return;
     this.sending = true;
     while (this.queue.length > 0 && !this.stopped.signal.aborted) {
-      await this.deliver(this.queue.shift() as Notification);
+      await this.deliver(this.queue.shift() as Queued);
     }
     this.sending = false;
     this.failWaiting();
@@ -205,12 +312,14 @@ class ChannelSender {
 
   private failWaiting(): void {
     if (!this.stopped.signal.aborted) return;
-    for (const notification of this.queue.splice(0)) this.fail(notification, 0, '');
+    for (const item of this.queue.splice(0)) this.fail(item, 0, '');
   }
 
   // Tells a notification not sent. One the daemon stopped before it was sent says so, with the
   // error of its last attempt, if it had one.
-  private fail(notification: Notification, attempts: number, error: string): void {
+  private fail(item: Queued, attempts: number, error: string): void {
+    const { notification } = item;
+    this.release(item);
     this.stats.failed += 1;
     const stopped = this.stopped.signal.aborted;
     this.deps.write({
@@ -228,7 +337,8 @@ class ChannelSender {
     });
   }
 
-  private async deliver(notification: Notification): Promise<void> {
+  private async deliver(item: Queued): Promise<void> {
+    const { notification } = item;
     const { timing } = this.deps;
     let attempts = 0;
     let error = '';
@@ -243,11 +353,12 @@ class ChannelSender {
       );
       if (attempt.ok) {
         this.stats.sent += 1;
+        this.delivered(item);
         return;
       }
       // An attempt the stop cut short is not one.
       if (this.stopped.signal.aborted) {
-        this.fail(notification, attempts - 1, error);
+        this.fail(item, attempts - 1, error);
         return;
       }
       error = attempt.error;
@@ -258,7 +369,7 @@ class ChannelSender {
       );
       if (!(await pause(wait, this.stopped.signal))) break;
     }
-    this.fail(notification, attempts, error);
+    this.fail(item, attempts, error);
   }
 
   idle(): Promise<void> {
@@ -275,10 +386,6 @@ class ChannelSender {
 
 export class Notifier {
   private readonly senders = new Map<string, ChannelSender>();
-  // Per fingerprint, in the order they were last sent, which is the order they expire in: the
-  // highest severity sent and until when it holds repeats back.
-  private readonly seen = new Map<string, { rank: number; until: number }>();
-  private suppressed = 0;
   private closed = false;
   private readonly now: () => number;
 
@@ -289,7 +396,8 @@ export class Notifier {
       secrets: deps.secrets,
       ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     };
-    for (const channel of deps.config.notifications.channels) {
+    const { channels } = deps.config.notifications;
+    for (const channel of channels) {
       this.senders.set(
         channel.id,
         new ChannelSender(channel, {
@@ -297,6 +405,8 @@ export class Notifier {
           timing: deps.timing ?? DEFAULT_NOTIFIER_TIMING,
           send,
           write: deps.write,
+          now: this.now,
+          maxHolds: Math.max(1, Math.floor(MAX_FINGERPRINTS / channels.length)),
         }),
       );
     }
@@ -321,39 +431,6 @@ export class Notifier {
     });
   }
 
-  // Whether a hold is in its time; one more than REPEAT_MS ahead was made before the clock was set
-  // back, and has ended.
-  private holding(
-    held: { rank: number; until: number } | undefined,
-    now: number,
-  ): held is { rank: number; until: number } {
-    return held !== undefined && now < held.until && held.until - now <= REPEAT_MS;
-  }
-
-  // Whether the notification repeats one sent within REPEAT_MS at no lower a severity.
-  private isRepeat(fingerprint: string, notification: Notification, now: number): boolean {
-    const held = this.seen.get(fingerprint);
-    return this.holding(held, now) && severityRank(notification.routeSeverity) <= held.rank;
-  }
-
-  // Holds the notification's repeats back from now on. Only one a channel queued is held: one
-  // every channel held back past its limit or dropped would hold back a repeat no channel was
-  // given the text of.
-  private remember(fingerprint: string, notification: Notification, now: number): void {
-    const rank = severityRank(notification.routeSeverity);
-    const held = this.seen.get(fingerprint);
-    const holding = this.holding(held, now);
-    this.seen.delete(fingerprint);
-    this.seen.set(fingerprint, {
-      rank: holding ? Math.max(rank, held.rank) : rank,
-      until: now + REPEAT_MS,
-    });
-    if (this.seen.size > MAX_FINGERPRINTS) {
-      const oldest = this.seen.keys().next().value;
-      if (oldest !== undefined) this.seen.delete(oldest);
-    }
-  }
-
   // A record the daemon wrote, with the batch of a session's record.
   observe(record: OutputRecord, batch?: Batch): void {
     if (this.closed) return;
@@ -365,27 +442,16 @@ export class Notifier {
       this.deps.secrets,
       now,
     )) {
-      const senders = this.sendersOf(notification);
-      if (senders.length === 0) continue;
-      if (fingerprint !== null && this.isRepeat(fingerprint, notification, now)) {
-        this.suppressed += 1;
-        continue;
-      }
-      let queued = false;
-      for (const sender of senders) queued = sender.admit(notification, now) || queued;
-      if (queued && fingerprint !== null) this.remember(fingerprint, notification, now);
+      // Each channel tells repeats by what it was given: one that failed to deliver a notification
+      // is given its repeat.
+      for (const sender of this.sendersOf(notification))
+        sender.admit(notification, fingerprint, now);
     }
   }
 
-  // Once a second: minutes that held notifications back are told, and the fingerprints past
-  // their time removed, the oldest first.
   tick(): void {
     const now = this.now();
     for (const sender of this.senders.values()) sender.tick(now);
-    for (const [fingerprint, entry] of this.seen) {
-      if (this.holding(entry, now)) break;
-      this.seen.delete(fingerprint);
-    }
   }
 
   // Takes no more notifications, tells what this minute held back, and waits `ms` at most for the
@@ -410,9 +476,8 @@ export class Notifier {
     }
   }
 
-  stats(): { suppressed: number; channels: Record<string, ChannelStats> } {
+  stats(): { channels: Record<string, ChannelStats> } {
     return {
-      suppressed: this.suppressed,
       channels: Object.fromEntries(
         [...this.senders].map(([id, sender]) => [id, { ...sender.stats }]),
       ),

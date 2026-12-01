@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { VerdictStatus } from '../sandbox/evidence-verify.ts';
 import { redactText, type Secret } from '../sandbox/redaction.ts';
 import type { FindingSeverity } from '../tools/report-finding.ts';
 import type { DaemonConfig, NotificationType } from './config.ts';
@@ -21,8 +22,9 @@ export interface Notification {
   source?: string;
   session?: string;
   reason?: string;
-  // The hash the session's evidence log ends with.
-  evidence?: string;
+  // The session's evidence log: the hash the task declared it ends with, null for one it never
+  // closed, and what the daemon's verifier found of it, null when it could not run.
+  evidence?: { hash: string | null; verified: VerdictStatus | null };
   title: string;
   at: string;
 }
@@ -42,6 +44,7 @@ const higher = (a: FindingSeverity, b: FindingSeverity): FindingSeverity =>
 const SEVERITY: Record<Exclude<NotificationType, 'finding'>, FindingSeverity> = {
   'session.failed': 'medium',
   'sandbox.failed': 'high',
+  'evidence.corrupted': 'high',
   'budget.exceeded': 'medium',
   'scope.expired': 'info',
   'events.dropped': 'medium',
@@ -102,6 +105,14 @@ export const inertText = (text: string, secrets: readonly Secret[]): string =>
   );
 
 export const notificationId = (): string => randomBytes(12).toString('hex');
+
+// A title as repeats compare it: its letters and digits, in lower case, the rest made one space.
+const titleKey = (title: string): string =>
+  title
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
 
 // The parts as a JSON array: an event's key may hold any character, so a separator could not tell
 // where one part ends.
@@ -177,11 +188,20 @@ export const notificationsOf = (
     ...(rule === undefined ? {} : { source: rule.source }),
     session: session.id,
     ...(session.reason === undefined ? {} : { reason: session.reason }),
-    ...(session.evidence?.declared == null ? {} : { evidence: session.evidence.declared.hash }),
+    ...(session.evidence === null
+      ? {}
+      : {
+          evidence: {
+            hash: session.evidence.declared?.hash ?? null,
+            verified: session.evidence.verified,
+          },
+        }),
   };
   const derived: Derived[] = [];
-  // Repeats of a finding are findings of the same category, from events of the same keys; a batch
-  // of events without keys has nothing that tells a repeat.
+  // Repeats of a finding are findings of the same category and title, from events of the same
+  // keys; a batch of events without keys has nothing that tells a repeat. The title tells apart
+  // two findings of one category, at the cost of a repeat the model words otherwise being sent:
+  // one sent twice costs less than one held back.
   const keys = [
     ...new Set(
       (batch?.events ?? []).flatMap((event) => (event.key === undefined ? [] : [event.key])),
@@ -207,7 +227,9 @@ export const notificationsOf = (
         at,
       },
       fingerprint:
-        keys.length === 0 ? null : digest(['finding', session.rule, finding.category, ...keys]),
+        keys.length === 0
+          ? null
+          : digest(['finding', session.rule, finding.category, titleKey(finding.title), ...keys]),
     });
   }
   // A session cancelled was stopped by the daemon, as at a drain or at the end of its window.
@@ -253,6 +275,22 @@ export const notificationsOf = (
       fingerprint: digest(['sandbox.failed', session.rule]),
     });
   }
+  // A log whose chain is broken, or that does not end with the hash the task declared. Each one is
+  // told: a repeat of another session's is no repeat.
+  if (session.evidence?.verified === 'corrupted') {
+    derived.push({
+      notification: {
+        id: notificationId(),
+        type: 'evidence.corrupted',
+        severity: SEVERITY['evidence.corrupted'],
+        routeSeverity: SEVERITY['evidence.corrupted'],
+        ...facts,
+        title: plainText(`the evidence log of the session ${session.id} is corrupted`, secrets),
+        at,
+      },
+      fingerprint: null,
+    });
+  }
   return derived;
 };
 
@@ -283,7 +321,11 @@ export const notificationText = (
       : [
           `session ${notification.session}${notification.reason === undefined ? '' : ` · reason ${notification.reason}`}`,
         ]),
-    ...(notification.evidence === undefined ? [] : [`evidence ${notification.evidence}`]),
+    ...(notification.evidence === undefined
+      ? []
+      : [
+          `evidence ${notification.evidence.hash ?? 'not closed'} · verified ${notification.evidence.verified ?? 'not run'}`,
+        ]),
     `record: ${record}`,
   ],
 });

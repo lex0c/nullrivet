@@ -58,6 +58,7 @@ export const NOTIFICATION_TYPES = [
   'finding',
   'session.failed',
   'sandbox.failed',
+  'evidence.corrupted',
   'budget.exceeded',
   'scope.expired',
   'events.dropped',

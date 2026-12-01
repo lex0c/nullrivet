@@ -93,7 +93,7 @@ describe('notificationsOf', () => {
       source: 'wazuh',
       session: 'a1b2c3d4e5f6',
       reason: 'done',
-      evidence: 'f'.repeat(64),
+      evidence: { hash: 'f'.repeat(64), verified: 'complete' },
       title: 'Repeated SSH failures',
     });
     expect(JSON.stringify(derived[0]?.notification)).not.toContain('summary');
@@ -149,6 +149,13 @@ describe('notificationsOf', () => {
     );
     expect(one[0]?.fingerprint).toBe(same[0]?.fingerprint as string);
     expect(other[0]?.fingerprint).not.toBe(one[0]?.fingerprint as string);
+    // Two findings of one category are told apart by their titles, compared without case or
+    // punctuation.
+    const titled = (title: string) =>
+      derive(session({ findings: [finding({ title }) as never] }), batchOf(['a', 'b']))[0]
+        ?.fingerprint;
+    expect(titled('Login succeeded after the failures')).not.toBe(one[0]?.fingerprint as string);
+    expect(titled('REPEATED  ssh failures!')).toBe(one[0]?.fingerprint as string);
     // A key may hold any character: keys are not joined into one text that two sets could share.
     expect(
       derive(session({ findings: [finding() as never] }), batchOf(['a\u0000b']))[0]?.fingerprint,
@@ -175,6 +182,39 @@ describe('notificationsOf', () => {
     );
     expect(derive(session({ exit: 130, reason: 'aborted', failure: 'cancelled' }))).toEqual([]);
     expect(derive(session())).toEqual([]);
+  });
+
+  test('tells a corrupted evidence log apart, each one, and what the verifier found of any', () => {
+    const corrupted = derive(
+      session({
+        evidence: {
+          path: '/e/log',
+          declared: { hash: 'a'.repeat(64), entries: 3 },
+          verified: 'corrupted',
+        },
+      }),
+    );
+    expect(corrupted.map((item) => item.notification.type)).toEqual(['evidence.corrupted']);
+    expect(corrupted[0]).toMatchObject({
+      notification: {
+        severity: 'high',
+        title: 'the evidence log of the session a1b2c3d4e5f6 is corrupted',
+        evidence: { hash: 'a'.repeat(64), verified: 'corrupted' },
+      },
+      fingerprint: null,
+    });
+    const { lines } = notificationText(corrupted[0]?.notification as never, 'stdout');
+    expect(lines).toContain(`evidence ${'a'.repeat(64)} \u00b7 verified corrupted`);
+    const open = derive(
+      session({
+        exit: 1,
+        reason: 'error',
+        evidence: { path: '/e/log', declared: null, verified: null },
+      }),
+    );
+    expect(notificationText(open[0]?.notification as never, 'stdout').lines).toContain(
+      'evidence not closed \u00b7 verified not run',
+    );
   });
 
   test("says a session's sandbox failed by the codes of its task", () => {

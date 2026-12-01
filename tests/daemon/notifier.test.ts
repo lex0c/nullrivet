@@ -281,8 +281,8 @@ describe('Notifier', () => {
     ]);
     expect(b.received.map((request) => JSON.parse(request.body).severity)).toEqual(['high']);
     expect(notifier.stats().channels).toEqual({
-      a: { sent: 2, failed: 0, dropped: 0, limited: 0 },
-      b: { sent: 1, failed: 0, dropped: 0, limited: 0 },
+      a: { sent: 2, failed: 0, dropped: 0, limited: 0, suppressed: 0 },
+      b: { sent: 1, failed: 0, dropped: 0, limited: 0, suppressed: 0 },
     });
   });
 
@@ -308,6 +308,8 @@ describe('Notifier', () => {
     notifier.observe(findingRecord('medium'), keyed('10.0.0.7'));
     notifier.observe(findingRecord('high'), keyed('10.0.0.7'));
     notifier.observe(findingRecord('high'), keyed('10.0.0.7'));
+    // The hold runs from the delivery.
+    await until(() => received.length === 2);
     now = 10 * 60_000;
     notifier.tick();
     notifier.observe(findingRecord('medium'), keyed('10.0.0.7'));
@@ -322,7 +324,7 @@ describe('Notifier', () => {
       'low',
       'low',
     ]);
-    expect(notifier.stats().suppressed).toBe(2);
+    expect(notifier.stats().channels.siem?.suppressed).toBe(2);
   });
 
   test('tries again after a failure, with the same delivery id, and tells one given up', async () => {
@@ -553,7 +555,7 @@ describe('Notifier, at the edges', () => {
       'notifications.limited',
       'finding',
     ]);
-    expect(notifier.stats().suppressed).toBe(0);
+    expect(notifier.stats().channels.siem?.suppressed).toBe(0);
   });
 
   test('ends a minute and a hold that a clock set back would keep', async () => {
@@ -567,6 +569,8 @@ describe('Notifier, at the edges', () => {
     notifier.observe(findingRecord('low'), keyed('a'));
     notifier.observe(findingRecord('low', 'unkeyed'));
     notifier.observe(findingRecord('low', 'limited'));
+    // Delivered an hour ahead of the clock as it is set back.
+    await until(() => received.length === 2);
     now = 0;
     notifier.tick();
     // The hold made an hour ahead is over, and so is the minute.
@@ -599,5 +603,73 @@ describe('Notifier, at the edges', () => {
     const started = Date.now();
     await notifier.drain(50);
     expect(Date.now() - started).toBeLessThan(3_000);
+  });
+});
+
+describe('Notifier, repeats by channel', () => {
+  test('gives a channel that failed a notification its repeat, and holds it back from one that delivered it', async () => {
+    const ok = receiver();
+    const refusing = receiver(() => new Response('', { status: 403 }));
+    const { notifier } = notifierOf(
+      [webhook(ok.url, { id: 'ok' }), webhook(refusing.url, { id: 'refusing' })],
+      [{ events: ['finding'], channels: ['ok', 'refusing'] }],
+    );
+    notifier.observe(findingRecord('high'), keyed('a'));
+    await until(() => ok.received.length === 1 && refusing.received.length === 1);
+    await until(() => notifier.stats().channels.refusing?.failed === 1);
+    notifier.observe(findingRecord('high'), keyed('a'));
+    await notifier.drain(5_000);
+    expect(ok.received).toHaveLength(1);
+    expect(refusing.received).toHaveLength(2);
+    expect(notifier.stats().channels).toMatchObject({
+      ok: { sent: 1, suppressed: 1 },
+      refusing: { failed: 2, suppressed: 0 },
+    });
+  });
+
+  test('holds a repeat back while the first is still to be sent, and no longer once it is dropped', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { url, received } = receiver(async () => {
+      await held;
+      return new Response('ok');
+    });
+    const { notifier } = notifierOf([webhook(url)], [{ events: ['finding'], channels: ['siem'] }]);
+    notifier.observe(findingRecord('high', 'c', 'under way'));
+    await until(() => received.length === 1);
+    // The first of the queue, and the first a fuller queue drops.
+    notifier.observe(findingRecord('low', 'c', 'keyed'), keyed('k'));
+    notifier.observe(findingRecord('low', 'c', 'keyed'), keyed('k'));
+    expect(notifier.stats().channels.siem?.suppressed).toBe(1);
+    for (let index = 0; index < MAX_QUEUED - 1; index += 1) {
+      notifier.observe(findingRecord('low', 'c', `low ${index}`));
+    }
+    notifier.observe(findingRecord('medium', 'c', 'medium'));
+    // The dropped one holds nothing back: its repeat is weighed again, and dropped as a low one.
+    notifier.observe(findingRecord('low', 'c', 'keyed'), keyed('k'));
+    expect(notifier.stats().channels.siem).toMatchObject({ suppressed: 1, dropped: 2 });
+    release();
+    await notifier.drain(10_000);
+  }, 20_000);
+
+  test("keeps a share of each minute's places for critical notifications", async () => {
+    const { url, received } = receiver();
+    const { notifier } = notifierOf(
+      [webhook(url, { perMinute: 5 })],
+      [{ events: ['finding'], channels: ['siem'] }],
+      { now: () => 0 },
+    );
+    for (let index = 0; index < 6; index += 1)
+      notifier.observe(findingRecord('high', 'c', `high ${index}`));
+    notifier.observe(findingRecord('critical', 'c', 'critical'));
+    notifier.observe(findingRecord('critical', 'c', 'too many'));
+    await until(() => received.length === 5);
+    const titles = received.map((request) => JSON.parse(request.body).title);
+    // Four of five places for the others; the last for the critical one, within the limit.
+    expect(titles).toEqual(['high 0', 'high 1', 'high 2', 'high 3', 'critical']);
+    expect(notifier.stats().channels.siem?.limited).toBe(3);
+    await notifier.drain(5_000);
   });
 });

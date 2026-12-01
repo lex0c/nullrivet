@@ -252,7 +252,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory` |
 | `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed` |
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, running, queued), `findings`, `budget`, and with channels `notifications`: the repeats `suppressed`, and per channel what was `sent`, `failed`, `dropped` from a full queue and `limited` |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, running, queued), `findings`, `budget`, and with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat |
 
 A `session` record holds `id`, `rule`, `preset`, `startedAt`, `endedAt`, `events`, `reduced`
 (whether the batch was reduced), `exit` and `signal` of the process, the task's `reason`, `limit`
@@ -282,6 +282,7 @@ recipient and no format.
 | `finding` | Each finding of a session | The finding's |
 | `session.failed` | A session whose task ended with an error, or that failed (`unsafe`, `spawn`, `protocol`, `deadline`, `no end`, `inconsistent`); not one the daemon cancelled | `medium` |
 | `sandbox.failed` | A session whose task gave the code `sandbox.start`, `sandbox.lost` or `network.stopped` | `high` |
+| `evidence.corrupted` | A session whose evidence log the verifier found `corrupted`: its chain broken, or not ending with the hash the task declared | `high` |
 | `budget.exceeded` | The record of that type | `medium` |
 | `scope.expired` | The record of that type | `info` |
 | `events.dropped` | The record of that type | `medium` |
@@ -301,13 +302,19 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
   written, and the ceiling bounds the channels such events can reach; the floor is the operator's,
   and no ceiling lowers it. A text shows the severity, and "routed as" the other when they
   differ.
-- **Repeats.** A notification that repeats one sent within 10 minutes is not sent, unless it routes
-  higher, which sends it and holds again from it. Only a notification a channel queued holds its
-  repeats back: one every channel held back past its limit or dropped does not. A finding repeats one of the same rule and
-  category from events of the same keys; a batch without keys has nothing that tells a repeat. A
-  notification of the daemon repeats one of the same type and rule.
-- **Limit.** A channel sends `perMinute` notifications a minute, 1 to 600, 10 by default. The rest
-  are told at the minute's end in one message, which counts against the next minute:
+- **Repeats.** Each channel tells repeats by what it was given. A notification that repeats one the
+  channel delivered within 10 minutes, or has still to send, is not given to it, unless it routes
+  higher. The 10 minutes run from the delivery. One the channel failed to send, or dropped from its
+  queue, holds nothing back: its repeat is given to the channel again, while a channel that
+  delivered it holds the repeat back. A finding repeats one of the same rule, category and title,
+  the title compared without case or punctuation, from events of the same keys; a batch without
+  keys has nothing that tells a repeat, and a finding worded otherwise is sent again, which costs
+  less than a finding held back. A notification of the daemon repeats one of the same type and
+  rule; each corrupted evidence log is told.
+- **Limit.** A channel sends `perMinute` notifications a minute, 1 to 600, 10 by default. A fifth
+  of them, rounded down, is kept for `critical` notifications: the others take the rest, so that a
+  flood of less severe ones leaves a critical one its title, and the limit holds for all. What a
+  minute held back is told at its end in one message, which counts against the next minute:
   `+N notifications from the rule <id>`, or `+N notifications: 3 from the rule <id>, ...` when they
   came from several, at the highest severity they stand for.
 - **Queue.** Each channel sends in turn from a queue of its own, of 100: a channel that does not
@@ -332,8 +339,9 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
 | `telegram` | `tokenEnv`, `chat`, `url` optional (a Bot API server; `https://api.telegram.org` by default) | `sendMessage` without `parse_mode` and without a link preview. |
 
 **Text.** Every field but one is a fact of the runtime: the type, the severity, the rule, its
-preset and source, the session's id and the reason its task ended, the hash its evidence log ends
-with, and where the full record is. The one text of the model is a finding's title, made plain: the
+preset and source, the session's id and the reason its task ended, the hash the task declared its
+evidence log ends with and what the daemon's verifier found of the log, and where the full record
+is. The one text of the model is a finding's title, made plain: the
 daemon's secrets taken out, control and format characters removed, links disabled (`hxxps://`, and
 every dot between letters or digits written `[.]`, since chats make links of host names without a
 scheme too), mentions broken (`@` and `<` replaced by look-alikes), at most 200 characters. The summary, the
@@ -376,7 +384,9 @@ notifications still waiting 10 seconds; a notification not sent by then is told 
   profile needs `systemd-run --user`, `$XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`. On a host
   where the user is not logged in, `loginctl enable-linger <user>` keeps the user's manager running.
 - Under a systemd unit, `KillMode=mixed` sends SIGTERM to the daemon alone, which drains its
-  sessions, and `TimeoutStopSec` above the 60 seconds of the drain lets it finish. A unit's stdin is
+  sessions. Its longest end takes 91 seconds: 60 for the sessions, 10 for their records after
+  SIGKILL, 10 and 1 for the notifications, 10 for stdout's reader. `TimeoutStopSec=120` lets it
+  finish. A unit's stdin is
   `/dev/null` by default, on which the daemon ends at once: the daemon reads events on stdin, so it
   runs at the end of the pipeline that produces them.
 - The daemon rotates nothing. Its stdout under the journal keeps the journal's retention; a records
