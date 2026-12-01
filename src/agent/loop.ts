@@ -30,11 +30,14 @@ import {
 } from './abortable.ts';
 import { buildAssistantContent } from './assistant-content.ts';
 import {
+  answered,
   type CollectedError,
   type CollectedStep,
   type CollectedToolUse,
   CollectStepError,
   collectStep,
+  estimatedUsage,
+  type UsageEvent,
   usageEvent,
 } from './collect.ts';
 import { compactConversation, compactedEstimate } from './compactor.ts';
@@ -81,9 +84,6 @@ export interface LoopLimits {
 
 // The report a last request is planned to hold: the room a step keeps for one after it.
 export const REPORT_OUTPUT_TOKENS = 4_096;
-
-const spentBy = (usage: UsageInfo): number =>
-  usage.input + usage.output + usage.cache_read + usage.cache_creation;
 
 export interface TurnDependencies {
   provider: Provider;
@@ -199,12 +199,17 @@ const OVERFLOW_TAIL_FACTOR = 0.5;
 export const modeChangeNote = (from: ExecutionMode, to: ExecutionMode): string =>
   `The user switched the execution mode from ${from} to ${to}. It applies from now on: what earlier messages say about working in ${from} mode no longer holds, and the system prompt describes ${to} mode.`;
 
+// `only`, when given, keeps the tools of that set: the prompt of a step that offers fewer, whose
+// key differs, so a measurement of it never stands for the prompt with every tool.
 export const promptShape = (
   deps: Pick<TurnDependencies, 'provider' | 'mode' | 'tools' | 'systemPrompt' | 'projectContext'>,
+  only?: ReadonlySet<string>,
 ): PromptShape => {
   const system = deps.systemPrompt();
   const context = deps.projectContext();
-  const tools = toolsForMode(deps.mode(), [...deps.tools.values()]).map(toToolDefinition);
+  const tools = toolsForMode(deps.mode(), [...deps.tools.values()])
+    .filter((tool) => only === undefined || only.has(tool.name))
+    .map(toToolDefinition);
   return {
     key: `${deps.provider.id}\0${system}\0${context}\0${tools.map((t) => t.name).join(',')}`,
     system,
@@ -356,14 +361,32 @@ export const runTurn = async (
 ): Promise<TurnResult> => {
   const { conversation, emit, signal, limits } = deps;
   let usage = emptyUsage();
-  // What the turn spent against limits.maxTokens, summaries included, which `usage` leaves out
-  // when a summary fails.
+  // The turn's spending against limits.maxTokens. Every usage event the turn emits, of its own
+  // requests and of its summaries, reported or estimated, is counted here and only here, so what
+  // the limit holds is what a reader of the events adds up.
   let spent = 0;
-  let unreportedWarned = false;
+  const account = (event: UsageEvent): void => {
+    spent += event.input + event.output + event.cacheRead + event.cacheWrite;
+    emit(event);
+  };
   const reportUsage = (reported: UsageInfo): void => {
     usage = addUsage(usage, reported);
-    spent += spentBy(reported);
-    emit(usageEvent(reported));
+    account(usageEvent(reported));
+  };
+  // A request the provider answered without reporting its usage. Under a token limit it is
+  // counted at its estimated prompt and the whole room of its answer, so the limit holds on the
+  // side of spending less; the event says it is an estimate. Without a limit nothing is counted.
+  let unreportedWarned = false;
+  const estimateUsage = (prompt: number, output: number): void => {
+    if (limits.maxTokens === undefined) return;
+    account(usageEvent(estimatedUsage(prompt, output), { estimated: true }));
+    if (unreportedWarned) return;
+    unreportedWarned = true;
+    emit({
+      type: 'warning',
+      message:
+        'the provider reported no token usage: the token limit counts each request at its estimate and its output limit',
+    });
   };
   let steps = 0;
   let streamRetries = 0;
@@ -424,12 +447,8 @@ export const runTurn = async (
                   Math.min(REPORT_OUTPUT_TOKENS, limits.maxOutputTokens) <=
                 limit,
             }),
-        emit: (event) => {
-          if (event.type === 'usage') {
-            spent += event.input + event.output + event.cacheRead + event.cacheWrite;
-          }
-          emit(event);
-        },
+        ...(limit === undefined ? {} : { estimateUnreported: true }),
+        emit: (event) => (event.type === 'usage' ? account(event) : emit(event)),
         signal,
       });
       if (outcome === null) return 'skipped';
@@ -570,21 +589,30 @@ export const runTurn = async (
       );
       if (maxTokens < minOutput) return end('budget', CONTEXT_FULL, 'context');
     }
+    // What a last step sends: fewer tools when lastStepTools is set, so a smaller prompt, measured
+    // apart from the others.
+    const lastShape =
+      limits.lastStepTools === undefined ? shape : promptShape(deps, new Set(limits.lastStepTools));
     if (limits.maxTokens !== undefined) {
       const remaining = limits.maxTokens - spent;
       const report = Math.min(REPORT_OUTPUT_TOKENS, maxTokens);
-      let input = conversation.estimateTokens(shape);
       // This request, then a last one on the conversation it leaves: its prompt, this answer and
       // the report. Tool results are not known yet; the next step counts them.
-      if (steps < maxSteps && input + maxTokens + (input + maxTokens + report) > remaining) {
+      if (
+        steps < maxSteps &&
+        conversation.estimateTokens(shape) +
+          maxTokens +
+          (conversation.estimateTokens(lastShape) + maxTokens + report) >
+          remaining
+      ) {
         maxSteps = steps;
         lastStepSetBy ??= 'tokens';
-        if (addFinalStepNote()) input = conversation.estimateTokens(shape);
+        addFinalStepNote();
       }
       // The last step's answer takes what remains, up to the output limit: a model that reasons
       // spends part of it before the report.
       if (steps === maxSteps) {
-        maxTokens = Math.min(maxTokens, remaining - input);
+        maxTokens = Math.min(maxTokens, remaining - conversation.estimateTokens(lastShape));
         if (maxTokens < minOutput) {
           return end(
             'budget',
@@ -601,10 +629,7 @@ export const runTurn = async (
     // The last step may offer fewer tools, which changes what the request sends before the
     // history: reasoning bound to the earlier prefix goes, as for any other change of it. Again
     // after any compaction of this step, which changes the earlier messages.
-    const sent =
-      onlyTools === undefined
-        ? shape
-        : { ...shape, tools: shape.tools.filter((tool) => onlyTools.has(tool.name)) };
+    const sent = onlyTools === undefined ? shape : lastShape;
     const sentPrefix = requestPrefix(sent);
     conversation.dropStaleReasoning(sentPrefix, bound);
     const requestInput = conversation.estimateTokens(sent);
@@ -624,6 +649,9 @@ export const runTurn = async (
       const partial = error instanceof CollectStepError ? error.partial : undefined;
       const cause = error instanceof CollectStepError ? error.cause : error;
       if (partial?.usageSeen === true) reportUsage(partial.usage);
+      else if (partial !== undefined && answered(partial)) {
+        estimateUsage(requestInput, request.max_tokens);
+      }
       if (signal.aborted || cause instanceof AbortError) {
         // Text already shown to the user stays in the history so the next prompt has context.
         // Tool calls of an unfinished response are dropped because their arguments may be partial.
@@ -661,19 +689,7 @@ export const runTurn = async (
     }
 
     if (collected.usageSeen) reportUsage(collected.usage);
-    else if (limits.maxTokens !== undefined) {
-      // Without a report, the request is counted at its estimate and the whole room of its answer,
-      // so the limit still holds, on the side of spending less.
-      spent += requestInput + request.max_tokens;
-      if (!unreportedWarned) {
-        unreportedWarned = true;
-        emit({
-          type: 'warning',
-          message:
-            'the provider reported no token usage: the token limit counts each request at its estimate and its output limit',
-        });
-      }
-    }
+    else estimateUsage(requestInput, request.max_tokens);
 
     if (isOverflowFailure(collected)) {
       const recovery = await recoverFromOverflow(shape);
@@ -709,7 +725,7 @@ export const runTurn = async (
 
     if (collected.usageSeen) {
       const u = collected.usage;
-      conversation.recordPromptUsage(u.input + u.cache_read + u.cache_creation, shape);
+      conversation.recordPromptUsage(u.input + u.cache_read + u.cache_creation, sent);
     }
     conversation.appendAssistant(buildAssistantContent(collected));
     batchPending = false;

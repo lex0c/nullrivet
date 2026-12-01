@@ -16,7 +16,14 @@ import { errorMessage } from '../errors.ts';
 import type { GenerateRequest, Provider, UsageInfo } from '../providers/types.ts';
 import { addUsage, emptyUsage } from '../providers/usage.ts';
 import { AbortError, abortableIterable, stallWatchdog } from './abortable.ts';
-import { type CollectedStep, CollectStepError, collectStep, usageEvent } from './collect.ts';
+import {
+  answered,
+  type CollectedStep,
+  CollectStepError,
+  collectStep,
+  estimatedUsage,
+  usageEvent,
+} from './collect.ts';
 import {
   type Conversation,
   type PromptShape,
@@ -79,6 +86,9 @@ export interface CompactionOptions {
   // Asked before each summary request with its estimated cost, prompt and output limit: false
   // leaves the summary to the fallback, which needs no request. Set under a token limit.
   mayRequest?: (tokens: number) => boolean;
+  // Under a token limit: a summary request the provider answered without reporting its usage is
+  // counted at its estimated prompt and its output limit, in a usage event marked estimated.
+  estimateUnreported?: boolean;
   emit: AgentEventListener;
   signal: AbortSignal;
 }
@@ -134,8 +144,17 @@ const summarize = async (
   let usage = emptyUsage();
   for (const [index, chunk] of chunks.entries()) {
     const request = summaryRequest(options.provider, summary, chunk, options.instructions);
-    const cost =
-      estimatePromptTokens(request.messages, { system: SUMMARIZER_SYSTEM }) + request.max_tokens;
+    const prompt = estimatePromptTokens(request.messages, { system: SUMMARIZER_SYSTEM });
+    const cost = prompt + request.max_tokens;
+    const unreported = (): void => {
+      if (options.estimateUnreported !== true) return;
+      options.emit(
+        usageEvent(estimatedUsage(prompt, request.max_tokens), {
+          compaction: true,
+          estimated: true,
+        }),
+      );
+    };
     if (options.mayRequest !== undefined && !options.mayRequest(cost)) {
       options.emit({
         type: 'warning',
@@ -165,7 +184,9 @@ const summarize = async (
       );
     } catch (error) {
       if (error instanceof CollectStepError && error.partial.usageSeen) {
-        options.emit(usageEvent(error.partial.usage, true));
+        options.emit(usageEvent(error.partial.usage, { compaction: true }));
+      } else if (error instanceof CollectStepError && answered(error.partial)) {
+        unreported();
       }
       throw error;
     } finally {
@@ -174,8 +195,8 @@ const summarize = async (
     }
     if (step.usageSeen) {
       usage = addUsage(usage, step.usage);
-      options.emit(usageEvent(step.usage, true));
-    }
+      options.emit(usageEvent(step.usage, { compaction: true }));
+    } else unreported();
     if (step.errors.length > 0 || !isUsableSummary(step.text)) return { text: null, usage };
     summary = withOmittedSections(step.text.trim(), summary);
   }

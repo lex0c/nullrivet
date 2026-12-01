@@ -112,7 +112,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--json` | Emit agent events as NDJSON on stdout. |
 | `--no-agents` | Do not load `AGENTS.md` files. |
 | `--max-steps <n>` | Maximum number of model requests for the task, and for each subagent (default 200). |
-| `--max-tokens <n>` | Tokens the task may spend, and each subagent apart: prompt, cache and answer of every request the provider reports, summaries and requests that failed part-way included. No request starts unless its estimate fits, with room for a last one that writes the report. No limit by default. |
+| `--max-tokens <n>` | Tokens the task may spend, and each subagent apart: prompt, cache and answer of every request, summaries and requests that failed part-way included, as the `usage` events report them. No request starts unless its estimate fits, with room for a last one that writes the report. A budget held on estimates and reports, not a ceiling the provider guarantees: a request can be counted above its estimate. No limit by default. |
 | `--timeout <time>` | Time limit for the task, and for each subagent from when it starts running: `90s`, `30m`, `2h`, or seconds without a unit, at most `596h`. Exit code 3 when reached. By default, no limit for the task and 30 minutes for each subagent. |
 | `--session <file>` | Save the conversation to this file and continue it if the file already holds one. See [Sessions](#sessions). |
 | `--context-window <n>` | Override the model's context window, in tokens. |
@@ -370,7 +370,8 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
   engagement file with a `window`: a task nobody watches is authorized only within one.
 - The task is the argument, which is required; text piped on stdin is sent after it as data. An
   unattended task often reads material that anyone could have written, such as a log line, and it
-  must never become the task.
+  must never become the task. Piped stdin is read to its end before the task starts, so a program
+  that starts the task with stdin left open and nothing to send closes it (`< /dev/null`).
 - Without `--timeout`, the task gets 30 minutes, and `--max-tokens` bounds what it spends. Its last
   step, at the step limit, once four fifths of its time have passed, or when the token limit would
   leave no room for another, asks for the report and for the findings not recorded yet: it offers
@@ -440,7 +441,7 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `thinking:delta` | `text` |
 | `tool:start` | `id`, `name`, `args`, `step` (the model request of the turn that made the call) |
 | `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)); for `report_finding`, `meta.finding` holds the finding |
-| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `compaction: true` for a summary request |
+| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `compaction: true` for a summary request; `estimated: true` under `--max-tokens` for a request the provider answered without reporting its usage, counted at its estimated prompt and its whole output limit |
 | `context:compact:start` | `reason` (`auto`, `manual`, `overflow`) |
 | `context:compact` | `reason`, `strategy` (`llm`, `fallback`), `before`, `after` (estimated tokens) |
 | `notice` | `text`: a runtime note added for the model, such as a background job that ended |

@@ -46,6 +46,10 @@ export type AgentEvent =
       reportedCostUsd?: number;
       // Set for the requests that summarize the conversation, which do not reflect its size.
       compaction?: true;
+      // Set under a token limit for a request the provider reported no usage of, although it
+      // answered: counted at its estimated prompt and its whole output limit. An upper estimate,
+      // not a measurement.
+      estimated?: true;
       // Set for requests made by a subagent: its id, as in the subagent events.
       subagent?: string;
     }

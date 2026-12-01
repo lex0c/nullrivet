@@ -197,6 +197,33 @@ describe('compactConversation', () => {
     expect(head).toContain('could not be summarized under the token limit');
   });
 
+  test('under a limit, counts a summary the provider does not report on as an estimate', async () => {
+    const silent = (text: string) => textTurn(text).filter((event) => event.kind !== 'usage');
+    const compactWith = async (estimateUnreported: boolean) => {
+      const provider = createMockProvider([silent(SUMMARY), silent(SUMMARY), silent(SUMMARY)], {
+        context_window: 16_000,
+        output_max_tokens: 4_000,
+      });
+      const events: AgentEvent[] = [];
+      await compactConversation({
+        provider,
+        conversation: filled(),
+        shape,
+        reason: 'auto',
+        ...(estimateUnreported ? { estimateUnreported: true } : {}),
+        emit: (e) => events.push(e),
+        signal: new AbortController().signal,
+      });
+      return events.filter((e) => e.type === 'usage');
+    };
+    const estimated = await compactWith(true);
+    expect(estimated.length).toBeGreaterThan(0);
+    for (const event of estimated) {
+      expect(event).toMatchObject({ compaction: true, estimated: true, output: 4_000 });
+    }
+    expect(await compactWith(false)).toEqual([]);
+  });
+
   test('reports the usage of a summary request that failed part-way', async () => {
     const conversation = filled();
     const provider = createMockProvider([], { context_window: 16_000, output_max_tokens: 4_000 });

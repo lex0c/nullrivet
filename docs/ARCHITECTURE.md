@@ -144,16 +144,22 @@ The turn ends with one of four reasons, reported in the `agent:end` event:
 
 ### Token limit
 
-`--max-tokens` bounds what a task spends, and each subagent apart. The turn counts what the provider
-reports of every request (prompt, cache read and written, answer), summary requests and requests
-that failed part-way included, from the usage events it emits. Before each request:
+`--max-tokens` bounds what a task spends, and each subagent apart. The turn counts every usage
+event it emits, of its own requests and of its summaries, and nothing else, so what the limit holds
+is what a reader of the events adds up: prompt, cache read and written, and answer, requests that
+failed part-way included. A request the provider answered without reporting its usage is counted
+at its estimated prompt and its whole output limit, in an event marked `estimated`; one that failed
+before the provider began to answer, on an HTTP error or a refused connection, is not counted. The
+limit is a budget held on estimates and reports: a request can be counted above the estimate that
+let it start. Before each request:
 
 - The request is made as it is when its estimated cost (the prompt's estimate and the output limit)
   leaves room for a last request after it: the prompt it leaves, its own answer and a report of
   4,096 tokens at most. The tool results of the step are not known yet; the next request's check
   counts them.
 - Otherwise it becomes the last step, as at the step limit: it gets the final step note and, in an
-  unattended task, only `report_finding`. Its answer takes what remains, up to the output limit,
+  unattended task, only `report_finding`, whose prompt, with fewer tools, is the one measured. Its
+  answer takes what remains, up to the output limit,
   since a model that reasons spends part of it before the report; an answer cut there ends the
   turn at the token limit, not at the output limit.
 - When not even that fits, no request is made: the turn ends with `budget` and the limit `tokens`.
@@ -163,9 +169,9 @@ made only while it leaves room for a last request on the conversation it is plan
 kept tail, the summary and what a request sends besides); otherwise it falls back to what the code
 keeps, without a request, and the summary of the chunks already made is kept. The estimate after a
 response starts from the prompt the provider reported for it, so a request the provider counted
-large is followed by one counted at least as large. A provider that reports no usage, as some
-compatible endpoints do, has each request counted at its estimate and its whole output limit, and
-the operator is told once.
+large is followed by one counted at least as large; a prompt with fewer tools is measured apart.
+A provider that reports no usage, as some compatible endpoints do, is told to the operator once.
+The interactive session's status shows reported usage only.
 
 ## Provider step and retries
 

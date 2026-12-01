@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Conversation } from '../../src/agent/conversation.ts';
 import type { AgentEvent } from '../../src/agent/events.ts';
-import { runTurn, type TurnDependencies } from '../../src/agent/loop.ts';
+import { promptShape, runTurn, type TurnDependencies } from '../../src/agent/loop.ts';
 import { IN_PROCESS_BACKEND } from '../../src/agent/tool-broker.ts';
 import { assembleHistory, emptySummary, SUMMARY_OPEN } from '../../src/context/compaction.ts';
 import { InstructionsLoader } from '../../src/instructions/agents-loader.ts';
@@ -445,6 +445,66 @@ describe('runTurn', () => {
         (event) => event.type === 'warning' && event.message.includes('reported no token usage'),
       );
       expect(warnings).toHaveLength(1);
+    });
+
+    test('reports what it counts for a request without usage, as an estimate, and only under a limit', async () => {
+      const silent = textTurn('done').filter((event) => event.kind !== 'usage');
+      const limited = harness([silent]);
+      limited.deps.limits = { ...limited.deps.limits, maxTokens: 50_000 };
+      await runTurn('go', limited.deps);
+      const usage = limited.events.filter((event) => event.type === 'usage');
+      expect(usage).toEqual([expect.objectContaining({ estimated: true, output: 1_000 })]);
+      // Without a limit, nothing is counted, and nothing that is not reported is shown.
+      const free = harness([textTurn('done').filter((event) => event.kind !== 'usage')]);
+      await runTurn('go', free.deps);
+      expect(free.events.some((event) => event.type === 'usage')).toBe(false);
+    });
+
+    test('counts a request that failed after the provider began to answer, not one before', async () => {
+      const failing = (began: boolean) => {
+        const h = harness([]);
+        h.deps.limits = { ...h.deps.limits, maxTokens: 50_000 };
+        h.deps.provider = {
+          ...h.deps.provider,
+          async *generate() {
+            if (began) yield { kind: 'start', message_id: 'm' };
+            throw new Error('connection reset');
+          },
+        };
+        return h;
+      };
+      const after = failing(true);
+      await runTurn('go', after.deps);
+      expect(after.events.filter((event) => event.type === 'usage')).toEqual([
+        expect.objectContaining({ estimated: true }),
+      ]);
+      const before = failing(false);
+      await runTurn('go', before.deps);
+      expect(before.events.some((event) => event.type === 'usage')).toBe(false);
+    });
+
+    test('measures a last step by the prompt it sends, whose tools are fewer', async () => {
+      // A tool whose schema alone would not leave the last step room to answer.
+      const large: Tool = {
+        ...fakeTool('bash', 'exec'),
+        description: 'x'.repeat(40_000),
+      };
+      const h = harness([textTurn('report')], {
+        maxSteps: 1,
+        tools: [large, fakeTool('report_finding', 'read')],
+      });
+      h.deps.limits = { ...h.deps.limits, maxTokens: 4_000, lastStepTools: ['report_finding'] };
+      await runTurn('go', h.deps);
+      expect(h.provider.calls).toHaveLength(1);
+      expect(h.provider.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual(['report_finding']);
+    });
+
+    test('a prompt with fewer tools is measured apart from the one with every tool', () => {
+      const h = harness([]);
+      const all = promptShape(h.deps);
+      const fewer = promptShape(h.deps, new Set(['read_file']));
+      expect(fewer.tools.map((tool) => tool.name)).toEqual(['read_file']);
+      expect(fewer.key).not.toBe(all.key);
     });
 
     test('holds the answer of a last step set by the step limit to what remains', async () => {
