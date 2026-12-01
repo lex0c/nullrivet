@@ -278,6 +278,8 @@ export class EventSocket {
     this.closed = true;
     this.server.close();
     for (const connection of this.connections.keys()) connection.destroy();
+    // Their close events come later: the statistics written at the end count none open.
+    this.connections.clear();
     try {
       const info = lstatSync(this.path);
       if (info.isSocket() && Number(info.ino) === this.inode) unlinkSync(this.path);

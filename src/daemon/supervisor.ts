@@ -89,6 +89,7 @@ export class Supervisor {
     dropped: noneDropped(),
     sessions: 0,
     failed: 0,
+    cancelled: 0,
     // Runs of a periodic rule passed over: its last session had not ended, or the queue was full.
     skipped: 0,
     findings: 0,
@@ -245,7 +246,9 @@ export class Supervisor {
       // reserved: what it spent unseen is not given back.
       const spent = sessionTokens(record);
       settle(record.accounting === 'complete' ? spent : Math.max(spent, batch.rule.maxTokens));
-      if (record.failure !== undefined || record.reason === 'error') this.totals.failed += 1;
+      // A session the daemon cancelled, at a drain or at the end of its window, did not fail.
+      if (record.failure === 'cancelled') this.totals.cancelled += 1;
+      else if (record.failure !== undefined || record.reason === 'error') this.totals.failed += 1;
       this.totals.findings += record.findings.length;
       this.deps.write(record as unknown as OutputRecord, batch);
       this.pump();
@@ -363,6 +366,7 @@ export class Supervisor {
       sessions: {
         started: this.totals.sessions,
         failed: this.totals.failed,
+        cancelled: this.totals.cancelled,
         skipped: this.totals.skipped,
         running: this.running.size,
         queued: this.queue.length,

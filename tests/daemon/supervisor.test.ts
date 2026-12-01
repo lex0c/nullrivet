@@ -501,3 +501,46 @@ describe('Supervisor with a periodic rule', () => {
     expect(h.supervisor.stats()).toMatchObject({ sessions: { skipped: 1, queued: 1 } });
   });
 });
+
+describe('Supervisor statistics', () => {
+  test('counts a session the daemon cancelled apart from one that failed', async () => {
+    const outcomes: Partial<SessionRecord>[] = [
+      { failure: 'cancelled', reason: 'aborted' },
+      { reason: 'error' },
+    ];
+    const supervisor = new Supervisor({
+      config: config([rule()], { concurrency: 2 }),
+      now: () => 0,
+      write: () => {},
+      start: (batch) => ({
+        id: 's',
+        batch,
+        cancel: () => {},
+        kill: () => {},
+        record: Promise.resolve({
+          v: 1,
+          type: 'session',
+          id: 's',
+          rule: batch.rule.id,
+          preset: batch.rule.preset,
+          startedAt: '',
+          endedAt: '',
+          events: 1,
+          reduced: false,
+          exit: 1,
+          codes: [],
+          tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estimated: 0 },
+          accounting: 'complete',
+          findings: [],
+          report: '',
+          evidence: null,
+          ...outcomes.shift(),
+        } as SessionRecord),
+      }),
+    });
+    supervisor.event(line());
+    supervisor.event(line());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(supervisor.stats()).toMatchObject({ sessions: { started: 2, failed: 1, cancelled: 1 } });
+  });
+});

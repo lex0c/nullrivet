@@ -1,0 +1,35 @@
+# The nullrivet daemon as a unit of the user's service manager: the security profile needs the
+# user's manager and runtime directory, which a system unit does not have.
+#
+#   cp nullrivet-daemon.service nullrivet-daemon-failed.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now nullrivet-daemon
+#   loginctl enable-linger "$USER"    # keeps the user's manager running without a login
+#
+# stdin is /dev/null, which is no input to the daemon: it reads its events on the socket its
+# configuration names, under %t, the user's runtime directory, which no sandbox shows.
+
+[Unit]
+Description=nullrivet daemon
+# Restarts in a row are bounded: each one starts the hourly budget again.
+StartLimitIntervalSec=600
+StartLimitBurst=3
+# The daemon cannot tell of its own death.
+OnFailure=nullrivet-daemon-failed.service
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/nullrivet --daemon %h/.config/nullrivet/daemon.json
+# The providers' keys and the channels' credentials, mode 0600, outside every rule's project.
+EnvironmentFile=%h/.config/nullrivet/daemon.env
+# SIGTERM to the daemon alone, which ends its sessions by their own steps; once TimeoutStopSec has
+# passed, the whole cgroup is killed. The daemon's longest end takes 91 seconds.
+KillMode=mixed
+TimeoutStopSec=120
+Restart=on-failure
+RestartSec=10
+# An invalid configuration stays invalid however often the daemon starts.
+RestartPreventExitStatus=2
+
+[Install]
+WantedBy=default.target

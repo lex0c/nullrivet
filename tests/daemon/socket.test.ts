@@ -137,7 +137,11 @@ describe('EventSocket', () => {
     const path = socketPath();
     const { socket } = await open(path);
     opened.splice(opened.indexOf(socket), 1);
+    await connect(path);
+    await until(() => socket.stats().connections === 1);
     socket.close();
+    // The statistics written at the end count no connection open.
+    expect(socket.stats().connections).toBe(0);
     expect(existsSync(path)).toBe(false);
     await open(path);
     expect(lstatSync(path).isSocket()).toBe(true);

@@ -306,7 +306,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory` |
 | `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed` |
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), and with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), and with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat |
 
 A `session` record holds `id`, `rule`, `preset`, `startedAt`, `endedAt`, `events`, `reduced`
 (whether the batch was reduced), `exit` and `signal` of the process, the task's `reason`, `limit`
@@ -434,6 +434,34 @@ notifications still waiting 10 seconds; a notification not sent by then is told 
 
 ## Operation
 
+### As a unit
+
+[`docs/systemd/`](systemd/) holds a unit of the user's service manager and the unit its
+`OnFailure=` starts:
+
+```sh
+mkdir -p ~/.config/systemd/user ~/.config/nullrivet
+cp docs/systemd/nullrivet-daemon.service docs/systemd/nullrivet-daemon-failed.service ~/.config/systemd/user/
+# daemon.json, daemon.env (the keys and credentials) and failed.curl, each with mode 0600
+systemctl --user daemon-reload
+systemctl --user enable --now nullrivet-daemon
+loginctl enable-linger "$USER"
+```
+
+- The daemon reads `~/.config/nullrivet/daemon.json`, and its environment from
+  `~/.config/nullrivet/daemon.env`. The configuration names a socket under the user's runtime
+  directory, as `/run/user/1000/nullrivet/daemon.sock`, written to by the shims.
+- `Restart=on-failure` starts it again after a failure, at most three times in ten minutes
+  (`StartLimitBurst=3`), since each start begins the hourly budget again; an invalid configuration,
+  exit code 2, is not started again. On a failure, `nullrivet-daemon-failed.service` sends a
+  message with `curl`, whose `~/.config/nullrivet/failed.curl` holds where to and with which
+  credential, so that no credential is part of a command line.
+- `systemctl --user stop nullrivet-daemon` drains: the sessions end by their own steps, and the
+  daemon exits with 0. A daemon killed outright is started again, and the unit's cgroup ends its
+  sessions with it; the new daemon removes the socket the old one left.
+
+### Running it
+
 - Run the daemon as a user without privileges, with the user's service manager: the `security`
   profile needs `systemd-run --user`, `$XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`. On a host
   where the user is not logged in, `loginctl enable-linger <user>` keeps the user's manager running.
@@ -446,6 +474,20 @@ notifications still waiting 10 seconds; a notification not sent by then is told 
   file rotated by `logrotate` with `copytruncate` loses what is written between the copy and the
   truncation. The evidence logs are the engagement's, apart from both.
 - The daemon cannot report its own death: a unit's `OnFailure=` can.
+- A failure to write the records, such as a full disk, can leave the records file's last line cut
+  short where the write stopped: a program that reads the file skips a last line that is not JSON.
+
+### Long runs
+
+`scripts/daemon-soak.ts` runs the daemon for a time against a local stand-in for a model, with
+events written to its socket at a steady rate, and samples the daemon's memory, descriptors,
+threads and the processes under it; at the end it stops the daemon and checks that none of its
+processes and not its socket are left. It reaches no provider, so it measures the daemon's own
+bookkeeping over hours or days:
+
+```sh
+bun scripts/daemon-soak.ts --minutes 1440 --rate 0.5 --sample 60 > soak.csv
+```
 - The channels' credentials and the providers' keys go in the daemon's environment, as an
   `EnvironmentFile=` of the unit in the user's home, with mode 0600 and outside every rule's
   project. The daemon gives a task its own provider's key only, and never a channel's credential.
