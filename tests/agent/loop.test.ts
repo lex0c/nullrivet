@@ -332,6 +332,19 @@ describe('runTurn', () => {
     );
   });
 
+  test('with lastStepEndsAtLimit, an answer in the last step ends the turn at that limit', async () => {
+    const bySteps = harness([textTurn('report')], { maxSteps: 1 });
+    bySteps.deps.limits = { ...bySteps.deps.limits, lastStepEndsAtLimit: true };
+    expect(await runTurn('work', bySteps.deps)).toMatchObject({ reason: 'budget', limit: 'steps' });
+    const byTime = harness([textTurn('report')]);
+    byTime.deps.limits = { ...byTime.deps.limits, finalStepAt: 0, lastStepEndsAtLimit: true };
+    expect(await runTurn('work', byTime.deps)).toMatchObject({ reason: 'budget', limit: 'time' });
+    // An answer before the last step is a task done.
+    const early = harness([textTurn('done early')], { maxSteps: 5 });
+    early.deps.limits = { ...early.deps.limits, lastStepEndsAtLimit: true };
+    expect((await runTurn('work', early.deps)).reason).toBe('done');
+  });
+
   test('a last step set by the time ends the turn normally when the model answers', async () => {
     const h = harness([textTurn('report')]);
     h.deps.limits = { ...h.deps.limits, finalStepAt: 0 };

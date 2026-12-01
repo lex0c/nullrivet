@@ -331,6 +331,42 @@ subagent's report reaches the model later, as data.
   its own, at a limit or `--timeout` included, leaves them running.
 - **Depth.** A subagent cannot delegate, and it has no background jobs.
 
+## report_finding
+
+Records a finding of an unattended task (`--unattended`): a fact the model confirmed that the
+people who started the task need to know. It is offered only to such a task, after every other
+tool, so the request prefix of other sessions stays the same.
+
+| Parameter | Description |
+|---|---|
+| `title` | One line, 1 to 200 characters. |
+| `severity` | `info`, `low`, `medium`, `high` or `critical`: the model's assessment. |
+| `category` | One line, 1 to 64 characters, such as `authentication` or `injection`. |
+| `summary` | What was found, where and why it matters; up to 4,096 characters. |
+| `evidence` | Up to 20 references of one line and up to 512 characters each: `file:line`, commands and what they showed, events of the input. |
+| `actionRequired` | Whether a person needs to act (default `false`). |
+| `action` | What a person needs to do, up to 1,024 characters; required when `actionRequired` is `true`, and refused otherwise, where an empty one counts as none. |
+
+- **Text.** Fields are trimmed, and a blank one is refused. A finding is read by programs that
+  print it in terminals and chats, and the model wrote it after reading material an attacker may
+  have written: control characters, invisible format characters (bidirectional overrides among
+  them) and line separators are refused, in the one-line fields entirely and in `summary` and
+  `action` but for tabs and line breaks (`\r\n` is kept as `\n`).
+
+- **Result.** `Finding <n> recorded.` The finding, as validated, goes in the result's `meta`, which
+  the model never reads back; with `--json` it is in the call's `tool:end` event. A call with an
+  invalid field is refused with `input.invalid`, naming the field, and records nothing, so the
+  model can repeat it.
+- **Limit.** 20 findings per task, counted anew for each task of an agent; past that, the call is
+  refused with `finding.limit`.
+- **The last step.** The note of an unattended task's last step lets the model record the
+  findings it has not recorded yet, in the same response as its report, since no step follows.
+- **Where it runs.** On the host, whatever the sandbox: a finding is the task's output, as the
+  final reply is. Its effect is `read`, since it changes no file and runs no command, so `monitor`,
+  which runs in `readonly`, has it too. The tool knows no channel, recipient or credential: what
+  becomes of a finding is decided by the program that reads the output. With an evidence log, the
+  call is recorded like any other.
+
 ## Background jobs
 
 `bash_background`, `bash_jobs` and `bash_kill` run commands that keep going while the model works

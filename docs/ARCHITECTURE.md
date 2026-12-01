@@ -74,6 +74,7 @@ src/
     file-walk.ts           directory listing shared by glob and grep
     process.ts             process groups, timeouts, bounded capture
     jobs.ts                background jobs: registry, events, and their three tools
+    report-finding.ts      report_finding: the findings of an unattended task
     output-files.ts        complete output of reduced results, saved in parts to temporary files
     args.ts, paths.ts, env.ts
   sandbox/

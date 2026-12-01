@@ -176,6 +176,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
             // Relative to where nullrivet was started, like any other path given on the command
             // line.
             path: resolve(io.cwd, config.engagement),
+            ...(config.unattended === undefined ? {} : { requireWindow: true }),
             notice: (level, text, code) => tellSecurity(level, text, code),
             onEvidence: (fact) => sink.evidence(fact),
             ...(config.vm
@@ -250,6 +251,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
       ...(effort === undefined ? {} : { effort }),
       ...(config.maxSteps === undefined ? {} : { maxSteps: config.maxSteps }),
       ...(config.timeLimitMs === undefined ? {} : { timeLimitMs: config.timeLimitMs }),
+      ...(config.unattended === undefined ? {} : { unattended: config.unattended }),
     });
     const warnings = [...resolved.warnings, ...agent.bootWarnings, ...(sandbox?.warnings ?? [])];
     // The scope the engagement authorizes, as the operator is to check it.

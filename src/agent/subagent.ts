@@ -36,7 +36,7 @@ export const MAX_RUNNING_SUBAGENTS = 4;
 export const MAX_QUEUED_SUBAGENTS = 16;
 // Share of the time limit after which the next step is the last, so a subagent that runs out of
 // time still writes its report before the run is aborted.
-const FINAL_STEP_TIME_SHARE = 0.8;
+export const FINAL_STEP_TIME_SHARE = 0.8;
 // The time limit of a subagent when the session has none, so a run cannot hold its slot, and the
 // queue behind it, without end. The main agent keeps no limit by default.
 export const SUBAGENT_DEFAULT_TIME_LIMIT_MS = 30 * 60_000;

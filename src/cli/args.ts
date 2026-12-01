@@ -7,8 +7,11 @@ import {
   type ExecutionMode,
   isExecutionMode,
   isSandboxProfile,
+  isUnattendedPreset,
   SANDBOX_PROFILE_NAMES,
   type SandboxProfile,
+  UNATTENDED_PRESETS,
+  type UnattendedPreset,
 } from '../tools/policy.ts';
 
 export const EFFORT_LEVELS: readonly ProviderEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -26,6 +29,8 @@ export interface CliConfig {
   // Flaws of QEMU the operator says its build holds the fix of, which its release does not show.
   vmQemuFixed: string[];
   apply: boolean;
+  // The task runs without a user, with the mode and the profile of this preset.
+  unattended: UnattendedPreset | undefined;
   cwd: string;
   json: boolean;
   agentsMd: boolean;
@@ -71,6 +76,10 @@ Options:
                               build holds though its version predates it
       --apply                 With --sandbox workspace: apply the task's changes to the
                               project if it finishes; without it they are shown and discarded
+      --unattended <preset>   Run the task without a user, with the mode and sandbox of the
+                              preset: monitor (readonly, inspect), defensive (auto, inspect)
+                              or offensive (auto, security, with an engagement that has a
+                              window); findings are recorded with report_finding
   -C, --cwd <dir>             Starting directory (does not restrict file access)
       --json                  Emit agent events as NDJSON on stdout
       --no-agents             Do not load AGENTS.md project instructions
@@ -97,6 +106,10 @@ Environment:
   ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, OLLAMA_API_KEY,
   GEMINI_API_KEY, XAI_API_KEY
                               Credentials of each provider family`;
+
+// The time limit of an unattended task without --timeout: nobody watches it, and a task without a
+// limit could hold what started it without end.
+export const UNATTENDED_DEFAULT_TIME_LIMIT_MS = 30 * 60_000;
 
 const DURATION_UNITS: Record<string, number> = { s: 1_000, m: 60_000, h: 3_600_000 };
 
@@ -147,6 +160,33 @@ const parseMode = (value: string | undefined, name: string): ExecutionMode | und
   return value;
 };
 
+const parseUnattended = (value: string | undefined): UnattendedPreset | undefined => {
+  if (value === undefined) return undefined;
+  if (!isUnattendedPreset(value)) {
+    throw new UsageError(`--unattended must be monitor, defensive or offensive, got '${value}'`);
+  }
+  return value;
+};
+
+// A setting the preset of an unattended task fixes. A flag or an environment variable that names
+// another value is refused rather than overridden, so nothing given elsewhere changes what the
+// preset allows, and the operator learns that it was not applied.
+const fixedByPreset = <T extends string>(
+  preset: UnattendedPreset,
+  what: string,
+  fixed: T,
+  given: readonly { label: string; value: T | undefined }[],
+): T => {
+  for (const { label, value } of given) {
+    if (value !== undefined && value !== fixed) {
+      throw new UsageError(
+        `--unattended ${preset} runs with the ${what} ${fixed}; ${label}${value} is refused`,
+      );
+    }
+  }
+  return fixed;
+};
+
 // Precedence: command-line flag, then environment variable, then built-in default.
 export const parseCli = (
   argv: readonly string[],
@@ -169,6 +209,7 @@ export const parseCli = (
         'vm-kernel': { type: 'string' },
         'vm-qemu-fixed': { type: 'string' },
         apply: { type: 'boolean' },
+        unattended: { type: 'string' },
         cwd: { type: 'string', short: 'C' },
         json: { type: 'boolean' },
         'no-agents': { type: 'boolean' },
@@ -193,9 +234,60 @@ export const parseCli = (
     return typeof value === 'string' ? value : undefined;
   };
 
+  const unattended = parseUnattended(str('unattended'));
+  const verifyEvidence = str('verify-evidence');
+  // A run of a task: not one that only prints help, the version or the models, or checks an
+  // evidence log. NULLRIVET_SANDBOX can name the profile for every run, and the engagement file
+  // comes with each, so their checks apply to a run only, as the preset's do.
+  const runs =
+    values.help !== true &&
+    values.version !== true &&
+    values['list-models'] !== true &&
+    verifyEvidence === undefined;
   const sandbox =
-    parseSandbox(str('sandbox'), '--sandbox') ??
-    parseSandbox(env.NULLRIVET_SANDBOX, 'NULLRIVET_SANDBOX');
+    unattended === undefined
+      ? (parseSandbox(str('sandbox'), '--sandbox') ??
+        parseSandbox(env.NULLRIVET_SANDBOX, 'NULLRIVET_SANDBOX'))
+      : fixedByPreset(
+          unattended,
+          'sandbox',
+          UNATTENDED_PRESETS[unattended].sandbox,
+          runs
+            ? [
+                { label: '--sandbox ', value: parseSandbox(str('sandbox'), '--sandbox') },
+                {
+                  label: 'NULLRIVET_SANDBOX=',
+                  value: parseSandbox(env.NULLRIVET_SANDBOX, 'NULLRIVET_SANDBOX'),
+                },
+              ]
+            : [],
+        );
+  const mode =
+    unattended === undefined
+      ? (parseMode(str('permission'), '--permission') ??
+        parseMode(env.NULLRIVET_PERMISSION, 'NULLRIVET_PERMISSION') ??
+        'auto')
+      : fixedByPreset(
+          unattended,
+          'permission',
+          UNATTENDED_PRESETS[unattended].mode,
+          runs
+            ? [
+                { label: '--permission ', value: parseMode(str('permission'), '--permission') },
+                {
+                  label: 'NULLRIVET_PERMISSION=',
+                  value: parseMode(env.NULLRIVET_PERMISSION, 'NULLRIVET_PERMISSION'),
+                },
+              ]
+            : [],
+        );
+  // An unattended task keeps nothing and changes nothing outside its sandbox.
+  if (runs && unattended !== undefined && values.apply === true) {
+    throw new UsageError('--apply is refused with --unattended: its changes are never applied');
+  }
+  if (runs && unattended !== undefined && str('session') !== undefined) {
+    throw new UsageError('--session is refused with --unattended, which keeps no conversation');
+  }
   // Applying is the operator's decision for each run, so it has no environment variable.
   const apply = values.apply === true;
   if (apply && sandbox !== 'workspace') {
@@ -204,9 +296,6 @@ export const parseCli = (
   // The scope of a network is the operator's decision for each run, so it has no environment
   // variable either.
   const engagement = str('engagement');
-  // Not for a run that only prints help, the version or the models: NULLRIVET_SANDBOX can name
-  // the profile for every run, and the file comes with each.
-  const verifyEvidence = str('verify-evidence');
   const expectedHash = str('expected-hash');
   if (expectedHash !== undefined && verifyEvidence === undefined) {
     throw new UsageError('--expected-hash needs --verify-evidence, whose log it anchors');
@@ -214,11 +303,13 @@ export const parseCli = (
   if (expectedHash !== undefined && !/^[0-9a-f]{64}$/.test(expectedHash)) {
     throw new UsageError('--expected-hash must be a SHA-256 in lower-case hex, 64 characters');
   }
-  const runs =
-    values.help !== true &&
-    values.version !== true &&
-    values['list-models'] !== true &&
-    verifyEvidence === undefined;
+  // Without a prompt, text piped on stdin would become the task, with the authority of the operator,
+  // while an unattended task is given material that anyone may have written.
+  if (runs && unattended !== undefined && parsed.positionals.join(' ').trim().length === 0) {
+    throw new UsageError(
+      '--unattended needs the task as an argument; text piped on stdin is sent as data',
+    );
+  }
   if (runs && sandbox === 'security' && engagement === undefined) {
     throw new UsageError('--sandbox security needs --engagement <file>, which sets its scope');
   }
@@ -251,16 +342,14 @@ export const parseCli = (
     effort:
       parseEffort(str('effort'), '--effort') ??
       parseEffort(env.NULLRIVET_EFFORT, 'NULLRIVET_EFFORT'),
-    mode:
-      parseMode(str('permission'), '--permission') ??
-      parseMode(env.NULLRIVET_PERMISSION, 'NULLRIVET_PERMISSION') ??
-      'auto',
+    mode,
     sandbox,
     engagement,
     vm,
     vmKernel,
     vmQemuFixed,
     apply,
+    unattended,
     cwd: str('cwd') ?? defaultCwd,
     json: values.json === true,
     agentsMd: values['no-agents'] !== true,
@@ -270,7 +359,8 @@ export const parseCli = (
     session: str('session'),
     timeLimitMs:
       parseDuration(str('timeout'), '--timeout') ??
-      parseDuration(env.NULLRIVET_TIMEOUT, 'NULLRIVET_TIMEOUT'),
+      parseDuration(env.NULLRIVET_TIMEOUT, 'NULLRIVET_TIMEOUT') ??
+      (unattended === undefined ? undefined : UNATTENDED_DEFAULT_TIME_LIMIT_MS),
     contextWindow: positiveInteger(str('context-window'), '--context-window'),
     maxOutput: positiveInteger(str('max-output'), '--max-output'),
     prompt: parsed.positionals.join(' ').trim(),

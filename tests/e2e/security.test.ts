@@ -144,6 +144,34 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun)('--sandbox sec
     expect(server.requests.length).toBe(before);
   }, 30_000);
 
+  test('an unattended task starts only with an engagement that has a window', async () => {
+    const scope = { allow: [{ cidr: '198.51.100.0/24', ports: [443] }] };
+    const unbounded = setUp({ scope });
+    server.handle(() => ({ text: 'done' }));
+    const before = server.requests.length;
+    const refused = startCli(['--unattended', 'offensive', '--engagement', unbounded.file, 'go'], {
+      env: cliEnv(server, { HOME: unbounded.home, ...bus() }),
+      cwd: unbounded.project,
+    });
+    expect((await refused.finished).code).toBe(1);
+    expect(refused.events.find((event) => event.type === 'error')).toMatchObject({
+      code: 'sandbox.start',
+      message: expect.stringContaining('needs an engagement with a window'),
+    });
+    expect(server.requests.length).toBe(before);
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const bounded = setUp({ scope, window: { from: '2020-01-01T00:00:00Z', until } });
+    const started = startCli(['--unattended', 'offensive', '--engagement', bounded.file, 'go'], {
+      env: cliEnv(server, { HOME: bounded.home, ...bus() }),
+      cwd: bounded.project,
+    });
+    expect((await started.finished).code).toBe(0);
+    const system = String(server.requests.at(-1)?.messages[0]?.content);
+    expect(system.indexOf('# Engagement scope')).toBeLessThan(
+      system.indexOf('# Preset: offensive'),
+    );
+  }, 60_000);
+
   test('tells the end of the window during a task with its cause', async () => {
     const until = new Date(Date.now() + 5_000).toISOString();
     const { home, project, file } = setUp({

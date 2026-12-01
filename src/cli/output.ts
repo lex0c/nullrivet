@@ -8,6 +8,7 @@ import {
 import type { EvidenceFact, SecurityNoticeCode } from '../sandbox/security.ts';
 import { terminalText } from '../sanitize/display.ts';
 import { readFileDiff } from '../tools/line-diff.ts';
+import type { Finding } from '../tools/report-finding.ts';
 import { errorSummary, toolSubject } from '../tui/tool-labels.ts';
 import type { ChangesEvent } from './workspace-changes.ts';
 
@@ -34,6 +35,13 @@ export interface OutputSink {
 }
 
 export const NDJSON_VERSION = 1;
+
+// The finding in the meta of a report_finding result, as the tool validated it; null for any other
+// result.
+const recordedFinding = (meta: Record<string, unknown> | undefined): Finding | null => {
+  const finding = meta?.finding;
+  return typeof finding === 'object' && finding !== null ? (finding as Finding) : null;
+};
 
 // stdout carries only NDJSON so it can be piped into another program; every line is one event.
 // The diff of an edit or write holds lines of the file, among them lines the model never read,
@@ -121,6 +129,15 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
         case 'tool:end': {
           if (event.isError) {
             diagnostic(red(`  ✗ ${errorSummary(event.content, 200)}`));
+            return;
+          }
+          // A recorded finding is the task's output, which the reply does not repeat.
+          const finding = recordedFinding(event.meta);
+          if (finding !== null) {
+            diagnostic(yellow(`  finding (${finding.severity}): ${terminalText(finding.title)}`));
+            for (const reference of finding.evidence) {
+              diagnostic(grey(`    ${terminalText(reference)}`));
+            }
             return;
           }
           const diff = readFileDiff(event.meta);

@@ -49,7 +49,13 @@ const runTask = async (task: (typeof TASKS)[number]): Promise<EvalRun & { ms: nu
       ...task.args,
       task.prompt,
     ],
-    { cwd: dir, env: process.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+    {
+      cwd: dir,
+      env: process.env,
+      stdin: task.input === undefined ? 'ignore' : Buffer.from(task.input),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    },
   );
   const [stdout, , code] = await Promise.all([
     new Response(child.stdout).text(),

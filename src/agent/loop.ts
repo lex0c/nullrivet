@@ -63,6 +63,10 @@ export interface LoopLimits {
   // final step note and the turn ends after it. It leaves room for an answer before a hard time
   // limit that would abort the turn.
   finalStepAt?: number;
+  // A turn whose last step was set by maxSteps or finalStepAt ends at that limit even when the
+  // model answers in it: the task was cut short, whatever the answer says. Without it, an answer
+  // in the last step ends the turn as done, as for a subagent, whose parent reads its report.
+  lastStepEndsAtLimit?: boolean;
 }
 
 export interface TurnDependencies {
@@ -448,6 +452,10 @@ export const runTurn = async (
   // Lowered to the step in progress once finalStepAt has passed, so that step is the last one with
   // the same rules as at maxSteps: a repeated step stays the last, and none follows it.
   let maxSteps = limits.maxSteps;
+  const atLastStep = (): TurnResult =>
+    maxSteps === limits.maxSteps
+      ? end('budget', `stopped after reaching the limit of ${limits.maxSteps} steps`, 'steps')
+      : end('budget', 'stopped at the time set for its last step', 'time');
   while (steps < maxSteps) {
     if (signal.aborted) return end('aborted');
     steps += 1;
@@ -627,6 +635,7 @@ export const runTurn = async (
       if (collected.stop_reason === 'max_tokens') {
         return end('budget', 'the response reached the output token limit', 'output');
       }
+      if (steps === maxSteps && limits.lastStepEndsAtLimit === true) return atLastStep();
       return end('done');
     }
 
@@ -648,7 +657,5 @@ export const runTurn = async (
     overflowRecovered = false;
   }
 
-  return maxSteps === limits.maxSteps
-    ? end('budget', `stopped after reaching the limit of ${limits.maxSteps} steps`, 'steps')
-    : end('budget', 'stopped at the time set for its last step', 'time');
+  return atLastStep();
 };

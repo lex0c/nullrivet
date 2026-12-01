@@ -107,6 +107,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--vm-kernel <file>` | With `--vm`: the guest's kernel, whose modules must be installed; the host's own otherwise. |
 | `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |
 | `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. The interactive session uses `/apply` instead. |
+| `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor`, `defensive` or `offensive`. See [Unattended tasks](#unattended-tasks). |
 | `-C, --cwd <dir>` | Starting directory for relative paths, commands and `AGENTS.md` lookup. It does not restrict file access. |
 | `--json` | Emit agent events as NDJSON on stdout. |
 | `--no-agents` | Do not load `AGENTS.md` files. |
@@ -243,7 +244,8 @@ from it can still be used. Details: [docs/MODELS.md](docs/MODELS.md).
 | `auto` (default) | `read_file`, `glob`, `grep`, `git`, `edit_file`, `write_file`, `bash`, `bash_background`, `bash_jobs`, `bash_kill`, `delegate` | None beyond operating system permissions. |
 | `readonly` | `read_file`, `glob`, `grep`, `git`, `delegate` | The other tools are neither offered nor executed, even if the model calls them. |
 
-`delegate` is offered only in the interactive session. Subagents always run in `readonly`, in both
+`delegate` is offered only in the interactive session, and `report_finding` only to
+[unattended tasks](#unattended-tasks), in both modes. Subagents always run in `readonly`, in both
 modes: only the main agent changes files or runs commands.
 
 `auto` is **not a sandbox**: commands run with your privileges, and anything the agent reads (files,
@@ -345,6 +347,43 @@ nullrivet --verify-evidence ./evidence/<utc>-<pid>.jsonl --expected-hash <final-
 The engagement file's fields and validation, and the evidence log's format and what it records, are
 in [docs/SANDBOX.md](docs/SANDBOX.md).
 
+### Unattended tasks
+
+`--unattended <preset>` runs a task that nobody watches, started by a script, a timer or another
+program. The preset fixes the execution mode and the sandbox profile:
+
+| Preset | Mode | Sandbox | Conduct asked of the model |
+|---|---|---|---|
+| `monitor` | `readonly` | `inspect` | Classify what the attached material shows and report what needs attention. |
+| `defensive` | `auto` | `inspect` | Investigate with local commands, without changing evidence or applying fixes. |
+| `offensive` | `auto` | `security` | Validate findings against the engagement's targets only, by methods that do not harm them. |
+
+```sh
+journalctl -u ssh --since "1 hour ago" -o cat | nullrivet --json --unattended monitor "Classify the authentication events in the attached log"
+nullrivet --json --unattended offensive --engagement lab.json "Re-validate the findings in findings.md"
+```
+
+- `--permission`, `--sandbox`, `NULLRIVET_PERMISSION` or `NULLRIVET_SANDBOX` naming another mode or
+  profile are refused, not overridden, and so are `--apply` and `--session`. `offensive` needs an
+  engagement file with a `window`: a task nobody watches is authorized only within one.
+- The task is the argument, which is required; text piped on stdin is sent after it as data. An
+  unattended task often reads material that anyone could have written, such as a log line, and it
+  must never become the task.
+- Without `--timeout`, the task gets 30 minutes. Its last step, at the step limit or once four
+  fifths of its time have passed, asks for the report, and for the findings not recorded yet,
+  without running anything more. A task that reaches that step ends at its limit, with exit code
+  3, even when the model answers in it: it was cut short, and its caller can tell.
+- The system prompt says that nobody can answer or confirm, and gives the preset's conduct. That
+  conduct is asked, not enforced: what is enforced is the mode and the sandbox. With `offensive`,
+  the scope, the rate and the window limit where, how fast and when commands reach the targets, not
+  what a command does to a target in scope; run it unattended in laboratories and disposable
+  environments.
+- The model records each finding with `report_finding`. With `--json`, a finding is in the `tool:end`
+  event of the call, in `meta.finding`, as the tool validated it: `title`, `severity` (`info`,
+  `low`, `medium`, `high`, `critical`), `category`, `summary`, `evidence`, `actionRequired` and
+  `action`. The model never reads `meta` back. Without `--json`, each finding's severity, title and
+  references are shown on stderr.
+
 ## Tools
 
 | Tool | Effect | Purpose |
@@ -360,6 +399,7 @@ in [docs/SANDBOX.md](docs/SANDBOX.md).
 | `bash_jobs` | exec | List background jobs, show one, or wait for it to end or become ready. |
 | `bash_kill` | exec | Stop a background job and its process group. |
 | `delegate` | read | Start a read-only subagent in the background on a self-contained investigation; only its report enters the conversation. |
+| `report_finding` | read | Record a finding of an [unattended task](#unattended-tasks), offered only with `--unattended`. |
 
 Building, testing and git operations that change state go through `bash`. Background jobs run
 until they end, are stopped, or nullrivet exits, and the model is told when one ends or becomes
@@ -395,7 +435,7 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `text:delta` | `text`; separate text blocks of one response are joined by a blank line |
 | `thinking:delta` | `text` |
 | `tool:start` | `id`, `name`, `args`, `step` (the model request of the turn that made the call) |
-| `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)) |
+| `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)); for `report_finding`, `meta.finding` holds the finding |
 | `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request); `compaction: true` for a summary request |
 | `context:compact:start` | `reason` (`auto`, `manual`, `overflow`) |
 | `context:compact` | `reason`, `strategy` (`llm`, `fallback`), `before`, `after` (estimated tokens) |

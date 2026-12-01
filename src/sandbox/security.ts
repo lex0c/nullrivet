@@ -121,6 +121,8 @@ export interface SecurityOptions {
   launch: LaunchOptions;
   env: Record<string, string | undefined>;
   engagementPath: string;
+  // The engagement must have a window: a task nobody watches is authorized only within one.
+  requireWindow?: boolean;
   // Told what happens to the window and the network, for the operator and the model.
   notice: SecurityNotice;
   // Told where the evidence log is once it is opened, before anything runs, and its end. It must
@@ -374,6 +376,12 @@ export class SecuritySession implements EngagementWindow {
     const read = await readEngagement(options.engagementPath);
     if (!read.ok) return { error: read.error };
     const engagement = read.value;
+    if (options.requireWindow === true && engagement.window === undefined) {
+      return {
+        error:
+          'an unattended task needs an engagement with a window, which bounds when it may reach its targets',
+      };
+    }
     const ended = (): string | null =>
       windowState(engagement, now()) === 'after' && engagement.window !== undefined
         ? `the engagement window ended at ${iso(engagement.window.until)}`

@@ -59,6 +59,8 @@ export interface StartedSandbox {
 // The engagement of a security sandbox, and where it says what happens to its window and network.
 export interface StartEngagement {
   path: string;
+  // The engagement must have a window, as an unattended task's must.
+  requireWindow?: boolean;
   notice: SecurityNotice;
   // Told where the evidence log is once it is opened, and its end, when the engagement asks for
   // one.
@@ -115,6 +117,7 @@ export const startSandbox = async (
       launch: options,
       env,
       engagementPath: engagement.path,
+      ...(engagement.requireWindow === true ? { requireWindow: true } : {}),
       notice: engagement.notice,
       ...(engagement.onEvidence === undefined ? {} : { onEvidence: engagement.onEvidence }),
       ...(engagement.vm === undefined ? {} : { vm: engagement.vm }),

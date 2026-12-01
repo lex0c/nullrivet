@@ -94,6 +94,39 @@ describe('runtime notices in one-shot output', () => {
   });
 });
 
+describe('findings in one-shot output', () => {
+  test('the plain output shows each recorded finding, cleaned for the terminal', () => {
+    const stderr: string[] = [];
+    const sink = createPlainSink({
+      stdout: () => {},
+      stderr: (text) => stderr.push(text),
+      color: false,
+    });
+    sink.event({
+      type: 'tool:end',
+      id: 'f1',
+      name: 'report_finding',
+      content: 'Finding 1 recorded.',
+      isError: false,
+      meta: {
+        finding: {
+          title: 'Brute force from 10.0.0.7\u001b[31m',
+          severity: 'high',
+          category: 'authentication',
+          summary: 'Forty failures.',
+          evidence: ['auth.log:12', 'batch:3'],
+          actionRequired: false,
+        },
+      },
+    });
+    expect(stderr).toEqual([
+      '  finding (high): Brute force from 10.0.0.7\n',
+      '    auth.log:12\n',
+      '    batch:3\n',
+    ]);
+  });
+});
+
 describe('structured facts in one-shot output', () => {
   test('the NDJSON output gives the cause of a notice when it has one, and no field otherwise', () => {
     const lines: string[] = [];
