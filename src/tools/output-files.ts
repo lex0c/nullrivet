@@ -8,6 +8,7 @@ import {
   utf8CompleteLength,
 } from '../context/output-reduction.ts';
 import { errorMessage } from '../errors.ts';
+import { processStart } from '../processes.ts';
 import { BINARY_SCAN_BYTES, binaryOffset, isNotFoundError, MAX_FILE_BYTES } from './file-io.ts';
 import type { CapturedOutput } from './types.ts';
 
@@ -30,6 +31,55 @@ const TOTAL_LIMIT_BYTES = 512 * 1024 * 1024;
 // memory for its newline up to this size, and longer lines are written in pieces.
 const LINE_BUFFER_BYTES = 64 * 1024;
 const NEWLINE = 0x0a;
+
+// The private directory is named by its process, `nullrivet-<pid>-<start>-<random>`: removeAll
+// runs as the process exits, which SIGKILL skips, and the files can hold what commands printed.
+// The next process removes a directory whose process is gone.
+const OWN_NAME = /^nullrivet-(\d+)-(\d+)-[A-Za-z0-9]{6}$/;
+// Left alone, whoever made it, while younger than this: a process of another PID namespace that
+// shares the directory has an id that means nothing here.
+const LEFT_AGE_MS = 60_000;
+const HAS_PROC = nodeFs.existsSync('/proc/self/stat');
+const OWN_START = processStart(process.pid) ?? '0';
+
+// Whether the process that named a directory runs: by its id and start time where /proc tells
+// them, an id alone being reused; by its id elsewhere, which may keep a directory, never remove
+// one in use.
+const running = (pid: number, start: string): boolean => {
+  if (HAS_PROC) return processStart(pid) === start;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+// Removes, in `root`, the private directories of processes that are gone: only this user's, not
+// a link, named as this module names them, and left alone for a while. It never fails its caller:
+// a directory it cannot remove now is the next process's to remove.
+export const removeLeftDirectories = (root: string, now: number = Date.now()): void => {
+  let names: string[];
+  try {
+    names = nodeFs.readdirSync(root);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const match = OWN_NAME.exec(name);
+    if (match === null) continue;
+    const path = join(root, name);
+    try {
+      const info = nodeFs.lstatSync(path);
+      if (!info.isDirectory() || info.uid !== process.getuid?.()) continue;
+      if (now - info.mtimeMs < LEFT_AGE_MS) continue;
+      if (running(Number(match[1]), match[2] as string)) continue;
+      nodeFs.rmSync(path, { recursive: true, force: true });
+    } catch {
+      // Removed meanwhile by another process, or not removable now.
+    }
+  }
+};
 
 // Fixed names, so nothing that comes from a provider or a command ends up in a path.
 export type OutputLabel = 'bash-stdout' | 'bash-stderr' | 'git' | 'git-stderr' | 'delegate' | 'job';
@@ -152,7 +202,11 @@ export class OutputFiles {
   // The directory, created now if it does not exist yet, for a sandbox that has to expose it
   // before the first file is written.
   directory(): string {
-    this.dir ??= this.fs.mkdtempSync(join(resolve(this.root()), 'nullrivet-'));
+    if (this.dir === null) {
+      const root = resolve(this.root());
+      removeLeftDirectories(root);
+      this.dir = this.fs.mkdtempSync(join(root, `nullrivet-${process.pid}-${OWN_START}-`));
+    }
     return this.dir;
   }
 

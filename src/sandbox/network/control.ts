@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { processStart } from '../workspace.ts';
+import { processStart } from '../../processes.ts';
 import {
   GIVEN_UP,
   HELPER_ENV,

@@ -469,8 +469,8 @@ and the end of older results, so the line survives it. The model reads the omitt
 tools, so this works in `readonly` mode too.
 
 ```
-[complete stdout (2.3MB) saved to `/tmp/nullrivet-Ab12Cd/3-bash-stdout.001.txt`; read it with read_file or search it with grep]
-[complete output (23.4MB) saved in 3 parts, `/tmp/nullrivet-Ab12Cd/4-git.001.txt` to `/tmp/nullrivet-Ab12Cd/4-git.003.txt`; read each part with read_file, or search all of them with grep (path `/tmp/nullrivet-Ab12Cd`, glob `4-git.*.txt`)]
+[complete stdout (2.3MB) saved to `/tmp/nullrivet-4113-90210-Ab12Cd/3-bash-stdout.001.txt`; read it with read_file or search it with grep]
+[complete output (23.4MB) saved in 3 parts, `/tmp/nullrivet-4113-90210-Ab12Cd/4-git.001.txt` to `/tmp/nullrivet-4113-90210-Ab12Cd/4-git.003.txt`; read each part with read_file, or search all of them with grep (path `/tmp/nullrivet-4113-90210-Ab12Cd`, glob `4-git.*.txt`)]
 ```
 
 Paths are quoted with backticks, so punctuation after them is not read as part of the path. The
@@ -483,6 +483,11 @@ the message of a failed `git` command, `report` for `delegate`.
   when nullrivet exits, including on SIGINT, SIGTERM and SIGHUP. File names hold a counter and a
   fixed label (`bash-stdout`, `bash-stderr`, `git`, `git-stderr`, `delegate`), never text from
   the model or a command.
+- **A process that is killed.** SIGKILL leaves no time to remove the directory, so it is named by
+  its process, `nullrivet-<pid>-<start>-<random>`, the process's id and start time. The next
+  nullrivet that makes its own removes, in the same temporary directory, the user's directories of
+  processes that are gone and that were left alone for a minute; the minute leaves the directory
+  of a process of another PID namespace, whose id means nothing here, to the process.
 - **Only reduced output is kept.** Output under the reduction limit is never written. Output over
   it is written while the command runs, because whether it will be reduced is known only at the
   end; when it is not (a failing `git` command, whose output is not shown, for example), its files

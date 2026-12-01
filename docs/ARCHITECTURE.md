@@ -10,7 +10,8 @@ file.
 - **Ephemeral.** No state is written by nullrivet itself: no database, history, logs, caches or
   configuration. The only persistent effects are the ones tools produce on purpose, and a session
   file when the user names one. The complete output of reduced tool results is the one exception:
-  it is kept in private temporary files for the duration of the run and removed when it ends.
+  it is kept in private temporary files for the duration of the run and removed when it ends,
+  or, when the process is killed, by the next run.
 - **Provider-agnostic core.** The agent speaks one canonical message and stream format; adapters
   translate it to each provider's API.
 - **Events, not callbacks into the UI.** The core publishes `AgentEvent`s. The plain output, the

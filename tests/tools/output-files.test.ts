@@ -2,16 +2,21 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import {
   closeSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   unlinkSync,
+  utimesSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
+import { processStart } from '../../src/processes.ts';
 import {
   describeSavedOutput,
   MAX_OUTPUT_PARTS,
@@ -20,6 +25,7 @@ import {
   OutputFiles,
   type OutputFilesOptions,
   type OutputSpool,
+  removeLeftDirectories,
   type SavedOutput,
 } from '../../src/tools/output-files.ts';
 import { readParts } from '../helpers/saved-output.ts';
@@ -388,5 +394,52 @@ describe('output files', () => {
     expect(describeSavedOutput({ ...base, parts: [], stopReason: 'disk full' }, 'stderr')).toBe(
       '[stderr not saved: disk full]',
     );
+  });
+});
+
+describe('directories left by a process that was killed', () => {
+  // A process id that ran and is gone.
+  const gonePid = (): number => {
+    const child = Bun.spawnSync(['true']);
+    return child.pid;
+  };
+  const old = (path: string): void => {
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    utimesSync(path, hourAgo, hourAgo);
+  };
+
+  test('names its directory by its process, its id and its start time', () => {
+    const { files } = store();
+    expect(files.directory().split('/').at(-1)).toMatch(
+      new RegExp(`^nullrivet-${process.pid}-${processStart(process.pid)}-[A-Za-z0-9]{6}$`),
+    );
+  });
+
+  test('removes the directory of a process that is gone, and nothing else', () => {
+    const root = temp.create('left');
+    const gone = join(root, `nullrivet-${gonePid()}-1234-AbCd12`);
+    const recent = join(root, `nullrivet-${gonePid()}-1234-XyZ789`);
+    const live = join(root, `nullrivet-${process.pid}-${processStart(process.pid)}-Live00`);
+    // Made before directories were named by their process: whose it is cannot be told.
+    const legacy = join(root, 'nullrivet-Ab12Cd');
+    for (const path of [gone, recent, live, legacy]) mkdirSync(path);
+    writeFileSync(join(gone, '1-bash-stdout.001.txt'), 'what a command printed');
+    const link = join(root, `nullrivet-${gonePid()}-1234-Link00`);
+    symlinkSync(legacy, link);
+    const file = join(root, `nullrivet-${gonePid()}-1234-File00`);
+    writeFileSync(file, '');
+    for (const path of [gone, live, legacy, file]) old(path);
+    removeLeftDirectories(root);
+    expect(existsSync(gone)).toBe(false);
+    for (const path of [recent, live, legacy, link, file]) expect(existsSync(path)).toBe(true);
+  });
+
+  test('removes them as it makes its own', () => {
+    const { files, root } = store();
+    const gone = join(root, `nullrivet-${gonePid()}-1234-AbCd12`);
+    mkdirSync(gone);
+    old(gone);
+    files.directory();
+    expect(existsSync(gone)).toBe(false);
   });
 });

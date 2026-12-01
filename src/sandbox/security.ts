@@ -17,6 +17,7 @@ import {
   type EngagementWindow,
 } from '../agent/tool-broker.ts';
 import { errorMessage } from '../errors.ts';
+import { processStart } from '../processes.ts';
 import { outputFiles } from '../tools/output-files.ts';
 import {
   atLeast,
@@ -69,7 +70,6 @@ import { type Launched, WorkerBackend } from './worker-backend.ts';
 import { sandboxedWorker } from './worker-command.ts';
 import {
   createSandboxDirectory,
-  processStart,
   removeWorkspaceDirectory,
   type SandboxDirectory,
 } from './workspace.ts';
