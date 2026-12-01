@@ -12,6 +12,7 @@ import { isProviderFamily } from '../providers/resolve.ts';
 import type { ProviderEffort } from '../providers/types.ts';
 import { sandboxProject } from '../sandbox/bwrap.ts';
 import { readEngagement, repeatedKey } from '../sandbox/engagement.ts';
+import { sha256 } from '../sandbox/evidence.ts';
 import { isWithinDirectory } from '../tools/paths.ts';
 import { isUnattendedPreset, type UnattendedPreset } from '../tools/policy.ts';
 
@@ -40,8 +41,9 @@ export interface DaemonRule {
   timeoutMs: number;
   maxTokens: number;
   // The engagement of an offensive rule, which must have a window: the supervisor starts no task
-  // outside it. `evidence` is its evidence directory, which no rule's sandbox may show.
-  engagement?: { path: string; from: Date; until: Date; evidence?: string };
+  // outside it. `evidence` is its evidence directory, which no rule's sandbox may show, and
+  // `sha256` the hash of the file's bytes as validated, which each session's file must still have.
+  engagement?: { path: string; from: Date; until: Date; evidence?: string; sha256: string };
   vm: boolean;
 }
 
@@ -162,6 +164,21 @@ const realOrPlanned = (path: string): string | null => {
       return null;
     }
   }
+};
+
+// Why an offensive rule's engagement is not the one validated, or null. The task reads the file
+// itself; a file changed since the daemon read it would give the task a scope and a window the
+// daemon never checked, and the daemon's own checks of its window and evidence would no longer
+// hold of it. Checked before each session.
+export const engagementChanged = async (rule: DaemonRule): Promise<string | null> => {
+  if (rule.engagement === undefined) return null;
+  const read = await readEngagement(rule.engagement.path);
+  if (!read.ok) return read.error;
+  const bytes = read.value.source?.bytes;
+  if (bytes === undefined) return `the engagement file ${rule.engagement.path} could not be read`;
+  return sha256(bytes) === rule.engagement.sha256
+    ? null
+    : `the engagement file ${rule.engagement.path} changed since the daemon read it; restart the daemon to take the new one`;
 };
 
 // Why a rule's sandbox may not run now, or null. The directory a sandbox exposes is not the
@@ -290,11 +307,13 @@ const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonR
       );
     }
     const evidence = read.ok ? read.value.evidence?.dir : undefined;
+    const bytes = read.ok ? read.value.source?.bytes : undefined;
     engagement = {
       path,
       from: (window as { from: Date }).from,
       until: (window as { until: Date }).until,
       ...(evidence === undefined ? {} : { evidence }),
+      sha256: sha256(bytes ?? Buffer.alloc(0)),
     };
   }
   if (rule.vm !== undefined && typeof rule.vm !== 'boolean')

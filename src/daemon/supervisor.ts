@@ -1,6 +1,13 @@
 import { HourlyBudget } from './budget.ts';
 import type { DaemonConfig, DaemonRule } from './config.ts';
-import { type Batch, batchBytes, eventBytes, parseEnvelope, RuleBatcher } from './events.ts';
+import {
+  type Batch,
+  batchBytes,
+  eventBytes,
+  MAX_HELD_KEYS,
+  parseEnvelope,
+  RuleBatcher,
+} from './events.ts';
 import { type RunningSession, type SessionRecord, sessionTokens } from './session.ts';
 
 export type OutputRecord = { type: string } & Record<string, unknown>;
@@ -80,9 +87,11 @@ export class Supervisor {
   constructor(private readonly deps: SupervisorDeps) {
     this.now = deps.now ?? Date.now;
     this.budget = new HourlyBudget(deps.config.budget, this.now);
+    // Every rule holds its share of the daemon's deduplication keys.
+    const keysPerRule = Math.max(1, Math.floor(MAX_HELD_KEYS / deps.config.rules.length));
     for (const rule of deps.config.rules) {
       const list = this.batchers.get(rule.source) ?? [];
-      list.push(new RuleBatcher(rule));
+      list.push(new RuleBatcher(rule, keysPerRule));
       this.batchers.set(rule.source, list);
     }
     this.lastDroppedReport = this.now();
@@ -117,7 +126,7 @@ export class Supervisor {
         this.drop('window');
         continue;
       }
-      if (!batcher.admit(parsed.value, now)) {
+      if (batcher.isRepeat(parsed.value, now)) {
         this.totals.deduplicated += 1;
         continue;
       }
@@ -126,6 +135,7 @@ export class Supervisor {
         this.drop('memory');
         continue;
       }
+      batcher.remember(parsed.value, now);
       this.retained += bytes;
       const closed = batcher.add(parsed.value, now);
       if (closed !== null) this.enqueue(closed);

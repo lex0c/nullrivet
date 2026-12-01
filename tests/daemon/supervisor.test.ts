@@ -163,7 +163,7 @@ describe('Supervisor', () => {
   });
 
   test("starts an offensive rule's sessions only within its window, and drops its events after it", async () => {
-    const window = { path: '/e.json', from: new Date(10_000), until: new Date(20_000) };
+    const window = { path: '/e.json', from: new Date(10_000), until: new Date(20_000), sha256: '' };
     const h = harness(
       config([rule({ id: 'lab', preset: 'offensive', engagement: window }), rule({ id: 'mon' })], {
         concurrency: 5,
@@ -198,7 +198,7 @@ describe('Supervisor', () => {
   });
 
   test('starts no session for a window that ended since the last tick', async () => {
-    const window = { path: '/e.json', from: new Date(0), until: new Date(1_000) };
+    const window = { path: '/e.json', from: new Date(0), until: new Date(1_000), sha256: '' };
     const h = harness(config([rule({ preset: 'offensive', engagement: window })]));
     h.advance(1_500);
     h.supervisor.event(line());
@@ -227,6 +227,23 @@ describe('Supervisor', () => {
     clean.started[0]?.end(100);
     await clean.settle();
     expect(clean.supervisor.stats()).toMatchObject({ budget: { tokens: 100 } });
+  });
+
+  test('lets an event dropped for room through again once there is room', async () => {
+    const big = (key: string) => line({ data: 'x'.repeat(1_000), key });
+    const h = harness(
+      config([rule({ dedupSeconds: 3_600, batch: { events: 100, seconds: 60, bytes: 131_072 } })]),
+      1_500,
+    );
+    h.supervisor.event(big('first'));
+    h.supervisor.event(big('alert'));
+    expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { memory: 1 } } });
+    // The held batch runs, freeing its room; the dropped alert, sent again, is taken.
+    h.supervisor.closeInput();
+    h.supervisor.event(big('alert'));
+    expect(h.supervisor.stats()).toMatchObject({
+      events: { deduplicated: 0, dropped: { memory: 1 } },
+    });
   });
 
   test('holds a bounded number of bytes of events waiting, dropping the next past it', async () => {

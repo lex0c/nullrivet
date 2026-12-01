@@ -6,15 +6,15 @@ import type { OutputRecord } from './supervisor.ts';
 // grow without end: past this the records are taken as unwritable, and the daemon stops.
 export const MAX_UNREAD_BYTES = 16 * 1024 * 1024;
 
-// The daemon's records, one NDJSON line each with a schema version, on stdout and, when the
-// configuration names one, appended to a file. The file is opened once, at the start, without
-// following a link; a path changed after that does not redirect the records.
 // Where the records go besides the file: stdout, or a stand-in in tests.
 export interface RecordStream {
   write(line: string, written: () => void): unknown;
   on(event: 'error', listener: (error: Error) => void): unknown;
 }
 
+// The daemon's records, one NDJSON line each with a schema version, on stdout and, when the
+// configuration names one, appended to a file. The file is opened once, at the start, without
+// following a link; a path changed after that does not redirect the records.
 export class RecordOutput {
   private failed: string | null = null;
   private closed = false;

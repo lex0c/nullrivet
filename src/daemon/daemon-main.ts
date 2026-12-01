@@ -3,7 +3,7 @@ import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
-import { exposureProblem, loadConfig } from './config.ts';
+import { engagementChanged, exposureProblem, loadConfig } from './config.ts';
 import { MAX_EVENT_LINE_BYTES } from './events.ts';
 import { RecordOutput } from './output.ts';
 import { evidenceVerifier, startSession } from './session.ts';
@@ -76,7 +76,8 @@ const run = async (args: readonly string[]): Promise<number> => {
       startSession(batch, {
         command: nullrivetCommand,
         env: process.env,
-        check: (rule) => exposureProblem(rule, config, process.env),
+        check: async (rule) =>
+          (await engagementChanged(rule)) ?? (await exposureProblem(rule, config, process.env)),
         verify: evidenceVerifier(nullrivetCommand, process.env),
       }),
     write: (record) => output.write(record),
@@ -159,12 +160,13 @@ const STDOUT_END_MS = 10_000;
 
 const code = await run(process.argv.slice(3));
 // Ends stdout before exiting, so the last records reach a slow reader, within a time: a reader
-// that takes nothing must not hold the daemon open.
-await Promise.race([
-  new Promise<void>((resolveEnd) => {
-    process.stdout.once('error', () => resolveEnd());
-    process.stdout.end(() => resolveEnd());
+// that takes nothing must not hold the daemon open. Records that did not reach it are records
+// lost, which the exit code says.
+const delivered = await Promise.race([
+  new Promise<boolean>((resolveEnd) => {
+    process.stdout.once('error', () => resolveEnd(false));
+    process.stdout.end((error?: Error | null) => resolveEnd(error == null));
   }),
-  new Promise<void>((resolveLate) => setTimeout(resolveLate, STDOUT_END_MS)),
+  new Promise<boolean>((resolveLate) => setTimeout(() => resolveLate(false), STDOUT_END_MS)),
 ]);
-process.exit(code);
+process.exit(delivered ? code : 1);

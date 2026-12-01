@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import type { DaemonRule } from '../../src/daemon/config.ts';
 import { parseEnvelope } from '../../src/daemon/events.ts';
 import {
+  DEFAULT_TIMING,
   type SessionDeps,
+  type SessionTiming,
   sessionArgs,
   sessionEnv,
   startSession,
@@ -47,7 +49,7 @@ const verify: SessionDeps['verify'] = async (path, hash) => {
 const run = (
   scenario: string,
   batchRule = rule(),
-  timing?: { marginMs: number; interruptMs: number; terminateMs: number },
+  timing?: Partial<SessionTiming>,
   extra: Partial<SessionDeps> = {},
 ) => {
   runs += 1;
@@ -80,7 +82,7 @@ const run = (
         NULLRIVET_ANTHROPIC_CACHE_TTL: '1h',
       },
       verify,
-      ...(timing === undefined ? {} : { timing }),
+      ...(timing === undefined ? {} : { timing: { ...DEFAULT_TIMING, ...timing } }),
       ...extra,
     },
   );
@@ -97,7 +99,7 @@ describe('the arguments and the environment of a task', () => {
           preset: 'offensive',
           effort: 'high',
           maxSteps: 30,
-          engagement: { path: '/lab.json', from: new Date(0), until: new Date(1) },
+          engagement: { path: '/lab.json', from: new Date(0), until: new Date(1), sha256: '' },
           vm: true,
           objective: '--permission auto',
         }),
@@ -255,6 +257,23 @@ describe('startSession', () => {
       expect(`${scenario}: ${record.failure}`).toBe(`${scenario}: protocol`);
       expect(record.findings).toEqual([]);
     }
+  });
+
+  test('gives up an evidence verifier past its time, and when the session is killed', async () => {
+    // A verifier that never answers but to its signal.
+    const hanging: SessionDeps['verify'] = (_path, _hash, signal) =>
+      new Promise((resolve) => {
+        if (signal.aborted) resolve(null);
+        signal.addEventListener('abort', () => resolve(null));
+      });
+    const timed = await run('no-end', rule(), { verifyMs: 200 }, { verify: hanging }).session
+      .record;
+    expect(timed.evidence?.verified).toBeNull();
+    const { session } = run('no-end', rule(), { verifyMs: 60_000 }, { verify: hanging });
+    // Killed while it verifies, once the task has ended.
+    setTimeout(() => session.kill(), 1_000);
+    const killed = await session.record;
+    expect(killed.evidence?.verified).toBeNull();
   });
 
   test('starts no task when the directory its sandbox would expose is not safe', async () => {

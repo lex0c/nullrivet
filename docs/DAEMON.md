@@ -26,7 +26,7 @@ A program between the source and the daemon must not hold its output back: `jq` 
 | Code | Meaning |
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
-| `1` | The records could not be written, the drain ran past its time and its sessions were killed, or a second signal ended them at once. |
+| `1` | The records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, or a second signal ended them at once. |
 | `2` | Invalid usage or configuration. |
 
 The daemon refuses to run as root: the sandboxes need an unprivileged user, and a daemon of root
@@ -72,7 +72,8 @@ A process per session keeps them per session, and reuses the one-shot run as it 
 - **An evidence log** is checked by the verifier once the task ended, in a process apart so that a
   large log does not hold the daemon's events back: against the hash the task declared when it
   closed the log, and alone for a log it never closed, as when it was killed. The record keeps what
-  the task declared apart from what the verifier found.
+  the task declared apart from what the verifier found. The verifier is part of the session: it is
+  given 60 seconds, and a session killed while it runs ends it; the log is then left unverified.
 
 ## Configuration
 
@@ -139,6 +140,16 @@ therefore be outside the directory each rule's sandbox exposes, and outside `/us
 checked on their real paths, links resolved, when the configuration is read and again before each
 session.
 
+These checks see the filesystem as it is when they run, not when the task's sandbox mounts it: a
+change made in between is not prevented. They hold for a filesystem the operator administers, as
+the configuration, the projects and the engagement files are; they do not defend against another
+process of the same user that changes them meanwhile, which could read those files directly.
+
+An offensive rule's engagement file is read when the daemon starts, and its hash kept. The task
+reads the file itself, so before each session the daemon reads it again: a file changed since does
+not start the session (`unsafe`), since its scope and window would not be the ones checked. A new
+engagement is taken by restarting the daemon.
+
 - The configuration file is opened without following a link, and must be a regular file of the
   user, not writable by its group or others, with one link: a second link could be inside a
   project. The records file is opened once at the start the same way, created with mode 0600, and
@@ -182,9 +193,11 @@ sessions ended.
 
 - **Deduplication.** With `dedupSeconds`, an event with the same source and key as one taken
   within that time is dropped, unless its severity is higher than every one seen, which takes it
-  and holds again from it. Events without a key are not deduplicated. A rule holds 100,000 keys at
-  most, the oldest leaving first, since keys come from events an attacker can multiply. The keys of
-  a batch dropped from a full queue are forgotten: events that never ran hold no repeat back.
+  and holds again from it. Events without a key are not deduplicated. The daemon holds 100,000 keys
+  at most, each rule its share, the oldest leaving first, since keys come from events an attacker
+  can multiply; the keys past their time are removed once a second, the oldest first. An event is
+  remembered only once it is taken: one dropped for lack of room holds no repeat back, and the keys
+  of a batch dropped from a full queue are forgotten.
 - **Batches.** A rule gathers its events until `batch.events` of them, `batch.bytes` of their lines,
   or `batch.seconds` after the first. A batch is given to its task as one line per event, reduced
   to `batch.bytes` with its first and last lines kept and a marker of what was left out. Its floor

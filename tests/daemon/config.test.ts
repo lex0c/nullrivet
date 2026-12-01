@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig } from '../../src/daemon/config.ts';
+import { engagementChanged, loadConfig } from '../../src/daemon/config.ts';
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-daemon-config-')));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -149,6 +149,18 @@ describe('loadConfig', () => {
     expect(bounded.ok && bounded.value.rules[0]?.engagement?.until.toISOString()).toBe(
       '2026-01-02T00:00:00.000Z',
     );
+    // A session runs only with the engagement as it was validated.
+    const lab = bounded.ok ? bounded.value.rules[0] : undefined;
+    if (lab === undefined) throw new Error('no rule');
+    expect(await engagementChanged(lab)).toBeNull();
+    writeFileSync(
+      join(dir, 'bounded.json'),
+      JSON.stringify({
+        scope: {},
+        window: { from: '2026-01-01T00:00:00Z', until: '2027-01-02T00:00:00Z' },
+      }),
+    );
+    expect(await engagementChanged(lab)).toContain('changed since the daemon read it');
   });
 
   test("refuses an offensive rule whose evidence another rule's sandbox would show", async () => {

@@ -97,12 +97,15 @@ export interface SessionTiming {
   interruptMs: number;
   // After SIGTERM, which ends the process without its close.
   terminateMs: number;
+  // The evidence verifier, after the task ended: past this it is killed and the log left unverified.
+  verifyMs: number;
 }
 
 export const DEFAULT_TIMING: SessionTiming = {
   marginMs: 120_000,
   interruptMs: 30_000,
   terminateMs: 5_000,
+  verifyMs: 60_000,
 };
 
 // The task's arguments. The objective comes after `--`, so it is never read as an option, and it
@@ -200,8 +203,12 @@ export const evidenceVerifier =
     command: (args: readonly string[]) => string[],
     env: Readonly<Record<string, string | undefined>>,
   ) =>
-  (path: string, hash: string | undefined): Promise<VerdictStatus | null> =>
+  (path: string, hash: string | undefined, signal: AbortSignal): Promise<VerdictStatus | null> =>
     new Promise((resolveStatus) => {
+      if (signal.aborted) {
+        resolveStatus(null);
+        return;
+      }
       const [file, ...args] = command([
         '--verify-evidence',
         path,
@@ -220,8 +227,22 @@ export const evidenceVerifier =
         resolveStatus(null);
         return;
       }
+      // Ended with the session, or past its time: the log is left unverified.
+      const stop = (): void => {
+        try {
+          verifier.kill('SIGKILL');
+        } catch {
+          // Gone already.
+        }
+      };
+      signal.addEventListener('abort', stop, { once: true });
       verifier.on('error', () => resolveStatus(null));
       verifier.once('close', (code) => {
+        signal.removeEventListener('abort', stop);
+        if (signal.aborted) {
+          resolveStatus(null);
+          return;
+        }
         const status = (Object.entries(EVIDENCE_EXIT_CODES) as [VerdictStatus, number][]).find(
           ([, exit]) => exit === code,
         );
@@ -245,7 +266,11 @@ export interface SessionDeps {
   // Why the rule's sandbox may not run now, checked before the task starts; see exposureProblem.
   check?: (rule: DaemonRule) => Promise<string | null>;
   // Runs the evidence verifier on a log, against the hash the task gave; null when it cannot.
-  verify?: (path: string, hash: string | undefined) => Promise<VerdictStatus | null>;
+  verify?: (
+    path: string,
+    hash: string | undefined,
+    signal: AbortSignal,
+  ) => Promise<VerdictStatus | null>;
   timing?: SessionTiming;
   now?: () => number;
 }
@@ -279,6 +304,8 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   let exited = false;
   let cancelling = false;
   let cancelledBeforeStart = false;
+  // Ends the verification of the evidence log, the last part of a session.
+  const verifying = new AbortController();
   const timers: ReturnType<typeof setTimeout>[] = [];
   const signal = (name: NodeJS.Signals): void => {
     if (exited || child === null) return;
@@ -502,6 +529,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
       record.evidence.verified = await deps.verify(
         record.evidence.path,
         record.evidence.declared?.hash,
+        AbortSignal.any([verifying.signal, AbortSignal.timeout(timing.verifyMs)]),
       );
     }
     return finish();
@@ -510,8 +538,14 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   return {
     id,
     batch,
-    cancel: () => cancel('cancelled'),
-    kill: () => signal('SIGKILL'),
+    cancel: () => {
+      cancel('cancelled');
+      if (exited) verifying.abort();
+    },
+    kill: () => {
+      signal('SIGKILL');
+      verifying.abort();
+    },
     record: run(),
   };
 };

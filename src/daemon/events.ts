@@ -99,44 +99,69 @@ export const batchInput = (batch: Batch): { text: string; reduced: boolean } => 
   return { text: summary.text, reduced: summary.reduced };
 };
 
-// Keys a rule holds for deduplication. Keys come from events, which an attacker can multiply, so
-// the oldest go first past this: a repeat of one of them is then taken again, which the hourly
-// budget bounds.
-const MAX_HELD_KEYS = 100_000;
+// Keys the daemon holds for deduplication, all its rules together, each holding its share. Keys
+// come from events, which an attacker can multiply, so past a rule's share its oldest go first: a
+// repeat of one of them is then taken again, which the hourly budget bounds.
+export const MAX_HELD_KEYS = 100_000;
 
 // Gathers the events of one rule into batches, and drops the repeated ones.
 export class RuleBatcher {
   private open: { events: Envelope[]; bytes: number; since: number } | null = null;
-  // Per source and key, oldest first: the highest severity seen and until when it holds repeats
-  // back.
+  // Per source and key, in the order they were last taken: the highest severity seen and until
+  // when it holds repeats back. Every key is held dedupSeconds from when it was taken, so the
+  // order is also the order they expire in.
   private readonly seen = new Map<string, { rank: number; until: number }>();
 
-  constructor(readonly rule: DaemonRule) {}
+  constructor(
+    readonly rule: DaemonRule,
+    private readonly maxKeys = MAX_HELD_KEYS,
+  ) {}
 
-  // Whether the event is new: one with the same source and key within dedupSeconds is a repeat,
-  // unless it is more severe than every one seen, which takes it and holds again from it.
-  admit(event: Envelope, now: number): boolean {
-    if (this.rule.dedupSeconds === 0 || event.key === undefined) return true;
-    const id = `${event.source}\0${event.key}`;
-    const rank = event.severity === undefined ? -1 : severityRank(event.severity);
+  private idOf(event: Envelope): string | null {
+    return this.rule.dedupSeconds === 0 || event.key === undefined
+      ? null
+      : `${event.source}\0${event.key}`;
+  }
+
+  private rankOf(event: Envelope): number {
+    return event.severity === undefined ? -1 : severityRank(event.severity);
+  }
+
+  // Whether the event repeats one taken within dedupSeconds, with the same source and key and no
+  // higher severity. It changes nothing: an event is remembered once it is taken, not before, so
+  // one dropped for another reason holds no repeat back.
+  isRepeat(event: Envelope, now: number): boolean {
+    const id = this.idOf(event);
+    if (id === null) return false;
     const held = this.seen.get(id);
-    if (held !== undefined && now < held.until && rank <= held.rank) return false;
+    return held !== undefined && now < held.until && this.rankOf(event) <= held.rank;
+  }
+
+  // Holds the event's key back from now on, at the highest severity seen of it.
+  remember(event: Envelope, now: number): void {
+    const id = this.idOf(event);
+    if (id === null) return;
+    const held = this.seen.get(id);
+    const rank =
+      held !== undefined && now < held.until
+        ? Math.max(this.rankOf(event), held.rank)
+        : this.rankOf(event);
     // Deleted first, so the key moves to the end of the order the oldest leave by.
     this.seen.delete(id);
-    this.seen.set(id, {
-      rank: held !== undefined && now < held.until ? Math.max(rank, held.rank) : rank,
-      until: now + this.rule.dedupSeconds * 1000,
-    });
-    if (this.seen.size > MAX_HELD_KEYS) {
+    this.seen.set(id, { rank, until: now + this.rule.dedupSeconds * 1000 });
+    if (this.seen.size > this.maxKeys) {
       const oldest = this.seen.keys().next().value;
       if (oldest !== undefined) this.seen.delete(oldest);
     }
-    return true;
   }
 
-  // Removes the keys whose time has passed; called once in a while, not for each event.
+  // Removes the keys whose time has passed, the oldest first, and stops at the first that still
+  // holds: the work is the keys removed, not the keys held.
   sweep(now: number): void {
-    for (const [key, entry] of this.seen) if (entry.until <= now) this.seen.delete(key);
+    for (const [key, entry] of this.seen) {
+      if (entry.until > now) return;
+      this.seen.delete(key);
+    }
   }
 
   // Forgets the keys of events that never reached a session, as a batch dropped from a full
