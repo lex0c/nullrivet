@@ -1,0 +1,348 @@
+import { describe, expect, test } from 'bun:test';
+import type { DaemonRule } from '../../src/daemon/config.ts';
+import type { Batch } from '../../src/daemon/events.ts';
+import {
+  inertText,
+  notificationsOf,
+  notificationText,
+  plainText,
+} from '../../src/daemon/notifications.ts';
+import type { SessionRecord } from '../../src/daemon/session.ts';
+import type { OutputRecord } from '../../src/daemon/supervisor.ts';
+
+const rule = (extra: Partial<DaemonRule> = {}): DaemonRule => ({
+  id: 'ssh',
+  source: 'wazuh',
+  preset: 'defensive',
+  cwd: '/srv/app',
+  model: 'ollama/qwen3-coder',
+  objective: 'Investigate.',
+  batch: { events: 10, seconds: 60, bytes: 65_536 },
+  dedupSeconds: 0,
+  timeoutMs: 60_000,
+  maxTokens: 100_000,
+  vm: false,
+  ...extra,
+});
+
+const session = (extra: Partial<SessionRecord> = {}): OutputRecord =>
+  ({
+    v: 1,
+    type: 'session',
+    id: 'a1b2c3d4e5f6',
+    rule: 'ssh',
+    preset: 'defensive',
+    startedAt: '2026-12-01T12:00:00.000Z',
+    endedAt: '2026-12-01T12:01:00.000Z',
+    events: 2,
+    reduced: false,
+    exit: 0,
+    reason: 'done',
+    codes: [],
+    tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, estimated: 0 },
+    accounting: 'complete',
+    findings: [],
+    report: 'The report.',
+    evidence: null,
+    ...extra,
+  }) as unknown as OutputRecord;
+
+const finding = (extra: Record<string, unknown> = {}) => ({
+  title: 'Repeated SSH failures',
+  category: 'authentication',
+  summary: 'The model wrote this summary.',
+  evidence: ['batch:1'],
+  actionRequired: true,
+  modelSeverity: 'high',
+  severity: 'high',
+  ...extra,
+});
+
+const batchOf = (keys: (string | undefined)[]): Batch => ({
+  rule: rule(),
+  events: keys.map((key) => ({
+    source: 'wazuh',
+    ...(key === undefined ? {} : { key }),
+    line: '{}',
+  })),
+});
+
+const derive = (record: OutputRecord, batch?: Batch, rules = [rule()]) =>
+  notificationsOf(record, batch, { rules }, [], Date.parse('2026-12-01T12:01:00Z'));
+
+describe('notificationsOf', () => {
+  test("makes one notification per finding, with the runtime's facts and the model's title only", () => {
+    const derived = derive(
+      session({
+        findings: [finding() as never],
+        evidence: {
+          path: '/e/log',
+          declared: { hash: 'f'.repeat(64), entries: 3 },
+          verified: 'complete',
+        },
+      }),
+      batchOf(['10.0.0.7']),
+    );
+    expect(derived).toHaveLength(1);
+    expect(derived[0]?.notification).toMatchObject({
+      type: 'finding',
+      severity: 'high',
+      routeSeverity: 'high',
+      rule: 'ssh',
+      preset: 'defensive',
+      source: 'wazuh',
+      session: 'a1b2c3d4e5f6',
+      reason: 'done',
+      evidence: { hash: 'f'.repeat(64), verified: 'complete' },
+      title: 'Repeated SSH failures',
+    });
+    expect(JSON.stringify(derived[0]?.notification)).not.toContain('summary');
+    expect(derived[0]?.notification.id).toMatch(/^[0-9a-f]{24}$/);
+  });
+
+  test("routes a finding at most at its rule's maxSeverity, keeping its severity", () => {
+    const derived = derive(
+      session({ findings: [finding({ severity: 'critical' }) as never] }),
+      undefined,
+      [rule({ maxSeverity: 'medium' })],
+    );
+    expect(derived[0]?.notification).toMatchObject({
+      severity: 'critical',
+      routeSeverity: 'medium',
+    });
+    const { lines } = notificationText(
+      derived[0]?.notification as never,
+      '/var/lib/nullrivet/results.jsonl',
+    );
+    expect(lines).toContain('routed as medium');
+    expect(lines.at(-1)).toBe('record: /var/lib/nullrivet/results.jsonl');
+  });
+
+  test("never routes a finding below the floor the operator's shim gave", () => {
+    const routed = (modelSeverity: string, sourceSeverity?: string) =>
+      derive(
+        session({
+          findings: [
+            finding({
+              modelSeverity,
+              ...(sourceSeverity === undefined ? {} : { sourceSeverity }),
+              severity: sourceSeverity ?? modelSeverity,
+            }) as never,
+          ],
+        }),
+        undefined,
+        [rule({ maxSeverity: 'medium' })],
+      )[0]?.notification.routeSeverity;
+    // The shim said critical; the model, told by an event, said low.
+    expect(routed('low', 'critical')).toBe('critical');
+    // The model alone is bounded by the ceiling.
+    expect(routed('critical')).toBe('medium');
+    expect(routed('critical', 'low')).toBe('medium');
+  });
+
+  test('tells repeats of a finding by its category and the keys of its events', () => {
+    const one = derive(session({ findings: [finding() as never] }), batchOf(['b', 'a', 'a']));
+    const same = derive(session({ findings: [finding() as never] }), batchOf(['a', 'b']));
+    const other = derive(
+      session({ findings: [finding({ category: 'network' }) as never] }),
+      batchOf(['a', 'b']),
+    );
+    expect(one[0]?.fingerprint).toBe(same[0]?.fingerprint as string);
+    expect(other[0]?.fingerprint).not.toBe(one[0]?.fingerprint as string);
+    // Two findings of one category are told apart by their titles, compared without case or
+    // punctuation.
+    const titled = (title: string) =>
+      derive(session({ findings: [finding({ title }) as never] }), batchOf(['a', 'b']))[0]
+        ?.fingerprint;
+    expect(titled('Login succeeded after the failures')).not.toBe(one[0]?.fingerprint as string);
+    expect(titled('REPEATED  ssh failures!')).toBe(one[0]?.fingerprint as string);
+    // A key may hold any character: keys are not joined into one text that two sets could share.
+    expect(
+      derive(session({ findings: [finding() as never] }), batchOf(['a\u0000b']))[0]?.fingerprint,
+    ).not.toBe(
+      derive(session({ findings: [finding() as never] }), batchOf(['a', 'b']))[0]
+        ?.fingerprint as string,
+    );
+    // A periodic rule's sessions have no events: their findings repeat by category and title.
+    const { source: _, ...periodicRule } = rule();
+    expect(
+      derive(session({ findings: [finding() as never] }), batchOf([]), [
+        { ...periodicRule, everyMs: 3_600_000 },
+      ])[0]?.fingerprint,
+    ).not.toBeNull();
+    // Events without keys have nothing that tells a repeat.
+    expect(
+      derive(session({ findings: [finding() as never] }), batchOf([undefined]))[0]?.fingerprint,
+    ).toBeNull();
+  });
+
+  test('says a session failed, but not one the daemon cancelled', () => {
+    const failed = derive(session({ exit: 1, reason: 'error' }));
+    expect(failed.map((item) => item.notification.type)).toEqual(['session.failed']);
+    expect(failed[0]?.notification).toMatchObject({
+      severity: 'medium',
+      title: 'the session a1b2c3d4e5f6 ended with an error, exit 1',
+    });
+    const noEnd = derive(session({ exit: null, signal: 'SIGKILL', failure: 'no end' }));
+    expect(noEnd[0]?.notification.title).toBe(
+      'the session a1b2c3d4e5f6 ended without its end, signal SIGKILL',
+    );
+    expect(derive(session({ exit: 130, reason: 'aborted', failure: 'cancelled' }))).toEqual([]);
+    expect(derive(session())).toEqual([]);
+  });
+
+  test('tells a grave alert a session ended on without a finding, at the severity its source gave', () => {
+    const quiet = (extra: Partial<SessionRecord>, rules = [rule()]) =>
+      derive(session({ sourceSeverity: 'critical', ...extra }), batchOf(['10.0.0.7']), rules).map(
+        (item) => item.notification,
+      );
+    // The ceiling bounds the model's findings, not what the shim said.
+    expect(quiet({}, [rule({ maxSeverity: 'low' })])).toEqual([
+      expect.objectContaining({
+        type: 'alert.unconfirmed',
+        severity: 'critical',
+        routeSeverity: 'critical',
+        title: 'the session a1b2c3d4e5f6 recorded no finding for events its source marked critical',
+      }),
+    ]);
+    expect(quiet({ findings: [finding() as never] }).map((n) => n.type)).toEqual(['finding']);
+    expect(quiet({ sourceSeverity: 'medium' })).toEqual([]);
+    // A session that failed, or that the daemon cancelled, is told otherwise, or not at all.
+    expect(quiet({ exit: 1, reason: 'error' }).map((n) => n.type)).toEqual(['session.failed']);
+    expect(quiet({ exit: 130, reason: 'aborted', failure: 'cancelled' })).toEqual([]);
+    const { title } = derive(session({ findings: [finding() as never] }))[0]?.notification ?? {};
+    expect(title).toBe('Repeated SSH failures');
+    expect(
+      derive(session({ findings: [finding() as never] }))[0]?.notification.titleFromModel,
+    ).toBe(true);
+  });
+
+  test('tells a corrupted evidence log apart, each one, and what the verifier found of any', () => {
+    const corrupted = derive(
+      session({
+        evidence: {
+          path: '/e/log',
+          declared: { hash: 'a'.repeat(64), entries: 3 },
+          verified: 'corrupted',
+        },
+      }),
+    );
+    expect(corrupted.map((item) => item.notification.type)).toEqual(['evidence.corrupted']);
+    expect(corrupted[0]).toMatchObject({
+      notification: {
+        severity: 'high',
+        title: 'the evidence log of the session a1b2c3d4e5f6 is corrupted',
+        evidence: { hash: 'a'.repeat(64), verified: 'corrupted' },
+      },
+      fingerprint: null,
+    });
+    const { lines } = notificationText(corrupted[0]?.notification as never, 'stdout');
+    expect(lines).toContain(`evidence ${'a'.repeat(64)} \u00b7 verified corrupted`);
+    const open = derive(
+      session({
+        exit: 1,
+        reason: 'error',
+        evidence: { path: '/e/log', declared: null, verified: null },
+      }),
+    );
+    expect(notificationText(open[0]?.notification as never, 'stdout').lines).toContain(
+      'evidence not closed \u00b7 verified not run',
+    );
+  });
+
+  test("says a session's sandbox failed by the codes of its task", () => {
+    const derived = derive(
+      session({ exit: 1, reason: 'error', codes: ['sandbox.start', 'session'] }),
+    );
+    expect(derived.map((item) => item.notification.type)).toEqual([
+      'session.failed',
+      'sandbox.failed',
+    ]);
+    expect(derived[1]?.notification).toMatchObject({
+      severity: 'high',
+      title: 'the sandbox of the session a1b2c3d4e5f6 failed: sandbox.start',
+    });
+  });
+
+  test("makes notifications of the daemon's own events, and none of its statistics", () => {
+    const of = (record: Record<string, unknown>) =>
+      derive(record as OutputRecord).map((item) => item.notification);
+    expect(of({ type: 'events.dropped', invalid: 2, unrouted: 0, queue: 1 })[0]).toMatchObject({
+      type: 'events.dropped',
+      severity: 'medium',
+      title: 'events were dropped: invalid 2, queue 1',
+    });
+    expect(
+      of({ type: 'scope.expired', rule: 'ssh', until: '2026-12-02T00:00:00.000Z' })[0],
+    ).toMatchObject({
+      severity: 'info',
+      rule: 'ssh',
+      preset: 'defensive',
+    });
+    expect(of({ type: 'input.closed', input: 'stdin' })[0]).toMatchObject({
+      severity: 'low',
+      title: "the daemon's input stdin closed",
+    });
+    // The close of one input is no repeat of another's.
+    expect(derive({ type: 'input.closed', input: 'stdin' })[0]?.fingerprint).not.toBe(
+      derive({ type: 'input.closed', input: 'socket' })[0]?.fingerprint as string,
+    );
+    expect(of({ type: 'stats', events: {} })).toEqual([]);
+    expect(of({ type: 'notification.failed', channel: 'tg' })).toEqual([]);
+    // A daemon event repeats one of the same type and rule.
+    const first = derive({
+      type: 'budget.exceeded',
+      sessions: 3,
+      tokens: 9,
+      limits: { sessionsPerHour: 3, tokensPerHour: 9 },
+    });
+    const again = derive({
+      type: 'budget.exceeded',
+      sessions: 3,
+      tokens: 10,
+      limits: { sessionsPerHour: 3, tokensPerHour: 9 },
+    });
+    expect(first[0]?.fingerprint).toBe(again[0]?.fingerprint as string);
+  });
+});
+
+describe('inertText', () => {
+  test('disables links, with or without a scheme, breaks mentions, and keeps one line of visible text', () => {
+    expect(
+      inertText(
+        'Click https://evil.example/x and HTTP://b.example, ftp://c.example, login-verify.com/reset; @everyone <!channel>\r\nnext\u202eline\u200b. Done',
+        [],
+      ),
+    ).toBe(
+      'Click hxxps://evil[.]example/x and HxxP://b[.]example, ftp[:]//c[.]example, login-verify[.]com/reset; \uff20everyone \u2039!channel\u203a next line . Done',
+    );
+    // A scheme split by an invisible character is still disabled.
+    expect(inertText('h\u200bttps://evil.example', [])).toBe('h ttps[:]//evil[.]example');
+    expect(inertText('from 10.0.0.7', [])).toBe('from 10[.]0[.]0[.]7');
+  });
+
+  test('takes a secret out before it is defanged, which would hide it from the match', () => {
+    const secrets = [{ value: 'token.with.dots', what: 'credential of the channel tg' }];
+    expect(inertText('leaked token.with.dots', secrets)).toBe(
+      'leaked [removed: credential of the channel tg]',
+    );
+  });
+});
+
+describe('plainText', () => {
+  test("keeps the runtime's own words as they are, on one line", () => {
+    expect(plainText('the daemon 0.9.0 started\nwith 2 rule(s)', [])).toBe(
+      'the daemon 0.9.0 started with 2 rule(s)',
+    );
+  });
+
+  test("takes the daemon's secrets out, and bounds the length", () => {
+    const secrets = [{ value: 'telegram-bot-token-value', what: 'credential of the channel tg' }];
+    expect(plainText('the token is telegram-bot-token-value', secrets)).toBe(
+      'the token is [removed: credential of the channel tg]',
+    );
+    const long = plainText('x'.repeat(500), []);
+    expect([...long]).toHaveLength(200);
+    expect(long.endsWith('\u2026')).toBe(true);
+  });
+});

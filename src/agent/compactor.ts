@@ -1,4 +1,4 @@
-import { contextBudget } from '../context/budget.ts';
+import { type ContextBudget, contextBudget } from '../context/budget.ts';
 import {
   assembleHistory,
   bodyOf,
@@ -16,7 +16,14 @@ import { errorMessage } from '../errors.ts';
 import type { GenerateRequest, Provider, UsageInfo } from '../providers/types.ts';
 import { addUsage, emptyUsage } from '../providers/usage.ts';
 import { AbortError, abortableIterable, stallWatchdog } from './abortable.ts';
-import { type CollectedStep, collectStep } from './collect.ts';
+import {
+  answered,
+  type CollectedStep,
+  CollectStepError,
+  collectStep,
+  estimatedUsage,
+  usageEvent,
+} from './collect.ts';
 import {
   type Conversation,
   type PromptShape,
@@ -33,6 +40,12 @@ const SUMMARY_TEXT_TOKENS = 2_048;
 const DEFAULT_STALL_MS = 120_000;
 // Room assumed for the summary when sizing the kept tail before the summary exists.
 const SUMMARY_ESTIMATE_TOKENS = 2_048;
+
+// The prompt a compaction is planned to leave: what a request sends besides the history, the
+// summary and the tail kept verbatim. An estimate: the tail is cut at message boundaries, and a
+// compaction that cannot shrink the conversation leaves more.
+export const compactedEstimate = (shape: PromptShape, budget: ContextBudget): number =>
+  estimatePromptTokens([], requestOverhead(shape)) + SUMMARY_ESTIMATE_TOKENS + budget.keepRecent;
 // Chars per token used to size transcript chunks; conservative so a chunk always fits.
 const CHARS_PER_TOKEN = 3;
 
@@ -70,6 +83,12 @@ export interface CompactionOptions {
   tailFactor?: number;
   // A summary stream silent for this long is treated as failed.
   stallMs?: number;
+  // Asked before each summary request with its estimated cost, prompt and output limit: false
+  // leaves the summary to the fallback, which needs no request. Set under a token limit.
+  mayRequest?: (tokens: number) => boolean;
+  // Under a token limit: a summary request the provider answered without reporting its usage is
+  // counted at its estimated prompt and its output limit, in a usage event marked estimated.
+  estimateUnreported?: boolean;
   emit: AgentEventListener;
   signal: AbortSignal;
 }
@@ -123,8 +142,31 @@ const summarize = async (
 ): Promise<{ text: string | null; usage: UsageInfo }> => {
   let summary = previous;
   let usage = emptyUsage();
-  for (const chunk of chunks) {
+  for (const [index, chunk] of chunks.entries()) {
     const request = summaryRequest(options.provider, summary, chunk, options.instructions);
+    const prompt = estimatePromptTokens(request.messages, { system: SUMMARIZER_SYSTEM });
+    const cost = prompt + request.max_tokens;
+    const unreported = (): void => {
+      if (options.estimateUnreported !== true) return;
+      options.emit(
+        usageEvent(estimatedUsage(prompt, request.max_tokens), {
+          compaction: true,
+          estimated: true,
+        }),
+      );
+    };
+    if (options.mayRequest !== undefined && !options.mayRequest(cost)) {
+      options.emit({
+        type: 'warning',
+        message: 'the conversation was not summarized: the token limit leaves no room for it',
+      });
+      if (index === 0) return { text: null, usage };
+      // The summary of the earlier chunks was paid for and is kept; what follows it is dropped,
+      // as the fallback drops a whole span, and the summary says so.
+      const left = chunks.slice(index).reduce((sum, rest) => sum + rest.length, 0);
+      const note = `Note: the last ${left} entries of this part of the session could not be summarized under the token limit and were removed.`;
+      return { text: `${summary}\n\n${note}`, usage };
+    }
     // A step-scoped controller lets a stall cancel the HTTP request, not only stop waiting.
     const stepController = new AbortController();
     const forwardAbort = (): void => stepController.abort();
@@ -140,21 +182,21 @@ const summarize = async (
           options.signal,
         ),
       );
+    } catch (error) {
+      if (error instanceof CollectStepError && error.partial.usageSeen) {
+        options.emit(usageEvent(error.partial.usage, { compaction: true }));
+      } else if (error instanceof CollectStepError && answered(error.partial)) {
+        unreported();
+      }
+      throw error;
     } finally {
       options.signal.removeEventListener('abort', forwardAbort);
       stepController.abort();
     }
     if (step.usageSeen) {
       usage = addUsage(usage, step.usage);
-      options.emit({
-        type: 'usage',
-        input: step.usage.input,
-        output: step.usage.output,
-        cacheRead: step.usage.cache_read,
-        cacheWrite: step.usage.cache_creation,
-        compaction: true,
-      });
-    }
+      options.emit(usageEvent(step.usage, { compaction: true }));
+    } else unreported();
     if (step.errors.length > 0 || !isUsableSummary(step.text)) return { text: null, usage };
     summary = withOmittedSections(step.text.trim(), summary);
   }

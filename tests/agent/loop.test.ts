@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Conversation } from '../../src/agent/conversation.ts';
 import type { AgentEvent } from '../../src/agent/events.ts';
-import { runTurn, type TurnDependencies } from '../../src/agent/loop.ts';
+import { promptShape, runTurn, type TurnDependencies } from '../../src/agent/loop.ts';
 import { IN_PROCESS_BACKEND } from '../../src/agent/tool-broker.ts';
 import { assembleHistory, emptySummary, SUMMARY_OPEN } from '../../src/context/compaction.ts';
 import { InstructionsLoader } from '../../src/instructions/agents-loader.ts';
@@ -180,6 +180,7 @@ describe('runTurn', () => {
     expect(h.events).toContainEqual({
       type: 'error',
       message: 'the tool sandbox stopped: the worker exited',
+      code: 'sandbox.lost',
     });
   });
 
@@ -223,6 +224,27 @@ describe('runTurn', () => {
       await runTurn('more', h.deps);
       expect(reasoningIn(h.provider.calls[1]?.req.messages)).toBe(1);
       expect(reasoningIn(h.provider.calls[2]?.req.messages)).toBe(2);
+    });
+
+    test('is removed for a last step that offers fewer tools, when bound to the history', async () => {
+      const turns = () => [
+        withReasoning('r1', toolTurn([{ id: 't1', name: 'read_file', args: {} }])),
+        textTurn('report'),
+      ];
+      const narrowed = harness(turns(), {
+        maxSteps: 2,
+        tools: [fakeTool('read_file', 'read'), fakeTool('report_finding', 'read')],
+      });
+      narrowed.deps.provider.capabilities.reasoning_bound_to_history = true;
+      narrowed.deps.limits = { ...narrowed.deps.limits, lastStepTools: ['report_finding'] };
+      await runTurn('go', narrowed.deps);
+      // Sent as it was, the reasoning would be rejected: the tools before it changed.
+      expect(narrowed.provider.calls).toHaveLength(2);
+      expect(reasoningIn(narrowed.provider.calls[1]?.req.messages)).toBe(0);
+      const same = harness(turns(), { maxSteps: 2 });
+      same.deps.provider.capabilities.reasoning_bound_to_history = true;
+      await runTurn('go', same.deps);
+      expect(reasoningIn(same.provider.calls[1]?.req.messages)).toBe(1);
     });
 
     test('is removed after a mode switch when the provider binds it to the history', async () => {
@@ -286,6 +308,12 @@ describe('runTurn', () => {
     expect(result.reason).toBe('budget');
     expect(result.limit).toBe('steps');
     expect(result.message).toContain('3 steps');
+    expect(h.events.at(-1)).toEqual({
+      type: 'agent:end',
+      reason: 'budget',
+      message: 'stopped after reaching the limit of 3 steps',
+      limit: 'steps',
+    });
   });
 
   test('from finalStepAt on, the step in progress is the last, with the final step note', async () => {
@@ -325,12 +353,285 @@ describe('runTurn', () => {
     );
   });
 
+  test('with lastStepEndsAtLimit, an answer in the last step ends the turn at that limit', async () => {
+    const bySteps = harness([textTurn('report')], { maxSteps: 1 });
+    bySteps.deps.limits = { ...bySteps.deps.limits, lastStepEndsAtLimit: true };
+    expect(await runTurn('work', bySteps.deps)).toMatchObject({ reason: 'budget', limit: 'steps' });
+    const byTime = harness([textTurn('report')]);
+    byTime.deps.limits = { ...byTime.deps.limits, finalStepAt: 0, lastStepEndsAtLimit: true };
+    expect(await runTurn('work', byTime.deps)).toMatchObject({ reason: 'budget', limit: 'time' });
+    // An answer before the last step is a task done.
+    const early = harness([textTurn('done early')], { maxSteps: 5 });
+    early.deps.limits = { ...early.deps.limits, lastStepEndsAtLimit: true };
+    expect((await runTurn('work', early.deps)).reason).toBe('done');
+  });
+
+  describe('token limit', () => {
+    test('makes no request that the limit cannot hold, and ends at it', async () => {
+      const h = harness([textTurn('never sent')]);
+      h.deps.limits = { ...h.deps.limits, maxTokens: 500 };
+      const result = await runTurn('go', h.deps);
+      expect(h.provider.calls).toHaveLength(0);
+      expect(result).toMatchObject({ reason: 'budget', limit: 'tokens' });
+      expect(result.message).toBe('the token limit of 500 leaves no room for another request');
+    });
+
+    test('makes the last step of one that would leave no room for a report after it', async () => {
+      const h = harness([textTurn('report')]);
+      h.deps.limits = {
+        ...h.deps.limits,
+        maxTokens: 2_500,
+        finalStepNote: 'write your report now',
+        lastStepEndsAtLimit: true,
+      };
+      const result = await runTurn('go', h.deps);
+      expect(h.provider.calls).toHaveLength(1);
+      expect(h.provider.calls[0]?.req.max_tokens).toBe(1_000);
+      expect(JSON.stringify(h.provider.calls[0]?.req.messages.at(-1))).toContain(
+        'write your report now',
+      );
+      expect(result).toMatchObject({ reason: 'budget', limit: 'tokens' });
+      expect(result.message).toBe('stopped at the last step its token limit of 2500 left room for');
+    });
+
+    test('counts what each request spent, and stops before the one that would pass it', async () => {
+      const h = harness([
+        toolTurn([{ id: 't1', name: 'read_file', args: {} }], { input: 7_000, output: 100 }),
+        toolTurn([{ id: 't2', name: 'read_file', args: {} }]),
+        textTurn('never sent'),
+      ]);
+      // The next prompt is at least the 7,000 tokens the provider reported for the first: 9,000
+      // remain after it, enough for one more request and not for one with a last after it.
+      h.deps.limits = { ...h.deps.limits, maxTokens: 16_100, finalStepNote: 'last step' };
+      const result = await runTurn('go', h.deps);
+      // The first step fits with room for a last one; the second is that last one.
+      expect(JSON.stringify(h.provider.calls[0]?.req.messages)).not.toContain('last step');
+      expect(JSON.stringify(h.provider.calls[1]?.req.messages.at(-1))).toContain('last step');
+      expect(h.provider.calls).toHaveLength(2);
+      expect(result).toMatchObject({ reason: 'budget', limit: 'tokens' });
+    });
+
+    test('gives the last step it sets what remains, and an answer cut there ends at it', async () => {
+      const cut: StreamEvent[] = [
+        { kind: 'start', message_id: 'm' },
+        { kind: 'text_delta', text: 'partial report' },
+        { kind: 'stop', reason: 'max_tokens' },
+      ];
+      const h = harness([cut]);
+      h.deps.limits = { ...h.deps.limits, maxOutputTokens: 8_000, maxTokens: 12_000 };
+      const result = await runTurn('go', h.deps);
+      // More than a report of 4,096 tokens: the room left, for a model that reasons first.
+      const sent = h.provider.calls[0]?.req.max_tokens ?? 0;
+      expect(sent).toBeGreaterThan(4_096);
+      expect(sent).toBeLessThanOrEqual(8_000);
+      expect(result).toMatchObject({ reason: 'budget', limit: 'tokens' });
+    });
+
+    test('counts a request the provider reports no usage of at its estimate and output limit', async () => {
+      const silent = (turn: StreamEvent[]): StreamEvent[] =>
+        turn.filter((event) => event.kind !== 'usage');
+      // A model that keeps calling tools: only the limit can end the turn before the script does.
+      const h = harness(
+        Array.from({ length: 10 }, (_, i) =>
+          silent(toolTurn([{ id: `t${i}`, name: 'read_file', args: {} }])),
+        ),
+      );
+      h.deps.limits = { ...h.deps.limits, maxTokens: 6_000 };
+      const result = await runTurn('go', h.deps);
+      // Each request counts at least its output limit of 1,000, so a few fill the 6,000.
+      expect(h.provider.calls.length).toBeLessThanOrEqual(5);
+      expect(result).toMatchObject({ reason: 'budget', limit: 'tokens' });
+      const warnings = h.events.filter(
+        (event) => event.type === 'warning' && event.message.includes('reported no token usage'),
+      );
+      expect(warnings).toHaveLength(1);
+    });
+
+    test('reports what it counts for a request without usage, as an estimate, and only under a limit', async () => {
+      const silent = textTurn('done').filter((event) => event.kind !== 'usage');
+      const limited = harness([silent]);
+      limited.deps.limits = { ...limited.deps.limits, maxTokens: 50_000 };
+      await runTurn('go', limited.deps);
+      const usage = limited.events.filter((event) => event.type === 'usage');
+      expect(usage).toEqual([expect.objectContaining({ estimated: true, output: 1_000 })]);
+      // Without a limit, nothing is counted, and nothing that is not reported is shown.
+      const free = harness([textTurn('done').filter((event) => event.kind !== 'usage')]);
+      await runTurn('go', free.deps);
+      expect(free.events.some((event) => event.type === 'usage')).toBe(false);
+    });
+
+    test('counts a request that failed after the provider began to answer, not one before', async () => {
+      const failing = (began: boolean) => {
+        const h = harness([]);
+        h.deps.limits = { ...h.deps.limits, maxTokens: 50_000 };
+        h.deps.provider = {
+          ...h.deps.provider,
+          async *generate() {
+            if (began) yield { kind: 'start', message_id: 'm' };
+            throw new Error('connection reset');
+          },
+        };
+        return h;
+      };
+      const after = failing(true);
+      await runTurn('go', after.deps);
+      expect(after.events.filter((event) => event.type === 'usage')).toEqual([
+        expect.objectContaining({ estimated: true }),
+      ]);
+      const before = failing(false);
+      await runTurn('go', before.deps);
+      expect(before.events.some((event) => event.type === 'usage')).toBe(false);
+    });
+
+    test('measures a last step by the prompt it sends, whose tools are fewer', async () => {
+      // A tool whose schema alone would not leave the last step room to answer.
+      const large: Tool = {
+        ...fakeTool('bash', 'exec'),
+        description: 'x'.repeat(40_000),
+      };
+      const h = harness([textTurn('report')], {
+        maxSteps: 1,
+        tools: [large, fakeTool('report_finding', 'read')],
+      });
+      h.deps.limits = { ...h.deps.limits, maxTokens: 4_000, lastStepTools: ['report_finding'] };
+      await runTurn('go', h.deps);
+      expect(h.provider.calls).toHaveLength(1);
+      expect(h.provider.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual(['report_finding']);
+    });
+
+    test('a prompt with fewer tools is measured apart from the one with every tool', () => {
+      const h = harness([]);
+      const all = promptShape(h.deps);
+      const fewer = promptShape(h.deps, new Set(['read_file']));
+      expect(fewer.tools.map((tool) => tool.name)).toEqual(['read_file']);
+      expect(fewer.key).not.toBe(all.key);
+    });
+
+    test('gives a step the room that leaves a last request after it, not the whole output limit', async () => {
+      const h = harness([toolTurn([{ id: 't1', name: 'read_file', args: {} }]), textTurn('done')]);
+      h.deps.limits = {
+        ...h.deps.limits,
+        maxOutputTokens: 16_000,
+        maxTokens: 30_000,
+        finalStepNote: 'last step',
+      };
+      const result = await runTurn('go', h.deps);
+      // Twice the output limit and a report would not fit in 30,000; half of what remains does.
+      const first = h.provider.calls[0]?.req.max_tokens ?? 0;
+      expect(first).toBeGreaterThanOrEqual(8_192);
+      expect(first).toBeLessThan(16_000);
+      expect(JSON.stringify(h.provider.calls[0]?.req.messages)).not.toContain('last step');
+      expect(h.provider.calls).toHaveLength(2);
+      expect(result.reason).toBe('done');
+    });
+
+    test('makes the step the last when that room falls below the floor', async () => {
+      const h = harness([textTurn('report')]);
+      h.deps.limits = {
+        ...h.deps.limits,
+        maxOutputTokens: 16_000,
+        maxTokens: 20_000,
+        finalStepNote: 'last step',
+        lastStepEndsAtLimit: true,
+      };
+      const result = await runTurn('go', h.deps);
+      expect(JSON.stringify(h.provider.calls[0]?.req.messages.at(-1))).toContain('last step');
+      // The last step takes what remains, which the output limit bounds here.
+      expect(h.provider.calls[0]?.req.max_tokens).toBe(16_000);
+      expect(result).toMatchObject({ reason: 'budget', limit: 'tokens' });
+    });
+
+    test('ends at the token limit an answer cut by the room that limit gave it', async () => {
+      const cut: StreamEvent[] = [
+        { kind: 'start', message_id: 'm' },
+        { kind: 'text_delta', text: 'a long answer' },
+        { kind: 'stop', reason: 'max_tokens' },
+      ];
+      const h = harness([cut]);
+      h.deps.limits = { ...h.deps.limits, maxOutputTokens: 16_000, maxTokens: 30_000 };
+      const result = await runTurn('go', h.deps);
+      expect(result).toMatchObject({ reason: 'budget', limit: 'tokens' });
+      expect(result.message).toBe('the response reached the room the token limit of 30000 left it');
+      // An answer cut at the output limit itself is the output limit's.
+      const plain = harness([cut]);
+      plain.deps.limits = { ...plain.deps.limits, maxOutputTokens: 16_000, maxTokens: 500_000 };
+      expect(await runTurn('go', plain.deps)).toMatchObject({ reason: 'budget', limit: 'output' });
+    });
+
+    test('holds the answer of a last step set by the step limit to what remains', async () => {
+      const h = harness([textTurn('report')], { maxSteps: 1 });
+      h.deps.limits = { ...h.deps.limits, maxOutputTokens: 4_000, maxTokens: 3_000 };
+      await runTurn('go', h.deps);
+      // Below the output limit of 4,000: the prompt and the answer fit in the 3,000 of the turn.
+      const sent = h.provider.calls[0]?.req.max_tokens ?? 0;
+      expect(sent).toBeLessThan(3_000);
+      expect(sent).toBeGreaterThan(2_500);
+    });
+  });
+
+  test('with lastStepTools, the last step offers and runs only those tools', async () => {
+    let bashRuns = 0;
+    const h = harness(
+      [
+        toolTurn([
+          { id: 't1', name: 'bash', args: {} },
+          { id: 't2', name: 'report_finding', args: {} },
+        ]),
+      ],
+      {
+        maxSteps: 1,
+        tools: [
+          fakeTool('bash', 'exec', async () => {
+            bashRuns += 1;
+            return { content: 'ran', isError: false };
+          }),
+          fakeTool('report_finding', 'read'),
+        ],
+      },
+    );
+    h.deps.limits = { ...h.deps.limits, lastStepTools: ['report_finding'] };
+    await runTurn('work', h.deps);
+    expect(h.provider.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual(['report_finding']);
+    expect(bashRuns).toBe(0);
+    const ends = h.events.filter((event) => event.type === 'tool:end');
+    expect(ends.map((event) => [event.name, event.isError])).toEqual([
+      ['bash', true],
+      ['report_finding', false],
+    ]);
+  });
+
+  test('counts and reports the usage of a request that failed part-way', async () => {
+    const h = harness([]);
+    h.deps.provider = {
+      ...h.deps.provider,
+      async *generate() {
+        yield { kind: 'start', message_id: 'm' };
+        yield {
+          kind: 'usage',
+          usage: { input: 900, output: 12, cache_read: 300, cache_creation: 0 },
+        };
+        throw new Error('connection reset');
+      },
+    };
+    const result = await runTurn('go', h.deps);
+    expect(result.reason).toBe('error');
+    expect(result.usage).toMatchObject({ input: 900, output: 12, cache_read: 300 });
+    expect(h.events).toContainEqual({
+      type: 'usage',
+      input: 900,
+      output: 12,
+      cacheRead: 300,
+      cacheWrite: 0,
+    });
+  });
+
   test('a last step set by the time ends the turn normally when the model answers', async () => {
     const h = harness([textTurn('report')]);
     h.deps.limits = { ...h.deps.limits, finalStepAt: 0 };
     const result = await runTurn('work', h.deps);
     expect(result.reason).toBe('done');
     expect(result.limit).toBeUndefined();
+    expect(h.events.at(-1)).toEqual({ type: 'agent:end', reason: 'done' });
   });
 
   test('a provider error ends the turn and leaves a valid history', async () => {
@@ -398,6 +699,24 @@ describe('runTurn', () => {
       role: 'assistant',
       content: [{ type: 'text', text: 'partial' }],
     });
+  });
+
+  test('a repeated last step carries its note once', async () => {
+    const failed: StreamEvent[] = [
+      { kind: 'start', message_id: 'm' },
+      { kind: 'error', code: 'openrouter.stream_error', message: 'upstream', retryable: true },
+    ];
+    const h = harness([failed, textTurn('report')], { maxSteps: 1 });
+    h.deps.limits = { ...h.deps.limits, finalStepNote: 'write your report now' };
+    await runTurn('go', h.deps);
+    const sent = JSON.stringify(h.provider.calls[1]?.req.messages);
+    expect(sent.split('write your report now')).toHaveLength(2);
+  });
+
+  test('a last step reached by the step limit as its time passes ends at the step limit', async () => {
+    const h = harness([textTurn('report')], { maxSteps: 1 });
+    h.deps.limits = { ...h.deps.limits, finalStepAt: 0, lastStepEndsAtLimit: true };
+    expect(await runTurn('go', h.deps)).toMatchObject({ reason: 'budget', limit: 'steps' });
   });
 
   test('a transient stream error before any output repeats the step', async () => {
@@ -551,6 +870,7 @@ describe('runTurn', () => {
     expect(result.reason).toBe('budget');
     expect(result.message).toContain('context window');
     expect(h.provider.calls).toHaveLength(0);
+    expect(h.events.at(-1)).toMatchObject({ type: 'agent:end', limit: 'context' });
   });
 
   test('a stalled stream cancels the provider request', async () => {
@@ -583,6 +903,7 @@ describe('runTurn', () => {
     expect(result.reason).toBe('budget');
     expect(result.limit).toBe('output');
     expect(result.message).toContain('output token limit');
+    expect(h.events.at(-1)).toMatchObject({ type: 'agent:end', limit: 'output' });
   });
 
   test('a response cut short before any output is requested again', async () => {
@@ -632,6 +953,40 @@ describe('runTurn', () => {
     const overflow = (): StreamEvent[] => {
       throw new ContextOverflowError('prompt is too long');
     };
+
+    test('under a token limit, a summary it cannot hold falls back without a request', async () => {
+      const h = harness(responder([() => textTurn('ok')]));
+      prefill(h, 10);
+      h.deps.limits = { ...h.deps.limits, maxTokens: 8_000 };
+      await runTurn('next task', h.deps);
+      expect(h.provider.calls.some((call) => call.req.system?.includes('GOAL:'))).toBe(false);
+      expect(h.events).toContainEqual(
+        expect.objectContaining({
+          type: 'warning',
+          message: 'the conversation was not summarized: the token limit leaves no room for it',
+        }),
+      );
+      expect(h.events).toContainEqual(
+        expect.objectContaining({ type: 'context:compact', strategy: 'fallback' }),
+      );
+    });
+
+    test("a summary's tokens count against the turn's limit", async () => {
+      let summaries = 0;
+      const turn = (req: { system?: string }): StreamEvent[] => {
+        if (req.system?.includes('GOAL:') !== true) return textTurn('ok');
+        summaries += 1;
+        return textTurn(SUMMARY, { input: 39_000, output: 100 });
+      };
+      const h = harness(Array.from({ length: 10 }, () => turn));
+      prefill(h, 10);
+      h.deps.limits = { ...h.deps.limits, maxTokens: 40_000 };
+      const result = await runTurn('next task', h.deps);
+      // The summary spent nearly all of it: no request of the task follows.
+      expect(summaries).toBeGreaterThan(0);
+      expect(h.provider.calls).toHaveLength(summaries);
+      expect(result).toMatchObject({ reason: 'budget', limit: 'tokens' });
+    });
 
     test('a conversation above the trigger is compacted before the request', async () => {
       const h = harness(responder([() => textTurn('ok')]));

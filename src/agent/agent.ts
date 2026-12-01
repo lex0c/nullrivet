@@ -11,8 +11,9 @@ import {
   JobRegistry,
   type JobSession,
 } from '../tools/jobs.ts';
-import type { ExecutionMode, SandboxScope } from '../tools/policy.ts';
+import type { ExecutionMode, SandboxScope, UnattendedPreset } from '../tools/policy.ts';
 import { MAX_TIMER_DELAY_MS } from '../tools/process.ts';
+import { createReportFindingTool } from '../tools/report-finding.ts';
 import type { Tool } from '../tools/types.ts';
 import { type CompactionOutcome, compactConversation } from './compactor.ts';
 import { Conversation } from './conversation.ts';
@@ -28,6 +29,7 @@ import {
 import {
   createDelegateTool,
   describeSubagentEvent,
+  FINAL_STEP_TIME_SHARE,
   REPORT_MAX_BYTES,
   type SubagentEvent,
   SubagentRegistry,
@@ -39,6 +41,11 @@ import { type AgentEngagement, IN_PROCESS_BACKEND, type ToolBackend } from './to
 export const DEFAULT_MAX_STEPS = 200;
 export const DEFAULT_STALL_MS = 120_000;
 export const MAX_TIME_LIMIT_MS = MAX_TIMER_DELAY_MS;
+
+// The last step of an unattended task. Findings are recorded only through report_finding, so the
+// note lets the model call it, in the same response as the report, since no step follows.
+export const UNATTENDED_FINAL_STEP_NOTE =
+  'This is your last step. Do not run commands or read anything more. In this response, record with report_finding each confirmed finding you have not recorded yet, and write your report from what you have found, listing what remains undone.';
 
 export interface AgentOptions {
   provider: Provider;
@@ -58,6 +65,9 @@ export interface AgentOptions {
   instructions: InstructionsLoader | null;
   effort?: ProviderEffort;
   maxSteps?: number;
+  // Tokens each task may spend, and each subagent apart; no limit when unset. See
+  // LoopLimits.maxTokens.
+  maxTokens?: number;
   // Offers the delegate tool, which starts subagents in the background. Off unless set to true:
   // their reports reach the model only through runOnBackgroundEvents or a later turn, so only a
   // caller that keeps the agent for more turns, such as the interactive session, should set it.
@@ -69,6 +79,11 @@ export interface AgentOptions {
   // Wall-clock limit of each task; when it passes, the task is stopped like an interrupt and ends
   // at a limit.
   timeLimitMs?: number;
+  // The task runs without a user, with this preset's conduct. The system prompt says so, the
+  // report_finding tool is offered, and the last step, at the step limit or near the time limit,
+  // asks for the report, since nobody can ask for it after; a task that reaches it ends at that
+  // limit, so the caller tells a task cut short from a finished one.
+  unattended?: UnattendedPreset;
   stallMs?: number;
 }
 
@@ -241,6 +256,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           stallMs: options.stallMs ?? DEFAULT_STALL_MS,
           maxSteps,
           timeLimitMs,
+          ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
           isGitRepo: isInsideGitRepo,
         });
   const delegate = subagents === null ? [] : [createDelegateTool(subagents)];
@@ -256,8 +272,10 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
       jobTools.push(...createJobTools(registry, options.backgroundJobs));
     }
   }
+  // Last, after the tools every session offers, so the request prefix of the others stays the same.
+  const findings = options.unattended === undefined ? [] : [createReportFindingTool()];
   const tools = new Map(
-    [...options.tools, ...delegate, ...jobTools].map((tool) => [tool.name, tool]),
+    [...options.tools, ...delegate, ...jobTools, ...findings].map((tool) => [tool.name, tool]),
   );
   const bootWarnings: string[] = [];
   let bootInstructions: InstructionFile[] = [];
@@ -280,6 +298,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
       ...(subagents === null ? {} : { delegation: { maxRunning: subagents.maxRunning } }),
       ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
       ...(options.engagement === undefined ? {} : { engagement: options.engagement.scope() }),
+      ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
     });
   // Rendered when the instructions are loaded, not for every request.
   let projectContextText = renderProjectContext(bootInstructions);
@@ -296,11 +315,28 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
         ? undefined
         : setTimeout(() => deadline.abort(new TimeLimitReached(timeLimitMs ?? 0)), timeLimitMs);
     const signal = deadline === null ? external : AbortSignal.any([external, deadline.signal]);
+    // Each task records its own findings, up to the tool's limit. The new tool's definition is the
+    // same, and so is the request prefix.
+    if (options.unattended !== undefined) {
+      const tool = createReportFindingTool();
+      tools.set(tool.name, tool);
+    }
     try {
       const limits: LoopLimits = {
         maxSteps,
         maxOutputTokens: contextBudget(agent.provider.capabilities).maxOutput,
         stallMs: options.stallMs ?? DEFAULT_STALL_MS,
+        ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
+        ...(options.unattended === undefined
+          ? {}
+          : {
+              finalStepNote: UNATTENDED_FINAL_STEP_NOTE,
+              lastStepEndsAtLimit: true,
+              lastStepTools: ['report_finding'],
+              ...(timeLimitMs === undefined
+                ? {}
+                : { finalStepAt: Date.now() + timeLimitMs * FINAL_STEP_TIME_SHARE }),
+            }),
       };
       return await runTurn(
         prompt,

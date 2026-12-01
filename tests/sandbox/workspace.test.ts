@@ -24,6 +24,7 @@ import {
   type ChangesEvent,
   finishWorkspace,
 } from '../../src/cli/workspace-changes.ts';
+import { processStart } from '../../src/processes.ts';
 import { type ApplyOutcome, applyChanges } from '../../src/sandbox/changeset/apply.ts';
 import { type Change, classify, GIT_NEVER_CHANGED } from '../../src/sandbox/changeset/classify.ts';
 import {
@@ -52,7 +53,6 @@ import {
 } from '../../src/sandbox/changeset/validate.ts';
 import {
   createWorkspaceDirectory,
-  processStart,
   referenceTime,
   removeLiveWorkspaceDirectories,
   removeWorkspaceDirectory,

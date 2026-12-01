@@ -10,7 +10,8 @@ file.
 - **Ephemeral.** No state is written by nullrivet itself: no database, history, logs, caches or
   configuration. The only persistent effects are the ones tools produce on purpose, and a session
   file when the user names one. The complete output of reduced tool results is the one exception:
-  it is kept in private temporary files for the duration of the run and removed when it ends.
+  it is kept in private temporary files for the duration of the run and removed when it ends,
+  or, when the process is killed, by the next run.
 - **Provider-agnostic core.** The agent speaks one canonical message and stream format; adapters
   translate it to each provider's API.
 - **Events, not callbacks into the UI.** The core publishes `AgentEvent`s. The plain output, the
@@ -26,7 +27,7 @@ file.
 
 ```
 src/
-  main.ts                  process entry: the CLI, or the sandbox worker when started as one
+  main.ts                  process entry: the CLI, the daemon, or the sandbox worker when started as one
   cli/
     host-main.ts           the CLI process: signals, stdin, exit code
     args.ts                flags, environment variables, defaults
@@ -74,6 +75,7 @@ src/
     file-walk.ts           directory listing shared by glob and grep
     process.ts             process groups, timeouts, bounded capture
     jobs.ts                background jobs: registry, events, and their three tools
+    report-finding.ts      report_finding: the findings of an unattended task
     output-files.ts        complete output of reduced results, saved in parts to temporary files
     args.ts, paths.ts, env.ts
   sandbox/
@@ -93,6 +95,19 @@ src/
     job-projection.ts      the host's view of the jobs the worker runs, fed by its facts
     worker-command.ts      how the worker is started, from source or from the binary
     protocol.ts, lines.ts  the JSON lines protocol and its line framing
+  daemon/
+    daemon-main.ts         the daemon process: signals, stdin, drain, exit code
+    config.ts              the configuration: validation, presets, paths a sandbox must not see
+    events.ts              the input's events, a rule's batches and its deduplication
+    budget.ts              the hourly budget of sessions and tokens
+    session.ts             one session: the task's process, its NDJSON, its deadline and record
+    task-env.ts            the variables a task's environment is given
+    supervisor.ts          routing, the queue, the budget, engagement windows and stopping
+    output.ts              the records, on stdout and in a file
+    socket.ts              the Unix socket events are read on, its directory and its lock
+    notifications.ts       the notifications a record makes, and their plain text
+    channels.ts            one attempt to send to a webhook, an ntfy topic or a Telegram chat
+    notifier.ts            routes, repeats, each channel's limit, queue and attempts
   instructions/
     agents-loader.ts       AGENTS.md discovery and rendering
   context/
@@ -139,7 +154,42 @@ The turn ends with one of four reasons, reported in the `agent:end` event:
 | `done` | The model answered without tool calls. |
 | `aborted` | The user interrupted the turn. |
 | `error` | A provider failure or a stream error that cannot be corrected by the model. |
-| `budget` | The step limit, the time limit, the output token limit, or the context window was reached. A time limit stops the task like an interrupt (running commands are terminated) before ending it here. |
+| `budget` | The step limit, the time limit, the token limit, the output token limit, or the context window was reached. A time limit stops the task like an interrupt (running commands are terminated) before ending it here. |
+
+### Token limit
+
+`--max-tokens` bounds what a task spends, and each subagent apart. The turn counts every usage
+event it emits, of its own requests and of its summaries, and nothing else, so what the limit holds
+is what a reader of the events adds up: prompt, cache read and written, and answer, requests that
+failed part-way included. A request the provider answered without reporting its usage is counted
+at its estimated prompt and its whole output limit, in an event marked `estimated`; one that failed
+before the provider began to answer, on an HTTP error or a refused connection, is not counted. The
+limit is a budget held on estimates and reports: a request can be counted above the estimate that
+let it start. Before each request:
+
+- The request is made when its estimated cost (the prompt's estimate and its answer's room) leaves
+  room for a last request after it: the prompt it leaves, which grows by its answer, and a report
+  of 4,096 tokens at most. Its answer gets the most that leaves that room, up to the output limit,
+  and never less than 8,192 tokens (or the output limit, when it is smaller): reserving the whole
+  output limit twice would let a limit below twice that size allow no step that works, while
+  models that reason need part of the answer's room before they answer. An answer cut at the room
+  the token limit gave it ends the turn at the token limit. The tool results of the step are not
+  known yet; the next request's check counts them.
+- When that room falls below the floor, it becomes the last step, as at the step limit: it gets the final step note and, in an
+  unattended task, only `report_finding`, whose prompt, with fewer tools, is the one measured. Its
+  answer takes what remains, up to the output limit,
+  since a model that reasons spends part of it before the report; an answer cut there ends the
+  turn at the token limit, not at the output limit.
+- When not even that fits, no request is made: the turn ends with `budget` and the limit `tokens`.
+
+The answer of a last step set by another limit is also held to what remains. A summary request is
+made only while it leaves room for a last request on the conversation it is planned to leave (the
+kept tail, the summary and what a request sends besides); otherwise it falls back to what the code
+keeps, without a request, and the summary of the chunks already made is kept. The estimate after a
+response starts from the prompt the provider reported for it, so a request the provider counted
+large is followed by one counted at least as large; a prompt with fewer tools is measured apart.
+A provider that reports no usage, as some compatible endpoints do, is told to the operator once.
+The interactive session's status shows reported usage only.
 
 ## Provider step and retries
 
@@ -404,7 +454,7 @@ only reads: the main agent is the only one that changes files or runs commands.
 - **Report.** When a run ends, the registry announces a pending event, like a job that ended. The
   runtime note holds only facts the runtime observed: id, status, a reason it chose itself when
   the run stopped early (`cancelled`, `time_limit`, `step_limit`, `context_full`, `output_limit`,
-  `provider_error`, `sandbox_lost`, `internal_error`), steps, tool errors and tokens. The title,
+  `token_limit`, `provider_error`, `sandbox_lost`, `internal_error`), steps, tool errors and tokens. The title,
   any message that came with the stop (possibly from a provider) and the report follow as fenced
   data: a model's text never gets the authority of a note. The user is shown the title and the
   same facts instead of the note (`display` of a runtime notice).

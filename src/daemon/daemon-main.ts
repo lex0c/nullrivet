@@ -1,0 +1,306 @@
+import { fstatSync } from 'node:fs';
+import { resolve } from 'node:path';
+import packageJson from '../../package.json' with { type: 'json' };
+import { errorMessage } from '../errors.ts';
+import { LineSplitter } from '../sandbox/lines.ts';
+import { hostSecrets, type Secret } from '../sandbox/redaction.ts';
+import { nullrivetCommand } from '../sandbox/worker-command.ts';
+import { type DaemonConfig, engagementChanged, exposureProblem, loadConfig } from './config.ts';
+import { type Batch, MAX_EVENT_LINE_BYTES } from './events.ts';
+import { Notifier, testChannels } from './notifier.ts';
+import { RecordOutput } from './output.ts';
+import { evidenceVerifier, startSession } from './session.ts';
+import { EventSocket } from './socket.ts';
+import { type OutputRecord, Supervisor } from './supervisor.ts';
+
+// `nullrivet --daemon <config.json> [--check | --test-notifications]`: runs a session for the
+// events read on stdin and on the configuration's socket, one NDJSON line each, and for its
+// periodic rules, as the configuration says, and notifies its channels.
+// It is a separate entry point because the CLI's handlers end the process at once on SIGTERM,
+// while the daemon drains: it stops taking events and ends its sessions by their own steps, so
+// each closes its sandbox and its evidence log.
+
+const EXIT = { drained: 0, failure: 1, usage: 2 } as const;
+// How long a drain waits for the sessions it cancelled: longer than their steps of ending.
+const DRAIN_MS = 60_000;
+// How long, after a late drain sent SIGKILL, the records of those sessions are waited for.
+const KILL_WAIT_MS = 10_000;
+// How long the notifications still waiting at the end are given to be sent.
+const NOTIFY_DRAIN_MS = 10_000;
+
+const USAGE = 'usage: nullrivet --daemon <config.json> [--check | --test-notifications]';
+
+// The secrets the daemon holds, taken out of what it sends and of the errors it tells: the
+// providers' keys, the proxy's password and the channels' credentials.
+const daemonSecrets = (config: DaemonConfig): Secret[] => [
+  ...hostSecrets(process.env),
+  ...(config.notifications?.channels ?? []).flatMap((channel) =>
+    channel.secret === undefined
+      ? []
+      : [{ value: channel.secret, what: `credential of the channel ${channel.id}` }],
+  ),
+];
+
+// Sends a test notification to every channel, and exits with 1 when one was not delivered.
+const testNotifications = async (config: DaemonConfig): Promise<number> => {
+  const notifications = config.notifications;
+  if (notifications === undefined) {
+    process.stderr.write('error: the configuration has no notification channels\n');
+    return EXIT.usage;
+  }
+  const results = await testChannels({ ...config, notifications }, daemonSecrets(config));
+  for (const { channel, error } of results) {
+    process.stdout.write(
+      `channel ${channel.id} (${channel.type}): ${error === null ? 'delivered' : `not delivered: ${error}`}\n`,
+    );
+  }
+  return results.every((result) => result.error === null) ? EXIT.drained : EXIT.failure;
+};
+
+const run = async (args: readonly string[]): Promise<number> => {
+  const [path, ...options] = args;
+  if (
+    path === undefined ||
+    path.startsWith('-') ||
+    options.length > 1 ||
+    options.some((option) => option !== '--check' && option !== '--test-notifications')
+  ) {
+    process.stderr.write(`${USAGE}\n`);
+    return EXIT.usage;
+  }
+  // Every rule runs in a preset, and every preset in a sandbox, which needs Linux; so does the check
+  // of what a sandbox would expose, which reads the mount table.
+  if (process.platform !== 'linux') {
+    process.stderr.write(
+      'error: the daemon runs on Linux only: its tasks run in sandboxes, which need Linux, where they use Bubblewrap\n',
+    );
+    return EXIT.usage;
+  }
+  // The sandboxes need an unprivileged user, and a daemon of root would hold every file of the host.
+  if (process.getuid?.() === 0) {
+    process.stderr.write(
+      'error: the daemon does not run as root; run it as a user without privileges\n',
+    );
+    return EXIT.usage;
+  }
+  const loaded = await loadConfig(resolve(path));
+  if (!loaded.ok) {
+    process.stderr.write(`error: ${loaded.error}\n`);
+    return EXIT.usage;
+  }
+  const config = loaded.value;
+  if (options.includes('--check')) {
+    process.stdout.write(
+      `the configuration ${config.path} is valid: ${config.rules.length} rule(s), ${config.notifications?.channels.length ?? 0} notification channel(s)\n`,
+    );
+    return EXIT.drained;
+  }
+  if (options.includes('--test-notifications')) return testNotifications(config);
+
+  // stdin is an input unless it is a terminal, or the /dev/null a unit gives: a character device.
+  let stdinIsInput = false;
+  try {
+    stdinIsInput = !fstatSync(0).isCharacterDevice();
+  } catch {
+    stdinIsInput = false;
+  }
+  if (
+    !stdinIsInput &&
+    config.socket === undefined &&
+    config.rules.every((rule) => rule.everyMs === undefined)
+  ) {
+    process.stderr.write(
+      'error: the daemon has no input: stdin is a terminal or /dev/null, and the configuration has no socket and no rule with every\n',
+    );
+    return EXIT.usage;
+  }
+
+  // What stops the daemon: a signal, or records it cannot write, which may fail at the first one.
+  let stopping: (why: string) => void = () => {};
+  const stopped = new Promise<string>((resolveStop) => {
+    stopping = resolveStop;
+  });
+  let outputFailed: string | null = null;
+  let socketFailed: string | null = null;
+  let output: RecordOutput;
+  try {
+    output = RecordOutput.open(config.output, (why) => {
+      outputFailed = why;
+      process.stderr.write(`error: the daemon's records cannot be written: ${why}\n`);
+      stopping('output failed');
+    });
+  } catch (error) {
+    process.stderr.write(`error: ${errorMessage(error)}\n`);
+    return EXIT.failure;
+  }
+
+  const notifications = config.notifications;
+  const notifier =
+    notifications === undefined
+      ? null
+      : new Notifier({
+          config: { ...config, notifications },
+          // A failed notification goes to the records only, never to a channel.
+          write: (record) => output.write(record),
+          secrets: daemonSecrets(config),
+        });
+  const record = (written: OutputRecord, batch?: Batch): void => {
+    output.write(written);
+    notifier?.observe(written, batch);
+  };
+
+  let socket: EventSocket | null = null;
+  const supervisor = new Supervisor({
+    config,
+    start: (batch) =>
+      startSession(batch, {
+        command: nullrivetCommand,
+        env: process.env,
+        check: async (rule) =>
+          (await engagementChanged(rule)) ?? (await exposureProblem(rule, config, process.env)),
+        verify: evidenceVerifier(nullrivetCommand, process.env),
+      }),
+    write: record,
+    ...(notifier === null ? {} : { notificationStats: () => notifier.stats() }),
+    ...(config.socket === undefined
+      ? {}
+      : { inputStats: () => ({ socket: socket?.stats() ?? null }) }),
+  });
+
+  // An event that throws must not take the rest of its chunk with it.
+  const onLine = (line: string): void => {
+    try {
+      supervisor.event(line);
+    } catch (error) {
+      process.stderr.write(`error: an event could not be handled: ${errorMessage(error)}\n`);
+    }
+  };
+  if (config.socket !== undefined) {
+    try {
+      socket = await EventSocket.open(config.socket, {
+        line: onLine,
+        invalidLine: () => supervisor.invalidLine(),
+        failed: (why) => {
+          socketFailed = why;
+          process.stderr.write(`error: the socket ${config.socket} failed: ${why}\n`);
+          stopping('socket failed');
+        },
+      });
+    } catch (error) {
+      process.stderr.write(
+        `error: the socket ${config.socket} cannot be opened: ${errorMessage(error)}\n`,
+      );
+      output.close();
+      return EXIT.failure;
+    }
+  }
+  // The inputs still open; once none is, the batches still open run, and the daemon ends once
+  // they did, unless a rule runs every so often.
+  const inputs = new Set<string>([
+    ...(stdinIsInput ? ['stdin'] : []),
+    ...(socket === null ? [] : ['socket']),
+  ]);
+  const closeInput = (name: string): void => {
+    if (!inputs.delete(name)) return;
+    record({ type: 'input.closed', input: name });
+    if (inputs.size === 0) supervisor.closeInput();
+  };
+  record({
+    type: 'daemon.started',
+    version: packageJson.version,
+    pid: process.pid,
+    config: config.path,
+    rules: config.rules.map((rule) => rule.id),
+    inputs: [...inputs],
+  });
+  if (inputs.size === 0) supervisor.closeInput();
+  const ticker = setInterval(() => {
+    supervisor.tick();
+    notifier?.tick();
+  }, 1000);
+
+  // The first signal drains; a second one ends the sessions at once.
+  let signals = 0;
+  const onSignal = (name: NodeJS.Signals): void => {
+    signals += 1;
+    if (signals === 1) {
+      stopping(`signal ${name}`);
+      return;
+    }
+    supervisor.kill();
+    process.exit(EXIT.failure);
+  };
+  for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+    process.on(name, () => onSignal(name));
+
+  if (stdinIsInput) {
+    const splitter = new LineSplitter(
+      MAX_EVENT_LINE_BYTES,
+      onLine,
+      () => supervisor.invalidLine(),
+      true,
+    );
+    const endStdin = (): void => {
+      // A last event without its line break is still an event.
+      splitter.end();
+      closeInput('stdin');
+    };
+    process.stdin.on('data', (chunk: Buffer) => splitter.push(chunk));
+    process.stdin.once('end', endStdin);
+    process.stdin.once('error', endStdin);
+  }
+
+  const outcome = await Promise.race([supervisor.idle.then(() => 'input closed'), stopped]);
+  process.stdin.destroy();
+  // The sessions are drained whatever became of the socket.
+  try {
+    socket?.close();
+  } catch (error) {
+    socketFailed = errorMessage(error);
+    process.stderr.write(
+      `error: the socket ${config.socket} could not be closed: ${socketFailed}\n`,
+    );
+  }
+  record({ type: 'daemon.stopping', reason: outcome });
+  let drainedInTime = true;
+  if (outcome !== 'input closed') {
+    const drained = supervisor.stop();
+    drainedInTime = await Promise.race([
+      drained.then(() => true),
+      new Promise<boolean>((resolveLate) => setTimeout(() => resolveLate(false), DRAIN_MS)),
+    ]);
+    if (!drainedInTime) {
+      // Their records still come once the processes are gone, which SIGKILL makes prompt.
+      supervisor.kill();
+      await Promise.race([
+        drained,
+        new Promise((resolveKilled) => setTimeout(resolveKilled, KILL_WAIT_MS)),
+      ]);
+    }
+  }
+  clearInterval(ticker);
+  const dropped = supervisor.pendingDropped();
+  if (dropped !== null) record(dropped);
+  await notifier?.drain(NOTIFY_DRAIN_MS);
+  output.write(supervisor.stats());
+  output.close();
+  return outputFailed === null && socketFailed === null && drainedInTime
+    ? EXIT.drained
+    : EXIT.failure;
+};
+
+// How long the last records may wait for stdout's reader before the daemon exits without it.
+const STDOUT_END_MS = 10_000;
+
+const code = await run(process.argv.slice(3));
+// Ends stdout before exiting, so the last records reach a slow reader, within a time: a reader
+// that takes nothing must not hold the daemon open. Records that did not reach it are records
+// lost, which the exit code says.
+const delivered = await Promise.race([
+  new Promise<boolean>((resolveEnd) => {
+    process.stdout.once('error', () => resolveEnd(false));
+    process.stdout.end((error?: Error | null) => resolveEnd(error == null));
+  }),
+  new Promise<boolean>((resolveLate) => setTimeout(() => resolveLate(false), STDOUT_END_MS)),
+]);
+process.exit(delivered ? code : 1);

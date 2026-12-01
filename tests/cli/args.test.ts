@@ -35,6 +35,20 @@ describe('--timeout', () => {
   });
 });
 
+describe('--max-tokens', () => {
+  test('takes a positive integer, from the flag before the environment', () => {
+    expect(parseCli(['--max-tokens', '50000', 'go'], {}, '/tmp').maxTokens).toBe(50_000);
+    expect(parseCli(['go'], { NULLRIVET_MAX_TOKENS: '9000' }, '/tmp').maxTokens).toBe(9_000);
+    expect(
+      parseCli(['--max-tokens', '100', 'go'], { NULLRIVET_MAX_TOKENS: '9000' }, '/tmp').maxTokens,
+    ).toBe(100);
+    expect(parseCli(['go'], {}, '/tmp').maxTokens).toBeUndefined();
+    for (const value of ['0', '-5', '1.5', 'many']) {
+      expect(() => parseCli(['--max-tokens', value, 'go'], {}, '/tmp')).toThrow(UsageError);
+    }
+  });
+});
+
 describe('--sandbox', () => {
   test('takes a known profile, from the flag before the environment', () => {
     expect(parseCli(['--sandbox', 'inspect', 'go'], {}, '/tmp').sandbox).toBe('inspect');
@@ -162,5 +176,106 @@ describe('--apply', () => {
     ]) {
       expect(() => parseCli(argv, {}, '/tmp')).toThrow('--apply needs --sandbox workspace');
     }
+  });
+});
+
+describe('--unattended', () => {
+  test('takes the mode and the profile of its preset', () => {
+    const run = (argv: string[]) => parseCli(argv, {}, '/tmp');
+    expect(run(['--unattended', 'monitor', 'go'])).toMatchObject({
+      unattended: 'monitor',
+      mode: 'readonly',
+      sandbox: 'inspect',
+    });
+    expect(run(['--unattended', 'defensive', 'go'])).toMatchObject({
+      mode: 'auto',
+      sandbox: 'inspect',
+    });
+    expect(run(['--unattended', 'offensive', '--engagement', 'e.json', 'go'])).toMatchObject({
+      mode: 'auto',
+      sandbox: 'security',
+      engagement: 'e.json',
+    });
+    expect(run(['go']).unattended).toBeUndefined();
+  });
+
+  test('refuses a flag or a variable that names another mode or profile, naming it', () => {
+    const refused = (argv: string[], env: Record<string, string> = {}) => {
+      try {
+        parseCli(argv, env, '/tmp');
+      } catch (error) {
+        if (error instanceof UsageError) return error.message;
+        throw error;
+      }
+      return 'accepted';
+    };
+    expect(refused(['--unattended', 'monitor', '--permission', 'auto', 'go'])).toBe(
+      '--unattended monitor runs with the permission readonly; --permission auto is refused',
+    );
+    expect(refused(['--unattended', 'defensive', 'go'], { NULLRIVET_SANDBOX: 'workspace' })).toBe(
+      '--unattended defensive runs with the sandbox inspect; NULLRIVET_SANDBOX=workspace is refused',
+    );
+    expect(refused(['--unattended', 'monitor', 'go'], { NULLRIVET_PERMISSION: 'auto' })).toContain(
+      'NULLRIVET_PERMISSION=auto is refused',
+    );
+    // The same values are what the preset sets.
+    expect(
+      refused([
+        '--unattended',
+        'monitor',
+        '--permission',
+        'readonly',
+        '--sandbox',
+        'inspect',
+        'go',
+      ]),
+    ).toBe('accepted');
+    expect(refused(['--unattended', 'maintenance', 'go'])).toBe(
+      "--unattended must be monitor, defensive or offensive, got 'maintenance'",
+    );
+  });
+
+  test('refuses what an unattended task must not do or keep', () => {
+    const run = (argv: string[]) => () => parseCli(argv, {}, '/tmp');
+    expect(run(['--unattended', 'defensive', '--apply', 'go'])).toThrow(
+      '--apply is refused with --unattended',
+    );
+    expect(run(['--unattended', 'monitor', '--session', 's.json', 'go'])).toThrow(
+      '--session is refused with --unattended',
+    );
+    expect(run(['--unattended', 'monitor', '--engagement', 'e.json', 'go'])).toThrow(
+      '--engagement needs --sandbox security',
+    );
+    expect(run(['--unattended', 'defensive', '--vm', 'go'])).toThrow(
+      '--vm needs --sandbox security',
+    );
+    expect(run(['--unattended', 'offensive', 'go'])).toThrow(
+      '--sandbox security needs --engagement',
+    );
+  });
+
+  test('needs the task as an argument, so that text piped on stdin is never the task', () => {
+    expect(() => parseCli(['--unattended', 'monitor'], {}, '/tmp')).toThrow(
+      '--unattended needs the task as an argument',
+    );
+    expect(() => parseCli(['--unattended', 'monitor', '  '], {}, '/tmp')).toThrow(UsageError);
+    expect(parseCli(['--unattended', 'monitor', '--help'], {}, '/tmp').help).toBe(true);
+  });
+
+  test('checks its preset only for a run, not for --help, --version or --list-models', () => {
+    const env = { NULLRIVET_PERMISSION: 'auto', NULLRIVET_SANDBOX: 'workspace' };
+    expect(parseCli(['--unattended', 'monitor', '--help'], env, '/tmp').help).toBe(true);
+    expect(parseCli(['--unattended', 'monitor', '--version'], env, '/tmp').version).toBe(true);
+    expect(() => parseCli(['--unattended', 'monitor', 'go'], env, '/tmp')).toThrow(UsageError);
+  });
+
+  test('has a time limit of 30 minutes unless one is given', () => {
+    expect(parseCli(['--unattended', 'monitor', 'go'], {}, '/tmp').timeLimitMs).toBe(1_800_000);
+    expect(
+      parseCli(['--unattended', 'monitor', '--timeout', '5m', 'go'], {}, '/tmp').timeLimitMs,
+    ).toBe(300_000);
+    expect(
+      parseCli(['--unattended', 'monitor', 'go'], { NULLRIVET_TIMEOUT: '2h' }, '/tmp').timeLimitMs,
+    ).toBe(7_200_000);
   });
 });

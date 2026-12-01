@@ -4,7 +4,6 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   realpathSync,
   statfsSync,
   statSync,
@@ -12,6 +11,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { errorMessage } from '../errors.ts';
+import { processStart } from '../processes.ts';
 import {
   chmodFd,
   close,
@@ -82,19 +82,6 @@ export const projectFilesystemError = (root: string): string | null => {
   return type === undefined
     ? null
     : `the workspace sandbox does not support a project on ${type}: ${root} is on a filesystem that other machines or processes outside this kernel can change`;
-};
-
-// The start time of a process, in clock ticks since boot, or null when it does not exist. With
-// the process id, it names one process: an id alone can be reused.
-export const processStart = (pid: number): string | null => {
-  let stat: string;
-  try {
-    stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-  } catch {
-    return null;
-  }
-  // The second field is the command name in parentheses, which can hold spaces and parentheses.
-  return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null;
 };
 
 const TMPFS = 0x01021994;

@@ -387,8 +387,53 @@ describe('sessions', () => {
     expect(cli.events.at(-1)).toMatchObject({
       type: 'error',
       message: expect.stringContaining('not a nullrivet session file'),
+      code: 'session',
     });
     expect(readFileSync(join(cwd, 'notes.json'), 'utf8')).toBe('{"keep":"me"}');
+  }, 30_000);
+
+  test('a token limit that cannot hold a request ends the task at it, without one', async () => {
+    const before = server.requests.length;
+    const cli = startCli(['--max-tokens', '300', 'hello'], { env: cliEnv(server), cwd: tempDir() });
+    expect((await cli.finished).code).toBe(3);
+    expect(cli.events.at(-1)).toMatchObject({
+      type: 'agent:end',
+      reason: 'budget',
+      limit: 'tokens',
+    });
+    expect(server.requests.length).toBe(before);
+  }, 30_000);
+
+  test('an invalid option reaches a --json reader as an event, besides stderr', async () => {
+    const cli = startCli(['--permission', 'sometimes', 'hello'], {
+      env: cliEnv(server),
+      cwd: tempDir(),
+    });
+    const { code, stderr } = await cli.finished;
+    expect(code).toBe(2);
+    expect(stderr).toContain("--permission must be auto or readonly, got 'sometimes'");
+    expect(cli.events).toEqual([
+      {
+        v: 1,
+        type: 'error',
+        message: "--permission must be auto or readonly, got 'sometimes'",
+        code: 'usage',
+      },
+    ]);
+  }, 30_000);
+
+  test('a task that cannot start names its cause, apart from the message', async () => {
+    const cwd = tempDir();
+    const { NULLRIVET_MODEL: _, ...withoutModel } = cliEnv(server);
+    const noModel = startCli(['hello'], { env: withoutModel, cwd });
+    expect((await noModel.finished).code).toBe(2);
+    expect(noModel.events.at(-1)).toMatchObject({ type: 'error', code: 'model' });
+    const noDirectory = startCli(['--cwd', join(cwd, 'missing'), 'hello'], {
+      env: cliEnv(server),
+      cwd,
+    });
+    expect((await noDirectory.finished).code).toBe(2);
+    expect(noDirectory.events.at(-1)).toMatchObject({ type: 'error', code: 'usage' });
   }, 30_000);
 });
 

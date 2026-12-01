@@ -143,6 +143,114 @@ describe('compactConversation', () => {
     expect(events.some((e) => e.type === 'warning')).toBe(true);
   });
 
+  test('falls back without a request when a summary request is not allowed', async () => {
+    const conversation = filled();
+    const provider = createMockProvider(summaries(), {
+      context_window: 16_000,
+      output_max_tokens: 4_000,
+    });
+    const costs: number[] = [];
+    const events: AgentEvent[] = [];
+    const outcome = await compactConversation({
+      provider,
+      conversation,
+      shape,
+      reason: 'auto',
+      mayRequest: (tokens) => {
+        costs.push(tokens);
+        return false;
+      },
+      emit: (e) => events.push(e),
+      signal: new AbortController().signal,
+    });
+    expect(outcome?.strategy).toBe('fallback');
+    expect(provider.calls).toHaveLength(0);
+    // The cost asked about holds the prompt and the room for the answer.
+    expect(costs[0]).toBeGreaterThan(4_000);
+    expect(events.some((e) => e.type === 'warning')).toBe(true);
+  });
+
+  test('keeps the summary of the chunks made before one that is not allowed', async () => {
+    const conversation = filled();
+    const provider = createMockProvider(summaries(), {
+      context_window: 8_000,
+      output_max_tokens: 1_000,
+    });
+    let asked = 0;
+    const outcome = await compactConversation({
+      provider,
+      conversation,
+      shape,
+      reason: 'auto',
+      mayRequest: () => {
+        asked += 1;
+        return asked === 1;
+      },
+      emit: () => undefined,
+      signal: new AbortController().signal,
+    });
+    expect(asked).toBeGreaterThan(1);
+    expect(provider.calls).toHaveLength(1);
+    expect(outcome?.strategy).toBe('llm');
+    const head = JSON.stringify(conversation.messages()[0]);
+    expect(head).toContain('fix the parser');
+    expect(head).toContain('could not be summarized under the token limit');
+  });
+
+  test('under a limit, counts a summary the provider does not report on as an estimate', async () => {
+    const silent = (text: string) => textTurn(text).filter((event) => event.kind !== 'usage');
+    const compactWith = async (estimateUnreported: boolean) => {
+      const provider = createMockProvider([silent(SUMMARY), silent(SUMMARY), silent(SUMMARY)], {
+        context_window: 16_000,
+        output_max_tokens: 4_000,
+      });
+      const events: AgentEvent[] = [];
+      await compactConversation({
+        provider,
+        conversation: filled(),
+        shape,
+        reason: 'auto',
+        ...(estimateUnreported ? { estimateUnreported: true } : {}),
+        emit: (e) => events.push(e),
+        signal: new AbortController().signal,
+      });
+      return events.filter((e) => e.type === 'usage');
+    };
+    const estimated = await compactWith(true);
+    expect(estimated.length).toBeGreaterThan(0);
+    for (const event of estimated) {
+      expect(event).toMatchObject({ compaction: true, estimated: true, output: 4_000 });
+    }
+    expect(await compactWith(false)).toEqual([]);
+  });
+
+  test('reports the usage of a summary request that failed part-way', async () => {
+    const conversation = filled();
+    const provider = createMockProvider([], { context_window: 16_000, output_max_tokens: 4_000 });
+    provider.generate = async function* () {
+      yield { kind: 'start', message_id: 'm' };
+      yield { kind: 'usage', usage: { input: 700, output: 9, cache_read: 0, cache_creation: 0 } };
+      throw new Error('connection reset');
+    };
+    const events: AgentEvent[] = [];
+    await compactConversation({
+      provider,
+      conversation,
+      shape,
+      reason: 'manual',
+      emit: (e) => events.push(e),
+      signal: new AbortController().signal,
+    });
+    expect(events).toContainEqual({
+      type: 'usage',
+      input: 700,
+      output: 9,
+      cacheRead: 0,
+      cacheWrite: 0,
+      compaction: true,
+    });
+  });
+
   test('an abort leaves the conversation unchanged', async () => {
     const conversation = filled();
     const snapshot = [...conversation.messages()];

@@ -302,7 +302,7 @@ subagent's report reaches the model later, as data.
   request, as for [background jobs](#background-jobs). The note holds only what the runtime
   observed: the id, the status (`completed`, `failed`, `cancelled` or `budget`), the reason when it
   stopped early (`cancelled`, `time_limit`, `step_limit`, `context_full`, `output_limit`,
-  `provider_error`, `sandbox_lost`, `internal_error`), the steps, tool errors and tokens. The
+  `token_limit`, `provider_error`, `sandbox_lost`, `internal_error`), the steps, tool errors and tokens. The
   title, any message that came with the stop and the report follow as data, fenced like piped
   stdin: they are text from models and services, not from the runtime. The session shows a line
   with the subagent's title and the same facts. While the session is idle, a report starts a turn
@@ -330,6 +330,47 @@ subagent's report reaches the model later, as data.
   prompt. `/clear` cancels them and drops their reports. Exiting cancels them. A turn that ends on
   its own, at a limit or `--timeout` included, leaves them running.
 - **Depth.** A subagent cannot delegate, and it has no background jobs.
+
+## report_finding
+
+Records a finding of an unattended task (`--unattended`): a fact the model confirmed that the
+people who started the task need to know. It is offered only to such a task, after every other
+tool, so the request prefix of other sessions stays the same.
+
+| Parameter | Description |
+|---|---|
+| `title` | One line, 1 to 200 characters. |
+| `severity` | `info`, `low`, `medium`, `high` or `critical`: the model's assessment. |
+| `category` | One line, 1 to 64 characters, such as `authentication` or `injection`. |
+| `summary` | What was found, where and why it matters; up to 4,096 characters. |
+| `evidence` | Up to 20 references of one line and up to 512 characters each: `file:line`, commands and what they showed, events of the input. |
+| `actionRequired` | Whether a person needs to act (default `false`). |
+| `action` | What a person needs to do, up to 1,024 characters; required when `actionRequired` is `true`, and refused otherwise, where an empty one counts as none. |
+
+- **Text.** Fields are trimmed, and a blank one is refused. A finding is read by programs that
+  print it in terminals and chats, and the model wrote it after reading material an attacker may
+  have written: control characters, invisible format characters (bidirectional overrides among
+  them) and line separators are refused, in the one-line fields entirely and in `summary` and
+  `action` but for tabs and line breaks (`\r\n` is kept as `\n`).
+
+- **Result.** `Finding <n> recorded.` The finding, as validated, goes in the result's `meta`, which
+  the model never reads back; with `--json` it is in the call's `tool:end` event. A call with an
+  invalid field is refused with `input.invalid`, naming the field, and records nothing, so the
+  model can repeat it.
+- **Limit.** 20 findings per task, counted anew for each task of an agent; past that, the call is
+  refused with `finding.limit`.
+- **The last step.** An unattended task's last step offers `report_finding` alone, and the
+  broker refuses a call to any other tool with `step.last`, recording the refusal in the evidence
+  log like any other. Its note asks for the findings not recorded yet, in the same response as the
+  report, since no step follows.
+- **References.** The references are the model's: nothing checks them, and an empty list means it
+  gave none. They are not required, since a model made to give one would write one it does not
+  have, which would read as checked.
+- **Where it runs.** On the host, whatever the sandbox: a finding is the task's output, as the
+  final reply is. Its effect is `read`, since it changes no file and runs no command, so `monitor`,
+  which runs in `readonly`, has it too. The tool knows no channel, recipient or credential: what
+  becomes of a finding is decided by the program that reads the output. With an evidence log, the
+  call is recorded like any other.
 
 ## Background jobs
 
@@ -428,8 +469,8 @@ and the end of older results, so the line survives it. The model reads the omitt
 tools, so this works in `readonly` mode too.
 
 ```
-[complete stdout (2.3MB) saved to `/tmp/nullrivet-Ab12Cd/3-bash-stdout.001.txt`; read it with read_file or search it with grep]
-[complete output (23.4MB) saved in 3 parts, `/tmp/nullrivet-Ab12Cd/4-git.001.txt` to `/tmp/nullrivet-Ab12Cd/4-git.003.txt`; read each part with read_file, or search all of them with grep (path `/tmp/nullrivet-Ab12Cd`, glob `4-git.*.txt`)]
+[complete stdout (2.3MB) saved to `/tmp/nullrivet-4113-90210-Ab12Cd/3-bash-stdout.001.txt`; read it with read_file or search it with grep]
+[complete output (23.4MB) saved in 3 parts, `/tmp/nullrivet-4113-90210-Ab12Cd/4-git.001.txt` to `/tmp/nullrivet-4113-90210-Ab12Cd/4-git.003.txt`; read each part with read_file, or search all of them with grep (path `/tmp/nullrivet-4113-90210-Ab12Cd`, glob `4-git.*.txt`)]
 ```
 
 Paths are quoted with backticks, so punctuation after them is not read as part of the path. The
@@ -442,6 +483,11 @@ the message of a failed `git` command, `report` for `delegate`.
   when nullrivet exits, including on SIGINT, SIGTERM and SIGHUP. File names hold a counter and a
   fixed label (`bash-stdout`, `bash-stderr`, `git`, `git-stderr`, `delegate`), never text from
   the model or a command.
+- **A process that is killed.** SIGKILL leaves no time to remove the directory, so it is named by
+  its process, `nullrivet-<pid>-<start>-<random>`, the process's id and start time. The next
+  nullrivet that makes its own removes, in the same temporary directory, the user's directories of
+  processes that are gone and that were left alone for a minute; the minute leaves the directory
+  of a process of another PID namespace, whose id means nothing here, to the process.
 - **Only reduced output is kept.** Output under the reduction limit is never written. Output over
   it is written while the command runs, because whether it will be reduced is known only at the
   end; when it is not (a failing `git` command, whose output is not shown, for example), its files

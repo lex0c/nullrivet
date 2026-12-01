@@ -93,3 +93,131 @@ describe('runtime notices in one-shot output', () => {
     ]);
   });
 });
+
+describe('findings in one-shot output', () => {
+  test('the plain output shows each recorded finding, cleaned for the terminal', () => {
+    const stderr: string[] = [];
+    const sink = createPlainSink({
+      stdout: () => {},
+      stderr: (text) => stderr.push(text),
+      color: false,
+    });
+    sink.event({
+      type: 'tool:end',
+      id: 'f1',
+      name: 'report_finding',
+      content: 'Finding 1 recorded.',
+      isError: false,
+      meta: {
+        finding: {
+          title: 'Brute force from 10.0.0.7\u001b[31m',
+          severity: 'high',
+          category: 'authentication',
+          summary: 'Forty failures.\nThen a login.',
+          evidence: ['auth.log:12', 'batch:3'],
+          actionRequired: true,
+          action: 'Block the address.\nRotate the password.',
+        },
+      },
+    });
+    expect(stderr).toEqual([
+      '  finding (high): Brute force from 10.0.0.7\n',
+      '    Forty failures.\n',
+      '    Then a login.\n',
+      '    action: Block the address.\n',
+      '            Rotate the password.\n',
+      '    evidence: auth.log:12\n',
+      '    evidence: batch:3\n',
+    ]);
+  });
+});
+
+describe('structured facts in one-shot output', () => {
+  test('the NDJSON output gives the cause of a notice when it has one, and no field otherwise', () => {
+    const lines: string[] = [];
+    const sink = createJsonSink((line) => lines.push(line));
+    sink.notice('error', 'no model selected', 'model');
+    sink.notice('warning', "the sandbox's network stopped: pasta exited", 'network.stopped');
+    sink.notice('info', 'the scope');
+    sink.event({ type: 'error', message: 'the tool sandbox stopped: gone', code: 'sandbox.lost' });
+    sink.event({ type: 'agent:end', reason: 'budget', message: 'out of steps', limit: 'steps' });
+    expect(lines.map((line) => JSON.parse(line))).toEqual([
+      { v: NDJSON_VERSION, type: 'error', message: 'no model selected', code: 'model' },
+      {
+        v: NDJSON_VERSION,
+        type: 'warning',
+        message: "the sandbox's network stopped: pasta exited",
+        code: 'network.stopped',
+      },
+      { v: NDJSON_VERSION, type: 'info', message: 'the scope' },
+      {
+        v: NDJSON_VERSION,
+        type: 'error',
+        message: 'the tool sandbox stopped: gone',
+        code: 'sandbox.lost',
+      },
+      {
+        v: NDJSON_VERSION,
+        type: 'agent:end',
+        reason: 'budget',
+        message: 'out of steps',
+        limit: 'steps',
+      },
+    ]);
+  });
+
+  test('the NDJSON output gives the evidence log at its opening and at its end', () => {
+    const lines: string[] = [];
+    const sink = createJsonSink((line) => lines.push(line));
+    sink.evidence({ state: 'opened', path: '/e/log.jsonl' });
+    sink.evidence({ state: 'closed', path: '/e/log.jsonl', entries: 7, hash: 'a'.repeat(64) });
+    sink.evidence({
+      state: 'closed',
+      path: '/e/log.jsonl',
+      entries: 3,
+      hash: 'b'.repeat(64),
+      failure: 'the evidence log reached its limit of 12000 bytes',
+    });
+    expect(lines.map((line) => JSON.parse(line))).toEqual([
+      { v: NDJSON_VERSION, type: 'evidence', state: 'opened', path: '/e/log.jsonl' },
+      {
+        v: NDJSON_VERSION,
+        type: 'evidence',
+        state: 'closed',
+        path: '/e/log.jsonl',
+        entries: 7,
+        hash: 'a'.repeat(64),
+      },
+      {
+        v: NDJSON_VERSION,
+        type: 'evidence',
+        state: 'closed',
+        path: '/e/log.jsonl',
+        entries: 3,
+        hash: 'b'.repeat(64),
+        failure: 'the evidence log reached its limit of 12000 bytes',
+      },
+    ]);
+  });
+
+  test('the plain output reads as before: no cause, and the evidence only in the closing notice', () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const sink = createPlainSink({
+      stdout: (text) => stdout.push(text),
+      stderr: (text) => stderr.push(text),
+      color: false,
+    });
+    sink.notice('error', 'no model selected', 'model');
+    sink.event({ type: 'error', message: 'the tool sandbox stopped: gone', code: 'sandbox.lost' });
+    sink.event({ type: 'agent:end', reason: 'budget', message: 'out of steps', limit: 'steps' });
+    sink.evidence({ state: 'opened', path: '/e/log.jsonl' });
+    sink.evidence({ state: 'closed', path: '/e/log.jsonl', entries: 7, hash: 'a'.repeat(64) });
+    expect(stdout).toEqual([]);
+    expect(stderr).toEqual([
+      'error: no model selected\n',
+      'error: the tool sandbox stopped: gone\n',
+      'stopped: out of steps\n',
+    ]);
+  });
+});

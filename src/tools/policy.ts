@@ -19,6 +19,22 @@ export const SANDBOX_PROFILE_NAMES = `${SANDBOX_PROFILES.slice(0, -1).join(', ')
 export const isSandboxProfile = (value: string): value is SandboxProfile =>
   (SANDBOX_PROFILES as readonly string[]).includes(value);
 
+// The conduct of a task run without a user (--unattended). Each preset fixes the execution mode and
+// the sandbox profile, so an unattended task never runs with more than its preset allows, and its
+// conduct beyond what they enforce is stated in the system prompt.
+export type UnattendedPreset = 'monitor' | 'defensive' | 'offensive';
+
+export const UNATTENDED_PRESETS: Readonly<
+  Record<UnattendedPreset, { mode: ExecutionMode; sandbox: SandboxProfile }>
+> = {
+  monitor: { mode: 'readonly', sandbox: 'inspect' },
+  defensive: { mode: 'auto', sandbox: 'inspect' },
+  offensive: { mode: 'auto', sandbox: 'security' },
+};
+
+export const isUnattendedPreset = (value: string): value is UnattendedPreset =>
+  Object.hasOwn(UNATTENDED_PRESETS, value);
+
 // The sandbox a session runs its tools in: the profile, and the project directory it exposes,
 // with symbolic links resolved.
 export interface SandboxScope {

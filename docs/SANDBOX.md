@@ -793,7 +793,10 @@ sees the evidence directory. Individual packets are not recorded.
 or reordered breaks the chain. The chain alone does not show that the file was not rewritten whole
 with its hashes worked out again; compared with the final hash the operator is given at the end of
 the session, kept apart from the log, it shows nothing changed since. It is not a proof of
-authenticity, which would need a signature or a record kept by someone else.
+authenticity, which would need a signature or a record kept by someone else. With `--json`, the
+log's path is given in an `evidence` event as soon as it is opened, before the sandbox runs
+anything, so that a process killed later still names it; the final hash comes in another when the
+log is closed.
 
 **The directory.** It is opened one component at a time without following a link, the last made with
 0700 when missing; one that exists must be the user's, not writable by group or others, and its real

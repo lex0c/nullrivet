@@ -195,9 +195,9 @@ describe.if(linux)('the copies of outputs', () => {
   // A root as the sandbox's would be, with a part in its /tmp as the output code names it.
   const sandboxRoot = (parts: Record<string, string>) => {
     const root = scratch();
-    mkdirSync(join(root, 'tmp', 'nullrivet-AbCdEf'), { recursive: true });
+    mkdirSync(join(root, 'tmp', 'nullrivet-7-4242-AbCdEf'), { recursive: true });
     for (const [name, content] of Object.entries(parts)) {
-      writeFileSync(join(root, 'tmp', 'nullrivet-AbCdEf', name), content);
+      writeFileSync(join(root, 'tmp', 'nullrivet-7-4242-AbCdEf', name), content);
     }
     return { root, fd: openSync(root, constants.O_RDONLY | constants.O_DIRECTORY) };
   };
@@ -207,7 +207,7 @@ describe.if(linux)('the copies of outputs', () => {
     receivedSha256: sha256(content),
     savedBytes: content.length,
     savedSha256: sha256(content),
-    parts: [`/tmp/nullrivet-AbCdEf/${name}`],
+    parts: [`/tmp/nullrivet-7-4242-AbCdEf/${name}`],
   });
 
   test('share the copies limit at once: two that would pass it together do not both pass', async () => {
@@ -232,7 +232,7 @@ describe.if(linux)('the copies of outputs', () => {
     const { root, fd } = sandboxRoot({ '1-bash-stdout.001.txt': 'x'.repeat(1024) });
     const store = open(join(scratch(), 'evidence'));
     if ('error' in store) throw new Error(store.error);
-    const part = join(root, 'tmp', 'nullrivet-AbCdEf', '1-bash-stdout.001.txt');
+    const part = join(root, 'tmp', 'nullrivet-7-4242-AbCdEf', '1-bash-stdout.001.txt');
     // The part grows past its size as soon as its copy is made: the sandbox's own doing.
     const growing = {
       ...store,
@@ -270,7 +270,7 @@ describe.if(linux)('the copies of outputs', () => {
     expect(record).toMatchObject({ preservation: 'omitted', matchesSaved: null });
     expect(problem).toBeNull();
     expect(fatal).toStartWith(
-      'the copy of /tmp/nullrivet-AbCdEf/1-bash-stdout.001.txt cannot be written',
+      'the copy of /tmp/nullrivet-7-4242-AbCdEf/1-bash-stdout.001.txt cannot be written',
     );
     closeSync(fd);
   });

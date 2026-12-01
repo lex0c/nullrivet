@@ -40,6 +40,7 @@ import { ScopeProxy } from '../../src/sandbox/network/proxy.ts';
 import type { ProxyFactory } from '../../src/sandbox/network/proxy-process.ts';
 import { parseNetwork } from '../../src/sandbox/network/ruleset.ts';
 import {
+  type EvidenceFact,
   type SecurityOptions,
   SecuritySession,
   verifyLauncher,
@@ -147,6 +148,8 @@ const launchOptions = async (): Promise<SecurityOptions['launch'] & LaunchOption
 interface Started {
   session: SecuritySession;
   notices: string[];
+  // The causes the notices gave, in order.
+  codes: string[];
   run: (name: string, input: Record<string, unknown>) => Promise<string>;
 }
 
@@ -156,12 +159,16 @@ const start = async (
 ): Promise<Started> => {
   const launch = await launchOptions();
   const notices: string[] = [];
+  const codes: string[] = [];
   const started = await SecuritySession.start({
     host: launch.host,
     launch,
     env: process.env,
     engagementPath: engagementFile(engagement),
-    notice: (level, text) => notices.push(`${level}: ${text}`),
+    notice: (level, text, code) => {
+      notices.push(`${level}: ${text}`);
+      if (code !== undefined) codes.push(code);
+    },
     address: ADDRESS,
     ...overrides,
   });
@@ -178,7 +185,7 @@ const start = async (
   });
   const run = async (name: string, input: Record<string, unknown>) =>
     (await executeToolCall({ id: name, name, input }, context())).content;
-  return { session: started, notices, run };
+  return { session: started, notices, codes, run };
 };
 
 const ruleset = async (session: SecuritySession): Promise<string> => {
@@ -325,7 +332,7 @@ describe.if(linux && runs)('a sandbox of the security profile', () => {
   test('ends its window: commands running cancelled, jobs stopped, network closed, reading on', async () => {
     const ok = await listening();
     const window = endingIn(3);
-    const { session, notices, run } = await start({
+    const { session, notices, codes, run } = await start({
       scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] },
       window,
     });
@@ -348,6 +355,7 @@ describe.if(linux && runs)('a sandbox of the security profile', () => {
     }
     expect(await run('bash_jobs', {})).not.toContain('running');
     expect(notices.join('\n')).toContain(`info: The engagement window ended at ${window.until}`);
+    expect(codes).toEqual(['window.ended']);
     // What the operator and the model read of the scope says none of it is in force.
     expect(session.scope().at(-1)).toBe(
       `None of it is in force: the engagement window ended at ${window.until}.`,
@@ -1063,10 +1071,16 @@ describe.if(linux && runs)('the evidence log of a security sandbox', () => {
   test('records the session whole: each call, its outputs as the worker hashed them, and its jobs', async () => {
     const ok = await listening();
     const dir = evidenceDir();
-    const { session, run, notices } = await start({
-      scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] },
-      evidence: { dir },
-    });
+    const facts: EvidenceFact[] = [];
+    const { session, run, notices } = await start(
+      {
+        scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] },
+        evidence: { dir },
+      },
+      { onEvidence: (fact) => facts.push(fact) },
+    );
+    // Told before the session runs anything, so that a session killed later still names its log.
+    expect(facts).toEqual([{ state: 'opened', path: expect.any(String) }]);
     await run('bash', { command: 'echo hi' });
     // A refresh, which names the scope it replaced by the hash the start gave it.
     expect(await session.refresh()).toEqual({ changes: [] });
@@ -1083,6 +1097,10 @@ describe.if(linux && runs)('the evidence log of a security sandbox', () => {
     const finalHash = finalHashOf([session.evidenceOutcome()?.text ?? '']);
     void notices;
     expect(verifyEvidence(path, finalHash)).toMatchObject({ status: 'complete', reasons: [] });
+    expect(facts).toEqual([
+      { state: 'opened', path },
+      { state: 'closed', path, entries: entries.length, hash: finalHash },
+    ]);
     expect(entries[0]?.type).toBe('session.started');
     expect(entries.at(-1)?.type).toBe('session.ended');
     expect(entries.find((entry) => entry.type === 'scope.refreshed')).toMatchObject({
@@ -1195,12 +1213,13 @@ describe.if(linux && runs)('the evidence log of a security sandbox', () => {
 
   test('closes the network and refuses commands once the log cannot be written', async () => {
     const ok = await listening();
-    const { session, run, notices } = await start(
+    const facts: EvidenceFact[] = [];
+    const { session, run, notices, codes } = await start(
       {
         scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] },
         evidence: { dir: evidenceDir() },
       },
-      { evidenceMaxBytes: 12_000 },
+      { evidenceMaxBytes: 12_000, onEvidence: (fact) => facts.push(fact) },
     );
     let refused = '';
     for (let attempt = 0; attempt < 20 && refused === ''; attempt += 1) {
@@ -1213,6 +1232,7 @@ describe.if(linux && runs)('the evidence log of a security sandbox', () => {
     expect(notices.join('\n')).toContain(
       'warning: The evidence log cannot be written, so the network is closed and commands are refused: the evidence log reached its limit of 12000 bytes',
     );
+    expect(codes).toContain('evidence.failed');
     await Bun.sleep(1_500);
     expect(session.scope().at(-1)).toBe(
       "None of it is in force: the sandbox's network stopped: the evidence log cannot be written.",
@@ -1220,6 +1240,42 @@ describe.if(linux && runs)('the evidence log of a security sandbox', () => {
     expect(await run('read_file', { path: join(project, 'notes.txt') })).toStartWith(
       'error [evidence.failed]',
     );
+    await session.close();
+    expect(facts.at(-1)).toMatchObject({
+      state: 'closed',
+      failure: 'the evidence log reached its limit of 12000 bytes',
+    });
+  }, 60_000);
+
+  test('tells the end of the log of a start that failed once the log was opened', async () => {
+    const ok = await listening();
+    const nft = join(scratch, 'failing-nft');
+    writeFileSync(nft, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const launch = await launchOptions();
+    const facts: EvidenceFact[] = [];
+    const result = await SecuritySession.start({
+      host: launch.host,
+      launch,
+      env: process.env,
+      notice: () => undefined,
+      address: ADDRESS,
+      engagementPath: engagementFile({
+        scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] },
+        evidence: { dir: evidenceDir() },
+      }),
+      tools: { ...(networkTools() as NetworkTools), nft },
+      onEvidence: (fact) => facts.push(fact),
+    });
+    expect('error' in result).toBe(true);
+    const path = facts[0]?.path as string;
+    expect(facts).toEqual([
+      { state: 'opened', path },
+      { state: 'closed', path, entries: expect.any(Number), hash: expect.any(String) },
+    ]);
+    const lines = readFileSync(path, 'utf8')
+      .split('\n')
+      .filter((line) => line !== '');
+    expect((facts[1] as { entries: number }).entries).toBe(lines.length);
   }, 60_000);
 });
 
@@ -1957,7 +2013,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
     }
 
     if (started !== null) {
-      const { session, run, notices } = started;
+      const { session, run, notices, codes } = started;
       const sandbox = session.pid;
       const after = await run('bash', { command: reach(4) });
       if (LOSES_THE_SANDBOX.includes(fault.part)) {
@@ -1983,6 +2039,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
           ? "the sandbox's network stopped: the tool sandbox stopped ("
           : "the sandbox's network stopped",
       );
+      expect(codes).toContain('network.stopped');
       await session.close();
       const log = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
       expect(verifyEvidence(join(dir, log)).status).toBe('complete');

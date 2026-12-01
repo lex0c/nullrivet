@@ -5,22 +5,43 @@ import {
   formatChanges,
   type Paint,
 } from '../sandbox/changeset/summary.ts';
+import type { EvidenceFact, SecurityNoticeCode } from '../sandbox/security.ts';
 import { terminalText } from '../sanitize/display.ts';
 import { readFileDiff } from '../tools/line-diff.ts';
+import type { Finding } from '../tools/report-finding.ts';
 import { errorSummary, toolSubject } from '../tui/tool-labels.ts';
 import type { ChangesEvent } from './workspace-changes.ts';
+
+// The cause of a notice, for a consumer that acts on it without reading the message: why the task
+// did not start, and what became of a security sandbox's network, window and evidence log.
+export type NoticeCode =
+  | 'usage'
+  | 'model'
+  | 'session'
+  | 'sandbox.start'
+  | 'aborted'
+  | SecurityNoticeCode;
 
 export interface OutputSink {
   event(event: AgentEvent): void;
   // Diagnostics produced outside a turn, such as model resolution warnings, and facts the
   // operator is told, such as the scope of an engagement.
-  notice(level: 'info' | 'warning' | 'error', message: string): void;
+  notice(level: 'info' | 'warning' | 'error', message: string, code?: NoticeCode): void;
   // What a workspace sandbox changed, and what became of it.
   changes(event: ChangesEvent): void;
+  // The evidence log of a security sandbox: its path once it is opened, and its end.
+  evidence(fact: EvidenceFact): void;
   finish(): void;
 }
 
 export const NDJSON_VERSION = 1;
+
+// The finding in the meta of a report_finding result, as the tool validated it; null for any other
+// result.
+const recordedFinding = (meta: Record<string, unknown> | undefined): Finding | null => {
+  const finding = meta?.finding;
+  return typeof finding === 'object' && finding !== null ? (finding as Finding) : null;
+};
 
 // stdout carries only NDJSON so it can be piped into another program; every line is one event.
 // The diff of an edit or write holds lines of the file, among them lines the model never read,
@@ -40,8 +61,17 @@ export const createJsonSink = (write: (line: string) => void): OutputSink => ({
   event(event) {
     write(`${JSON.stringify({ v: NDJSON_VERSION, ...withoutDiffLines(event) })}\n`);
   },
-  notice(level, message) {
-    write(`${JSON.stringify({ v: NDJSON_VERSION, type: level, message })}\n`);
+  notice(level, message, code) {
+    const line = {
+      v: NDJSON_VERSION,
+      type: level,
+      message,
+      ...(code === undefined ? {} : { code }),
+    };
+    write(`${JSON.stringify(line)}\n`);
+  },
+  evidence(fact) {
+    write(`${JSON.stringify({ v: NDJSON_VERSION, type: 'evidence', ...fact })}\n`);
   },
   changes(event) {
     // Counts only, as for tool diffs.
@@ -99,6 +129,21 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
         case 'tool:end': {
           if (event.isError) {
             diagnostic(red(`  ✗ ${errorSummary(event.content, 200)}`));
+            return;
+          }
+          // A recorded finding is the task's output, which the reply does not repeat.
+          const finding = recordedFinding(event.meta);
+          if (finding !== null) {
+            diagnostic(yellow(`  finding (${finding.severity}): ${terminalText(finding.title)}`));
+            for (const line of terminalText(finding.summary).split('\n')) diagnostic(`    ${line}`);
+            if (finding.action !== undefined) {
+              const [first = '', ...rest] = terminalText(finding.action).split('\n');
+              diagnostic(yellow(`    action: ${first}`));
+              for (const line of rest) diagnostic(yellow(`            ${line}`));
+            }
+            for (const reference of finding.evidence) {
+              diagnostic(grey(`    evidence: ${terminalText(reference)}`));
+            }
             return;
           }
           const diff = readFileDiff(event.meta);
@@ -171,6 +216,8 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
           return;
       }
     },
+    // The end of the log reaches the operator as a notice, with its final hash.
+    evidence() {},
     finish() {
       closeLine();
     },

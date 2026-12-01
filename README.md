@@ -107,10 +107,12 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--vm-kernel <file>` | With `--vm`: the guest's kernel, whose modules must be installed; the host's own otherwise. |
 | `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |
 | `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. The interactive session uses `/apply` instead. |
+| `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor`, `defensive` or `offensive`. See [Unattended tasks](#unattended-tasks). |
 | `-C, --cwd <dir>` | Starting directory for relative paths, commands and `AGENTS.md` lookup. It does not restrict file access. |
 | `--json` | Emit agent events as NDJSON on stdout. |
 | `--no-agents` | Do not load `AGENTS.md` files. |
 | `--max-steps <n>` | Maximum number of model requests for the task, and for each subagent (default 200). |
+| `--max-tokens <n>` | Tokens the task may spend, and each subagent apart: prompt, cache and answer of every request, summaries and requests that failed part-way included, as the `usage` events report them. No request starts unless its estimate fits, with room for a last one that writes the report. A budget held on estimates and reports, not a ceiling the provider guarantees: a request can be counted above its estimate. No limit by default. |
 | `--timeout <time>` | Time limit for the task, and for each subagent from when it starts running: `90s`, `30m`, `2h`, or seconds without a unit, at most `596h`. Exit code 3 when reached. By default, no limit for the task and 30 minutes for each subagent. |
 | `--session <file>` | Save the conversation to this file and continue it if the file already holds one. See [Sessions](#sessions). |
 | `--context-window <n>` | Override the model's context window, in tokens. |
@@ -138,6 +140,7 @@ Flags take precedence over environment variables, which take precedence over the
 | `NULLRIVET_PERMISSION` | Default execution mode. |
 | `NULLRIVET_SANDBOX` | Default sandbox profile. |
 | `NULLRIVET_MAX_STEPS` | Default step limit, per task and per subagent. |
+| `NULLRIVET_MAX_TOKENS` | Default token limit, per task and per subagent. |
 | `NULLRIVET_TIMEOUT` | Default time limit per task and per subagent (without it, 30 minutes per subagent). |
 | `NULLRIVET_<FAMILY>_BASE_URL` | Endpoint of a provider family, e.g. `NULLRIVET_OPENAI_BASE_URL`. |
 
@@ -171,7 +174,7 @@ the Bun runtime reads when nullrivet starts:
 | `0` | The task finished. |
 | `1` | The task failed (provider error, unrecoverable stream error). |
 | `2` | Invalid usage or configuration (bad flag, unknown model, missing credentials). |
-| `3` | A limit was reached: step limit, time limit, output limit, or the conversation no longer fits the context window. |
+| `3` | A limit was reached: step limit, time limit, token limit, output limit, or the conversation no longer fits the context window. |
 | `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied (a conflict with a change made on the host during the task, a refusal, or changes that could not be read); the project holds those reported as applied. |
 | `5` | With `--sandbox workspace --apply`: applying the changes stopped part-way, on a failure or on a change made on the host during the application itself; the project holds those reported as applied. |
 | `130` | Interrupted. |
@@ -243,7 +246,8 @@ from it can still be used. Details: [docs/MODELS.md](docs/MODELS.md).
 | `auto` (default) | `read_file`, `glob`, `grep`, `git`, `edit_file`, `write_file`, `bash`, `bash_background`, `bash_jobs`, `bash_kill`, `delegate` | None beyond operating system permissions. |
 | `readonly` | `read_file`, `glob`, `grep`, `git`, `delegate` | The other tools are neither offered nor executed, even if the model calls them. |
 
-`delegate` is offered only in the interactive session. Subagents always run in `readonly`, in both
+`delegate` is offered only in the interactive session, and `report_finding` only to
+[unattended tasks](#unattended-tasks), in both modes. Subagents always run in `readonly`, in both
 modes: only the main agent changes files or runs commands.
 
 `auto` is **not a sandbox**: commands run with your privileges, and anything the agent reads (files,
@@ -345,6 +349,62 @@ nullrivet --verify-evidence ./evidence/<utc>-<pid>.jsonl --expected-hash <final-
 The engagement file's fields and validation, and the evidence log's format and what it records, are
 in [docs/SANDBOX.md](docs/SANDBOX.md).
 
+### Unattended tasks
+
+`--unattended <preset>` runs a task that nobody watches, started by a script, a timer or another
+program. The preset fixes the execution mode and the sandbox profile:
+
+| Preset | Mode | Sandbox | Conduct asked of the model |
+|---|---|---|---|
+| `monitor` | `readonly` | `inspect` | Classify what the attached material shows and report what needs attention. |
+| `defensive` | `auto` | `inspect` | Investigate with local commands, without changing evidence or applying fixes. |
+| `offensive` | `auto` | `security` | Validate findings against the engagement's targets only, by methods that do not harm them. |
+
+```sh
+journalctl -u ssh --since "1 hour ago" -o cat | nullrivet --json --unattended monitor "Classify the authentication events in the attached log"
+nullrivet --json --unattended offensive --engagement lab.json "Re-validate the findings in findings.md"
+```
+
+- `--permission`, `--sandbox`, `NULLRIVET_PERMISSION` or `NULLRIVET_SANDBOX` naming another mode or
+  profile are refused, not overridden, and so are `--apply` and `--session`. `offensive` needs an
+  engagement file with a `window`: a task nobody watches is authorized only within one.
+- The task is the argument, which is required; text piped on stdin is sent after it as data. An
+  unattended task often reads material that anyone could have written, such as a log line, and it
+  must never become the task. Piped stdin is read to its end before the task starts, so a program
+  that starts the task with stdin left open and nothing to send closes it (`< /dev/null`).
+- Without `--timeout`, the task gets 30 minutes, and `--max-tokens` bounds what it spends. Its last
+  step, at the step limit, once four fifths of its time have passed, or when the token limit would
+  leave no room for another, asks for the report and for the findings not recorded yet: it offers
+  `report_finding` alone, and any other call is refused without running. A task that
+  reaches that step ends at its limit, with exit code 3, even when the model answers in it: it was
+  cut short, and its caller can tell.
+- The system prompt says that nobody can answer or confirm, and gives the preset's conduct. That
+  conduct is asked, not enforced: what is enforced is the mode and the sandbox. With `offensive`,
+  the scope, the rate and the window limit where, how fast and when commands reach the targets, not
+  what a command does to a target in scope; run it unattended in laboratories and disposable
+  environments.
+- The model records each finding with `report_finding`. With `--json`, a finding is in the
+  `tool:end` event of the call, in `meta.finding`, as the tool validated it: `title`, `severity`
+  (`info`, `low`, `medium`, `high`, `critical`), `category`, `summary`, `evidence`,
+  `actionRequired` and `action`. The model never reads `meta` back. Without `--json`, each
+  finding's severity, title and references are shown on stderr.
+
+### Daemon
+
+`nullrivet --daemon <config.json>` runs unattended tasks for the events read on stdin or on a Unix
+socket, one NDJSON line each, and for rules that run at an interval. It routes the events to the
+rules of the configuration, gathers them into batches, starts a `--unattended` task for each batch
+within a concurrency, a queue and an hourly budget of sessions and tokens, and writes a record of
+each session, with its findings, on stdout and to a file. It notifies webhooks, ntfy topics and
+Telegram chats of findings and failures, by routes of the configuration. `--check` validates the
+configuration, and `--test-notifications` sends a test message to each channel.
+[docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it. It runs
+on Linux only, where its tasks' sandboxes do. See [docs/DAEMON.md](docs/DAEMON.md).
+
+```sh
+journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", data: .MESSAGE}' | nullrivet --daemon daemon.json
+```
+
 ## Tools
 
 | Tool | Effect | Purpose |
@@ -360,6 +420,7 @@ in [docs/SANDBOX.md](docs/SANDBOX.md).
 | `bash_jobs` | exec | List background jobs, show one, or wait for it to end or become ready. |
 | `bash_kill` | exec | Stop a background job and its process group. |
 | `delegate` | read | Start a read-only subagent in the background on a self-contained investigation; only its report enters the conversation. |
+| `report_finding` | read | Record a finding of an [unattended task](#unattended-tasks), offered only with `--unattended`. |
 
 Building, testing and git operations that change state go through `bash`. Background jobs run
 until they end, are stopped, or nullrivet exits, and the model is told when one ends or becomes
@@ -395,18 +456,23 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `text:delta` | `text`; separate text blocks of one response are joined by a blank line |
 | `thinking:delta` | `text` |
 | `tool:start` | `id`, `name`, `args`, `step` (the model request of the turn that made the call) |
-| `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)) |
-| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request); `compaction: true` for a summary request |
+| `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)); for `report_finding`, `meta.finding` holds the finding |
+| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `compaction: true` for a summary request; `estimated: true` under `--max-tokens` for a request the provider answered without reporting its usage, counted at its estimated prompt and its whole output limit |
 | `context:compact:start` | `reason` (`auto`, `manual`, `overflow`) |
 | `context:compact` | `reason`, `strategy` (`llm`, `fallback`), `before`, `after` (estimated tokens) |
 | `notice` | `text`: a runtime note added for the model, such as a background job that ended |
-| `info` | `message`: a fact the operator is told, such as the scope of an engagement at the start or the end of its window |
-| `warning` | `message` |
-| `error` | `message` |
-| `agent:end` | `reason` (`done`, `aborted`, `error`, `budget`), `message` |
+| `info` | `message`: a fact the operator is told, such as the scope of an engagement at the start or the end of its window; `code` as for `warning` |
+| `warning` | `message`; `code` on the notices that tell, as it happens, that the network of a `security` sandbox stopped (`network.stopped`), that its window ended (`window.ended`) or that its evidence log cannot be written (`evidence.failed`) |
+| `error` | `message`; `code` when the cause is known: `sandbox.lost` when the tool sandbox stopped during the task, and the causes of a task that did not start (below) |
+| `evidence` | The evidence log of a `security` sandbox: `state` `opened` with its `path`, once it is opened and before the sandbox runs anything; then `closed` with `path`, `entries`, `hash` (the final hash, as in the closing message) and `failure` when the log stopped early, also when the sandbox did not start. A process killed gives only `opened`. |
+| `agent:end` | `reason` (`done`, `aborted`, `error`, `budget`), `message`; `limit` when the reason is `budget`: `steps`, `time`, `tokens`, `output` or `context` |
 
 Configuration errors found before the task starts, such as an unknown model or missing
-credentials, are reported as an `error` event as well. Invalid options are reported on stderr.
+credentials, are reported as an `error` event as well, with a `code`: `usage` (no prompt, a
+working directory that does not exist), `model` (no model, an unknown one, missing credentials),
+`session` (a session file that cannot be used), `sandbox.start` (a sandbox that could not start)
+or `aborted`. Invalid options are reported on stderr, and with `--json` also as an `error` event
+with the code `usage`.
 
 ## Sessions
 
@@ -460,6 +526,9 @@ as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
 - [docs/EVALS.md](docs/EVALS.md): evaluations against real models.
 - [docs/SANDBOX.md](docs/SANDBOX.md): the `inspect`, `workspace` and `security` sandboxes, the
   ChangeSet, the network scope of an engagement, the evidence log and the virtual machine.
+- [docs/DAEMON.md](docs/DAEMON.md): the daemon: its threat model, configuration, input on stdin and
+  on a socket, periodic rules, batches, budget, sessions, records, notifications and running it as
+  a unit.
 
 ## License
 

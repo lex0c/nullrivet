@@ -34,6 +34,12 @@ const commandFor = (
   return [binary, '--no-env-file', '--config=/dev/null', `${sourceDir}/main.ts`, ...args];
 };
 
+// nullrivet itself with these arguments, as the daemon starts the task of each session.
+export const nullrivetCommand = (args: readonly string[]): string[] =>
+  COMPILED
+    ? [process.execPath, ...args]
+    : [process.execPath, '--no-env-file', '--config=/dev/null', `${SOURCE_DIR}/main.ts`, ...args];
+
 // The worker started on the host itself, as tests start it.
 export const workerCommand = (tools: readonly string[], jobs?: JobSession): string[] =>
   commandFor(process.execPath, SOURCE_DIR, tools, jobs);

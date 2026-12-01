@@ -240,6 +240,9 @@ const reduceAgentEvent = (state: TuiState, event: AgentEvent, now: number): Redu
       };
     }
     case 'usage': {
+      // An estimate of a request the provider did not report on is neither the size of the
+      // conversation nor what the provider counted: the status shows reported usage only.
+      if (event.estimated === true) return { state, permanent: [] };
       const totals = state.status.totals;
       return {
         state: {

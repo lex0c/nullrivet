@@ -2,7 +2,12 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type Agent, createAgent } from '../../src/agent/agent.ts';
+import {
+  type Agent,
+  type AgentOptions,
+  createAgent,
+  UNATTENDED_FINAL_STEP_NOTE,
+} from '../../src/agent/agent.ts';
 import { Conversation } from '../../src/agent/conversation.ts';
 import type { AgentEvent } from '../../src/agent/events.ts';
 import { IN_PROCESS_BACKEND } from '../../src/agent/tool-broker.ts';
@@ -11,6 +16,7 @@ import type { GenerateRequest } from '../../src/providers/types.ts';
 import { JobProjection } from '../../src/sandbox/job-projection.ts';
 import { FENCE } from '../../src/sanitize/fence.ts';
 import { removeOutputFiles } from '../../src/tools/output-files.ts';
+import type { Tool } from '../../src/tools/types.ts';
 import {
   createMockProvider,
   type MockProvider,
@@ -48,6 +54,7 @@ describe('time limit', () => {
       type: 'agent:end',
       reason: 'budget',
       message: 'time limit of 1s reached',
+      limit: 'time',
     });
   });
 
@@ -573,5 +580,141 @@ describe('tool backend', () => {
     const last = provider.calls.at(-1)?.req.messages.at(-1)?.content;
     expect(JSON.stringify(last)).toContain(`Background job ${id} completed with exit code 0`);
     expect(agent.hasBackgroundEvents()).toBe(false);
+  });
+});
+
+describe('an unattended task', () => {
+  const readTool = (name: string, run: () => Promise<void> = async () => undefined): Tool => ({
+    name,
+    description: name,
+    inputSchema: { type: 'object' },
+    effect: 'read',
+    execute: async () => {
+      await run();
+      return { content: `${name} ok`, isError: false };
+    },
+  });
+  // An unattended task of the monitor preset, or the same agent attended.
+  const start = (provider: MockProvider, options: Partial<AgentOptions> = {}, attended = false) =>
+    createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: [readTool('read_file')],
+      mode: 'readonly',
+      cwd: '/tmp',
+      instructions: null,
+      ...(attended ? {} : { unattended: 'monitor' as const }),
+      ...options,
+    });
+  const lastMessage = (provider: MockProvider, call: number): string =>
+    JSON.stringify(provider.calls[call]?.req.messages.at(-1));
+  const finding = {
+    title: 'Repeated SSH authentication failures',
+    severity: 'high',
+    category: 'authentication',
+    summary: '40 failures for root within a minute.',
+  };
+
+  test('is offered report_finding after every other tool, in readonly too, and only then', async () => {
+    const provider = createMockProvider([textTurn('done')]);
+    await (await start(provider)).run('classify the input');
+    expect(provider.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual([
+      'read_file',
+      'report_finding',
+    ]);
+    const attended = createMockProvider([textTurn('done')]);
+    await (await start(attended, {}, true)).run('go');
+    expect(attended.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual(['read_file']);
+  });
+
+  test('is asked for its report at the last step of its step limit, and ends at that limit', async () => {
+    const provider = createMockProvider([textTurn('report')]);
+    const result = await (await start(provider, { maxSteps: 1 })).run('go');
+    expect(lastMessage(provider, 0)).toContain(UNATTENDED_FINAL_STEP_NOTE);
+    // The last step finishes the task: it can only record findings.
+    expect(provider.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual(['report_finding']);
+    // The answer is the report of a task cut short, which its caller must be able to tell.
+    expect(result).toMatchObject({ reason: 'budget', limit: 'steps' });
+    const attended = createMockProvider([textTurn('answer')]);
+    const answered = await (await start(attended, { maxSteps: 1 }, true)).run('go');
+    expect(lastMessage(attended, 0)).not.toContain(UNATTENDED_FINAL_STEP_NOTE);
+    expect(answered.reason).toBe('done');
+  });
+
+  test('is asked for its report at the step after four fifths of its time limit', async () => {
+    const timeLimitMs = 600_000;
+    let now = 1_000;
+    const realNow = Date.now;
+    Date.now = () => now;
+    try {
+      const provider = createMockProvider([
+        toolTurn([{ id: 't1', name: 'slow', args: {} }]),
+        toolTurn([{ id: 'f1', name: 'report_finding', args: finding }]),
+        textTurn('never requested'),
+      ]);
+      const agent = await start(provider, {
+        tools: [
+          readTool('slow', async () => {
+            now += timeLimitMs * 0.85;
+          }),
+        ],
+        timeLimitMs,
+      });
+      const events: AgentEvent[] = [];
+      const result = await agent.run('go', { onEvent: (event) => events.push(event) });
+      expect(lastMessage(provider, 0)).not.toContain(UNATTENDED_FINAL_STEP_NOTE);
+      expect(lastMessage(provider, 1)).toContain(UNATTENDED_FINAL_STEP_NOTE);
+      // The last step may still record a finding, and no step follows it.
+      expect(provider.calls).toHaveLength(2);
+      expect(
+        events.some((event) => event.type === 'tool:end' && event.name === 'report_finding'),
+      ).toBe(true);
+      expect(result).toMatchObject({ reason: 'budget', limit: 'time' });
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('counts the findings of each task apart', async () => {
+    const calls = Array.from({ length: 20 }, (_, i) => ({
+      id: `f${i}`,
+      name: 'report_finding',
+      args: finding,
+    }));
+    const provider = createMockProvider([
+      toolTurn(calls),
+      textTurn('first report'),
+      toolTurn([{ id: 'g1', name: 'report_finding', args: finding }]),
+      textTurn('second report'),
+    ]);
+    const agent = await start(provider);
+    await agent.run('first batch');
+    const events: AgentEvent[] = [];
+    await agent.run('second batch', { onEvent: (event) => events.push(event) });
+    expect(events.find((event) => event.type === 'tool:end')).toMatchObject({
+      isError: false,
+      content: 'Finding 1 recorded.',
+    });
+  });
+
+  test('records a finding in this process, whatever backend runs its other tools', async () => {
+    const provider = createMockProvider([
+      toolTurn([{ id: 'f1', name: 'report_finding', args: finding }]),
+      textTurn('done'),
+    ]);
+    const agent = await start(provider, {
+      toolBackend: {
+        execute: async () => {
+          throw new Error('the backend ran the call');
+        },
+      },
+    });
+    const events: AgentEvent[] = [];
+    await agent.run('go', { onEvent: (event) => events.push(event) });
+    expect(events.find((event) => event.type === 'tool:end')).toMatchObject({
+      name: 'report_finding',
+      isError: false,
+      meta: { finding: { ...finding, evidence: [], actionRequired: false } },
+    });
   });
 });

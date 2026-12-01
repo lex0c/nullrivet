@@ -145,3 +145,64 @@ describe('buildSystemPrompt', () => {
     expect(text).not.toContain('and the system directories are read-only');
   });
 });
+
+describe('an unattended task', () => {
+  const unattended = (
+    preset: 'monitor' | 'defensive' | 'offensive',
+    mode: 'auto' | 'readonly',
+  ): string =>
+    buildSystemPrompt({
+      cwd: '/work',
+      mode,
+      platform: 'linux',
+      date: '2026-01-02',
+      isGitRepo: true,
+      sandbox: { profile: preset === 'offensive' ? 'security' : 'inspect', root: '/work' },
+      ...(preset === 'offensive' ? { engagement: ['- 198.51.100.0/24, ports 443'] } : {}),
+      unattended: preset,
+    });
+
+  test('is told that nobody can answer, and how findings and the report are given', () => {
+    const text = unattended('defensive', 'auto');
+    expect(text).toContain('# Unattended task');
+    expect(text).toContain('No user is present');
+    expect(text).toContain('Record each finding with report_finding');
+    expect(text).toContain('Your final reply is the report');
+    expect(prompt('auto')).not.toContain('# Unattended task');
+  });
+
+  test("gets its preset's section alone, after the facts of the sandbox and the scope", () => {
+    for (const preset of ['monitor', 'defensive', 'offensive'] as const) {
+      const text = unattended(preset, preset === 'monitor' ? 'readonly' : 'auto');
+      const others = ['monitor', 'defensive', 'offensive'].filter((name) => name !== preset);
+      expect(text).toContain(`# Preset: ${preset}`);
+      for (const other of others) expect(text).not.toContain(`# Preset: ${other}`);
+      const at = (heading: string) => text.indexOf(heading);
+      expect(at('# Sandbox:')).toBeLessThan(at('# Unattended task'));
+      expect(at('# Unattended task')).toBeLessThan(at(`# Preset: ${preset}`));
+      expect(at(`# Preset: ${preset}`)).toBeLessThan(at('# Project instructions'));
+    }
+    const offensive = unattended('offensive', 'auto');
+    expect(offensive.indexOf('# Engagement scope')).toBeLessThan(
+      offensive.indexOf('# Unattended task'),
+    );
+  });
+
+  test('in offensive, is not told by the sandbox section to report findings in replies', () => {
+    expect(unattended('offensive', 'auto')).not.toContain('Report your findings in your replies');
+    const attended = buildSystemPrompt({
+      cwd: '/work',
+      mode: 'auto',
+      platform: 'linux',
+      date: '2026-01-02',
+      isGitRepo: true,
+      sandbox: { profile: 'security', root: '/work' },
+    });
+    expect(attended).toContain('Report your findings in your replies');
+  });
+
+  test('in monitor, names no tool that readonly does not offer', () => {
+    const text = unattended('monitor', 'readonly');
+    for (const name of ['edit_file', 'write_file', 'bash']) expect(text).not.toContain(name);
+  });
+});

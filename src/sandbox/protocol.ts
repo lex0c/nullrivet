@@ -187,9 +187,14 @@ const readResult = (value: unknown): ToolResult | string => {
 const MAX_OUTPUTS = 4;
 const SHA256 = /^[0-9a-f]{64}$/;
 
+// The directory of the worker's outputs in the sandbox's /tmp, as the output code names it: by
+// the worker's process id and start time, and six random characters.
+const OUTPUT_DIRECTORY = String.raw`\/tmp\/nullrivet-[0-9]{1,10}-[0-9]{1,20}-[A-Za-z0-9]{6}`;
+
 // The parts of a call's output, in the sandbox's /tmp, as the output code names them.
-export const OUTPUT_PART =
-  /^\/tmp\/nullrivet-[A-Za-z0-9]{6}\/[0-9]{1,15}-(?:bash-stdout|bash-stderr|git|git-stderr)\.[0-9]{3}\.txt$/;
+export const OUTPUT_PART = new RegExp(
+  String.raw`^${OUTPUT_DIRECTORY}\/[0-9]{1,15}-(?:bash-stdout|bash-stderr|git|git-stderr)\.[0-9]{3}\.txt$`,
+);
 
 const readCapturedOutput = (value: unknown): CapturedOutput | string => {
   if (!isPlainObject(value)) return 'an output that is not an object';
@@ -255,7 +260,9 @@ const CALL_ID_PATTERN = /^c?[0-9]{1,15}$/;
 
 // The parts of a job log, in the sandbox's /tmp. The directory can change during a job, when
 // something removed it and the output code made a new one, so each part is checked on its own.
-export const JOB_LOG_PART = /^\/tmp\/nullrivet-[A-Za-z0-9]{6}\/[0-9]{1,15}-job\.[0-9]{3}\.txt$/;
+export const JOB_LOG_PART = new RegExp(
+  String.raw`^${OUTPUT_DIRECTORY}\/[0-9]{1,15}-job\.[0-9]{3}\.txt$`,
+);
 // The most parts the output code makes within its limit per output; a line that does not fit at
 // the end of a part starts the next, so parts can hold less than their size.
 const MAX_JOB_LOG_PARTS = MAX_OUTPUT_PARTS;

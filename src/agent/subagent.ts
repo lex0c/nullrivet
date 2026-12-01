@@ -18,13 +18,13 @@ import type {
   AgentEventListener,
   PendingEventSource,
   SubagentStatus,
+  TurnLimit,
 } from './events.ts';
 import {
   formatDuration,
   type RuntimeNotice,
   runTurn,
   TimeLimitReached,
-  type TurnLimit,
   type TurnResult,
 } from './loop.ts';
 import { buildSystemPrompt, localDate, renderProjectContext } from './system-prompt.ts';
@@ -36,7 +36,7 @@ export const MAX_RUNNING_SUBAGENTS = 4;
 export const MAX_QUEUED_SUBAGENTS = 16;
 // Share of the time limit after which the next step is the last, so a subagent that runs out of
 // time still writes its report before the run is aborted.
-const FINAL_STEP_TIME_SHARE = 0.8;
+export const FINAL_STEP_TIME_SHARE = 0.8;
 // The time limit of a subagent when the session has none, so a run cannot hold its slot, and the
 // queue behind it, without end. The main agent keeps no limit by default.
 export const SUBAGENT_DEFAULT_TIME_LIMIT_MS = 30 * 60_000;
@@ -72,11 +72,12 @@ export interface SubagentRuntime {
   // Null when AGENTS.md loading is disabled.
   instructions: InstructionsLoader | null;
   stallMs: number;
-  // The session's limits for a task, which apply to each subagent too: model requests, and time
-  // counted from when it starts running. Without a session time limit, a subagent gets
-  // SUBAGENT_DEFAULT_TIME_LIMIT_MS.
+  // The session's limits for a task, which apply to each subagent too: model requests, time
+  // counted from when it starts running, and tokens counted apart from the parent's. Without a
+  // session time limit, a subagent gets SUBAGENT_DEFAULT_TIME_LIMIT_MS.
   maxSteps: number;
   timeLimitMs: number | undefined;
+  maxTokens?: number;
   isGitRepo: (cwd: string) => Promise<boolean>;
 }
 
@@ -126,6 +127,7 @@ export type SubagentStopReason =
   | 'step_limit'
   | 'context_full'
   | 'output_limit'
+  | 'token_limit'
   | 'provider_error'
   | 'sandbox_lost'
   | 'internal_error';
@@ -135,6 +137,7 @@ const LIMIT_REASONS: Record<TurnLimit, SubagentStopReason> = {
   steps: 'step_limit',
   context: 'context_full',
   output: 'output_limit',
+  tokens: 'token_limit',
 };
 
 export interface SubagentEvent {
@@ -600,6 +603,7 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
             stallMs: runtime.stallMs,
             finalStepNote: FINAL_STEP_NOTE,
             finalStepAt: startedAt + timeLimitMs * FINAL_STEP_TIME_SHARE,
+            ...(runtime.maxTokens === undefined ? {} : { maxTokens: runtime.maxTokens }),
           },
           ...(effort === undefined ? {} : { effort }),
           emit: onEvent,

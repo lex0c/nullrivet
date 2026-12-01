@@ -383,7 +383,7 @@ const time = (value: unknown, at: string): Date => {
 
 // The first key repeated in one object of `text`, which is valid JSON. JSON.parse keeps the last
 // of two equal keys and drops the first without a word: a second "deny" would empty the first.
-const repeatedKey = (text: string): string | null => {
+export const repeatedKey = (text: string): string | null => {
   // The keys of each object open around the current position; null for an array.
   const open: (Set<string> | null)[] = [];
   let atKey = false;

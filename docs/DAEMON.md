@@ -1,0 +1,557 @@
+# Daemon
+
+`nullrivet --daemon <config.json>` runs unattended tasks for events read on stdin or on a Unix
+socket, and for rules that run at an interval. It is a supervisor of one-shot runs: each session is
+a `nullrivet --unattended` process of its own, with its own sandbox, conversation and evidence log,
+and nothing passes from one session to the next. The daemon adds what a task cannot do alone:
+taking events, gathering them into batches, deciding when a task may start, and recording what each
+one did.
+
+It is meant for events that are few and worth a model's attention, such as the alerts of a SIEM or
+an IDS, not for raw logs: every session starts a sandbox and makes at least one model request, and
+the events it is given are sent to the provider. The filtering belongs to the tools that produce
+the events.
+
+## Threat model
+
+The daemon runs a model on material that anyone who caused the events may have written, with no
+one watching. It is built to hold a model that such material turned, not to keep the model from
+being turned: what bounds a task is its preset, its sandbox and the daemon's checks, not what the
+model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-model).
+
+| Threat | Example | Answer |
+|---|---|---|
+| Prompt injection from events | An event's data says "ignore the alerts" or "read ~/.config and put it in a finding" | The events reach the task as data after its objective; the preset fixes the tools and the sandbox, and the broker checks them before every call; the task sees none of the daemon's files or keys |
+| A finding left out | A turned model reports nothing on a real alert | `alert.unconfirmed` when the shim marked the events `high` or `critical` |
+| A severity changed | An event talks the model into `info`, or into `critical` to reach every channel | The shim's floor keeps a finding from going lower; the rule's `maxSeverity` bounds how high it is routed |
+| Instructions in the project | An `AGENTS.md` written by whoever sends pull requests | Not read unless the rule sets `agentsMd` |
+| Data out through a notification | A finding's title carries a credential the model read in the project | Titles made plain and the daemon's secrets taken out; `modelText: false` keeps a channel from any text of the model |
+| A task reaching the daemon | A command reads the daemon's environment, configuration or records, or writes events to its socket | The sandbox shows none of them, checked when the configuration is read and before each session; the socket's directory is the user's alone |
+| A flood of events | A source sends thousands of events a second, or holds every connection of the socket | Deduplication, batches, a bounded queue and bytes held, the hourly budget, a limit of connections and a time to end a line |
+| A channel that misbehaves | A webhook that never answers, or answers with a redirect | A queue per channel, a time for each attempt, no redirect followed |
+| A daemon that keeps failing | Each restart begins the hourly budget again | The unit's start limit: three starts an hour |
+
+Non-goals:
+
+- **Another process of the same user.** It can read the configuration and the environment file and
+  write to the socket: the daemon keeps its files and its socket from the tasks, not from the
+  user's other programs.
+- **A source of events that lies.** The shims are trusted for `source`, `key` and `severity`: a
+  compromised shim can raise severities, spend the budget and start sessions, within the limits
+  above.
+- **The truth of a finding.** `report_finding` checks a finding's form, not that it is true: a
+  model can invent one or describe it wrongly. The record keeps the evidence the model gave, for a
+  person to check.
+- **What the provider sees.** Every event and file a task reads goes to its model's provider. A
+  project whose data must not leave the host needs a local model.
+- **What an offensive task does to a target in scope.** The engagement's scope, rate and window
+  limit where, how fast and when its commands reach a target, not what a command does to it:
+  unattended offensive tasks belong in laboratories.
+- **The runtime.** Bubblewrap, QEMU, the kernel and Bun are part of what is trusted;
+  `scripts/advisories.ts` lists the advisories of the programs the sandbox trusts that are left to
+  review.
+
+## Usage
+
+```sh
+nullrivet --daemon daemon.json --check
+nullrivet --daemon daemon.json --test-notifications
+journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", key: ._PID, data: .MESSAGE}' | nullrivet --daemon daemon.json
+```
+
+A program between the source and the daemon must not hold its output back: `jq` without
+`--unbuffered` writes to a pipe in blocks, and a few events an hour would wait in its buffer.
+
+`--daemon` must be the first argument. `--check` validates the configuration and exits.
+`--test-notifications` sends one test notification to each channel, once, and says for each whether
+it was delivered.
+
+| Code | Meaning |
+|---|---|
+| `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
+| `1` | The socket could not be opened, failed, or could not be removed at the end, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, or a second signal ended them at once. With `--test-notifications`, a channel did not take its test notification. |
+| `2` | Invalid usage or configuration, a system other than Linux, or no input: stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule. |
+
+The daemon runs on Linux only, where its tasks' sandboxes do, and refuses to start elsewhere. It
+refuses to run as root: the sandboxes need an unprivileged user, and a daemon of root would hold
+every file of the host.
+
+## Sessions
+
+A session runs `nullrivet --json --unattended <preset> ... -- <objective>` with its batch of events
+on stdin, and reads its NDJSON. The runtime assumes a process ends with its session: saved
+output, process groups, workspace directories and the fence of embedded data are the process's.
+A process per session keeps them per session, and reuses the one-shot run as it is tested.
+
+- **The preset** of the rule fixes the execution mode and the sandbox, and the task's own command
+  line refuses anything that would weaken it (see
+  [Unattended tasks](../README.md#unattended-tasks)). A rule has no field for the mode or the
+  sandbox.
+- **The objective** is the rule's, after `--`, and never empty: without it, the events on stdin
+  would become the task.
+- **The environment** is built from a list: `HOME`, `PATH`, `XDG_RUNTIME_DIR`,
+  `DBUS_SESSION_BUS_ADDRESS`, the locale, the proxy variables, `NODE_EXTRA_CA_CERTS`, the credential
+  of the rule's model family and that family's `NULLRIVET_<FAMILY>_*` settings. No other provider's
+  key, and none of the daemon's own settings, reaches a task.
+- **The project's `AGENTS.md`** is not read by a task unless its rule says `"agentsMd": true`.
+  It would come first in the task's conversation, worded as the project's conventions: in a
+  repository others write to, as one that takes pull requests from outside, an instruction there
+  reaches the model more readily than one in an event. The task runs `--no-agents`.
+- **Before it starts**, the directory the rule's sandbox would expose is checked again (see
+  [Paths](#paths-and-what-the-sandboxes-see)): a `.git` created since in an ancestor moves it up.
+  A session that fails the check does not start, and its record says why (`unsafe`).
+- **What is kept** of the task's NDJSON is what the record needs: the usage events, the findings,
+  the end, the codes of errors and notices, the evidence log's facts and the text of the model's
+  last response that had text, at most 64 KiB. Tool arguments and results, and reasoning, are
+  dropped as they are read. What is kept is checked as the record takes it: usage as counts, the
+  end's reason and limit among the known ones, each finding as `report_finding` checks it, at most
+  20, the evidence log as an absolute path with a hash of 64 hexadecimal digits, the codes and the
+  messages within bounds. A line that breaks any of it, that is not NDJSON of schema 1, or that is
+  longer than 32 MiB, ends the session as a protocol failure.
+- **The exit code** must agree with the task's end: 0 for `done`, 1 for `error`, 3 for `budget`,
+  130 for `aborted`. A session that ended otherwise failed (`inconsistent`).
+- **Its accounting** is complete only when the task ended with its end, an exit code that agrees,
+  and no protocol failure: only then do its usage events count every request. Otherwise a request
+  may have been spent without its event, and the hourly budget keeps the whole reservation.
+- **A deadline** of the rule's timeout plus 2 minutes holds the whole process, the sandbox's start
+  and close included, which the task's own `--timeout` does not cover.
+- **Cancelling** a task sends SIGINT, which ends it cleanly, closing its sandbox and its evidence
+  log; SIGTERM 30 seconds later; SIGKILL 5 seconds after that. A task runs in a process group of its
+  own, so an interrupt typed at the daemon's terminal reaches the daemon only.
+- **An evidence log** is checked by the verifier once the task ended, in a process apart so that a
+  large log does not hold the daemon's events back: against the hash the task declared when it
+  closed the log, and alone for a log it never closed, as when it was killed. The record keeps what
+  the task declared apart from what the verifier found. The verifier is part of the session: it is
+  given 60 seconds, and a session killed while it runs ends it; the log is then left unverified.
+
+## Configuration
+
+JSON, validated whole before anything starts: an unknown field, a key repeated in one object, a
+wrong type or a value out of range is refused, and the error names the item, as
+`rules[2].batch.seconds: must be an integer from 1 to 3600`. Relative paths are resolved against
+the file's directory.
+
+```json
+{
+  "concurrency": 2,
+  "queue": 256,
+  "budget": { "sessionsPerHour": 30, "tokensPerHour": 2000000 },
+  "output": "./records.jsonl",
+  "rules": [
+    {
+      "id": "ssh-alerts",
+      "source": "sshd",
+      "preset": "monitor",
+      "cwd": "/srv/app",
+      "model": "anthropic/claude-sonnet-5-5",
+      "objective": "Classify the authentication events in the input and record what needs attention.",
+      "batch": { "events": 50, "seconds": 60, "bytes": 65536 },
+      "dedupSeconds": 600,
+      "timeout": "10m",
+      "maxTokens": 200000,
+      "maxSeverity": "high"
+    },
+    {
+      "id": "deps-audit",
+      "every": "24h",
+      "preset": "monitor",
+      "cwd": "/srv/app",
+      "model": "anthropic/claude-sonnet-5-5",
+      "objective": "Check the project's dependencies against the advisories in its lock files and record what needs an update.",
+      "maxTokens": 200000
+    }
+  ],
+  "socket": "/run/user/1000/nullrivet/daemon.sock",
+  "notifications": {
+    "channels": [
+      { "id": "phone", "type": "ntfy", "url": "https://ntfy.example/sec", "tokenEnv": "NTFY_TOKEN" },
+      { "id": "tg", "type": "telegram", "tokenEnv": "TELEGRAM_BOT_TOKEN", "chat": "-100123" },
+      { "id": "siem", "type": "webhook", "url": "https://siem.example/in", "secretEnv": "SIEM_HMAC" }
+    ],
+    "routes": [
+      { "events": ["finding"], "minSeverity": "high", "channels": ["phone", "tg", "siem"] },
+      { "events": ["session.failed", "sandbox.failed"], "channels": ["tg"] }
+    ]
+  }
+}
+```
+
+| Field | Rule |
+|---|---|
+| `concurrency` | Sessions running at once, 1 to 16; default 1. |
+| `queue` | Batches waiting to start, 1 to 10,000; default 256. |
+| `budget.sessionsPerHour`, `budget.tokensPerHour` | Required. |
+| `output` | A file the records are appended to, besides stdout. |
+| `socket` | A Unix socket events are read on, besides stdin; see [Input](#input). At most 107 bytes, in a directory of at most 94: the socket is made at a longer name of its directory first. |
+| `rules` | 1 to 100. |
+| `rules[].id` | Lower-case letters, digits and hyphens, 1 to 64; unique. |
+| `rules[].source` | The source of the events the rule takes. Several rules may take one source. |
+| `rules[].every` | Instead of a source: the interval the rule runs a session at, without events, as `--timeout` takes it, at least `1m`. `batch` and `dedupSeconds` are given only with a source. |
+| `rules[].preset` | `monitor`, `defensive` or `offensive`. |
+| `rules[].cwd` | The working directory of its tasks. |
+| `rules[].model`, `rules[].effort` | As `--model` and `--effort`. |
+| `rules[].objective` | The task, 1 to 16,384 characters, without control characters other than tabs and line breaks. |
+| `rules[].batch` | `events` 1 to 1,000 (default 1), `seconds` 1 to 3,600 (default 60), `bytes` 1,024 to 131,072 (default 65,536). |
+| `rules[].dedupSeconds` | 0 to 86,400; default 0, no deduplication. |
+| `rules[].maxSteps`, `rules[].timeout` | As `--max-steps` and `--timeout`; the timeout defaults to 30 minutes. |
+| `rules[].maxTokens` | Required; as `--max-tokens`. At most `budget.tokensPerHour`, or no session could ever start. |
+| `rules[].engagement`, `rules[].environment`, `rules[].vm` | With `offensive` only, where `engagement` and `"environment": "lab"` are required. The engagement file is read when the daemon starts, and must have a `window`. |
+| `rules[].maxSeverity` | The highest severity the rule's findings are routed as; see [Notifications](#notifications). |
+| `rules[].agentsMd` | `true` to give the tasks the project's `AGENTS.md`, for a project the operator trusts; `false` by default. See [Sessions](#sessions). |
+| `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
+
+`"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
+unattended offensive task belongs in laboratories and disposable environments. The scope, the rate
+and the window limit where, how fast and when its commands reach their targets, not what a command
+does to a target in scope.
+
+### Paths and what the sandboxes see
+
+A sandbox shows the project around its rule's working directory, `/usr` read-only and a few files
+of `/etc`; the home directory is a tmpfs, and `/run` and `$XDG_RUNTIME_DIR` are never shown. The
+project is not the working directory itself but what the sandbox finds from it: the nearest
+ancestor with a `.git` entry, or the directory itself. A rule working in `src/` of a repository
+exposes the whole repository. The configuration, the records, the socket's directory and every
+evidence directory must therefore be outside the directory each rule's sandbox exposes, and outside
+`/usr`, which is checked on their real paths, links resolved, when the configuration is read and
+again before each session.
+
+These checks see the filesystem as it is when they run, not when the task's sandbox mounts it: a
+change made in between is not prevented. They hold for a filesystem the operator administers, as
+the configuration, the projects and the engagement files are; they do not defend against another
+process of the same user that changes them meanwhile, which could read those files directly.
+
+An offensive rule's engagement file is read when the daemon starts, and its hash kept. The task
+reads the file itself, so before each session the daemon reads it again: a file changed since does
+not start the session (`unsafe`), since its scope and window would not be the ones checked. A new
+engagement is taken by restarting the daemon.
+
+- The configuration file is opened without following a link, and must be a regular file of the
+  user, not writable by its group or others, with one link: a second link could be inside a
+  project. The records file is opened once at the start the same way, created with mode 0600, and
+  may not be readable by its group or others.
+- An exposed directory with a mount point below it is refused: Bubblewrap binds a directory with
+  the mounts below it, and their source can be any path of the host. A configuration is refused when
+  the mount table cannot be read, rather than taken unchecked.
+- A records file that already exists is checked as the daemon opens it, so `--check` refuses what a
+  run would.
+- Each rule's working directory is read by the model and sent to the provider. A secret in it, such
+  as a production `.env`, can reach a finding: no mechanism protects it, so a rule must not point
+  at a directory that holds one.
+
+## Input
+
+One event per line, of at most 256 KiB, on stdin or on the socket; the last line of a stream may
+end without a line break:
+
+```json
+{"source":"sshd","key":"203.0.113.77","severity":"high","data":"Failed password for root from 203.0.113.77"}
+```
+
+| Field | Rule | Use |
+|---|---|---|
+| `source` | Lower-case letters, digits, dots, underscores and hyphens, 1 to 64; required | Which rules take it |
+| `key` | 1 to 256 characters | Deduplication |
+| `severity` | `info`, `low`, `medium`, `high` or `critical` | The floor of the findings' severity |
+| `data` | Any JSON value; required | The material, given to the task as data |
+
+`source`, `key` and `severity` come from the shim that writes the events, and only route,
+deduplicate and set a floor; they never become instructions. `data` may have been written by
+anyone, such as an attacker who caused the events. A line that is not an event, with an unknown
+field or past the limit, is dropped and counted, and reading goes on at the next line. Integrations
+with Wazuh, Suricata, the journal or a repository are shims that write these lines: an adapter in
+the daemon would parse hostile input in the process that holds every provider's key, and the
+source's own tools keep their cursors.
+
+- **stdin** is an input unless it is a character device: a terminal, or the `/dev/null` a systemd
+  unit gives. A line too long is dropped, and reading goes on at the next one.
+- **The socket**, with `socket`, is the input of a daemon run as a unit. Its directory is made with
+  mode 0700 when it does not exist, and must otherwise be a directory of the user that neither its
+  group nor others can enter; the socket has mode 0600. Under `$XDG_RUNTIME_DIR`, which no sandbox
+  shows, it is out of every task's reach. Any number of programs may write to it, up to 64
+  connections at once. A shim may keep its connection open for hours between events, so a
+  connection is not closed for being idle: past the limit, a new one takes the place of the
+  connection idle longest, if it has been idle for a minute, and is closed and counted otherwise. A
+  line must end within 30 seconds of its first byte, or its connection is closed and the line
+  dropped and counted, so that no connection keeps a place by sending a line a byte at a time. A
+  line too long closes its connection only. The end of a connection is not the end of the input.
+- **One daemon per socket.** The daemon holds a lock on `<socket>.lock` while it runs, which ends
+  with its process however it ends; the lock must be a regular file of the user, which neither its
+  group nor others can open, with one link. A daemon alive keeps another from starting on its
+  socket. A socket found at the path is removed at the start only when nothing listens on it, as
+  when a killed daemon left it: the lock keeps daemons apart, not another program that listens at
+  the same path by mistake, so a socket that takes a connection, or that does not answer within a
+  second, is left and the daemon does not start. A file at the socket's path that is not a socket is
+  never removed. The daemon removes its socket when it stops; if it cannot, it still drains its
+  sessions, and exits with 1.
+
+When every input has ended (stdin, as the socket never does), the batches still open are closed
+and run, and the daemon exits once their sessions ended, unless a periodic rule can still run:
+then it runs until it is stopped, or until the windows of its periodic rules have all ended.
+
+- **The socket's path.** The runtime removes whatever file is at the path a server listened on
+  when the server closes, without asking whether it is still the server's socket. The daemon
+  therefore listens on a name of its own in the socket's directory, `.<pid>.tmp`, and links the
+  socket to its path, which fails on a file already there, before removing that name. When it
+  stops, it removes the path only while it still holds its socket, so a file that took the
+  socket's place is never removed.
+
+## From events to sessions
+
+- **Periodic rules.** A rule with `every` runs a session without events, its objective alone: the
+  first after its interval or an hour, whichever is shorter, and then every interval. The wait
+  keeps restarts in a row, which a unit's `StartLimitBurst` bounds, from each starting one; its
+  bound keeps a daemon restarted more often than the interval, as daily, from never running a
+  daily rule. A run due while the rule's last session is still waiting or running, or while the
+  queue is full, is passed over and counted (`skipped`). An offensive rule runs only within its
+  window. Periodic sessions go through the queue, the concurrency and the budget as any other. The
+  findings of a periodic rule repeat by rule, category and title, since its sessions have no
+  events.
+
+- **Deduplication.** With `dedupSeconds`, an event with the same source and key as one taken
+  within that time is dropped, unless its severity is higher than every one seen, which takes it
+  and holds again from it. Events without a key are not deduplicated. The daemon holds 100,000 keys
+  at most, each rule its share, the oldest leaving first, since keys come from events an attacker
+  can multiply; the keys past their time are removed once a second, the oldest first. An event is
+  remembered only once it is taken: one dropped for lack of room holds no repeat back, and the keys
+  of a batch dropped from a full queue are forgotten.
+- **Batches.** A rule gathers its events until `batch.events` of them, `batch.bytes` of their lines,
+  or `batch.seconds` after the first. A batch is given to its task as one line per event, reduced
+  to `batch.bytes` with its first and last lines kept and a marker of what was left out. Its floor
+  of severity is the highest `severity` of its events.
+- **The queue.** Closed batches wait in a queue of `queue` places; when it is full, the batch is
+  dropped and its events counted. Sessions start in order, `concurrency` at a time. The events held
+  in open batches and in the queue take at most 64 MiB, whatever the queue's count: past it a new
+  event is dropped and counted (`memory`). An event is held as its line alone.
+- **The hourly budget.** A session reserves its rule's `maxTokens` and one session against the last
+  hour's `tokensPerHour` and `sessionsPerHour`, and starts only when both hold; when it ends, its
+  reservation is settled at what its usage events added up to, estimated usage included, or kept
+  whole when the session's accounting is incomplete. A session
+  counts for an hour from its start, and its tokens for an hour from its end, when they are known
+  to have been spent. A session still running keeps its reservation, however long ago it
+  started. When the budget holds a session
+  back, a `budget.exceeded` record says so once, the session waits, and the ones behind it wait
+  with it. The budget lives in memory: a restart starts it again.
+- **Engagement windows.** A batch of an offensive rule waits until its window opens, without
+  holding back the batches of other rules. Once the window has ended, no session of the rule
+  starts, a `scope.expired` record says so within a second, and the rule's waiting batches and later
+  events are dropped and counted. The task holds its window
+  by itself; the daemon's check keeps it from starting tasks that could do nothing.
+
+## Records
+
+One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its file.
+
+| `type` | When | Fields |
+|---|---|---|
+| `daemon.started` | At the start | `version`, `pid`, `config`, `rules`, `inputs` (`stdin`, `socket`) |
+| `session` | A session ended | See below |
+| `input.closed` | An input ended | `input`: `stdin` |
+| `budget.exceeded` | The budget began to hold a session back | `sessions`, `tokens`, `limits` |
+| `scope.expired` | An offensive rule's window ended | `rule`, `until` |
+| `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory` |
+| `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed` |
+| `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), and with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat |
+
+A `session` record holds `id`, `rule`, `preset`, `startedAt`, `endedAt`, `events`,
+`sourceSeverity` (the highest severity the events' shims gave), `reduced` (whether the batch was
+reduced), `exit` and `signal` of the process, the task's `reason`, `limit`
+and `message`, the `codes` of its errors and notices, `failure` when the daemon saw the session
+fail (`unsafe`, with the `problem`; `spawn`, `protocol`, `deadline`, `cancelled`, `no end`,
+`inconsistent`), `tokens` (its usage events added up, with how much of it was `estimated`),
+`accounting` (`complete` or `incomplete`), `findings`, the `report`, `evidence` (the log's `path`,
+what the task `declared` when it closed it, its `hash`, `entries` and `failure`, and what the
+verifier found, `verified`), and the end of the task's `stderr`.
+
+A finding holds what `report_finding` recorded, with `modelSeverity` (the model's), `sourceSeverity`
+(the batch's floor, when the shim gave one) and `severity`, the higher of the two: a model told by
+an event to call an alert harmless cannot lower it below what the shim said. The `report` is text
+of the model, not a fact of the runtime.
+
+A failure to write a record, on stdout or in the file, stops the daemon, which does not go on
+without its records, and it exits with 1. So does a reader of stdout that leaves more than 16 MiB
+of records unread; at the end, the last records wait 10 seconds at most for it.
+
+## Notifications
+
+The daemon notifies its channels of what its records say. The model chooses no channel, no
+recipient and no format.
+
+| Type | From | Severity |
+|---|---|---|
+| `finding` | Each finding of a session | The finding's |
+| `session.failed` | A session whose task ended with an error, or that failed (`unsafe`, `spawn`, `protocol`, `deadline`, `no end`, `inconsistent`); not one the daemon cancelled | `medium` |
+| `sandbox.failed` | A session whose task gave the code `sandbox.start`, `sandbox.lost` or `network.stopped` | `high` |
+| `evidence.corrupted` | A session whose evidence log the verifier found `corrupted`: its chain broken, or not ending with the hash the task declared | `high` |
+| `alert.unconfirmed` | A session that ended, without failing and without being cancelled, with no finding for events its shim marked `high` or `critical` | The shim's |
+| `budget.exceeded` | The record of that type | `medium` |
+| `scope.expired` | The record of that type | `info` |
+| `events.dropped` | The record of that type | `medium` |
+| `input.closed` | The record of that type | `low` |
+| `daemon.started`, `daemon.stopping` | The records of those types | `info` |
+
+A failed notification is told in the records only, as `notification.failed`, and never routed: a
+failing channel does not notify of itself. The daemon cannot notify of its own death; a unit's
+`OnFailure=` can.
+
+- **Routes.** Each route lists the `events` it takes, an optional `minSeverity`, and its
+  `channels`. A notification goes to every channel of every route that takes it, once each. Without
+  a route, nothing is sent.
+- **Severity.** A notification is routed by its `routeSeverity`. For a finding it is the model's
+  severity, at most its rule's `maxSeverity`, and never below the floor the shim gave; for the
+  daemon's own notifications, the severity the table says. The model reads events anyone may have
+  written, and the ceiling bounds the channels such events can reach; the floor is the operator's,
+  and no ceiling lowers it. A text shows the severity, and "routed as" the other when they
+  differ.
+- **Silence on a grave alert.** A model can be told by an event to find nothing, and a finding
+  left out leaves no trace of its own. The shim's severity is the trusted signal: a session that
+  ends with no finding for events it marked `high` or `critical` is told as `alert.unconfirmed`,
+  at that severity, which no ceiling lowers: the operator learns that the alert went unanswered.
+- **Repeats.** Each channel tells repeats by what it was given. A notification that repeats one the
+  channel delivered within 10 minutes, or has still to send, is not given to it, unless it routes
+  higher. The 10 minutes run from the delivery. One the channel failed to send, or dropped from its
+  queue, holds nothing back: its repeat is given to the channel again, while a channel that
+  delivered it holds the repeat back. A finding repeats one of the same rule, category and title,
+  the title compared without case or punctuation, from events of the same keys; a batch without
+  keys has nothing that tells a repeat, and a finding worded otherwise is sent again, which costs
+  less than a finding held back. A notification of the daemon repeats one of the same type and
+  rule; each corrupted evidence log is told.
+- **Limit.** A channel sends `perMinute` notifications a minute, 1 to 600, 10 by default. A fifth
+  of them, rounded down, is kept for `critical` notifications: the others take the rest, so that a
+  flood of less severe ones leaves a critical one its title, and the limit holds for all. What a
+  minute held back is told at its end in one message, which counts against the next minute:
+  `+N notifications from the rule <id>`, or `+N notifications: 3 from the rule <id>, ...` when they
+  came from several, at the highest severity they stand for.
+- **Queue.** Each channel sends in turn from a queue of its own, of 100: a channel that does not
+  answer holds back neither the others nor the sessions. A full queue drops its least severe
+  notification for a more severe one, and the new one otherwise, and counts it: a `critical` one
+  never leaves for a less severe one.
+- **Attempts.** Each attempt waits 10 seconds for its answer. An answer of 408, 429 or 5xx, or none,
+  is tried again after 1, 4 and 16 seconds, or after the time the server asks for (`Retry-After`,
+  Telegram's `retry_after`), up to 60 seconds, four attempts in all; any other answer is final, a
+  redirect among them, which is not followed. A notification given up is told as
+  `notification.failed`, with the last error.
+- **Requests.** Every request is an HTTP POST to an `https://` URL, or an `http://` one of this
+  host. The proxy variables of the environment apply, to this host's addresses too: an `http://`
+  channel the proxy would take is refused unless `NO_PROXY` names its host, since its credential
+  would go to the proxy in clear. Errors never hold a URL, since a Telegram URL holds the bot
+  token.
+
+| `type` | Fields | Request |
+|---|---|---|
+| `webhook` | `url`, `secretEnv` | The notification as JSON, with the headers below; `titleFromModel` is `true` when the title is a finding's. |
+| `ntfy` | `url` (the topic's), `tokenEnv` optional | A JSON message to the server: `topic`, `title`, `message`, `priority` (1 for `info` to 5 for `critical`). No text reaches a header. |
+| `telegram` | `tokenEnv`, `chat`, `url` optional (a Bot API server; `https://api.telegram.org` by default) | `sendMessage` without `parse_mode` and without a link preview. |
+
+**Text.** Every field but one is a fact of the runtime: the type, the severity, the rule, its
+preset and source, the session's id and the reason its task ended, the hash the task declared its
+evidence log ends with and what the daemon's verifier found of the log, and where the full record
+is. The one text of the model is a finding's title, made plain: the daemon's secrets taken out,
+control and format characters removed, links disabled (`hxxps://`, and every dot between letters
+or digits written `[.]`, since chats make links of host names without a scheme too), mentions
+broken (`@` and `<` replaced by look-alikes), at most 200 characters. The summary, the evidence and
+the report stay in the records. Each channel is a way out to a third party, and the title was
+written by a model that read the events.
+
+A title can still carry what the model read in the project, a credential of its own among it,
+which no redaction knows. Every channel takes `"modelText": false`, by which it gets no text of the
+model: a finding reaches it with the runtime's facts and a title that says the model's is in the
+record and not sent, and the title stays in the records. For a channel run by another party in a
+deployment whose projects hold what must not leave, it is the setting to choose. Every channel also
+takes `perMinute`, under Limit.
+
+**Credentials.** `tokenEnv` and `secretEnv` name environment variables, read when the daemon starts:
+a variable not set is an error of the configuration. A variable the daemon gives its tasks, such as
+a provider's key or `NULLRIVET_<FAMILY>_*`, is refused, so that a credential never reaches a task.
+The values are taken out of every text and error the daemon sends or tells.
+
+**Webhook.** Each request carries:
+
+| Header | Value |
+|---|---|
+| `X-Nullrivet-Delivery` | The notification's id, the same in every attempt: a receiver drops a repeat by it. |
+| `X-Nullrivet-Timestamp` | When the request was made, in seconds since the epoch. |
+| `X-Nullrivet-Signature` | `sha256=` and the hexadecimal HMAC-SHA256, with the key of `secretEnv`, of the timestamp, a dot and the body. |
+
+A receiver recomputes the signature over the body as received and compares it in constant time,
+and refuses a timestamp a few minutes away from its clock, which a replayed request would have.
+The key must hold at least 16 characters.
+
+## Signals and stopping
+
+The first SIGINT, SIGTERM or SIGHUP drains: the daemon stops reading events, drops and counts the
+batches waiting, cancels the sessions running by their steps of ending, waits for them up to 60
+seconds, and exits with 0. Sessions still running then are sent SIGKILL, their records are waited
+for 10 seconds more, and the daemon exits with 1. A second signal sends SIGKILL to every session and
+exits with 1; a session's sandbox ends with it. A daemon killed by SIGKILL leaves its sessions to
+end by their own limits, since they run in process groups of their own.
+
+Before it exits, after a drain or once the input ended and every session ran, the daemon gives the
+notifications still waiting 10 seconds; a notification not sent by then is told as
+`notification.failed`. Those of a daemon ended by a second signal or by SIGKILL are lost.
+
+## Operation
+
+### As a unit
+
+[`docs/systemd/`](systemd/) holds a unit of the user's service manager and the unit its
+`OnFailure=` starts:
+
+```sh
+mkdir -p ~/.config/systemd/user ~/.config/nullrivet
+cp docs/systemd/nullrivet-daemon.service docs/systemd/nullrivet-daemon-failed.service ~/.config/systemd/user/
+# daemon.json, daemon.env (the keys and credentials) and failed.curl, each with mode 0600
+systemctl --user daemon-reload
+systemctl --user enable --now nullrivet-daemon
+loginctl enable-linger "$USER"
+```
+
+- The daemon reads `~/.config/nullrivet/daemon.json`, and its environment from
+  `~/.config/nullrivet/daemon.env`. The configuration names a socket under the user's runtime
+  directory, as `/run/user/1000/nullrivet/daemon.sock`, written to by the shims.
+- `Restart=on-failure` starts it again after a failure, at most three times in an hour
+  (`StartLimitIntervalSec=3600`, `StartLimitBurst=3`): each start begins the hourly budget again, so
+  a daemon that keeps failing, however slowly, spends three budgets an hour at most. An invalid
+  configuration, exit code 2, is not started again. `daemon.env` is required, empty if nothing is
+  to be in it. On a failure, `nullrivet-daemon-failed.service` sends a
+  message with `curl`, whose `~/.config/nullrivet/failed.curl` holds where to and with which
+  credential, so that no credential is part of a command line.
+- `systemctl --user stop nullrivet-daemon` drains: the sessions end by their own steps, and the
+  daemon exits with 0. A drain past its 60 seconds kills the sessions left and exits with 1, which
+  the failure unit reports: a session was killed, and an offensive one's evidence log may be
+  incomplete. A daemon killed outright is started again, and the unit's cgroup ends its
+  sessions with it; the new daemon removes the socket the old one left.
+
+### Running it
+
+- Run the daemon as a user without privileges, with the user's service manager: the `security`
+  profile needs `systemd-run --user`, `$XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`. On a host
+  where the user is not logged in, `loginctl enable-linger <user>` keeps the user's manager running.
+- Under a systemd unit, `KillMode=mixed` sends SIGTERM to the daemon alone, which drains its
+  sessions. Its longest end takes 91 seconds: 60 for the sessions, 10 for their records after
+  SIGKILL, 10 and 1 for the notifications, 10 for stdout's reader. `TimeoutStopSec=120` lets it
+  finish. A unit's stdin is `/dev/null`, which is no input: a daemon run as a unit reads its events
+  on its socket, under `$XDG_RUNTIME_DIR`, written by the shims, and runs its periodic rules.
+- The daemon rotates nothing. Its stdout under the journal keeps the journal's retention; a records
+  file rotated by `logrotate` with `copytruncate` loses what is written between the copy and the
+  truncation. The evidence logs are the engagement's, apart from both.
+- The daemon cannot report its own death: a unit's `OnFailure=` can.
+- A failure to write the records, such as a full disk, can leave the records file's last line cut
+  short where the write stopped: a program that reads the file skips a last line that is not JSON.
+
+- The channels' credentials and the providers' keys go in the daemon's environment, as an
+  `EnvironmentFile=` of the unit in the user's home, with mode 0600 and outside every rule's
+  project. The daemon gives a task its own provider's key only, and never a channel's credential.
+
+### Long runs
+
+`scripts/daemon-soak.ts` runs the daemon for a time against a local stand-in for a model, with
+events written to its socket at a steady rate, and samples the daemon's memory, descriptors,
+threads and the processes under it; at the end it stops the daemon and checks that none of its
+processes and not its socket are left. It reaches no provider, so it measures the daemon's own
+bookkeeping over hours or days:
+
+```sh
+bun scripts/daemon-soak.ts --minutes 1440 --rate 0.5 --sample 60 > soak.csv
+```
