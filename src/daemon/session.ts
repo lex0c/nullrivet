@@ -1,15 +1,16 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { AgentEndReason, TurnLimit } from '../agent/events.ts';
+import { EVIDENCE_EXIT_CODES, EXIT_CODES } from '../cli/exit-codes.ts';
 import { FAMILY_ADAPTERS } from '../providers/catalog.ts';
 import type { ProviderFamily } from '../providers/types.ts';
-import { verifyEvidence } from '../sandbox/evidence-verify.ts';
+import type { VerdictStatus } from '../sandbox/evidence-verify.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import {
-  FINDING_SEVERITIES,
   type Finding,
   type FindingSeverity,
   MAX_FINDINGS,
+  parseFinding,
 } from '../tools/report-finding.ts';
 import type { DaemonRule } from './config.ts';
 import { type Batch, batchInput, severityRank } from './events.ts';
@@ -40,8 +41,12 @@ export interface SessionRecord {
   message?: string;
   // The codes of the task's errors and notices, in the order they came.
   codes: string[];
-  // What the supervisor saw go wrong with the process itself.
-  failure?: 'spawn' | 'protocol' | 'deadline' | 'cancelled' | 'no end';
+  // What the supervisor saw go wrong: the task was not started (`unsafe`, `spawn`), its output
+  // broke the protocol, it was stopped (`deadline`, `cancelled`), it ended without its end, or its
+  // exit code says otherwise than its end (`inconsistent`).
+  failure?: 'unsafe' | 'spawn' | 'protocol' | 'deadline' | 'cancelled' | 'no end' | 'inconsistent';
+  // Why the task was not started, for `unsafe`.
+  problem?: string;
   // What the task's usage events added up to; `estimated` of it was counted at estimates.
   tokens: {
     input: number;
@@ -50,17 +55,21 @@ export interface SessionRecord {
     cacheWrite: number;
     estimated: number;
   };
+  // Whether those events account for the whole task: only when it ended with its end and an exit
+  // code that agrees with it. Otherwise a request may have been spent without its event.
+  accounting: 'complete' | 'incomplete';
   findings: RecordedFinding[];
-  // The task's final reply: text of the model, not a fact of the runtime.
+  // The text of the model's last response that had text: text of the model, not a fact of the
+  // runtime.
   report: string;
   reportTruncated?: true;
   evidence: {
     path: string;
-    hash?: string;
-    entries?: number;
-    failure?: string;
-    // For a log the task never closed, as the verifier found it.
-    verified?: 'complete' | 'incomplete' | 'corrupted';
+    // What the task said of the log when it closed it; null for a log it never closed.
+    declared: { hash: string; entries: number; failure?: string } | null;
+    // What the verifier found of the log, run by the daemon, against the declared hash when there
+    // is one; null when it could not be run.
+    verified: VerdictStatus | null;
   } | null;
   // The end of what the task wrote on stderr, for an operator who looks into a failure.
   stderr?: string;
@@ -73,6 +82,13 @@ export const sessionTokens = (record: Pick<SessionRecord, 'tokens'>): number =>
 const MAX_LINE_BYTES = 32 * 1024 * 1024;
 const MAX_REPORT_BYTES = 64 * 1024;
 const MAX_STDERR_BYTES = 4 * 1024;
+const MAX_MESSAGE_CHARS = 4 * 1024;
+const MAX_CODES = 32;
+const MAX_PATH_CHARS = 4096;
+const CODE = /^[a-z][a-z.]{0,63}$/;
+const HASH = /^[0-9a-f]{64}$/;
+const REASONS: readonly AgentEndReason[] = ['done', 'aborted', 'error', 'budget'];
+const LIMITS: readonly TurnLimit[] = ['steps', 'time', 'context', 'output', 'tokens'];
 
 export interface SessionTiming {
   // The task's time limit is its turn's; its sandbox's start and close come before and after.
@@ -154,20 +170,8 @@ export const sessionEnv = (
   return passed;
 };
 
-const isFinding = (value: unknown): value is Finding => {
-  if (typeof value !== 'object' || value === null) return false;
-  const f = value as Record<string, unknown>;
-  return (
-    typeof f.title === 'string' &&
-    (FINDING_SEVERITIES as readonly unknown[]).includes(f.severity) &&
-    typeof f.category === 'string' &&
-    typeof f.summary === 'string' &&
-    Array.isArray(f.evidence) &&
-    f.evidence.every((item) => typeof item === 'string') &&
-    typeof f.actionRequired === 'boolean' &&
-    (f.action === undefined || typeof f.action === 'string')
-  );
-};
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 const recorded = (finding: Finding, floor: FindingSeverity | undefined): RecordedFinding => {
   const { severity: modelSeverity, ...rest } = finding;
@@ -183,6 +187,48 @@ const recorded = (finding: Finding, floor: FindingSeverity | undefined): Recorde
   };
 };
 
+class ProtocolError extends Error {}
+
+const violated = (what: string): never => {
+  throw new ProtocolError(what);
+};
+
+// The evidence verifier run as nullrivet's own `--verify-evidence`, in a process apart: a log can
+// be large, and reading it here would hold the daemon's events back meanwhile.
+export const evidenceVerifier =
+  (
+    command: (args: readonly string[]) => string[],
+    env: Readonly<Record<string, string | undefined>>,
+  ) =>
+  (path: string, hash: string | undefined): Promise<VerdictStatus | null> =>
+    new Promise((resolveStatus) => {
+      const [file, ...args] = command([
+        '--verify-evidence',
+        path,
+        ...(hash === undefined ? [] : ['--expected-hash', hash]),
+      ]);
+      let verifier: ChildProcess;
+      try {
+        verifier = spawn(file as string, args, {
+          env: {
+            ...(env.PATH === undefined ? {} : { PATH: env.PATH }),
+            ...(env.HOME === undefined ? {} : { HOME: env.HOME }),
+          },
+          stdio: 'ignore',
+        });
+      } catch {
+        resolveStatus(null);
+        return;
+      }
+      verifier.on('error', () => resolveStatus(null));
+      verifier.once('close', (code) => {
+        const status = (Object.entries(EVIDENCE_EXIT_CODES) as [VerdictStatus, number][]).find(
+          ([, exit]) => exit === code,
+        );
+        resolveStatus(status === undefined ? null : status[0]);
+      });
+    });
+
 export interface RunningSession {
   id: string;
   batch: Batch;
@@ -196,6 +242,10 @@ export interface RunningSession {
 export interface SessionDeps {
   command: (args: readonly string[]) => string[];
   env: Readonly<Record<string, string | undefined>>;
+  // Why the rule's sandbox may not run now, checked before the task starts; see exposureProblem.
+  check?: (rule: DaemonRule) => Promise<string | null>;
+  // Runs the evidence verifier on a log, against the hash the task gave; null when it cannot.
+  verify?: (path: string, hash: string | undefined) => Promise<VerdictStatus | null>;
   timing?: SessionTiming;
   now?: () => number;
 }
@@ -206,7 +256,6 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   const id = randomBytes(6).toString('hex');
   const { rule } = batch;
   const startedAt = new Date(now()).toISOString();
-  const input = batchInput(batch);
   const record: SessionRecord = {
     v: 1,
     type: 'session',
@@ -216,35 +265,23 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     startedAt,
     endedAt: startedAt,
     events: batch.events.length,
-    reduced: input.reduced,
+    reduced: false,
     exit: null,
     codes: [],
     tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estimated: 0 },
+    accounting: 'complete',
     findings: [],
     report: '',
     evidence: null,
   };
-  let child: ChildProcess;
-  try {
-    const [file, ...args] = deps.command(sessionArgs(rule));
-    // A process group of its own: an interrupt typed at the daemon's terminal reaches the daemon,
-    // which ends each task by its own steps, not the tasks at once.
-    child = spawn(file as string, args, {
-      env: sessionEnv(rule, deps.env),
-      stdio: ['pipe', 'pipe', 'pipe'],
-      detached: true,
-    });
-  } catch {
-    record.failure = 'spawn';
-    record.endedAt = new Date(now()).toISOString();
-    return { id, batch, cancel: () => {}, kill: () => {}, record: Promise.resolve(record) };
-  }
 
-  const timers: ReturnType<typeof setTimeout>[] = [];
+  let child: ChildProcess | null = null;
   let exited = false;
   let cancelling = false;
+  let cancelledBeforeStart = false;
+  const timers: ReturnType<typeof setTimeout>[] = [];
   const signal = (name: NodeJS.Signals): void => {
-    if (exited) return;
+    if (exited || child === null) return;
     try {
       child.kill(name);
     } catch {
@@ -252,6 +289,10 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     }
   };
   const cancel = (failure: NonNullable<SessionRecord['failure']>): void => {
+    if (child === null) {
+      cancelledBeforeStart = true;
+      return;
+    }
     if (cancelling || exited) return;
     cancelling = true;
     record.failure ??= failure;
@@ -259,139 +300,218 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     timers.push(setTimeout(() => signal('SIGTERM'), timing.interruptMs));
     timers.push(setTimeout(() => signal('SIGKILL'), timing.interruptMs + timing.terminateMs));
   };
-  timers.push(setTimeout(() => cancel('deadline'), rule.timeoutMs + timing.marginMs));
 
-  // The task's NDJSON, of which only what the record needs is kept: tool arguments and results,
-  // text before the last tool call and reasoning, which may hold sensitive data, are dropped as
-  // they are read.
+  // The task's NDJSON, of which only what the record needs is kept, and checked as the record
+  // takes it: tool arguments and results and reasoning, which may hold sensitive data, are
+  // dropped as they are read.
   let reportBytes = 0;
-  const onLine = (line: string): void => {
-    if (line.trim() === '') return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      cancel('protocol');
-      return;
-    }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      cancel('protocol');
-      return;
-    }
-    const event = parsed as Record<string, unknown>;
-    if (event.v !== 1) {
-      cancel('protocol');
-      return;
-    }
+  // Set by a tool's result: the next text is of a new response, which starts the report again.
+  let afterTools = false;
+  const take = (event: Record<string, unknown>): void => {
+    if (event.v !== 1) violated('a line of another schema');
     switch (event.type) {
       case 'usage': {
+        const { input, output, cacheRead, cacheWrite } = event;
+        if (![input, output, cacheRead, cacheWrite].every(isCount))
+          violated('usage that is not counts');
         const counted =
-          Number(event.input) +
-          Number(event.output) +
-          Number(event.cacheRead) +
-          Number(event.cacheWrite);
-        if (!Number.isFinite(counted)) {
-          cancel('protocol');
-          return;
-        }
-        record.tokens.input += Number(event.input);
-        record.tokens.output += Number(event.output);
-        record.tokens.cacheRead += Number(event.cacheRead);
-        record.tokens.cacheWrite += Number(event.cacheWrite);
+          (input as number) + (output as number) + (cacheRead as number) + (cacheWrite as number);
+        record.tokens.input += input as number;
+        record.tokens.output += output as number;
+        record.tokens.cacheRead += cacheRead as number;
+        record.tokens.cacheWrite += cacheWrite as number;
         if (event.estimated === true) record.tokens.estimated += counted;
         return;
       }
-      case 'tool:start':
-        record.report = '';
-        reportBytes = 0;
-        delete record.reportTruncated;
-        return;
       case 'text:delta': {
-        if (typeof event.text !== 'string' || record.reportTruncated === true) return;
-        const bytes = Buffer.byteLength(event.text);
+        if (typeof event.text !== 'string') violated('text that is not text');
+        if (afterTools) {
+          afterTools = false;
+          record.report = '';
+          reportBytes = 0;
+          delete record.reportTruncated;
+        }
+        if (record.reportTruncated === true) return;
+        const bytes = Buffer.byteLength(event.text as string);
         if (reportBytes + bytes > MAX_REPORT_BYTES) {
           record.reportTruncated = true;
           return;
         }
-        record.report += event.text;
+        record.report += event.text as string;
         reportBytes += bytes;
         return;
       }
       case 'tool:end': {
+        afterTools = true;
+        if (event.name !== 'report_finding' || event.isError !== false) return;
         const finding = (event.meta as Record<string, unknown> | undefined)?.finding;
-        if (event.name === 'report_finding' && event.isError === false && isFinding(finding)) {
-          if (record.findings.length < MAX_FINDINGS)
-            record.findings.push(recorded(finding, batch.floor));
+        if (typeof finding !== 'object' || finding === null) violated('a finding that is not one');
+        let checked: Finding | null = null;
+        try {
+          checked = parseFinding(finding as Record<string, unknown>);
+        } catch {
+          violated('a finding the tool would refuse');
         }
+        if (record.findings.length >= MAX_FINDINGS) violated('more findings than a task records');
+        record.findings.push(recorded(checked as Finding, batch.floor));
         return;
       }
-      case 'agent:end':
+      case 'agent:end': {
+        if (!REASONS.includes(event.reason as AgentEndReason))
+          violated('an end of an unknown reason');
         record.reason = event.reason as AgentEndReason;
-        if (typeof event.limit === 'string') record.limit = event.limit as TurnLimit;
-        if (typeof event.message === 'string') record.message = event.message;
+        if (event.limit !== undefined) {
+          if (!LIMITS.includes(event.limit as TurnLimit)) violated('an end at an unknown limit');
+          record.limit = event.limit as TurnLimit;
+        }
+        if (typeof event.message === 'string')
+          record.message = event.message.slice(0, MAX_MESSAGE_CHARS);
         return;
+      }
       case 'error':
       case 'warning':
       case 'info':
-        if (typeof event.code === 'string') record.codes.push(event.code);
+        if (event.code === undefined) return;
+        if (typeof event.code !== 'string' || !CODE.test(event.code))
+          violated('a code that is not one');
+        if (record.codes.length < MAX_CODES) record.codes.push(event.code as string);
         return;
-      case 'evidence':
-        if (typeof event.path !== 'string') return;
-        record.evidence = { ...(record.evidence ?? {}), path: event.path };
+      case 'evidence': {
+        const { path } = event;
+        if (
+          typeof path !== 'string' ||
+          !path.startsWith('/') ||
+          path.length > MAX_PATH_CHARS ||
+          path.includes('\0')
+        ) {
+          violated('an evidence log that is not an absolute path');
+        }
+        if (record.evidence !== null && record.evidence.path !== path)
+          violated('a second evidence log');
+        record.evidence = record.evidence ?? {
+          path: path as string,
+          declared: null,
+          verified: null,
+        };
         if (event.state === 'closed') {
-          if (typeof event.hash === 'string') record.evidence.hash = event.hash;
-          if (typeof event.entries === 'number') record.evidence.entries = event.entries;
-          if (typeof event.failure === 'string') record.evidence.failure = event.failure;
+          if (typeof event.hash !== 'string' || !HASH.test(event.hash) || !isCount(event.entries)) {
+            violated('an evidence log closed without its hash');
+          }
+          record.evidence.declared = {
+            hash: event.hash as string,
+            entries: event.entries as number,
+            ...(typeof event.failure === 'string'
+              ? { failure: event.failure.slice(0, MAX_MESSAGE_CHARS) }
+              : {}),
+          };
+        } else if (event.state !== 'opened') {
+          violated('an evidence log in an unknown state');
         }
         return;
+      }
       default:
-        return;
+        if (typeof event.type !== 'string') violated('a line without a type');
     }
   };
-  const splitter = new LineSplitter(MAX_LINE_BYTES, onLine, () => cancel('protocol'));
-  child.stdout?.on('data', (chunk: Buffer) => splitter.push(chunk));
-  let stderr = Buffer.alloc(0);
-  child.stderr?.on('data', (chunk: Buffer) => {
-    stderr = Buffer.concat([stderr, chunk]).subarray(-MAX_STDERR_BYTES);
-  });
-  // A task that ends before it read its input closes the pipe: the write fails, and its exit says
-  // why.
-  child.stdin?.on('error', () => {});
-  child.stdin?.end(input.text);
-
-  const done = new Promise<SessionRecord>((resolveRecord) => {
-    // Every error is handled: one after the process started, as a signal it could not be sent,
-    // changes nothing of its record.
-    child.on('error', () => {
-      if (child.pid === undefined) record.failure ??= 'spawn';
-    });
-    child.once('close', (code, killedBy) => {
-      exited = true;
-      for (const timer of timers) clearTimeout(timer);
-      record.exit = code;
-      if (killedBy !== null) record.signal = killedBy;
-      if (record.reason === undefined) record.failure ??= 'no end';
-      // A log the task opened and never closed, as when it was killed: what the verifier finds of
-      // it is all that can be said.
-      if (record.evidence !== null && record.evidence.hash === undefined) {
-        try {
-          record.evidence.verified = verifyEvidence(record.evidence.path).status;
-        } catch {
-          record.evidence.verified = 'corrupted';
-        }
+  const onLine = (line: string): void => {
+    if (line.trim() === '' || record.failure === 'protocol') return;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        violated('a line that is not an event');
       }
-      const tail = stderr.toString('utf8').trim();
-      if (tail !== '') record.stderr = tail;
-      record.endedAt = new Date(now()).toISOString();
-      resolveRecord(record);
+      take(parsed as Record<string, unknown>);
+    } catch {
+      // Not JSON, or JSON the protocol does not allow: the task is not followed further.
+      cancel('protocol');
+    }
+  };
+
+  const finish = (): SessionRecord => {
+    record.endedAt = new Date(now()).toISOString();
+    return record;
+  };
+
+  const run = async (): Promise<SessionRecord> => {
+    // The directory the rule's sandbox would expose is checked again: it may have changed since
+    // the configuration was read.
+    const problem = (await deps.check?.(rule)) ?? null;
+    if (problem !== null) {
+      record.failure = 'unsafe';
+      record.problem = problem;
+      return finish();
+    }
+    if (cancelledBeforeStart) {
+      record.failure = 'cancelled';
+      return finish();
+    }
+    const input = batchInput(batch);
+    record.reduced = input.reduced;
+    try {
+      const [file, ...args] = deps.command(sessionArgs(rule));
+      // A process group of its own: an interrupt typed at the daemon's terminal reaches the
+      // daemon, which ends each task by its own steps, not the tasks at once.
+      child = spawn(file as string, args, {
+        env: sessionEnv(rule, deps.env),
+        stdio: ['pipe', 'pipe', 'pipe'],
+        detached: true,
+      });
+    } catch {
+      record.failure = 'spawn';
+      return finish();
+    }
+    const started = child;
+    timers.push(setTimeout(() => cancel('deadline'), rule.timeoutMs + timing.marginMs));
+    const splitter = new LineSplitter(MAX_LINE_BYTES, onLine, () => cancel('protocol'));
+    started.stdout?.on('data', (chunk: Buffer) => splitter.push(chunk));
+    let stderr = Buffer.alloc(0);
+    started.stderr?.on('data', (chunk: Buffer) => {
+      stderr = Buffer.concat([stderr, chunk]).subarray(-MAX_STDERR_BYTES);
     });
-  });
+    // A task that ends before it read its input closes the pipe: the write fails, and its exit
+    // says why.
+    started.stdin?.on('error', () => {});
+    started.stdin?.end(input.text);
+    const closed = await new Promise<{ code: number | null; killedBy: NodeJS.Signals | null }>(
+      (resolveClose) => {
+        // Every error is handled: one after the process started, as a signal it could not be
+        // sent, changes nothing of its record.
+        started.on('error', () => {
+          if (started.pid === undefined) record.failure ??= 'spawn';
+        });
+        started.once('close', (code, killedBy) => resolveClose({ code, killedBy }));
+      },
+    );
+    exited = true;
+    for (const timer of timers) clearTimeout(timer);
+    record.exit = closed.code;
+    if (closed.killedBy !== null) record.signal = closed.killedBy;
+    if (cancelledBeforeStart) record.failure ??= 'cancelled';
+    if (record.reason === undefined) record.failure ??= 'no end';
+    else if (record.exit !== EXIT_CODES[record.reason]) record.failure ??= 'inconsistent';
+    // A clean end, with an exit code that agrees, is the only one whose usage events are known to
+    // count every request.
+    const clean =
+      record.reason !== undefined &&
+      record.exit === EXIT_CODES[record.reason] &&
+      record.failure !== 'protocol';
+    record.accounting = clean ? 'complete' : 'incomplete';
+    const tail = stderr.toString('utf8').trim();
+    if (tail !== '') record.stderr = tail;
+    if (record.evidence !== null && deps.verify !== undefined) {
+      record.evidence.verified = await deps.verify(
+        record.evidence.path,
+        record.evidence.declared?.hash,
+      );
+    }
+    return finish();
+  };
 
   return {
     id,
     batch,
     cancel: () => cancel('cancelled'),
     kill: () => signal('SIGKILL'),
-    record: done,
+    record: run(),
   };
 };

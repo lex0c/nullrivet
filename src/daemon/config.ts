@@ -10,6 +10,7 @@ import {
 import { errorMessage } from '../errors.ts';
 import { isProviderFamily } from '../providers/resolve.ts';
 import type { ProviderEffort } from '../providers/types.ts';
+import { sandboxProject } from '../sandbox/bwrap.ts';
 import { readEngagement, repeatedKey } from '../sandbox/engagement.ts';
 import { isWithinDirectory } from '../tools/paths.ts';
 import { isUnattendedPreset, type UnattendedPreset } from '../tools/policy.ts';
@@ -120,14 +121,12 @@ const pathIn = (base: string, value: unknown, at: string): string =>
 
 // Mount points of this process's namespace, from /proc/self/mountinfo, whose fifth field is the
 // mount point with spaces and a few other characters written as octal escapes.
-const mountPoints = (): string[] => {
+const mountPoints = (): string[] | { error: string } => {
   let listing: string;
   try {
     listing = readFileSync('/proc/self/mountinfo', 'utf8');
   } catch (error) {
-    // Without it, a mount below a working directory could not be seen: the configuration is
-    // refused rather than taken unchecked.
-    return fail('rules', `the mount table cannot be read: ${errorMessage(error)}`);
+    return { error: `the mount table cannot be read: ${errorMessage(error)}` };
   }
   return listing
     .split('\n')
@@ -140,9 +139,8 @@ const mountPoints = (): string[] => {
     );
 };
 
-// The working directory of a rule. Bubblewrap binds a directory with the mounts below it, whose
-// sources can be any path of the host: a directory with a mount point inside is refused.
-const ruleDirectory = (path: string, at: string, mounts: readonly string[]): string => {
+// The working directory of a rule, with symbolic links resolved.
+const ruleDirectory = (path: string, at: string): string => {
   let real: string;
   try {
     real = realpathSync(path);
@@ -150,19 +148,63 @@ const ruleDirectory = (path: string, at: string, mounts: readonly string[]): str
     return fail(at, `cannot be resolved: ${errorMessage(error)}`);
   }
   if (!statSync(real).isDirectory()) fail(at, `is not a directory: ${real}`);
-  const below = mounts.find((mount) => mount !== real && isWithinDirectory(real, mount));
-  if (below !== undefined) {
-    fail(at, `has a mount point below it, ${below}, whose source the sandbox would expose`);
-  }
   return real;
 };
 
-const ruleOf = async (
-  value: unknown,
-  at: string,
-  base: string,
-  mounts: readonly string[],
-): Promise<DaemonRule> => {
+// The real path of a file, or of its directory and its name when it does not exist yet.
+const realOrPlanned = (path: string): string | null => {
+  try {
+    return realpathSync(path);
+  } catch {
+    try {
+      return resolve(realpathSync(dirname(path)), path.slice(dirname(path).length + 1));
+    } catch {
+      return null;
+    }
+  }
+};
+
+// Why a rule's sandbox may not run now, or null. The directory a sandbox exposes is not the
+// rule's working directory but the project around it, as the sandbox finds it: the nearest
+// ancestor with a .git entry, or the directory itself. That directory must have no mount point
+// below it, since Bubblewrap binds a directory with the mounts below it and their source can be any
+// path of the host, and it must not hold the configuration, the records or an evidence directory.
+// Checked when the configuration is read and again before each session, since a .git created
+// later in an ancestor moves the directory up.
+export const exposureProblem = async (
+  rule: DaemonRule,
+  config: Pick<DaemonConfig, 'path' | 'output' | 'rules'>,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<string | null> => {
+  const project = await sandboxProject(rule.cwd, env);
+  if ('error' in project) return project.error;
+  const exposed = project.root;
+  const mounts = mountPoints();
+  if (!Array.isArray(mounts)) return mounts.error;
+  const below = mounts.find((mount) => mount !== exposed && isWithinDirectory(exposed, mount));
+  if (below !== undefined) {
+    return `the directory its sandbox exposes, ${exposed}, has a mount point below it, ${below}, whose source the sandbox would show`;
+  }
+  const kept: [string, string | undefined][] = [
+    ['the configuration', config.path],
+    ['the records file', config.output],
+    ...config.rules.map((other): [string, string | undefined] => [
+      `the evidence directory of the rule ${other.id}`,
+      other.engagement?.evidence,
+    ]),
+  ];
+  for (const [what, path] of kept) {
+    if (path === undefined) continue;
+    const real = realOrPlanned(path);
+    if (real === null) return `the directory of ${what}, ${path}, cannot be resolved`;
+    if (isWithinDirectory(exposed, real)) {
+      return `the directory its sandbox exposes, ${exposed}, holds ${what}, ${path}`;
+    }
+  }
+  return null;
+};
+
+const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonRule> => {
   const rule = object(value, at, [
     'id',
     'source',
@@ -266,7 +308,7 @@ const ruleOf = async (
       '1 to 64 lower-case letters, digits, dots, underscores or hyphens',
     ),
     preset,
-    cwd: ruleDirectory(pathIn(base, rule.cwd, `${at}.cwd`), `${at}.cwd`, mounts),
+    cwd: ruleDirectory(pathIn(base, rule.cwd, `${at}.cwd`), `${at}.cwd`),
     model,
     ...(effort === undefined ? {} : { effort }),
     objective: text(rule.objective, `${at}.objective`, MAX_OBJECTIVE_CHARS),
@@ -319,30 +361,15 @@ const readConfigFile = async (path: string): Promise<Result<{ text: string; real
   }
 };
 
-// A path the sandbox of a rule must not see: neither inside a rule's working directory nor among
-// the system directories every sandbox exposes. For a file that does not exist yet, its
-// directory is what is resolved.
-const outsideSandboxes = (path: string, at: string, rules: readonly DaemonRule[]): void => {
-  let real: string;
-  try {
-    real = realpathSync(path);
-  } catch {
-    try {
-      real = resolve(realpathSync(dirname(path)), path.slice(dirname(path).length + 1));
-    } catch (error) {
-      fail(at, `its directory cannot be resolved: ${errorMessage(error)}`);
-      return;
-    }
+// A path every sandbox would show: under the system directories they all expose read-only.
+const outsideSystem = (path: string, at: string): void => {
+  const real = realOrPlanned(path);
+  if (real === null) {
+    fail(at, 'its directory cannot be resolved');
+    return;
   }
-  if (isWithinDirectory(SYSTEM_DIRECTORY, real))
+  if (isWithinDirectory(SYSTEM_DIRECTORY, real)) {
     fail(at, `is under ${SYSTEM_DIRECTORY}, which every sandbox shows`);
-  for (const rule of rules) {
-    if (isWithinDirectory(rule.cwd, real)) {
-      fail(
-        at,
-        `is inside the working directory of the rule ${rule.id}, whose sandbox would show it`,
-      );
-    }
   }
 };
 
@@ -368,7 +395,10 @@ const existingOutput = (path: string): void => {
   if (refused !== null) fail('output', `${path} ${refused}`);
 };
 
-export const loadConfig = async (path: string): Promise<Result<DaemonConfig>> => {
+export const loadConfig = async (
+  path: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Promise<Result<DaemonConfig>> => {
   const file = await readConfigFile(path);
   if (!file.ok) return file;
   let value: unknown;
@@ -403,10 +433,9 @@ export const loadConfig = async (path: string): Promise<Result<DaemonConfig>> =>
     if (!Array.isArray(root.rules) || root.rules.length === 0 || root.rules.length > MAX_RULES) {
       fail('rules', `must list 1 to ${MAX_RULES} rules`);
     }
-    const mounts = mountPoints();
     const rules: DaemonRule[] = [];
     for (const [index, rule] of (root.rules as unknown[]).entries()) {
-      const parsed = await ruleOf(rule, `rules[${index}]`, base, mounts);
+      const parsed = await ruleOf(rule, `rules[${index}]`, base);
       if (rules.some((other) => other.id === parsed.id))
         fail(`rules[${index}].id`, `repeats ${parsed.id}`);
       rules.push(parsed);
@@ -436,18 +465,21 @@ export const loadConfig = async (path: string): Promise<Result<DaemonConfig>> =>
         );
       }
     }
-    outsideSandboxes(config.path, 'the configuration', rules);
+    outsideSystem(config.path, 'the configuration');
     if (config.output !== undefined) {
-      outsideSandboxes(config.output, 'output', rules);
+      outsideSystem(config.output, 'output');
       existingOutput(config.output);
     }
-    // A rule's evidence logs hold the commands and outputs of its sessions: another rule's
-    // sandbox must not show them, as its own does not.
     for (const [index, rule] of rules.entries()) {
       const evidence = rule.engagement?.evidence;
-      if (evidence !== undefined) {
-        outsideSandboxes(evidence, `rules[${index}].engagement: its evidence directory`, rules);
-      }
+      if (evidence !== undefined)
+        outsideSystem(evidence, `rules[${index}].engagement: its evidence directory`);
+    }
+    // A rule's evidence logs hold the commands and outputs of its sessions, and the records hold
+    // every session's findings: no rule's sandbox may show them, nor the configuration.
+    for (const [index, rule] of rules.entries()) {
+      const problem = await exposureProblem(rule, config, env);
+      if (problem !== null) fail(`rules[${index}].cwd`, problem);
     }
     return { ok: true, value: config };
   } catch (error) {

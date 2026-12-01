@@ -307,14 +307,21 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun)(
       expect(code).toBe(0);
       const session = records.find((record) => record.type === 'session') as unknown as {
         reason: string;
-        evidence: { path: string; hash: string } | null;
+        accounting: string;
+        evidence: {
+          path: string;
+          declared: { hash: string } | null;
+          verified: string | null;
+        } | null;
       };
       expect(session.reason).toBe('done');
+      expect(session.accounting).toBe('complete');
       expect(session.evidence?.path).toStartWith(join(base, 'evidence'));
-      // The hash the record gives is the one the log ends with.
-      expect(verifyEvidence(session.evidence?.path ?? '', session.evidence?.hash).status).toBe(
-        'complete',
-      );
+      // The daemon verified the log against the hash the task declared, and so does this test.
+      expect(session.evidence?.verified).toBe('complete');
+      const declared = session.evidence?.declared?.hash;
+      expect(declared).toMatch(/^[0-9a-f]{64}$/);
+      expect(verifyEvidence(session.evidence?.path ?? '', declared).status).toBe('complete');
     }, 60_000);
   },
 );

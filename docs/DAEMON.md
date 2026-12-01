@@ -48,17 +48,31 @@ A process per session keeps them per session, and reuses the one-shot run as it 
   `DBUS_SESSION_BUS_ADDRESS`, the locale, the proxy variables, `NODE_EXTRA_CA_CERTS`, the credential
   of the rule's model family and that family's `NULLRIVET_<FAMILY>_*` settings. No other provider's
   key, and none of the daemon's own settings, reaches a task.
+- **Before it starts**, the directory the rule's sandbox would expose is checked again (see
+  [Paths](#paths-and-what-the-sandboxes-see)): a `.git` created since in an ancestor moves it up.
+  A session that fails the check does not start, and its record says why (`unsafe`).
 - **What is kept** of the task's NDJSON is what the record needs: the usage events, the findings,
-  the end, the codes of errors and notices, the evidence log's facts and the final reply, at most
-  64 KiB. Tool arguments and results, and reasoning, are dropped as they are read. A line that is
-  not NDJSON of schema 1, or longer than 32 MiB, ends the session as a protocol failure.
+  the end, the codes of errors and notices, the evidence log's facts and the text of the model's
+  last response that had text, at most 64 KiB. Tool arguments and results, and reasoning, are
+  dropped as they are read. What is kept is checked as the record takes it: usage as counts, the
+  end's reason and limit among the known ones, each finding as `report_finding` checks it, at most
+  20, the evidence log as an absolute path with a hash of 64 hexadecimal digits, the codes and the
+  messages within bounds. A line that breaks any of it, that is not NDJSON of schema 1, or that is
+  longer than 32 MiB, ends the session as a protocol failure.
+- **The exit code** must agree with the task's end: 0 for `done`, 1 for `error`, 3 for `budget`,
+  130 for `aborted`. A session that ended otherwise failed (`inconsistent`).
+- **Its accounting** is complete only when the task ended with its end, an exit code that agrees,
+  and no protocol failure: only then do its usage events count every request. Otherwise a request
+  may have been spent without its event, and the hourly budget keeps the whole reservation.
 - **A deadline** of the rule's timeout plus 2 minutes holds the whole process, the sandbox's start
   and close included, which the task's own `--timeout` does not cover.
 - **Cancelling** a task sends SIGINT, which ends it cleanly, closing its sandbox and its evidence
   log; SIGTERM 30 seconds later; SIGKILL 5 seconds after that. A task runs in a process group of its
   own, so an interrupt typed at the daemon's terminal reaches the daemon only.
-- **An evidence log** the task opened and never closed, as when it was killed, is checked by the
-  verifier, and what it finds is in the record.
+- **An evidence log** is checked by the verifier once the task ended, in a process apart so that a
+  large log does not hold the daemon's events back: against the hash the task declared when it
+  closed the log, and alone for a log it never closed, as when it was killed. The record keeps what
+  the task declared apart from what the verifier found.
 
 ## Configuration
 
@@ -116,20 +130,22 @@ does to a target in scope.
 
 ### Paths and what the sandboxes see
 
-A sandbox shows its rule's working directory, `/usr` read-only and a few files of `/etc`; the home
-directory is a tmpfs, and `/run` and `$XDG_RUNTIME_DIR` are never shown. The configuration and the
-records must therefore be outside every rule's working directory and outside `/usr`, which is
-checked on their real paths, links resolved.
+A sandbox shows the project around its rule's working directory, `/usr` read-only and a few files
+of `/etc`; the home directory is a tmpfs, and `/run` and `$XDG_RUNTIME_DIR` are never shown. The
+project is not the working directory itself but what the sandbox finds from it: the nearest
+ancestor with a `.git` entry, or the directory itself. A rule working in `src/` of a repository
+exposes the whole repository. The configuration, the records and every evidence directory must
+therefore be outside the directory each rule's sandbox exposes, and outside `/usr`, which is
+checked on their real paths, links resolved, when the configuration is read and again before each
+session.
 
 - The configuration file is opened without following a link, and must be a regular file of the
   user, not writable by its group or others, with one link: a second link could be inside a
   project. The records file is opened once at the start the same way, created with mode 0600, and
   may not be readable by its group or others.
-- A working directory with a mount point below it is refused: Bubblewrap binds a directory with the
-  mounts below it, and their source can be any path of the host. A configuration is refused when
+- An exposed directory with a mount point below it is refused: Bubblewrap binds a directory with
+  the mounts below it, and their source can be any path of the host. A configuration is refused when
   the mount table cannot be read, rather than taken unchecked.
-- The evidence directory of an offensive rule's engagement must be outside every rule's working
-  directory too: its logs hold the commands and outputs of the rule's sessions.
 - A records file that already exists is checked as the daemon opens it, so `--check` refuses what a
   run would.
 - Each rule's working directory is read by the model and sent to the provider. A secret in it, such
@@ -174,10 +190,13 @@ sessions ended.
   to `batch.bytes` with its first and last lines kept and a marker of what was left out. Its floor
   of severity is the highest `severity` of its events.
 - **The queue.** Closed batches wait in a queue of `queue` places; when it is full, the batch is
-  dropped and its events counted. Sessions start in order, `concurrency` at a time.
+  dropped and its events counted. Sessions start in order, `concurrency` at a time. The events held
+  in open batches and in the queue take at most 64 MiB, whatever the queue's count: past it a new
+  event is dropped and counted (`memory`). An event is held as its line alone.
 - **The hourly budget.** A session reserves its rule's `maxTokens` and one session against the last
   hour's `tokensPerHour` and `sessionsPerHour`, and starts only when both hold; when it ends, its
-  reservation is settled at what its usage events added up to, estimated usage included. A session
+  reservation is settled at what its usage events added up to, estimated usage included, or kept
+  whole when the session's accounting is incomplete. A session
   counts for an hour from its start, and its tokens for an hour from its end, when they are known
   to have been spent. A session still running keeps its reservation, however long ago it
   started. When the budget holds a session
@@ -200,17 +219,18 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `input.closed` | stdin ended | — |
 | `budget.exceeded` | The budget began to hold a session back | `sessions`, `tokens`, `limits` |
 | `scope.expired` | An offensive rule's window ended | `rule`, `until` |
-| `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped` |
+| `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory` |
 | `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed` |
 | `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, running, queued), `findings`, `budget` |
 
 A `session` record holds `id`, `rule`, `preset`, `startedAt`, `endedAt`, `events`, `reduced`
 (whether the batch was reduced), `exit` and `signal` of the process, the task's `reason`, `limit`
-and `message`, the `codes` of its errors and notices, `failure` when the daemon saw the process
-fail (`spawn`, `protocol`, `deadline`, `cancelled`, `no end`), `tokens` (its usage events added up,
-with how much of it was `estimated`), `findings`, the final `report`, `evidence` (the log's `path`,
-and its `hash`, `entries` and `failure` when the task closed it, or what the verifier found of one
-it left open), and the end of the task's `stderr`.
+and `message`, the `codes` of its errors and notices, `failure` when the daemon saw the session
+fail (`unsafe`, with the `problem`; `spawn`, `protocol`, `deadline`, `cancelled`, `no end`,
+`inconsistent`), `tokens` (its usage events added up, with how much of it was `estimated`),
+`accounting` (`complete` or `incomplete`), `findings`, the `report`, `evidence` (the log's `path`,
+what the task `declared` when it closed it, its `hash`, `entries` and `failure`, and what the
+verifier found, `verified`), and the end of the task's `stderr`.
 
 A finding holds what `report_finding` recorded, with `modelSeverity` (the model's), `sourceSeverity`
 (the batch's floor, when the shim gave one) and `severity`, the higher of the two: a model told by
@@ -218,7 +238,8 @@ an event to call an alert harmless cannot lower it below what the shim said. The
 of the model, not a fact of the runtime.
 
 A failure to write a record, on stdout or in the file, stops the daemon, which does not go on
-without its records, and it exits with 1.
+without its records, and it exits with 1. So does a reader of stdout that leaves more than 16 MiB
+of records unread; at the end, the last records wait 10 seconds at most for it.
 
 ## Signals and stopping
 

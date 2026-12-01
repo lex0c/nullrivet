@@ -3,10 +3,10 @@ import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
-import { loadConfig } from './config.ts';
+import { exposureProblem, loadConfig } from './config.ts';
 import { MAX_EVENT_LINE_BYTES } from './events.ts';
 import { RecordOutput } from './output.ts';
-import { startSession } from './session.ts';
+import { evidenceVerifier, startSession } from './session.ts';
 import { Supervisor } from './supervisor.ts';
 
 // `nullrivet --daemon <config.json> [--check]`: runs a session for the events read on stdin, one
@@ -72,7 +72,13 @@ const run = async (args: readonly string[]): Promise<number> => {
 
   const supervisor = new Supervisor({
     config,
-    start: (batch) => startSession(batch, { command: nullrivetCommand, env: process.env }),
+    start: (batch) =>
+      startSession(batch, {
+        command: nullrivetCommand,
+        env: process.env,
+        check: (rule) => exposureProblem(rule, config, process.env),
+        verify: evidenceVerifier(nullrivetCommand, process.env),
+      }),
     write: (record) => output.write(record),
   });
   output.write({
@@ -148,10 +154,17 @@ const run = async (args: readonly string[]): Promise<number> => {
   return outputFailed === null && drainedInTime ? EXIT.drained : EXIT.failure;
 };
 
+// How long the last records may wait for stdout's reader before the daemon exits without it.
+const STDOUT_END_MS = 10_000;
+
 const code = await run(process.argv.slice(3));
-// Ends stdout before exiting, so the last records reach a slow reader.
-await new Promise<void>((resolveEnd) => {
-  process.stdout.once('error', () => resolveEnd());
-  process.stdout.end(() => resolveEnd());
-});
+// Ends stdout before exiting, so the last records reach a slow reader, within a time: a reader
+// that takes nothing must not hold the daemon open.
+await Promise.race([
+  new Promise<void>((resolveEnd) => {
+    process.stdout.once('error', () => resolveEnd());
+    process.stdout.end(() => resolveEnd());
+  }),
+  new Promise<void>((resolveLate) => setTimeout(resolveLate, STDOUT_END_MS)),
+]);
 process.exit(code);

@@ -4,13 +4,13 @@ import { type DaemonRule, SOURCE } from './config.ts';
 
 // One event from the daemon's input: a line of NDJSON written by the operator's shim.
 // `source`, `key` and `severity` route, deduplicate and set a floor of severity; they come from the
-// shim and never reach the model's instructions. `data` is the material, which may have been
-// written by anyone, and reaches the model only as data attached to the task.
+// shim and never reach the model's instructions. Its `data` is the material, which may have been
+// written by anyone, and reaches the model only as data attached to the task: it is kept only in
+// the line, not as an object besides it.
 export interface Envelope {
   source: string;
   key?: string;
   severity?: FindingSeverity;
-  data: unknown;
   // The line a session is given, written again from the fields read.
   line: string;
 }
@@ -70,7 +70,8 @@ export const parseEnvelope = (
   } catch {
     return { ok: false, error: 'nested too deeply' };
   }
-  return { ok: true, value: { ...envelope, line: written } };
+  const { data: _, ...fieldsKept } = envelope;
+  return { ok: true, value: { ...fieldsKept, line: written } };
 };
 
 // The events of one session of a rule.
@@ -80,6 +81,12 @@ export interface Batch {
   // The highest severity the events' shims gave, the floor of the findings' severity.
   floor?: FindingSeverity;
 }
+
+// The bytes an event holds while it waits, and a batch with it.
+export const eventBytes = (event: Envelope): number => Buffer.byteLength(event.line) + 1;
+
+export const batchBytes = (batch: Batch): number =>
+  batch.events.reduce((sum, event) => sum + eventBytes(event), 0);
 
 // The material a session is given on stdin: one line per event, reduced to the rule's bytes with
 // its first and last lines kept and a marker of what was left out.
@@ -144,7 +151,7 @@ export class RuleBatcher {
   add(event: Envelope, now: number): Batch | null {
     if (this.open === null) this.open = { events: [], bytes: 0, since: now };
     this.open.events.push(event);
-    this.open.bytes += Buffer.byteLength(event.line) + 1;
+    this.open.bytes += eventBytes(event);
     const { events, bytes } = this.rule.batch;
     if (this.open.events.length >= events || this.open.bytes >= bytes) return this.flush();
     return null;

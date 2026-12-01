@@ -2,24 +2,40 @@ import { closeSync, constants, fstatSync, openSync, writeSync } from 'node:fs';
 import { errorMessage } from '../errors.ts';
 import type { OutputRecord } from './supervisor.ts';
 
+// Bytes written to stdout and not yet taken by its reader. A reader that takes none would let them
+// grow without end: past this the records are taken as unwritable, and the daemon stops.
+export const MAX_UNREAD_BYTES = 16 * 1024 * 1024;
+
 // The daemon's records, one NDJSON line each with a schema version, on stdout and, when the
 // configuration names one, appended to a file. The file is opened once, at the start, without
 // following a link; a path changed after that does not redirect the records.
+// Where the records go besides the file: stdout, or a stand-in in tests.
+export interface RecordStream {
+  write(line: string, written: () => void): unknown;
+  on(event: 'error', listener: (error: Error) => void): unknown;
+}
+
 export class RecordOutput {
   private failed: string | null = null;
   private closed = false;
+  private unread = 0;
 
   private constructor(
     private readonly fd: number | null,
     private readonly onFailure: (why: string) => void,
+    private readonly out: RecordStream,
   ) {
-    process.stdout.on('error', (error) => this.fail(`stdout: ${errorMessage(error)}`));
+    out.on('error', (error) => this.fail(`stdout: ${errorMessage(error)}`));
   }
 
   // Opens the file of `path`, creating it with mode 0600. It must be a regular file of this user,
   // which neither the group nor others can read, with one link: records hold findings.
-  static open(path: string | undefined, onFailure: (why: string) => void): RecordOutput {
-    if (path === undefined) return new RecordOutput(null, onFailure);
+  static open(
+    path: string | undefined,
+    onFailure: (why: string) => void,
+    out: RecordStream = process.stdout,
+  ): RecordOutput {
+    if (path === undefined) return new RecordOutput(null, onFailure, out);
     // Without blocking: a FIFO with no reader would hold the open, before it could be refused.
     const fd = openSync(
       path,
@@ -46,7 +62,7 @@ export class RecordOutput {
       closeSync(fd);
       throw error;
     }
-    return new RecordOutput(fd, onFailure);
+    return new RecordOutput(fd, onFailure, out);
   }
 
   private fail(why: string): void {
@@ -66,7 +82,14 @@ export class RecordOutput {
         let written = 0;
         while (written < bytes.length) written += writeSync(this.fd, bytes, written);
       }
-      process.stdout.write(line);
+      const bytes = Buffer.byteLength(line);
+      this.unread += bytes;
+      this.out.write(line, () => {
+        this.unread -= bytes;
+      });
+      if (this.unread > MAX_UNREAD_BYTES) {
+        this.fail(`stdout is not read: ${this.unread} bytes of records wait for its reader`);
+      }
     } catch (error) {
       this.fail(errorMessage(error));
     }

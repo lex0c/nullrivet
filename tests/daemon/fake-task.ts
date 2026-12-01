@@ -70,6 +70,47 @@ switch (scenario) {
     });
     process.exit(3);
     break;
+  case 'report-with-finding':
+    // The last step: the report and a finding in one response, the text first.
+    emit({ type: 'tool:start', id: 't1', name: 'read_file', args: {}, step: 1 });
+    emit({ type: 'tool:end', id: 't1', name: 'read_file', content: 'x', isError: false });
+    emit({ type: 'text:delta', text: 'The final report.' });
+    emit({ type: 'tool:start', id: 'f1', name: 'report_finding', args: finding, step: 2 });
+    emit({
+      type: 'tool:end',
+      id: 'f1',
+      name: 'report_finding',
+      content: 'Finding 1 recorded.',
+      isError: false,
+      meta: { finding },
+    });
+    emit({ type: 'agent:end', reason: 'budget', limit: 'steps', message: 'stopped' });
+    process.exit(3);
+    break;
+  case 'inconsistent':
+    emit({ type: 'usage', input: 10, output: 5, cacheRead: 0, cacheWrite: 0 });
+    emit({ type: 'agent:end', reason: 'done' });
+    process.exit(1);
+    break;
+  case 'bad-usage':
+    emit({ type: 'usage', input: -5, output: 1.5, cacheRead: 0, cacheWrite: 0 });
+    await Bun.sleep(30_000);
+    break;
+  case 'bad-finding':
+    emit({
+      type: 'tool:end',
+      id: 'f1',
+      name: 'report_finding',
+      content: 'Finding 1 recorded.',
+      isError: false,
+      meta: { finding: { ...finding, title: '' } },
+    });
+    await Bun.sleep(30_000);
+    break;
+  case 'bad-end':
+    emit({ type: 'agent:end', reason: 'finished' });
+    await Bun.sleep(30_000);
+    break;
   case 'null':
     process.stdout.write('null\n');
     await Bun.sleep(30_000);

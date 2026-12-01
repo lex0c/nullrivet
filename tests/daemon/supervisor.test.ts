@@ -34,21 +34,30 @@ const line = (fields: Record<string, unknown> = {}) =>
   JSON.stringify({ source: 'wazuh', data: 'x', ...fields });
 
 // Sessions the test ends by hand, with the tokens they report.
-const harness = (cfg: DaemonConfig) => {
+const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
   let clock = 0;
   const written: OutputRecord[] = [];
-  const started: { batch: Batch; end: (tokens?: number) => void; cancelled: boolean }[] = [];
+  const started: {
+    batch: Batch;
+    end: (tokens?: number, accounting?: 'complete' | 'incomplete') => void;
+    cancelled: boolean;
+  }[] = [];
   const supervisor = new Supervisor({
     config: cfg,
     now: () => clock,
+    ...(retainedLimit === undefined ? {} : { retainedLimit }),
     write: (record) => written.push(record),
     start: (batch) => {
       let finish: (record: SessionRecord) => void = () => {};
       const record = new Promise<SessionRecord>((resolve) => {
         finish = resolve;
       });
-      const entry = { batch, end: (_?: number) => {}, cancelled: false };
-      entry.end = (tokens = 0) =>
+      const entry = {
+        batch,
+        end: (_?: number, __?: 'complete' | 'incomplete') => {},
+        cancelled: false,
+      };
+      entry.end = (tokens = 0, accounting = 'complete') =>
         finish({
           v: 1,
           type: 'session',
@@ -63,6 +72,7 @@ const harness = (cfg: DaemonConfig) => {
           reason: 'done',
           codes: [],
           tokens: { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, estimated: 0 },
+          accounting,
           findings: [],
           report: '',
           evidence: null,
@@ -194,6 +204,44 @@ describe('Supervisor', () => {
     h.supervisor.event(line());
     expect(h.started).toHaveLength(0);
     expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { window: 1 } } });
+  });
+
+  test('settles a session whose usage may not count every request at no less than it reserved', async () => {
+    const h = harness(
+      config([rule({ maxTokens: 600 })], {
+        concurrency: 5,
+        budget: { sessionsPerHour: 100, tokensPerHour: 1_000 },
+      }),
+    );
+    h.supervisor.event(line({ data: 1 }));
+    h.started[0]?.end(100, 'incomplete');
+    await h.settle();
+    expect(h.supervisor.stats()).toMatchObject({ budget: { tokens: 600 } });
+    // A clean one gives back what it did not spend.
+    const clean = harness(
+      config([rule({ maxTokens: 600 })], {
+        budget: { sessionsPerHour: 100, tokensPerHour: 1_000 },
+      }),
+    );
+    clean.supervisor.event(line({ data: 1 }));
+    clean.started[0]?.end(100);
+    await clean.settle();
+    expect(clean.supervisor.stats()).toMatchObject({ budget: { tokens: 100 } });
+  });
+
+  test('holds a bounded number of bytes of events waiting, dropping the next past it', async () => {
+    const big = (i: number) => line({ data: 'x'.repeat(1_000), key: `k${i}` });
+    const h = harness(
+      config([rule({ batch: { events: 100, seconds: 60, bytes: 131_072 } })]),
+      3_000,
+    );
+    for (let i = 0; i < 4; i += 1) h.supervisor.event(big(i));
+    expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { memory: 2 } } });
+    // Once the held batch runs, its bytes are free again.
+    h.supervisor.closeInput();
+    expect(h.started[0]?.batch.events).toHaveLength(2);
+    h.supervisor.event(big(9));
+    expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { memory: 2 } } });
   });
 
   test('when its input closes, runs what it holds and is idle once the sessions end', async () => {

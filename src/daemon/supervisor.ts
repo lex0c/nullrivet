@@ -1,6 +1,6 @@
 import { HourlyBudget } from './budget.ts';
 import type { DaemonConfig, DaemonRule } from './config.ts';
-import { type Batch, parseEnvelope, RuleBatcher } from './events.ts';
+import { type Batch, batchBytes, eventBytes, parseEnvelope, RuleBatcher } from './events.ts';
 import { type RunningSession, type SessionRecord, sessionTokens } from './session.ts';
 
 export type OutputRecord = { type: string } & Record<string, unknown>;
@@ -10,9 +10,14 @@ export interface SupervisorDeps {
   start: (batch: Batch) => RunningSession;
   write: (record: OutputRecord) => void;
   now?: () => number;
+  // For tests: a smaller limit of the bytes held than MAX_RETAINED_BYTES.
+  retainedLimit?: number;
 }
 
 const MINUTE_MS = 60_000;
+// The events the daemon holds, in open batches and in the queue, take at most this: past it, a new
+// event is dropped and counted. The queue's count bounds the batches, not their size.
+export const MAX_RETAINED_BYTES = 64 * 1024 * 1024;
 
 // Whether an offensive rule's window has ended by `now`: its tasks could do nothing.
 const windowEnded = (rule: DaemonRule, now: number): boolean =>
@@ -28,9 +33,17 @@ interface Dropped {
   queue: number;
   window: number;
   stopped: number;
+  memory: number;
 }
 
-const noneDropped = (): Dropped => ({ invalid: 0, unrouted: 0, queue: 0, window: 0, stopped: 0 });
+const noneDropped = (): Dropped => ({
+  invalid: 0,
+  unrouted: 0,
+  queue: 0,
+  window: 0,
+  stopped: 0,
+  memory: 0,
+});
 
 // Routes the daemon's events to its rules, gathers them into batches, and runs a session for each
 // batch, within the concurrency, the queue and the hourly budget of the configuration.
@@ -43,6 +56,8 @@ export class Supervisor {
   // Rules whose engagement window ended: they take no more events.
   private readonly expired = new Set<string>();
   private inputClosed = false;
+  // Bytes of the events held in open batches and in the queue.
+  private retained = 0;
   private stopping = false;
   // Set while the budget holds a session back, so its exhaustion is told once per episode.
   private budgetHeld = false;
@@ -106,6 +121,12 @@ export class Supervisor {
         this.totals.deduplicated += 1;
         continue;
       }
+      const bytes = eventBytes(parsed.value);
+      if (this.retained + bytes > (this.deps.retainedLimit ?? MAX_RETAINED_BYTES)) {
+        this.drop('memory');
+        continue;
+      }
+      this.retained += bytes;
       const closed = batcher.add(parsed.value, now);
       if (closed !== null) this.enqueue(closed);
     }
@@ -125,6 +146,7 @@ export class Supervisor {
   private enqueue(batch: Batch): void {
     if (this.queue.length >= this.deps.config.queue) {
       this.drop('queue', batch.events.length);
+      this.retained -= batchBytes(batch);
       // Events that never reached a session do not hold their repeats back.
       this.batcherOf(batch.rule)?.forget(batch.events);
       return;
@@ -145,6 +167,7 @@ export class Supervisor {
       const window = batch.rule.engagement;
       if (windowEnded(batch.rule, now)) {
         this.queue.splice(index, 1);
+        this.retained -= batchBytes(batch);
         this.drop('window', batch.events.length);
         continue;
       }
@@ -176,6 +199,7 @@ export class Supervisor {
       }
       this.budgetHeld = false;
       this.queue.splice(index, 1);
+      this.retained -= batchBytes(batch);
       this.run(batch, settle);
     }
   }
@@ -186,7 +210,10 @@ export class Supervisor {
     this.totals.sessions += 1;
     void session.record.then((record: SessionRecord) => {
       this.running.delete(session);
-      settle(sessionTokens(record));
+      // A session whose usage events may not count every request settles at no less than it
+      // reserved: what it spent unseen is not given back.
+      const spent = sessionTokens(record);
+      settle(record.accounting === 'complete' ? spent : Math.max(spent, batch.rule.maxTokens));
       if (record.failure !== undefined || record.reason === 'error') this.totals.failed += 1;
       this.totals.findings += record.findings.length;
       this.deps.write(record as unknown as OutputRecord);
@@ -241,9 +268,11 @@ export class Supervisor {
       const left = this.queue.filter((batch) => batch.rule.id === rule.id);
       for (const batch of left) this.queue.splice(this.queue.indexOf(batch), 1);
       const open = this.batcherOf(rule)?.flush();
+      if (open !== null && open !== undefined) left.push(open);
+      for (const batch of left) this.retained -= batchBytes(batch);
       this.drop(
         'window',
-        left.reduce((sum, batch) => sum + batch.events.length, 0) + (open?.events.length ?? 0),
+        left.reduce((sum, batch) => sum + batch.events.length, 0),
       );
     }
     this.pump();
@@ -286,11 +315,18 @@ export class Supervisor {
     if (!this.stopping) {
       this.stopping = true;
       clearTimeout(this.retry);
-      let waiting = this.queue.splice(0).reduce((sum, batch) => sum + batch.events.length, 0);
+      const waiting = this.queue.splice(0);
       for (const batchers of this.batchers.values()) {
-        for (const batcher of batchers) waiting += batcher.flush()?.events.length ?? 0;
+        for (const batcher of batchers) {
+          const open = batcher.flush();
+          if (open !== null) waiting.push(open);
+        }
       }
-      this.drop('stopped', waiting);
+      this.retained = 0;
+      this.drop(
+        'stopped',
+        waiting.reduce((sum, batch) => sum + batch.events.length, 0),
+      );
       for (const session of this.running) session.cancel();
     }
     await Promise.all([...this.running].map((session) => session.record));

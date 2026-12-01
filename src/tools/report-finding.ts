@@ -71,7 +71,9 @@ const checked = (value: string, key: string, max: number, refused: RegExp): stri
   return value;
 };
 
-const readFinding = (input: Record<string, unknown>): Finding => {
+// Reads a finding as the tool validates it, throwing InvalidArgumentError on the first field that
+// fails: also what a program reading the output checks a recorded finding with.
+export const parseFinding = (input: Record<string, unknown>): Finding => {
   const title = text(input, 'title', TITLE_MAX_CHARS, NOT_ONE_LINE);
   const severity = requireNonEmptyString(input, 'severity').trim();
   if (!(FINDING_SEVERITIES as readonly string[]).includes(severity)) {
@@ -169,7 +171,7 @@ export const createReportFindingTool = (): Tool => {
           'Put what remains in your final reply.',
         );
       }
-      const finding = readFinding(input);
+      const finding = parseFinding(input);
       recorded += 1;
       return {
         content: `Finding ${recorded} recorded.`,

@@ -117,7 +117,7 @@ describe('loadConfig', () => {
       [valid([rule({ cwd: './missing' })]), 'rules[0].cwd: cannot be resolved'],
       [
         valid([rule()], { output: './project/results.jsonl' }),
-        'output: is inside the working directory of the rule ssh-alerts',
+        'rules[0].cwd: the directory its sandbox exposes',
       ],
       [valid([rule()], { output: '/usr/results.jsonl' }), 'output: is under /usr'],
     ];
@@ -173,7 +173,7 @@ describe('loadConfig', () => {
     );
     const loaded = await loadConfig(path);
     expect(loaded.ok ? 'accepted' : loaded.error).toContain(
-      'rules[0].engagement: its evidence directory: is inside the working directory of the rule lab',
+      'holds the evidence directory of the rule lab',
     );
   });
 
@@ -201,11 +201,22 @@ describe('loadConfig', () => {
     expect(twice.ok ? 'accepted' : twice.error).toContain('has more than one link');
   });
 
-  test('refuses a working directory with a mount point below it, whose source a sandbox would show', async () => {
-    // The root holds /proc, a mount point of every Linux system.
-    const loaded = await loadConfig(setUp(valid([rule({ cwd: '/' })])).path);
+  test('refuses a working directory whose exposed directory has a mount point below it', async () => {
+    // /dev holds /dev/pts, a mount point of every Linux system.
+    const loaded = await loadConfig(setUp(valid([rule({ cwd: '/dev' })])).path);
+    expect(loaded.ok ? 'accepted' : loaded.error).toContain('has a mount point below it');
+  });
+
+  test('checks the directory its sandbox exposes, the repository around the working directory', async () => {
+    // The rule works in src/ of a repository whose root holds the configuration and the records:
+    // the sandbox shows the whole repository.
+    const { dir, path } = setUp(null, '{}');
+    mkdirSync(join(dir, '.git'));
+    mkdirSync(join(dir, 'src'));
+    writeFileSync(path, JSON.stringify(valid([rule({ cwd: './src' })])), { mode: 0o600 });
+    const loaded = await loadConfig(path);
     expect(loaded.ok ? 'accepted' : loaded.error).toContain(
-      'rules[0].cwd: has a mount point below it',
+      `rules[0].cwd: the directory its sandbox exposes, ${dir}, holds the configuration`,
     );
   });
 
@@ -214,8 +225,6 @@ describe('loadConfig', () => {
     const inside = join(project, 'daemon.json');
     writeFileSync(inside, JSON.stringify(valid([rule({ cwd: '.' })])), { mode: 0o600 });
     const loaded = await loadConfig(inside);
-    expect(loaded.ok ? 'accepted' : loaded.error).toContain(
-      'the configuration: is inside the working directory of the rule ssh-alerts',
-    );
+    expect(loaded.ok ? 'accepted' : loaded.error).toContain('holds the configuration');
   });
 });

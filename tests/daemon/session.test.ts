@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DaemonRule } from '../../src/daemon/config.ts';
 import { parseEnvelope } from '../../src/daemon/events.ts';
-import { sessionArgs, sessionEnv, startSession } from '../../src/daemon/session.ts';
+import {
+  type SessionDeps,
+  sessionArgs,
+  sessionEnv,
+  startSession,
+} from '../../src/daemon/session.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'nullrivet-daemon-session-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -32,10 +37,18 @@ const event = (fields: Record<string, unknown>) => {
 };
 
 let runs = 0;
+// What the stand-in verifier was asked; it answers complete with a hash, incomplete without.
+const verified: { path: string; hash: string | undefined }[] = [];
+const verify: SessionDeps['verify'] = async (path, hash) => {
+  verified.push({ path, hash });
+  return hash === undefined ? 'incomplete' : 'complete';
+};
+
 const run = (
   scenario: string,
   batchRule = rule(),
   timing?: { marginMs: number; interruptMs: number; terminateMs: number },
+  extra: Partial<SessionDeps> = {},
 ) => {
   runs += 1;
   const record = join(dir, `run-${runs}.json`);
@@ -66,7 +79,9 @@ const run = (
         NULLRIVET_PERMISSION: 'auto',
         NULLRIVET_ANTHROPIC_CACHE_TTL: '1h',
       },
+      verify,
       ...(timing === undefined ? {} : { timing }),
+      ...extra,
     },
   );
   const given = () =>
@@ -150,8 +165,15 @@ describe('startSession', () => {
       codes: ['window.ended'],
       tokens: { input: 3000, output: 4100, cacheRead: 500, cacheWrite: 0, estimated: 6000 },
       report: 'The report.',
-      evidence: { path: '/evidence/log.jsonl', hash: 'a'.repeat(64), entries: 9 },
+      accounting: 'complete',
+      // What the task declared, and what the verifier found against its hash.
+      evidence: {
+        path: '/evidence/log.jsonl',
+        declared: { hash: 'a'.repeat(64), entries: 9 },
+        verified: 'complete',
+      },
     });
+    expect(verified.at(-1)).toEqual({ path: '/evidence/log.jsonl', hash: 'a'.repeat(64) });
     // The model said medium; the shim said high, which is the floor.
     expect(record.findings).toEqual([
       expect.objectContaining({
@@ -201,7 +223,50 @@ describe('startSession', () => {
     const record = await session.record;
     expect(record.failure).toBe('no end');
     expect(record.exit).toBe(1);
-    expect(record.evidence).toMatchObject({ path: '/nonexistent/log.jsonl' });
-    expect(record.evidence?.verified).toBeDefined();
+    expect(record.accounting).toBe('incomplete');
+    expect(record.evidence).toEqual({
+      path: '/nonexistent/log.jsonl',
+      declared: null,
+      verified: 'incomplete',
+    });
+  });
+
+  test('keeps the report written in the same response as a finding, before it', async () => {
+    const record = await run('report-with-finding').session.record;
+    expect(record.report).toBe('The final report.');
+    expect(record.findings).toHaveLength(1);
+    expect(record.failure).toBeUndefined();
+  });
+
+  test('says a task whose exit code disagrees with its end failed, its accounting unclear', async () => {
+    const record = await run('inconsistent').session.record;
+    expect(record).toMatchObject({
+      reason: 'done',
+      exit: 1,
+      failure: 'inconsistent',
+      accounting: 'incomplete',
+    });
+  });
+
+  test('ends a task whose usage, finding or end the protocol does not allow', async () => {
+    const timing = { marginMs: 60_000, interruptMs: 2_000, terminateMs: 1_000 };
+    for (const scenario of ['bad-usage', 'bad-finding', 'bad-end']) {
+      const record = await run(scenario, rule(), timing).session.record;
+      expect(`${scenario}: ${record.failure}`).toBe(`${scenario}: protocol`);
+      expect(record.findings).toEqual([]);
+    }
+  });
+
+  test('starts no task when the directory its sandbox would expose is not safe', async () => {
+    const { session } = run('complete', rule(), undefined, {
+      check: async () => 'the directory its sandbox exposes holds the records file',
+    });
+    const record = await session.record;
+    expect(record).toMatchObject({
+      failure: 'unsafe',
+      problem: 'the directory its sandbox exposes holds the records file',
+      exit: null,
+      accounting: 'complete',
+    });
   });
 });
