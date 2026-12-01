@@ -2,6 +2,7 @@ import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -10,11 +11,11 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { createConnection, type Socket } from 'node:net';
+import { createConnection, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_EVENT_LINE_BYTES } from '../../src/daemon/events.ts';
-import { EventSocket } from '../../src/daemon/socket.ts';
+import { EventSocket, type SocketLimits } from '../../src/daemon/socket.ts';
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-daemon-socket-')));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -30,7 +31,7 @@ const socketPath = (): string => {
   return join(base, `case-${made}`, 'daemon.sock');
 };
 
-const open = async (path: string, maxConnections?: number) => {
+const open = async (path: string, limits: Partial<SocketLimits> = {}) => {
   const lines: string[] = [];
   const invalid = { count: 0 };
   const socket = await EventSocket.open(
@@ -42,7 +43,7 @@ const open = async (path: string, maxConnections?: number) => {
       },
       failed: () => {},
     },
-    maxConnections,
+    limits,
   );
   opened.push(socket);
   return { socket, lines, invalid };
@@ -103,11 +104,12 @@ describe('EventSocket', () => {
 
   test('refuses a connection past its limit, and counts it', async () => {
     const path = socketPath();
-    const { socket } = await open(path, 1);
+    const { socket } = await open(path, { maxConnections: 1 });
     const first = await connect(path);
     const second = await connect(path);
     await closed(second);
-    expect(socket.stats()).toEqual({ connections: 1, refused: 1 });
+    // The one open is not idle long enough to give its place.
+    expect(socket.stats()).toEqual({ connections: 1, refused: 1, evicted: 0 });
     first.end();
   });
 
@@ -167,5 +169,64 @@ describe('EventSocket', () => {
     // Whatever the umask of the process that runs the test.
     chmodSync(join(shared, '..'), 0o755);
     await expect(open(shared)).rejects.toThrow('can be entered by its group or by others');
+  });
+});
+
+describe('EventSocket, against connections that hold a place', () => {
+  test('closes a connection whose line does not end in time, not one whose lines come slowly', async () => {
+    const path = socketPath();
+    const { lines, invalid } = await open(path, { lineMs: 150 });
+    const dripping = await connect(path);
+    dripping.write('{"source":"a",');
+    const steady = await connect(path);
+    for (let index = 0; index < 4; index += 1) {
+      steady.write(`{"source":"b","data":${index}}\n`);
+      await Bun.sleep(80);
+    }
+    await closed(dripping);
+    expect(invalid.count).toBe(1);
+    expect(lines).toHaveLength(4);
+    expect(steady.destroyed).toBe(false);
+    steady.end();
+  });
+
+  test('gives the place of the connection idle longest to a new one, when the limit is reached', async () => {
+    const path = socketPath();
+    const { socket, lines } = await open(path, { maxConnections: 1, evictIdleMs: 50 });
+    const idle = await connect(path);
+    await Bun.sleep(100);
+    const fresh = await connect(path);
+    await closed(idle);
+    fresh.end('{"source":"a","data":1}\n');
+    await until(() => lines.length === 1);
+    expect(socket.stats()).toMatchObject({ refused: 0, evicted: 1 });
+  });
+
+  test("never takes the path of another program's socket, alive", async () => {
+    const path = socketPath();
+    mkdirSync(join(path, '..'), { mode: 0o700 });
+    const other = createServer();
+    await new Promise<void>((resolve) => other.listen(path, () => resolve()));
+    try {
+      await expect(open(path)).rejects.toThrow(
+        `a program listens on the socket ${path}; the daemon does not take its path`,
+      );
+      expect(lstatSync(path).isSocket()).toBe(true);
+    } finally {
+      other.close();
+    }
+  });
+
+  test('refuses a lock its group can open, or that has another name', async () => {
+    const shared = socketPath();
+    mkdirSync(join(shared, '..'), { mode: 0o700 });
+    writeFileSync(`${shared}.lock`, '');
+    chmodSync(`${shared}.lock`, 0o640);
+    await expect(open(shared)).rejects.toThrow('can be opened by its group or by others');
+    const linked = socketPath();
+    mkdirSync(join(linked, '..'), { mode: 0o700 });
+    writeFileSync(`${linked}.lock`, '', { mode: 0o600 });
+    linkSync(`${linked}.lock`, join(linked, '..', 'elsewhere'));
+    await expect(open(linked)).rejects.toThrow('has more than one link');
   });
 });

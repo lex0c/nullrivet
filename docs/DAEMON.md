@@ -30,7 +30,7 @@ it was delivered.
 | Code | Meaning |
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
-| `1` | The socket could not be opened or failed, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, or a second signal ended them at once. With `--test-notifications`, a channel did not take its test notification. |
+| `1` | The socket could not be opened, failed, or could not be removed at the end, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, or a second signal ended them at once. With `--test-notifications`, a channel did not take its test notification. |
 | `2` | Invalid usage or configuration, or no input: stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule. |
 
 The daemon refuses to run as root: the sandboxes need an unprivileged user, and a daemon of root
@@ -223,12 +223,21 @@ source's own tools keep their cursors.
   mode 0700 when it does not exist, and must otherwise be a directory of the user that neither its
   group nor others can enter; the socket has mode 0600. Under `$XDG_RUNTIME_DIR`, which no sandbox
   shows, it is out of every task's reach. Any number of programs may write to it, up to 64
-  connections at once; one more is closed at once, and counted. A line too long closes its
-  connection only. The end of a connection is not the end of the input.
+  connections at once. A shim may keep its connection open for hours between events, so a
+  connection is not closed for being idle: past the limit, a new one takes the place of the
+  connection idle longest, if it has been idle for a minute, and is closed and counted otherwise. A
+  line must end within 30 seconds of its first byte, or its connection is closed and the line
+  dropped and counted, so that no connection keeps a place by sending a line a byte at a time. A
+  line too long closes its connection only. The end of a connection is not the end of the input.
 - **One daemon per socket.** The daemon holds a lock on `<socket>.lock` while it runs, which ends
-  with its process however it ends. A socket a killed daemon left is removed at the next start; a
-  daemon alive keeps another from starting on its socket; a file at the socket's path that is not a
-  socket is never removed. The daemon removes its socket when it stops.
+  with its process however it ends; the lock must be a regular file of the user, which neither its
+  group nor others can open, with one link. A daemon alive keeps another from starting on its
+  socket. A socket found at the path is removed at the start only when nothing listens on it, as
+  when a killed daemon left it: the lock keeps daemons apart, not another program that listens at
+  the same path by mistake, so a socket that takes a connection, or that does not answer within a
+  second, is left and the daemon does not start. A file at the socket's path that is not a socket is
+  never removed. The daemon removes its socket when it stops; if it cannot, it still drains its
+  sessions, and exits with 1.
 
 When every input has ended (stdin, as the socket never does), the batches still open are closed
 and run, and the daemon exits once their sessions ended, unless a periodic rule can still run:
@@ -297,7 +306,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory` |
 | `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed` |
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections` and those `refused`), and with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), and with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat |
 
 A `session` record holds `id`, `rule`, `preset`, `startedAt`, `endedAt`, `events`, `reduced`
 (whether the batch was reduced), `exit` and `signal` of the process, the task's `reason`, `limit`

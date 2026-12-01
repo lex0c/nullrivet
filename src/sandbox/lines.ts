@@ -62,4 +62,9 @@ export class LineSplitter {
     this.pendingBytes = 0;
     this.onLine(line);
   }
+
+  // Whether part of a line waits for its newline.
+  holding(): boolean {
+    return this.pendingBytes > 0;
+  }
 }

@@ -244,7 +244,15 @@ const run = async (args: readonly string[]): Promise<number> => {
 
   const outcome = await Promise.race([supervisor.idle.then(() => 'input closed'), stopped]);
   process.stdin.destroy();
-  socket?.close();
+  // The sessions are drained whatever became of the socket.
+  try {
+    socket?.close();
+  } catch (error) {
+    socketFailed = errorMessage(error);
+    process.stderr.write(
+      `error: the socket ${config.socket} could not be closed: ${socketFailed}\n`,
+    );
+  }
   record({ type: 'daemon.stopping', reason: outcome });
   let drainedInTime = true;
   if (outcome !== 'input closed') {

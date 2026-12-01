@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -525,6 +526,24 @@ describe('--daemon inputs', () => {
     expect(records.filter((record) => record.type === 'input.closed')).toEqual([
       { v: 1, type: 'input.closed', input: 'stdin' },
     ]);
+  }, 30_000);
+
+  test('drains, and exits with 1, when its socket cannot be removed at the end', async () => {
+    const { base, config, home } = setUp({}, { socket: './run/daemon.sock' });
+    const { child, finished } = startDaemon([config], home, null);
+    await started(base);
+    // The socket's directory can no longer be read: its removal fails.
+    chmodSync(join(base, 'run'), 0o000);
+    try {
+      child.kill('SIGTERM');
+      const { code, stderr, records } = await finished;
+      expect(code).toBe(1);
+      expect(stderr).toContain('could not be closed');
+      // The drain went on past it, to the last records.
+      expect(records.map((record) => record.type).slice(-2)).toEqual(['daemon.stopping', 'stats']);
+    } finally {
+      chmodSync(join(base, 'run'), 0o700);
+    }
   }, 30_000);
 
   test('exits with 1 when its socket cannot be opened, leaving what is at its path', async () => {
