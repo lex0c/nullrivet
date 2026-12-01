@@ -1,0 +1,311 @@
+import { describe, expect, test } from 'bun:test';
+import { HourlyBudget } from '../../src/daemon/budget.ts';
+import type { DaemonConfig, DaemonRule } from '../../src/daemon/config.ts';
+import type { Batch } from '../../src/daemon/events.ts';
+import type { RunningSession, SessionRecord } from '../../src/daemon/session.ts';
+import { type OutputRecord, Supervisor } from '../../src/daemon/supervisor.ts';
+import { LineSplitter } from '../../src/sandbox/lines.ts';
+
+const rule = (extra: Partial<DaemonRule> = {}): DaemonRule => ({
+  id: 'r',
+  source: 'wazuh',
+  preset: 'monitor',
+  cwd: '/work',
+  model: 'ollama/m',
+  objective: 'o',
+  batch: { events: 1, seconds: 60, bytes: 65_536 },
+  dedupSeconds: 0,
+  timeoutMs: 60_000,
+  maxTokens: 10_000,
+  vm: false,
+  ...extra,
+});
+
+const config = (rules: DaemonRule[], extra: Partial<DaemonConfig> = {}): DaemonConfig => ({
+  path: '/etc/daemon.json',
+  concurrency: 1,
+  queue: 10,
+  budget: { sessionsPerHour: 100, tokensPerHour: 1_000_000 },
+  rules,
+  ...extra,
+});
+
+const line = (fields: Record<string, unknown> = {}) =>
+  JSON.stringify({ source: 'wazuh', data: 'x', ...fields });
+
+// Sessions the test ends by hand, with the tokens they report.
+const harness = (cfg: DaemonConfig) => {
+  let clock = 0;
+  const written: OutputRecord[] = [];
+  const started: { batch: Batch; end: (tokens?: number) => void; cancelled: boolean }[] = [];
+  const supervisor = new Supervisor({
+    config: cfg,
+    now: () => clock,
+    write: (record) => written.push(record),
+    start: (batch) => {
+      let finish: (record: SessionRecord) => void = () => {};
+      const record = new Promise<SessionRecord>((resolve) => {
+        finish = resolve;
+      });
+      const entry = { batch, end: (_?: number) => {}, cancelled: false };
+      entry.end = (tokens = 0) =>
+        finish({
+          v: 1,
+          type: 'session',
+          id: `s${started.length}`,
+          rule: batch.rule.id,
+          preset: batch.rule.preset,
+          startedAt: '',
+          endedAt: '',
+          events: batch.events.length,
+          reduced: false,
+          exit: 0,
+          reason: 'done',
+          codes: [],
+          tokens: { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, estimated: 0 },
+          findings: [],
+          report: '',
+          evidence: null,
+        });
+      started.push(entry);
+      const session: RunningSession = {
+        id: `s${started.length}`,
+        batch,
+        cancel: () => {
+          entry.cancelled = true;
+          entry.end();
+        },
+        kill: () => entry.end(),
+        record,
+      };
+      return session;
+    },
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  return {
+    supervisor,
+    written,
+    started,
+    settle,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+  };
+};
+
+describe('Supervisor', () => {
+  test('routes an event to every rule of its source, and counts one no rule takes', async () => {
+    const h = harness(
+      config([rule({ id: 'a' }), rule({ id: 'b' }), rule({ id: 'c', source: 'other' })], {
+        concurrency: 3,
+      }),
+    );
+    h.supervisor.event(line());
+    h.supervisor.event(line({ source: 'nobody' }));
+    h.supervisor.event('not json');
+    expect(h.started.map((s) => s.batch.rule.id)).toEqual(['a', 'b']);
+    expect(h.supervisor.stats()).toMatchObject({
+      events: { received: 3, dropped: { unrouted: 1, invalid: 1 } },
+    });
+  });
+
+  test('runs as many sessions as its concurrency, the others waiting in a bounded queue', async () => {
+    const h = harness(config([rule()], { concurrency: 2, queue: 1 }));
+    for (let i = 0; i < 4; i += 1) h.supervisor.event(line({ data: i }));
+    expect(h.started).toHaveLength(2);
+    expect(h.supervisor.stats()).toMatchObject({
+      sessions: { queued: 1 },
+      events: { dropped: { queue: 1 } },
+    });
+    h.started[0]?.end(500);
+    await h.settle();
+    expect(h.started).toHaveLength(3);
+    expect(h.written.find((record) => record.type === 'session')).toMatchObject({ rule: 'r' });
+  });
+
+  test('closes a batch its seconds after its first event', async () => {
+    const h = harness(config([rule({ batch: { events: 10, seconds: 30, bytes: 65_536 } })]));
+    h.supervisor.event(line({ data: 1 }));
+    h.supervisor.event(line({ data: 2 }));
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(0);
+    h.advance(30_000);
+    h.supervisor.tick();
+    expect(h.started[0]?.batch.events).toHaveLength(2);
+  });
+
+  test('holds a session the hourly budget cannot reserve, tells it once, and runs it when it can', async () => {
+    const h = harness(
+      config([rule({ maxTokens: 600 })], {
+        concurrency: 5,
+        budget: { sessionsPerHour: 100, tokensPerHour: 1_000 },
+      }),
+    );
+    h.supervisor.event(line({ data: 1 }));
+    h.supervisor.event(line({ data: 2 }));
+    h.supervisor.event(line({ data: 3 }));
+    expect(h.started).toHaveLength(1);
+    expect(h.written.filter((record) => record.type === 'budget.exceeded')).toHaveLength(1);
+    // Settled at what it spent, the first session leaves room for the next.
+    h.started[0]?.end(100);
+    await h.settle();
+    expect(h.started).toHaveLength(2);
+  });
+
+  test("starts an offensive rule's sessions only within its window, and drops its events after it", async () => {
+    const window = { path: '/e.json', from: new Date(10_000), until: new Date(20_000) };
+    const h = harness(
+      config([rule({ id: 'lab', preset: 'offensive', engagement: window }), rule({ id: 'mon' })], {
+        concurrency: 5,
+      }),
+    );
+    h.supervisor.event(line());
+    // The lab's batch waits for its window without holding back the other rule's.
+    expect(h.started.map((s) => s.batch.rule.id)).toEqual(['mon']);
+    h.advance(10_000);
+    h.supervisor.tick();
+    expect(h.started.map((s) => s.batch.rule.id)).toEqual(['mon', 'lab']);
+    h.advance(10_000);
+    h.supervisor.tick();
+    expect(h.written).toContainEqual(
+      expect.objectContaining({ type: 'scope.expired', rule: 'lab' }),
+    );
+    h.supervisor.event(line());
+    expect(h.started.map((s) => s.batch.rule.id)).toEqual(['mon', 'lab', 'mon']);
+    expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { window: 1 } } });
+  });
+
+  test('forgets the keys of a batch the full queue dropped, so a repeat is taken', async () => {
+    const h = harness(config([rule({ dedupSeconds: 3_600 })], { queue: 1 }));
+    h.supervisor.event(line({ key: 'a' }));
+    h.supervisor.event(line({ key: 'b' }));
+    h.supervisor.event(line({ key: 'c' }));
+    expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { queue: 1 } } });
+    h.started[0]?.end();
+    await h.settle();
+    h.supervisor.event(line({ key: 'c' }));
+    expect(h.supervisor.stats()).toMatchObject({ events: { deduplicated: 0 } });
+  });
+
+  test('starts no session for a window that ended since the last tick', async () => {
+    const window = { path: '/e.json', from: new Date(0), until: new Date(1_000) };
+    const h = harness(config([rule({ preset: 'offensive', engagement: window })]));
+    h.advance(1_500);
+    h.supervisor.event(line());
+    expect(h.started).toHaveLength(0);
+    expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { window: 1 } } });
+  });
+
+  test('when its input closes, runs what it holds and is idle once the sessions end', async () => {
+    const h = harness(config([rule({ batch: { events: 10, seconds: 60, bytes: 65_536 } })]));
+    h.supervisor.event(line());
+    let idle = false;
+    void h.supervisor.idle.then(() => {
+      idle = true;
+    });
+    h.supervisor.closeInput();
+    expect(h.started).toHaveLength(1);
+    await h.settle();
+    expect(idle).toBe(false);
+    h.started[0]?.end();
+    await h.settle();
+    expect(idle).toBe(true);
+    expect(h.written.map((record) => record.type)).toEqual(['input.closed', 'session']);
+  });
+
+  test('when stopped, drops what waits and cancels what runs', async () => {
+    const h = harness(config([rule()], { queue: 5 }));
+    for (let i = 0; i < 3; i += 1) h.supervisor.event(line({ data: i }));
+    await h.supervisor.stop();
+    expect(h.started).toHaveLength(1);
+    expect(h.started[0]?.cancelled).toBe(true);
+    expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { stopped: 2 } } });
+    h.supervisor.event(line());
+    expect(h.supervisor.stats()).toMatchObject({ events: { received: 3 } });
+  });
+});
+
+describe('HourlyBudget', () => {
+  test("counts a session's tokens for an hour from when they were spent, its end", () => {
+    let now = 0;
+    const budget = new HourlyBudget({ sessionsPerHour: 10, tokensPerHour: 1_000_000 }, () => now);
+    const long = budget.reserve(1_000_000);
+    // Two hours later the session ends, having spent its limit: those tokens are of this hour.
+    now = 7_200_000;
+    long?.(1_000_000);
+    expect(budget.usage()).toEqual({ sessions: 0, tokens: 1_000_000 });
+    expect(budget.reserve(1)).toBeNull();
+    expect(budget.retryAt()).toBe(7_200_000 + 3_600_000);
+    now = 7_200_000 + 3_600_001;
+    expect(budget.reserve(1)).not.toBeNull();
+  });
+
+  test('reserves within the hour, settles at what was spent, and keeps a running reservation', () => {
+    let now = 0;
+    const budget = new HourlyBudget({ sessionsPerHour: 2, tokensPerHour: 1_000 }, () => now);
+    const first = budget.reserve(600);
+    expect(first).not.toBeNull();
+    expect(budget.reserve(600)).toBeNull();
+    const second = budget.reserve(400);
+    expect(budget.reserve(1)).toBeNull();
+    first?.(100);
+    expect(budget.usage()).toEqual({ sessions: 2, tokens: 500 });
+    // Past the hour, the session settled at 0 leaves it; the running one stays, however old.
+    now = 3_600_001;
+    expect(budget.usage()).toEqual({ sessions: 1, tokens: 400 });
+    expect(budget.retryAt()).toBeNull();
+    // Settled now, its tokens count for an hour from now; it started too long ago to count as a
+    // session of this hour.
+    second?.(50);
+    expect(budget.usage()).toEqual({ sessions: 0, tokens: 50 });
+    expect(budget.retryAt()).toBe(3_600_001 + 3_600_000);
+  });
+});
+
+describe('LineSplitter with resync', () => {
+  test('drops a line too long and goes on at the next, where it would otherwise stop', () => {
+    const lines: string[] = [];
+    let overflows = 0;
+    const splitter = new LineSplitter(
+      8,
+      (line) => lines.push(line),
+      () => (overflows += 1),
+      true,
+    );
+    splitter.push(Buffer.from('ok\nmuch too long'));
+    splitter.push(Buffer.from(' still\nnext\n'));
+    expect(lines).toEqual(['ok', 'next']);
+    expect(overflows).toBe(1);
+    const strict: string[] = [];
+    const stopping = new LineSplitter(
+      8,
+      (line) => strict.push(line),
+      () => {},
+    );
+    stopping.push(Buffer.from('ok\nmuch too long\nnext\n'));
+    expect(strict).toEqual(['ok']);
+  });
+
+  test('passes on a last line without its newline when the stream ends, not the rest of one too long', () => {
+    const lines: string[] = [];
+    const splitter = new LineSplitter(
+      8,
+      (line) => lines.push(line),
+      () => {},
+      true,
+    );
+    splitter.push(Buffer.from('ok\nlast'));
+    splitter.end();
+    expect(lines).toEqual(['ok', 'last']);
+    const cut: string[] = [];
+    const skipping = new LineSplitter(
+      8,
+      (line) => cut.push(line),
+      () => {},
+      true,
+    );
+    skipping.push(Buffer.from('much too long'));
+    skipping.end();
+    expect(cut).toEqual([]);
+  });
+});

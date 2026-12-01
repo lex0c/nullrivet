@@ -389,6 +389,18 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
   `action`. The model never reads `meta` back. Without `--json`, each finding's severity, title and
   references are shown on stderr.
 
+### Daemon
+
+`nullrivet --daemon <config.json>` runs unattended tasks for the events read on stdin, one NDJSON
+line each: it routes them to the rules of the configuration, gathers them into batches, starts a
+`--unattended` task for each batch within a concurrency, a queue and an hourly budget of sessions
+and tokens, and writes a record of each session, with its findings, on stdout and to a file.
+`--check` validates the configuration. See [docs/DAEMON.md](docs/DAEMON.md).
+
+```sh
+journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", data: .MESSAGE}' | nullrivet --daemon daemon.json
+```
+
 ## Tools
 
 | Tool | Effect | Purpose |
@@ -510,6 +522,8 @@ as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
 - [docs/EVALS.md](docs/EVALS.md): evaluations against real models.
 - [docs/SANDBOX.md](docs/SANDBOX.md): the `inspect`, `workspace` and `security` sandboxes, the
   ChangeSet, the network scope of an engagement, the evidence log and the virtual machine.
+- [docs/DAEMON.md](docs/DAEMON.md): the daemon: its configuration, input, batches, budget, sessions
+  and records.
 
 ## License
 

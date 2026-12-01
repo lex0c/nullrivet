@@ -1,0 +1,173 @@
+import { headTailSummary } from '../context/output-reduction.ts';
+import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
+import { type DaemonRule, SOURCE } from './config.ts';
+
+// One event from the daemon's input: a line of NDJSON written by the operator's shim.
+// `source`, `key` and `severity` route, deduplicate and set a floor of severity; they come from the
+// shim and never reach the model's instructions. `data` is the material, which may have been
+// written by anyone, and reaches the model only as data attached to the task.
+export interface Envelope {
+  source: string;
+  key?: string;
+  severity?: FindingSeverity;
+  data: unknown;
+  // The line a session is given, written again from the fields read.
+  line: string;
+}
+
+export const MAX_EVENT_LINE_BYTES = 256 * 1024;
+const MAX_KEY_CHARS = 256;
+
+export const severityRank = (severity: FindingSeverity): number =>
+  FINDING_SEVERITIES.indexOf(severity);
+
+export const parseEnvelope = (
+  line: string,
+): { ok: true; value: Envelope } | { ok: false; error: string } => {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return { ok: false, error: 'not JSON' };
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { ok: false, error: 'not an object' };
+  }
+  const fields = value as Record<string, unknown>;
+  const unknown = Object.keys(fields).find(
+    (key) => !['source', 'key', 'severity', 'data'].includes(key),
+  );
+  if (unknown !== undefined) return { ok: false, error: `unknown field "${unknown}"` };
+  if (typeof fields.source !== 'string' || !SOURCE.test(fields.source)) {
+    return {
+      ok: false,
+      error: 'source must be 1 to 64 lower-case letters, digits, dots, underscores or hyphens',
+    };
+  }
+  if (
+    fields.key !== undefined &&
+    (typeof fields.key !== 'string' || fields.key.length === 0 || fields.key.length > MAX_KEY_CHARS)
+  ) {
+    return { ok: false, error: `key must be a text of 1 to ${MAX_KEY_CHARS} characters` };
+  }
+  if (
+    fields.severity !== undefined &&
+    !(FINDING_SEVERITIES as readonly unknown[]).includes(fields.severity)
+  ) {
+    return { ok: false, error: `severity must be one of ${FINDING_SEVERITIES.join(', ')}` };
+  }
+  if (!('data' in fields)) return { ok: false, error: 'data is required' };
+  const envelope = {
+    source: fields.source,
+    ...(fields.key === undefined ? {} : { key: fields.key as string }),
+    ...(fields.severity === undefined ? {} : { severity: fields.severity as FindingSeverity }),
+    data: fields.data,
+  };
+  // JSON.parse takes nesting deeper than JSON.stringify can write back, which throws.
+  let written: string;
+  try {
+    written = JSON.stringify(envelope);
+  } catch {
+    return { ok: false, error: 'nested too deeply' };
+  }
+  return { ok: true, value: { ...envelope, line: written } };
+};
+
+// The events of one session of a rule.
+export interface Batch {
+  rule: DaemonRule;
+  events: Envelope[];
+  // The highest severity the events' shims gave, the floor of the findings' severity.
+  floor?: FindingSeverity;
+}
+
+// The material a session is given on stdin: one line per event, reduced to the rule's bytes with
+// its first and last lines kept and a marker of what was left out.
+export const batchInput = (batch: Batch): { text: string; reduced: boolean } => {
+  const summary = headTailSummary(batch.events.map((event) => event.line).join('\n'), {
+    maxBytes: batch.rule.batch.bytes,
+    headLines: 200,
+    tailLines: 200,
+  });
+  return { text: summary.text, reduced: summary.reduced };
+};
+
+// Keys a rule holds for deduplication. Keys come from events, which an attacker can multiply, so
+// the oldest go first past this: a repeat of one of them is then taken again, which the hourly
+// budget bounds.
+const MAX_HELD_KEYS = 100_000;
+
+// Gathers the events of one rule into batches, and drops the repeated ones.
+export class RuleBatcher {
+  private open: { events: Envelope[]; bytes: number; since: number } | null = null;
+  // Per source and key, oldest first: the highest severity seen and until when it holds repeats
+  // back.
+  private readonly seen = new Map<string, { rank: number; until: number }>();
+
+  constructor(readonly rule: DaemonRule) {}
+
+  // Whether the event is new: one with the same source and key within dedupSeconds is a repeat,
+  // unless it is more severe than every one seen, which takes it and holds again from it.
+  admit(event: Envelope, now: number): boolean {
+    if (this.rule.dedupSeconds === 0 || event.key === undefined) return true;
+    const id = `${event.source}\0${event.key}`;
+    const rank = event.severity === undefined ? -1 : severityRank(event.severity);
+    const held = this.seen.get(id);
+    if (held !== undefined && now < held.until && rank <= held.rank) return false;
+    // Deleted first, so the key moves to the end of the order the oldest leave by.
+    this.seen.delete(id);
+    this.seen.set(id, {
+      rank: held !== undefined && now < held.until ? Math.max(rank, held.rank) : rank,
+      until: now + this.rule.dedupSeconds * 1000,
+    });
+    if (this.seen.size > MAX_HELD_KEYS) {
+      const oldest = this.seen.keys().next().value;
+      if (oldest !== undefined) this.seen.delete(oldest);
+    }
+    return true;
+  }
+
+  // Removes the keys whose time has passed; called once in a while, not for each event.
+  sweep(now: number): void {
+    for (const [key, entry] of this.seen) if (entry.until <= now) this.seen.delete(key);
+  }
+
+  // Forgets the keys of events that never reached a session, as a batch dropped from a full
+  // queue: their repeats must not be held back by events that were not run.
+  forget(events: readonly Envelope[]): void {
+    for (const event of events) {
+      if (event.key !== undefined) this.seen.delete(`${event.source}\0${event.key}`);
+    }
+  }
+
+  // Adds an event, and returns the batch it closed when it reached the rule's count or bytes.
+  add(event: Envelope, now: number): Batch | null {
+    if (this.open === null) this.open = { events: [], bytes: 0, since: now };
+    this.open.events.push(event);
+    this.open.bytes += Buffer.byteLength(event.line) + 1;
+    const { events, bytes } = this.rule.batch;
+    if (this.open.events.length >= events || this.open.bytes >= bytes) return this.flush();
+    return null;
+  }
+
+  // When the open batch is due, the time its first event came plus the rule's seconds.
+  dueAt(): number | null {
+    return this.open === null ? null : this.open.since + this.rule.batch.seconds * 1000;
+  }
+
+  // Closes the open batch, if any.
+  flush(): Batch | null {
+    const open = this.open;
+    this.open = null;
+    if (open === null) return null;
+    const ranks = open.events.flatMap((event) =>
+      event.severity === undefined ? [] : [severityRank(event.severity)],
+    );
+    const floor = ranks.length === 0 ? undefined : FINDING_SEVERITIES[Math.max(...ranks)];
+    return { rule: this.rule, events: open.events, ...(floor === undefined ? {} : { floor }) };
+  }
+
+  pending(): number {
+    return this.open?.events.length ?? 0;
+  }
+}

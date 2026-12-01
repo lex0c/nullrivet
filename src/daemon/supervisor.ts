@@ -1,0 +1,310 @@
+import { HourlyBudget } from './budget.ts';
+import type { DaemonConfig, DaemonRule } from './config.ts';
+import { type Batch, parseEnvelope, RuleBatcher } from './events.ts';
+import { type RunningSession, type SessionRecord, sessionTokens } from './session.ts';
+
+export type OutputRecord = { type: string } & Record<string, unknown>;
+
+export interface SupervisorDeps {
+  config: DaemonConfig;
+  start: (batch: Batch) => RunningSession;
+  write: (record: OutputRecord) => void;
+  now?: () => number;
+}
+
+const MINUTE_MS = 60_000;
+
+// Whether an offensive rule's window has ended by `now`: its tasks could do nothing.
+const windowEnded = (rule: DaemonRule, now: number): boolean =>
+  rule.engagement !== undefined && now >= rule.engagement.until.getTime();
+const STATS_EVERY_MS = 15 * MINUTE_MS;
+
+// Events dropped, by why: lines that are not events, events of a source no rule takes, events
+// that came when the queue was full, events of a rule whose engagement window ended, and events
+// waiting when the daemon stopped.
+interface Dropped {
+  invalid: number;
+  unrouted: number;
+  queue: number;
+  window: number;
+  stopped: number;
+}
+
+const noneDropped = (): Dropped => ({ invalid: 0, unrouted: 0, queue: 0, window: 0, stopped: 0 });
+
+// Routes the daemon's events to its rules, gathers them into batches, and runs a session for each
+// batch, within the concurrency, the queue and the hourly budget of the configuration.
+export class Supervisor {
+  private readonly batchers = new Map<string, RuleBatcher[]>();
+  private readonly queue: Batch[] = [];
+  private readonly running = new Set<RunningSession>();
+  private readonly budget: HourlyBudget;
+  private readonly now: () => number;
+  // Rules whose engagement window ended: they take no more events.
+  private readonly expired = new Set<string>();
+  private inputClosed = false;
+  private stopping = false;
+  // Set while the budget holds a session back, so its exhaustion is told once per episode.
+  private budgetHeld = false;
+  private retry: ReturnType<typeof setTimeout> | undefined;
+  private droppedSinceReport = noneDropped();
+  private lastDroppedReport: number;
+  private lastStats: number;
+  private readonly totals = {
+    received: 0,
+    deduplicated: 0,
+    dropped: noneDropped(),
+    sessions: 0,
+    failed: 0,
+    findings: 0,
+  };
+  private finish: () => void = () => {};
+  // Resolves once the input has closed and every event it brought was run or dropped.
+  readonly idle: Promise<void>;
+
+  constructor(private readonly deps: SupervisorDeps) {
+    this.now = deps.now ?? Date.now;
+    this.budget = new HourlyBudget(deps.config.budget, this.now);
+    for (const rule of deps.config.rules) {
+      const list = this.batchers.get(rule.source) ?? [];
+      list.push(new RuleBatcher(rule));
+      this.batchers.set(rule.source, list);
+    }
+    this.lastDroppedReport = this.now();
+    this.lastStats = this.now();
+    this.idle = new Promise((resolve) => {
+      this.finish = resolve;
+    });
+  }
+
+  private drop(why: keyof Dropped, count = 1): void {
+    this.droppedSinceReport[why] += count;
+    this.totals.dropped[why] += count;
+  }
+
+  // One line of the input.
+  event(line: string): void {
+    if (this.stopping) return;
+    this.totals.received += 1;
+    const parsed = parseEnvelope(line);
+    if (!parsed.ok) {
+      this.drop('invalid');
+      return;
+    }
+    const batchers = this.batchers.get(parsed.value.source);
+    if (batchers === undefined) {
+      this.drop('unrouted');
+      return;
+    }
+    const now = this.now();
+    for (const batcher of batchers) {
+      if (this.expired.has(batcher.rule.id) || windowEnded(batcher.rule, now)) {
+        this.drop('window');
+        continue;
+      }
+      if (!batcher.admit(parsed.value, now)) {
+        this.totals.deduplicated += 1;
+        continue;
+      }
+      const closed = batcher.add(parsed.value, now);
+      if (closed !== null) this.enqueue(closed);
+    }
+  }
+
+  // A line of the input too long to be an event.
+  invalidLine(): void {
+    if (this.stopping) return;
+    this.totals.received += 1;
+    this.drop('invalid');
+  }
+
+  private batcherOf(rule: DaemonRule): RuleBatcher | undefined {
+    return this.batchers.get(rule.source)?.find((batcher) => batcher.rule.id === rule.id);
+  }
+
+  private enqueue(batch: Batch): void {
+    if (this.queue.length >= this.deps.config.queue) {
+      this.drop('queue', batch.events.length);
+      // Events that never reached a session do not hold their repeats back.
+      this.batcherOf(batch.rule)?.forget(batch.events);
+      return;
+    }
+    this.queue.push(batch);
+    this.pump();
+  }
+
+  // Starts the sessions the queue, the concurrency, the windows and the budget allow, in order. A
+  // batch whose window has not opened waits without holding back the ones behind it; one the budget
+  // cannot hold does, so a large batch is not passed over without end.
+  private pump(): void {
+    if (this.stopping) return;
+    const now = this.now();
+    for (let index = 0; index < this.queue.length; ) {
+      if (this.running.size >= this.deps.config.concurrency) return;
+      const batch = this.queue[index] as Batch;
+      const window = batch.rule.engagement;
+      if (windowEnded(batch.rule, now)) {
+        this.queue.splice(index, 1);
+        this.drop('window', batch.events.length);
+        continue;
+      }
+      if (window !== undefined && now < window.from.getTime()) {
+        index += 1;
+        continue;
+      }
+      const settle = this.budget.reserve(batch.rule.maxTokens);
+      if (settle === null) {
+        if (!this.budgetHeld) {
+          this.budgetHeld = true;
+          this.deps.write({
+            type: 'budget.exceeded',
+            ...this.budget.usage(),
+            limits: this.deps.config.budget,
+          });
+        }
+        const retryAt = this.budget.retryAt();
+        if (retryAt !== null && this.retry === undefined) {
+          this.retry = setTimeout(
+            () => {
+              this.retry = undefined;
+              this.pump();
+            },
+            Math.max(0, retryAt - now),
+          );
+        }
+        return;
+      }
+      this.budgetHeld = false;
+      this.queue.splice(index, 1);
+      this.run(batch, settle);
+    }
+  }
+
+  private run(batch: Batch, settle: (spent: number) => void): void {
+    const session = this.deps.start(batch);
+    this.running.add(session);
+    this.totals.sessions += 1;
+    void session.record.then((record: SessionRecord) => {
+      this.running.delete(session);
+      settle(sessionTokens(record));
+      if (record.failure !== undefined || record.reason === 'error') this.totals.failed += 1;
+      this.totals.findings += record.findings.length;
+      this.deps.write(record as unknown as OutputRecord);
+      this.pump();
+      this.checkIdle();
+    });
+  }
+
+  // The input ended: the batches still open are closed and run, and the daemon ends once they did.
+  closeInput(): void {
+    if (this.inputClosed || this.stopping) return;
+    this.inputClosed = true;
+    this.deps.write({ type: 'input.closed' });
+    for (const batchers of this.batchers.values()) {
+      for (const batcher of batchers) {
+        const batch = batcher.flush();
+        if (batch !== null) this.enqueue(batch);
+      }
+    }
+    this.checkIdle();
+  }
+
+  private checkIdle(): void {
+    if (!this.inputClosed || this.queue.length > 0 || this.running.size > 0) return;
+    this.finish();
+  }
+
+  // Once a second: batches due by their time are closed, rules whose engagement window ended are
+  // told and emptied, sessions a window or the budget held back are tried again, and the counts of
+  // dropped events and the statistics are written when due.
+  tick(): void {
+    const now = this.now();
+    for (const batchers of this.batchers.values()) {
+      for (const batcher of batchers) {
+        const due = batcher.dueAt();
+        if (due !== null && now >= due) {
+          const batch = batcher.flush();
+          if (batch !== null) this.enqueue(batch);
+        }
+        batcher.sweep(now);
+      }
+    }
+    for (const rule of this.deps.config.rules) {
+      if (rule.engagement === undefined || this.expired.has(rule.id)) continue;
+      if (now < rule.engagement.until.getTime()) continue;
+      this.expired.add(rule.id);
+      this.deps.write({
+        type: 'scope.expired',
+        rule: rule.id,
+        until: rule.engagement.until.toISOString(),
+      });
+      const left = this.queue.filter((batch) => batch.rule.id === rule.id);
+      for (const batch of left) this.queue.splice(this.queue.indexOf(batch), 1);
+      const open = this.batcherOf(rule)?.flush();
+      this.drop(
+        'window',
+        left.reduce((sum, batch) => sum + batch.events.length, 0) + (open?.events.length ?? 0),
+      );
+    }
+    this.pump();
+    this.checkIdle();
+    if (now - this.lastDroppedReport >= MINUTE_MS) {
+      this.lastDroppedReport = now;
+      if (Object.values(this.droppedSinceReport).some((count) => count > 0)) {
+        this.deps.write({ type: 'events.dropped', ...this.droppedSinceReport });
+        this.droppedSinceReport = noneDropped();
+      }
+    }
+    if (now - this.lastStats >= STATS_EVERY_MS) {
+      this.lastStats = now;
+      this.deps.write(this.stats());
+    }
+  }
+
+  stats(): OutputRecord {
+    return {
+      type: 'stats',
+      events: {
+        received: this.totals.received,
+        deduplicated: this.totals.deduplicated,
+        dropped: { ...this.totals.dropped },
+      },
+      sessions: {
+        started: this.totals.sessions,
+        failed: this.totals.failed,
+        running: this.running.size,
+        queued: this.queue.length,
+      },
+      findings: this.totals.findings,
+      budget: this.budget.usage(),
+    };
+  }
+
+  // Stops taking events: the batches waiting are dropped and counted, the sessions running are
+  // cancelled, and the promise resolves once they have ended.
+  async stop(): Promise<void> {
+    if (!this.stopping) {
+      this.stopping = true;
+      clearTimeout(this.retry);
+      let waiting = this.queue.splice(0).reduce((sum, batch) => sum + batch.events.length, 0);
+      for (const batchers of this.batchers.values()) {
+        for (const batcher of batchers) waiting += batcher.flush()?.events.length ?? 0;
+      }
+      this.drop('stopped', waiting);
+      for (const session of this.running) session.cancel();
+    }
+    await Promise.all([...this.running].map((session) => session.record));
+  }
+
+  // Ends every session now, when the daemon cannot wait for them.
+  kill(): void {
+    for (const session of this.running) session.kill();
+  }
+
+  // What was dropped since the last report, written once at the end.
+  pendingDropped(): OutputRecord | null {
+    return Object.values(this.droppedSinceReport).some((count) => count > 0)
+      ? { type: 'events.dropped', ...this.droppedSinceReport }
+      : null;
+  }
+}

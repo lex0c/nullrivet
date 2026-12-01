@@ -26,7 +26,7 @@ file.
 
 ```
 src/
-  main.ts                  process entry: the CLI, or the sandbox worker when started as one
+  main.ts                  process entry: the CLI, the daemon, or the sandbox worker when started as one
   cli/
     host-main.ts           the CLI process: signals, stdin, exit code
     args.ts                flags, environment variables, defaults
@@ -94,6 +94,14 @@ src/
     job-projection.ts      the host's view of the jobs the worker runs, fed by its facts
     worker-command.ts      how the worker is started, from source or from the binary
     protocol.ts, lines.ts  the JSON lines protocol and its line framing
+  daemon/
+    daemon-main.ts         the daemon process: signals, stdin, drain, exit code
+    config.ts              the configuration: validation, presets, paths a sandbox must not see
+    events.ts              the input's events, a rule's batches and its deduplication
+    budget.ts              the hourly budget of sessions and tokens
+    session.ts             one session: the task's process, its NDJSON, its deadline and record
+    supervisor.ts          routing, the queue, the budget, engagement windows and stopping
+    output.ts              the records, on stdout and in a file
   instructions/
     agents-loader.ts       AGENTS.md discovery and rendering
   context/
