@@ -383,22 +383,23 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
   the scope, the rate and the window limit where, how fast and when commands reach the targets, not
   what a command does to a target in scope; run it unattended in laboratories and disposable
   environments.
-- The model records each finding with `report_finding`. With `--json`, a finding is in the `tool:end`
-  event of the call, in `meta.finding`, as the tool validated it: `title`, `severity` (`info`,
-  `low`, `medium`, `high`, `critical`), `category`, `summary`, `evidence`, `actionRequired` and
-  `action`. The model never reads `meta` back. Without `--json`, each finding's severity, title and
-  references are shown on stderr.
+- The model records each finding with `report_finding`. With `--json`, a finding is in the
+  `tool:end` event of the call, in `meta.finding`, as the tool validated it: `title`, `severity`
+  (`info`, `low`, `medium`, `high`, `critical`), `category`, `summary`, `evidence`,
+  `actionRequired` and `action`. The model never reads `meta` back. Without `--json`, each
+  finding's severity, title and references are shown on stderr.
 
 ### Daemon
 
 `nullrivet --daemon <config.json>` runs unattended tasks for the events read on stdin or on a Unix
-socket, one NDJSON line each, and for rules that run every so often: it routes them to the rules of the configuration, gathers them into batches, starts a
-`--unattended` task for each batch within a concurrency, a queue and an hourly budget of sessions
-and tokens, and writes a record of each session, with its findings, on stdout and to a file. It
-notifies webhooks, ntfy topics and Telegram chats of findings and failures, by routes of the
-configuration. `--check` validates the configuration, and `--test-notifications` sends a test
-message to each channel. [docs/systemd/](docs/systemd/) holds a unit of the user's service manager
-that runs it. See [docs/DAEMON.md](docs/DAEMON.md).
+socket, one NDJSON line each, and for rules that run at an interval. It routes the events to the
+rules of the configuration, gathers them into batches, starts a `--unattended` task for each batch
+within a concurrency, a queue and an hourly budget of sessions and tokens, and writes a record of
+each session, with its findings, on stdout and to a file. It notifies webhooks, ntfy topics and
+Telegram chats of findings and failures, by routes of the configuration. `--check` validates the
+configuration, and `--test-notifications` sends a test message to each channel.
+[docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it. See
+[docs/DAEMON.md](docs/DAEMON.md).
 
 ```sh
 journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", data: .MESSAGE}' | nullrivet --daemon daemon.json
@@ -525,8 +526,9 @@ as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
 - [docs/EVALS.md](docs/EVALS.md): evaluations against real models.
 - [docs/SANDBOX.md](docs/SANDBOX.md): the `inspect`, `workspace` and `security` sandboxes, the
   ChangeSet, the network scope of an engagement, the evidence log and the virtual machine.
-- [docs/DAEMON.md](docs/DAEMON.md): the daemon: its configuration, input, batches, budget, sessions
-  and records.
+- [docs/DAEMON.md](docs/DAEMON.md): the daemon: its threat model, configuration, input on stdin and
+  on a socket, periodic rules, batches, budget, sessions, records, notifications and running it as
+  a unit.
 
 ## License
 
