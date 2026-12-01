@@ -191,6 +191,32 @@ describe('notificationsOf', () => {
     expect(derive(session())).toEqual([]);
   });
 
+  test('tells a grave alert a session ended on without a finding, at the severity its source gave', () => {
+    const quiet = (extra: Partial<SessionRecord>, rules = [rule()]) =>
+      derive(session({ sourceSeverity: 'critical', ...extra }), batchOf(['10.0.0.7']), rules).map(
+        (item) => item.notification,
+      );
+    // The ceiling bounds the model's findings, not what the shim said.
+    expect(quiet({}, [rule({ maxSeverity: 'low' })])).toEqual([
+      expect.objectContaining({
+        type: 'alert.unconfirmed',
+        severity: 'critical',
+        routeSeverity: 'critical',
+        title: 'the session a1b2c3d4e5f6 recorded no finding for events its source marked critical',
+      }),
+    ]);
+    expect(quiet({ findings: [finding() as never] }).map((n) => n.type)).toEqual(['finding']);
+    expect(quiet({ sourceSeverity: 'medium' })).toEqual([]);
+    // A session that failed, or that the daemon cancelled, is told otherwise, or not at all.
+    expect(quiet({ exit: 1, reason: 'error' }).map((n) => n.type)).toEqual(['session.failed']);
+    expect(quiet({ exit: 130, reason: 'aborted', failure: 'cancelled' })).toEqual([]);
+    const { title } = derive(session({ findings: [finding() as never] }))[0]?.notification ?? {};
+    expect(title).toBe('Repeated SSH failures');
+    expect(
+      derive(session({ findings: [finding() as never] }))[0]?.notification.titleFromModel,
+    ).toBe(true);
+  });
+
   test('tells a corrupted evidence log apart, each one, and what the verifier found of any', () => {
     const corrupted = derive(
       session({

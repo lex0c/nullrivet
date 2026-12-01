@@ -52,6 +52,8 @@ export interface DaemonRule {
   // The highest severity the rule's findings are routed as: the model read events anyone may have
   // written, and this bounds the channels such events can reach.
   maxSeverity?: FindingSeverity;
+  // Whether its tasks read the project's AGENTS.md; they do not unless the project is trusted.
+  agentsMd?: boolean;
 }
 
 // What the daemon can notify of. A failed notification is not among them: it goes to the records
@@ -61,6 +63,7 @@ export const NOTIFICATION_TYPES = [
   'session.failed',
   'sandbox.failed',
   'evidence.corrupted',
+  'alert.unconfirmed',
   'budget.exceeded',
   'scope.expired',
   'events.dropped',
@@ -85,6 +88,10 @@ export interface DaemonChannel {
   secret?: string;
   // Notifications sent in a minute; past it they are told as one message at the minute's end.
   perMinute: number;
+  // false: a finding's title, the one text of the model sent, is left out of what this channel
+  // gets, which has the runtime's facts alone. A title can carry what the model read in the
+  // project, which no redaction knows: a channel run by another party may be kept from it.
+  modelText?: boolean;
 }
 
 export interface DaemonRoute {
@@ -321,6 +328,7 @@ const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonR
     'environment',
     'vm',
     'maxSeverity',
+    'agentsMd',
   ]);
   const preset =
     typeof rule.preset === 'string' && isUnattendedPreset(rule.preset)
@@ -434,6 +442,14 @@ const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonR
     ...(rule.maxSeverity === undefined
       ? {}
       : { maxSeverity: severity(rule.maxSeverity, `${at}.maxSeverity`) }),
+    ...(rule.agentsMd === undefined
+      ? {}
+      : {
+          agentsMd:
+            typeof rule.agentsMd === 'boolean'
+              ? rule.agentsMd
+              : fail(`${at}.agentsMd`, 'must be true or false'),
+        }),
   };
 };
 
@@ -519,6 +535,11 @@ const CHANNEL_FIELDS = {
   telegram: ['url', 'tokenEnv', 'chat'],
 } as const;
 
+const modelTextOf = (value: unknown, at: string): { modelText?: boolean } =>
+  value === undefined
+    ? {}
+    : { modelText: typeof value === 'boolean' ? value : fail(at, 'must be true or false') };
+
 const channelOf = (
   value: unknown,
   at: string,
@@ -528,6 +549,7 @@ const channelOf = (
     'id',
     'type',
     'perMinute',
+    'modelText',
     'url',
     'secretEnv',
     'tokenEnv',
@@ -547,6 +569,7 @@ const channelOf = (
     }
   }
   const perMinute = optionalInteger(given.perMinute, `${at}.perMinute`, 1, 600, 10);
+  const modelText = modelTextOf(given.modelText, `${at}.modelText`);
   if (type === 'webhook') {
     const url = channelUrl(given.url, `${at}.url`, env);
     if (given.secretEnv === undefined) {
@@ -559,7 +582,7 @@ const channelOf = (
     if (secret.length < MIN_HMAC_KEY_CHARS) {
       fail(`${at}.secretEnv`, `must name a key of at least ${MIN_HMAC_KEY_CHARS} characters`);
     }
-    return { id, type, url: url.href, secret, perMinute };
+    return { id, type, url: url.href, secret, perMinute, ...modelText };
   }
   if (type === 'ntfy') {
     const url = channelUrl(given.url, `${at}.url`, env);
@@ -580,6 +603,7 @@ const channelOf = (
         ? {}
         : { secret: credential(given.tokenEnv, `${at}.tokenEnv`, env) }),
       perMinute,
+      ...modelText,
     };
   }
   const url =
@@ -603,6 +627,7 @@ const channelOf = (
       'a chat id such as "-100123", or a channel such as "@alerts", as a text',
     ),
     perMinute,
+    ...modelText,
   };
 };
 

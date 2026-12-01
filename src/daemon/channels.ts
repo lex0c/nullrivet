@@ -31,12 +31,23 @@ interface Request {
   body: string;
 }
 
+// The notification as `channel` may get it: without the model's title when it is kept from it.
+const forChannel = (channel: DaemonChannel, notification: Notification): Notification => {
+  if (channel.modelText !== false || notification.titleFromModel !== true) return notification;
+  const { titleFromModel: _, ...rest } = notification;
+  return {
+    ...rest,
+    title: `a ${notification.severity} finding; its title, written by the model, is in the record and not sent here`,
+  };
+};
+
 const requestOf = (
   channel: DaemonChannel,
-  notification: Notification,
+  given: Notification,
   record: string,
   now: number,
 ): Request => {
+  const notification = forChannel(channel, given);
   if (channel.type === 'webhook') {
     const body = JSON.stringify({ v: 1, ...notification, record });
     // The signature covers the time it was made, so a receiver can refuse one replayed later.

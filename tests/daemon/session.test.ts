@@ -123,9 +123,12 @@ describe('the arguments and the environment of a task', () => {
       '--engagement',
       '/lab.json',
       '--vm',
+      // The project's AGENTS.md is read only by a rule that trusts it.
+      '--no-agents',
       '--',
       '--permission auto',
     ]);
+    expect(sessionArgs(rule({ agentsMd: true }))).not.toContain('--no-agents');
   });
 
   test("hold the key of the model's family and its settings, and nothing else of the daemon's", () => {
@@ -176,6 +179,8 @@ describe('startSession', () => {
       },
     });
     expect(verified.at(-1)).toEqual({ path: '/evidence/log.jsonl', hash: 'a'.repeat(64) });
+    // The floor the events' shims gave, which tells a grave alert left without a finding.
+    expect(record.sourceSeverity).toBe('high');
     // The model said medium; the shim said high, which is the floor.
     expect(record.findings).toEqual([
       expect.objectContaining({

@@ -346,6 +346,10 @@ describe('loadConfig notifications', () => {
         'notifications.channels[0].type: must be webhook, ntfy or telegram',
       ],
       [[channels[0], channels[0]], 'notifications.channels[1].id: repeats siem'],
+      [
+        [{ ...channels[0], modelText: 'no' }],
+        'notifications.channels[0].modelText: must be true or false',
+      ],
     ];
     for (const [given, expected] of cases) {
       const routed = { channels: given, routes: [{ events: ['finding'], channels: ['siem'] }] };
@@ -431,6 +435,7 @@ describe('loadConfig inputs', () => {
       ],
       [valid([rule({ source: undefined, every: '30s' })]), 'rules[0].every: must be at least 1m'],
       [valid([rule({ source: undefined, every: 'daily' })]), 'rules[0].every: must be a duration'],
+      [valid([rule({ agentsMd: 'yes' })]), 'rules[0].agentsMd: must be true or false'],
       // An empty duration is no duration: the default is had by leaving the field out.
       [valid([rule({ timeout: '' })]), 'rules[0].timeout: must be a duration'],
     ];

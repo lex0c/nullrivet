@@ -26,6 +26,8 @@ export interface Notification {
   // closed, and what the daemon's verifier found of it, null when it could not run.
   evidence?: { hash: string | null; verified: VerdictStatus | null };
   title: string;
+  // The title is the model's: a finding's. A channel may be kept from it.
+  titleFromModel?: true;
   at: string;
 }
 
@@ -45,6 +47,8 @@ const SEVERITY: Record<Exclude<NotificationType, 'finding'>, FindingSeverity> = 
   'session.failed': 'medium',
   'sandbox.failed': 'high',
   'evidence.corrupted': 'high',
+  // Routed at the severity the shim gave, as the table of types says, not this one.
+  'alert.unconfirmed': 'high',
   'budget.exceeded': 'medium',
   'scope.expired': 'info',
   'events.dropped': 'medium',
@@ -229,6 +233,7 @@ export const notificationsOf = (
               ),
         ...facts,
         title: inertText(finding.title, secrets),
+        titleFromModel: true,
         at,
       },
       // A periodic rule's sessions have no events: their findings repeat by rule, category and
@@ -276,6 +281,33 @@ export const notificationsOf = (
         at,
       },
       fingerprint: digest(['sandbox.failed', session.rule]),
+    });
+  }
+  // Events the shim marked high or critical that the task ended on without a finding. The shim is
+  // the trusted signal, and a model can be told by an event to find nothing: its silence on a
+  // grave alert is told, at the severity the shim gave, which no ceiling lowers.
+  const floor = session.sourceSeverity;
+  if (
+    floor !== undefined &&
+    severityRank(floor) >= severityRank('high') &&
+    session.findings.length === 0 &&
+    !sessionFailed(session) &&
+    session.failure !== 'cancelled'
+  ) {
+    derived.push({
+      notification: {
+        id: notificationId(),
+        type: 'alert.unconfirmed',
+        severity: floor,
+        routeSeverity: floor,
+        ...facts,
+        title: plainText(
+          `the session ${session.id} recorded no finding for events its source marked ${floor}`,
+          secrets,
+        ),
+        at,
+      },
+      fingerprint: keys.length === 0 ? null : digest(['alert.unconfirmed', session.rule, ...keys]),
     });
   }
   // A log whose chain is broken, or that does not end with the hash the task declared. Each one is

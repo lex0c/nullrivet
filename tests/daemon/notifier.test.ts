@@ -673,3 +673,37 @@ describe('Notifier, repeats by channel', () => {
     await notifier.drain(5_000);
   });
 });
+
+describe("a channel kept from the model's text", () => {
+  test("gets a finding without its title, and the runtime's own notifications whole", async () => {
+    const hook = receiver();
+    const phone = receiver();
+    const { notifier } = notifierOf(
+      [
+        webhook(hook.url, { id: 'hook', modelText: false }),
+        {
+          id: 'phone',
+          type: 'ntfy',
+          url: phone.url,
+          topic: 'sec',
+          perMinute: 10,
+          modelText: false,
+        },
+      ],
+      [{ events: ['finding', 'input.closed'], channels: ['hook', 'phone'] }],
+    );
+    notifier.observe(findingRecord('high', 'c', 'Token sk-project-secret found in config.py'));
+    notifier.observe({ type: 'input.closed', input: 'stdin' });
+    await notifier.drain(5_000);
+    const bodies = [...hook.received, ...phone.received].map((request) => request.body);
+    expect(bodies.join('\n')).not.toContain('sk-project-secret');
+    expect(JSON.parse(hook.received[0]?.body ?? '{}')).toMatchObject({
+      type: 'finding',
+      title: 'a high finding; its title, written by the model, is in the record and not sent here',
+    });
+    expect(JSON.parse(hook.received[0]?.body ?? '{}').titleFromModel).toBeUndefined();
+    expect(JSON.parse(hook.received[1]?.body ?? '{}').title).toBe(
+      "the daemon's input stdin closed",
+    );
+  });
+});

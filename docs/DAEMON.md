@@ -52,6 +52,10 @@ A process per session keeps them per session, and reuses the one-shot run as it 
   `DBUS_SESSION_BUS_ADDRESS`, the locale, the proxy variables, `NODE_EXTRA_CA_CERTS`, the credential
   of the rule's model family and that family's `NULLRIVET_<FAMILY>_*` settings. No other provider's
   key, and none of the daemon's own settings, reaches a task.
+- **The project's `AGENTS.md`** is not read by a task unless its rule says `"agentsMd": true`.
+  It would come first in the task's conversation, worded as the project's conventions: in a
+  repository others write to, as one that takes pull requests from outside, an instruction there
+  reaches the model more readily than one in an event. The task runs `--no-agents`.
 - **Before it starts**, the directory the rule's sandbox would expose is checked again (see
   [Paths](#paths-and-what-the-sandboxes-see)): a `.git` created since in an ancestor moves it up.
   A session that fails the check does not start, and its record says why (`unsafe`).
@@ -152,6 +156,7 @@ the file's directory.
 | `rules[].maxTokens` | Required; as `--max-tokens`. At most `budget.tokensPerHour`, or no session could ever start. |
 | `rules[].engagement`, `rules[].environment`, `rules[].vm` | With `offensive` only, where `engagement` and `"environment": "lab"` are required. The engagement file is read when the daemon starts, and must have a `window`. |
 | `rules[].maxSeverity` | The highest severity the rule's findings are routed as; see [Notifications](#notifications). |
+| `rules[].agentsMd` | `true` to give the tasks the project's `AGENTS.md`, for a project the operator trusts; `false` by default. See [Sessions](#sessions-are-one-shot-processes). |
 | `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
@@ -308,8 +313,9 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
 | `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), and with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat |
 
-A `session` record holds `id`, `rule`, `preset`, `startedAt`, `endedAt`, `events`, `reduced`
-(whether the batch was reduced), `exit` and `signal` of the process, the task's `reason`, `limit`
+A `session` record holds `id`, `rule`, `preset`, `startedAt`, `endedAt`, `events`,
+`sourceSeverity` (the highest severity the events' shims gave), `reduced` (whether the batch was
+reduced), `exit` and `signal` of the process, the task's `reason`, `limit`
 and `message`, the `codes` of its errors and notices, `failure` when the daemon saw the session
 fail (`unsafe`, with the `problem`; `spawn`, `protocol`, `deadline`, `cancelled`, `no end`,
 `inconsistent`), `tokens` (its usage events added up, with how much of it was `estimated`),
@@ -337,6 +343,7 @@ recipient and no format.
 | `session.failed` | A session whose task ended with an error, or that failed (`unsafe`, `spawn`, `protocol`, `deadline`, `no end`, `inconsistent`); not one the daemon cancelled | `medium` |
 | `sandbox.failed` | A session whose task gave the code `sandbox.start`, `sandbox.lost` or `network.stopped` | `high` |
 | `evidence.corrupted` | A session whose evidence log the verifier found `corrupted`: its chain broken, or not ending with the hash the task declared | `high` |
+| `alert.unconfirmed` | A session that ended, without failing and without being cancelled, with no finding for events its shim marked `high` or `critical` | The shim's |
 | `budget.exceeded` | The record of that type | `medium` |
 | `scope.expired` | The record of that type | `info` |
 | `events.dropped` | The record of that type | `medium` |
@@ -356,6 +363,10 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
   written, and the ceiling bounds the channels such events can reach; the floor is the operator's,
   and no ceiling lowers it. A text shows the severity, and "routed as" the other when they
   differ.
+- **Silence on a grave alert.** A model can be told by an event to find nothing, and a finding
+  left out leaves no trace of its own. The shim's severity is the trusted signal: a session that
+  ends with no finding for events it marked `high` or `critical` is told as `alert.unconfirmed`,
+  at that severity, which no ceiling lowers, so that its silence reaches a person.
 - **Repeats.** Each channel tells repeats by what it was given. A notification that repeats one the
   channel delivered within 10 minutes, or has still to send, is not given to it, unless it routes
   higher. The 10 minutes run from the delivery. One the channel failed to send, or dropped from its
@@ -388,7 +399,7 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
 
 | `type` | Fields | Request |
 |---|---|---|
-| `webhook` | `url`, `secretEnv` | The notification as JSON, with the headers below. |
+| `webhook` | `url`, `secretEnv` | The notification as JSON, with the headers below; `titleFromModel` is `true` when the title is a finding's. |
 | `ntfy` | `url` (the topic's), `tokenEnv` optional | A JSON message to the server: `topic`, `title`, `message`, `priority` (1 for `info` to 5 for `critical`). No text reaches a header. |
 | `telegram` | `tokenEnv`, `chat`, `url` optional (a Bot API server; `https://api.telegram.org` by default) | `sendMessage` without `parse_mode` and without a link preview. |
 
@@ -401,6 +412,13 @@ every dot between letters or digits written `[.]`, since chats make links of hos
 scheme too), mentions broken (`@` and `<` replaced by look-alikes), at most 200 characters. The summary, the
 evidence and the report stay in the records. Each channel is a way out to a third party, and the
 title was written by a model that read the events.
+
+A title can still carry what the model read in the project, a credential of its own among it,
+which no redaction knows. Every channel takes `"modelText": false`, by which it gets no text of the
+model: a finding reaches it as `a <severity> finding; its title, written by the model, is in the
+record and not sent here`, with the runtime's facts, and the title stays in the records. For a
+channel run by another party in a deployment whose projects hold what must not leave, it is the
+setting to choose. Every channel also takes `perMinute`, under Limit.
 
 **Credentials.** `tokenEnv` and `secretEnv` name environment variables, read when the daemon starts:
 a variable not set is an error of the configuration. A variable the daemon gives its tasks, such as

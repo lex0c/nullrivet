@@ -32,6 +32,8 @@ export interface SessionRecord {
   startedAt: string;
   endedAt: string;
   events: number;
+  // The highest severity the events' shims gave, the floor of the findings' severity.
+  sourceSeverity?: FindingSeverity;
   // The events' lines were reduced to the rule's bytes before the task was given them.
   reduced: boolean;
   exit: number | null;
@@ -132,6 +134,10 @@ export const sessionArgs = (rule: DaemonRule): string[] => [
   String(rule.maxTokens),
   ...(rule.engagement === undefined ? [] : ['--engagement', rule.engagement.path]),
   ...(rule.vm ? ['--vm'] : []),
+  // The project's AGENTS.md comes first in the task's conversation, worded as the project's
+  // conventions: in a repository others write to, an instruction there reaches the model more
+  // readily than one in an event. A rule reads them only when told the project is trusted.
+  ...(rule.agentsMd === true ? [] : ['--no-agents']),
   '--',
   rule.objective,
 ];
@@ -265,6 +271,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     startedAt,
     endedAt: startedAt,
     events: batch.events.length,
+    ...(batch.floor === undefined ? {} : { sourceSeverity: batch.floor }),
     reduced: false,
     exit: null,
     codes: [],
