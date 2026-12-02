@@ -233,24 +233,6 @@ started with, which removing a variable does not change, the memory of both can 
 readable. The provider keys have the same limit without a sandbox. Give each server a token of its
 own, with the least scope its tools need.
 
-## Verified servers
-
-| Server | Transports | Revision | Models whose providers accepted its schemas |
-|---|---|---|---|
-| `@modelcontextprotocol/server-everything` 2.4.0, the protocol's reference server | stdio, Streamable HTTP | `2025-11-25` | Anthropic, OpenAI, OpenRouter (DeepSeek), xAI |
-| `@modelcontextprotocol/server-filesystem` 2.4.1 | stdio | `2025-11-25` | Anthropic |
-| `@modelcontextprotocol/server-memory` 2.2.2 | stdio | `2025-11-25` | Anthropic |
-| `mcp-server-time` 2026.11.27 (Python SDK 2.3.0) | stdio | `2025-11-25` | Anthropic |
-| `mcp-server-git` 2026.11.27 (Python SDK 2.3.0) | stdio | `2025-11-25` | Anthropic |
-| A server of the Python SDK 2.3.0 (`MCPServer`) | Streamable HTTP | `2025-11-25` | Anthropic |
-
-The reference server's input schemas declare `$schema` (JSON Schema 2020-12), and one carries a
-keyword of its own (`x-mcp-header`); the providers above accept them as they are. Text, images,
-embedded resources, resource links, structured content, progress and log notifications, and a
-`tools/list_changed` the client ignores were exercised on both transports, and the Python SDK's
-progress and log notifications in its event streams. A tool classified `write` was called in `auto`
-mode and was not offered in `readonly` mode.
-
 ## Sandboxes
 
 `--sandbox inspect` and `--sandbox workspace` take an HTTP server the file opts in to the profile:
@@ -299,9 +281,26 @@ an unattended task, and a rule of the daemon sets it with `maxCalls`. A call pas
 sent, and the model is told so (`mcp.limit`); a call the server never received, not sent,
 unavailable or of an ended session, is not counted.
 
+## Verified servers
+
+| Server | Transports | Revision | Models whose providers accepted its schemas |
+|---|---|---|---|
+| `@modelcontextprotocol/server-everything` 2.4.0, the protocol's reference server | stdio, Streamable HTTP | `2025-11-25` | Anthropic, OpenAI, OpenRouter (DeepSeek), xAI |
+| `@modelcontextprotocol/server-filesystem` 2.4.1 | stdio | `2025-11-25` | Anthropic |
+| `@modelcontextprotocol/server-memory` 2.2.2 | stdio | `2025-11-25` | Anthropic |
+| `mcp-server-time` 2026.11.27 (Python SDK 2.3.0) | stdio | `2025-11-25` | Anthropic |
+| `mcp-server-git` 2026.11.27 (Python SDK 2.3.0) | stdio | `2025-11-25` | Anthropic |
+| A server of the Python SDK 2.3.0 (`MCPServer`) | Streamable HTTP | `2025-11-25` | Anthropic |
+
+The reference server's input schemas declare `$schema` (JSON Schema 2020-12), and one carries a
+keyword of its own (`x-mcp-header`); the providers above accept them as they are. Text, images,
+embedded resources, resource links, structured content, progress and log notifications, and a
+`tools/list_changed` the client ignores were exercised on both transports, and the Python SDK's
+progress and log notifications in its event streams. A tool classified `write` was called in `auto`
+mode and was not offered in `readonly` mode.
+
 ## Not supported
 
-The `security` sandbox, and `--unattended offensive`; stdio servers in a sandbox; the protocol
-revision `2026-07-28`, which drops the handshake, and the HTTP+SSE transport of earlier revisions;
-OAuth; resources, prompts, sampling, elicitation, roots, logging, completions and tasks; renaming a
-tool; validating arguments against the schema before they are sent.
+The protocol revision `2026-07-28`, which drops the handshake, and the HTTP+SSE transport of
+earlier revisions; resources, prompts, sampling, elicitation, roots, logging, completions and
+tasks; renaming a tool; validating arguments against the schema before they are sent.

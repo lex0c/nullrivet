@@ -311,17 +311,16 @@ source's own tools keep their cursors.
   second, is left and the daemon does not start. A file at the socket's path that is not a socket is
   never removed. The daemon removes its socket when it stops; if it cannot, it still drains its
   sessions, and exits with 1.
-
-When every input has ended (stdin, as the socket never does), the batches still open are closed
-and run, and the daemon exits once their sessions ended, unless a periodic rule can still run:
-then it runs until it is stopped, or until the windows of its periodic rules have all ended.
-
 - **The socket's path.** The runtime removes whatever file is at the path a server listened on
   when the server closes, without asking whether it is still the server's socket. The daemon
   therefore listens on a name of its own in the socket's directory, `.<pid>.tmp`, and links the
   socket to its path, which fails on a file already there, before removing that name. When it
   stops, it removes the path only while it still holds its socket, so a file that took the
   socket's place is never removed.
+
+When every input has ended (stdin, as the socket never does), the batches still open are closed
+and run, and the daemon exits once their sessions ended, unless a periodic rule can still run:
+then it runs until it is stopped, or until the windows of its periodic rules have all ended.
 
 ## From events to sessions
 
@@ -334,7 +333,6 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   window. Periodic sessions go through the queue, the concurrency and the budget as any other. The
   findings of a periodic rule repeat by rule, category and title, since its sessions have no
   events.
-
 - **Deduplication.** With `dedupSeconds`, an event with the same source and key as one taken
   within that time is dropped, unless its severity is higher than every one seen, which takes it
   and holds again from it. Events without a key are not deduplicated. The daemon holds 100,000 keys
@@ -355,18 +353,17 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   reservation is settled at what its usage events added up to, estimated usage included, or kept
   whole when the session's accounting is incomplete. With `mcpCallsPerHour`, a session of a rule
   with an MCP file reserves its `maxCalls` too, and is settled at its `charged` calls, those the
-  servers may have acted on: one the limit refused, or that a server never received, is not
-  counted, as it is not against the session's own limit. A session
-  counts for an hour from its start, and its tokens and calls for an hour from its end, when they
-  are known to have been spent. A session still running keeps its reservation, however long ago it
-  started. When the budget holds a session
-  back, a `budget.exceeded` record says so once, the session waits, and the ones behind it wait
-  with it. The budget lives in memory: a restart starts it again.
-- **Engagement windows.** A batch of an offensive rule waits until its window opens, without
-  holding back the batches of other rules. Once the window has ended, no session of the rule
-  starts, a `scope.expired` record says so within a second, and the rule's waiting batches and later
-  events are dropped and counted. The task holds its window
-  by itself; the daemon's check keeps it from starting tasks that could do nothing.
+  servers may have acted on: one the limit refused, or that a server never received, is not counted,
+  as it is not against the session's own limit. A session counts for an hour from its start, and its
+  tokens and calls for an hour from its end, when they are known to have been spent. A session still
+  running keeps its reservation, however long ago it started. When the budget holds a session back,
+  a `budget.exceeded` record says so once, the session waits, and the ones behind it wait with it.
+  The budget lives in memory: a restart starts it again.
+- **Engagement windows.** A batch of an offensive rule waits until its window opens, without holding
+  back the batches of other rules. Once the window has ended, no session of the rule starts, a
+  `scope.expired` record says so within a second, and the rule's waiting batches and later events
+  are dropped and counted. The task holds its window by itself; the daemon's check keeps it from
+  starting tasks that could do nothing.
 
 ## Records
 
@@ -384,19 +381,26 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
 | `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), and with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat |
 
-A `session` record holds `id`, `rule`, `preset`, `startedAt`, `endedAt`, `events`,
-`sourceSeverity` (the highest severity the events' shims gave), `reduced` (whether the batch was
-reduced), `exit` and `signal` of the process, the task's `reason`, `limit`
-and `message`, the `codes` of its errors and notices, `failure` when the daemon saw the session
-fail (`unsafe`, with the `problem`; `spawn`, `protocol`, `deadline`, `cancelled`, `no end`,
-`inconsistent`), `tokens` (its usage events added up, with how much of it was `estimated`),
-`accounting` (`complete` or `incomplete`), `findings`, for a rule with an MCP file `mcp` (the MCP
-`calls` of the task, those the servers may have acted on, `charged`, those the limit refused,
-`limited`, the other errors, `failed`, and the `servers` called; counted from the marks the runtime
-puts on each result, never from its text, and never with their arguments), the `report`,
-`evidence` (the log's `path`,
-what the task `declared` when it closed it, its `hash`, `entries` and `failure`, and what the
-verifier found, `verified`), and the end of the task's `stderr`.
+A `session` record holds:
+
+| Field | Meaning |
+|---|---|
+| `id`, `rule`, `preset` | The session, its rule and the rule's preset. |
+| `startedAt`, `endedAt` | When the session started and ended. |
+| `events` | The number of events in its batch; 0 for a periodic rule. |
+| `sourceSeverity` | The highest severity the events' shims gave, when one gave one. |
+| `reduced` | Whether the batch was reduced to the rule's `batch.bytes`. |
+| `exit`, `signal` | The exit code and the signal of the task's process. |
+| `reason`, `limit`, `message` | The task's end: why it ended, the limit it reached, and its message. |
+| `codes` | The codes of the task's errors and notices, in the order they came. |
+| `failure`, `problem` | When the daemon saw the session fail: `unsafe`, with the `problem` that kept it from starting; `spawn`, `protocol`, `deadline`, `cancelled`, `no end` or `inconsistent`. See [Sessions](#sessions). |
+| `tokens` | The task's usage events added up (`input`, `output`, `cacheRead`, `cacheWrite`), and how much of it was `estimated`. |
+| `accounting` | `complete` or `incomplete`; see [Sessions](#sessions). |
+| `findings` | The findings, as below. |
+| `mcp` | For a rule with an MCP file: the task's MCP `calls`, those the servers may have acted on (`charged`), those the limit refused (`limited`), the other errors (`failed`), and the `servers` called. Counted from the marks the runtime puts on each result, never from its text; the arguments are left out. |
+| `report`, `reportTruncated` | The text of the model's last response that had text, at most 64 KiB, and `true` when it was cut. |
+| `evidence` | The evidence log, or `null`: its `path`, what the task `declared` when it closed it (`hash`, `entries`, `failure`), and what the verifier found (`verified`). |
+| `stderr` | The end of what the task wrote on stderr, 4 KiB at most. |
 
 A finding holds what `report_finding` recorded, with `modelSeverity` (the model's), `sourceSeverity`
 (the batch's floor, when the shim gave one) and `severity`, the higher of the two: a model told by
@@ -547,10 +551,10 @@ loginctl enable-linger "$USER"
 - `Restart=on-failure` starts it again after a failure, at most three times in an hour
   (`StartLimitIntervalSec=3600`, `StartLimitBurst=3`): each start begins the hourly budget again, so
   a daemon that keeps failing, however slowly, spends three budgets an hour at most. An invalid
-  configuration, exit code 2, is not started again. `daemon.env` is required, empty if nothing is
-  to be in it. On a failure, `nullrivet-daemon-failed.service` sends a
-  message with `curl`, whose `~/.config/nullrivet/failed.curl` holds where to and with which
-  credential, so that no credential is part of a command line.
+  configuration, exit code 2, is not started again. `daemon.env` is required, empty if nothing is to
+  be in it. On a failure, `nullrivet-daemon-failed.service` sends a message with `curl`, whose
+  `~/.config/nullrivet/failed.curl` holds where to and with which credential, so that no credential
+  is part of a command line.
 - `systemctl --user stop nullrivet-daemon` drains: the sessions end by their own steps, and the
   daemon exits with 0. A drain past its 60 seconds kills the sessions left and exits with 1, which
   the failure unit reports: a session was killed, and an offensive one's evidence log may be
@@ -570,10 +574,8 @@ loginctl enable-linger "$USER"
 - The daemon rotates nothing. Its stdout under the journal keeps the journal's retention; a records
   file rotated by `logrotate` with `copytruncate` loses what is written between the copy and the
   truncation. The evidence logs are the engagement's, apart from both.
-- The daemon cannot report its own death: a unit's `OnFailure=` can.
 - A failure to write the records, such as a full disk, can leave the records file's last line cut
   short where the write stopped: a program that reads the file skips a last line that is not JSON.
-
 - The channels' credentials and the providers' keys go in the daemon's environment, as an
   `EnvironmentFile=` of the unit in the user's home, with mode 0600 and outside every rule's
   project. The daemon gives a task its own provider's key only, and never a channel's credential.

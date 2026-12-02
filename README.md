@@ -583,7 +583,8 @@ as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
   on a socket, periodic rules, batches, budget, sessions, records, notifications and running it as
   a unit.
 - [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the
-  stdio and Streamable HTTP transports, results and their errors, credentials.
+  stdio and Streamable HTTP transports, results and their errors, credentials, the `inspect` and
+  `workspace` sandboxes, unattended tasks and the daemon, and the servers verified.
 
 ## License
 
