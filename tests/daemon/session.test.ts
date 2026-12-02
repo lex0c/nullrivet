@@ -271,8 +271,10 @@ describe('startSession', () => {
   });
 
   test('ends a task past its deadline by SIGINT, then SIGTERM, then SIGKILL', async () => {
+    // The deadline leaves the task a second to start and ignore the signals: a SIGINT sent before
+    // would end it by the default action, as on a loaded runner.
     const { session } = run('deaf', rule({ timeoutMs: 100 }), {
-      marginMs: 100,
+      marginMs: 1_000,
       interruptMs: 300,
       terminateMs: 300,
     });

@@ -145,7 +145,8 @@ describe('parseMcpConfig', () => {
       { servers: { a: { command: ['/nonexistent/server'], tools: http().tools } } },
       'servers.a.command[0]: cannot be resolved',
     ],
-    [{ servers: { a: { command: ['/etc/hostname'], tools: http().tools } } }, 'is not executable'],
+    // This file: a regular file without an execute bit on every platform the tests run on.
+    [{ servers: { a: { command: [import.meta.path], tools: http().tools } } }, 'is not executable'],
     [
       { servers: { a: { command: [PROGRAM], tokenEnv: 'SERVER_TOKEN', tools: http().tools } } },
       'servers.a.tokenEnv: is given only with "url"',

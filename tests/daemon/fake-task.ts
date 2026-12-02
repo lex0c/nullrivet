@@ -7,6 +7,13 @@ const emit = (event: Record<string, unknown>): void => {
   process.stdout.write(`${JSON.stringify({ v: 1, ...event })}\n`);
 };
 
+// Ignored before anything else, so that a signal sent while the task is still starting does not
+// end it by the default action.
+if (scenario === 'deaf') {
+  process.on('SIGINT', () => {});
+  process.on('SIGTERM', () => {});
+}
+
 const chunks: Buffer[] = [];
 for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
 writeFileSync(
@@ -165,8 +172,6 @@ switch (scenario) {
     await Bun.sleep(30_000);
     break;
   case 'deaf':
-    process.on('SIGINT', () => {});
-    process.on('SIGTERM', () => {});
     emit({ type: 'agent:start' });
     await Bun.sleep(30_000);
     break;
