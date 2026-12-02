@@ -50,6 +50,7 @@ const transportOf = (
 const server = (description?: string): McpServerConfig => ({
   name: 'web',
   transport: { kind: 'http', url: new URL('https://mcp.example.com/') },
+  sandboxes: [],
   timeoutMs: 5_000,
   tools: [
     {

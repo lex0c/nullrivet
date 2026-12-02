@@ -108,7 +108,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |
 | `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. The interactive session uses `/apply` instead. |
 | `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor`, `defensive` or `offensive`. See [Unattended tasks](#unattended-tasks). |
-| `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. Refused with `--sandbox` and `--unattended`. See [MCP servers](#mcp-servers). |
+| `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. With `--sandbox inspect` or `workspace`, only HTTP servers the file opts in to that profile; refused with `--sandbox security` and `--unattended`. See [MCP servers](#mcp-servers). |
 | `--list-mcp-tools` | With `--mcp`: list every tool of its servers, with its description, schema and hash, for review, and exit. |
 | `-C, --cwd <dir>` | Starting directory for relative paths, commands and `AGENTS.md` lookup. It does not restrict file access. |
 | `--json` | Emit agent events as NDJSON on stdout. |
@@ -271,7 +271,9 @@ not trust, such as reviewing an unknown repository:
   system directories are read-only. The home directory and `/tmp` are temporary and empty of your
   files; nothing written there reaches your machine.
 - No network, no host processes, no host environment: provider keys and other variables stay
-  outside, and the tools see a minimal environment.
+  outside, and the tools see a minimal environment. The one exception is an MCP server the
+  `--mcp` file opts in to the profile, which nullrivet's own process reaches; see
+  [MCP servers](#mcp-servers).
 - Sockets other than IP (Unix, vsock and the rest) and the kernel keyrings are out of reach, and
   processes left behind end with the session.
 
@@ -462,11 +464,16 @@ nullrivet --mcp servers.json "summarize the issues labelled crash"
   classification of the tool, not a property of the server: every argument is sent to the server,
   whatever the tool does with it.
 - A stdio server is a program you run with your privileges, started in the directory of the file
-  with an environment of its own. The servers are reached from the nullrivet process, outside any
-  sandbox, so `--mcp` is refused with `--sandbox` and `--unattended`.
+  with an environment of its own.
+- The servers are reached from the nullrivet process, outside any sandbox. With `--sandbox
+  inspect` or `workspace`, every server of the file must be an HTTP one that lists that profile in
+  its `"sandboxes"` and allows a `read` tool, or the session does not start; only `read` tools are
+  offered, since a tool that acts would do so outside the sandbox. `--mcp` is refused with
+  `--sandbox security` and `--unattended`.
 - Commands do not inherit the tokens the file names, and their values, of 8 characters or more,
-  are removed from the servers' results; a command that looks for them can still read the
-  environment nullrivet started with.
+  are removed from the servers' results. Without a sandbox, a command that looks for them can
+  still read the environment nullrivet started with; in a sandbox, commands see neither the
+  tokens nor the servers.
 
 Details: [docs/MCP.md](docs/MCP.md).
 

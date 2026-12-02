@@ -295,13 +295,26 @@ describe('--mcp', () => {
     });
   });
 
-  test('is refused with a sandbox and with an unattended task, which run tools outside it', () => {
-    expect(() => run(['--mcp', 's.json', '--sandbox', 'inspect', 'go'])).toThrow(
-      '--mcp is refused with --sandbox inspect: its servers are reached from this process, outside the sandbox',
+  test('is taken with the inspect and workspace sandboxes, whose checks need the file', () => {
+    expect(run(['--mcp', 's.json', '--sandbox', 'inspect', 'go'])).toMatchObject({
+      mcp: 's.json',
+      sandbox: 'inspect',
+    });
+    expect(run(['--mcp', 's.json', 'go'], { NULLRIVET_SANDBOX: 'workspace' })).toMatchObject({
+      mcp: 's.json',
+      sandbox: 'workspace',
+    });
+  });
+
+  test('is refused with the security sandbox and with an unattended task', () => {
+    expect(() =>
+      run(['--mcp', 's.json', '--sandbox', 'security', '--engagement', 'e.json', 'go']),
+    ).toThrow(
+      "--mcp is refused with --sandbox security: the engagement limits the sandbox's network, not what a server does on the agent's behalf",
     );
-    expect(() => run(['--mcp', 's.json', 'go'], { NULLRIVET_SANDBOX: 'workspace' })).toThrow(
-      '--mcp is refused with NULLRIVET_SANDBOX=workspace',
-    );
+    expect(() =>
+      run(['--mcp', 's.json', '--engagement', 'e.json', 'go'], { NULLRIVET_SANDBOX: 'security' }),
+    ).toThrow('--mcp is refused with NULLRIVET_SANDBOX=security');
     expect(() => run(['--mcp', 's.json', '--unattended', 'monitor', 'go'])).toThrow(
       '--mcp is refused with --unattended monitor',
     );

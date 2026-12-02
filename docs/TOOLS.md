@@ -2,7 +2,8 @@
 
 nullrivet exposes eleven tools to the model. Each declares an effect, which decides whether it is
 available in `readonly` mode. `delegate` is offered only in the interactive session. With `--mcp`,
-the tools of MCP servers are added, with the effect the MCP file gives each ([MCP.md](MCP.md)).
+the tools of MCP servers are added, with the effect the MCP file gives each; in a sandbox, only
+those it gives `read` ([MCP.md](MCP.md)).
 
 | Tool | Effect | `auto` | `readonly` |
 |---|---|---|---|

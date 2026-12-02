@@ -34,6 +34,7 @@ const serverTools = (calls: string[]) => {
   const server: McpServerConfig = {
     name: 'records',
     transport: { kind: 'http', url: new URL('https://records.example.com/mcp') },
+    sandboxes: [],
     timeoutMs: 5_000,
     tools: [
       {

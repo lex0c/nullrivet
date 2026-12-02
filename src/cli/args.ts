@@ -86,7 +86,9 @@ Options:
                               or offensive (auto, security, with an engagement that has a
                               window); findings are recorded with report_finding
       --mcp <file>            Offer the tools of the MCP servers this file allows, each with
-                              the definition it approves (not with --sandbox or --unattended)
+                              the definition it approves; with --sandbox inspect or workspace,
+                              only the read tools of HTTP servers the file opts in to it (not
+                              with --sandbox security or --unattended)
       --list-mcp-tools        With --mcp: list every tool of its servers with the hash of its
                               definition, for review, and exit
   -C, --cwd <dir>             Starting directory (does not restrict file access)
@@ -341,8 +343,10 @@ export const parseCli = (
     );
   }
   // The servers a session reaches are the operator's decision for each run, so the file has no
-  // environment variable either. Their tools run in this process, outside any sandbox, so a
-  // session with one does not take them.
+  // environment variable either. Their tools run in this process, outside any sandbox: the file
+  // opts a server in to the inspect and workspace profiles, which run checks once it is read. The
+  // security profile limits the sandbox's network to an engagement, which a server is outside of,
+  // and unattended tasks are not given servers yet.
   const mcp = str('mcp');
   if (listMcpTools && mcp === undefined) {
     throw new UsageError('--list-mcp-tools needs --mcp <file>, whose servers it lists');
@@ -352,11 +356,11 @@ export const parseCli = (
       `--mcp is refused with --unattended ${unattended}, whose sandbox its servers would be outside of`,
     );
   }
-  if (runs && mcp !== undefined && sandbox !== undefined) {
+  if (runs && mcp !== undefined && sandbox === 'security') {
     const given =
       str('sandbox') === undefined ? `NULLRIVET_SANDBOX=${sandbox}` : `--sandbox ${sandbox}`;
     throw new UsageError(
-      `--mcp is refused with ${given}: its servers are reached from this process, outside the sandbox`,
+      `--mcp is refused with ${given}: the engagement limits the sandbox's network, not what a server does on the agent's behalf`,
     );
   }
   if (vmKernel !== undefined && !vm) {

@@ -223,6 +223,29 @@ describe('/mcp', () => {
     );
   });
 
+  test('in a sandbox, marks the tools other than read ones as not offered', async () => {
+    const h = await harness();
+    // The agent of a sandboxed session, as /mcp reads it.
+    h.ctx.agent = Object.create(h.agent, {
+      sandbox: { value: { profile: 'inspect', root: '/tmp' } },
+    }) as Agent;
+    h.ctx.mcp = () => [
+      {
+        name: 'records',
+        location: 'https://records.example.com',
+        failure: null,
+        tools: [
+          { name: 'mcp__records__lookup', effect: 'read' },
+          { name: 'mcp__records__update', effect: 'write' },
+        ],
+      },
+    ];
+    await run(h, '/mcp');
+    expect(h.notices[0]?.text).toContain(
+      '    mcp__records__lookup (read)\n    mcp__records__update (write, not offered in a sandbox)',
+    );
+  });
+
   test('says how to add servers to a session without them, and refuses an argument', async () => {
     const h = await harness();
     await run(h, '/mcp');

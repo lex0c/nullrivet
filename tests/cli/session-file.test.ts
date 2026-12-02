@@ -263,10 +263,17 @@ describe('SessionLink', () => {
     agent.conversation.appendAssistant([
       { type: 'tool_use', id: 'c1', name: 'mcp__records__lookup', input: {} },
       { type: 'tool_use', id: 'c2', name: 'read_file', input: { path: 'a' } },
+      { type: 'tool_use', id: 'c3', name: 'mcp__ghost__lookup', input: {} },
     ]);
     agent.conversation.appendToolResults([
       { type: 'tool_result', tool_use_id: 'c1', content: 'found' },
       { type: 'tool_result', tool_use_id: 'c2', content: 'text' },
+      {
+        type: 'tool_result',
+        tool_use_id: 'c3',
+        content: 'error [tool.unknown]: unknown tool',
+        is_error: true,
+      },
     ]);
     await agent.checkpoint?.();
     expect(JSON.parse(readFileSync(path, 'utf8')).mcp).toEqual(['issues', 'records']);

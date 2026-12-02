@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  mcpSandboxProblem,
   mcpSecrets,
   mcpServerOf,
   mcpToolName,
@@ -154,6 +155,26 @@ describe('parseMcpConfig', () => {
       'servers.a.env.X: names PATH, which commands must keep and every stdio server is given',
     ],
     [
+      { servers: { a: { command: [PROGRAM], sandboxes: ['inspect'], tools: http().tools } } },
+      'servers.a.sandboxes: is given only with "url": a stdio server runs on this machine, outside any sandbox',
+    ],
+    [
+      { servers: { a: http({ sandboxes: ['inspect', 'security'] }) } },
+      "servers.a.sandboxes[1]: security is refused: the engagement limits the sandbox's network",
+    ],
+    [
+      { servers: { a: http({ sandboxes: ['vm'] }) } },
+      'servers.a.sandboxes[0]: must be inspect or workspace',
+    ],
+    [
+      { servers: { a: http({ sandboxes: ['inspect', 'inspect'] }) } },
+      'servers.a.sandboxes[1]: inspect is listed twice',
+    ],
+    [
+      { servers: { a: http({ sandboxes: [] }) } },
+      'servers.a.sandboxes: must list inspect, workspace or both',
+    ],
+    [
       { servers: { a: http({ tokenEnv: 'HOME' }) } },
       'servers.a.tokenEnv: names HOME, which commands must keep and every stdio server is given',
     ],
@@ -257,5 +278,47 @@ describe('mcpServerOf', () => {
     for (const name of ['read_file', 'mcp__Records__x', 'mcp__records__', 'mcp_records__x']) {
       expect(mcpServerOf(name)).toBeNull();
     }
+  });
+});
+
+describe('mcpSandboxProblem', () => {
+  const parsed = (servers: Record<string, unknown>) => {
+    const result = parseMcpConfig(JSON.stringify({ servers }), ENV, '/etc/mcp/file.json');
+    if (!result.ok) throw new Error(result.error);
+    return result.value;
+  };
+
+  test('takes the servers opted in to the profile, and nothing else', () => {
+    const both = parsed({ a: http({ sandboxes: ['inspect', 'workspace'] }) });
+    expect(both.servers[0]?.sandboxes).toEqual(['inspect', 'workspace']);
+    expect(mcpSandboxProblem(both, 'inspect')).toBeNull();
+    expect(mcpSandboxProblem(both, 'workspace')).toBeNull();
+    const inspectOnly = parsed({ a: http({ sandboxes: ['inspect'] }), b: http() });
+    expect(mcpSandboxProblem(inspectOnly, 'workspace')).toBe(
+      'servers.a: is not opted in to the workspace sandbox; add "workspace" to its "sandboxes" for its tools to be called from a session of that sandbox',
+    );
+    expect(mcpSandboxProblem(inspectOnly, 'inspect')).toStartWith(
+      'servers.b: is not opted in to the inspect sandbox',
+    );
+    expect(parsed({ a: http() }).servers[0]?.sandboxes).toEqual([]);
+  });
+
+  test('refuses a server with no read tool, which a sandbox would start for nothing', () => {
+    const writing = parsed({
+      a: http({
+        sandboxes: ['workspace'],
+        tools: { create_issue: { effect: 'write', sha256: HASH } },
+      }),
+    });
+    expect(mcpSandboxProblem(writing, 'workspace')).toBe(
+      'servers.a: allows no read tool, and the workspace sandbox offers only read tools',
+    );
+  });
+
+  test('refuses a stdio server with any sandbox', () => {
+    const local = parsed({ a: { command: [PROGRAM], tools: http().tools } });
+    expect(mcpSandboxProblem(local, 'inspect')).toBe(
+      'servers.a: a stdio server runs on this machine, outside the sandbox: it is refused in the inspect sandbox',
+    );
   });
 });

@@ -96,7 +96,12 @@ const describeInstructions = (agent: Agent): string => {
   ].join('\n');
 };
 
-const describeMcp = (servers: readonly McpServerStatus[], mode: ExecutionMode): string => {
+// `sandboxed`: a sandbox offers only the read tools of the servers.
+const describeMcp = (
+  servers: readonly McpServerStatus[],
+  mode: ExecutionMode,
+  sandboxed: boolean,
+): string => {
   const lines = ['MCP servers:'];
   for (const server of servers) {
     // On one line: a failure can quote a server, whose line breaks would read as more entries.
@@ -106,7 +111,12 @@ const describeMcp = (servers: readonly McpServerStatus[], mode: ExecutionMode): 
         : `unavailable: ${server.failure.replace(/\s+/g, ' ').trim()}`;
     lines.push(`  ${server.name} (${server.location}): ${state}`);
     for (const tool of server.tools) {
-      const hidden = isToolAllowed(mode, tool) ? '' : `, not offered in ${mode} mode`;
+      const hidden =
+        sandboxed && tool.effect !== 'read'
+          ? ', not offered in a sandbox'
+          : isToolAllowed(mode, tool)
+            ? ''
+            : `, not offered in ${mode} mode`;
       lines.push(`    ${tool.name} (${tool.effect}${hidden})`);
     }
   }
@@ -383,7 +393,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
         ctx.notice('info', 'This session has no MCP servers; start nullrivet with --mcp <file>.');
         return;
       }
-      ctx.notice('info', describeMcp(ctx.mcp(), ctx.agent.mode));
+      ctx.notice('info', describeMcp(ctx.mcp(), ctx.agent.mode, ctx.agent.sandbox !== undefined));
     },
   },
   {

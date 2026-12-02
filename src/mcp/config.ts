@@ -4,6 +4,7 @@ import { dirname, isAbsolute } from 'node:path';
 import { errorMessage } from '../errors.ts';
 import { repeatedKey } from '../sandbox/engagement.ts';
 import { AGENT_SECRET_ENV_KEYS } from '../tools/env.ts';
+import type { SandboxProfile } from '../tools/policy.ts';
 import type { ToolEffect } from '../tools/types.ts';
 
 // The MCP file of a session (--mcp): which servers the agent may reach, which of their tools it may
@@ -33,11 +34,17 @@ export type McpTransportConfig =
   // `env` maps each variable of the server to the variable of nullrivet its value is read from.
   | { kind: 'stdio'; command: string[]; env: { name: string; source: McpSecret }[] };
 
+// The sandbox profiles an HTTP server may be called from, by the operator's choice. A sandbox
+// keeps its commands from the network; its session reaches a server it opted in from this process,
+// outside the sandbox.
+export type McpSandbox = Exclude<SandboxProfile, 'security'>;
+
 export interface McpServerConfig {
   name: string;
   transport: McpTransportConfig;
   timeoutMs: number;
   tools: McpToolConfig[];
+  sandboxes: McpSandbox[];
 }
 
 export interface McpConfig {
@@ -307,7 +314,15 @@ const serverOf = (
       'a server name must be 1 to 16 lower-case letters, digits or "-", starting with a letter',
     );
   }
-  const server = object(value, at, ['url', 'tokenEnv', 'command', 'env', 'timeout', 'tools']);
+  const server = object(value, at, [
+    'url',
+    'tokenEnv',
+    'command',
+    'env',
+    'timeout',
+    'sandboxes',
+    'tools',
+  ]);
   if ((server.url === undefined) === (server.command === undefined)) {
     fail(at, 'must have either "url" (Streamable HTTP) or "command" (stdio)');
   }
@@ -321,6 +336,12 @@ const serverOf = (
         : { kind: 'http', url, token: secret(server.tokenEnv, `${at}.tokenEnv`, env, CREDENTIAL) };
   } else {
     if (server.tokenEnv !== undefined) fail(`${at}.tokenEnv`, 'is given only with "url"');
+    if (server.sandboxes !== undefined) {
+      fail(
+        `${at}.sandboxes`,
+        'is given only with "url": a stdio server runs on this machine, outside any sandbox',
+      );
+    }
     const command = program(server.command, `${at}.command`);
     const variables =
       server.env === undefined
@@ -345,7 +366,49 @@ const serverOf = (
     timeoutMs:
       server.timeout === undefined ? DEFAULT_TIMEOUT_MS : duration(server.timeout, `${at}.timeout`),
     tools,
+    sandboxes:
+      server.sandboxes === undefined ? [] : sandboxesOf(server.sandboxes, `${at}.sandboxes`),
   };
+};
+
+const MCP_SANDBOXES: readonly McpSandbox[] = ['inspect', 'workspace'];
+
+const sandboxesOf = (value: unknown, at: string): McpSandbox[] => {
+  if (!Array.isArray(value) || value.length === 0) {
+    return fail(at, 'must list inspect, workspace or both');
+  }
+  return value.map((item, index) => {
+    if (item === 'security') {
+      fail(
+        `${at}[${index}]`,
+        "security is refused: the engagement limits the sandbox's network, not what a server does on the agent's behalf",
+      );
+    }
+    if (!MCP_SANDBOXES.includes(item as McpSandbox)) {
+      fail(`${at}[${index}]`, 'must be inspect or workspace');
+    }
+    if (value.indexOf(item) !== index) fail(`${at}[${index}]`, `${item} is listed twice`);
+    return item as McpSandbox;
+  });
+};
+
+// Why the servers of the file cannot be reached from a session of the `profile` sandbox, or null:
+// each must have opted in to it and allow a read tool, the only ones a sandbox offers, and a stdio
+// server, a program on this machine, never can. A server with nothing to offer would still be
+// started and given its token.
+export const mcpSandboxProblem = (config: McpConfig, profile: McpSandbox): string | null => {
+  for (const server of config.servers) {
+    if (server.transport.kind === 'stdio') {
+      return `servers.${server.name}: a stdio server runs on this machine, outside the sandbox: it is refused in the ${profile} sandbox`;
+    }
+    if (!server.sandboxes.includes(profile)) {
+      return `servers.${server.name}: is not opted in to the ${profile} sandbox; add "${profile}" to its "sandboxes" for its tools to be called from a session of that sandbox`;
+    }
+    if (!server.tools.some((tool) => tool.effect === 'read')) {
+      return `servers.${server.name}: allows no read tool, and the ${profile} sandbox offers only read tools`;
+    }
+  }
+  return null;
 };
 
 // Validates the text of an MCP file; `directory` is where its stdio servers start.

@@ -274,21 +274,36 @@ export class SessionFile {
 const sizeLabel = (bytes: number): string =>
   bytes % (1024 * 1024) === 0 ? `${bytes / (1024 * 1024)} MiB` : `${bytes} bytes`;
 
-// Keeps a session file up to date with an agent's conversation, through the agent's checkpoint.
-// A file that cannot be written is detached with one warning; the task itself goes on.
-// The MCP servers of the session and those whose tools the conversation called.
-const mcpServersOf = (agent: Agent, messages: readonly ProviderMessage[]): string[] => {
-  const names = new Set(agent.mcp.map((server) => server.name));
+// The MCP tools the conversation called and that answered without an error: a name the model
+// made up, refused as unknown, was never a tool of the session.
+export const mcpToolsCalled = (messages: readonly ProviderMessage[]): string[] => {
+  const called = new Map<string, string>();
+  const failed = new Set<string>();
   for (const message of messages) {
     if (typeof message.content === 'string') continue;
     for (const block of message.content) {
-      const server = block.type === 'tool_use' ? mcpServerOf(block.name) : null;
-      if (server !== null) names.add(server);
+      if (block.type === 'tool_use' && mcpServerOf(block.name) !== null) {
+        called.set(block.id, block.name);
+      } else if (block.type === 'tool_result' && block.is_error === true) {
+        failed.add(block.tool_use_id);
+      }
     }
+  }
+  return [...new Set([...called].filter(([id]) => !failed.has(id)).map(([, name]) => name))];
+};
+
+// The MCP servers of the session and those whose tools the conversation called.
+const mcpServersOf = (agent: Agent, messages: readonly ProviderMessage[]): string[] => {
+  const names = new Set(agent.mcp.map((server) => server.name));
+  for (const tool of mcpToolsCalled(messages)) {
+    const server = mcpServerOf(tool);
+    if (server !== null) names.add(server);
   }
   return [...names];
 };
 
+// Keeps a session file up to date with an agent's conversation, through the agent's checkpoint.
+// A file that cannot be written is detached with one warning; the task itself goes on.
 export class SessionLink {
   private file: SessionFile | null = null;
   private savedAt: Date | null = null;

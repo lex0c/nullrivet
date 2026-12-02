@@ -232,6 +232,36 @@ describe('MCP servers', () => {
     expect(withServers('readonly', 'subagent')).toContain('# MCP servers');
   });
 
+  test('in a sandbox, says the servers are outside it, and that only their read tools are offered', () => {
+    const sandboxed = (profile: 'inspect' | 'workspace', mcp = true) =>
+      buildSystemPrompt({
+        cwd: '/work',
+        mode: 'auto',
+        platform: 'linux',
+        date: '2026-01-02',
+        isGitRepo: true,
+        sandbox: { profile, root: '/work' },
+        ...(mcp ? { mcp: [{ name: 'github', location: 'https://api.githubcopilot.com' }] } : {}),
+      });
+    const inspect = sandboxed('inspect');
+    expect(inspect).toContain(
+      '- Commands and tools have no network: connections and name resolution fail. The MCP servers below are the exception, reached from outside the sandbox.',
+    );
+    expect(inspect).not.toContain('- There is no network');
+    const outside =
+      '- These servers are reached from outside the sandbox and act with their own access: the limits of the sandbox do not apply to them. Only their tools that read are offered here.';
+    expect(inspect).toContain(outside);
+    expect(sandboxed('workspace')).toContain(outside);
+    expect(inspect).toContain(
+      'All tools are available, inside the sandbox described below, but for the read tools of the MCP servers, which run outside it.',
+    );
+    const alone = sandboxed('inspect', false);
+    expect(alone).toContain('All tools are available, inside the sandbox described below. There');
+    expect(alone).toContain('- There is no network: connections and name resolution fail.');
+    expect(alone).not.toContain('MCP');
+    expect(withServers('auto')).not.toContain('outside the sandbox');
+  });
+
   test('is left out without servers, and comes after the sections every session has', () => {
     const base = {
       cwd: '/work',

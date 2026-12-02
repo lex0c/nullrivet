@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { McpToolDefinition } from '../../src/mcp/client.ts';
 import { definitionHash } from '../../src/mcp/tools.ts';
+import { sandboxTestsRun } from '../helpers/sandbox.ts';
 import {
   type ChatRequest,
   cliCommand,
@@ -260,4 +261,180 @@ describe('a session with MCP servers', () => {
     );
     expect(await processGone(file.marker)).toBe(true);
   }, 30_000);
+});
+
+// An HTTP server on this machine, reached by the session's process, that answers the echo tool.
+const remoteServer = (tools: McpToolDefinition[]) =>
+  Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      if (req.method === 'DELETE') return new Response(null, { status: 204 });
+      const body = (await req.json()) as {
+        id?: number;
+        method?: string;
+        params?: { arguments?: unknown };
+      };
+      if (body.id === undefined) return new Response(null, { status: 202 });
+      const result =
+        body.method === 'initialize'
+          ? { protocolVersion: '2025-11-25', capabilities: { tools: {} } }
+          : body.method === 'tools/list'
+            ? { tools }
+            : { content: [{ type: 'text', text: JSON.stringify(body.params?.arguments) }] };
+      return Response.json(
+        { jsonrpc: '2.0', id: body.id, result },
+        { headers: { 'mcp-session-id': 'session-1' } },
+      );
+    },
+  });
+
+// An MCP file allowing echo, read, and update, write, of the remote server.
+const remoteFile = (
+  port: number | undefined,
+  tools: McpToolDefinition[],
+  sandboxes?: string[],
+): string => {
+  const path = join(tempDir(), 'mcp.json');
+  writeFileSync(
+    path,
+    JSON.stringify({
+      servers: {
+        remote: {
+          url: `http://127.0.0.1:${port}/mcp`,
+          tokenEnv: 'MCP_TOKEN',
+          ...(sandboxes === undefined ? {} : { sandboxes }),
+          tools: Object.fromEntries(
+            tools.map((tool) => [
+              tool.name,
+              { effect: tool.name === 'echo' ? 'read' : 'write', sha256: definitionHash(tool) },
+            ]),
+          ),
+        },
+      },
+    }),
+  );
+  chmodSync(path, 0o600);
+  return path;
+};
+
+const project = (): { home: string; root: string } => {
+  const base = tempDir();
+  const home = join(base, 'home');
+  const root = join(base, 'project');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(join(root, '.git'), { recursive: true });
+  return { home, root };
+};
+
+describe.if(sandboxTestsRun)('an MCP server with --sandbox inspect', () => {
+  const tools: McpToolDefinition[] = [
+    { name: 'echo', inputSchema: { type: 'object' } },
+    { name: 'update', inputSchema: { type: 'object' } },
+  ];
+
+  test('is called from outside the sandbox, whose commands neither read its token nor reach it', async () => {
+    const remote = remoteServer(tools);
+    try {
+      const { home, root } = project();
+      // The token is decoded when the probe runs: the command itself is in the environment of the
+      // shell that runs it, and would otherwise be what the probe finds.
+      const probe = [
+        `token=$(echo ${Buffer.from(TOKEN).toString('base64')} | base64 -d)`,
+        'env | grep -c "$token"',
+        'grep -l "$token" /proc/*/environ 2>/dev/null | wc -l',
+        `(exec 3<>/dev/tcp/127.0.0.1/${String(remote.port)}) 2>&1 | head -n 1`,
+      ].join('; ');
+      server.handle(
+        toolsThenText([
+          { name: 'mcp__remote__echo', args: { text: 'hi' } },
+          { name: 'bash', args: { command: probe } },
+        ]),
+      );
+      const before = server.requests.length;
+      const cli = startCli(
+        ['--sandbox', 'inspect', '--mcp', remoteFile(remote.port, tools, ['inspect']), 'probe'],
+        { env: { ...env(), HOME: home }, cwd: root },
+      );
+      expect((await cli.finished).code).toBe(0);
+      const system = String(server.requests[before]?.messages[0]?.content);
+      expect(system).toContain('# Sandbox: inspect');
+      expect(system).toContain(
+        'The MCP servers below are the exception, reached from outside the sandbox.',
+      );
+      expect(cli.events.find((e) => e.type === 'info')).toMatchObject({
+        message: `MCP servers: remote (http://127.0.0.1:${remote.port}, 1 of 2 tools). They are reached from this process, outside the sandbox, which offers only their read tools`,
+      });
+      const offered = (server.requests[before]?.tools ?? []).map((t) => t.function.name);
+      expect(offered).toContain('mcp__remote__echo');
+      expect(offered).not.toContain('mcp__remote__update');
+      const results = toolMessages(server.requests[before + 1]).map((m) => String(m.content));
+      expect(results[0]).toBe('{"text":"hi"}');
+      const [inEnv, inProc, connection] = (results[1] ?? '').split('\n');
+      expect(inEnv).toBe('0');
+      expect(inProc).toBe('0');
+      expect(connection).toMatch(/refused|unreachable/i);
+    } finally {
+      remote.stop(true);
+    }
+  }, 60_000);
+
+  test('a session continued in the sandbox says which MCP tools it called and is not offered', async () => {
+    const remote = remoteServer(tools);
+    try {
+      const { home, root } = project();
+      const file = remoteFile(remote.port, tools, ['inspect']);
+      const session = join(tempDir(), 'session.json');
+      const options = { env: { ...env(), HOME: home }, cwd: root };
+      server.handle(toolsThenText([{ name: 'mcp__remote__update', args: {} }]));
+      const first = startCli(['--mcp', file, '--session', session, 'update it'], options);
+      expect((await first.finished).code).toBe(0);
+      server.handle(() => ({ text: 'done' }));
+      const again = startCli(
+        ['--sandbox', 'inspect', '--mcp', file, '--session', session, 'go on'],
+        options,
+      );
+      expect((await again.finished).code).toBe(0);
+      const warnings = again.events
+        .filter((e) => e.type === 'warning' && String(e.message).includes('MCP'))
+        .map((e) => e.message);
+      expect(warnings).toEqual([
+        'this session called MCP tools this run does not offer: mcp__remote__update; the sandbox offers only read tools',
+      ]);
+    } finally {
+      remote.stop(true);
+    }
+  }, 60_000);
+
+  test('a server not opted in to the profile, or a stdio one, stops the session before it starts', async () => {
+    const remote = remoteServer(tools);
+    try {
+      const { home, root } = project();
+      server.handle(() => ({ text: 'never' }));
+      const before = server.requests.length;
+      for (const [path, message] of [
+        [
+          remoteFile(remote.port, tools, ['workspace']),
+          'servers.remote: is not opted in to the inspect sandbox',
+        ],
+        [
+          mcpFile().path,
+          'servers.fake: a stdio server runs on this machine, outside the sandbox: it is refused in the inspect sandbox',
+        ],
+      ] as const) {
+        const cli = startCli(['--sandbox', 'inspect', '--mcp', path, 'go'], {
+          env: { ...env(), HOME: home },
+          cwd: root,
+        });
+        expect((await cli.finished).code).toBe(2);
+        expect(cli.events.find((e) => e.type === 'error')).toMatchObject({
+          code: 'mcp.config',
+          message: expect.stringContaining(message),
+        });
+      }
+      expect(server.requests.length).toBe(before);
+    } finally {
+      remote.stop(true);
+    }
+  }, 60_000);
 });
