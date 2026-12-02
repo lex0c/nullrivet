@@ -588,6 +588,9 @@ as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
 - [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the
   stdio and Streamable HTTP transports, results and their errors, credentials, the `inspect` and
   `workspace` sandboxes, unattended tasks and the daemon, and the servers verified.
+- [docs/runbooks/](docs/runbooks/README.md): procedures for operational work: triage of a SIEM's
+  alerts through the daemon, the examination of a compromised host's disk image, and the assessment
+  of a web application in a laboratory.
 
 ## License
 
