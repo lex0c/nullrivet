@@ -7,6 +7,7 @@ import {
   MAX_ERROR_BODY_BYTES,
   providerFetch,
   readErrorBody,
+  readLines,
 } from '../../src/providers/http-stream.ts';
 import { createOllamaProvider } from '../../src/providers/ollama/index.ts';
 import { createOpenAIProvider } from '../../src/providers/openai/index.ts';
@@ -42,6 +43,60 @@ describe('readErrorBody', () => {
     expect(await readErrorBody(new Response('{"error":"busy"}', { status: 503 }))).toBe(
       '{"error":"busy"}',
     );
+  });
+});
+
+// Gemini and Ollama read their streams line by line.
+describe('readLines', () => {
+  const linesOf = async (bytes: Uint8Array[], maxLineChars: number) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of bytes) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const given: string[] = [];
+    const lines = readLines(new Response(body), {
+      label: 'test',
+      maxLineChars,
+      signal: undefined,
+      fail: (message) => new Error(message),
+    });
+    try {
+      for await (const line of lines) given.push(line);
+    } catch (e) {
+      return { given, error: (e as Error).message };
+    }
+    return { given, error: undefined };
+  };
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  const tooLong = 'test sent more than 10 characters without a newline';
+
+  test('a line of the limit is given, without its line terminator', async () => {
+    expect(await linesOf([bytes('1234567890\r\nab')], 10)).toEqual({
+      given: ['1234567890', 'ab'],
+      error: undefined,
+    });
+  });
+
+  // The line ends in the chunk that took it past the limit.
+  test('a longer line is refused before it is given, ended or not', async () => {
+    expect(await linesOf([bytes('short\n12345678901\nnext\n')], 10)).toEqual({
+      given: ['short'],
+      error: tooLong,
+    });
+    expect(await linesOf([bytes('123456'), bytes('78901')], 10)).toEqual({
+      given: [],
+      error: tooLong,
+    });
+  });
+
+  // The first byte of a two-byte character waits in the decoder until it is flushed.
+  test('the last line is checked with what the decoder gives when it is flushed', async () => {
+    expect(await linesOf([Uint8Array.of(...bytes('1234567890'), 0xc3)], 10)).toEqual({
+      given: [],
+      error: tooLong,
+    });
   });
 });
 

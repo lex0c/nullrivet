@@ -175,6 +175,16 @@ export async function* readLines(res: Response, options: ReadLinesOptions): Asyn
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  // Each line is checked before it is given: a line can end in the chunk that took it past the
+  // limit, and the decoder's last characters come only when it is flushed.
+  const checked = (line: string): string => {
+    if (line.length > options.maxLineChars) {
+      throw options.fail(
+        `${options.label} sent more than ${options.maxLineChars} characters without a newline`,
+      );
+    }
+    return line;
+  };
   try {
     while (true) {
       let chunk: Awaited<ReturnType<typeof reader.read>>;
@@ -191,18 +201,14 @@ export async function* readLines(res: Response, options: ReadLinesOptions): Asyn
       buffer += decoder.decode(chunk.value, { stream: true });
       let newline = buffer.indexOf('\n');
       while (newline !== -1) {
-        yield buffer.slice(0, newline).replace(/\r$/, '');
+        yield checked(buffer.slice(0, newline).replace(/\r$/, ''));
         buffer = buffer.slice(newline + 1);
         newline = buffer.indexOf('\n');
       }
-      if (buffer.length > options.maxLineChars) {
-        throw options.fail(
-          `${options.label} sent more than ${options.maxLineChars} characters without a newline`,
-        );
-      }
+      checked(buffer);
     }
     buffer += decoder.decode();
-    if (buffer.length > 0) yield buffer.replace(/\r$/, '');
+    if (buffer.length > 0) yield checked(buffer.replace(/\r$/, ''));
   } finally {
     await reader.cancel().catch(() => undefined);
   }
