@@ -174,6 +174,15 @@ describe('parseMcpConfig', () => {
       { servers: { a: http({ sandboxes: [] }) } },
       'servers.a.sandboxes: must list inspect, workspace or both',
     ],
+    // Names every object has: only the environment's own variables are read.
+    [
+      { servers: { a: { command: [PROGRAM], env: { X: 'toString' }, tools: http().tools } } },
+      'servers.a.env.X: the variable toString is not set',
+    ],
+    [
+      { servers: { a: http({ tokenEnv: 'constructor' }) } },
+      'servers.a.tokenEnv: the variable constructor is not set',
+    ],
     [
       { servers: { a: http({ tokenEnv: 'HOME' }) } },
       'servers.a.tokenEnv: names HOME, which commands must keep and every stdio server is given',

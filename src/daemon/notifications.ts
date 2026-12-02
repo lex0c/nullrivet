@@ -133,8 +133,17 @@ const counts = (record: OutputRecord): string =>
 const operationalTitle = (record: OutputRecord): string | null => {
   switch (record.type) {
     case 'budget.exceeded': {
-      const limits = record.limits as { sessionsPerHour: number; tokensPerHour: number };
-      return `the hourly budget holds sessions back: ${record.sessions} of ${limits.sessionsPerHour} sessions, ${record.tokens} of ${limits.tokensPerHour} tokens`;
+      const limits = record.limits as {
+        sessionsPerHour: number;
+        tokensPerHour: number;
+        mcpCallsPerHour?: number;
+      };
+      // The MCP calls too, when the budget limits them: they may be what holds sessions back.
+      const calls =
+        limits.mcpCallsPerHour === undefined || typeof record.mcpCalls !== 'number'
+          ? ''
+          : `, ${record.mcpCalls} of ${limits.mcpCallsPerHour} MCP calls`;
+      return `the hourly budget holds sessions back: ${record.sessions} of ${limits.sessionsPerHour} sessions, ${record.tokens} of ${limits.tokensPerHour} tokens${calls}`;
     }
     case 'scope.expired':
       return `the engagement window of the rule ${record.rule} ended at ${record.until}`;

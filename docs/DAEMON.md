@@ -200,7 +200,7 @@ the file's directory.
 | `rules[].engagement`, `rules[].environment`, `rules[].vm` | With `offensive` only, where `engagement` and `"environment": "lab"` are required. The engagement file is read when the daemon starts, and must have a `window`. |
 | `rules[].maxSeverity` | The highest severity the rule's findings are routed as; see [Notifications](#notifications). |
 | `rules[].agentsMd` | `true` to give the tasks the project's `AGENTS.md`, for a project the operator trusts; `false` by default. See [Sessions](#sessions). |
-| `rules[].mcp` | With `monitor` or `defensive`: `file`, an [MCP file](MCP.md) whose servers are all HTTP ones opted in to the `inspect` sandbox, and `maxCalls`, the MCP calls a session may make, 1 to 10,000 (default 50). Its tasks are offered the servers' read tools; see [MCP servers](#mcp-servers). |
+| `rules[].mcp` | With `monitor` or `defensive`: `file`, an [MCP file](MCP.md) whose servers are all HTTP ones opted in to the `inspect` sandbox, and `maxCalls`, the MCP calls a session may make, 1 to 10,000 (default 50, or `budget.mcpCallsPerHour` when it is lower). Its tasks are offered the servers' read tools; see [MCP servers](#mcp-servers). |
 | `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an

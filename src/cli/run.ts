@@ -388,16 +388,24 @@ export const runCli = async (io: CliIO): Promise<number> => {
           `this session last ran with the MCP ${one ? 'server' : 'servers'} ${missing.join(', ')} and continues without ${one ? 'it' : 'them'}; pass --mcp with a file that names ${one ? 'it to offer its' : 'them to offer their'} tools again`,
         );
       }
-      // Tools of servers that are connected, which this run does not offer: the file no longer
-      // allows them, or the sandbox offers only read tools.
+      // Tools of servers that are connected, which this run does not offer, each for its reason:
+      // the file no longer allows them, or the sandbox offers only read tools.
+      const allowed = new Set((mcp?.tools ?? []).map((tool) => tool.name));
       const offered = new Set(offeredMcpTools(mcp?.tools ?? []).map((tool) => tool.name));
       const hidden = mcpToolsCalled(resumed.conversation.messages).filter((name) => {
         const server = mcpServerOf(name);
         return server !== null && connected.has(server) && !offered.has(name);
       });
-      if (hidden.length > 0) {
+      const dropped = hidden.filter((name) => !allowed.has(name));
+      const filtered = hidden.filter((name) => allowed.has(name));
+      if (dropped.length > 0) {
         warnings.push(
-          `this session called MCP tools this run does not offer: ${hidden.join(', ')}${config.sandbox === undefined ? '' : '; the sandbox offers only read tools'}`,
+          `this session called MCP tools the MCP file no longer allows: ${dropped.join(', ')}`,
+        );
+      }
+      if (filtered.length > 0) {
+        warnings.push(
+          `this session called MCP tools the sandbox does not offer, which offers only read tools: ${filtered.join(', ')}`,
         );
       }
     }

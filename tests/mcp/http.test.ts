@@ -25,6 +25,8 @@ interface FakeHttp {
   refuseInitialize: boolean;
   // How many listings of the tools to answer with HTTP 500 before answering them.
   failListings: number;
+  // Whether a handshake is answered in a stream closed before its response, to be resumed.
+  streamHandshake: boolean;
   stop(): void;
 }
 
@@ -75,6 +77,7 @@ const startServer = (): FakeHttp => {
     initializeDelayMs: 0,
     refuseInitialize: false,
     failListings: 0,
+    streamHandshake: false,
     stop: () => undefined,
   };
   const server = Bun.serve({
@@ -105,6 +108,16 @@ const startServer = (): FakeHttp => {
         if (fake.refuseInitialize) return new Response('down', { status: 500 });
         session += 1;
         current = `session-${session}`;
+        if (fake.streamHandshake) {
+          held.set('h1', {
+            jsonrpc: '2.0',
+            id,
+            result: { protocolVersion: '2025-11-25', capabilities: { tools: {} } },
+          });
+          return new Response('id: h1\nretry: 10\ndata:\n\n', {
+            headers: { 'content-type': 'text/event-stream', 'mcp-session-id': current },
+          });
+        }
         return json(
           {
             jsonrpc: '2.0',
@@ -296,6 +309,18 @@ describe('requests', () => {
     expect(fake.seen.filter((request) => request.method === 'GET')).toHaveLength(0);
   });
 
+  test('a handshake answered in a stream is resumed in the session it opened', async () => {
+    const fake = startServer();
+    fake.streamHandshake = true;
+    await connect(fake);
+    const resumed = fake.seen.filter((request) => request.method === 'GET');
+    expect(resumed).toHaveLength(1);
+    expect(resumed[0]?.headers).toMatchObject({
+      'last-event-id': 'h1',
+      'mcp-session-id': 'session-1',
+    });
+  });
+
   test('a response carries the bytes it came in, as JSON or in a stream', async () => {
     const fake = startServer();
     const { transport } = await connect(fake);
@@ -478,6 +503,9 @@ describe('an ended session', () => {
       undefined,
       undefined,
     ]);
+    // The session the failed attempt opened was ended, not left open on the server.
+    const ended = fake.seen.filter((request) => request.method === 'DELETE');
+    expect(ended.map((request) => request.headers['mcp-session-id'])).toEqual(['session-2']);
   });
 
   test('a request after the server ended the session is refused unsent until a new one opens', async () => {

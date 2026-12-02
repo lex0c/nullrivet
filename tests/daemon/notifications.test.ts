@@ -289,6 +289,19 @@ describe('notificationsOf', () => {
     );
     expect(of({ type: 'stats', events: {} })).toEqual([]);
     expect(of({ type: 'notification.failed', channel: 'tg' })).toEqual([]);
+    // With MCP calls limited, they are named: they may be what holds sessions back.
+    expect(
+      of({
+        type: 'budget.exceeded',
+        sessions: 1,
+        tokens: 0,
+        mcpCalls: 50,
+        limits: { sessionsPerHour: 10, tokensPerHour: 1_000_000, mcpCallsPerHour: 60 },
+      })[0],
+    ).toMatchObject({
+      title:
+        'the hourly budget holds sessions back: 1 of 10 sessions, 0 of 1000000 tokens, 50 of 60 MCP calls',
+    });
     // A daemon event repeats one of the same type and rule.
     const first = derive({
       type: 'budget.exceeded',

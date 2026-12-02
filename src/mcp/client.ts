@@ -142,6 +142,8 @@ export interface McpTransport {
   // Ends the server; rejects when its end could not be confirmed, as a process that outlived
   // SIGKILL or a session the server did not end.
   close(): Promise<void>;
+  // Ends the session the transport holds, if it has sessions, without ending the server.
+  endSession?(): Promise<void>;
 }
 
 // The signal of one request: aborted by the caller's signal or at the request's time limit.
@@ -404,6 +406,9 @@ export class McpClient {
         this.failedSessions = 0;
         this.reconnect = false;
       } catch (error) {
+        // A handshake that succeeded before the listing failed opened a session the next attempt
+        // would not use.
+        await this.transport.endSession?.();
         this.failedSessions += 1;
         if (this.failedSessions >= MAX_FAILED_SESSIONS) {
           this.disabled = `${MAX_FAILED_SESSIONS} new sessions in a row could not be opened, the last: ${errorMessage(error)}`;

@@ -534,9 +534,11 @@ describe.if(process.platform === 'linux')('loadConfig MCP', () => {
   });
 
   test('takes an hourly budget of MCP calls, which must hold a session of each rule', async () => {
-    const budgeted = (calls: number) => {
+    const budgeted = (calls: number, maxCalls: number | null = 20) => {
       const made = setUp({
-        ...valid([rule({ mcp: { file: './mcp.json', maxCalls: 20 } })]),
+        ...valid([
+          rule({ mcp: { file: './mcp.json', ...(maxCalls === null ? {} : { maxCalls }) } }),
+        ]),
         budget: { sessionsPerHour: 30, tokensPerHour: 2_000_000, mcpCallsPerHour: calls },
       });
       writeFileSync(join(made.dir, 'mcp.json'), JSON.stringify({ servers: { records } }), {
@@ -549,6 +551,9 @@ describe.if(process.platform === 'linux')('loadConfig MCP', () => {
     expect(await refused(budgeted(10))).toBe(
       'rules[0].mcp.maxCalls: is more than budget.mcpCallsPerHour, which could never hold a session',
     );
+    // A rule that leaves maxCalls out is given no more than the budget holds.
+    const defaulted = await loadConfig(budgeted(10, null).path, env);
+    expect(defaulted.ok && defaulted.value.rules[0]?.mcp?.maxCalls).toBe(10);
   });
 
   test("refuses a file the rule's sandbox would show", async () => {

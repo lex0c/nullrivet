@@ -71,7 +71,8 @@ interface StreamState {
 }
 
 // One request: its id, the signal that ends it, and the session it was sent in, which its stream,
-// its cancellation and the answers to the server's requests in it belong to.
+// its cancellation and the answers to the server's requests in it belong to. A handshake is sent
+// without one, and its stream belongs to the session it opens.
 interface Exchange {
   id: JsonRpcId;
   signal: AbortSignal;
@@ -242,6 +243,24 @@ export class HttpTransport implements McpTransport {
     this.closed = 'the server was closed';
     const session = this.sessionId;
     if (session === undefined) return;
+    const problem = await this.deleteSession(session);
+    if (problem !== null) throw new Error(problem);
+  }
+
+  // Ends the session held, which a new session that failed after its handshake leaves: the next
+  // handshake opens another, and this one would stay open on the server. Requests wait for that
+  // handshake. A failure to end it is not reported: the call that needed the new session has
+  // failed with its own error, and the server ends a session it no longer hears from.
+  async endSession(): Promise<void> {
+    const session = this.sessionId;
+    if (session === undefined || this.closed !== null) return;
+    this.sessionId = undefined;
+    this.sessionEnded = true;
+    await this.deleteSession(session);
+  }
+
+  // Sends DELETE for `session`; what went wrong, or null.
+  private async deleteSession(session: string): Promise<string | null> {
     let response: Response;
     try {
       response = await fetch(this.options.url, {
@@ -251,13 +270,14 @@ export class HttpTransport implements McpTransport {
         signal: AbortSignal.timeout(SIDE_REQUEST_MS),
       });
     } catch (error) {
-      throw new Error(`its session may still be open: ${errorMessage(error)}`);
+      return `its session may still be open: ${errorMessage(error)}`;
     }
     await discard(response.body);
     // 405: the server does not let clients end sessions; 404: it has ended this one already.
     if (!response.ok && response.status !== 404 && response.status !== 405) {
-      throw new Error(`its session may still be open: the server answered HTTP ${response.status}`);
+      return `its session may still be open: the server answered HTTP ${response.status}`;
     }
+    return null;
   }
 
   private headers(
@@ -345,6 +365,7 @@ export class HttpTransport implements McpTransport {
       }
       this.sessionId = given ?? undefined;
       this.sessionEnded = false;
+      exchange.session = this.sessionId;
     }
     const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
     const state: StreamState = { lastEventId: undefined, bytes: 0, serverRequests: 0 };

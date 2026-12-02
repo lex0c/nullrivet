@@ -46,13 +46,14 @@ export const startRemoteMcp = (tools: McpToolDefinition[]): RemoteMcp => {
   return { port: server.port ?? 0, called, authorizations, stop: () => server.stop(true) };
 };
 
-// An MCP file in `dir` allowing every tool of the server, `echo` as read and the others as write,
-// with the token in MCP_TOKEN.
+// An MCP file in `dir` allowing `tools` of the server, those named in `reads` as read and the
+// others as write, with the token in MCP_TOKEN.
 export const remoteMcpFile = (
   dir: string,
   remote: RemoteMcp,
   tools: McpToolDefinition[],
   sandboxes?: string[],
+  reads: readonly string[] = ['echo'],
 ): string => {
   const path = join(dir, 'mcp.json');
   writeFileSync(
@@ -66,7 +67,10 @@ export const remoteMcpFile = (
           tools: Object.fromEntries(
             tools.map((tool) => [
               tool.name,
-              { effect: tool.name === 'echo' ? 'read' : 'write', sha256: definitionHash(tool) },
+              {
+                effect: reads.includes(tool.name) ? 'read' : 'write',
+                sha256: definitionHash(tool),
+              },
             ]),
           ),
         },

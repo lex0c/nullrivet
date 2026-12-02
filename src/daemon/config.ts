@@ -321,11 +321,13 @@ const duration = (value: unknown, at: string): number => {
   }
 };
 
+// `mcpCallsPerHour`: the hourly budget of MCP calls, when the configuration sets one.
 const ruleOf = async (
   value: unknown,
   at: string,
   base: string,
   env: Readonly<Record<string, string | undefined>>,
+  mcpCallsPerHour: number | undefined,
 ): Promise<DaemonRule> => {
   const rule = object(value, at, [
     'id',
@@ -354,7 +356,9 @@ const ruleOf = async (
       : fail(`${at}.preset`, 'must be monitor, defensive or offensive');
   // Before what the preset requires: an offensive rule refuses it whatever else it has.
   const mcp =
-    rule.mcp === undefined ? undefined : await ruleMcp(rule.mcp, `${at}.mcp`, base, preset, env);
+    rule.mcp === undefined
+      ? undefined
+      : await ruleMcp(rule.mcp, `${at}.mcp`, base, preset, env, mcpCallsPerHour);
   const model =
     typeof rule.model === 'string' ? rule.model : fail(`${at}.model`, 'must be <family>/<model>');
   const slash = model.indexOf('/');
@@ -486,6 +490,7 @@ const ruleMcp = async (
   base: string,
   preset: UnattendedPreset,
   env: Readonly<Record<string, string | undefined>>,
+  mcpCallsPerHour: number | undefined,
 ): Promise<NonNullable<DaemonRule['mcp']>> => {
   const sandbox = UNATTENDED_PRESETS[preset].sandbox;
   if (sandbox === 'security') {
@@ -505,12 +510,13 @@ const ruleMcp = async (
     path: read.value.path,
     sha256: read.value.sha256,
     variables: mcpSecrets(read.value).map(({ variable }) => variable),
+    // By default no more than the hourly budget holds, so that a rule that leaves it out can run.
     maxCalls: optionalInteger(
       given.maxCalls,
       `${at}.maxCalls`,
       1,
       10_000,
-      UNATTENDED_DEFAULT_MCP_CALLS,
+      Math.min(UNATTENDED_DEFAULT_MCP_CALLS, mcpCallsPerHour ?? UNATTENDED_DEFAULT_MCP_CALLS),
     ),
   };
 };
@@ -933,9 +939,13 @@ export const loadConfig = async (
     if (!Array.isArray(root.rules) || root.rules.length === 0 || root.rules.length > MAX_RULES) {
       fail('rules', `must list 1 to ${MAX_RULES} rules`);
     }
+    const mcpCallsPerHour =
+      budget.mcpCallsPerHour === undefined
+        ? undefined
+        : integer(budget.mcpCallsPerHour, 'budget.mcpCallsPerHour', 1, 1_000_000);
     const rules: DaemonRule[] = [];
     for (const [index, rule] of (root.rules as unknown[]).entries()) {
-      const parsed = await ruleOf(rule, `rules[${index}]`, base, env);
+      const parsed = await ruleOf(rule, `rules[${index}]`, base, env, mcpCallsPerHour);
       if (rules.some((other) => other.id === parsed.id))
         fail(`rules[${index}].id`, `repeats ${parsed.id}`);
       rules.push(parsed);
@@ -952,16 +962,7 @@ export const loadConfig = async (
           1,
           Number.MAX_SAFE_INTEGER,
         ),
-        ...(budget.mcpCallsPerHour === undefined
-          ? {}
-          : {
-              mcpCallsPerHour: integer(
-                budget.mcpCallsPerHour,
-                'budget.mcpCallsPerHour',
-                1,
-                1_000_000,
-              ),
-            }),
+        ...(mcpCallsPerHour === undefined ? {} : { mcpCallsPerHour }),
       },
       rules,
       ...(root.output === undefined ? {} : { output: pathIn(base, root.output, 'output') }),

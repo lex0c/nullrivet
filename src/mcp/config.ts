@@ -223,8 +223,12 @@ const secret = (
       `names ${variable}, which commands must keep and every stdio server is given; name a variable of the server's own`,
     );
   }
-  const value = env[variable];
-  if (value === undefined || value === '') return fail(at, `the variable ${variable} is not set`);
+  // Only a variable of the environment itself: a name such as toString would otherwise read what
+  // every object inherits.
+  const value = Object.hasOwn(env, variable) ? env[variable] : undefined;
+  if (typeof value !== 'string' || value === '') {
+    return fail(at, `the variable ${variable} is not set`);
+  }
   if (pattern !== null && !pattern.test(value)) {
     fail(at, `the variable ${variable} must hold printable characters only, without spaces`);
   }

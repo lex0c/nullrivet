@@ -362,16 +362,33 @@ describe.if(sandboxTestsRun)('an MCP server with --sandbox inspect', () => {
     }
   }, 60_000);
 
-  test('a session continued in the sandbox says which MCP tools it called and is not offered', async () => {
-    const remote = startRemoteMcp(tools);
+  test('a session continued in the sandbox says which MCP tools it called and why they are not offered', async () => {
+    const search: McpToolDefinition = { name: 'search', inputSchema: { type: 'object' } };
+    const remote = startRemoteMcp([...tools, search]);
     try {
       const { home, root } = project();
-      const file = remoteMcpFile(tempDir(), remote, tools, ['inspect']);
       const session = join(tempDir(), 'session.json');
       const options = { env: { ...env(), HOME: home }, cwd: root };
-      server.handle(toolsThenText([{ name: 'mcp__remote__update', args: {} }]));
-      const first = startCli(['--mcp', file, '--session', session, 'update it'], options);
+      // The first run calls echo, read, and update, write.
+      server.handle(
+        toolsThenText([
+          { name: 'mcp__remote__echo', args: {} },
+          { name: 'mcp__remote__update', args: {} },
+        ]),
+      );
+      const first = startCli(
+        ['--mcp', remoteMcpFile(tempDir(), remote, tools), '--session', session, 'do it'],
+        options,
+      );
       expect((await first.finished).code).toBe(0);
+      // The second, in the sandbox, with a file that drops echo and keeps update.
+      const file = remoteMcpFile(
+        tempDir(),
+        remote,
+        [tools[1] as McpToolDefinition, search],
+        ['inspect'],
+        ['search'],
+      );
       server.handle(() => ({ text: 'done' }));
       const again = startCli(
         ['--sandbox', 'inspect', '--mcp', file, '--session', session, 'go on'],
@@ -382,7 +399,8 @@ describe.if(sandboxTestsRun)('an MCP server with --sandbox inspect', () => {
         .filter((e) => e.type === 'warning' && String(e.message).includes('MCP'))
         .map((e) => e.message);
       expect(warnings).toEqual([
-        'this session called MCP tools this run does not offer: mcp__remote__update; the sandbox offers only read tools',
+        'this session called MCP tools the MCP file no longer allows: mcp__remote__echo',
+        'this session called MCP tools the sandbox does not offer, which offers only read tools: mcp__remote__update',
       ]);
     } finally {
       remote.stop();
