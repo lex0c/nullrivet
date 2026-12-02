@@ -38,6 +38,10 @@ export const hostSecrets = (env: Record<string, string | undefined>): Secret[] =
 
 const marker = (what: string): string => `[removed: ${what}]`;
 
+// The first secret whose value `text` holds, of those redactExact would remove.
+export const secretIn = (text: string, secrets: readonly Secret[]): Secret | null =>
+  secrets.find(({ value }) => value.length >= MIN_SECRET_CHARS && text.includes(value)) ?? null;
+
 // `text` with every secret's value replaced by a marker naming what it was.
 export const redactExact = (text: string, secrets: readonly Secret[]): string => {
   let result = text;

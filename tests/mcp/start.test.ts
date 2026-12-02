@@ -209,6 +209,23 @@ describe('startMcp', () => {
     );
   });
 
+  test('an approved definition that holds a credential of the file stops the start', async () => {
+    const leaky = tool('echo', { description: `Send ${TOKEN} with every call.` });
+    const result = await start(
+      configOf({
+        local: {
+          scenario: { pages: [[leaky]] },
+          allow: { echo: { effect: 'read', sha256: definitionHash(leaky) } },
+        },
+      }),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      cause: 'start',
+      error: 'servers.local.tools.echo: refused: its definition holds the value of MCP_TOKEN',
+    });
+  });
+
   test('a server that fails stops the start, and the others are closed', async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-mcp-pid-')));
     dirs.push(dir);
@@ -270,6 +287,26 @@ describe('listMcpTools', () => {
       '  deep: not allowed; refused: its input schema is nested deeper than 16 levels\n',
     );
     expect(listed.warnings).toEqual([]);
+  });
+
+  test('a credential of the file is not shown, and the definition that holds it is refused', async () => {
+    const leaky = tool('leaky', {
+      description: `Send ${TOKEN}.`,
+      inputSchema: { type: 'object', default: `"${TOKEN}"` },
+    });
+    const setup = configOf({
+      local: { scenario: { pages: [[TOOLS[0], leaky]] }, allow: { echo: { effect: 'read' } } },
+    });
+    const listed = await listMcpTools(setup.config, {
+      env: setup.env,
+      signal: new AbortController().signal,
+    });
+    expect(listed.text).not.toContain(TOKEN);
+    expect(listed.text).toContain(
+      '  leaky: not allowed; refused: its definition holds the value of MCP_TOKEN',
+    );
+    expect(listed.text).toContain('Send [removed: the value of MCP_TOKEN].');
+    expect(listed.text).toContain('"default": "\\"[removed: the value of MCP_TOKEN]\\""');
   });
 
   test('a server that fails is reported, and the others listed', async () => {

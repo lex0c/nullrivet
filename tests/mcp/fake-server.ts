@@ -114,6 +114,10 @@ const call = async (
       return {};
     case 'hang':
       return new Promise(() => undefined);
+    // Blocks the whole process, its reading of stdin included.
+    case 'block':
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(args.ms ?? 60_000));
+      return text('unblocked');
     default:
       return text(`unknown ${name}`);
   }

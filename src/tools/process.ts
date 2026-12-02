@@ -53,7 +53,7 @@ export const captureInterruption = (run: ProcessRunResult): string | undefined =
 // Process groups still running, so they can be killed when the agent exits.
 const liveGroups = new Set<number>();
 
-const signalGroup = (pgid: number, signal: NodeJS.Signals): void => {
+export const signalGroup = (pgid: number, signal: NodeJS.Signals): void => {
   try {
     process.kill(-pgid, signal);
   } catch {
@@ -141,7 +141,7 @@ const groupAlive = (pgid: number): boolean => {
 };
 
 // Resolves true once the group has no process left, or false when `ms` runs out first.
-const waitForGroupExit = async (pgid: number, ms: number): Promise<boolean> => {
+export const waitForGroupExit = async (pgid: number, ms: number): Promise<boolean> => {
   const deadline = Date.now() + ms;
   while (groupAlive(pgid)) {
     if (Date.now() >= deadline) return false;

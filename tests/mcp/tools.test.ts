@@ -140,7 +140,24 @@ describe('definitionProblem', () => {
   test('refuses the description of the server only when it reaches the model', () => {
     const long = { name: 'a', description: 'x'.repeat(4097), inputSchema: SCHEMA };
     expect(definitionProblem(long)).toContain('give the tool a description in the file');
-    expect(definitionProblem(long, true)).toBeNull();
+    expect(definitionProblem(long, { descriptionReplaced: true })).toBeNull();
+  });
+
+  test('refuses a definition whose text the model reads holds a credential of the file', () => {
+    const secrets = [{ value: SECRET, what: 'the value of WEB_TOKEN' }];
+    const holding = (definition: McpToolDefinition, descriptionReplaced = false) =>
+      definitionProblem(definition, { secrets, descriptionReplaced });
+    expect(holding({ ...DEFINITION, description: `Pass ${SECRET} along.` })).toBe(
+      'its definition holds the value of WEB_TOKEN',
+    );
+    expect(
+      holding({ ...DEFINITION, inputSchema: { type: 'object', properties: { [SECRET]: {} } } }),
+    ).toBe('its definition holds the value of WEB_TOKEN');
+    expect(
+      holding({ ...DEFINITION, inputSchema: { type: 'object', default: [`"${SECRET}"`] } }),
+    ).toBe('its definition holds the value of WEB_TOKEN');
+    expect(holding({ ...DEFINITION, description: `Pass ${SECRET} along.` }, true)).toBeNull();
+    expect(holding(DEFINITION)).toBeNull();
   });
 
   test('refuses a schema nested a hundred thousand levels deep without walking it', () => {

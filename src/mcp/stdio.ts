@@ -1,7 +1,12 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { BoundedCapture } from '../context/bounded-capture.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
-import { KILL_GRACE_MS, trackProcessGroup } from '../tools/process.ts';
+import {
+  KILL_GRACE_MS,
+  signalGroup,
+  trackProcessGroup,
+  waitForGroupExit,
+} from '../tools/process.ts';
 import {
   abortFailure,
   MAX_MESSAGE_BYTES,
@@ -22,6 +27,10 @@ import {
 // bounded, for the operator, and never reaches the model.
 
 const STDERR_CAPTURE_BYTES = 64 * 1024;
+// What may wait to be written once the server's stdin is full: more than every call in progress at
+// once needs, so a server that stops reading its input is stopped instead of growing the memory of
+// this process.
+const MAX_UNWRITTEN_BYTES = MAX_MESSAGE_BYTES;
 
 export interface StdioOptions {
   command: readonly string[];
@@ -34,16 +43,20 @@ interface Pending {
   reject: (error: McpRequestError) => void;
 }
 
-const signalGroup = (pgid: number, signal: NodeJS.Signals): void => {
-  try {
-    process.kill(-pgid, signal);
-  } catch {
-    // ESRCH: every process of the group has already exited.
-  }
-};
+// A message waiting to be written; `id` when it is a request.
+interface Unwritten {
+  id?: number;
+  line: string;
+  bytes: number;
+}
 
 export class StdioTransport implements McpTransport {
   private readonly pending = new Map<number, Pending>();
+  // Messages are written while stdin takes them, and wait for 'drain' once it does not, so that a
+  // call given up before it is written can be withdrawn and never reach the server.
+  private readonly unwritten: Unwritten[] = [];
+  private unwrittenBytes = 0;
+  private blocked = false;
   private readonly stderr = new BoundedCapture(STDERR_CAPTURE_BYTES);
   private lastId = 0;
   private lost: string | null = null;
@@ -60,9 +73,15 @@ export class StdioTransport implements McpTransport {
     });
     child.once('exit', (code, signal) => {
       this.exited = true;
-      this.untrack();
-      // Processes the server started outlive it in its group otherwise.
-      if (child.pid !== undefined) signalGroup(child.pid, 'SIGKILL');
+      // Processes the server started outlive it in its group otherwise. The group stays tracked,
+      // for the exit handler to kill again, until it is seen empty.
+      const pid = child.pid;
+      if (pid !== undefined) {
+        signalGroup(pid, 'SIGKILL');
+        void waitForGroupExit(pid, KILL_GRACE_MS).then((emptied) => {
+          if (emptied) this.untrack();
+        });
+      }
       this.lose(
         signal === null ? `the server exited with code ${code}` : `the server exited on ${signal}`,
       );
@@ -85,6 +104,10 @@ export class StdioTransport implements McpTransport {
     child.stdout?.on('data', (chunk: Buffer) => splitter.push(chunk));
     child.stdout?.on('error', (error) => this.lose(`its stdout failed: ${error.message}`));
     child.stdin?.on('error', (error) => this.lose(`its stdin failed: ${error.message}`));
+    child.stdin?.on('drain', () => {
+      this.blocked = false;
+      this.flush();
+    });
   }
 
   static start(options: StdioOptions): StdioTransport {
@@ -115,6 +138,17 @@ export class StdioTransport implements McpTransport {
       const pending = this.pending.get(id);
       if (pending === undefined) return;
       this.pending.delete(id);
+      if (this.withdraw(id)) {
+        pending.reject(
+          deadline.timedOut()
+            ? new McpRequestError(
+                'unavailable',
+                `it read none of its input for ${Math.round(options.timeoutMs / 1000)} s; the call was not sent`,
+              )
+            : new McpRequestError('not_sent', 'the request was cancelled before it was sent'),
+        );
+        return;
+      }
       if (options.cancellable && this.lost === null) {
         this.send({
           jsonrpc: '2.0',
@@ -128,7 +162,7 @@ export class StdioTransport implements McpTransport {
       pending.reject(abortFailure(deadline.timedOut(), options.timeoutMs));
     };
     deadline.signal.addEventListener('abort', onAbort, { once: true });
-    this.send({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
+    this.send({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) }, id);
     try {
       return await response;
     } finally {
@@ -182,9 +216,38 @@ export class StdioTransport implements McpTransport {
     });
   }
 
-  private send(message: Record<string, unknown>): void {
+  private send(message: Record<string, unknown>, id?: number): void {
     if (this.lost !== null) return;
-    this.child.stdin?.write(`${JSON.stringify(message)}\n`);
+    const line = `${JSON.stringify(message)}\n`;
+    const bytes = Buffer.byteLength(line, 'utf8');
+    this.unwritten.push({ ...(id === undefined ? {} : { id }), line, bytes });
+    this.unwrittenBytes += bytes;
+    // Queued first, so that the message refused here is counted among those never written.
+    if (this.blocked && this.unwrittenBytes > MAX_UNWRITTEN_BYTES) {
+      this.stop(
+        `it stopped reading its input: more than ${MAX_UNWRITTEN_BYTES / 1024 / 1024} MiB waited to be written`,
+      );
+      return;
+    }
+    this.flush();
+  }
+
+  private flush(): void {
+    while (!this.blocked && this.lost === null) {
+      const next = this.unwritten.shift();
+      if (next === undefined) return;
+      this.unwrittenBytes -= next.bytes;
+      if (this.child.stdin?.write(next.line) === false) this.blocked = true;
+    }
+  }
+
+  // Takes a request back if it is still waiting to be written.
+  private withdraw(id: number): boolean {
+    const index = this.unwritten.findIndex((message) => message.id === id);
+    if (index === -1) return false;
+    this.unwrittenBytes -= this.unwritten[index]?.bytes ?? 0;
+    this.unwritten.splice(index, 1);
+    return true;
   }
 
   private receive(line: string): void {
@@ -217,18 +280,26 @@ export class StdioTransport implements McpTransport {
 
   // A message that breaks the protocol: the server is stopped and every pending call fails.
   private violate(problem: string): void {
-    this.lose(`the server broke the protocol: ${problem}`);
+    this.stop(`the server broke the protocol: ${problem}`);
+  }
+
+  private stop(reason: string): void {
+    this.lose(reason);
     const pid = this.child.pid;
     if (pid !== undefined && !this.exited) signalGroup(pid, 'SIGKILL');
   }
 
   // The server can carry no more requests. The calls waiting for a response may have been acted
-  // on, unless the server never started or the session is closing.
+  // on, unless they were never written, the server never started or the session is closing.
   private lose(reason: string, neverStarted = false): void {
     if (this.lost !== null) return;
     this.lost = reason;
-    const failure = this.closing || neverStarted ? 'unavailable' : 'result_lost';
-    for (const pending of this.pending.values()) {
+    const unwritten = new Set(this.unwritten.map((message) => message.id));
+    this.unwritten.length = 0;
+    this.unwrittenBytes = 0;
+    for (const [id, pending] of this.pending) {
+      const failure =
+        this.closing || neverStarted || unwritten.has(id) ? 'unavailable' : 'result_lost';
       pending.reject(new McpRequestError(failure, reason));
     }
     this.pending.clear();

@@ -16,6 +16,9 @@ export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const MAX_LIST_PAGES = 16;
 const MAX_LISTED_TOOLS = 1024;
 const MAX_TOOL_NAME_CHARS = 128;
+// New sessions that may fail in a row before the server is given up for the session: each is tried
+// by a call, and a server that keeps failing would otherwise get a handshake from every call.
+const MAX_FAILED_SESSIONS = 3;
 // Values of a server named in an error are cut: a message can be megabytes long.
 const SHOWN_CHARS = 2048;
 
@@ -248,6 +251,7 @@ export class McpClient {
   // Counts the sessions opened again. A call that finds its session ended asks for a new one only
   // if none was opened since it was sent: an answer for the old session can arrive after.
   private session = 0;
+  private failedSessions = 0;
   // Why the server can no longer be called, once a new session was refused.
   private disabled: string | null = null;
   private reconnecting: Promise<void> | null = null;
@@ -368,8 +372,13 @@ export class McpClient {
         const refused = this.options.verify?.(connection.tools) ?? null;
         if (refused !== null) this.disabled = `its tools changed in a new session: ${refused}`;
         this.session += 1;
+        this.failedSessions = 0;
         this.reconnect = false;
       } catch (error) {
+        this.failedSessions += 1;
+        if (this.failedSessions >= MAX_FAILED_SESSIONS) {
+          this.disabled = `${MAX_FAILED_SESSIONS} new sessions in a row could not be opened, the last: ${errorMessage(error)}`;
+        }
         throw new McpRequestError(
           'unavailable',
           `a new session could not be opened: ${errorMessage(error)}`,

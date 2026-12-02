@@ -23,8 +23,8 @@ server does with a call is outside nullrivet's reach.
 | A tool classified `read` that acts | A "query" tool that writes, or logs what it receives | Not prevented: the effect is the operator's classification, not a property of the server. Give `read` only to tools of trusted services with credentials that can only read |
 | The token of a server read by a command | `bash` runs `env`, or reads it from the process | The token's variable is removed from what commands inherit; see [Credentials](#credentials) for what that does not cover |
 | The token sent elsewhere | A server answers with a redirect to another host | Redirects are refused; `http://` is accepted only for this host, and refused when `HTTP_PROXY` would carry it in clear |
-| A token in a result | A server echoes the `Authorization` header in an error | The values of the credentials of the file, of 8 characters or more, are removed from results and errors |
-| A server that misbehaves | It writes something other than JSON-RPC, answers with megabytes, never answers, or asks the client to sample a model | A stdio server that breaks the protocol is stopped; messages are bounded before they are parsed; every call has a time limit; every request of a server but `ping` is refused |
+| A token in a result | A server echoes the `Authorization` header in an error, or puts it in a tool's description | The values of the credentials of the file, of 8 characters or more, are removed from results, errors and what `--list-mcp-tools` shows; a definition the model would read that holds one is refused |
+| A server that misbehaves | It writes something other than JSON-RPC, answers with megabytes, never answers, asks the client to sample a model, sends a stream of requests, or stops reading its input | A stdio server that breaks the protocol, or leaves more than 4 MiB unread, is stopped; messages are bounded before they are parsed; every call has a time limit; every request of a server but `ping` is refused, and more than 16 during one call end it |
 | A call repeated with its effect | A stream breaks after the server acted, and the client sends the call again | No call is ever sent twice: a result that does not arrive is an error that says the server may have acted |
 
 Non-goals:
@@ -127,7 +127,9 @@ An approved definition is also checked against limits, and refused out of them: 
 4,096 characters at most, unless the operator's replaces it; an input schema with `"type": "object"`
 at its root, of 32 KiB and 16 levels at most, whose `$ref`s point inside it. The operator's
 `description` replaces the server's in what the model receives; the hash stays the server's, so a
-change of the server's description is still seen.
+change of the server's description is still seen. A definition whose name, description or schema
+holds the value of a credential of the file is refused rather than redacted: what the model reads is
+what was approved.
 
 ## Transports
 
@@ -136,16 +138,17 @@ nullrivet speaks the protocol revisions that open with an `initialize` handshake
 answers with another revision is refused. The client declares no capabilities; every request a
 server sends but `ping` is answered as an unknown method, and its notifications are dropped.
 
-**stdio.** The program starts in the directory of the MCP file, never in the session's, which may
-be a repository that is not trusted: interpreters load code from the current directory. Its
-environment is built from nothing: `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, the proxy
-variables and `NODE_EXTRA_CA_CERTS`, then the variables of its `env`; no provider key and no
-credential of another server. It runs in a process group of its own, which nullrivet kills when it
-exits, on a signal included. One JSON-RPC message per line, of 4 MiB at most; anything else on its
-stdout, or a longer line, breaks the protocol and the server is stopped. Its stderr is kept, up to
-64 KiB, and shown to the operator only when it fails to start. At the end of the session its stdin
-is closed, then the group gets SIGTERM after 2 s and SIGKILL after 2 more. A server that exits is
-not started again.
+**stdio.** The program starts in the directory of the MCP file, never in the session's, which may be
+a repository that is not trusted: interpreters load code from the current directory. Its environment
+is built from nothing: `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, the proxy variables and
+`NODE_EXTRA_CA_CERTS`, then the variables of its `env`; no provider key and no credential of another
+server. It runs in a process group of its own, which nullrivet kills when it exits, on a signal
+included. One JSON-RPC message per line, of 4 MiB at most; anything else on its stdout, or a longer
+line, breaks the protocol and the server is stopped. Its stderr is kept, up to 64 KiB, and shown to
+the operator only when it fails to start. At the end of the session its stdin is closed, then the
+group gets SIGTERM after 2 s and SIGKILL after 2 more. A server that exits is not started again.
+What is sent waits for the server to read it: a call given up before it is written is taken back and
+never reaches the server, and a server that leaves more than 4 MiB unread is stopped.
 
 **Streamable HTTP.** Each message is POSTed to the URL, through the proxy of the environment as the
 providers' requests are. A response comes as one JSON object or in a stream of server-sent events,
@@ -154,8 +157,9 @@ an id, is resumed with `GET` and `Last-Event-ID` after the wait the server asked
 same stream and sends nothing again. The session id the server gives is sent with every later
 request, and the session is ended with `DELETE` when nullrivet's ends. When the server ends its
 session (HTTP 404), the call that found it is not sent again; the next call opens a new session, and
-if a definition the file allows has changed in it, the server stays unavailable for the rest of the
-session.
+if a definition the file allows has changed in it, or three new sessions fail in a row, the server
+stays unavailable for the rest of the session. Each request of the server in the stream of a call is
+answered by a POST of its own, so more than 16 during one call end it as a break of the protocol.
 
 ## Calls and results
 
@@ -185,7 +189,7 @@ named in it, as `bash` does ([TOOLS.md](TOOLS.md#saved-output)). The `tool:end` 
 | `mcp.result_lost` | The connection or the stream ended before the result, or a stdio server exited during the call. | Yes |
 | `mcp.too_large` | The answer exceeded 4 MiB and was dropped. | Yes |
 | `mcp.session_lost` | The server ended its session; the call was not processed. | No |
-| `mcp.unavailable` | The server stopped, or its new session was refused; the call was not sent. | No |
+| `mcp.unavailable` | The server stopped, its new session was refused, or a stdio server read none of the call within the time limit; the call was not sent. | No |
 
 Cancelling a call tells the server to stop; it does not undo what the server did. Nothing is sent
 twice: when a result may be lost, the model is told to check the call's effect before issuing it
@@ -197,9 +201,10 @@ The variables of `tokenEnv` and the sources of `env` are read when the file is, 
 
 - commands (`bash`, `bash_background`, `git`) do not inherit them, and no other stdio server is
   given them;
-- their values are removed from every result and error of a server before the model reads it.
-  A value shorter than 8 characters is not: it would match ordinary text, and an `env` source can
-  hold a setting rather than a secret.
+- their values are removed from every result and error of a server before the model reads it, and
+  from everything of a server the operator is shown, `--list-mcp-tools` included. A value shorter
+  than 8 characters is not: it would match ordinary text, and an `env` source can hold a setting
+  rather than a secret.
 
 This keeps a command from reading a token by accident, not one that looks for it. Without a
 sandbox, commands run as the same user as nullrivet and its stdio servers: `/proc/<pid>/environ`

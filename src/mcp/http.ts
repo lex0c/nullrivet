@@ -32,6 +32,10 @@ const MIN_RETRY_MS = 250;
 const MAX_RETRY_MS = MAX_TIMER_DELAY_MS;
 // How long a notification, the cancellation of a call or the end of the session may take.
 const SIDE_REQUEST_MS = 2000;
+// The requests a server may send in the stream of one call. Each is answered by a POST of its own,
+// and the bytes of a response bound how many fit, not how many POSTs they cause; the client
+// declares no capability, so only a ping is ever expected.
+const MAX_SERVER_REQUESTS = 16;
 // What the session id may hold: visible ASCII.
 const SESSION_ID = /^[\x21-\x7e]+$/;
 
@@ -58,11 +62,12 @@ const discard = async (body: { cancel(): Promise<void> } | null): Promise<void> 
 };
 
 // What a stream of events has given so far: the cursor to resume it from, the wait the server
-// asked for, and the bytes read.
+// asked for, the bytes read and the requests of the server answered.
 interface StreamState {
   lastEventId?: string;
   retryMs?: number;
   bytes: number;
+  serverRequests: number;
 }
 
 // One request: its id, the signal that ends it, and the session it was sent in, which its stream,
@@ -318,7 +323,7 @@ export class HttpTransport implements McpTransport {
       this.sessionId = given;
     }
     const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
-    const state: StreamState = { bytes: 0 };
+    const state: StreamState = { bytes: 0, serverRequests: 0 };
     if (type === 'application/json') {
       const message = parseMessage(await readBody(response, MAX_RESPONSE_BYTES, state));
       if (message.kind === 'invalid') throw new McpRequestError('protocol', message.problem);
@@ -438,6 +443,13 @@ export class HttpTransport implements McpTransport {
             const message = parseMessage(text);
             if (message.kind === 'invalid') throw new McpRequestError('protocol', message.problem);
             if (message.kind === 'request') {
+              state.serverRequests += 1;
+              if (state.serverRequests > MAX_SERVER_REQUESTS) {
+                throw new McpRequestError(
+                  'protocol',
+                  `the server sent more than ${MAX_SERVER_REQUESTS} requests during one call`,
+                );
+              }
               // Not awaited, and a failure is not reported: the server decides what an
               // unanswered request of its own means, and the call goes on either way.
               void this.post(

@@ -21,6 +21,8 @@ interface FakeHttp {
   deleteStatus: number;
   // How long the handshake is answered after.
   initializeDelayMs: number;
+  // Whether a handshake is answered with HTTP 500.
+  refuseInitialize: boolean;
   stop(): void;
 }
 
@@ -69,6 +71,7 @@ const startServer = (): FakeHttp => {
     tools: [{ name: 'echo', inputSchema: { type: 'object' } }],
     deleteStatus: 204,
     initializeDelayMs: 0,
+    refuseInitialize: false,
     stop: () => undefined,
   };
   const server = Bun.serve({
@@ -92,6 +95,7 @@ const startServer = (): FakeHttp => {
       const id = body.id;
       if (body.method === 'initialize') {
         await Bun.sleep(fake.initializeDelayMs);
+        if (fake.refuseInitialize) return new Response('down', { status: 500 });
         session += 1;
         current = `session-${session}`;
         return json(
@@ -129,6 +133,15 @@ const startServer = (): FakeHttp => {
         case 'cut':
           held.set('e1', textResult(id, 'replayed'));
           return sse(['id: e1\nretry: 10\ndata:\n\n', 'id: e2\ndata: {"jsonrpc":']);
+        case 'flood':
+          return sse([
+            ...Array.from(
+              { length: 20 },
+              (_, i) =>
+                `data: ${JSON.stringify({ jsonrpc: '2.0', id: `p${i}`, method: 'ping' })}\n\n`,
+            ),
+            `data: ${JSON.stringify(textResult(id, 'flooded'))}\n\n`,
+          ]);
         case 'far':
           return sse(['id: e9\nretry: 99999999999\ndata:\n\n']);
         // Answered once released, as the session then stands.
@@ -270,6 +283,16 @@ describe('requests', () => {
     );
   });
 
+  test('a server that sends more than 16 requests during one call breaks the protocol', async () => {
+    const fake = startServer();
+    const { client } = await connect(fake);
+    const failed = await failureOf(call(client, 'flood'));
+    expect(failed.failure).toBe('protocol');
+    expect(failed.message).toBe('the server sent more than 16 requests during one call');
+    await Bun.sleep(100);
+    expect(fake.seen.filter((request) => request.rpc === 'response')).toHaveLength(16);
+  });
+
   test('a stream closed without an event id loses the result, and the call is not sent again', async () => {
     const fake = startServer();
     const { client } = await connect(fake);
@@ -378,6 +401,21 @@ describe('an ended session', () => {
       'expire',
       'echo',
     ]);
+  });
+
+  test('three new sessions that fail in a row leave the server unavailable', async () => {
+    const fake = startServer();
+    const { client } = await connect(fake);
+    expect((await failureOf(call(client, 'expire'))).failure).toBe('session_lost');
+    fake.refuseInitialize = true;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const failed = await failureOf(call(client, 'echo'));
+      expect(failed.failure).toBe('unavailable');
+      expect(failed.message).toStartWith('a new session could not be opened');
+    }
+    const given = await failureOf(call(client, 'echo'));
+    expect(given.message).toStartWith('3 new sessions in a row could not be opened, the last:');
+    expect(fake.seen.filter((request) => request.rpc === 'initialize')).toHaveLength(4);
   });
 
   test('a new session whose tools changed leaves the server unavailable', async () => {

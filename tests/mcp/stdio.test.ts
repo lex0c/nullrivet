@@ -214,6 +214,64 @@ describe('calls', () => {
   });
 });
 
+describe('a server that stops reading its input', () => {
+  const request = (
+    transport: StdioTransport,
+    args: Record<string, unknown>,
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ) =>
+    transport.request(
+      'tools/call',
+      { name: 'echo', arguments: args },
+      {
+        timeoutMs: options.timeoutMs ?? 10_000,
+        cancellable: true,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      },
+    );
+  const MiB = 'x'.repeat(1024 * 1024);
+
+  test('is stopped once more than 4 MiB wait, and the calls never written are reported unsent', async () => {
+    const transport = start();
+    const client = clientOf(transport);
+    await client.connect();
+    const blocked = failureOf(call(client, 'block'));
+    await Bun.sleep(100);
+    const written = failureOf(request(transport, { text: MiB }));
+    const waiting = Array.from({ length: 4 }, () => failureOf(request(transport, { text: MiB })));
+    expect(transport.failure()).toBe(
+      'it stopped reading its input: more than 4 MiB waited to be written',
+    );
+    expect((await blocked).failure).toBe('result_lost');
+    expect((await written).failure).toBe('result_lost');
+    for (const failed of await Promise.all(waiting)) expect(failed.failure).toBe('unavailable');
+    const pid = pidOf(transport);
+    const deadline = Date.now() + 2_000;
+    while (alive(pid) && Date.now() < deadline) await Bun.sleep(20);
+    expect(alive(pid)).toBe(false);
+  });
+
+  test('a call given up before it is written is taken back, and never reaches the server', async () => {
+    const transport = start();
+    const client = clientOf(transport);
+    await client.connect();
+    void call(client, 'block', { ms: 1_500 }).catch(() => undefined);
+    await Bun.sleep(100);
+    void request(transport, { text: MiB }).catch(() => undefined);
+    const timedOut = failureOf(request(transport, { n: 1 }, { timeoutMs: 1_000 }));
+    const controller = new AbortController();
+    const cancelled = failureOf(request(transport, { n: 2 }, { signal: controller.signal }));
+    controller.abort();
+    expect(await cancelled).toMatchObject({ failure: 'not_sent' });
+    expect(await timedOut).toMatchObject({
+      failure: 'unavailable',
+      message: 'it read none of its input for 1 s; the call was not sent',
+    });
+    expect(textOf(await call(client, 'echo', { n: 3 }))).toBe('{"n":3}');
+    expect(transport.diagnostics()).not.toContain('cancelled');
+  });
+});
+
 describe('close', () => {
   test('a server exits when its stdin closes', async () => {
     const transport = start();

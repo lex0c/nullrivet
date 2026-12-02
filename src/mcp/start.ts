@@ -77,6 +77,7 @@ const transportOf = (
 const approvedProblem = (
   server: McpServerConfig,
   tools: readonly McpToolDefinition[],
+  secrets: readonly Secret[],
 ): { problem: string; cause: 'config' | 'start' } | null => {
   const listed = new Map(tools.map((tool) => [tool.name, tool]));
   for (const allowed of server.tools) {
@@ -85,7 +86,10 @@ const approvedProblem = (
     if (definition === undefined) {
       return { problem: `${at}: the server does not offer this tool`, cause: 'config' };
     }
-    const problem = definitionProblem(definition, allowed.description !== undefined);
+    const problem = definitionProblem(definition, {
+      descriptionReplaced: allowed.description !== undefined,
+      secrets,
+    });
     if (problem !== null) return { problem: `${at}: refused: ${problem}`, cause: 'start' };
     const hash = definitionHash(definition);
     if (hash !== allowed.sha256) {
@@ -120,10 +124,11 @@ const connectAll = async (
       try {
         client = new McpClient(server.name, transportOf(server, config, env), {
           connectTimeoutMs: START_TIMEOUT_MS,
-          verify: (tools) => approvedProblem(server, tools)?.problem ?? null,
+          verify: (tools) => approvedProblem(server, tools, secrets)?.problem ?? null,
         });
       } catch (error) {
-        return { server, client: null, connection: null, error: errorMessage(error) };
+        const text = redactExact(errorMessage(error), secrets);
+        return { server, client: null, connection: null, error: text };
       }
       try {
         return { server, client, connection: await client.connect(deadline), error: null };
@@ -148,12 +153,20 @@ const connectAll = async (
 };
 
 // Closes every server; what is returned names those whose end could not be confirmed.
-const closeAll = async (connected: readonly Connected[]): Promise<string[]> => {
+const closeAll = async (
+  connected: readonly Connected[],
+  secrets: readonly Secret[],
+): Promise<string[]> => {
   const closed = await Promise.allSettled(connected.map(({ client }) => client?.close()));
   return closed.flatMap((outcome, index) =>
     outcome.status === 'fulfilled'
       ? []
-      : [`the MCP server ${connected[index]?.server.name}: ${errorMessage(outcome.reason)}`],
+      : [
+          redactExact(
+            `the MCP server ${connected[index]?.server.name}: ${errorMessage(outcome.reason)}`,
+            secrets,
+          ),
+        ],
   );
 };
 
@@ -173,7 +186,7 @@ const startedOf = (
       });
       continue;
     }
-    const refused = approvedProblem(server, connection.tools);
+    const refused = approvedProblem(server, connection.tools, secrets);
     if (refused !== null) problems.push(refused);
   }
   if (problems.length > 0 || signal.aborted) {
@@ -203,7 +216,7 @@ const startedOf = (
         name: server.name,
         location: serverLocation(server),
       })),
-      close: () => closeAll(connected),
+      close: () => closeAll(connected, secrets),
     },
   };
 };
@@ -219,11 +232,11 @@ export const startMcp = async (
     started = startedOf(config, connected, secrets, options.signal);
   } catch (error) {
     // Whatever fails, no server outlives a session that did not start.
-    await closeAll(connected);
+    await closeAll(connected, secrets);
     throw error;
   }
   if (started.ok) return started;
-  const unclosed = await closeAll(connected);
+  const unclosed = await closeAll(connected, secrets);
   return unclosed.length === 0
     ? started
     : { ...started, error: [started.error, ...unclosed].join('\n') };
@@ -237,6 +250,20 @@ const visible = (text: string): string =>
     (char) => `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}`,
   );
 
+// A value with the credentials of the file taken out of each of its texts, keys included, before
+// it is serialized: JSON escapes would hide a credential holding a quote or a backslash.
+const redactedValue = (value: unknown, secrets: readonly Secret[]): unknown => {
+  if (typeof value === 'string') return redactExact(value, secrets);
+  if (Array.isArray(value)) return value.map((item) => redactedValue(item, secrets));
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      redactExact(key, secrets),
+      redactedValue(item, secrets),
+    ]),
+  );
+};
+
 const indent = (text: string, prefix: string): string =>
   text
     .split('\n')
@@ -246,13 +273,16 @@ const indent = (text: string, prefix: string): string =>
 // The tools of each server of the file, allowed or not, with the hash of each definition, for the
 // operator to review and approve (--list-mcp-tools). Every server is listed even when another
 // fails; `ok` is false when one did. `warnings` name the servers whose end could not be confirmed.
+// What a server sent is shown with the credentials of the file taken out, as everything else of
+// a server the operator is shown; a definition that holds one is marked refused.
 export const listMcpTools = async (
   config: McpConfig,
   options: { env: Readonly<Record<string, string | undefined>>; signal: AbortSignal },
 ): Promise<{ ok: boolean; text: string; warnings: string[] }> => {
   const secrets = secretsOf(config);
   const connected = await connectAll(config, options.env, options.signal, secrets);
-  const warnings = await closeAll(connected);
+  const warnings = await closeAll(connected, secrets);
+  const shown = (text: string): string => visible(redactExact(text, secrets));
   const sections: string[] = [];
   let ok = true;
   for (const { server, connection, error } of connected) {
@@ -269,13 +299,16 @@ export const listMcpTools = async (
     const allowed = new Map(server.tools.map((tool) => [tool.name, tool]));
     for (const definition of connection.tools) {
       const approval = allowed.get(definition.name);
-      const problem = definitionProblem(definition, approval?.description !== undefined);
+      const problem = definitionProblem(definition, {
+        descriptionReplaced: approval?.description !== undefined,
+        secrets,
+      });
       const refused = problem === null ? '' : `; refused: ${problem}`;
       // A schema nested past the limit cannot be approved, and walking it to hash or show it
       // could overflow the stack.
       if (!withinDepth(definition)) {
         const status = approval === undefined ? 'not allowed' : `allowed (${approval.effect})`;
-        lines.push(`  ${visible(definition.name)}: ${status}${refused}`);
+        lines.push(`  ${shown(definition.name)}: ${status}${refused}`);
         continue;
       }
       const hash = definitionHash(definition);
@@ -285,14 +318,17 @@ export const listMcpTools = async (
           : approval.sha256 === hash
             ? `allowed (${approval.effect}), approved definition`
             : `allowed (${approval.effect}), definition differs from the approved sha256 ${approval.sha256}`;
-      lines.push(`  ${visible(definition.name)}: ${status}${refused}`);
+      lines.push(`  ${shown(definition.name)}: ${status}${refused}`);
       lines.push(`    sha256: ${hash}`);
       if (definition.description !== undefined) {
-        lines.push(`    description:\n${indent(visible(definition.description), '      ')}`);
+        lines.push(`    description:\n${indent(shown(definition.description), '      ')}`);
       }
-      lines.push(
-        `    inputSchema:\n${indent(visible(JSON.stringify(definition.inputSchema ?? null, null, 2)), '      ')}`,
+      const schema = JSON.stringify(
+        redactedValue(definition.inputSchema ?? null, secrets),
+        null,
+        2,
       );
+      lines.push(`    inputSchema:\n${indent(visible(schema), '      ')}`);
     }
     const listed = new Set(connection.tools.map((tool) => tool.name));
     for (const tool of server.tools) {

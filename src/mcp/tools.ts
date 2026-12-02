@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { headTailSummary } from '../context/output-reduction.ts';
 import { stableStringify } from '../providers/canonical-json.ts';
 import type { ProviderToolInputSchema } from '../providers/types.ts';
-import { redactExact, type Secret } from '../sandbox/redaction.ts';
+import { redactExact, type Secret, secretIn } from '../sandbox/redaction.ts';
 import { InvalidArgumentError } from '../tools/args.ts';
 import { finishOutput, outputFiles } from '../tools/output-files.ts';
 import { type Tool, type ToolResult, toolError } from '../tools/types.ts';
@@ -62,13 +62,34 @@ const schemaShape = (value: unknown, depth = 0): { depth: number; externalRef: b
 export const withinDepth = (definition: McpToolDefinition): boolean =>
   schemaShape(definition.inputSchema).depth <= MAX_SCHEMA_DEPTH;
 
+// Every text of a value, the keys of its objects included.
+const textsOf = (value: unknown, texts: string[] = []): string[] => {
+  if (typeof value === 'string') texts.push(value);
+  else if (Array.isArray(value)) for (const item of value) textsOf(item, texts);
+  else if (isObject(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      texts.push(key);
+      textsOf(item, texts);
+    }
+  }
+  return texts;
+};
+
+export interface DefinitionChecks {
+  // The operator's description replaces the server's, which the model then never reads.
+  descriptionReplaced?: boolean;
+  // The credentials of the MCP file, which no part of a definition the model reads may hold.
+  secrets?: readonly Secret[];
+}
+
 // Why a tool the operator allowed cannot be offered as the server defines it, or null. The
-// server's description is not limited when the operator's replaces it: the model never reads it.
-// The depth is checked before anything else walks the schema.
+// depth is checked before anything else walks the schema. A definition that holds a credential is
+// refused rather than redacted: what the model reads must be what the operator approved.
 export const definitionProblem = (
   definition: McpToolDefinition,
-  descriptionReplaced = false,
+  checks: DefinitionChecks = {},
 ): string | null => {
+  const { descriptionReplaced = false, secrets = [] } = checks;
   if (
     !descriptionReplaced &&
     definition.description !== undefined &&
@@ -87,6 +108,17 @@ export const definitionProblem = (
     return `its input schema is larger than ${MAX_SCHEMA_BYTES / 1024} KiB`;
   }
   if (shape.externalRef) return 'its input schema has a $ref outside the schema';
+  const read = [
+    definition.name,
+    ...(descriptionReplaced || definition.description === undefined
+      ? []
+      : [definition.description]),
+    ...textsOf(schema),
+  ];
+  for (const text of read) {
+    const secret = secretIn(text, secrets);
+    if (secret !== null) return `its definition holds ${secret.what}`;
+  }
   return null;
 };
 
