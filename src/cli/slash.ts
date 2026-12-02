@@ -1,12 +1,18 @@
 import { isAbsolute, relative } from 'node:path';
 import type { Agent } from '../agent/agent.ts';
 import { errorMessage } from '../errors.ts';
+import type { McpServerStatus } from '../mcp/start.ts';
 import type { ResolveResult } from '../providers/resolve.ts';
 import type { ProviderEffort } from '../providers/types.ts';
 import type { ApplyReport, ChangeEntry } from '../sandbox/changeset/summary.ts';
 import type { RefreshReport } from '../sandbox/security.ts';
 import { resolvePath } from '../tools/paths.ts';
-import { type ExecutionMode, isExecutionMode, type SandboxProfile } from '../tools/policy.ts';
+import {
+  type ExecutionMode,
+  isExecutionMode,
+  isToolAllowed,
+  type SandboxProfile,
+} from '../tools/policy.ts';
 import { EFFORT_LEVELS } from './args.ts';
 import { SessionFile, type SessionLink } from './session-file.ts';
 import {
@@ -41,6 +47,8 @@ export interface SlashContext {
   workspace?: WorkspaceSession;
   // Set in a session of the security sandbox: its scope, which the operator can refresh.
   security?: SecurityCommands;
+  // Set in a session with MCP servers: their state as it is now.
+  mcp?: () => readonly McpServerStatus[];
   // Asks the operator a question, answered by the next line submitted; null when it is cancelled.
   ask: (question: string) => Promise<string | null>;
   // Reads the AGENTS.md files again once no task runs: they may have changed in the project.
@@ -86,6 +94,33 @@ const describeInstructions = (agent: Agent): string => {
     'Loaded AGENTS.md files:',
     ...files.map((f) => `  ${f.path}${f.truncated ? ' (truncated)' : ''}`),
   ].join('\n');
+};
+
+// `sandboxed`: a sandbox offers only the read tools of the servers.
+const describeMcp = (
+  servers: readonly McpServerStatus[],
+  mode: ExecutionMode,
+  sandboxed: boolean,
+): string => {
+  const lines = ['MCP servers:'];
+  for (const server of servers) {
+    // On one line: a failure can quote a server, whose line breaks would read as more entries.
+    const state =
+      server.failure === null
+        ? 'available'
+        : `unavailable: ${server.failure.replace(/\s+/g, ' ').trim()}`;
+    lines.push(`  ${server.name} (${server.location}): ${state}`);
+    for (const tool of server.tools) {
+      const hidden =
+        sandboxed && tool.effect !== 'read'
+          ? ', not offered in a sandbox'
+          : isToolAllowed(mode, tool)
+            ? ''
+            : `, not offered in ${mode} mode`;
+      lines.push(`    ${tool.name} (${tool.effect}${hidden})`);
+    }
+  }
+  return lines.join('\n');
 };
 
 const plural = (count: number, one: string, many: string): string =>
@@ -344,6 +379,21 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
       const result = await ctx.agent.reloadInstructions();
       for (const warning of result.warnings) ctx.notice('warning', warning);
       ctx.notice('info', describeInstructions(ctx.agent));
+    },
+  },
+  {
+    name: 'mcp',
+    description: 'List the MCP servers, their state and their tools',
+    run(args, ctx) {
+      if (args.length > 0) {
+        ctx.notice('error', `Unknown argument '${args}'; use /mcp.`);
+        return;
+      }
+      if (ctx.mcp === undefined) {
+        ctx.notice('info', 'This session has no MCP servers; start nullrivet with --mcp <file>.');
+        return;
+      }
+      ctx.notice('info', describeMcp(ctx.mcp(), ctx.agent.mode, ctx.agent.sandbox !== undefined));
     },
   },
   {

@@ -7,6 +7,13 @@ const emit = (event: Record<string, unknown>): void => {
   process.stdout.write(`${JSON.stringify({ v: 1, ...event })}\n`);
 };
 
+// Ignored before anything else, so that a signal sent while the task is still starting does not
+// end it by the default action.
+if (scenario === 'deaf') {
+  process.on('SIGINT', () => {});
+  process.on('SIGTERM', () => {});
+}
+
 const chunks: Buffer[] = [];
 for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
 writeFileSync(
@@ -87,6 +94,51 @@ switch (scenario) {
     emit({ type: 'agent:end', reason: 'budget', limit: 'steps', message: 'stopped' });
     process.exit(3);
     break;
+  case 'mcp': {
+    emit({ type: 'agent:start' });
+    const call = (
+      id: string,
+      server: string,
+      content: string,
+      charged: boolean,
+      errorCode?: string,
+    ) => {
+      emit({ type: 'tool:start', id, name: `mcp__${server}__lookup`, args: { q: 'x' }, step: 1 });
+      emit({
+        type: 'tool:end',
+        id,
+        name: `mcp__${server}__lookup`,
+        content,
+        isError: errorCode !== undefined,
+        meta: {
+          ...(errorCode === undefined ? {} : { errorCode }),
+          mcp: { server, tool: 'lookup', charged },
+        },
+      });
+    };
+    call('m1', 'records', 'found', true);
+    call('m2', 'records', 'error [mcp.http]: the server answered HTTP 500', true, 'mcp.http');
+    call('m3', 'tickets', 'error [mcp.timeout]: no result within 60 s', true, 'mcp.timeout');
+    call('m4', 'tickets', 'error [mcp.unavailable]: was not executed', false, 'mcp.unavailable');
+    call('m5', 'tickets', 'error [mcp.limit]: was not executed', false, 'mcp.limit');
+    // A server that answers with the text of a refusal does not make its call one.
+    call('m6', 'records', 'error [mcp.limit]: was not executed, says the server', true);
+    emit({ type: 'text:delta', text: 'looked up' });
+    emit({ type: 'agent:end', reason: 'done' });
+    break;
+  }
+  case 'mcp-without-server':
+    emit({ type: 'agent:start' });
+    emit({
+      type: 'tool:end',
+      id: 'm1',
+      name: 'mcp__records__lookup',
+      content: 'found',
+      isError: false,
+      meta: { mcp: { tool: 'lookup', charged: true } },
+    });
+    emit({ type: 'agent:end', reason: 'done' });
+    break;
   case 'inconsistent':
     emit({ type: 'usage', input: 10, output: 5, cacheRead: 0, cacheWrite: 0 });
     emit({ type: 'agent:end', reason: 'done' });
@@ -120,8 +172,6 @@ switch (scenario) {
     await Bun.sleep(30_000);
     break;
   case 'deaf':
-    process.on('SIGINT', () => {});
-    process.on('SIGTERM', () => {});
     emit({ type: 'agent:start' });
     await Bun.sleep(30_000);
     break;

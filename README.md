@@ -108,6 +108,10 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |
 | `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. The interactive session uses `/apply` instead. |
 | `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor`, `defensive` or `offensive`. See [Unattended tasks](#unattended-tasks). |
+| `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. With `--sandbox inspect` or `workspace`, and `--unattended monitor` or `defensive`, only the read tools of HTTP servers the file opts in to that sandbox; refused with `--sandbox security` and `--unattended offensive`. See [MCP servers](#mcp-servers). |
+| `--mcp-sha256 <hash>` | With `--mcp`: the SHA-256 the file must have; a file whose text, as it is read, has another is refused. |
+| `--max-mcp-calls <n>` | With `--mcp`: the calls a session may make to its servers, all of them together; 50 with `--unattended`. A call the server never received is not counted. |
+| `--list-mcp-tools` | With `--mcp`: list every tool of its servers, with its description, schema and hash, for review, and exit. |
 | `-C, --cwd <dir>` | Starting directory for relative paths, commands and `AGENTS.md` lookup. It does not restrict file access. |
 | `--json` | Emit agent events as NDJSON on stdout. |
 | `--no-agents` | Do not load `AGENTS.md` files. |
@@ -155,12 +159,13 @@ the Bun runtime reads when nullrivet starts:
 |---|---|
 | `HTTPS_PROXY` | Proxy for `https://` endpoints, e.g. `http://user:password@proxy.example:8080`. |
 | `HTTP_PROXY` | Proxy for `http://` endpoints, such as a local Ollama server. |
-| `NO_PROXY` | Comma-separated hosts reached directly, e.g. `localhost,127.0.0.1`. |
+| `ALL_PROXY` | Proxy for `http://` endpoints too. |
+| `NO_PROXY` | Comma-separated hosts reached directly, e.g. `localhost,127.0.0.1`. `no_proxy`, when set and not empty, is read instead. |
 
 - Every provider and the model discovery use them, streaming included. Credentials in the proxy
   URL are sent to the proxy and do not appear in error messages.
-- Local addresses are not excluded on their own: with `HTTP_PROXY` set, requests to a local Ollama
-  server go to the proxy unless `NO_PROXY` lists its host.
+- Local addresses are not excluded on their own: with `HTTP_PROXY` or `ALL_PROXY` set, requests to
+  a local Ollama server go to the proxy unless `NO_PROXY` lists its host.
 - Commands the agent runs inherit these variables with the rest of the environment, so tools such
   as `git`, `curl` and `npm` use the same proxy.
 - A proxy that inspects TLS signs certificates with its own CA. Add that CA with
@@ -216,6 +221,7 @@ the tokens spent. The older part of a long conversation is summarized automatica
 | `/compact [focus]` | Summarize the older part of the conversation now; the focus guides the summary. |
 | `/clear` | Discard the conversation and clear the screen. A session file stops being saved and keeps the cleared conversation. |
 | `/instructions [reload]` | List the loaded `AGENTS.md` files, or read them again. |
+| `/mcp` | With `--mcp`: list the MCP servers, whether each can still be called, and their tools with their effects. |
 | `/stats` | Show the token usage since nullrivet started. |
 | `/session [file\|off]` | Show the session file, start saving to a new file, or stop saving. See [Sessions](#sessions). |
 | `/exit` | Exit. With `--sandbox workspace` and changes not applied, it asks first whether to apply or discard them. |
@@ -247,8 +253,10 @@ from it can still be used. Details: [docs/MODELS.md](docs/MODELS.md).
 | `readonly` | `read_file`, `glob`, `grep`, `git`, `delegate` | The other tools are neither offered nor executed, even if the model calls them. |
 
 `delegate` is offered only in the interactive session, and `report_finding` only to
-[unattended tasks](#unattended-tasks), in both modes. Subagents always run in `readonly`, in both
-modes: only the main agent changes files or runs commands.
+[unattended tasks](#unattended-tasks), in both modes. The tools of [MCP servers](#mcp-servers)
+follow the effect the MCP file gives them: in `readonly`, only those it classifies `read`.
+Subagents always run in `readonly`, in both modes: only the main agent changes files or runs
+commands.
 
 `auto` is **not a sandbox**: commands run with your privileges, and anything the agent reads (files,
 command output, `AGENTS.md`) can carry prompt injection. Run nullrivet as an unprivileged user, and
@@ -266,7 +274,9 @@ not trust, such as reviewing an unknown repository:
   system directories are read-only. The home directory and `/tmp` are temporary and empty of your
   files; nothing written there reaches your machine.
 - No network, no host processes, no host environment: provider keys and other variables stay
-  outside, and the tools see a minimal environment.
+  outside, and the tools see a minimal environment. The one exception is an MCP server the
+  `--mcp` file opts in to the profile, which nullrivet's own process reaches; see
+  [MCP servers](#mcp-servers).
 - Sockets other than IP (Unix, vsock and the rest) and the kernel keyrings are out of reach, and
   processes left behind end with the session.
 
@@ -428,6 +438,49 @@ ready. A subagent starts with an empty conversation, the same model and the read
 runs in the background, up to four at once, while the main agent keeps working, and its report
 reaches the model as data when it ends. Details: [docs/TOOLS.md](docs/TOOLS.md), [subagents](docs/ARCHITECTURE.md#subagents).
 
+### MCP servers
+
+`--mcp <file>` adds the tools of MCP servers, over stdio or Streamable HTTP, as
+`mcp__<server>__<tool>`. The file names each server and the tools of it the model may call, each
+with its effect and the SHA-256 of the definition you approved; `--list-mcp-tools` shows the
+definitions and their hashes. A server that does not start, or a definition that changed, stops
+the session before the model is asked anything.
+
+```json
+{
+  "servers": {
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "tokenEnv": "GITHUB_MCP_TOKEN",
+      "tools": { "get_issue": { "effect": "read", "sha256": "<from --list-mcp-tools>" } }
+    }
+  }
+}
+```
+
+```sh
+nullrivet --mcp servers.json --list-mcp-tools
+nullrivet --mcp servers.json "summarize the issues labelled crash"
+```
+
+- Only `read` tools are offered in `readonly` mode and to subagents. The effect is your
+  classification of the tool, not a property of the server: every argument is sent to the server,
+  whatever the tool does with it.
+- A stdio server is a program you run with your privileges, started in the directory of the file
+  with an environment of its own.
+- The servers are reached from the nullrivet process, outside any sandbox. With `--sandbox
+  inspect` or `workspace`, every server of the file must be an HTTP one that lists that profile in
+  its `"sandboxes"` and allows a `read` tool, or the session does not start; only `read` tools are
+  offered, since a tool that acts would do so outside the sandbox. `--unattended monitor` and
+  `defensive`, and the daemon's rules of those presets, take servers the same way, in `inspect`.
+  `--mcp` is refused with `--sandbox security` and `--unattended offensive`.
+- Commands do not inherit the tokens the file names, and their values, of 8 characters or more,
+  are removed from the servers' results. Without a sandbox, a command that looks for them can
+  still read the environment nullrivet started with; in a sandbox, commands see neither the
+  tokens nor the servers.
+
+Details: [docs/MCP.md](docs/MCP.md).
+
 ## Project instructions
 
 The `AGENTS.md` files in a path's directory and its ancestors, up to the git repository root,
@@ -470,8 +523,9 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 Configuration errors found before the task starts, such as an unknown model or missing
 credentials, are reported as an `error` event as well, with a `code`: `usage` (no prompt, a
 working directory that does not exist), `model` (no model, an unknown one, missing credentials),
-`session` (a session file that cannot be used), `sandbox.start` (a sandbox that could not start)
-or `aborted`. Invalid options are reported on stderr, and with `--json` also as an `error` event
+`session` (a session file that cannot be used), `sandbox.start` (a sandbox that could not start),
+`mcp.config` (an MCP file, or a tool definition other than the approved one), `mcp.start` (an MCP
+server that could not start) or `aborted`. Invalid options are reported on stderr, and with `--json` also as an `error` event
 with the code `usage`.
 
 ## Sessions
@@ -529,6 +583,9 @@ as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
 - [docs/DAEMON.md](docs/DAEMON.md): the daemon: its threat model, configuration, input on stdin and
   on a socket, periodic rules, batches, budget, sessions, records, notifications and running it as
   a unit.
+- [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the
+  stdio and Streamable HTTP transports, results and their errors, credentials, the `inspect` and
+  `workspace` sandboxes, unattended tasks and the daemon, and the servers verified.
 
 ## License
 

@@ -82,7 +82,14 @@ export const removeLeftDirectories = (root: string, now: number = Date.now()): v
 };
 
 // Fixed names, so nothing that comes from a provider or a command ends up in a path.
-export type OutputLabel = 'bash-stdout' | 'bash-stderr' | 'git' | 'git-stderr' | 'delegate' | 'job';
+export type OutputLabel =
+  | 'bash-stdout'
+  | 'bash-stderr'
+  | 'git'
+  | 'git-stderr'
+  | 'delegate'
+  | 'job'
+  | 'mcp';
 
 export interface OutputFileSystem {
   mkdtempSync(prefix: string): string;

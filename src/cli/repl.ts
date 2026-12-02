@@ -3,6 +3,7 @@ import type { Agent } from '../agent/agent.ts';
 import type { AgentEvent } from '../agent/events.ts';
 import { errorMessage } from '../errors.ts';
 import { formatTokens } from '../format.ts';
+import type { McpServerStatus } from '../mcp/start.ts';
 import type { ResolveResult } from '../providers/resolve.ts';
 import { formatApplyReport, formatChanges, type Paint } from '../sandbox/changeset/summary.ts';
 import { terminalText } from '../sanitize/display.ts';
@@ -72,6 +73,8 @@ export interface ReplOptions {
   workspace?: WorkspaceSession;
   // Set for the security sandbox: its scope, which /scope shows and refreshes.
   security?: SecurityCommands;
+  // Set when the session has MCP servers: their state, which /mcp shows.
+  mcp?: () => readonly McpServerStatus[];
   // Facts the operator is told at the start, such as the scope of an engagement.
   notes?: readonly string[];
   // Given the session's way to show a notice, once it can, for what happens while it runs, such as
@@ -289,6 +292,7 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
       cwd: options.cwd,
       ...(workspace === undefined ? {} : { workspace }),
       ...(options.security === undefined ? {} : { security: options.security }),
+      ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
       reloadInstructionsWhenIdle: () => {
         instructionsStale = true;
       },

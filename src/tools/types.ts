@@ -44,9 +44,10 @@ export interface Tool {
   description: string;
   inputSchema: ProviderToolInputSchema;
   effect: ToolEffect;
-  // The tool acts on the agent rather than on files, commands or the network, such as delegate,
-  // which starts a subagent. It runs in the nullrivet process whatever backend the session uses;
-  // every other tool runs on the session's backend.
+  // The tool runs in the nullrivet process whatever backend the session uses; every other tool
+  // runs on the session's backend. Either it acts on the agent rather than on files, commands or
+  // the network, such as delegate, which starts a subagent, or it calls an MCP server through the
+  // client this process holds, outside any sandbox.
   runsOnHost?: boolean;
   // The tool starts commands the model or the project chooses, which an engagement authorizes
   // against its targets only within its window: outside it the broker refuses the tool, and a call

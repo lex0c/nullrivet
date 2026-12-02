@@ -212,7 +212,7 @@ export class Supervisor {
         index += 1;
         continue;
       }
-      const settle = this.budget.reserve(batch.rule.maxTokens);
+      const settle = this.budget.reserve(batch.rule.maxTokens, batch.rule.mcp?.maxCalls ?? 0);
       if (settle === null) {
         if (!this.budgetHeld) {
           this.budgetHeld = true;
@@ -241,7 +241,7 @@ export class Supervisor {
     }
   }
 
-  private run(batch: Batch, settle: (spent: number) => void): void {
+  private run(batch: Batch, settle: (spent: number, spentCalls?: number) => void): void {
     const session = this.deps.start(batch);
     this.running.add(session);
     this.totals.sessions += 1;
@@ -250,7 +250,13 @@ export class Supervisor {
       // A session whose usage events may not count every request settles at no less than it
       // reserved: what it spent unseen is not given back.
       const spent = sessionTokens(record);
-      settle(record.accounting === 'complete' ? spent : Math.max(spent, batch.rule.maxTokens));
+      // The MCP calls the servers may have acted on, as the runtime marked them.
+      const calls = record.mcp?.charged ?? 0;
+      const complete = record.accounting === 'complete';
+      settle(
+        complete ? spent : Math.max(spent, batch.rule.maxTokens),
+        complete ? calls : Math.max(calls, batch.rule.mcp?.maxCalls ?? 0),
+      );
       if (sessionFailed(record)) this.totals.failed += 1;
       else if (record.failure === 'cancelled') this.totals.cancelled += 1;
       this.totals.findings += record.findings.length;

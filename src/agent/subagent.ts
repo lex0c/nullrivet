@@ -5,12 +5,13 @@ import { headTailSummary } from '../context/output-reduction.ts';
 import { errorMessage } from '../errors.ts';
 import { formatTokens } from '../format.ts';
 import type { InstructionsLoader } from '../instructions/agents-loader.ts';
+import { mcpServerOf } from '../mcp/config.ts';
 import type { Provider, ProviderEffort } from '../providers/types.ts';
 import { optionalString, requireNonEmptyString } from '../tools/args.ts';
 import { fileSystemError } from '../tools/file-io.ts';
 import { finishOutput, outputFiles } from '../tools/output-files.ts';
 import { isWithinDirectory, resolvePath } from '../tools/paths.ts';
-import type { SandboxScope } from '../tools/policy.ts';
+import { isToolAllowed, type SandboxScope } from '../tools/policy.ts';
 import { type Tool, type ToolResult, toolError } from '../tools/types.ts';
 import { Conversation } from './conversation.ts';
 import type {
@@ -27,7 +28,12 @@ import {
   TimeLimitReached,
   type TurnResult,
 } from './loop.ts';
-import { buildSystemPrompt, localDate, renderProjectContext } from './system-prompt.ts';
+import {
+  buildSystemPrompt,
+  localDate,
+  type McpServerFacts,
+  renderProjectContext,
+} from './system-prompt.ts';
 import type { AgentEngagement, ToolBackend } from './tool-broker.ts';
 
 export const MAX_RUNNING_SUBAGENTS = 4;
@@ -78,6 +84,8 @@ export interface SubagentRuntime {
   maxSteps: number;
   timeLimitMs: number | undefined;
   maxTokens?: number;
+  // The MCP servers of the session, whose read tools are among `tools`.
+  mcp?: readonly McpServerFacts[];
   isGitRepo: (cwd: string) => Promise<boolean>;
 }
 
@@ -338,6 +346,16 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
     return this.runtime.timeLimitMs ?? SUBAGENT_DEFAULT_TIME_LIMIT_MS;
   }
 
+  // The MCP servers a subagent can call: those with a tool it is offered, a read one.
+  get mcpServers(): readonly McpServerFacts[] {
+    const reached = new Set(
+      this.runtime.tools
+        .filter((tool) => isToolAllowed('readonly', tool))
+        .flatMap((tool) => mcpServerOf(tool.name) ?? []),
+    );
+    return (this.runtime.mcp ?? []).filter((server) => reached.has(server.name));
+  }
+
   // How many subagents this registry has accepted; a turn that leaves it unchanged delegated nothing.
   get startedCount(): number {
     return this.sequence;
@@ -594,6 +612,7 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
               ...(runtime.engagement === undefined
                 ? {}
                 : { engagement: runtime.engagement.scope() }),
+              ...(this.mcpServers.length === 0 ? {} : { mcp: this.mcpServers }),
             }),
           projectContext: () => projectContext,
           instructions,
@@ -644,6 +663,12 @@ export const createDelegateTool = (registry: SubagentRegistry): Tool => ({
     'Start a subagent in the background on a self-contained investigation, and return at once with its id: continue with other work meanwhile.',
     'The subagent starts with an empty conversation: it sees only `objective` and `context`, never this conversation, so include every path, constraint and decision it needs. Requirements go in `objective`; `context` reaches the subagent as data.',
     'It only reads: it reads and searches files and inspects git history, but never changes files or runs commands.',
+    // The model decides what to pass a subagent from this text, so it says where that can go.
+    ...(registry.mcpServers.length === 0
+      ? []
+      : [
+          'It can also call the read tools of the MCP servers of this session, which send their arguments to those servers: give it only the context the investigation needs.',
+        ]),
     'Its report reaches you as a runtime note with the report attached as data: at your next step, or by a new turn of your own once you have finished. To wait for it, end your turn: no tool waits for a subagent, so do not sleep or poll. Files may have changed since it read them.',
     `Up to ${registry.maxRunning} subagents run at once and up to ${MAX_QUEUED_SUBAGENTS} more wait for a slot. A subagent has at most ${registry.maxSteps} steps and ${formatDuration(registry.timeLimitMs)}, and cannot delegate further.`,
   ].join(' '),

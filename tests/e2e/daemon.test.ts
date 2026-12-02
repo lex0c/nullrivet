@@ -12,7 +12,9 @@ import {
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { McpToolDefinition } from '../../src/mcp/client.ts';
 import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
+import { remoteMcpFile, startRemoteMcp } from '../helpers/mcp-http.ts';
 import {
   cgroupTestsRun,
   networkTestsRun,
@@ -337,6 +339,114 @@ const channelsOf = (urls: { siem: string; phone: string; tg: string; gone: strin
   { id: 'tg', type: 'telegram', url: urls.tg, tokenEnv: 'TELEGRAM_BOT_TOKEN', chat: '-100123' },
   { id: 'gone', type: 'webhook', url: urls.gone, secretEnv: 'SIEM_HMAC' },
 ];
+
+describe.if(sandboxTestsRun)('--daemon with an MCP server', () => {
+  test("a defensive rule's tasks call its read tools with the rule's credential, up to their limit", async () => {
+    const tools: McpToolDefinition[] = [
+      { name: 'echo', inputSchema: { type: 'object' } },
+      { name: 'update', inputSchema: { type: 'object' } },
+    ];
+    const remote = startRemoteMcp(tools);
+    try {
+      const { base, config, home } = setUp({
+        preset: 'defensive',
+        mcp: { file: './mcp.json', maxCalls: 2 },
+      });
+      remoteMcpFile(base, remote, tools, ['inspect']);
+      const token = 'token-of-the-daemon-rule-1';
+      const probe = [
+        `token=$(echo ${Buffer.from(token).toString('base64')} | base64 -d)`,
+        'env | grep -c "$token"',
+        'grep -l "$token" /proc/*/environ 2>/dev/null | wc -l',
+      ].join('; ');
+      server.handle((request: ChatRequest) =>
+        toolMessages(request).length === 0
+          ? {
+              toolCalls: [
+                { name: 'mcp__remote__echo', args: { n: 1 } },
+                { name: 'mcp__remote__echo', args: { n: 2 } },
+                { name: 'mcp__remote__echo', args: { n: 3 } },
+                { name: 'bash', args: { command: probe } },
+              ],
+            }
+          : { text: 'looked up' },
+      );
+      const before = server.requests.length;
+      const { finished } = startDaemon(
+        [config],
+        home,
+        events([
+          { source: 'sshd', data: 'a' },
+          { source: 'sshd', data: 'b' },
+        ]),
+        { MCP_TOKEN: token },
+      );
+      const { code, records } = await finished;
+      expect(code).toBe(0);
+      // The record counts the calls, without their arguments.
+      expect(records.find((record) => record.type === 'session')).toMatchObject({
+        rule: 'ssh',
+        reason: 'done',
+        mcp: { calls: 3, charged: 2, failed: 0, limited: 1, servers: ['remote'] },
+      });
+      const first = server.requests[before];
+      expect(String(first?.messages[0]?.content)).toContain('# Preset: defensive');
+      const offered = (first?.tools ?? []).map((tool) => tool.function.name);
+      expect(offered).toContain('mcp__remote__echo');
+      expect(offered).not.toContain('mcp__remote__update');
+      // Two calls reached the server with the rule's credential; the third was over the limit.
+      expect(remote.called).toEqual(['echo', 'echo']);
+      expect(remote.authorizations).toEqual([`Bearer ${token}`, `Bearer ${token}`]);
+      const results = toolMessages(server.requests[before + 1]).map((m) => String(m.content));
+      expect(results.filter((result) => result.includes('[mcp.limit]'))).toHaveLength(1);
+      // In the sandbox, the credential is in no environment.
+      expect(results.at(-1)?.split('\n').slice(0, 2)).toEqual(['0', '0']);
+    } finally {
+      remote.stop();
+    }
+  }, 60_000);
+});
+
+describe.if(process.platform === 'linux')('--daemon with an MCP file that changes', () => {
+  test('starts no session once the file differs from the one it validated', async () => {
+    const tools: McpToolDefinition[] = [{ name: 'echo', inputSchema: { type: 'object' } }];
+    const remote = startRemoteMcp(tools);
+    try {
+      const { base, config, home } = setUp({ preset: 'defensive', mcp: { file: './mcp.json' } });
+      const file = remoteMcpFile(base, remote, tools, ['inspect']);
+      server.handle(() => ({ text: 'never' }));
+      const before = server.requests.length;
+      const { child, finished } = startDaemon([config], home, undefined, {
+        MCP_TOKEN: 'token-of-the-changed-rule',
+      });
+      // The file is changed once the daemon has read it, which daemon.started follows.
+      const records = join(base, 'records.jsonl');
+      const started = () =>
+        existsSync(records) && readFileSync(records, 'utf8').includes('daemon.started');
+      const deadline = Date.now() + 20_000;
+      while (!started() && Date.now() < deadline) await Bun.sleep(50);
+      if (!started()) throw new Error('the daemon did not record daemon.started within 20 s');
+      writeFileSync(file, `${readFileSync(file, 'utf8')}\n`);
+      const stdin = child.stdin as Bun.FileSink;
+      stdin.write(
+        events([
+          { source: 'sshd', data: 'a' },
+          { source: 'sshd', data: 'b' },
+        ]),
+      );
+      stdin.end();
+      const { code, records: written } = await finished;
+      expect(code).toBe(0);
+      expect(written.find((record) => record.type === 'session')).toMatchObject({
+        failure: 'unsafe',
+        problem: `the MCP file ${file} changed since the daemon read it; restart the daemon to take the new one`,
+      });
+      expect(server.requests.length).toBe(before);
+    } finally {
+      remote.stop();
+    }
+  }, 60_000);
+});
 
 describe.if(process.platform === 'linux')('--daemon --test-notifications', () => {
   test('sends a test notification to each channel, and fails when one was not delivered', async () => {

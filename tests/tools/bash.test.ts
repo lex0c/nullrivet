@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { bashTool, buildChildEnv } from '../../src/tools/bash.ts';
+import { excludeFromChildEnv } from '../../src/tools/env.ts';
 import { MAX_FILE_BYTES } from '../../src/tools/file-io.ts';
 import { grepTool } from '../../src/tools/grep.ts';
 import { removeOutputFiles } from '../../src/tools/output-files.ts';
@@ -112,6 +113,13 @@ describe('bash tool', () => {
     expect(env.NULLRIVET_MODEL).toBeUndefined();
     expect(env.PATH).toBe('/usr/bin');
     expect(env.HOME).toBe('/home/u');
+  });
+
+  test('the credentials named for MCP servers are removed too', () => {
+    excludeFromChildEnv(['BASH_TEST_MCP_TOKEN']);
+    const env = buildChildEnv({ PATH: '/usr/bin', BASH_TEST_MCP_TOKEN: 'secret' }, 'true');
+    expect(env.BASH_TEST_MCP_TOKEN).toBeUndefined();
+    expect(env.PATH).toBe('/usr/bin');
   });
 
   test('background jobs are terminated when the command finishes', async () => {

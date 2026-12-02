@@ -279,3 +279,96 @@ describe('--unattended', () => {
     ).toBe(7_200_000);
   });
 });
+
+describe('--mcp', () => {
+  const run = (argv: string[], env: Record<string, string> = {}) => parseCli(argv, env, '/tmp');
+
+  test('names the file, which no environment variable gives', () => {
+    expect(run(['--mcp', 'servers.json', 'go'])).toMatchObject({
+      mcp: 'servers.json',
+      listMcpTools: false,
+    });
+    expect(run(['go']).mcp).toBeUndefined();
+    expect(run(['--mcp', 'servers.json', '--list-mcp-tools'])).toMatchObject({
+      mcp: 'servers.json',
+      listMcpTools: true,
+    });
+  });
+
+  test('is taken with the inspect and workspace sandboxes, whose checks need the file', () => {
+    expect(run(['--mcp', 's.json', '--sandbox', 'inspect', 'go'])).toMatchObject({
+      mcp: 's.json',
+      sandbox: 'inspect',
+    });
+    expect(run(['--mcp', 's.json', 'go'], { NULLRIVET_SANDBOX: 'workspace' })).toMatchObject({
+      mcp: 's.json',
+      sandbox: 'workspace',
+    });
+  });
+
+  test("is refused with the security sandbox, whether given or a preset's", () => {
+    expect(() =>
+      run(['--mcp', 's.json', '--sandbox', 'security', '--engagement', 'e.json', 'go']),
+    ).toThrow(
+      "--mcp is refused with --sandbox security: the engagement limits the sandbox's network, not what a server does on the agent's behalf",
+    );
+    expect(() =>
+      run(['--mcp', 's.json', '--engagement', 'e.json', 'go'], { NULLRIVET_SANDBOX: 'security' }),
+    ).toThrow('--mcp is refused with NULLRIVET_SANDBOX=security');
+    expect(() =>
+      run(['--mcp', 's.json', '--unattended', 'offensive', '--engagement', 'e.json', 'go']),
+    ).toThrow('--mcp is refused with --unattended offensive, whose sandbox is security');
+  });
+
+  test('is taken with the unattended presets of the inspect sandbox', () => {
+    for (const preset of ['monitor', 'defensive']) {
+      expect(run(['--mcp', 's.json', '--unattended', preset, 'go'])).toMatchObject({
+        mcp: 's.json',
+        unattended: preset,
+        sandbox: 'inspect',
+      });
+    }
+  });
+
+  test('limits the calls of a session with --max-mcp-calls, which needs the file', () => {
+    expect(run(['--mcp', 's.json', '--max-mcp-calls', '20', 'go']).maxMcpCalls).toBe(20);
+    expect(run(['--mcp', 's.json', 'go']).maxMcpCalls).toBeUndefined();
+    expect(() => run(['--max-mcp-calls', '20', 'go'])).toThrow(
+      '--max-mcp-calls needs --mcp <file>, whose calls it limits',
+    );
+    expect(() => run(['--mcp', 's.json', '--max-mcp-calls', '0', 'go'])).toThrow(
+      "--max-mcp-calls must be a positive integer, got '0'",
+    );
+    expect(() => run(['--mcp', 's.json', '--list-mcp-tools', '--max-mcp-calls', '5'])).toThrow(
+      '--max-mcp-calls limits the calls of a session; --list-mcp-tools makes none',
+    );
+  });
+
+  test('takes the hash the MCP file must have, which needs the file', () => {
+    const hash = 'a'.repeat(64);
+    expect(run(['--mcp', 's.json', '--mcp-sha256', hash, 'go']).mcpSha256).toBe(hash);
+    expect(() => run(['--mcp-sha256', hash, 'go'])).toThrow(
+      '--mcp-sha256 needs --mcp <file>, whose hash it gives',
+    );
+    expect(() => run(['--mcp', 's.json', '--mcp-sha256', 'ABC', 'go'])).toThrow(
+      '--mcp-sha256 must be 64 lower-case hexadecimal characters',
+    );
+  });
+
+  test('limits an unattended task to 50 calls unless told otherwise', () => {
+    expect(run(['--mcp', 's.json', '--unattended', 'monitor', 'go']).maxMcpCalls).toBe(50);
+    expect(
+      run(['--mcp', 's.json', '--unattended', 'monitor', '--max-mcp-calls', '7', 'go']).maxMcpCalls,
+    ).toBe(7);
+    expect(run(['--unattended', 'monitor', 'go']).maxMcpCalls).toBeUndefined();
+  });
+
+  test('listing the tools runs nothing, so a sandbox in the environment does not stop it', () => {
+    expect(
+      run(['--mcp', 's.json', '--list-mcp-tools'], { NULLRIVET_SANDBOX: 'inspect' }).listMcpTools,
+    ).toBe(true);
+    expect(() => run(['--list-mcp-tools'])).toThrow(
+      '--list-mcp-tools needs --mcp <file>, whose servers it lists',
+    );
+  });
+});

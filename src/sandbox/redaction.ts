@@ -38,6 +38,25 @@ export const hostSecrets = (env: Record<string, string | undefined>): Secret[] =
 
 const marker = (what: string): string => `[removed: ${what}]`;
 
+// `value` with every secret taken out of each of its texts, the keys of its objects included,
+// before it is serialized: a JSON escape would hide a secret holding a quote or a backslash. The
+// caller bounds its depth.
+export const redactValue = (value: unknown, secrets: readonly Secret[]): unknown => {
+  if (typeof value === 'string') return redactExact(value, secrets);
+  if (Array.isArray(value)) return value.map((item) => redactValue(item, secrets));
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      redactExact(key, secrets),
+      redactValue(item, secrets),
+    ]),
+  );
+};
+
+// The first secret whose value `text` holds, of those redactExact would remove.
+export const secretIn = (text: string, secrets: readonly Secret[]): Secret | null =>
+  secrets.find(({ value }) => value.length >= MIN_SECRET_CHARS && text.includes(value)) ?? null;
+
 // `text` with every secret's value replaced by a marker naming what it was.
 export const redactExact = (text: string, secrets: readonly Secret[]): string => {
   let result = text;
@@ -46,6 +65,24 @@ export const redactExact = (text: string, secrets: readonly Secret[]): string =>
     if (value.length >= MIN_SECRET_CHARS) result = result.split(value).join(marker(what));
   }
   return result;
+};
+
+// The start of a longer text, as redactExact leaves it, without the first characters of a secret
+// it may end with: the value cut at the end is no longer found whole. Any number of them is dropped,
+// since text that only looks like the start of one is lost from an excerpt only.
+export const redactCutEnd = (text: string, secrets: readonly Secret[]): string => {
+  const redacted = redactExact(text, secrets);
+  let cut = 0;
+  for (const { value } of secrets) {
+    if (value.length < MIN_SECRET_CHARS) continue;
+    for (let length = Math.min(value.length - 1, redacted.length); length > cut; length -= 1) {
+      if (redacted.endsWith(value.slice(0, length))) {
+        cut = length;
+        break;
+      }
+    }
+  }
+  return redacted.slice(0, redacted.length - cut);
 };
 
 const OPTIONS = 'password|passwd|token|api-key|apikey|secret|client-secret';

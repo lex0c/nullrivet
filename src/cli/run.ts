@@ -6,6 +6,15 @@ import { IN_PROCESS_BACKEND } from '../agent/tool-broker.ts';
 import { headTailSummary } from '../context/output-reduction.ts';
 import { errorMessage } from '../errors.ts';
 import { InstructionsLoader } from '../instructions/agents-loader.ts';
+import {
+  type McpConfig,
+  mcpSandboxProblem,
+  mcpSecrets,
+  mcpServerOf,
+  type Result,
+  readMcpConfig,
+} from '../mcp/config.ts';
+import { listMcpTools, type StartedMcp, startMcp } from '../mcp/start.ts';
 import { MODEL_CATALOG } from '../providers/catalog.ts';
 import type { FetchLike } from '../providers/discovery.ts';
 import { type ModelOverrides, resolveModel } from '../providers/resolve.ts';
@@ -15,16 +24,18 @@ import type { SecurityNotice } from '../sandbox/security.ts';
 import { SandboxSession } from '../sandbox/session.ts';
 import { type StartedSandbox, type StartedWorkspace, startSandbox } from '../sandbox/start.ts';
 import { isLiveWorkspaceDirectory, removeWorkspaceDirectory } from '../sandbox/workspace.ts';
+import { excludeFromChildEnv } from '../tools/env.ts';
 import { BUILTIN_TOOLS } from '../tools/index.ts';
 import type { JobSession } from '../tools/jobs.ts';
 import { outputFiles } from '../tools/output-files.ts';
+import type { ToolEffect } from '../tools/types.ts';
 import { parseCli, USAGE, UsageError } from './args.ts';
 import { EVIDENCE_EXIT_CODES, EXIT_CODES } from './exit-codes.ts';
 import { formatModelList } from './list-models.ts';
 import { createJsonSink, createPlainSink, type NoticeCode } from './output.ts';
 import { PromptHistory } from './prompt-history.ts';
 import { runRepl } from './repl.ts';
-import { type SessionData, SessionFile, SessionLink } from './session-file.ts';
+import { mcpToolsCalled, type SessionData, SessionFile, SessionLink } from './session-file.ts';
 import { finishWorkspace } from './workspace-changes.ts';
 import { sessionFileError, WorkspaceSession } from './workspace-session.ts';
 
@@ -95,6 +106,33 @@ export const runCli = async (io: CliIO): Promise<number> => {
     io.stdout(`${formatVerdict(verdict)}\n`);
     return EVIDENCE_EXIT_CODES[verdict.status];
   }
+  // The MCP file as read, refused when its hash is not the one a caller that checked it gave: it
+  // could have changed since.
+  const readMcpFile = async (path: string): Promise<Result<McpConfig>> => {
+    const read = await readMcpConfig(resolve(io.cwd, path), io.env);
+    if (!read.ok || config.mcpSha256 === undefined || read.value.sha256 === config.mcpSha256) {
+      return read;
+    }
+    return {
+      ok: false,
+      error: `the MCP file ${path} has sha256 ${read.value.sha256}, not the expected ${config.mcpSha256}`,
+    };
+  };
+  if (config.listMcpTools && config.mcp !== undefined) {
+    const read = await readMcpFile(config.mcp);
+    if (!read.ok) {
+      io.stderr(`error: ${read.error}\n`);
+      return EXIT_CODES.usage;
+    }
+    const listed = await listMcpTools(read.value, { env: io.env, signal: io.signal });
+    for (const warning of listed.warnings) io.stderr(`warning: ${warning}\n`);
+    if (io.signal.aborted) {
+      io.stderr('error: aborted while the MCP servers were listed\n');
+      return EXIT_CODES.aborted;
+    }
+    io.stdout(listed.text);
+    return listed.ok ? 0 : EXIT_CODES.error;
+  }
 
   const sink = config.json
     ? createJsonSink(io.stdout)
@@ -145,6 +183,20 @@ export const runCli = async (io: CliIO): Promise<number> => {
     return fail('no model selected; pass --model <family>/<model> or set NULLRIVET_MODEL', 'model');
   }
   const effort = config.effort ?? resumed?.effort;
+  // The MCP file is checked whole before anything starts. The credentials it names are taken out
+  // of what commands inherit from here on.
+  let mcpConfig: McpConfig | null = null;
+  if (config.mcp !== undefined) {
+    const read = await readMcpFile(config.mcp);
+    if (!read.ok) return fail(read.error, 'mcp.config');
+    // Security is refused with the arguments. Checked before the sandbox starts.
+    if (config.sandbox !== undefined && config.sandbox !== 'security') {
+      const refused = mcpSandboxProblem(read.value, config.sandbox);
+      if (refused !== null) return fail(`the MCP file ${config.mcp}: ${refused}`, 'mcp.config');
+    }
+    mcpConfig = read.value;
+    excludeFromChildEnv(mcpSecrets(mcpConfig).map(({ variable }) => variable));
+  }
   // The sandbox starts before the model is resolved, so a session that cannot have one stops
   // before any request leaves the machine. Subagent reports are written by this process and read
   // by the tools, so their directory is exposed read-only.
@@ -215,7 +267,29 @@ export const runCli = async (io: CliIO): Promise<number> => {
         )
       : null;
   const workCwd = sandbox?.cwd ?? cwd;
+  let mcp: StartedMcp | null = null;
+  // In a sandbox, only the read tools of the servers: inspect promises that nothing the session
+  // runs acts beyond it, and workspace that its changes wait for review, which a tool of another
+  // effect would break from outside.
+  const offeredMcpTools = <T extends { effect: ToolEffect }>(tools: readonly T[]): T[] =>
+    config.sandbox === undefined ? [...tools] : tools.filter((tool) => tool.effect === 'read');
   try {
+    // Before the model is resolved, as the sandbox: a session whose servers cannot start stops
+    // before any request leaves the machine.
+    if (mcpConfig !== null) {
+      const started = await startMcp(mcpConfig, {
+        env: io.env,
+        signal: io.signal,
+        ...(config.maxMcpCalls === undefined ? {} : { maxCalls: config.maxMcpCalls }),
+      });
+      if (!started.ok) {
+        if (io.signal.aborted) return fail(started.error, 'aborted', EXIT_CODES.aborted);
+        return started.cause === 'config'
+          ? fail(started.error, 'mcp.config')
+          : fail(started.error, 'mcp.start', EXIT_CODES.error);
+      }
+      mcp = started.value;
+    }
     // Overrides from the command line describe the model chosen there, not models switched to
     // later.
     const resolveWith = (id: string, overrides: ModelOverrides) =>
@@ -238,7 +312,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
     const security = sandbox?.security;
     const agent = await createAgent({
       provider: resolved.provider,
-      tools: BUILTIN_TOOLS,
+      tools: mcp === null ? BUILTIN_TOOLS : [...BUILTIN_TOOLS, ...offeredMcpTools(mcp.tools)],
       toolBackend: restartable ?? sandbox?.backend ?? IN_PROCESS_BACKEND,
       // In a sandboxed session, the jobs run in the sandbox, which reports them to the agent.
       backgroundJobs: jobSession,
@@ -259,10 +333,28 @@ export const runCli = async (io: CliIO): Promise<number> => {
       ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),
       ...(config.timeLimitMs === undefined ? {} : { timeLimitMs: config.timeLimitMs }),
       ...(config.unattended === undefined ? {} : { unattended: config.unattended }),
+      ...(mcp === null ? {} : { mcp: mcp.servers }),
     });
     const warnings = [...resolved.warnings, ...agent.bootWarnings, ...(sandbox?.warnings ?? [])];
     // The scope the engagement authorizes, as the operator is to check it.
     const notes = sandbox?.security === undefined ? [] : [sandbox.security.scope().join('\n')];
+    if (mcp !== null && mcpConfig !== null) {
+      const described = mcpConfig.servers.map((server, index) => {
+        const total = server.tools.length;
+        const offered = offeredMcpTools(server.tools).length;
+        const count = offered === total ? `${total}` : `${offered} of ${total}`;
+        return `${server.name} (${mcp?.servers[index]?.location}, ${count} ${total === 1 ? 'tool' : 'tools'})`;
+      });
+      const outside =
+        config.sandbox === undefined
+          ? ''
+          : '. They are reached from this process, outside the sandbox, which offers only their read tools';
+      const limit =
+        config.maxMcpCalls === undefined
+          ? ''
+          : `. The session may make ${config.maxMcpCalls} MCP ${config.maxMcpCalls === 1 ? 'call' : 'calls'}`;
+      notes.push(`MCP servers: ${described.join(', ')}${outside}${limit}`);
+    }
     // Shown when it happens, by the interactive session once it runs; the model reads it with its
     // next request.
     let show: SecurityNotice = (level, text, code) => sink.notice(level, text, code);
@@ -287,6 +379,35 @@ export const runCli = async (io: CliIO): Promise<number> => {
       if (resumed.cwd !== workCwd) {
         warnings.push(`this session was last run in ${resumed.cwd}; it continues in ${workCwd}`);
       }
+      // The conversation may count on tools that are no longer offered.
+      const connected = new Set(mcpConfig?.servers.map((server) => server.name) ?? []);
+      const missing = (resumed.mcp ?? []).filter((name) => !connected.has(name));
+      if (missing.length > 0) {
+        const one = missing.length === 1;
+        warnings.push(
+          `this session last ran with the MCP ${one ? 'server' : 'servers'} ${missing.join(', ')} and continues without ${one ? 'it' : 'them'}; pass --mcp with a file that names ${one ? 'it to offer its' : 'them to offer their'} tools again`,
+        );
+      }
+      // Tools of servers that are connected, which this run does not offer, each for its reason:
+      // the file no longer allows them, or the sandbox offers only read tools.
+      const allowed = new Set((mcp?.tools ?? []).map((tool) => tool.name));
+      const offered = new Set(offeredMcpTools(mcp?.tools ?? []).map((tool) => tool.name));
+      const hidden = mcpToolsCalled(resumed.conversation.messages).filter((name) => {
+        const server = mcpServerOf(name);
+        return server !== null && connected.has(server) && !offered.has(name);
+      });
+      const dropped = hidden.filter((name) => !allowed.has(name));
+      const filtered = hidden.filter((name) => allowed.has(name));
+      if (dropped.length > 0) {
+        warnings.push(
+          `this session called MCP tools the MCP file no longer allows: ${dropped.join(', ')}`,
+        );
+      }
+      if (filtered.length > 0) {
+        warnings.push(
+          `this session called MCP tools the sandbox does not offer, which offers only read tools: ${filtered.join(', ')}`,
+        );
+      }
     }
 
     const history = new PromptHistory(resumed?.history ?? []);
@@ -308,6 +429,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
               ),
             }),
         ...(sandbox?.security === undefined ? {} : { security: sandbox.security }),
+        ...(mcp === null ? {} : { mcp: mcp.status }),
         resolveModel: (id) => resolveWith(id, {}),
         warnings,
         notes,
@@ -361,6 +483,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
     sink.finish();
     return code;
   } finally {
+    for (const problem of (await mcp?.close()) ?? []) sink.notice('warning', problem);
     // The changes of an interactive session not applied by now are discarded with its sandbox.
     await restartable?.close();
     if (sandbox?.security !== undefined) {

@@ -131,6 +131,33 @@ describe('the arguments and the environment of a task', () => {
     expect(sessionArgs(rule({ agentsMd: true }))).not.toContain('--no-agents');
   });
 
+  test('name the MCP file of the rule, its hash and the calls a session may make', () => {
+    const mcp = {
+      path: '/etc/rules/mcp.json',
+      sha256: 'b'.repeat(64),
+      variables: [],
+      maxCalls: 20,
+    };
+    const args = sessionArgs(rule({ mcp }));
+    expect(args.slice(args.indexOf('--mcp'), args.indexOf('--mcp') + 6)).toEqual([
+      '--mcp',
+      '/etc/rules/mcp.json',
+      '--mcp-sha256',
+      'b'.repeat(64),
+      '--max-mcp-calls',
+      '20',
+    ]);
+    expect(args.indexOf('--mcp')).toBeLessThan(args.indexOf('--'));
+    expect(sessionArgs(rule())).not.toContain('--mcp');
+  });
+
+  test("give the credentials of the rule's MCP file to its tasks only", () => {
+    const daemonEnv = { PATH: '/usr/bin', RECORDS_TOKEN: 'r', DEPLOYS_TOKEN: 'd' };
+    const mcp = { path: '/m.json', sha256: '', variables: ['RECORDS_TOKEN'], maxCalls: 50 };
+    expect(sessionEnv(rule({ mcp }), daemonEnv)).toEqual({ PATH: '/usr/bin', RECORDS_TOKEN: 'r' });
+    expect(sessionEnv(rule(), daemonEnv)).toEqual({ PATH: '/usr/bin' });
+  });
+
   test("hold the key of the model's family and its settings, and nothing else of the daemon's", () => {
     expect(
       sessionEnv(rule(), {
@@ -147,6 +174,35 @@ describe('the arguments and the environment of a task', () => {
       ANTHROPIC_API_KEY: 'a',
       NULLRIVET_ANTHROPIC_BASE_URL: 'http://proxy',
     });
+  });
+});
+
+describe('the MCP calls of a session', () => {
+  const mcp = { path: '/m.json', sha256: '', variables: [], maxCalls: 2 };
+
+  test('are counted from the marks the runtime put on their results, not from their text', async () => {
+    const { session } = run('mcp', rule({ mcp }));
+    const record = await session.record;
+    // Charged: the success, the HTTP error, the timeout and the success that reads as a refusal;
+    // not the call the server was unavailable for, nor the one the limit refused.
+    expect(record.mcp).toEqual({
+      calls: 6,
+      charged: 4,
+      failed: 3,
+      limited: 1,
+      servers: ['records', 'tickets'],
+    });
+    expect(JSON.stringify(record)).not.toContain('"q"');
+  });
+
+  test('a call without its server breaks the protocol', async () => {
+    const { session } = run('mcp-without-server', rule({ mcp }));
+    expect((await session.record).failure).toBe('protocol');
+  });
+
+  test('a rule without an MCP file has none in its record', async () => {
+    const { session } = run('complete');
+    expect((await session.record).mcp).toBeUndefined();
   });
 });
 
@@ -215,8 +271,10 @@ describe('startSession', () => {
   });
 
   test('ends a task past its deadline by SIGINT, then SIGTERM, then SIGKILL', async () => {
+    // The deadline leaves the task a second to start and ignore the signals: a SIGINT sent before
+    // would end it by the default action, as on a loaded runner.
     const { session } = run('deaf', rule({ timeoutMs: 100 }), {
-      marginMs: 100,
+      marginMs: 1_000,
       interruptMs: 300,
       terminateMs: 300,
     });
