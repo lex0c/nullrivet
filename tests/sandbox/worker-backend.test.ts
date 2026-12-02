@@ -270,6 +270,7 @@ describe.if(linux)('WorkerBackend with a worker that breaks the protocol', () =>
     ['unknown-type', 'the worker broke the protocol: a message of an unknown type'],
     ['relative-path', 'touchedPaths holds a path that is not absolute and normalized'],
     ['large-meta', 'the result meta is too large'],
+    ['deep-meta', 'the worker broke the protocol: the result meta nests deeper than 32 levels'],
     ['extra-field', 'the worker broke the protocol: the result has unknown or missing fields'],
     [
       'host-mark',

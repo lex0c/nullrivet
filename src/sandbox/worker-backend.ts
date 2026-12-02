@@ -537,7 +537,17 @@ export class WorkerBackend implements ToolBackend {
 
   private receive(line: string): void {
     if (this.lost !== null) return;
-    const parsed = parseWorkerMessage(line);
+    let parsed: ReturnType<typeof parseWorkerMessage>;
+    try {
+      parsed = parseWorkerMessage(line);
+    } catch (error) {
+      // The line runs on the descriptor's data listener: what its check throws would leave the
+      // host, not the sandbox, stopped. A line that cannot be checked is refused like any other.
+      this.lose(
+        `the worker broke the protocol: a line that could not be checked: ${errorMessage(error)}`,
+      );
+      return;
+    }
     if (!parsed.ok) {
       this.lose(`the worker broke the protocol: ${parsed.reason}`);
       return;

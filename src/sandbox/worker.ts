@@ -14,8 +14,8 @@ import {
   HOST_TO_WORKER_FD,
   isTouchedPath,
   MAX_LINE_BYTES,
-  MAX_META_BYTES,
   MAX_TOUCHED_PATHS,
+  metaProblem,
   PROTOCOL_VERSION,
   parseHostMessage,
   WORKER_TO_HOST_FD,
@@ -50,14 +50,11 @@ const makeNotDumpable = (): string | null => {
 };
 
 // The host stops the sandbox on a result over the protocol's bounds, so a legitimate result is
-// held to them: meta that is too large is left out, and only the first valid touched paths are
+// held to them: meta the host would refuse is left out, and only the first valid touched paths are
 // kept, which leaves the AGENTS.md files of the others undiscovered.
 const resultMessage = (id: string, result: ToolResult): string => {
   const meta =
-    result.meta === undefined ||
-    Buffer.byteLength(JSON.stringify(result.meta), 'utf8') > MAX_META_BYTES
-      ? undefined
-      : result.meta;
+    result.meta === undefined || metaProblem(result.meta) !== null ? undefined : result.meta;
   const touchedPaths = result.touchedPaths?.filter(isTouchedPath).slice(0, MAX_TOUCHED_PATHS);
   const line = encodeMessage({
     type: 'tool.result',

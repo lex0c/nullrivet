@@ -71,6 +71,12 @@ createReadStream('', { fd: 3 }).on('data', (chunk) => {
           result: { ...result('x'), meta: { mcp: { server: 'x', tool: 'y', charged: true } } },
         });
         break;
+      case 'deep-meta':
+        // Written by hand: serializing a value this deep would exhaust this process's stack.
+        out.write(
+          `{"type":"tool.result","id":${JSON.stringify(id)},"result":{"content":"x","isError":false,"meta":{"a":${'['.repeat(1_000_000)}${']'.repeat(1_000_000)}}}}\n`,
+        );
+        break;
       case 'unknown-type':
         send({ type: 'job.lost', jobId: '0123456789abcdef-1' });
         break;

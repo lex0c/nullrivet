@@ -146,11 +146,14 @@ type WorkerToHost =
   one `tool.result`.
 - **Untrusted input.** The worker executes commands the model chose, so everything it sends is data
   to validate. Each message is checked against its type, with no field missing or added, and a
-  result is bounded: `meta` up to 64 KiB, without the marks only the host's tools set (`mcp` and
-  `finding`, which later layers count and show as the runtime's), at most 64 touched paths, each
-  absolute, normalized and without NUL. The worker holds its own results to these bounds before
-  sending them. A line over 8 MiB, a malformed message, a result for an unknown or already answered
-  id, a message of an unknown type or a `worker.error` stops the sandbox. A call to a tool the
+  result is bounded: `meta` up to 64 KiB and 32 levels deep, without the marks only the host's
+  tools set (`mcp` and `finding`, which later layers count and show as the runtime's), at most 64
+  touched paths, each absolute, normalized and without NUL. The depth is checked before anything
+  walks `meta` by recursion: a line can nest a value a million levels deep, which exhausts the
+  stack of `JSON.stringify`. The worker holds its own results to these bounds before sending them.
+  A line over 8 MiB, a malformed message, a line whose check fails, a result for an unknown or
+  already answered id, a message of an unknown type or a `worker.error` stops the sandbox, never
+  the host. A call to a tool the
   worker does not run is refused on the host without stopping it.
 - **Readiness.** The host sends nothing before `worker.ready`, whose tool list must match what the
   profile allows, within 10 s of the start (30 s for a guest, which boots first).
