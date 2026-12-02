@@ -109,6 +109,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. The interactive session uses `/apply` instead. |
 | `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor`, `defensive` or `offensive`. See [Unattended tasks](#unattended-tasks). |
 | `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. With `--sandbox inspect` or `workspace`, and `--unattended monitor` or `defensive`, only the read tools of HTTP servers the file opts in to that sandbox; refused with `--sandbox security` and `--unattended offensive`. See [MCP servers](#mcp-servers). |
+| `--mcp-sha256 <hash>` | With `--mcp`: the SHA-256 the file must have; a file whose text, as it is read, has another is refused. |
 | `--max-mcp-calls <n>` | With `--mcp`: the calls a session may make to its servers, all of them together; 50 with `--unattended`. A call the server never received is not counted. |
 | `--list-mcp-tools` | With `--mcp`: list every tool of its servers, with its description, schema and hash, for review, and exit. |
 | `-C, --cwd <dir>` | Starting directory for relative paths, commands and `AGENTS.md` lookup. It does not restrict file access. |

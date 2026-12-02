@@ -11,6 +11,7 @@ import {
   mcpSandboxProblem,
   mcpSecrets,
   mcpServerOf,
+  type Result,
   readMcpConfig,
 } from '../mcp/config.ts';
 import { listMcpTools, type StartedMcp, startMcp } from '../mcp/start.ts';
@@ -105,8 +106,20 @@ export const runCli = async (io: CliIO): Promise<number> => {
     io.stdout(`${formatVerdict(verdict)}\n`);
     return EVIDENCE_EXIT_CODES[verdict.status];
   }
+  // The MCP file as read, refused when its hash is not the one a caller that checked it gave: it
+  // could have changed since.
+  const readMcpFile = async (path: string): Promise<Result<McpConfig>> => {
+    const read = await readMcpConfig(resolve(io.cwd, path), io.env);
+    if (!read.ok || config.mcpSha256 === undefined || read.value.sha256 === config.mcpSha256) {
+      return read;
+    }
+    return {
+      ok: false,
+      error: `the MCP file ${path} has sha256 ${read.value.sha256}, not the expected ${config.mcpSha256}`,
+    };
+  };
   if (config.listMcpTools && config.mcp !== undefined) {
-    const read = await readMcpConfig(resolve(io.cwd, config.mcp), io.env);
+    const read = await readMcpFile(config.mcp);
     if (!read.ok) {
       io.stderr(`error: ${read.error}\n`);
       return EXIT_CODES.usage;
@@ -174,7 +187,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
   // of what commands inherit from here on.
   let mcpConfig: McpConfig | null = null;
   if (config.mcp !== undefined) {
-    const read = await readMcpConfig(resolve(io.cwd, config.mcp), io.env);
+    const read = await readMcpFile(config.mcp);
     if (!read.ok) return fail(read.error, 'mcp.config');
     // Security is refused with the arguments. Checked before the sandbox starts.
     if (config.sandbox !== undefined && config.sandbox !== 'security') {

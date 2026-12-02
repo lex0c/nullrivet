@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { AgentEndReason, TurnLimit } from '../agent/events.ts';
 import { EVIDENCE_EXIT_CODES, EXIT_CODES } from '../cli/exit-codes.ts';
+import { MAX_SERVERS, SERVER_NAME } from '../mcp/config.ts';
 import type { ProviderFamily } from '../providers/types.ts';
 import type { VerdictStatus } from '../sandbox/evidence-verify.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
@@ -61,6 +62,10 @@ export interface SessionRecord {
   // code that agrees with it. Otherwise a request may have been spent without its event.
   accounting: 'complete' | 'incomplete';
   findings: RecordedFinding[];
+  // For a rule with an MCP file, the MCP tools its task called, as their results tell them: every
+  // call, those refused by the rule's limit of calls (`limited`), the other errors (`failed`), and
+  // the servers called. Their arguments are left out: they can hold what the task read.
+  mcp?: { calls: number; failed: number; limited: number; servers: string[] };
   // The text of the model's last response that had text: text of the model, not a fact of the
   // runtime.
   report: string;
@@ -135,7 +140,15 @@ export const sessionArgs = (rule: DaemonRule): string[] => [
   ...(rule.engagement === undefined ? [] : ['--engagement', rule.engagement.path]),
   ...(rule.mcp === undefined
     ? []
-    : ['--mcp', rule.mcp.path, '--max-mcp-calls', String(rule.mcp.maxCalls)]),
+    : [
+        '--mcp',
+        rule.mcp.path,
+        // The task refuses a file other than the one the daemon checked, changed since.
+        '--mcp-sha256',
+        rule.mcp.sha256,
+        '--max-mcp-calls',
+        String(rule.mcp.maxCalls),
+      ]),
   ...(rule.vm ? ['--vm'] : []),
   // The project's AGENTS.md comes first in the task's conversation, worded as the project's
   // conventions: in a repository others write to, an instruction there reaches the model more
@@ -286,6 +299,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estimated: 0 },
     accounting: 'complete',
     findings: [],
+    ...(rule.mcp === undefined ? {} : { mcp: { calls: 0, failed: 0, limited: 0, servers: [] } }),
     report: '',
     evidence: null,
   };
@@ -324,6 +338,25 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   let reportBytes = 0;
   // Set by a tool's result: the next text is of a new response, which starts the report again.
   let afterTools = false;
+  const countMcpCall = (mcp: unknown, event: Record<string, unknown>): void => {
+    const calls = record.mcp ?? violated('an MCP call of a rule without an MCP file');
+    const server = (mcp as { server?: unknown } | null)?.server;
+    if (typeof server !== 'string' || !SERVER_NAME.test(server)) {
+      violated('an MCP call without its server');
+    }
+    calls.calls += 1;
+    if (typeof event.content === 'string' && event.content.startsWith('error [mcp.limit]')) {
+      calls.limited += 1;
+    } else if (event.isError === true) {
+      calls.failed += 1;
+    }
+    if (!calls.servers.includes(server as string)) {
+      if (calls.servers.length >= MAX_SERVERS)
+        violated('calls to more MCP servers than a file has');
+      calls.servers.push(server as string);
+    }
+  };
+
   const take = (event: Record<string, unknown>): void => {
     if (event.v !== 1) violated('a line of another schema');
     switch (event.type) {
@@ -360,6 +393,8 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
       }
       case 'tool:end': {
         afterTools = true;
+        const meta = event.meta as Record<string, unknown> | undefined;
+        if (meta?.mcp !== undefined) countMcpCall(meta.mcp, event);
         if (event.name !== 'report_finding' || event.isError !== false) return;
         const finding = (event.meta as Record<string, unknown> | undefined)?.finding;
         if (typeof finding !== 'object' || finding === null) violated('a finding that is not one');

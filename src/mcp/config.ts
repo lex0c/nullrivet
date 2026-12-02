@@ -58,7 +58,7 @@ export interface McpConfig {
 }
 
 const MAX_FILE_BYTES = 1024 * 1024;
-const MAX_SERVERS = 8;
+export const MAX_SERVERS = 8;
 const MAX_TOOLS_PER_SERVER = 32;
 export const MAX_TOOLS = 64;
 const MAX_DESCRIPTION_CHARS = 4096;

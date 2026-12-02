@@ -383,9 +383,11 @@ describe.if(sandboxTestsRun)('--daemon with an MCP server', () => {
       );
       const { code, records } = await finished;
       expect(code).toBe(0);
+      // The record counts the calls, without their arguments.
       expect(records.find((record) => record.type === 'session')).toMatchObject({
         rule: 'ssh',
         reason: 'done',
+        mcp: { calls: 3, failed: 0, limited: 1, servers: ['remote'] },
       });
       const first = server.requests[before];
       expect(String(first?.messages[0]?.content)).toContain('# Preset: defensive');

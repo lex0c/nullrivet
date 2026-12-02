@@ -35,6 +35,8 @@ export interface CliConfig {
   mcp: string | undefined;
   // The MCP calls a session may make, every server's together; no limit when undefined.
   maxMcpCalls: number | undefined;
+  // The SHA-256 the MCP file must have as it is read, as a caller that checked it gives it.
+  mcpSha256: string | undefined;
   // List the tools of the MCP file's servers instead of running.
   listMcpTools: boolean;
   cwd: string;
@@ -92,6 +94,8 @@ Options:
                               --unattended monitor and defensive included, only the read tools
                               of HTTP servers the file opts in to it (not with --sandbox
                               security or --unattended offensive)
+      --mcp-sha256 <hash>     With --mcp: the SHA-256 the file must have, checked on what is
+                              read; a file with another is refused
       --max-mcp-calls <n>     With --mcp: the calls a session may make to its servers, all of
                               them together; 50 with --unattended
       --list-mcp-tools        With --mcp: list every tool of its servers with the hash of its
@@ -235,6 +239,7 @@ export const parseCli = (
         mcp: { type: 'string' },
         'list-mcp-tools': { type: 'boolean' },
         'max-mcp-calls': { type: 'string' },
+        'mcp-sha256': { type: 'string' },
         cwd: { type: 'string', short: 'C' },
         json: { type: 'boolean' },
         'no-agents': { type: 'boolean' },
@@ -381,6 +386,13 @@ export const parseCli = (
       '--max-mcp-calls limits the calls of a session; --list-mcp-tools makes none',
     );
   }
+  const mcpSha256 = str('mcp-sha256');
+  if (mcpSha256 !== undefined && mcp === undefined) {
+    throw new UsageError('--mcp-sha256 needs --mcp <file>, whose hash it gives');
+  }
+  if (mcpSha256 !== undefined && !/^[0-9a-f]{64}$/.test(mcpSha256)) {
+    throw new UsageError('--mcp-sha256 must be 64 lower-case hexadecimal characters');
+  }
   const maxMcpCalls =
     givenMcpCalls ??
     (mcp !== undefined && unattended !== undefined ? UNATTENDED_DEFAULT_MCP_CALLS : undefined);
@@ -412,6 +424,7 @@ export const parseCli = (
     unattended,
     mcp,
     maxMcpCalls,
+    mcpSha256,
     listMcpTools,
     cwd: str('cwd') ?? defaultCwd,
     json: values.json === true,

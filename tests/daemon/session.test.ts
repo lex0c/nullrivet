@@ -131,12 +131,19 @@ describe('the arguments and the environment of a task', () => {
     expect(sessionArgs(rule({ agentsMd: true }))).not.toContain('--no-agents');
   });
 
-  test('name the MCP file of the rule and the calls a session may make', () => {
-    const mcp = { path: '/etc/rules/mcp.json', sha256: '', variables: [], maxCalls: 20 };
+  test('name the MCP file of the rule, its hash and the calls a session may make', () => {
+    const mcp = {
+      path: '/etc/rules/mcp.json',
+      sha256: 'b'.repeat(64),
+      variables: [],
+      maxCalls: 20,
+    };
     const args = sessionArgs(rule({ mcp }));
-    expect(args.slice(args.indexOf('--mcp'), args.indexOf('--mcp') + 4)).toEqual([
+    expect(args.slice(args.indexOf('--mcp'), args.indexOf('--mcp') + 6)).toEqual([
       '--mcp',
       '/etc/rules/mcp.json',
+      '--mcp-sha256',
+      'b'.repeat(64),
       '--max-mcp-calls',
       '20',
     ]);
@@ -167,6 +174,32 @@ describe('the arguments and the environment of a task', () => {
       ANTHROPIC_API_KEY: 'a',
       NULLRIVET_ANTHROPIC_BASE_URL: 'http://proxy',
     });
+  });
+});
+
+describe('the MCP calls of a session', () => {
+  const mcp = { path: '/m.json', sha256: '', variables: [], maxCalls: 2 };
+
+  test('are counted from the results of its MCP tools, without their arguments', async () => {
+    const { session } = run('mcp', rule({ mcp }));
+    const record = await session.record;
+    expect(record.mcp).toEqual({
+      calls: 4,
+      failed: 1,
+      limited: 1,
+      servers: ['records', 'tickets'],
+    });
+    expect(JSON.stringify(record)).not.toContain('"q"');
+  });
+
+  test('a call without its server breaks the protocol', async () => {
+    const { session } = run('mcp-without-server', rule({ mcp }));
+    expect((await session.record).failure).toBe('protocol');
+  });
+
+  test('a rule without an MCP file has none in its record', async () => {
+    const { session } = run('complete');
+    expect((await session.record).mcp).toBeUndefined();
   });
 });
 

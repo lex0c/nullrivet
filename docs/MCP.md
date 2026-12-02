@@ -289,7 +289,9 @@ as it does: every server must be an HTTP one opted in to `inspect`, and only `re
 offered. `--unattended offensive`, which runs in `security`, refuses it. A rule of the daemon names
 its file with `"mcp": {"file": "mcp.json"}`; the daemon validates it when it starts, keeps its hash
 and checks it again before each session, and gives the credentials it names to the tasks of that
-rule only ([DAEMON.md](DAEMON.md#mcp-servers)).
+rule only ([DAEMON.md](DAEMON.md#mcp-servers)). It gives the task the hash with `--mcp-sha256`,
+which refuses a file whose text, as the task reads it, has another; an operator can pin a file the
+same way.
 
 `--max-mcp-calls <n>` limits the calls a session makes, every server's together: 50 by default in
 an unattended task, and a rule of the daemon sets it with `maxCalls`. A call past the limit is not

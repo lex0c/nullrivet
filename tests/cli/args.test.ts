@@ -344,6 +344,17 @@ describe('--mcp', () => {
     );
   });
 
+  test('takes the hash the MCP file must have, which needs the file', () => {
+    const hash = 'a'.repeat(64);
+    expect(run(['--mcp', 's.json', '--mcp-sha256', hash, 'go']).mcpSha256).toBe(hash);
+    expect(() => run(['--mcp-sha256', hash, 'go'])).toThrow(
+      '--mcp-sha256 needs --mcp <file>, whose hash it gives',
+    );
+    expect(() => run(['--mcp', 's.json', '--mcp-sha256', 'ABC', 'go'])).toThrow(
+      '--mcp-sha256 must be 64 lower-case hexadecimal characters',
+    );
+  });
+
   test('limits an unattended task to 50 calls unless told otherwise', () => {
     expect(run(['--mcp', 's.json', '--unattended', 'monitor', 'go']).maxMcpCalls).toBe(50);
     expect(

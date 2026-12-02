@@ -1,5 +1,14 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { McpToolDefinition } from '../../src/mcp/client.ts';
@@ -132,6 +141,28 @@ describe('a session with MCP servers', () => {
       ),
     });
     expect(await processGone(file.marker)).toBe(true);
+  }, 30_000);
+
+  test('an MCP file whose hash is not the one given is refused before any server starts', async () => {
+    const file = mcpFile();
+    const actual = createHash('sha256').update(readFileSync(file.path, 'utf8')).digest('hex');
+    server.handle(() => ({ text: 'done' }));
+    const before = server.requests.length;
+    const refused = startCli(['--mcp', file.path, '--mcp-sha256', 'f'.repeat(64), 'go'], {
+      env: env(),
+      cwd: tempDir(),
+    });
+    expect((await refused.finished).code).toBe(2);
+    expect(refused.events.find((e) => e.type === 'error')).toMatchObject({
+      code: 'mcp.config',
+      message: `the MCP file ${file.path} has sha256 ${actual}, not the expected ${'f'.repeat(64)}`,
+    });
+    expect(server.requests.length).toBe(before);
+    const taken = startCli(['--mcp', file.path, '--mcp-sha256', actual, 'go'], {
+      env: env(),
+      cwd: tempDir(),
+    });
+    expect((await taken.finished).code).toBe(0);
   }, 30_000);
 
   test('an interrupt during a call ends the session and the server', async () => {

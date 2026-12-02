@@ -533,6 +533,24 @@ describe.if(process.platform === 'linux')('loadConfig MCP', () => {
     expect(await refused(linked)).toContain('has more than one link');
   });
 
+  test('takes an hourly budget of MCP calls, which must hold a session of each rule', async () => {
+    const budgeted = (calls: number) => {
+      const made = setUp({
+        ...valid([rule({ mcp: { file: './mcp.json', maxCalls: 20 } })]),
+        budget: { sessionsPerHour: 30, tokensPerHour: 2_000_000, mcpCallsPerHour: calls },
+      });
+      writeFileSync(join(made.dir, 'mcp.json'), JSON.stringify({ servers: { records } }), {
+        mode: 0o600,
+      });
+      return made;
+    };
+    const loaded = await loadConfig(budgeted(100).path, env);
+    expect(loaded.ok && loaded.value.budget.mcpCallsPerHour).toBe(100);
+    expect(await refused(budgeted(10))).toBe(
+      'rules[0].mcp.maxCalls: is more than budget.mcpCallsPerHour, which could never hold a session',
+    );
+  });
+
   test("refuses a file the rule's sandbox would show", async () => {
     const inside = withMcp({ records }, {}, 'project/mcp.json');
     expect(await refused(inside)).toContain('holds the MCP file of the rule ssh-alerts');

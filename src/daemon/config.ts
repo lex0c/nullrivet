@@ -113,7 +113,7 @@ export interface DaemonConfig {
   concurrency: number;
   // Sessions waiting to start.
   queue: number;
-  budget: { sessionsPerHour: number; tokensPerHour: number };
+  budget: { sessionsPerHour: number; tokensPerHour: number; mcpCallsPerHour?: number };
   // Where each session's record is appended, besides stdout.
   output?: string;
   // The Unix socket events are read on, besides stdin.
@@ -928,6 +928,7 @@ export const loadConfig = async (
     const budget = object(root.budget ?? fail('budget', 'is required'), 'budget', [
       'sessionsPerHour',
       'tokensPerHour',
+      'mcpCallsPerHour',
     ]);
     if (!Array.isArray(root.rules) || root.rules.length === 0 || root.rules.length > MAX_RULES) {
       fail('rules', `must list 1 to ${MAX_RULES} rules`);
@@ -951,6 +952,16 @@ export const loadConfig = async (
           1,
           Number.MAX_SAFE_INTEGER,
         ),
+        ...(budget.mcpCallsPerHour === undefined
+          ? {}
+          : {
+              mcpCallsPerHour: integer(
+                budget.mcpCallsPerHour,
+                'budget.mcpCallsPerHour',
+                1,
+                1_000_000,
+              ),
+            }),
       },
       rules,
       ...(root.output === undefined ? {} : { output: pathIn(base, root.output, 'output') }),
@@ -971,6 +982,13 @@ export const loadConfig = async (
         fail(
           `rules[${index}].maxTokens`,
           'is more than budget.tokensPerHour, which could never hold a session',
+        );
+      }
+      const calls = config.budget.mcpCallsPerHour;
+      if (rule.mcp !== undefined && calls !== undefined && rule.mcp.maxCalls > calls) {
+        fail(
+          `rules[${index}].mcp.maxCalls`,
+          'is more than budget.mcpCallsPerHour, which could never hold a session',
         );
       }
     }

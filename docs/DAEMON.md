@@ -182,6 +182,7 @@ the file's directory.
 | `concurrency` | Sessions running at once, 1 to 16; default 1. |
 | `queue` | Batches waiting to start, 1 to 10,000; default 256. |
 | `budget.sessionsPerHour`, `budget.tokensPerHour` | Required. |
+| `budget.mcpCallsPerHour` | Optional, 1 to 1,000,000: the MCP calls the sessions of the last hour may make, all rules together. At least each rule's `mcp.maxCalls`, or its sessions could never start. |
 | `output` | A file the records are appended to, besides stdout. |
 | `socket` | A Unix socket events are read on, besides stdin; see [Input](#input). At most 107 bytes, in a directory of at most 94: the socket is made at a longer name of its directory first. |
 | `rules` | 1 to 100. |
@@ -254,6 +255,8 @@ sandbox's network, and a server acts outside that limit on the agent's behalf.
 - The credentials the file names are read from the daemon's environment and given to the tasks of
   that rule only: the tasks of another rule, which may be given another file, never see them, and
   no channel may name one of them.
+- The task is given the file's hash with `--mcp-sha256` and refuses a file whose text, as it reads
+  it, has another: the file cannot change between the daemon's check and the task's reading.
 - The servers are reached from the task's own process, outside its sandbox: its commands reach
   neither the servers nor their credentials. Each task starts and ends its servers; the daemon
   holds no connection of its own.
@@ -350,9 +353,11 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
 - **The hourly budget.** A session reserves its rule's `maxTokens` and one session against the last
   hour's `tokensPerHour` and `sessionsPerHour`, and starts only when both hold; when it ends, its
   reservation is settled at what its usage events added up to, estimated usage included, or kept
-  whole when the session's accounting is incomplete. A session
-  counts for an hour from its start, and its tokens for an hour from its end, when they are known
-  to have been spent. A session still running keeps its reservation, however long ago it
+  whole when the session's accounting is incomplete. With `mcpCallsPerHour`, a session of a rule
+  with an MCP file reserves its `maxCalls` too, and is settled at the MCP calls it made, those the
+  limit refused aside. A session
+  counts for an hour from its start, and its tokens and calls for an hour from its end, when they
+  are known to have been spent. A session still running keeps its reservation, however long ago it
   started. When the budget holds a session
   back, a `budget.exceeded` record says so once, the session waits, and the ones behind it wait
   with it. The budget lives in memory: a restart starts it again.
@@ -371,7 +376,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `daemon.started` | At the start | `version`, `pid`, `config`, `rules`, `inputs` (`stdin`, `socket`) |
 | `session` | A session ended | See below |
 | `input.closed` | An input ended | `input`: `stdin` |
-| `budget.exceeded` | The budget began to hold a session back | `sessions`, `tokens`, `limits` |
+| `budget.exceeded` | The budget began to hold a session back | `sessions`, `tokens`, `mcpCalls` when the budget limits them, `limits` |
 | `scope.expired` | An offensive rule's window ended | `rule`, `until` |
 | `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory` |
 | `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed` |
@@ -384,7 +389,9 @@ reduced), `exit` and `signal` of the process, the task's `reason`, `limit`
 and `message`, the `codes` of its errors and notices, `failure` when the daemon saw the session
 fail (`unsafe`, with the `problem`; `spawn`, `protocol`, `deadline`, `cancelled`, `no end`,
 `inconsistent`), `tokens` (its usage events added up, with how much of it was `estimated`),
-`accounting` (`complete` or `incomplete`), `findings`, the `report`, `evidence` (the log's `path`,
+`accounting` (`complete` or `incomplete`), `findings`, for a rule with an MCP file `mcp` (the MCP
+`calls` of the task, those the limit refused, `limited`, the other errors, `failed`, and the
+`servers` called; never their arguments), the `report`, `evidence` (the log's `path`,
 what the task `declared` when it closed it, its `hash`, `entries` and `failure`, and what the
 verifier found, `verified`), and the end of the task's `stderr`.
 

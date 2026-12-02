@@ -39,7 +39,11 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
   const written: OutputRecord[] = [];
   const started: {
     batch: Batch;
-    end: (tokens?: number, accounting?: 'complete' | 'incomplete') => void;
+    end: (
+      tokens?: number,
+      accounting?: 'complete' | 'incomplete',
+      mcp?: SessionRecord['mcp'],
+    ) => void;
     cancelled: boolean;
   }[] = [];
   const supervisor = new Supervisor({
@@ -54,11 +58,12 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
       });
       const entry = {
         batch,
-        end: (_?: number, __?: 'complete' | 'incomplete') => {},
+        end: (_?: number, __?: 'complete' | 'incomplete', ___?: SessionRecord['mcp']) => {},
         cancelled: false,
       };
-      entry.end = (tokens = 0, accounting = 'complete') =>
+      entry.end = (tokens = 0, accounting = 'complete', mcp = undefined) =>
         finish({
+          ...(mcp === undefined ? {} : { mcp }),
           v: 1,
           type: 'session',
           id: `s${started.length}`,
@@ -158,6 +163,26 @@ describe('Supervisor', () => {
     expect(h.written.filter((record) => record.type === 'budget.exceeded')).toHaveLength(1);
     // Settled at what it spent, the first session leaves room for the next.
     h.started[0]?.end(100);
+    await h.settle();
+    expect(h.started).toHaveLength(2);
+  });
+
+  test('holds a session the hourly MCP calls cannot reserve, and settles at the calls that left', async () => {
+    const mcp = { path: '/m.json', sha256: '', variables: [], maxCalls: 50 };
+    const h = harness(
+      config([rule({ mcp })], {
+        concurrency: 5,
+        budget: { sessionsPerHour: 100, tokensPerHour: 1_000_000, mcpCallsPerHour: 60 },
+      }),
+    );
+    h.supervisor.event(line({ data: 1 }));
+    h.supervisor.event(line({ data: 2 }));
+    expect(h.started).toHaveLength(1);
+    expect(h.written.find((record) => record.type === 'budget.exceeded')).toMatchObject({
+      mcpCalls: 50,
+    });
+    // Eleven calls, one refused by the limit: ten left, which leave room for fifty more.
+    h.started[0]?.end(100, 'complete', { calls: 11, failed: 0, limited: 1, servers: ['records'] });
     await h.settle();
     expect(h.started).toHaveLength(2);
   });
@@ -292,6 +317,30 @@ describe('Supervisor', () => {
 });
 
 describe('HourlyBudget', () => {
+  test('with MCP calls limited, holds a session only when the calls its rule may make fit, and settles at those made', () => {
+    let now = 0;
+    const budget = new HourlyBudget(
+      { sessionsPerHour: 10, tokensPerHour: 1_000, mcpCallsPerHour: 60 },
+      () => now,
+    );
+    const first = budget.reserve(100, 50);
+    expect(first).not.toBeNull();
+    expect(budget.usage()).toEqual({ sessions: 1, tokens: 100, mcpCalls: 50 });
+    // Fifty reserved leave ten: a rule that may make twenty waits.
+    expect(budget.reserve(100, 20)).toBeNull();
+    first?.(80, 12);
+    expect(budget.usage()).toEqual({ sessions: 1, tokens: 80, mcpCalls: 12 });
+    expect(budget.reserve(100, 20)).not.toBeNull();
+    // An hour after they were spent, they leave the budget.
+    now = 3_600_001;
+    expect(budget.usage()).toMatchObject({ mcpCalls: 20 });
+  });
+
+  test('counts no MCP calls, and says none, when it does not limit them', () => {
+    const budget = new HourlyBudget({ sessionsPerHour: 10, tokensPerHour: 1_000 });
+    expect(budget.reserve(100, 5_000)).not.toBeNull();
+    expect(budget.usage()).toEqual({ sessions: 1, tokens: 100 });
+  });
   test("counts a session's tokens for an hour from when they were spent, its end", () => {
     let now = 0;
     const budget = new HourlyBudget({ sessionsPerHour: 10, tokensPerHour: 1_000_000 }, () => now);

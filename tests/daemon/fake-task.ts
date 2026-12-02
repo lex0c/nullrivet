@@ -87,6 +87,44 @@ switch (scenario) {
     emit({ type: 'agent:end', reason: 'budget', limit: 'steps', message: 'stopped' });
     process.exit(3);
     break;
+  case 'mcp': {
+    emit({ type: 'agent:start' });
+    const call = (id: string, server: string, content: string, isError: boolean) => {
+      emit({ type: 'tool:start', id, name: `mcp__${server}__lookup`, args: { q: 'x' }, step: 1 });
+      emit({
+        type: 'tool:end',
+        id,
+        name: `mcp__${server}__lookup`,
+        content,
+        isError,
+        meta: { mcp: { server, tool: 'lookup' } },
+      });
+    };
+    call('m1', 'records', 'found', false);
+    call(
+      'm2',
+      'records',
+      'error [mcp.http]: mcp__records__lookup failed: the server answered HTTP 500',
+      true,
+    );
+    call('m3', 'tickets', 'found', false);
+    call('m4', 'tickets', 'error [mcp.limit]: mcp__tickets__lookup was not executed', true);
+    emit({ type: 'text:delta', text: 'looked up' });
+    emit({ type: 'agent:end', reason: 'done' });
+    break;
+  }
+  case 'mcp-without-server':
+    emit({ type: 'agent:start' });
+    emit({
+      type: 'tool:end',
+      id: 'm1',
+      name: 'mcp__records__lookup',
+      content: 'found',
+      isError: false,
+      meta: { mcp: { tool: 'lookup' } },
+    });
+    emit({ type: 'agent:end', reason: 'done' });
+    break;
   case 'inconsistent':
     emit({ type: 'usage', input: 10, output: 5, cacheRead: 0, cacheWrite: 0 });
     emit({ type: 'agent:end', reason: 'done' });
