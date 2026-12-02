@@ -142,7 +142,9 @@ what was approved.
 nullrivet speaks the protocol revisions that open with an `initialize` handshake: it asks for
 `2025-11-25` and accepts `2025-06-18`, whose handshake and tool calls are the same. A server that
 answers with another revision is refused. The client declares no capabilities; every request a
-server sends but `ping` is answered as an unknown method, and its notifications are dropped.
+server sends but `ping` is answered as an unknown method, and its notifications are dropped. The
+handshake and the listing of the tools, all its pages, take 30 s at most in all, when the session
+starts and whenever a new session of a server is opened.
 
 **stdio.** The program starts in the directory of the MCP file, never in the session's, which may be
 a repository that is not trusted: interpreters load code from the current directory. Its environment
@@ -152,9 +154,10 @@ server. It runs in a process group of its own, which nullrivet kills when it exi
 included. One JSON-RPC message per line, of 4 MiB at most; anything else on its stdout, or a longer
 line, breaks the protocol and the server is stopped. Its stderr is kept, up to 64 KiB, and shown to
 the operator only when it fails to start. At the end of the session its stdin is closed, then the
-group gets SIGTERM after 2 s and SIGKILL after 2 more. A server that exits is not started again.
-What is sent waits for the server to read it: a call given up before it is written is taken back and
-never reaches the server, and a server that leaves more than 4 MiB unread is stopped.
+group gets SIGTERM after 2 s and SIGKILL after 2 more, and the session ends once every process of
+the group is gone; a process that outlives SIGKILL is named in a warning. A server that exits is not
+started again. What is sent waits for the server to read it: a call given up before it is written is
+taken back and never reaches the server, and a server that leaves more than 4 MiB unread is stopped.
 
 **Streamable HTTP.** Each message is POSTed to the URL, through the proxy of the environment as the
 providers' requests are. A response comes as one JSON object or in a stream of server-sent events,
@@ -180,11 +183,12 @@ of 256 KiB at most, which the server validates. A server runs four calls at once
 for a slot, and the time limit of a call starts once it is sent.
 
 The result is text: the text blocks of the server's answer; an image, audio or binary resource as a
-line that names it; a resource's text after its URI; the structured content as JSON when there is
-no text. A result over 32 KiB is reduced to its first and last lines (or bytes, for very long
-lines), and saved whole to a file
-named in it, as `bash` does ([TOOLS.md](TOOLS.md#saved-output)). The `tool:end` event carries
-`meta.mcp`, with the server and the tool's name on it.
+line that names it; a resource's text after its URI; the structured content as JSON when there is no
+text, the credentials of the file taken out of it before it is serialized, or a line that names it
+when it nests more than 64 levels. A result over 32 KiB is reduced to its first and last lines (or
+bytes, for very long lines), and saved whole to a file named in it, as `bash` does
+([TOOLS.md](TOOLS.md#saved-output)). The `tool:end` event carries `meta.mcp`, with the server and
+the tool's name on it.
 
 | Code | Meaning | May the server have acted? |
 |---|---|---|

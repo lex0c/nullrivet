@@ -307,6 +307,35 @@ describe('the tool', () => {
     expect(failed.content).not.toContain(SECRET);
   });
 
+  test('structured content is redacted before it is serialized, and bounded in depth', async () => {
+    const quoted = 'pass"word\\with-escapes';
+    const [tool] = createMcpTools({
+      server: server(),
+      client: new McpClient(
+        'web',
+        transportOf(() => ({
+          result: { content: [], structuredContent: { login: { password: quoted } } },
+        })),
+        { connectTimeoutMs: 1_000 },
+      ),
+      definitions: new Map([['search', DEFINITION]]),
+      secrets: [{ value: quoted, what: 'the value of DB_PASSWORD' }],
+    });
+    const redacted = await run(tool as Tool);
+    expect(redacted.content).toBe('{"login":{"password":"[removed: the value of DB_PASSWORD]"}}');
+    const depth = 100_000;
+    const deep = await run(
+      answering({
+        content: [],
+        structuredContent: JSON.parse(`${'['.repeat(depth)}${']'.repeat(depth)}`),
+      }),
+    );
+    expect(deep).toMatchObject({
+      isError: false,
+      content: '[structured content omitted: nested deeper than 64 levels]',
+    });
+  });
+
   test('a large result is reduced and saved whole to a file', async () => {
     const lines = Array.from({ length: 3000 }, (_, i) => `row ${i} ${'y'.repeat(30)}`).join('\n');
     const result = await run(answering({ content: [{ type: 'text', text: lines }] }));

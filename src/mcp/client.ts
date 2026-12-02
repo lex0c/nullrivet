@@ -265,12 +265,25 @@ export class McpClient {
     private readonly options: McpClientOptions,
   ) {}
 
-  // The handshake, then the whole list of the server's tools.
+  // The handshake, then the whole list of the server's tools, within connectTimeoutMs in all: each
+  // request has that limit too, and a listing of many pages would add them up.
   async connect(signal?: AbortSignal): Promise<Connection> {
-    const base = {
-      timeoutMs: this.options.connectTimeoutMs,
-      ...(signal === undefined ? {} : { signal }),
-    };
+    const limit = AbortSignal.timeout(this.options.connectTimeoutMs);
+    try {
+      return await this.open(signal === undefined ? limit : AbortSignal.any([signal, limit]));
+    } catch (error) {
+      if (limit.aborted && signal?.aborted !== true) {
+        throw new McpRequestError(
+          'timeout',
+          `the handshake and the listing of the tools took more than ${Math.round(this.options.connectTimeoutMs / 1000)} s`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  private async open(signal: AbortSignal): Promise<Connection> {
+    const base = { timeoutMs: this.options.connectTimeoutMs, signal };
     const initialized = resultOf(
       await this.transport.request('initialize', HANDSHAKE_REQUEST, {
         ...base,

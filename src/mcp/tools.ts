@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { headTailSummary } from '../context/output-reduction.ts';
 import { stableStringify } from '../providers/canonical-json.ts';
 import type { ProviderToolInputSchema } from '../providers/types.ts';
-import { redactExact, type Secret, secretIn } from '../sandbox/redaction.ts';
+import { redactExact, redactValue, type Secret, secretIn } from '../sandbox/redaction.ts';
 import { InvalidArgumentError } from '../tools/args.ts';
 import { finishOutput, outputFiles } from '../tools/output-files.ts';
 import { type Tool, type ToolResult, toolError } from '../tools/types.ts';
@@ -23,6 +23,9 @@ const MODEL_OUTPUT_BYTES = 32 * 1024;
 const CALLS_PER_SERVER = 4;
 // Values of a server named in a marker of omitted content.
 const MARKER_VALUE_CHARS = 200;
+// The levels of structured content shown; one nested deeper is named instead, since walking it
+// to redact and serialize it could overflow the stack.
+const MAX_STRUCTURED_DEPTH = 64;
 
 // The SHA-256 of what the model would receive of a tool from its server, which the operator
 // approves: its name, its description and its whole input schema, keys sorted.
@@ -189,14 +192,25 @@ const blockText = (block: unknown): string => {
   }
 };
 
+// Whether a value nests objects and arrays deeper than `max` levels, walking no further.
+const deeperThan = (value: unknown, max: number, depth = 0): boolean => {
+  if (typeof value !== 'object' || value === null) return false;
+  if (depth >= max) return true;
+  return Object.values(value).some((item) => deeperThan(item, max, depth + 1));
+};
+
 // The text of a tools/call result: its content blocks, or its structured content when it has no
-// text.
-const resultText = (result: Record<string, unknown>): string => {
+// text, with the credentials of the file taken out of it before it is serialized.
+const resultText = (result: Record<string, unknown>, secrets: readonly Secret[]): string => {
   const blocks = Array.isArray(result.content) ? result.content : [];
   const text = blocks.map(blockText).join('\n');
   if (text.trim() !== '') return text;
-  if (result.structuredContent !== undefined) return JSON.stringify(result.structuredContent);
-  return '[no content]';
+  const structured = result.structuredContent;
+  if (structured === undefined) return '[no content]';
+  if (deeperThan(structured, MAX_STRUCTURED_DEPTH)) {
+    return `[structured content omitted: nested deeper than ${MAX_STRUCTURED_DEPTH} levels]`;
+  }
+  return JSON.stringify(redactValue(structured, secrets));
 };
 
 const seconds = (ms: number): string => `${Math.round(ms / 1000)} s`;
@@ -310,7 +324,7 @@ export const createMcpTools = (options: McpToolsOptions): Tool[] => {
             );
           }
           const result = response.result ?? {};
-          const text = redact(resultText(result));
+          const text = redact(resultText(result, secrets));
           const spool = outputFiles.spool('mcp', MODEL_OUTPUT_BYTES);
           spool.push(Buffer.from(text, 'utf8'));
           const summary = headTailSummary(text, {

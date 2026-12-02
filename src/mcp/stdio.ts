@@ -64,6 +64,9 @@ export class StdioTransport implements McpTransport {
   private exited = false;
   private readonly exit: Promise<void>;
   private untrack: () => void = () => undefined;
+  // Settles once the processes left in the group after the server exited are gone: true, or false
+  // when some outlived SIGKILL.
+  private groupEmptied: Promise<boolean> = Promise.resolve(true);
 
   private constructor(private readonly child: ChildProcess) {
     if (child.pid !== undefined) this.untrack = trackProcessGroup(child.pid);
@@ -78,8 +81,9 @@ export class StdioTransport implements McpTransport {
       const pid = child.pid;
       if (pid !== undefined) {
         signalGroup(pid, 'SIGKILL');
-        void waitForGroupExit(pid, KILL_GRACE_MS).then((emptied) => {
+        this.groupEmptied = waitForGroupExit(pid, KILL_GRACE_MS).then((emptied) => {
           if (emptied) this.untrack();
+          return emptied;
         });
       }
       const reason =
@@ -200,10 +204,17 @@ export class StdioTransport implements McpTransport {
   }
 
   // Closes stdin, which asks the server to exit; then the group is sent SIGTERM, and SIGKILL, each
-  // after a grace period.
+  // after a grace period. Done once the server and every process it left in its group are gone.
   async close(): Promise<void> {
     this.closing = true;
     this.lose('the server was closed');
+    await this.stopServer();
+    if (!(await this.groupEmptied)) {
+      throw new Error(`processes of its group ${this.child.pid} outlived SIGKILL`);
+    }
+  }
+
+  private async stopServer(): Promise<void> {
     if (this.exited) return;
     this.child.stdin?.end();
     if (await this.exitedWithin(KILL_GRACE_MS)) return;

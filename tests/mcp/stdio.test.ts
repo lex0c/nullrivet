@@ -285,7 +285,34 @@ describe('a server that stops reading its input', () => {
   });
 });
 
+describe('the time of a connection', () => {
+  test('counts the handshake and every page of the listing together', async () => {
+    const tool = (name: string) => ({ name, inputSchema: { type: 'object' } });
+    const transport = start({
+      pages: Array.from({ length: 6 }, (_, i) => [tool(`t${i}`)]),
+      listDelayMs: 300,
+    });
+    const client = new McpClient('fake', transport, { connectTimeoutMs: 1_000 });
+    const startedAt = Date.now();
+    const failed = await failureOf(client.connect());
+    expect(failed).toMatchObject({
+      failure: 'timeout',
+      message: 'the handshake and the listing of the tools took more than 1 s',
+    });
+    expect(Date.now() - startedAt).toBeLessThan(1_500);
+  });
+});
+
 describe('close', () => {
+  test('is done once every process the server left in its group is gone', async () => {
+    const transport = start({ spawnChild: true });
+    await clientOf(transport).connect();
+    const child = Number(/child (\d+)/.exec(transport.diagnostics())?.[1]);
+    expect(alive(child)).toBe(true);
+    await transport.close();
+    expect(alive(child)).toBe(false);
+  });
+
   test('a server exits when its stdin closes', async () => {
     const transport = start();
     await clientOf(transport).connect();

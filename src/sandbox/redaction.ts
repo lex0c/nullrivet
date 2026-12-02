@@ -38,6 +38,21 @@ export const hostSecrets = (env: Record<string, string | undefined>): Secret[] =
 
 const marker = (what: string): string => `[removed: ${what}]`;
 
+// `value` with every secret taken out of each of its texts, the keys of its objects included,
+// before it is serialized: a JSON escape would hide a secret holding a quote or a backslash. The
+// caller bounds its depth.
+export const redactValue = (value: unknown, secrets: readonly Secret[]): unknown => {
+  if (typeof value === 'string') return redactExact(value, secrets);
+  if (Array.isArray(value)) return value.map((item) => redactValue(item, secrets));
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      redactExact(key, secrets),
+      redactValue(item, secrets),
+    ]),
+  );
+};
+
 // The first secret whose value `text` holds, of those redactExact would remove.
 export const secretIn = (text: string, secrets: readonly Secret[]): Secret | null =>
   secrets.find(({ value }) => value.length >= MIN_SECRET_CHARS && text.includes(value)) ?? null;

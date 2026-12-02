@@ -24,6 +24,10 @@ interface Scenario {
   deep?: number;
   // Never answers the handshake.
   silent?: boolean;
+  // How long each page of the listing takes.
+  listDelayMs?: number;
+  // Starts a process in its own group that outlives it, and writes its pid to stderr.
+  spawnChild?: boolean;
 }
 
 const scenario: Scenario = JSON.parse(process.env.FAKE_MCP ?? '{}');
@@ -41,6 +45,12 @@ const log = (text: string): void => {
 };
 
 log(`pid ${process.pid}`);
+if (scenario.spawnChild === true) {
+  const child = Bun.spawn([process.execPath, '-e', 'setInterval(() => {}, 1000)'], {
+    stdio: ['ignore', 'ignore', 'ignore'],
+  });
+  log(`child ${child.pid}`);
+}
 if (scenario.pidFile !== undefined) writeFileSync(scenario.pidFile, String(process.pid));
 if (scenario.garbage !== undefined) writeSync(1, `${scenario.garbage}\n`);
 if (scenario.exitAtStart === true) {
@@ -161,6 +171,7 @@ const handle = async (message: Record<string, unknown>): Promise<void> => {
       });
       return;
     case 'tools/list': {
+      if (scenario.listDelayMs !== undefined) await Bun.sleep(scenario.listDelayMs);
       const pages = scenario.pages ?? [[ECHO_TOOL]];
       const cursor = typeof params.cursor === 'string' ? params.cursor : undefined;
       const index = cursor === undefined ? 0 : Number(cursor.slice(1));

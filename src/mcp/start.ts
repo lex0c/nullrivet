@@ -1,7 +1,7 @@
 import type { McpServerFacts } from '../agent/system-prompt.ts';
 import { errorMessage } from '../errors.ts';
 import { displayOrigin } from '../providers/http-stream.ts';
-import { redactExact, type Secret } from '../sandbox/redaction.ts';
+import { redactExact, redactValue, type Secret } from '../sandbox/redaction.ts';
 import type { Tool, ToolEffect } from '../tools/types.ts';
 import {
   type Connection,
@@ -274,20 +274,6 @@ const visible = (text: string): string =>
     (char) => `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}`,
   );
 
-// A value with the credentials of the file taken out of each of its texts, keys included, before
-// it is serialized: JSON escapes would hide a credential holding a quote or a backslash.
-const redactedValue = (value: unknown, secrets: readonly Secret[]): unknown => {
-  if (typeof value === 'string') return redactExact(value, secrets);
-  if (Array.isArray(value)) return value.map((item) => redactedValue(item, secrets));
-  if (typeof value !== 'object' || value === null) return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [
-      redactExact(key, secrets),
-      redactedValue(item, secrets),
-    ]),
-  );
-};
-
 const indent = (text: string, prefix: string): string =>
   text
     .split('\n')
@@ -347,11 +333,7 @@ export const listMcpTools = async (
       if (definition.description !== undefined) {
         lines.push(`    description:\n${indent(shown(definition.description), '      ')}`);
       }
-      const schema = JSON.stringify(
-        redactedValue(definition.inputSchema ?? null, secrets),
-        null,
-        2,
-      );
+      const schema = JSON.stringify(redactValue(definition.inputSchema ?? null, secrets), null, 2);
       lines.push(`    inputSchema:\n${indent(visible(schema), '      ')}`);
     }
     const listed = new Set(connection.tools.map((tool) => tool.name));
