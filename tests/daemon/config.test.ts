@@ -18,6 +18,10 @@ import {
   mcpChanged,
 } from '../../src/daemon/config.ts';
 import { inertText } from '../../src/daemon/notifications.ts';
+import { sandboxHost } from '../../src/sandbox/bwrap.ts';
+import { sandboxTestsRun } from '../helpers/sandbox.ts';
+
+const CONFIG_MODULE = join(import.meta.dir, '../../src/daemon/config.ts');
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-daemon-config-')));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -220,11 +224,39 @@ describe.if(process.platform === 'linux')('loadConfig', () => {
     expect(twice.ok ? 'accepted' : twice.error).toContain('has more than one link');
   });
 
-  test('refuses a working directory whose exposed directory has a mount point below it', async () => {
-    // /dev holds /dev/pts, a mount point of every Linux system.
-    const loaded = await loadConfig(setUp(valid([rule({ cwd: '/dev' })])).path);
-    expect(loaded.ok ? 'accepted' : loaded.error).toContain('has a mount point below it');
-  });
+  // The configuration is read in a mount namespace of its own, where a tmpfs is mounted below the
+  // project: no directory a sandbox may expose has a mount below it on every system.
+  test.if(sandboxTestsRun)(
+    'refuses a working directory whose exposed directory has a mount point below it',
+    () => {
+      const { project, path } = setUp(valid());
+      const mounted = join(project, 'mounted');
+      mkdirSync(mounted);
+      const bwrap = sandboxHost();
+      if (typeof bwrap === 'string') throw new Error(bwrap);
+      const read = Bun.spawnSync(
+        [
+          bwrap.bwrap,
+          '--unshare-user',
+          '--dev-bind',
+          '/',
+          '/',
+          '--tmpfs',
+          mounted,
+          process.execPath,
+          '-e',
+          `const { loadConfig } = await import(${JSON.stringify(CONFIG_MODULE)});
+           const loaded = await loadConfig(process.env.CONFIG_PATH);
+           console.log(loaded.ok ? 'accepted' : loaded.error);`,
+        ],
+        { env: { ...process.env, CONFIG_PATH: path }, stderr: 'pipe' },
+      );
+      expect(read.stderr.toString()).toBe('');
+      expect(read.stdout.toString()).toContain(
+        `the directory its sandbox exposes, ${project}, has a mount point below it, ${mounted}`,
+      );
+    },
+  );
 
   test('checks the directory its sandbox exposes, the repository around the working directory', async () => {
     // The rule works in src/ of a repository whose root holds the configuration and the records:

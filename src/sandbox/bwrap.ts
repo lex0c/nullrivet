@@ -150,11 +150,21 @@ const accountHome = (): string | undefined => {
   }
 };
 
+// Where the sandbox has its own in place of the host's: files generated in /etc, a new /proc, a
+// minimal /dev, and no /sys. The project is bound after them, so a project at one of them would
+// put the host's back: every account and the hosts file, the host's processes, its devices or its
+// network interfaces.
+const OWN_DIRECTORIES = ['/etc', '/proc', '/dev', '/sys'];
+// The host's pseudo-filesystems, no part of which is a project: inside /dev, /dev/shm holds the
+// shared memory of the user's processes.
+const HOST_FILESYSTEMS = ['/proc', '/dev', '/sys'];
+
 // The directory the sandbox exposes: the nearest ancestor of the working directory with a .git
 // entry, or the working directory itself, with symbolic links resolved. A .git that is a file
 // (a worktree or a submodule) is not followed: a repository could point it anywhere. The root
-// is refused when it is the home directory or above it, or when it contains a directory of
-// sockets and session files: binding it would expose them.
+// is refused when it is the home directory or above it, when it contains a directory of sockets
+// and session files, which binding it would expose, or a directory where the sandbox has its own,
+// and when it lies in one of the host's pseudo-filesystems or in the sandbox's hosts directory.
 export const sandboxProject = async (
   cwd: string,
   env: Env,
@@ -190,15 +200,25 @@ export const sandboxProject = async (
   const agent = env.SSH_AUTH_SOCK === undefined ? undefined : dirname(env.SSH_AUTH_SOCK);
   const sensitive = [
     '/tmp',
+    '/var/tmp',
     '/run',
     '/var/run',
     '/var/run/docker.sock',
     env.XDG_RUNTIME_DIR,
     agent,
+    ...OWN_DIRECTORIES,
   ];
   for (const path of sensitive) {
     const resolved = await realpathOrNull(path);
     if (resolved !== null && isWithinDirectory(root, resolved)) return refuse(resolved);
+  }
+  for (const path of [...HOST_FILESYSTEMS, HOSTS_DIRECTORY]) {
+    const resolved = await realpathOrNull(path);
+    if (resolved !== null && isWithinDirectory(resolved, root)) {
+      return {
+        error: `the sandbox cannot expose ${root}: it is inside ${resolved}, where the sandbox has its own. Start nullrivet in a directory that is not, such as the project's own.`,
+      };
+    }
   }
   return { root, cwd: real, home };
 };

@@ -88,6 +88,16 @@ describe('the engagement file', () => {
       'scope.allow[1].cidr: "2001:db8::1/64" has bits set past its prefix; the network is 2001:db8::/64',
     );
     expect(error(withAllow({ cidr: 24 }))).toContain('must be a string');
+    // A connection to an IPv4-mapped address leaves as IPv4, which a rule of IPv6 never holds.
+    expect(error({ scope: { deny: [{ cidr: '::ffff:203.0.113.5/128' }] } })).toBe(
+      'scope.deny[0].cidr: "::ffff:203.0.113.5/128" is an IPv4 network written as IPv6, which no rule of IPv6 holds; write it as 203.0.113.5/32',
+    );
+    expect(error(withAllow({ cidr: '::ffff:203.0.113.0/120' }))).toBe(
+      'scope.allow[1].cidr: "::ffff:203.0.113.0/120" is an IPv4 network written as IPv6, which no rule of IPv6 holds; write it as 203.0.113.0/24',
+    );
+    expect(
+      parsed({ scope: { deny: [{ cidr: '::/0' }, { cidr: '::ffff:0:0:0/96' }] } }).deny,
+    ).toHaveLength(2);
     expect(error(withAllow({ cidr: '10.0.0.0/8', host: 'a.example' }))).toBe(
       'scope.allow[1]: must have either "cidr" or "host"',
     );

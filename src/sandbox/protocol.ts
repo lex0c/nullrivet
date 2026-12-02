@@ -29,6 +29,10 @@ export const MAX_META_BYTES = 64 * 1024;
 export const MAX_TOUCHED_PATHS = 64;
 const MAX_PATH_CHARS = 4096;
 const MAX_ERROR_CHARS = 4096;
+// Marks that only tools running on the host put in a result's meta, and that later layers count
+// and show as the runtime's: the server and charge of an MCP call, a finding report_finding
+// recorded. No tool of the sandbox sets them.
+const HOST_MARKS = ['mcp', 'finding'];
 
 export type HostToWorker =
   | {
@@ -70,13 +74,14 @@ export const environmentProblem = (variables: Record<string, unknown>): string |
   return null;
 };
 
-// Background jobs run in the worker, which sends each fact as it happens: a job started, became
-// ready or ended (with a sequence number), or was shown to the model by a tool.
+// Background jobs run in the worker, which sends each fact as it happens: a job started, with the
+// id of the call that started it, became ready or ended (with a sequence number), or was shown to
+// the model by a tool.
 export type WorkerToHost =
   | { type: 'worker.ready'; protocol: number; tools: string[] }
   | { type: 'tool.result'; id: string; result: ToolResult }
   | { type: 'worker.error'; message: string }
-  | { type: 'job.started'; jobId: string; callId?: string }
+  | { type: 'job.started'; jobId: string; callId: string }
   | { type: 'job.event'; seq: number; event: JobEvent }
   | { type: 'job.shown'; jobId: string }
   // How many jobs still run after a jobs.stop: none, unless one did not end in the time allowed.
@@ -154,6 +159,8 @@ const readResult = (value: unknown): ToolResult | string => {
       return 'the result meta is too large';
     }
     if (!allFinite(meta)) return 'the result meta holds a number too large for JSON';
+    const mark = HOST_MARKS.find((key) => Object.hasOwn(meta, key));
+    if (mark !== undefined) return `the result meta holds ${mark}, which only the host sets`;
   }
   if (touchedPaths !== undefined) {
     if (!Array.isArray(touchedPaths) || touchedPaths.length > MAX_TOUCHED_PATHS) {
@@ -447,17 +454,18 @@ export const parseWorkerMessage = (line: string): Parsed<WorkerToHost> => {
     case 'job.started':
     case 'job.shown': {
       const { jobId, callId } = value;
+      const started = value.type === 'job.started';
       if (
-        !hasExactKeys(value, ['type', 'jobId'], value.type === 'job.started' ? ['callId'] : []) ||
+        !hasExactKeys(value, started ? ['type', 'jobId', 'callId'] : ['type', 'jobId']) ||
         typeof jobId !== 'string' ||
         !JOB_ID_PATTERN.test(jobId) ||
-        (callId !== undefined && (typeof callId !== 'string' || !CALL_ID_PATTERN.test(callId)))
+        (started && (typeof callId !== 'string' || !CALL_ID_PATTERN.test(callId)))
       ) {
         return { ok: false, reason: `a malformed ${value.type} message` };
       }
-      return value.type === 'job.started' && callId !== undefined
+      return started
         ? { ok: true, message: { type: 'job.started', jobId, callId: callId as string } }
-        : { ok: true, message: { type: value.type, jobId } };
+        : { ok: true, message: { type: 'job.shown', jobId } };
     }
     case 'jobs.stopped': {
       const { running } = value;

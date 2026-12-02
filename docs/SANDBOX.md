@@ -136,7 +136,7 @@ type WorkerToHost =
   | { type: 'worker.ready'; protocol: 3; tools: string[] }
   | { type: 'tool.result'; id: string; result: ToolResult }
   | { type: 'worker.error'; message: string }
-  | { type: 'job.started'; jobId: string; callId?: string }
+  | { type: 'job.started'; jobId: string; callId: string }
   | { type: 'job.event'; seq: number; event: JobEvent }
   | { type: 'job.shown'; jobId: string }
   | { type: 'jobs.stopped'; running: number };
@@ -146,11 +146,12 @@ type WorkerToHost =
   one `tool.result`.
 - **Untrusted input.** The worker executes commands the model chose, so everything it sends is data
   to validate. Each message is checked against its type, with no field missing or added, and a
-  result is bounded: `meta` up to 64 KiB, at most 64 touched paths, each absolute, normalized and
-  without NUL. The worker holds its own results to these bounds before sending them. A line over
-  8 MiB, a malformed message, a result for an unknown or already answered id, a message of an
-  unknown type or a `worker.error` stops the sandbox. A call to a tool the worker does not run is
-  refused on the host without stopping it.
+  result is bounded: `meta` up to 64 KiB, without the marks only the host's tools set (`mcp` and
+  `finding`, which later layers count and show as the runtime's), at most 64 touched paths, each
+  absolute, normalized and without NUL. The worker holds its own results to these bounds before
+  sending them. A line over 8 MiB, a malformed message, a result for an unknown or already answered
+  id, a message of an unknown type or a `worker.error` stops the sandbox. A call to a tool the
+  worker does not run is refused on the host without stopping it.
 - **Readiness.** The host sends nothing before `worker.ready`, whose tool list must match what the
   profile allows, within 10 s of the start (30 s for a guest, which boots first).
 - **Environment.** `worker.environment`, sent once the worker is ready and again after a
@@ -169,11 +170,14 @@ type WorkerToHost =
   5 s for it to exit, past which the close fails saying its processes may still run, and nothing
   that needs them ended, such as applying a workspace's changes, goes on.
 - **Background jobs.** The worker sends each fact of a job as it happens, on the same descriptor as
-  the results: `job.started` before the result of the call that started the job, `job.event` when a
-  job becomes ready or ends, and `job.shown` when `bash_jobs` or `bash_kill` showed a job to the
-  model. Event numbers start at 1 and follow each other; a job id carries the registry's prefix and
-  a number above the previous job's. A second ready or end, an event of a job that did not start,
-  or a start while 8 jobs run stops the sandbox.
+  the results: `job.started` before the result of the call that started the job, naming it,
+  `job.event` when a job becomes ready or ends, and `job.shown` when `bash_jobs` or `bash_kill`
+  showed a job to the model. Event numbers start at 1 and follow each other; a job id carries the
+  registry's prefix and a number above the previous job's. A start that does not name a
+  `bash_background` call under way, or names one that started a job already, a second ready or
+  end, an event of a job that did not start, or a start while 8 jobs run stops the sandbox: a
+  worker could otherwise start jobs without end, each a note for the model and an entry of the
+  evidence log.
 - **Disconnection.** If the worker exits or its pipe closes, the pending calls fail with the reason,
   the jobs are reported as lost, and the session stops using tools: a session whose boundary failed
   does not continue on another one. The same holds after a protocol violation. Each later call is
@@ -238,10 +242,14 @@ notes go out with the next prompt.
 
 The project root is the nearest ancestor of the working directory with a `.git` entry, or the
 working directory itself, with symbolic links resolved. It is refused when it is `/`, the home
-directory or one of its ancestors, or when it contains `/tmp`, `/run`, `$XDG_RUNTIME_DIR`, the
-directory of `SSH_AUTH_SOCK` or the Docker socket: a project inside `/tmp` is accepted, `/tmp`
-itself is not. A `.git` that is a file, as in a worktree or a submodule, is not followed, because a
-repository could point it anywhere; git inside the sandbox then cannot find the repository.
+directory or one of its ancestors, or when it contains `/tmp`, `/var/tmp`, `/run`,
+`$XDG_RUNTIME_DIR`, the directory of `SSH_AUTH_SOCK` or the Docker socket: a project inside `/tmp`
+is accepted, `/tmp` itself is not. It is refused too when it contains `/etc`, `/proc`, `/dev` or
+`/sys`, where the sandbox has its own, or lies inside `/proc`, `/dev`, `/sys` or `/etc/nullrivet`:
+the project is bound after them, and would put the host's back, every account and the hosts file,
+the host's processes, its devices and the shared memory of `/dev/shm`, or its network interfaces.
+A `.git` that is a file, as in a worktree or a submodule, is not followed, because a repository
+could point it anywhere; git inside the sandbox then cannot find the repository.
 
 The environment is built from nothing: a fixed `PATH` of system directories, since a relative entry
 of the host's would run a program planted in the project, then `HOME`, `TMPDIR`, `USER`, `LOGNAME`,
@@ -352,9 +360,10 @@ change it.
   with no `..` and staying under `/usr` once resolved on the host. It is resolved over the tree the
   project would have, following every link on the way, up to 40, and only its last part may be
   absent or other than a directory: past an absent part, whatever is made there later would decide
-  where it leads. One check takes at most a million lookups, a path of the project costing one per
-  component opened, each read once, and a target under `/usr` one per component it resolves; past
-  them, a link is refused. Links are created last, each checked again over the project as it then
+  where it leads. One check takes at most a million steps: a path of the project costs one per
+  component opened, each read once, a target under `/usr` one per component it resolves, each part
+  of a target one, `.` and `..` included, and what is left of a path one per part at each link it
+  is carried past; past them, a link is refused. Links are created last, each checked again over the project as it then
   is, after the links it leads through; one that leads through a link refused is refused too.
 - **Resolution.** Every target path is resolved from a descriptor of the project directory, one
   component at a time, beneath it, without following a symbolic link or crossing a mount (`openat2`
@@ -420,7 +429,11 @@ each run, and it is a usage error without the `workspace` profile.
   did not finish shows its size only, marked as not compared. Files that run or steer an agent
   without being invoked (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.claude/` and `.cursor/`
   settings, `.envrc`, CI workflows, editor tasks, development containers, git hook directories) are
-  marked, listed even inside a new directory. So are the `config` and the `hooks/` of a git
+  marked, listed even inside a new directory. A link at one of those places is marked too, with its
+  target; at the project's root, as `.claude -> tools/agent`, whether the sandbox made it or the
+  project has it, what it leads to is marked as what the place marks
+  (`tools/agent/settings.json`, through the link `.claude`), taken by the target's text without
+  following other links. So are the `config` and the `hooks/` of a git
   repository anywhere in the project: git takes a directory for one when it holds a `HEAD`,
   `objects` and `refs`, or when another's `commondir` names it, and runs commands its configuration
   names, wherever the user runs git in it. The mark goes on a `config` or a `hooks/` entry whose
@@ -769,7 +782,9 @@ the targets, with or without `--vm`.
 - The file is validated whole before anything starts, and an error names the item that failed, as
   `scope.allow[2].ports[0]: must be an integer from 1 to 65535`. Refused: an unknown field at any
   level; a key repeated in one object; a list given as `null`; an address or network that does not
-  parse, or a network whose address has bits set past its prefix (`203.0.113.7/28`); an entry with
+  parse, or a network whose address has bits set past its prefix (`203.0.113.7/28`); an IPv4
+  network written as IPv6 (`::ffff:203.0.113.5`), whose connections leave as IPv4, which no rule of
+  IPv6 holds, allowed or denied; an entry with
   both `cidr` and `host`, or neither; a host name that is not one, or an address given as one, a
   name whose last label is a number included, as `10` or `0x7f.1`; ports out of 1 to 65535 or an
   empty list (left out, every port); a time without its offset, or one the calendar does not have,
@@ -855,7 +870,8 @@ further than its size when the copy began, and must still be the same file, of t
 copied; the copy and its directory are synced before the entry that names it. The record gives
 `receivedBytes`, `savedBytes`, `copiedBytes` and their SHA-256, whether all that came was saved
 (`complete`), and whether the copy is what the worker saved (`matchesSaved`). A part a command
-rewrote or replaced before it was copied is recorded as not preserved, and the operator is told. The
+rewrote or replaced before it was copied is recorded as not preserved, and the operator is told, as
+is an output the worker reported without its hashes, which a correct worker always gives. The
 copies of a session take 2 GiB at most; past that an output is recorded as not preserved. At the end
 of the session, while the sandbox still runs, the jobs are stopped, so that their end and their log
 are recorded, and the copies under way are waited for, ten seconds at most.
@@ -1013,7 +1029,9 @@ runs, are listed in `src/sandbox/vm/advisories.ts` with the releases that fixed 
 line. Any of them gives a guest at least what leaving its exports would: QEMU's view of the host's
 files. The start refuses a release that predates a fix, naming the flaws and what to say for all of
 them. A release of each listed line holds a fix from the release given for it, and every line made
-after the last.
+after the last. QEMU numbers its development tree after the release X.Y.0 as X.Y.50, and the
+candidates of its next release as X.Y.90 and above: such a build holds what X.Y.0 holds, and not a
+fix released later on the line, so it is taken as X.Y.0.
 
 QEMU's release is the one `qemu-system-x86_64 --version` prints. libslirp's is the one the library
 gives (`slirp_version_string`), read through Bun's FFI from the library the dynamic loader finds for

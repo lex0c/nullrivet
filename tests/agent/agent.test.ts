@@ -561,7 +561,7 @@ describe('tool backend', () => {
     expect(received).toEqual(['bash_background']);
     const id = '0123456789abcdef-1';
     const log = { parts: [], savedBytes: 0, receivedBytes: 0 };
-    expect(jobs.receive({ type: 'job.started', jobId: id })).toBeNull();
+    expect(jobs.receive({ type: 'job.started', jobId: id, callId: '1' })).toBeNull();
     expect(agent.backgroundWork().jobs).toBe(1);
     const event = {
       type: 'job.finished' as const,

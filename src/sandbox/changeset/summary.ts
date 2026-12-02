@@ -3,8 +3,19 @@ import { formatBytes } from '../../context/output-reduction.ts';
 import { type DiffBudget, type DiffLine, lineDiff } from '../../tools/line-diff.ts';
 import type { ApplyOutcome } from './apply.ts';
 import type { Before, Change } from './classify.ts';
-import { close, lstatAtOrNull, openDirectoryPath, openPath, SysError } from './dirfd.ts';
+import {
+  close,
+  lstatAtOrNull,
+  openDirectoryPath,
+  openPath,
+  readlinkAt,
+  SysError,
+} from './dirfd.ts';
 import { childKey, KEPT_FILE_BYTES, pathKey } from './snapshot.ts';
+import { split } from './validate.ts';
+
+const DOT = Buffer.from('.');
+const DOTDOT = Buffer.from('..');
 
 // What the sandbox changed in the project, entry by entry, for the operator to review before or
 // after it is applied: every path is listed, except the content of a directory the sandbox
@@ -113,24 +124,164 @@ export const displayPath = (path: readonly Buffer[]): string => path.map(nameTex
 // quote a name or a link target the sandbox chose.
 export const displayText = (text: string): string => escapeControls(text, false);
 
+const AGENT_SETTINGS = "a coding agent's settings, which can run commands";
+
+// Directories of the project's root whose files run, or steer the next agent, without anyone
+// invoking them: those below `dir` that `holds` admits, or all of them.
+const MARKED_DIRECTORIES: readonly {
+  dir: readonly string[];
+  what: string;
+  holds?: (below: readonly string[]) => boolean;
+}[] = [
+  { dir: ['.claude'], what: AGENT_SETTINGS, holds: (below) => below.length > 0 },
+  { dir: ['.cursor'], what: AGENT_SETTINGS, holds: (below) => below.length > 0 },
+  {
+    dir: ['.vscode'],
+    what: 'editor tasks, which can run when the folder opens',
+    holds: (below) => below.at(-1) === 'tasks.json',
+  },
+  { dir: ['.devcontainer'], what: 'runs when a development container is built' },
+  { dir: ['.github', 'workflows'], what: 'a CI workflow' },
+  { dir: ['.husky'], what: 'a git hook' },
+  { dir: ['.githooks'], what: 'a git hook' },
+];
+
+// Files whose name alone marks them, wherever they are, and those marked at the project's root.
+const MARKED_NAMES: ReadonlyMap<string, string> = new Map([
+  ['AGENTS.md', 'instructions for coding agents'],
+  ['CLAUDE.md', 'instructions for coding agents'],
+  ['.cursorrules', 'instructions for coding agents'],
+  ['.envrc', 'runs when a shell enters its directory'],
+]);
+const MARKED_ROOT_NAMES: ReadonlyMap<string, string> = new Map([
+  ['.gitlab-ci.yml', 'a CI workflow'],
+]);
+
+const startsWith = (parts: readonly string[], prefix: readonly string[]): boolean =>
+  prefix.length <= parts.length && prefix.every((part, index) => parts[index] === part);
+
+const textParts = (path: readonly Buffer[]): string[] =>
+  path.map((part) => part.toString('latin1'));
+
 // Files that run, or steer the next agent, without anyone invoking them.
 const attentionFor = (path: readonly Buffer[]): string | undefined => {
-  const parts = path.map((part) => part.toString('latin1'));
-  const name = parts.at(-1);
-  if (name === 'AGENTS.md' || name === 'CLAUDE.md' || name === '.cursorrules') {
-    return 'instructions for coding agents';
+  const parts = textParts(path);
+  const name = parts.at(-1) ?? '';
+  const named =
+    MARKED_NAMES.get(name) ?? (parts.length === 1 ? MARKED_ROOT_NAMES.get(name) : undefined);
+  if (named !== undefined) return named;
+  return MARKED_DIRECTORIES.find(
+    ({ dir, holds }) => startsWith(parts, dir) && (holds?.(parts.slice(dir.length)) ?? true),
+  )?.what;
+};
+
+// What a link at `path` is read as: what its name marks, or what lies below a marked directory it
+// is, or holds, as `.claude` or `.github`. The files it leads to are read as those.
+const linkAttention = (path: readonly Buffer[]): string | undefined => {
+  const parts = textParts(path);
+  return attentionFor(path) ?? MARKED_DIRECTORIES.find(({ dir }) => startsWith(dir, parts))?.what;
+};
+
+// The marked places of the project's root: a link at one makes what it leads to read as what the
+// place marks, as `.claude -> tools/agent` makes `tools/agent/settings.json` a coding agent's
+// settings. A link at any other marked place, as `.claude/agents`, is marked itself, with its
+// target.
+const MARKED_PLACES: readonly (readonly string[])[] = [
+  ...MARKED_DIRECTORIES.flatMap(({ dir }) => dir.map((_, index) => dir.slice(0, index + 1))),
+  ...[...MARKED_NAMES.keys(), ...MARKED_ROOT_NAMES.keys()].map((name) => [name]),
+];
+
+// A link at a marked place, and the path in the project it leads to.
+interface Alias {
+  link: Buffer[];
+  leadsTo: Buffer[];
+}
+
+// Where a link at `link` with `target` leads in the project, taken by its text: its `.` and `..`
+// applied, without following the links on the way. Null when it leads out of the project.
+const linkedPath = (
+  link: readonly Buffer[],
+  target: Buffer,
+  projectPath: string,
+): Buffer[] | null => {
+  const root = Buffer.from(projectPath.endsWith('/') ? projectPath : `${projectPath}/`);
+  const path: Buffer[] = [];
+  let rest = target;
+  if (target[0] === 0x2f) {
+    // The root itself, written without its last slash, leads inside as well.
+    const absolute = target.at(-1) === 0x2f ? target : Buffer.concat([target, Buffer.from('/')]);
+    if (!absolute.subarray(0, root.length).equals(root)) return null;
+    rest = absolute.subarray(root.length);
+  } else {
+    path.push(...link.slice(0, -1));
   }
-  if (parts.length > 1 && (parts[0] === '.claude' || parts[0] === '.cursor')) {
-    return "a coding agent's settings, which can run commands";
+  for (const part of split(rest)) {
+    if (part.equals(DOT)) continue;
+    if (part.equals(DOTDOT)) {
+      if (path.pop() === undefined) return null;
+      continue;
+    }
+    path.push(part);
   }
-  if (parts[0] === '.vscode' && name === 'tasks.json') {
-    return 'editor tasks, which can run when the folder opens';
+  return path;
+};
+
+// The links at the marked places once the changes are applied, the sandbox's or the project's,
+// with where they lead. A link of the project that cannot be read is left out.
+const markedAliases = (
+  changes: readonly Change[],
+  projectRoot: number,
+  projectPath: string,
+): Alias[] => {
+  const byPath = new Map(changes.map((change) => [pathKey(change.path), change]));
+  const aliases: Alias[] = [];
+  for (const place of MARKED_PLACES) {
+    const link = place.map((part) => Buffer.from(part, 'latin1'));
+    const change = byPath.get(pathKey(link));
+    const target =
+      change === undefined
+        ? projectLink(projectRoot, link)
+        : change.op === 'symlink'
+          ? change.target
+          : null;
+    const leadsTo = target === null ? null : linkedPath(link, target, projectPath);
+    if (leadsTo !== null) aliases.push({ link, leadsTo });
   }
-  if (parts[0] === '.devcontainer') return 'runs when a development container is built';
-  if (name === '.envrc') return 'runs when a shell enters its directory';
-  if (parts[0] === '.github' && parts[1] === 'workflows') return 'a CI workflow';
-  if (parts.length === 1 && name === '.gitlab-ci.yml') return 'a CI workflow';
-  if (parts[0] === '.husky' || parts[0] === '.githooks') return 'a git hook';
+  return aliases;
+};
+
+// The target of the link the project has at `path`, or null when it has none there or the entry
+// cannot be read.
+const projectLink = (projectRoot: number, path: readonly Buffer[]): Buffer | null => {
+  const name = path.at(-1);
+  if (name === undefined) return null;
+  let dir: number;
+  try {
+    dir = openDirectoryPath(projectRoot, path.slice(0, -1));
+  } catch {
+    return null;
+  }
+  try {
+    return lstatAtOrNull(dir, name)?.isSymbolicLink() === true ? readlinkAt(dir, name) : null;
+  } catch {
+    return null;
+  } finally {
+    close(dir);
+  }
+};
+
+// What a change reached through one of the aliases is read as, with the link that makes it so.
+const aliasAttention = (aliases: readonly Alias[], path: readonly Buffer[]): string | undefined => {
+  for (const { link, leadsTo } of aliases) {
+    if (
+      leadsTo.length > path.length ||
+      !leadsTo.every((part, index) => path[index]?.equals(part))
+    ) {
+      continue;
+    }
+    const what = attentionFor([...link, ...path.slice(leadsTo.length)]);
+    if (what !== undefined) return `${what}, through the link ${displayPath(link)}`;
+  }
   return undefined;
 };
 
@@ -272,6 +423,7 @@ type WriteChange = Extract<Change, { op: 'write' }>;
 export const describeChanges = (
   changes: readonly Change[],
   projectRoot: number,
+  projectPath: string,
   limits: CompareBudget = COMPARE_BUDGET,
 ): ChangeEntry[] => {
   const budget = { ...limits };
@@ -304,6 +456,7 @@ export const describeChanges = (
 
   const entries: ChangeEntry[] = [];
   const inRepository = repositoryAttention(changes, projectRoot);
+  const aliases = markedAliases(changes, projectRoot, projectPath);
   // New directories, by path key: what is created inside one is counted under it.
   const created = new Map<string, ChangeEntry>();
   const createdAbove = (path: readonly Buffer[]): ChangeEntry | undefined => {
@@ -330,7 +483,10 @@ export const describeChanges = (
         : null;
     const change = replacing === null ? first : (next as Change);
     if (replacing !== null) index += 1;
-    const attention = attentionFor(change.path) ?? inRepository(change.path);
+    const attention =
+      (change.op === 'symlink' ? linkAttention(change.path) : attentionFor(change.path)) ??
+      inRepository(change.path) ??
+      (change.op === 'refuse' ? undefined : aliasAttention(aliases, change.path));
     const above = createdAbove(change.path);
     if (above !== undefined && change.op !== 'refuse') {
       above.entries = (above.entries ?? 0) + 1;

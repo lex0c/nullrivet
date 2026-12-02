@@ -98,10 +98,16 @@ export const gateDescriptors = (inputs: number): { status: number; gate: number 
 const shut: Writable[] = [];
 
 interface PendingCall {
+  tool: string;
+  // Whether the worker reported the job this call started.
+  startedJob: boolean;
   resolve: (result: ToolResult) => void;
   reject: (error: Error) => void;
   cleanup: () => void;
 }
+
+// The one tool whose call starts a background job, and only one.
+const JOB_STARTING_TOOL = 'bash_background';
 
 const seconds = (ms: number): string => (ms < 1000 ? `${ms} ms` : `${Math.round(ms / 1000)} s`);
 
@@ -117,6 +123,23 @@ const callLimitMs = (tool: Tool, input: Record<string, unknown>): number => {
     asked <= BASH_MAX_TIMEOUT_MS
     ? asked
     : BASH_DEFAULT_TIMEOUT_MS;
+};
+
+// Why a job the worker says `callId` started cannot have been: that call is not under way, it is
+// not a call of the tool that starts jobs, or it started one already.
+const jobStartProblem = (
+  jobId: string,
+  callId: string,
+  call: PendingCall | undefined,
+): string | null => {
+  if (call === undefined) {
+    return `job ${jobId} was started by call ${callId}, which is not under way`;
+  }
+  if (call.tool !== JOB_STARTING_TOOL) {
+    return `job ${jobId} was started by call ${callId}, of ${call.tool}, which starts no job`;
+  }
+  if (call.startedJob) return `call ${callId} started a second job, ${jobId}`;
+  return null;
 };
 
 // Values from the worker named in the reason of a loss, which reaches the model in every refused
@@ -433,7 +456,7 @@ export class WorkerBackend implements ToolBackend {
         clearTimeout(timer);
         clearTimeout(watchdog);
       };
-      this.pending.set(id, { resolve, reject, cleanup });
+      this.pending.set(id, { tool: tool.name, startedJob: false, resolve, reject, cleanup });
       this.toWorker.write(line);
       if (context.signal.aborted) onAbort();
       else context.signal.addEventListener('abort', onAbort, { once: true });
@@ -573,11 +596,21 @@ export class WorkerBackend implements ToolBackend {
         this.lose(`the worker sent ${message.type}, but it runs no background jobs`);
         return;
       }
-      const violation = this.jobs.receive(message);
-      if (violation !== null) {
-        this.lose(`the worker broke the job protocol: ${shown(violation)}`);
+      // A job is started by a call under way, which the host sent: otherwise a worker could start
+      // jobs without end, each a note for the model and, with an evidence log, an entry naming a
+      // call the log never started.
+      const starting =
+        message.type === 'job.started' ? this.pending.get(message.callId) : undefined;
+      const violation =
+        message.type === 'job.started'
+          ? jobStartProblem(message.jobId, message.callId, starting)
+          : null;
+      const projected = violation ?? this.jobs.receive(message);
+      if (projected !== null) {
+        this.lose(`the worker broke the job protocol: ${shown(projected)}`);
         return;
       }
+      if (starting !== undefined) starting.startedJob = true;
       // Apart from the projection, whose delivery to the model can drop and prune what it holds.
       this.onJobFact?.(message);
       return;

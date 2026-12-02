@@ -418,6 +418,24 @@ describe('the project root of a sandbox', () => {
       error: expect.stringContaining(runtime),
     });
   });
+
+  test.if(process.platform === 'linux')(
+    "is refused where the sandbox has its own, which the project would replace with the host's",
+    async () => {
+      // A project bound over /etc would replace the generated passwd and hosts, over /proc the
+      // sandbox's processes, inside /dev the shared memory of the user's processes.
+      for (const [cwd, error] of [
+        ['/etc', 'it contains /etc'],
+        ['/proc', 'it contains /proc'],
+        ['/proc/self', 'it is inside /proc'],
+        ['/dev/shm', 'it is inside /dev'],
+        ['/sys/class', 'it is inside /sys'],
+        ['/var/tmp', 'it contains'],
+      ] as const) {
+        expect(await resolve(cwd)).toMatchObject({ error: expect.stringContaining(error) });
+      }
+    },
+  );
 });
 
 describe('the sandbox launch', () => {

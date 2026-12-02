@@ -1013,7 +1013,7 @@ export class SecuritySession implements EngagementWindow {
   private jobFact(fact: JobMessage): void {
     const evidence = this.evidence as EvidenceRecorder;
     if (fact.type === 'job.started') {
-      evidence.jobStarted(fact.jobId, fact.callId ?? 'unknown');
+      evidence.jobStarted(fact.jobId, fact.callId);
       return;
     }
     if (fact.type !== 'job.event' || fact.event.type !== 'job.finished') return;

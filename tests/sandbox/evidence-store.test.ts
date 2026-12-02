@@ -17,10 +17,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stableStringify } from '../../src/providers/canonical-json.ts';
 import { sha256 } from '../../src/sandbox/evidence.ts';
 import { preserveOutput, type ReportedOutput } from '../../src/sandbox/evidence-copy.ts';
 import { EvidenceRecorder } from '../../src/sandbox/evidence-recorder.ts';
 import { type EvidenceStore, openEvidenceStore } from '../../src/sandbox/evidence-store.ts';
+import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
 
 // Descriptor-relative paths go through /proc/self/fd, which Linux has.
 const linux = process.platform === 'linux';
@@ -252,6 +254,44 @@ describe.if(linux)('the copies of outputs', () => {
     expect(String(record.omitted)).toContain('grew while it was copied');
     expect(fatal).toBeNull();
     expect(budget.left).toBe(4 * 1024);
+    closeSync(fd);
+  });
+
+  test('record an output the worker reported without its hashes as not preserved, which the verification accepts', async () => {
+    const { fd } = sandboxRoot({ '1-bash-stdout.001.txt': 'output' });
+    const store = open(join(scratch(), 'evidence'));
+    if ('error' in store) throw new Error(store.error);
+    stores.splice(stores.indexOf(store), 1);
+    const context = { store, partBytes: 1024, budget: { left: 1024 } };
+    const place = { kind: 'calls' as const, rootFd: fd };
+    const { receivedSha256: _, ...saved } = reported('1-bash-stdout.001.txt', 'output');
+    const { savedSha256: __, ...copied } = reported('1-bash-stdout.001.txt', 'output');
+    const inline = { ...saved, parts: [] };
+    const records = [];
+    for (const output of [inline, saved, copied]) {
+      const { record, problem, fatal } = await preserveOutput(output, 'c1', place, context);
+      expect(record).toMatchObject({
+        preservation: 'omitted',
+        omitted: 'the worker did not report its hashes',
+        matchesSaved: null,
+      });
+      expect(problem).toBe('an output was not preserved: the worker did not report its hashes');
+      expect(fatal).toBeNull();
+      records.push(record);
+    }
+    expect(context.budget.left).toBe(1024);
+    const recorder = new EvidenceRecorder(store);
+    const scope = { allow: [], deny: [] };
+    recorder.sessionStarted({
+      engagement: { sha256: sha256('{"scope":{}}') },
+      scope,
+      scopeSha256: sha256(stableStringify(scope)),
+    });
+    recorder.toolStarted('c1', {});
+    recorder.toolFinished('c1', { outputs: records });
+    await recorder.close();
+    // Incomplete, for the outputs not preserved whole; not corrupted.
+    expect(verifyEvidence(store.path).status).toBe('incomplete');
     closeSync(fd);
   });
 

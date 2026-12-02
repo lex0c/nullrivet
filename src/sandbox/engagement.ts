@@ -273,6 +273,10 @@ const ports = (value: unknown, at: string): number[] | undefined => {
   );
 };
 
+// IPv4 addresses written as IPv6 ones. A connection to one leaves as IPv4, which no rule of IPv6
+// holds: a network of them, allowed or denied, would be held to nothing.
+const IPV4_MAPPED = parseNetwork('::ffff:0:0/96') as Network;
+
 // A network, written as an address with an optional prefix length, whose address is the network's
 // first: one with host bits set past the prefix is a mistake, never widened in silence.
 const network = (value: unknown, at: string): Network => {
@@ -282,6 +286,14 @@ const network = (value: unknown, at: string): Network => {
   const given = parseNetwork(value.split('/')[0] as string);
   if (given?.address !== parsed.address) {
     fail(at, `"${value}" has bits set past its prefix; the network is ${shown(parsed)}`);
+  }
+  if (parsed.family === 6 && parsed.prefix >= 96 && holds(IPV4_MAPPED, parsed)) {
+    const v4 = bits(parsed) & 0xffffffffn;
+    const dotted = [24n, 16n, 8n, 0n].map((shift) => (v4 >> shift) & 0xffn).join('.');
+    fail(
+      at,
+      `"${value}" is an IPv4 network written as IPv6, which no rule of IPv6 holds; write it as ${dotted}/${parsed.prefix - 96}`,
+    );
   }
   return parsed;
 };

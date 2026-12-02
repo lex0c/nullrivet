@@ -158,9 +158,16 @@ export const runWorker = (argv: readonly string[]): void => {
     // descriptor as the results: a job's start before the result of the call that started it,
     // and its events before whatever they let resume.
     let seq = 0;
+    // Every call the host sends has an id, which reaches the tool that starts the job: the host
+    // refuses a start that does not name the call under way that made it.
     registry = new JobRegistry(jobLogs, {
-      started: (jobId, callId) =>
-        send({ type: 'job.started', jobId, ...(callId === undefined ? {} : { callId }) }),
+      started: (jobId, callId) => {
+        if (callId === undefined) {
+          fail(`job ${jobId} started outside a call`);
+          return;
+        }
+        send({ type: 'job.started', jobId, callId });
+      },
       occurred: (event) => {
         seq += 1;
         send({ type: 'job.event', seq, event });

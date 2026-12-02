@@ -177,11 +177,27 @@ const atLeast = (version: Version, floor: readonly number[]): boolean => {
   return true;
 };
 
-export const holdsFix = (version: Version, advisory: Advisory): boolean =>
-  atLeast(version, advisory.fixedFromLine) ||
-  advisory.fixedIn.some(
-    ([major, minor, patch]) => version[0] === major && version[1] === minor && version[2] >= patch,
+// QEMU numbers its development tree after the release X.Y.0 as X.Y.50, and the candidates of its
+// next release as X.Y.90 and above. Such a build holds what X.Y.0 holds, but not a fix released
+// later on the line X.Y, which reaches the line as a backport: it is taken as X.Y.0.
+const QEMU_DEVELOPMENT_PATCH = 50;
+
+const isDevelopmentBuild = (program: Program, version: Version): boolean =>
+  program === 'QEMU' && version[2] >= QEMU_DEVELOPMENT_PATCH;
+
+const releaseOf = (program: Program, version: Version): Version =>
+  isDevelopmentBuild(program, version) ? [version[0], version[1], 0] : version;
+
+export const holdsFix = (version: Version, advisory: Advisory): boolean => {
+  const [major, minor, patch] = releaseOf(advisory.program, version);
+  return (
+    atLeast(version, advisory.fixedFromLine) ||
+    advisory.fixedIn.some(
+      ([fixedMajor, fixedMinor, fixedPatch]) =>
+        major === fixedMajor && minor === fixedMinor && patch >= fixedPatch,
+    )
   );
+};
 
 const shown = (version: Version): string => version.join('.');
 
@@ -214,9 +230,13 @@ export const advisoryProblem = (
     flaws.length === 1
       ? `the fix of ${each[0]}`
       : `the fixes of ${flaws.length} flaws: ${each.join('; ')}`;
+  const development =
+    'version' in release && isDevelopmentBuild(program, release.version)
+      ? `, a development build or a release candidate taken as ${shown(releaseOf(program, release.version))},`
+      : '';
   const told =
     'version' in release
-      ? `${program} ${shown(release.version)} predates ${of}`
+      ? `${program} ${shown(release.version)}${development} predates ${of}`
       : `the release of ${program} cannot be read, ${release.unknown}, so it shows no fix of ${flaws.length === 1 ? each[0] : `${flaws.length} flaws: ${each.join('; ')}`}`;
   const them = flaws.length === 1 ? 'the fix' : 'their fixes';
   return `${told}: update ${program}, or, when the distribution's build holds ${them}, say so with --vm-qemu-fixed ${ids}`;
