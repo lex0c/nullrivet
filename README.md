@@ -159,12 +159,13 @@ the Bun runtime reads when nullrivet starts:
 |---|---|
 | `HTTPS_PROXY` | Proxy for `https://` endpoints, e.g. `http://user:password@proxy.example:8080`. |
 | `HTTP_PROXY` | Proxy for `http://` endpoints, such as a local Ollama server. |
-| `NO_PROXY` | Comma-separated hosts reached directly, e.g. `localhost,127.0.0.1`. |
+| `ALL_PROXY` | Proxy for `http://` endpoints too. |
+| `NO_PROXY` | Comma-separated hosts reached directly, e.g. `localhost,127.0.0.1`. `no_proxy`, when set and not empty, is read instead. |
 
 - Every provider and the model discovery use them, streaming included. Credentials in the proxy
   URL are sent to the proxy and do not appear in error messages.
-- Local addresses are not excluded on their own: with `HTTP_PROXY` set, requests to a local Ollama
-  server go to the proxy unless `NO_PROXY` lists its host.
+- Local addresses are not excluded on their own: with `HTTP_PROXY` or `ALL_PROXY` set, requests to
+  a local Ollama server go to the proxy unless `NO_PROXY` lists its host.
 - Commands the agent runs inherit these variables with the rest of the environment, so tools such
   as `git`, `curl` and `npm` use the same proxy.
 - A proxy that inspects TLS signs certificates with its own CA. Add that CA with

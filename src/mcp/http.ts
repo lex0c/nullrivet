@@ -1,4 +1,5 @@
 import { errorMessage } from '../errors.ts';
+import { redactCutEnd, type Secret } from '../sandbox/redaction.ts';
 import { MAX_TIMER_DELAY_MS } from '../tools/process.ts';
 import {
   abortFailure,
@@ -42,6 +43,8 @@ const SESSION_ID = /^[\x21-\x7e]+$/;
 export interface HttpOptions {
   url: URL;
   token?: string;
+  // The credentials of the file, taken out of what of the server an error shows.
+  secrets?: readonly Secret[];
 }
 
 // Errors of a connection that never reached the server.
@@ -54,6 +57,17 @@ const NOT_CONNECTED = new Set([
 
 const isAbort = (error: unknown): boolean =>
   error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+
+const REGEX_SPECIAL = /[.*+?^${}()|[\]\\]/g;
+
+// The runtime's error, which can name the URL whole: its path or query can hold a credential, as
+// the key some hosted servers take there, so only the origin is shown, as the system prompt
+// shows it.
+const failed = (error: unknown, url: URL): string =>
+  errorMessage(error).replace(
+    new RegExp(`${url.origin.replace(REGEX_SPECIAL, '\\$&')}(?:[/?#][^\\s"'<>]*)?`, 'g'),
+    url.origin,
+  );
 
 // Releases a body that is not read further. Its failure is not reported: the connection is
 // dropped either way, and nothing that was read depends on it.
@@ -99,7 +113,12 @@ const pause = (ms: number, signal: AbortSignal): Promise<void> =>
 
 // Reads a body in bounded memory. A connection that breaks while it is read loses the response:
 // the server may have acted on the request.
-const readBody = async (response: Response, limit: number, state: StreamState): Promise<string> => {
+const readBody = async (
+  response: Response,
+  limit: number,
+  state: StreamState,
+  url: URL,
+): Promise<string> => {
   if (response.body === null) return '';
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -111,10 +130,7 @@ const readBody = async (response: Response, limit: number, state: StreamState): 
         chunk = await reader.read();
       } catch (error) {
         if (isAbort(error)) throw error;
-        throw new McpRequestError(
-          'result_lost',
-          `the response was cut off: ${errorMessage(error)}`,
-        );
+        throw new McpRequestError('result_lost', `the response was cut off: ${failed(error, url)}`);
       }
       const { done, value } = chunk;
       if (done) break;
@@ -135,15 +151,16 @@ const readBody = async (response: Response, limit: number, state: StreamState): 
 };
 
 // The start of an error's body, for its message: a body that cannot be read leaves only the
-// status, which the message has anyway.
-const errorBody = async (response: Response): Promise<string> => {
+// status, which the message has anyway. The start is taken out of the credentials of the file,
+// one it cuts in two included.
+const errorBody = async (response: Response, secrets: readonly Secret[]): Promise<string> => {
   if (response.body === null) return '';
   const reader = response.body.getReader();
   try {
     const { value } = await reader.read();
     const text =
       value === undefined ? '' : Buffer.from(value.subarray(0, ERROR_BODY_BYTES)).toString('utf8');
-    return text.trim();
+    return redactCutEnd(text, secrets).trim();
   } catch {
     return '';
   } finally {
@@ -161,6 +178,10 @@ export class HttpTransport implements McpTransport {
   private closed: string | null = null;
 
   constructor(private readonly options: HttpOptions) {}
+
+  private get secrets(): readonly Secret[] {
+    return this.options.secrets ?? [];
+  }
 
   async request(method: string, params: unknown, options: RequestOptions): Promise<McpResponse> {
     if (this.closed !== null) throw new McpRequestError('unavailable', this.closed);
@@ -216,7 +237,7 @@ export class HttpTransport implements McpTransport {
     ).catch((error: unknown) => {
       throw new McpRequestError(
         'unavailable',
-        `${method} could not be sent: ${errorMessage(error)}`,
+        `${method} could not be sent: ${failed(error, this.options.url)}`,
       );
     });
     await discard(response.body);
@@ -270,7 +291,7 @@ export class HttpTransport implements McpTransport {
         signal: AbortSignal.timeout(SIDE_REQUEST_MS),
       });
     } catch (error) {
-      return `its session may still be open: ${errorMessage(error)}`;
+      return `its session may still be open: ${failed(error, this.options.url)}`;
     }
     await discard(response.body);
     // 405: the server does not let clients end sessions; 404: it has ended this one already.
@@ -334,7 +355,7 @@ export class HttpTransport implements McpTransport {
       const code = (error as { code?: unknown }).code;
       const failure =
         typeof code === 'string' && NOT_CONNECTED.has(code) ? 'unavailable' : 'result_lost';
-      throw new McpRequestError(failure, `the request failed: ${errorMessage(error)}`);
+      throw new McpRequestError(failure, `the request failed: ${failed(error, this.options.url)}`);
     }
     // The server ended the session and did not process the request. Another call may have opened
     // a new session meanwhile, which this answer does not end.
@@ -347,10 +368,10 @@ export class HttpTransport implements McpTransport {
       throw new McpRequestError('session_lost', 'the server ended its session');
     }
     if (!response.ok) {
-      const body = await errorBody(response);
+      const body = await errorBody(response, this.secrets);
       throw new McpRequestError(
         'http',
-        `the server answered HTTP ${response.status}${body === '' ? '' : `: ${shown(body)}`}`,
+        `the server answered HTTP ${response.status}${body === '' ? '' : `: ${shown(body, this.secrets)}`}`,
       );
     }
     // A session is given in answer to the handshake, and replaces any held.
@@ -370,7 +391,9 @@ export class HttpTransport implements McpTransport {
     const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
     const state: StreamState = { lastEventId: undefined, bytes: 0, serverRequests: 0 };
     if (type === 'application/json') {
-      const message = parseMessage(await readBody(response, MAX_RESPONSE_BYTES, state));
+      const message = parseMessage(
+        await readBody(response, MAX_RESPONSE_BYTES, state, this.options.url),
+      );
       if (message.kind === 'invalid') throw new McpRequestError('protocol', message.problem);
       if (message.kind !== 'response' || message.id !== id) {
         throw new McpRequestError(
@@ -384,7 +407,7 @@ export class HttpTransport implements McpTransport {
       await discard(response.body);
       throw new McpRequestError(
         'protocol',
-        `the server answered with content type ${shown(type ?? '')}`,
+        `the server answered with content type ${shown(type ?? '', this.secrets)}`,
       );
     }
     let stream: Response = response;
@@ -419,7 +442,7 @@ export class HttpTransport implements McpTransport {
       if (isAbort(error)) throw error;
       throw new McpRequestError(
         'result_lost',
-        `the stream could not be resumed: ${errorMessage(error)}`,
+        `the stream could not be resumed: ${failed(error, this.options.url)}`,
       );
     }
     const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();

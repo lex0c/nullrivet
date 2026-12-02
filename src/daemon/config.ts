@@ -9,6 +9,7 @@ import {
   UsageError,
 } from '../cli/args.ts';
 import { errorMessage } from '../errors.ts';
+import { isLoopback, plainProxyProblem } from '../http-proxy.ts';
 import { type McpSandbox, mcpSandboxProblem, mcpSecrets, readMcpConfig } from '../mcp/config.ts';
 import { isProviderFamily } from '../providers/resolve.ts';
 import type { ProviderEffort } from '../providers/types.ts';
@@ -564,25 +565,6 @@ const severity = (value: unknown, at: string): FindingSeverity =>
     ? (value as FindingSeverity)
     : fail(at, `must be one of ${FINDING_SEVERITIES.join(', ')}`);
 
-const PLAIN_PROXY_VARIABLES = ['HTTP_PROXY', 'http_proxy'];
-
-// Whether a request to `hostname` over HTTP goes through the proxy of the environment: the runtime
-// takes HTTP_PROXY for every http:// URL, this host's included, unless NO_PROXY names the host.
-const proxied = (hostname: string, env: Readonly<Record<string, string | undefined>>): boolean => {
-  if (!PLAIN_PROXY_VARIABLES.some((name) => (env[name] ?? '') !== '')) return false;
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  const exempt = `${env.NO_PROXY ?? ''},${env.no_proxy ?? ''}`.split(',').map((entry) =>
-    entry
-      .trim()
-      .replace(/^\[|\]$/g, '')
-      .toLowerCase(),
-  );
-  return !exempt.includes(host);
-};
-
-const isLoopback = (hostname: string): boolean =>
-  hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(hostname);
-
 // A channel's URL. Its requests carry the notifications and the channel's credential, so it is
 // HTTPS, or HTTP to this host only. A user or password in it would be a credential in the
 // configuration: it belongs in the channel's variable.
@@ -607,9 +589,8 @@ const channelUrl = (
   }
   // The proxy would take the request, its credential with it, in clear, and the receiver beside
   // the daemon would never get it.
-  if (url.protocol === 'http:' && proxied(url.hostname, env)) {
-    fail(at, `goes through HTTP_PROXY in clear; add ${url.hostname} to NO_PROXY`);
-  }
+  const proxy = plainProxyProblem(url, env);
+  if (proxy !== null) fail(at, proxy);
   if (url.hash !== '') fail(at, 'must not hold a fragment');
   return url;
 };

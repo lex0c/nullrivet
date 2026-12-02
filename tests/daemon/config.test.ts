@@ -378,16 +378,19 @@ describe.if(process.platform === 'linux')('loadConfig notifications', () => {
     ).toBe('accepted');
   });
 
-  test('refuses an HTTP channel of this host the proxy would take, unless NO_PROXY names it', async () => {
+  test('refuses an HTTP channel of this host a proxy would take, unless NO_PROXY names it', async () => {
     const local = {
       channels: [{ ...channels[0], url: 'http://127.0.0.1:8080/in' }],
       routes: [{ events: ['finding'], channels: ['siem'] }],
     };
     const proxied = { ...env, HTTP_PROXY: 'http://proxy.example:3128' };
     expect(await refused(local, proxied)).toContain(
-      'notifications.channels[0].url: goes through HTTP_PROXY in clear; add 127.0.0.1 to NO_PROXY',
+      'notifications.channels[0].url: goes through the proxy of HTTP_PROXY in clear; add 127.0.0.1 to NO_PROXY',
     );
     expect(await refused(local, { ...proxied, NO_PROXY: 'localhost, 127.0.0.1' })).toBe('accepted');
+    expect(await refused(local, { ...env, ALL_PROXY: 'http://proxy.example:3128' })).toContain(
+      'goes through the proxy of ALL_PROXY in clear',
+    );
     // HTTPS goes through the proxy as a tunnel, its content unread.
     expect(await refused({ channels, routes }, proxied)).toBe('accepted');
   });

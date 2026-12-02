@@ -1,5 +1,6 @@
 import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
+import { redactExact, type Secret } from '../sandbox/redaction.ts';
 
 // The MCP client of one server: JSON-RPC 2.0 over a transport, limited to what nullrivet uses. It
 // speaks the protocol revisions that open with an `initialize` handshake, asks for the latest of
@@ -46,8 +47,12 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const isId = (value: unknown): value is JsonRpcId =>
   (typeof value === 'number' && Number.isSafeInteger(value)) || typeof value === 'string';
 
-export const shown = (text: string): string =>
-  text.length <= SHOWN_CHARS ? text : `${text.slice(0, SHOWN_CHARS)}...`;
+// A value of a server, for an error. The credentials of the file are taken out before it is cut:
+// a value cut in two is no longer found whole by the redaction of the message.
+export const shown = (text: string, secrets: readonly Secret[]): string => {
+  const redacted = redactExact(text, secrets);
+  return redacted.length <= SHOWN_CHARS ? redacted : `${redacted.slice(0, SHOWN_CHARS)}...`;
+};
 
 // One message of a server, checked against JSON-RPC 2.0. A batch (an array) is refused: the
 // revisions this client speaks have none.
@@ -207,17 +212,24 @@ const HANDSHAKE_REQUEST = {
   clientInfo: { name: 'nullrivet', version: packageJson.version },
 };
 
-const resultOf = (response: McpResponse, method: string): Record<string, unknown> => {
+const resultOf = (
+  response: McpResponse,
+  method: string,
+  secrets: readonly Secret[],
+): Record<string, unknown> => {
   if (response.error !== undefined) {
     throw new McpRequestError(
       'protocol',
-      `${method} failed with error ${response.error.code}: ${shown(response.error.message)}`,
+      `${method} failed with error ${response.error.code}: ${shown(response.error.message, secrets)}`,
     );
   }
   return response.result ?? {};
 };
 
-const toolsOf = (result: Record<string, unknown>): McpToolDefinition[] => {
+const toolsOf = (
+  result: Record<string, unknown>,
+  secrets: readonly Secret[],
+): McpToolDefinition[] => {
   if (!Array.isArray(result.tools))
     throw new McpRequestError('protocol', 'tools/list returned no tools list');
   return result.tools.map((entry, index) => {
@@ -233,7 +245,7 @@ const toolsOf = (result: Record<string, unknown>): McpToolDefinition[] => {
     if (entry.description !== undefined && typeof entry.description !== 'string') {
       throw new McpRequestError(
         'protocol',
-        `the description of tool ${shown(entry.name)} is not a text`,
+        `the description of tool ${shown(entry.name, secrets)} is not a text`,
       );
     }
     return {
@@ -253,6 +265,8 @@ export interface McpClientOptions {
   // Which listed tools to keep; the others are dropped as each page arrives, so that only those
   // the caller uses are held. Every one by default.
   keep?: (name: string) => boolean;
+  // The credentials of the file, taken out of what of the server an error shows.
+  secrets?: readonly Secret[];
 }
 
 export class McpClient {
@@ -274,6 +288,10 @@ export class McpClient {
     private readonly transport: McpTransport,
     private readonly options: McpClientOptions,
   ) {}
+
+  private get secrets(): readonly Secret[] {
+    return this.options.secrets ?? [];
+  }
 
   // The handshake, then the whole list of the server's tools, within connectTimeoutMs in all: each
   // request has that limit too, and a listing of many pages would add them up.
@@ -300,12 +318,13 @@ export class McpClient {
         cancellable: false,
       }),
       'initialize',
+      this.secrets,
     );
     const version = initialized.protocolVersion;
     if (typeof version !== 'string' || !ACCEPTED_PROTOCOL_VERSIONS.includes(version)) {
       throw new McpRequestError(
         'protocol',
-        `the server speaks protocol ${typeof version === 'string' ? shown(version) : 'of no version'}; nullrivet speaks ${ACCEPTED_PROTOCOL_VERSIONS.join(' and ')}`,
+        `the server speaks protocol ${typeof version === 'string' ? shown(version, this.secrets) : 'of no version'}; nullrivet speaks ${ACCEPTED_PROTOCOL_VERSIONS.join(' and ')}`,
       );
     }
     const capabilities = initialized.capabilities;
@@ -336,12 +355,12 @@ export class McpClient {
           `the listing of the tools is larger than ${MAX_LISTING_BYTES / 1024 / 1024} MiB`,
         );
       }
-      const listed = resultOf(response, 'tools/list');
-      for (const tool of toolsOf(listed)) {
+      const listed = resultOf(response, 'tools/list', this.secrets);
+      for (const tool of toolsOf(listed, this.secrets)) {
         if (names.has(tool.name)) {
           throw new McpRequestError(
             'protocol',
-            `the server lists the tool ${shown(tool.name)} twice`,
+            `the server lists the tool ${shown(tool.name, this.secrets)} twice`,
           );
         }
         names.add(tool.name);
@@ -354,7 +373,8 @@ export class McpClient {
         );
       }
       const next = listed.nextCursor;
-      if (next === undefined || next === null) break;
+      // Some servers end a listing with an empty cursor rather than none.
+      if (next === undefined || next === null || next === '') break;
       if (typeof next !== 'string')
         throw new McpRequestError('protocol', 'tools/list returned a cursor that is not a text');
       if (cursors.has(next))

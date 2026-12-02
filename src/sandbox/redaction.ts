@@ -67,6 +67,24 @@ export const redactExact = (text: string, secrets: readonly Secret[]): string =>
   return result;
 };
 
+// The start of a longer text, as redactExact leaves it, without the first characters of a secret
+// it may end with: the value cut at the end is no longer found whole. Any number of them is dropped,
+// since text that only looks like the start of one is lost from an excerpt only.
+export const redactCutEnd = (text: string, secrets: readonly Secret[]): string => {
+  const redacted = redactExact(text, secrets);
+  let cut = 0;
+  for (const { value } of secrets) {
+    if (value.length < MIN_SECRET_CHARS) continue;
+    for (let length = Math.min(value.length - 1, redacted.length); length > cut; length -= 1) {
+      if (redacted.endsWith(value.slice(0, length))) {
+        cut = length;
+        break;
+      }
+    }
+  }
+  return redacted.slice(0, redacted.length - cut);
+};
+
 const OPTIONS = 'password|passwd|token|api-key|apikey|secret|client-secret';
 
 const PATTERNS: readonly { pattern: RegExp; replace: (...groups: string[]) => string }[] = [

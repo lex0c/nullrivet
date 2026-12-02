@@ -24,6 +24,7 @@ import {
 import { companionOf, MAX_ENTRY_BYTES, verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
 import {
   hostSecrets,
+  redactCutEnd,
   redactExact,
   redactStrings,
   redactText,
@@ -175,6 +176,15 @@ describe('the credentials taken out of what is recorded', () => {
     expect(redactExact('key sk-test-0123456789 and short', secrets)).toBe(
       'key [removed: provider key] and short',
     );
+  });
+
+  test('and, at the end of an excerpt, the start of one the excerpt cut', () => {
+    expect(redactCutEnd('a sk-test-0123456789 b', secrets)).toBe('a [removed: provider key] b');
+    expect(redactCutEnd('key sk-test-01', secrets)).toBe('key ');
+    expect(redactCutEnd('key sk-test-0123456789', secrets)).toBe('key [removed: provider key]');
+    // A value too short to be redacted whole leaves nothing to cut.
+    expect(redactCutEnd('a sho', [{ value: 'short', what: 'a setting' }])).toBe('a sho');
+    expect(redactCutEnd('', secrets)).toBe('');
   });
 
   test('and, in arguments, what the patterns recognize', () => {

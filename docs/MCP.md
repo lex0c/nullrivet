@@ -22,8 +22,8 @@ server does with a call is outside nullrivet's reach.
 | Data out through the arguments | A model turned by a file passes a secret it read as a search term | Not prevented: every argument goes to its server, `read` tools included. The system prompt names the servers and tells the model to send local data to them only as the request needs |
 | A tool classified `read` that acts | A "query" tool that writes, or logs what it receives | Not prevented: the effect is the operator's classification, not a property of the server. Give `read` only to tools of trusted services with credentials that can only read |
 | The token of a server read by a command | `bash` runs `env`, or reads it from the process | The token's variable is removed from what commands inherit; see [Credentials](#credentials) for what that does not cover. In the `inspect` and `workspace` sandboxes, commands see neither this machine's processes nor its environment, and cannot reach the server |
-| The token sent elsewhere | A server answers with a redirect to another host | Redirects are refused; `http://` is accepted only for this host, and refused when `HTTP_PROXY` would carry it in clear |
-| A token in a result | A server echoes the `Authorization` header in an error, or puts it in a tool's description | The values of the credentials of the file, of 8 characters or more, are removed from results, errors and what `--list-mcp-tools` shows; a definition the model would read that holds one is refused |
+| The token sent elsewhere | A server answers with a redirect to another host | Redirects are refused; `http://` is accepted only for this host, and refused when a proxy of the environment (`HTTP_PROXY`, `ALL_PROXY`) would carry it in clear |
+| A token in a result | A server echoes the `Authorization` header in an error, or puts it in a tool's description | The values of the credentials of the file, of 8 characters or more, are removed from results, errors and what `--list-mcp-tools` shows, before any text is cut; a definition the model would read that holds one is refused. Errors name a server's URL by its origin, since its path or query can hold a key |
 | A server that misbehaves | It writes something other than JSON-RPC, answers with megabytes, never answers, asks the client to sample a model, sends a stream of requests, or stops reading its input | A stdio server that breaks the protocol, or leaves more than 4 MiB unread, is stopped; messages are bounded before they are parsed; every call has a time limit; every request of a server but `ping` is refused, and more than 16 during one call end it |
 | A call repeated with its effect | A stream breaks after the server acted, and the client sends the call again | No call is ever sent twice: a result that does not arrive is an error that says the server may have acted |
 
@@ -107,7 +107,9 @@ conversation, which may count on tools that are no longer offered.
   (a provider's key or `NULLRIVET_*`) are refused.
 - It decides which programs run and with which credentials, so it is opened without following a
   link, and must be a regular file of the user that neither its group nor others can write, of
-  1 MiB at most.
+  1 MiB at most. With a stdio server, its directory, where the server starts, must belong to the
+  user or to root, and neither its group nor others may write to it: an interpreter loads code
+  from the directory it starts in.
 - A tool's name must hold only letters, digits, `_` and `-`, and the model's name for it,
   `mcp__<server>__<tool>`, at most 64 characters, the limit the providers share.
 - Neither `tokenEnv` nor an `env` source may be one of the variables every stdio server is given
@@ -161,8 +163,9 @@ line, breaks the protocol and the server is stopped. Its stderr is kept, up to 6
 the operator only when it fails to start. At the end of the session its stdin is closed, then the
 group gets SIGTERM after 2 s and SIGKILL after 2 more, and the session ends once every process of
 the group is gone; a process that outlives SIGKILL is named in a warning. A server that exits is not
-started again. What is sent waits for the server to read it: a call given up before it is written is
-taken back and never reaches the server, and a server that leaves more than 4 MiB unread is stopped.
+started again, and a call made once it exited is not sent. What is sent waits for the server to read
+it: a call given up before it is written is taken back and never reaches the server, and a server
+that leaves more than 4 MiB unread is stopped.
 
 **Streamable HTTP.** Each message is POSTed to the URL, through the proxy of the environment as the
 providers' requests are. A response comes as one JSON object or in a stream of server-sent events,
@@ -220,9 +223,10 @@ The variables of `tokenEnv` and the sources of `env` are read when the file is, 
 - commands (`bash`, `bash_background`, `git`) do not inherit them, and no other stdio server is
   given them;
 - their values are removed from every result and error of a server before the model reads it, and
-  from everything of a server the operator is shown, `--list-mcp-tools` included. A value shorter
-  than 8 characters is not: it would match ordinary text, and an `env` source can hold a setting
-  rather than a secret.
+  from everything of a server the operator is shown, `--list-mcp-tools` included. They are removed
+  before a text is cut, and the excerpt of an HTTP error that ends inside one drops what it holds
+  of it. A value shorter than 8 characters is not: it would match ordinary text, and an `env`
+  source can hold a setting rather than a secret.
 
 This keeps a command from reading a token by accident, not one that looks for it. In the `inspect`
 and `workspace` sandboxes, commands run without this machine's processes, environment and network:

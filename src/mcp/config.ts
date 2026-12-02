@@ -3,6 +3,7 @@ import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import { errorMessage } from '../errors.ts';
+import { isLoopback, plainProxyProblem } from '../http-proxy.ts';
 import { repeatedKey } from '../sandbox/engagement.ts';
 import { AGENT_SECRET_ENV_KEYS } from '../tools/env.ts';
 import type { SandboxProfile } from '../tools/policy.ts';
@@ -147,25 +148,6 @@ const duration = (value: unknown, at: string): number => {
   return ms;
 };
 
-const PLAIN_PROXY_VARIABLES = ['HTTP_PROXY', 'http_proxy'];
-
-// Whether a request to `hostname` over HTTP goes through the proxy of the environment: the runtime
-// takes HTTP_PROXY for every http:// URL, this host's included, unless NO_PROXY names the host.
-const proxied = (hostname: string, env: Readonly<Record<string, string | undefined>>): boolean => {
-  if (!PLAIN_PROXY_VARIABLES.some((name) => (env[name] ?? '') !== '')) return false;
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  const exempt = `${env.NO_PROXY ?? ''},${env.no_proxy ?? ''}`.split(',').map((entry) =>
-    entry
-      .trim()
-      .replace(/^\[|\]$/g, '')
-      .toLowerCase(),
-  );
-  return !exempt.includes(host);
-};
-
-const isLoopback = (hostname: string): boolean =>
-  hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(hostname);
-
 // A server's URL. Its requests carry the tool calls and the server's token, so it is HTTPS, or HTTP
 // to this host only. A user or a password in it would be a credential in the file: it belongs in
 // the variable of tokenEnv.
@@ -189,9 +171,8 @@ const serverUrl = (
     fail(at, 'must not hold a user or a password: a token goes in the variable of tokenEnv');
   }
   // The proxy would take the request, its token with it, in clear.
-  if (url.protocol === 'http:' && proxied(url.hostname, env)) {
-    fail(at, `goes through HTTP_PROXY in clear; add ${url.hostname} to NO_PROXY`);
-  }
+  const proxy = plainProxyProblem(url, env);
+  if (proxy !== null) fail(at, proxy);
   if (url.hash !== '') fail(at, 'must not hold a fragment');
   return url;
 };
@@ -509,7 +490,33 @@ export const readMcpConfig = async (
     return { ok: false, error: `cannot read the MCP file ${path}: ${errorMessage(error)}` };
   }
   const parsed = parseMcpConfig(text, env, real);
-  return parsed.ok ? parsed : { ok: false, error: `the MCP file ${path}: ${parsed.error}` };
+  if (!parsed.ok) return { ok: false, error: `the MCP file ${path}: ${parsed.error}` };
+  if (parsed.value.servers.some((server) => server.transport.kind === 'stdio')) {
+    const problem = startDirectoryProblem(parsed.value.directory);
+    if (problem !== null) return { ok: false, error: `the MCP file ${path}: ${problem}` };
+  }
+  return parsed;
+};
+
+// A stdio server starts in the file's directory, and interpreters load code from the directory
+// they start in: one another user can write to would let that user run code as this one, with the
+// server's credentials.
+const startDirectoryProblem = (directory: string): string | null => {
+  let info: ReturnType<typeof statSync>;
+  try {
+    info = statSync(directory);
+  } catch (error) {
+    return `its directory ${directory}, where its stdio servers start, cannot be read: ${errorMessage(error)}`;
+  }
+  const refused =
+    info.uid !== process.getuid?.() && info.uid !== 0
+      ? 'belongs to another user'
+      : (info.mode & 0o022) !== 0
+        ? 'can be written by its group or by others'
+        : null;
+  return refused === null
+    ? null
+    : `its directory ${directory}, where its stdio servers start, ${refused}`;
 };
 
 // The credentials the file gave, which commands must not inherit and results must not show.

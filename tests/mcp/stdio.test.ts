@@ -97,6 +97,13 @@ describe('handshake and listing', () => {
     expect(refused.message).toBe('the server offers no tools');
   });
 
+  test('takes an empty cursor for the end of the listing', async () => {
+    const tool = (name: string) => ({ name, inputSchema: { type: 'object' } });
+    const transport = start({ pages: [[tool('a')], [tool('b')]], emptyLastCursor: true });
+    const connection = await clientOf(transport).connect();
+    expect(connection.tools.map((t) => t.name)).toEqual(['a', 'b']);
+  });
+
   test('refuses a cursor given twice, too many pages and a tool listed twice', async () => {
     const tool = { name: 'a', inputSchema: { type: 'object' } };
     expect(
@@ -260,6 +267,26 @@ describe('calls', () => {
     await client.connect();
     expect((await failureOf(call(client, 'die'))).failure).toBe('result_lost');
     expect((await failureOf(call(client, 'echo'))).failure).toBe('unavailable');
+  });
+
+  test('a call made once the server exited is not sent while its stdout is still open', async () => {
+    const transport = start({ holdStdout: true });
+    const client = clientOf(transport);
+    await client.connect();
+    const holder = Number(/holder (\d+)/.exec(transport.diagnostics())?.[1]);
+    try {
+      const dying = failureOf(call(client, 'die'));
+      const server = pidOf(transport);
+      while (alive(server)) await Bun.sleep(10);
+      // Its exit is handled, and the 2 s the transport gives its stdout to end are far from over.
+      await Bun.sleep(100);
+      const later = await failureOf(call(client, 'echo'));
+      expect(later.failure).toBe('unavailable');
+      expect(later.message).toBe('the server exited with code 3');
+      expect((await dying).failure).toBe('result_lost');
+    } finally {
+      process.kill(holder, 'SIGKILL');
+    }
   });
 });
 

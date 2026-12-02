@@ -228,12 +228,13 @@ describe('parseMcpConfig', () => {
     );
   });
 
-  test('a local server over http needs NO_PROXY when HTTP_PROXY would take it', () => {
+  test('a local server over http needs NO_PROXY when a proxy would take it', () => {
     const local = { servers: { a: http({ url: 'http://127.0.0.1:8080/mcp' }) } };
     expect(parse(local).ok).toBe(true);
-    expect(errorOf(local, { HTTP_PROXY: 'http://proxy:3128' })).toContain(
-      'add 127.0.0.1 to NO_PROXY',
+    expect(errorOf(local, { HTTP_PROXY: 'http://proxy:3128' })).toBe(
+      'servers.a.url: goes through the proxy of HTTP_PROXY in clear; add 127.0.0.1 to NO_PROXY',
     );
+    expect(errorOf(local, { all_proxy: 'http://proxy:3128' })).toContain('of all_proxy in clear');
     expect(parse(local, { HTTP_PROXY: 'http://proxy:3128', NO_PROXY: '127.0.0.1' }).ok).toBe(true);
   });
 });
@@ -270,6 +271,21 @@ describe('readMcpConfig', () => {
     expect(linked.ok ? '' : linked.error).toContain(`cannot read the MCP file ${link}`);
     const directory = await readMcpConfig(join(path, '..'), ENV);
     expect(directory.ok ? '' : directory.error).toContain('is not a regular file');
+  });
+
+  test('refuses stdio servers in a directory others can write, where they would start', async () => {
+    const stdio = JSON.stringify({ servers: { a: { command: [PROGRAM], tools: http().tools } } });
+    const path = write(stdio);
+    const directory = join(path, '..');
+    expect((await readMcpConfig(path, ENV)).ok).toBe(true);
+    chmodSync(directory, 0o777);
+    expect(await readMcpConfig(path, ENV)).toEqual({
+      ok: false,
+      error: `the MCP file ${path}: its directory ${directory}, where its stdio servers start, can be written by its group or by others`,
+    });
+    // HTTP servers alone start no program there.
+    writeFileSync(path, valid);
+    expect((await readMcpConfig(path, ENV)).ok).toBe(true);
   });
 
   test('names the file in the error of its content', async () => {

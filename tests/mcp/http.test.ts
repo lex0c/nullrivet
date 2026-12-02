@@ -199,6 +199,8 @@ const startServer = (): FakeHttp => {
           return new Response('', { status: 404 });
         case 'fail':
           return new Response('internal trouble', { status: 500 });
+        case 'failwith':
+          return new Response(params.arguments.body as string, { status: 500 });
         case 'big':
           return json(textResult(id, 'x'.repeat(5 * 1024 * 1024)));
         case 'redirect':
@@ -393,6 +395,23 @@ describe('requests', () => {
     expect(failed.message).toBe('the server answered HTTP 500: internal trouble');
   });
 
+  test('an error body loses the credentials of the file, one cut at its end included', async () => {
+    const fake = startServer();
+    const token = 'token-value-abcdefghijkl';
+    const transport = new HttpTransport({
+      url: fake.url,
+      secrets: [{ value: token, what: 'the value of T' }],
+    });
+    transports.push(transport);
+    const client = new McpClient('remote', transport, { connectTimeoutMs: 5_000 });
+    await client.connect();
+    const whole = await failureOf(call(client, 'failwith', { body: `echo: ${token} end` }));
+    expect(whole.message).toBe('the server answered HTTP 500: echo: [removed: the value of T] end');
+    // The excerpt ends 5 characters into the token.
+    const cut = await failureOf(call(client, 'failwith', { body: `${'x'.repeat(2043)}${token}` }));
+    expect(cut.message).toBe(`the server answered HTTP 500: ${'x'.repeat(2043)}`);
+  });
+
   test('a response over 4 MiB is dropped', async () => {
     const fake = startServer();
     const { client } = await connect(fake);
@@ -406,6 +425,15 @@ describe('requests', () => {
     const failed = await failureOf(call(client, 'redirect', { to: target.url.href }));
     expect(failed.failure).toBe('result_lost');
     expect(target.seen).toHaveLength(0);
+  });
+
+  test("an error of the runtime names the URL's origin only, not a key in its query", async () => {
+    const fake = startServer();
+    fake.url = new URL(`${fake.url.href}?key=query-secret-1`);
+    const { client } = await connect(fake);
+    const failed = await failureOf(call(client, 'redirect', { to: 'https://elsewhere.example/' }));
+    expect(failed.message).toContain(`fetching "${fake.url.origin}"`);
+    expect(failed.message).not.toContain('query-secret-1');
   });
 
   test('an abort sends notifications/cancelled', async () => {

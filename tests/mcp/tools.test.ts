@@ -308,6 +308,17 @@ describe('the tool', () => {
     expect(failed.content).not.toContain(SECRET);
   });
 
+  test('a server text is taken out of the credentials before it is cut', async () => {
+    // Cut 5 characters into the token: at 2,048 characters for an error, 200 for a marker.
+    const message = `${'x'.repeat(2043)}${SECRET}`;
+    const error = await run(toolOf(transportOf(() => ({ error: { code: -32000, message } }))));
+    expect(error.content).not.toContain(SECRET.slice(0, 5));
+    const linked = await run(
+      answering({ content: [{ type: 'resource_link', uri: `${'u'.repeat(195)}${SECRET}` }] }),
+    );
+    expect(linked.content).not.toContain(SECRET.slice(0, 5));
+  });
+
   test('structured content is redacted before it is serialized, and bounded in depth', async () => {
     const quoted = 'pass"word\\with-escapes';
     const [tool] = createMcpTools({

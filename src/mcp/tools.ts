@@ -170,12 +170,13 @@ class Lane {
   }
 }
 
-const marker = (value: unknown): string =>
-  typeof value === 'string' ? shown(value.slice(0, MARKER_VALUE_CHARS)) : 'unknown';
+// Taken out of the credentials of the file before it is cut, which would leave a value in two.
+const marker = (value: unknown, secrets: readonly Secret[]): string =>
+  typeof value === 'string' ? redactExact(value, secrets).slice(0, MARKER_VALUE_CHARS) : 'unknown';
 
 // The text of one content block. Text is kept; images, audio and binary resources are named, not
 // sent, since a tool result is text.
-const blockText = (block: unknown): string => {
+const blockText = (block: unknown, secrets: readonly Secret[]): string => {
   if (!isObject(block)) return '[content block that is not an object]';
   switch (block.type) {
     case 'text':
@@ -183,18 +184,18 @@ const blockText = (block: unknown): string => {
     case 'image':
     case 'audio': {
       const size = typeof block.data === 'string' ? Math.floor((block.data.length * 3) / 4) : 0;
-      return `[${block.type} omitted: ${marker(block.mimeType)}, about ${size} bytes]`;
+      return `[${block.type} omitted: ${marker(block.mimeType, secrets)}, about ${size} bytes]`;
     }
     case 'resource_link':
-      return `[resource: ${marker(block.uri)}]`;
+      return `[resource: ${marker(block.uri, secrets)}]`;
     case 'resource': {
       const resource = isObject(block.resource) ? block.resource : {};
       return typeof resource.text === 'string'
-        ? `[resource ${marker(resource.uri)}]\n${resource.text}`
-        : `[resource omitted: ${marker(resource.uri)}, ${marker(resource.mimeType)}]`;
+        ? `[resource ${marker(resource.uri, secrets)}]\n${resource.text}`
+        : `[resource omitted: ${marker(resource.uri, secrets)}, ${marker(resource.mimeType, secrets)}]`;
     }
     default:
-      return `[content of type ${marker(block.type)} omitted]`;
+      return `[content of type ${marker(block.type, secrets)} omitted]`;
   }
 };
 
@@ -209,7 +210,7 @@ const deeperThan = (value: unknown, max: number, depth = 0): boolean => {
 // text, with the credentials of the file taken out of it before it is serialized.
 const resultText = (result: Record<string, unknown>, secrets: readonly Secret[]): string => {
   const blocks = Array.isArray(result.content) ? result.content : [];
-  const text = blocks.map(blockText).join('\n');
+  const text = blocks.map((block) => blockText(block, secrets)).join('\n');
   if (text.trim() !== '') return text;
   const structured = result.structuredContent;
   if (structured === undefined) return '[no content]';
@@ -354,7 +355,7 @@ export const createMcpTools = (options: McpToolsOptions): Tool[] => {
             return finish(
               toolError(
                 'mcp.protocol',
-                `${name} failed: the server returned error ${response.error.code}: ${shown(response.error.message)}`,
+                `${name} failed: the server returned error ${response.error.code}: ${shown(response.error.message, secrets)}`,
               ),
               true,
             );

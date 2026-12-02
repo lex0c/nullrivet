@@ -17,7 +17,6 @@ import {
   type RequestOptions,
   replyTo,
   requestSignal,
-  shown,
   unsent,
 } from './client.ts';
 
@@ -62,6 +61,9 @@ export class StdioTransport implements McpTransport {
   private lost: string | null = null;
   private closing = false;
   private exited = false;
+  // Why the server exited, set at once: the calls still waiting fail only once its stdout is read
+  // to the end, and a call made meanwhile is not written to a process that is gone.
+  private exitedWith: string | null = null;
   private readonly exit: Promise<void>;
   private untrack: () => void = () => undefined;
   // Settles once the processes left in the group after the server exited are gone: true, or false
@@ -76,6 +78,9 @@ export class StdioTransport implements McpTransport {
     });
     child.once('exit', (code, signal) => {
       this.exited = true;
+      const reason =
+        signal === null ? `the server exited with code ${code}` : `the server exited on ${signal}`;
+      this.exitedWith = reason;
       // Processes the server started outlive it in its group otherwise. The group stays tracked,
       // for the exit handler to kill again, until it is seen empty.
       const pid = child.pid;
@@ -86,8 +91,6 @@ export class StdioTransport implements McpTransport {
           return emptied;
         });
       }
-      const reason =
-        signal === null ? `the server exited with code ${code}` : `the server exited on ${signal}`;
       // What the server wrote before it exited may still be in its stdout, which is read before
       // the calls still waiting fail. A process outside the group can hold the pipe open, so the
       // wait is bounded.
@@ -140,7 +143,8 @@ export class StdioTransport implements McpTransport {
   }
 
   async request(method: string, params: unknown, options: RequestOptions): Promise<McpResponse> {
-    if (this.lost !== null) throw new McpRequestError('unavailable', this.lost);
+    const gone = this.lost ?? this.exitedWith;
+    if (gone !== null) throw new McpRequestError('unavailable', gone);
     const gaveUp = unsent(options);
     if (gaveUp !== null) throw gaveUp;
     this.lastId += 1;
@@ -187,7 +191,8 @@ export class StdioTransport implements McpTransport {
   }
 
   async notify(method: string, params: unknown): Promise<void> {
-    if (this.lost !== null) throw new McpRequestError('unavailable', this.lost);
+    const gone = this.lost ?? this.exitedWith;
+    if (gone !== null) throw new McpRequestError('unavailable', gone);
     this.send({ jsonrpc: '2.0', method, ...(params === undefined ? {} : { params }) });
   }
 
@@ -287,7 +292,11 @@ export class StdioTransport implements McpTransport {
       case 'response': {
         const id = message.id;
         if (typeof id !== 'number' || id < 1 || id > this.lastId) {
-          this.violate(`a response to request ${shown(String(id))}, which was never sent`);
+          this.violate(
+            typeof id === 'number'
+              ? `a response to request ${id}, which was never sent`
+              : 'a response to a request with a text id, which was never sent',
+          );
           return;
         }
         // A response to a request already given up, as one cancelled, is dropped.

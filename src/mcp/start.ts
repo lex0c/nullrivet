@@ -63,10 +63,12 @@ const transportOf = (
   server: McpServerConfig,
   config: McpConfig,
   env: Readonly<Record<string, string | undefined>>,
+  secrets: readonly Secret[],
 ): McpTransport => {
   if (server.transport.kind === 'http') {
     return new HttpTransport({
       url: server.transport.url,
+      secrets,
       ...(server.transport.token === undefined ? {} : { token: server.transport.token.value }),
     });
   }
@@ -136,8 +138,9 @@ const connectAll = async (
       let client: McpClient;
       try {
         const allowed = new Set(server.tools.map((tool) => tool.name));
-        client = new McpClient(server.name, transportOf(server, config, env), {
+        client = new McpClient(server.name, transportOf(server, config, env, secrets), {
           connectTimeoutMs: START_TIMEOUT_MS,
+          secrets,
           verify: (tools) => approvedProblem(server, tools, secrets)?.problem ?? null,
           ...(listing ? {} : { keep: (name: string) => allowed.has(name) }),
         });
@@ -158,7 +161,10 @@ const connectAll = async (
         const diagnostics = client.diagnostics();
         const detail = [
           lost !== null && lost !== reason ? lost : null,
-          diagnostics === '' ? null : `its stderr: ${diagnostics.slice(-DIAGNOSTICS_CHARS)}`,
+          // Taken out of the credentials before it is cut, which would leave a value in two.
+          diagnostics === ''
+            ? null
+            : `its stderr: ${redactExact(diagnostics, secrets).slice(-DIAGNOSTICS_CHARS)}`,
         ].filter((part) => part !== null);
         const text = redactExact([reason, ...detail].join('; '), secrets);
         return { server, client, connection: null, error: text };

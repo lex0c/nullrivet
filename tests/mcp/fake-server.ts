@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { writeFileSync, writeSync } from 'node:fs';
 
 // A stand-in for a stdio MCP server, driven by the JSON in FAKE_MCP. It answers the handshake and
@@ -12,6 +13,8 @@ interface Scenario {
   pages?: unknown[][];
   // A cursor returned on every page, so the listing never ends.
   repeatCursor?: boolean;
+  // An empty cursor returned on the last page, as some servers end a listing.
+  emptyLastCursor?: boolean;
   // Written to stdout before anything else.
   garbage?: string;
   // Exits before answering anything.
@@ -30,6 +33,9 @@ interface Scenario {
   listPadBytes?: number;
   // Starts a process in its own group that outlives it, and writes its pid to stderr.
   spawnChild?: boolean;
+  // Starts a process in a session of its own that holds its stdout open once it exits, and writes
+  // its pid to stderr.
+  holdStdout?: boolean;
 }
 
 const scenario: Scenario = JSON.parse(process.env.FAKE_MCP ?? '{}');
@@ -52,6 +58,14 @@ if (scenario.spawnChild === true) {
     stdio: ['ignore', 'ignore', 'ignore'],
   });
   log(`child ${child.pid}`);
+}
+if (scenario.holdStdout === true) {
+  const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    detached: true,
+    stdio: ['ignore', 'inherit', 'ignore'],
+  });
+  holder.unref();
+  log(`holder ${holder.pid}`);
 }
 if (scenario.pidFile !== undefined) writeFileSync(scenario.pidFile, String(process.pid));
 if (scenario.garbage !== undefined) writeSync(1, `${scenario.garbage}\n`);
@@ -182,7 +196,9 @@ const handle = async (message: Record<string, unknown>): Promise<void> => {
           ? 'c1'
           : index + 1 < pages.length
             ? `c${index + 1}`
-            : undefined;
+            : scenario.emptyLastCursor === true
+              ? ''
+              : undefined;
       if (scenario.deep !== undefined) {
         // Written as text: JSON.stringify would overflow the stack on the nested schema.
         const nested = `${'['.repeat(scenario.deep)}${']'.repeat(scenario.deep)}`;

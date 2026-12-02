@@ -472,9 +472,9 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
   `notification.failed`, with the last error.
 - **Requests.** Every request is an HTTP POST to an `https://` URL, or an `http://` one of this
   host. The proxy variables of the environment apply, to this host's addresses too: an `http://`
-  channel the proxy would take is refused unless `NO_PROXY` names its host, since its credential
-  would go to the proxy in clear. Errors never hold a URL, since a Telegram URL holds the bot
-  token.
+  channel a proxy would take, by `HTTP_PROXY` or `ALL_PROXY`, is refused unless `NO_PROXY` names its
+  host, and `no_proxy` too when it is set, since its credential would go to the proxy in clear.
+  Errors never hold a URL, since a Telegram URL holds the bot token.
 
 | `type` | Fields | Request |
 |---|---|---|
