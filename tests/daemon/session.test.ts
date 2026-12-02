@@ -180,12 +180,15 @@ describe('the arguments and the environment of a task', () => {
 describe('the MCP calls of a session', () => {
   const mcp = { path: '/m.json', sha256: '', variables: [], maxCalls: 2 };
 
-  test('are counted from the results of its MCP tools, without their arguments', async () => {
+  test('are counted from the marks the runtime put on their results, not from their text', async () => {
     const { session } = run('mcp', rule({ mcp }));
     const record = await session.record;
+    // Charged: the success, the HTTP error, the timeout and the success that reads as a refusal;
+    // not the call the server was unavailable for, nor the one the limit refused.
     expect(record.mcp).toEqual({
-      calls: 4,
-      failed: 1,
+      calls: 6,
+      charged: 4,
+      failed: 3,
       limited: 1,
       servers: ['records', 'tickets'],
     });

@@ -192,8 +192,9 @@ line that names it; a resource's text after its URI; the structured content as J
 text, the credentials of the file taken out of it before it is serialized, or a line that names it
 when it nests more than 64 levels. A result over 32 KiB is reduced to its first and last lines (or
 bytes, for very long lines), and saved whole to a file named in it, as `bash` does
-([TOOLS.md](TOOLS.md#saved-output)). The `tool:end` event carries `meta.mcp`, with the server and
-the tool's name on it.
+([TOOLS.md](TOOLS.md#saved-output)). The `tool:end` event carries `meta.mcp`: the server, the
+tool's name, and `charged`, whether the server may have acted on the call, which the runtime sets
+and the limits of calls count.
 
 | Code | Meaning | May the server have acted? |
 |---|---|---|

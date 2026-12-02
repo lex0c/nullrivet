@@ -181,10 +181,39 @@ describe('Supervisor', () => {
     expect(h.written.find((record) => record.type === 'budget.exceeded')).toMatchObject({
       mcpCalls: 50,
     });
-    // Eleven calls, one refused by the limit: ten left, which leave room for fifty more.
-    h.started[0]?.end(100, 'complete', { calls: 11, failed: 0, limited: 1, servers: ['records'] });
+    // Thirteen calls: one refused by the limit, three a server never received, nine it may have
+    // acted on. Settled at the nine, which leave room for fifty more.
+    h.started[0]?.end(100, 'complete', {
+      calls: 13,
+      charged: 9,
+      failed: 3,
+      limited: 1,
+      servers: ['records'],
+    });
     await h.settle();
     expect(h.started).toHaveLength(2);
+  });
+
+  test('keeps the MCP reservation of a session whose accounting is incomplete', async () => {
+    const mcp = { path: '/m.json', sha256: '', variables: [], maxCalls: 50 };
+    const h = harness(
+      config([rule({ mcp })], {
+        concurrency: 5,
+        budget: { sessionsPerHour: 100, tokensPerHour: 1_000_000, mcpCallsPerHour: 60 },
+      }),
+    );
+    h.supervisor.event(line({ data: 1 }));
+    h.supervisor.event(line({ data: 2 }));
+    // Two calls seen, but a call may have left without its result: the fifty stay reserved.
+    h.started[0]?.end(100, 'incomplete', {
+      calls: 2,
+      charged: 2,
+      failed: 0,
+      limited: 0,
+      servers: ['records'],
+    });
+    await h.settle();
+    expect(h.started).toHaveLength(1);
   });
 
   test("starts an offensive rule's sessions only within its window, and drops its events after it", async () => {

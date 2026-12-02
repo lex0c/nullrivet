@@ -302,11 +302,13 @@ export const createMcpTools = (options: McpToolsOptions): Tool[] => {
     const definition = options.definitions.get(allowed.name);
     if (definition === undefined)
       throw new Error(`the server ${server.name} does not list ${allowed.name}`);
-    const meta = { mcp: { server: server.name, tool: allowed.name } };
-    const finish = (result: ToolResult): ToolResult => ({
+    // `charged`: whether the server may have acted on the call, which counts it against the
+    // session's calls and the daemon's hourly budget. Set here, by the runtime: a count drawn from
+    // what a result says would be the server's to choose.
+    const finish = (result: ToolResult, charged: boolean): ToolResult => ({
       ...result,
       content: redact(result.content),
-      meta: { ...result.meta, ...meta },
+      meta: { ...result.meta, mcp: { server: server.name, tool: allowed.name, charged } },
     });
     return {
       name,
@@ -338,6 +340,7 @@ export const createMcpTools = (options: McpToolsOptions): Tool[] => {
                   'mcp.limit',
                   `${name} was not executed: the session made the ${calls.max} MCP calls it may`,
                 ),
+                false,
               );
             }
             calls.remaining -= 1;
@@ -353,6 +356,7 @@ export const createMcpTools = (options: McpToolsOptions): Tool[] => {
                 'mcp.protocol',
                 `${name} failed: the server returned error ${response.error.code}: ${shown(response.error.message)}`,
               ),
+              true,
             );
           }
           const result = response.result ?? {};
@@ -367,15 +371,14 @@ export const createMcpTools = (options: McpToolsOptions): Tool[] => {
           const note = finishOutput(spool, summary.reduced, 'result', undefined);
           const content = note === null ? summary.text : `${summary.text}\n${note}`;
           if (result.isError === true) {
-            return finish({ ...toolError('mcp.tool', `${name} failed: ${content}`) });
+            return finish({ ...toolError('mcp.tool', `${name} failed: ${content}`) }, true);
           }
-          return finish({ content, isError: false });
+          return finish({ content, isError: false }, true);
         } catch (error) {
           if (!(error instanceof McpRequestError)) throw error;
-          if (counted && calls !== undefined && NOT_RECEIVED.has(error.failure)) {
-            calls.remaining += 1;
-          }
-          return finish(failureResult(error, name, server.name, server.timeoutMs));
+          const received = !NOT_RECEIVED.has(error.failure);
+          if (counted && calls !== undefined && !received) calls.remaining += 1;
+          return finish(failureResult(error, name, server.name, server.timeoutMs), received);
         } finally {
           release?.();
         }

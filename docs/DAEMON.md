@@ -354,8 +354,9 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   hour's `tokensPerHour` and `sessionsPerHour`, and starts only when both hold; when it ends, its
   reservation is settled at what its usage events added up to, estimated usage included, or kept
   whole when the session's accounting is incomplete. With `mcpCallsPerHour`, a session of a rule
-  with an MCP file reserves its `maxCalls` too, and is settled at the MCP calls it made, those the
-  limit refused aside. A session
+  with an MCP file reserves its `maxCalls` too, and is settled at its `charged` calls, those the
+  servers may have acted on: one the limit refused, or that a server never received, is not
+  counted, as it is not against the session's own limit. A session
   counts for an hour from its start, and its tokens and calls for an hour from its end, when they
   are known to have been spent. A session still running keeps its reservation, however long ago it
   started. When the budget holds a session
@@ -390,8 +391,10 @@ and `message`, the `codes` of its errors and notices, `failure` when the daemon 
 fail (`unsafe`, with the `problem`; `spawn`, `protocol`, `deadline`, `cancelled`, `no end`,
 `inconsistent`), `tokens` (its usage events added up, with how much of it was `estimated`),
 `accounting` (`complete` or `incomplete`), `findings`, for a rule with an MCP file `mcp` (the MCP
-`calls` of the task, those the limit refused, `limited`, the other errors, `failed`, and the
-`servers` called; never their arguments), the `report`, `evidence` (the log's `path`,
+`calls` of the task, those the servers may have acted on, `charged`, those the limit refused,
+`limited`, the other errors, `failed`, and the `servers` called; counted from the marks the runtime
+puts on each result, never from its text, and never with their arguments), the `report`,
+`evidence` (the log's `path`,
 what the task `declared` when it closed it, its `hash`, `entries` and `failure`, and what the
 verifier found, `verified`), and the end of the task's `stderr`.
 

@@ -217,7 +217,7 @@ describe('the tool', () => {
     expect(await run(tool, { q: 'x' })).toEqual({
       content: 'found 3',
       isError: false,
-      meta: { mcp: { server: 'web', tool: 'search' } },
+      meta: { mcp: { server: 'web', tool: 'search', charged: true } },
     });
     expect(calls).toEqual([{ q: 'x' }]);
   });
@@ -358,13 +358,23 @@ describe('the tool', () => {
       });
       return tool as Tool;
     };
+    const charged = (result: ToolResult) =>
+      (result.meta?.mcp as { charged?: unknown } | undefined)?.charged;
     const resent = budgeted(answers);
-    expect((await run(resent)).content).toContain('[mcp.session_lost]');
-    expect((await run(resent)).content).toBe('ok');
-    expect((await run(resent)).content).toContain('[mcp.limit]');
-    // A call that may have run is counted.
+    const lost = await run(resent);
+    expect(lost.content).toContain('[mcp.session_lost]');
+    expect(charged(lost)).toBe(false);
+    const answered = await run(resent);
+    expect(answered.content).toBe('ok');
+    expect(charged(answered)).toBe(true);
+    const refused = await run(resent);
+    expect(refused.content).toContain('[mcp.limit]');
+    expect(charged(refused)).toBe(false);
+    // A call that may have run is counted, and marked so.
     const acted = budgeted(timedOut);
-    expect((await run(acted)).content).toContain('[mcp.timeout]');
+    const late = await run(acted);
+    expect(late.content).toContain('[mcp.timeout]');
+    expect(charged(late)).toBe(true);
     expect((await run(acted)).content).toContain('[mcp.limit]');
   });
 

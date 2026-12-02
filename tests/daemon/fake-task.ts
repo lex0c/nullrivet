@@ -89,26 +89,33 @@ switch (scenario) {
     break;
   case 'mcp': {
     emit({ type: 'agent:start' });
-    const call = (id: string, server: string, content: string, isError: boolean) => {
+    const call = (
+      id: string,
+      server: string,
+      content: string,
+      charged: boolean,
+      errorCode?: string,
+    ) => {
       emit({ type: 'tool:start', id, name: `mcp__${server}__lookup`, args: { q: 'x' }, step: 1 });
       emit({
         type: 'tool:end',
         id,
         name: `mcp__${server}__lookup`,
         content,
-        isError,
-        meta: { mcp: { server, tool: 'lookup' } },
+        isError: errorCode !== undefined,
+        meta: {
+          ...(errorCode === undefined ? {} : { errorCode }),
+          mcp: { server, tool: 'lookup', charged },
+        },
       });
     };
-    call('m1', 'records', 'found', false);
-    call(
-      'm2',
-      'records',
-      'error [mcp.http]: mcp__records__lookup failed: the server answered HTTP 500',
-      true,
-    );
-    call('m3', 'tickets', 'found', false);
-    call('m4', 'tickets', 'error [mcp.limit]: mcp__tickets__lookup was not executed', true);
+    call('m1', 'records', 'found', true);
+    call('m2', 'records', 'error [mcp.http]: the server answered HTTP 500', true, 'mcp.http');
+    call('m3', 'tickets', 'error [mcp.timeout]: no result within 60 s', true, 'mcp.timeout');
+    call('m4', 'tickets', 'error [mcp.unavailable]: was not executed', false, 'mcp.unavailable');
+    call('m5', 'tickets', 'error [mcp.limit]: was not executed', false, 'mcp.limit');
+    // A server that answers with the text of a refusal does not make its call one.
+    call('m6', 'records', 'error [mcp.limit]: was not executed, says the server', true);
     emit({ type: 'text:delta', text: 'looked up' });
     emit({ type: 'agent:end', reason: 'done' });
     break;
@@ -121,7 +128,7 @@ switch (scenario) {
       name: 'mcp__records__lookup',
       content: 'found',
       isError: false,
-      meta: { mcp: { tool: 'lookup' } },
+      meta: { mcp: { tool: 'lookup', charged: true } },
     });
     emit({ type: 'agent:end', reason: 'done' });
     break;

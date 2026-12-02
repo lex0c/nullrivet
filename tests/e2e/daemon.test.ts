@@ -387,7 +387,7 @@ describe.if(sandboxTestsRun)('--daemon with an MCP server', () => {
       expect(records.find((record) => record.type === 'session')).toMatchObject({
         rule: 'ssh',
         reason: 'done',
-        mcp: { calls: 3, failed: 0, limited: 1, servers: ['remote'] },
+        mcp: { calls: 3, charged: 2, failed: 0, limited: 1, servers: ['remote'] },
       });
       const first = server.requests[before];
       expect(String(first?.messages[0]?.content)).toContain('# Preset: defensive');

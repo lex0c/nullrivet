@@ -250,8 +250,8 @@ export class Supervisor {
       // A session whose usage events may not count every request settles at no less than it
       // reserved: what it spent unseen is not given back.
       const spent = sessionTokens(record);
-      // The MCP calls made, those the limit refused aside, which never left.
-      const calls = record.mcp === undefined ? 0 : record.mcp.calls - record.mcp.limited;
+      // The MCP calls the servers may have acted on, as the runtime marked them.
+      const calls = record.mcp?.charged ?? 0;
       const complete = record.accounting === 'complete';
       settle(
         complete ? spent : Math.max(spent, batch.rule.maxTokens),
