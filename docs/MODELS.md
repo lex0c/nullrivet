@@ -233,6 +233,12 @@ Request behavior:
 - **Retries** are done by nullrivet, not by the SDK, so attempts are never multiplied. See
   [ARCHITECTURE.md](ARCHITECTURE.md#provider-step-and-retries).
 - **Abort** cancels the HTTP request itself.
+- **Prompt caching on models with explicit markers** (`cache_explicit_breakpoints`, the Qwen
+  models, which Alibaba serves and caches only behind a marker): markers go on the system prompt,
+  on the project's instructions and on the latest message, a tool result included, so each step
+  reads the steps before it from the cache, at most 4 in a request. Other models are sent no
+  markers. Alibaba's `prompt_cache_breakpoint` field is not used: OpenRouter accepts it and caches
+  nothing.
 
 ### Free models
 

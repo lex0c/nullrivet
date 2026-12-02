@@ -124,11 +124,12 @@ describe('toOpenRouterMessages text blocks', () => {
         },
       ],
     });
+    // The last block carries the marker that moves with the conversation.
     expect(toOpenRouterMessages(req, false, true).at(-1)).toEqual({
       role: 'user',
       content: [
         { type: 'text', text: 'project context\n\n', cache_control: { type: 'ephemeral' } },
-        { type: 'text', text: 'fix the bug' },
+        { type: 'text', text: 'fix the bug', cache_control: { type: 'ephemeral' } },
       ],
     });
     expect(toOpenRouterMessages(req, false, false).at(-1)).toEqual({
@@ -283,6 +284,77 @@ describe('createOpenRouterProvider', () => {
     // Concatenated block texts reproduce the canonical system string.
     const blocks = (sys?.content ?? []) as Array<{ text: string }>;
     expect(blocks.map((b) => b.text).join('')).toBe('stable\n\nmem');
+  });
+
+  // Measured through OpenRouter on Alibaba: with the marker on the last tool message, each step
+  // read every earlier step from the cache; without it, only the system prompt was read.
+  test('explicit-cache model marks the last message, which moves forward with each step', async () => {
+    const step = (results: number): ProviderMessage[] => [
+      { role: 'user', content: 'review' },
+      ...Array.from({ length: results }, (_, i): ProviderMessage[] => [
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: `c${i}`, name: 'read', input: { i } }],
+        },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: `c${i}`, content: `result ${i}` }],
+        },
+      ]).flat(),
+    ];
+    const messages = step(2);
+    const before = JSON.stringify(messages);
+    const { body } = await capture('qwen/qwen3.6-plus', { system: 'sys', messages });
+    const marker = { type: 'ephemeral' };
+    expect(body.messages).toEqual([
+      { role: 'system', content: [{ type: 'text', text: 'sys', cache_control: marker }] },
+      { role: 'user', content: 'review' },
+      expect.objectContaining({ role: 'assistant', tool_calls: [expect.anything()] }),
+      { role: 'tool', tool_call_id: 'c0', content: 'result 0' },
+      expect.objectContaining({ role: 'assistant', tool_calls: [expect.anything()] }),
+      {
+        role: 'tool',
+        tool_call_id: 'c1',
+        content: [{ type: 'text', text: 'result 1', cache_control: marker }],
+      },
+    ]);
+    // The conversation itself is left as it was.
+    expect(JSON.stringify(messages)).toBe(before);
+    // A user message last, as the first request of a session, is marked the same way.
+    const first = await capture('qwen/qwen3.6-plus', { system: 'sys', messages: step(0) });
+    expect(first.body.messages.at(-1)).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: 'review', cache_control: marker }],
+    });
+  });
+
+  test('the moving marker is left out past 4 markers and on an empty message', async () => {
+    const segments = ['a', 'b', 'c'].map((text) => ({ id: text, text, cacheBreakpoint: true }));
+    const full = await capture('qwen/qwen3.6-plus', {
+      system: 'a\n\nb\n\nc',
+      systemSegments: segments,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'context', cacheBreakpoint: true },
+            { type: 'text', text: 'task' },
+          ],
+        },
+      ],
+    });
+    const markers = (full.body.messages as Body[])
+      .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+      .filter((block: Body) => block.cache_control !== undefined);
+    expect(markers).toHaveLength(4);
+    expect(full.body.messages.at(-1).content.at(-1)).toEqual({ type: 'text', text: 'task' });
+    const empty = await capture('qwen/qwen3.6-plus', {
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'c', name: 'read', input: {} }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c', content: '' }] },
+      ],
+    });
+    expect(empty.body.messages.at(-1)).toEqual({ role: 'tool', tool_call_id: 'c', content: '' });
   });
 
   test('a model without explicit caching keeps a flat system string', async () => {
