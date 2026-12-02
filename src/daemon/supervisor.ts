@@ -1,3 +1,4 @@
+import type { FindingSeverity } from '../tools/report-finding.ts';
 import { HourlyBudget } from './budget.ts';
 import type { DaemonConfig, DaemonRule } from './config.ts';
 import {
@@ -7,6 +8,7 @@ import {
   MAX_HELD_KEYS,
   parseEnvelope,
   RuleBatcher,
+  severityRank,
 } from './events.ts';
 import {
   type RunningSession,
@@ -35,6 +37,11 @@ const MINUTE_MS = 60_000;
 // The events the daemon holds, in open batches and in the queue, take at most this: past it, a new
 // event is dropped and counted. The queue's count bounds the batches, not their size.
 export const MAX_RETAINED_BYTES = 64 * 1024 * 1024;
+
+// Where a batch stands in the queue: by its floor of severity, a batch without one, as a periodic
+// run's, below every floor.
+const rankOf = (severity: FindingSeverity | undefined): number =>
+  severity === undefined ? -1 : severityRank(severity);
 
 // Whether an offensive rule's window has ended by `now`: its tasks could do nothing.
 const windowEnded = (rule: DaemonRule, now: number): boolean =>
@@ -79,8 +86,13 @@ export class Supervisor {
   // The rules that run every so often, and when each runs next.
   private readonly periodic: { rule: DaemonRule; nextAt: number }[];
   private inputClosed = false;
-  // Bytes of the events held in open batches and in the queue.
-  private retained = 0;
+  // Each rule's share of the queue's places and of the bytes held: a rule that its source floods,
+  // or whose batches wait for their window, fills its own share, not the other rules'.
+  private readonly queueShare: number;
+  private readonly bytesShare: number;
+  // Batches in the queue, and bytes of the events held in open batches and in the queue, by rule.
+  private readonly queued = new Map<string, number>();
+  private readonly retained = new Map<string, number>();
   private stopping = false;
   // Set while the budget holds a session back, so its exhaustion is told once per episode.
   private budgetHeld = false;
@@ -109,6 +121,8 @@ export class Supervisor {
     // Every rule of a source holds its share of the daemon's deduplication keys.
     const sources = deps.config.rules.filter((rule) => rule.source !== undefined).length;
     const keysPerRule = Math.max(1, Math.floor(MAX_HELD_KEYS / Math.max(1, sources)));
+    this.queueShare = Math.max(1, Math.floor(deps.config.queue / deps.config.rules.length));
+    this.bytesShare = Math.floor((deps.retainedLimit ?? MAX_RETAINED_BYTES) / Math.max(1, sources));
     for (const rule of deps.config.rules) {
       if (rule.source === undefined) continue;
       const list = this.batchers.get(rule.source) ?? [];
@@ -157,12 +171,12 @@ export class Supervisor {
         continue;
       }
       const bytes = eventBytes(parsed.value);
-      if (this.retained + bytes > (this.deps.retainedLimit ?? MAX_RETAINED_BYTES)) {
+      if (!this.makeRoom(batcher.rule, bytes, rankOf(parsed.value.severity))) {
         this.drop('memory');
         continue;
       }
       batcher.remember(parsed.value, now);
-      this.retained += bytes;
+      this.retained.set(batcher.rule.id, this.retainedOf(batcher.rule) + bytes);
       const closed = batcher.add(parsed.value, now);
       if (closed !== null) this.enqueue(closed);
     }
@@ -180,21 +194,80 @@ export class Supervisor {
     return this.batchers.get(rule.source)?.find((batcher) => batcher.rule.id === rule.id);
   }
 
-  private enqueue(batch: Batch): void {
-    if (this.queue.length >= this.deps.config.queue) {
-      this.drop('queue', batch.events.length);
-      this.retained -= batchBytes(batch);
-      // Events that never reached a session do not hold their repeats back.
-      this.batcherOf(batch.rule)?.forget(batch.events);
-      return;
+  private retainedOf(rule: DaemonRule): number {
+    return this.retained.get(rule.id) ?? 0;
+  }
+
+  // Queued after every batch at least as grave: the gravest start first, in order of arrival.
+  private insert(batch: Batch): void {
+    const rank = rankOf(batch.floor);
+    let index = this.queue.length;
+    while (index > 0 && rankOf((this.queue[index - 1] as Batch).floor) < rank) index -= 1;
+    this.queue.splice(index, 0, batch);
+    this.queued.set(batch.rule.id, (this.queued.get(batch.rule.id) ?? 0) + 1);
+  }
+
+  private takeAt(index: number): Batch {
+    const batch = this.queue.splice(index, 1)[0] as Batch;
+    this.queued.set(batch.rule.id, (this.queued.get(batch.rule.id) ?? 1) - 1);
+    this.retained.set(batch.rule.id, this.retainedOf(batch.rule) - batchBytes(batch));
+    return batch;
+  }
+
+  // A batch dropped before any session ran it: its events are counted, and their keys forgotten,
+  // so that events that never reached a session do not hold their repeats back.
+  private discard(batch: Batch, why: 'queue' | 'memory'): void {
+    this.drop(why, batch.events.length);
+    this.batcherOf(batch.rule)?.forget(batch.events);
+  }
+
+  // The queued batches of `rule` less grave than `rank` that `bytes` more need dropped to fit in
+  // the rule's share, the least grave and newest first, or null when those would not be enough.
+  private victims(rule: DaemonRule, rank: number, excess: number): Batch[] | null {
+    const victims: Batch[] = [];
+    for (let index = this.queue.length - 1; index >= 0 && excess > 0; index--) {
+      const queued = this.queue[index] as Batch;
+      if (queued.rule.id !== rule.id) continue;
+      if (rankOf(queued.floor) >= rank) break;
+      victims.push(queued);
+      excess -= batchBytes(queued);
     }
-    this.queue.push(batch);
+    return excess > 0 ? null : victims;
+  }
+
+  // Whether `bytes` more of `rule` fit in its share, once the queued batches of the rule less grave
+  // than the event they come with were dropped for them; none is dropped when they would not fit.
+  private makeRoom(rule: DaemonRule, bytes: number, rank: number): boolean {
+    const excess = this.retainedOf(rule) + bytes - this.bytesShare;
+    if (excess <= 0) return true;
+    const victims = this.victims(rule, rank, excess);
+    if (victims === null) return false;
+    for (const victim of victims) this.discard(this.takeAt(this.queue.indexOf(victim)), 'memory');
+    return true;
+  }
+
+  // A batch that finds its rule's share or the queue full takes the place of the least grave and
+  // newest batch of its rule when that one is less grave, and is dropped otherwise.
+  private enqueue(batch: Batch): void {
+    if (
+      this.queue.length >= this.deps.config.queue ||
+      (this.queued.get(batch.rule.id) ?? 0) >= this.queueShare
+    ) {
+      const [victim] = this.victims(batch.rule, rankOf(batch.floor), 1) ?? [];
+      if (victim === undefined) {
+        this.retained.set(batch.rule.id, this.retainedOf(batch.rule) - batchBytes(batch));
+        this.discard(batch, 'queue');
+        return;
+      }
+      this.discard(this.takeAt(this.queue.indexOf(victim)), 'queue');
+    }
+    this.insert(batch);
     this.pump();
   }
 
-  // Starts the sessions the queue, the concurrency, the windows and the budget allow, in order. A
-  // batch whose window has not opened waits without holding back the ones behind it; one the budget
-  // cannot hold does, so a large batch is not passed over without end.
+  // Starts the sessions the queue, the concurrency, the windows and the budget allow, in the
+  // queue's order. A batch whose window has not opened waits without holding back the ones behind
+  // it; one the budget cannot hold does, so a large batch is not passed over without end.
   private pump(): void {
     if (this.stopping) return;
     const now = this.now();
@@ -203,8 +276,7 @@ export class Supervisor {
       const batch = this.queue[index] as Batch;
       const window = batch.rule.engagement;
       if (windowEnded(batch.rule, now)) {
-        this.queue.splice(index, 1);
-        this.retained -= batchBytes(batch);
+        this.takeAt(index);
         this.drop('window', batch.events.length);
         continue;
       }
@@ -235,8 +307,7 @@ export class Supervisor {
         return;
       }
       this.budgetHeld = false;
-      this.queue.splice(index, 1);
-      this.retained -= batchBytes(batch);
+      this.takeAt(index);
       this.run(batch, settle);
     }
   }
@@ -257,8 +328,12 @@ export class Supervisor {
         complete ? spent : Math.max(spent, batch.rule.maxTokens),
         complete ? calls : Math.max(calls, batch.rule.mcp?.maxCalls ?? 0),
       );
-      if (sessionFailed(record)) this.totals.failed += 1;
-      else if (record.failure === 'cancelled') this.totals.cancelled += 1;
+      if (sessionFailed(record)) {
+        this.totals.failed += 1;
+        // Events a session failed on were not seen through, and a model can make its session
+        // fail: their repeats are taken, as those of a batch the queue dropped.
+        this.batcherOf(batch.rule)?.forget(batch.events);
+      } else if (record.failure === 'cancelled') this.totals.cancelled += 1;
       this.totals.findings += record.findings.length;
       this.deps.write(record as unknown as OutputRecord, batch);
       this.pump();
@@ -341,10 +416,10 @@ export class Supervisor {
         until: rule.engagement.until.toISOString(),
       });
       const left = this.queue.filter((batch) => batch.rule.id === rule.id);
-      for (const batch of left) this.queue.splice(this.queue.indexOf(batch), 1);
+      for (const batch of left) this.takeAt(this.queue.indexOf(batch));
       const open = this.batcherOf(rule)?.flush();
       if (open !== null && open !== undefined) left.push(open);
-      for (const batch of left) this.retained -= batchBytes(batch);
+      this.retained.delete(rule.id);
       this.drop(
         'window',
         left.reduce((sum, batch) => sum + batch.events.length, 0),
@@ -403,7 +478,8 @@ export class Supervisor {
           if (open !== null) waiting.push(open);
         }
       }
-      this.retained = 0;
+      this.queued.clear();
+      this.retained.clear();
       this.drop(
         'stopped',
         waiting.reduce((sum, batch) => sum + batch.events.length, 0),

@@ -169,8 +169,11 @@ The turn ends with one of four reasons, reported in the `agent:end` event:
 event it emits, of its own requests and of its summaries, and nothing else, so what the limit holds
 is what a reader of the events adds up: prompt, cache read and written, and answer, requests that
 failed part-way included. A request the provider answered without reporting its usage is counted
-at its estimated prompt and its whole output limit, in an event marked `estimated`; one that failed
-before the provider began to answer, on an HTTP error or a refused connection, is not counted. The
+at its estimated prompt and its whole output limit, in an event marked `estimated`. A response cut
+before its end, after the provider reported part of its usage, is counted at what was reported and,
+in an event marked `estimated`, the rest of its output limit: a provider can report the output only
+at the end. One that failed before the provider began to answer, on an HTTP error or a refused
+connection, is not counted. The
 limit is a budget held on estimates and reports: a request can be counted above the estimate that
 let it start. Before each request:
 
@@ -221,9 +224,9 @@ provider.generate(request, stepSignal)
   step collector turns a missing stop into a transient `stream.incomplete` error: the step is
   repeated when nothing came through, and the turn ends with an error otherwise. A finish reason
   an adapter does not know (Gemini's `OTHER`, for example) is an error too, not a clean finish.
-- **A malformed tool call** (no name, arguments that are not a JSON object) is not fatal: the valid
-  calls of the step run, and the model is told which calls were rejected so it can issue them
-  again.
+- **A malformed tool call** (no name, arguments that are not a JSON object or that nest deeper
+  than 64 levels) is not fatal: the valid calls of the step run, and the model is told which calls
+  were rejected so it can issue them again.
 - **Abort and stall** both cancel the HTTP request through a step-scoped `AbortSignal`, so no
   request is left running after the step ends.
 

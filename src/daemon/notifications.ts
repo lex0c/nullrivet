@@ -294,13 +294,15 @@ export const notificationsOf = (
   }
   // Events the shim marked high or critical that the task ended on without a finding. The shim is
   // the trusted signal, and a model can be told by an event to find nothing: its silence on a
-  // grave alert is told, at the severity the shim gave, which no ceiling lowers.
+  // grave alert is told, at the severity the shim gave, which no ceiling lowers. A session that
+  // failed is told too: the model can make its own fail, by ending its sandbox or its task, and a
+  // failure told at its own severity, held back by rule, would stand in for the alert. Only a
+  // session the daemon cancelled, at a drain, is not.
   const floor = session.sourceSeverity;
   if (
     floor !== undefined &&
     severityRank(floor) >= severityRank('high') &&
     session.findings.length === 0 &&
-    !sessionFailed(session) &&
     session.failure !== 'cancelled'
   ) {
     derived.push({
@@ -311,7 +313,7 @@ export const notificationsOf = (
         routeSeverity: floor,
         ...facts,
         title: plainText(
-          `the session ${session.id} recorded no finding for events its source marked ${floor}`,
+          `the session ${session.id} ${sessionFailed(session) ? 'failed and recorded' : 'recorded'} no finding for events its source marked ${floor}`,
           secrets,
         ),
         at,

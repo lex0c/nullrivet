@@ -165,7 +165,8 @@ export class RuleBatcher {
   }
 
   // Forgets the keys of events that never reached a session, as a batch dropped from a full
-  // queue: their repeats must not be held back by events that were not run.
+  // queue, or whose session failed: their repeats must not be held back by events that were not
+  // seen through.
   forget(events: readonly Envelope[]): void {
     for (const event of events) {
       if (event.key !== undefined) this.seen.delete(`${event.source}\0${event.key}`);

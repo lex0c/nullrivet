@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, readlinkSync, realpathSync, type Stats } from 'node:fs';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, realpath, stat } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { JobSession } from '../tools/jobs.ts';
@@ -159,6 +159,28 @@ const OWN_DIRECTORIES = ['/etc', '/proc', '/dev', '/sys'];
 // shared memory of the user's processes.
 const HOST_FILESYSTEMS = ['/proc', '/dev', '/sys'];
 
+// Whether `dir` holds `path`, both real paths: by their names, or because `path` or one of its
+// ancestors is `dir` itself, by device and inode. A bind mount, or a filesystem mounted twice,
+// shows one directory at two paths, which their names alone take for two.
+export const holdsPath = async (dir: string, path: string): Promise<boolean> => {
+  if (isWithinDirectory(dir, path)) return true;
+  let target: Stats;
+  try {
+    target = await stat(dir);
+  } catch {
+    return false;
+  }
+  for (let current = path; ; current = dirname(current)) {
+    try {
+      const info = await stat(current);
+      if (info.dev === target.dev && info.ino === target.ino) return true;
+    } catch {
+      // Not there, as a file still to be created: its directory decides.
+    }
+    if (dirname(current) === current) return false;
+  }
+};
+
 // The directory the sandbox exposes: the nearest ancestor of the working directory with a .git
 // entry, or the working directory itself, with symbolic links resolved. A .git that is a file
 // (a worktree or a submodule) is not followed: a repository could point it anywhere. The root
@@ -195,7 +217,7 @@ export const sandboxProject = async (
   }
   // HOME can name another directory than the account's, whose files are the user's all the same.
   for (const dir of [home, await realpathOrNull(accountHome())]) {
-    if (dir !== null && isWithinDirectory(root, dir)) return refuse(`the home directory ${dir}`);
+    if (dir !== null && (await holdsPath(root, dir))) return refuse(`the home directory ${dir}`);
   }
   const agent = env.SSH_AUTH_SOCK === undefined ? undefined : dirname(env.SSH_AUTH_SOCK);
   const sensitive = [
@@ -210,11 +232,11 @@ export const sandboxProject = async (
   ];
   for (const path of sensitive) {
     const resolved = await realpathOrNull(path);
-    if (resolved !== null && isWithinDirectory(root, resolved)) return refuse(resolved);
+    if (resolved !== null && (await holdsPath(root, resolved))) return refuse(resolved);
   }
   for (const path of [...HOST_FILESYSTEMS, HOSTS_DIRECTORY]) {
     const resolved = await realpathOrNull(path);
-    if (resolved !== null && isWithinDirectory(resolved, root)) {
+    if (resolved !== null && (await holdsPath(resolved, root))) {
       return {
         error: `the sandbox cannot expose ${root}: it is inside ${resolved}, where the sandbox has its own. Start nullrivet in a directory that is not, such as the project's own.`,
       };

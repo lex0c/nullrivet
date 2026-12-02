@@ -483,6 +483,47 @@ describe('runTurn', () => {
       expect(before.events.some((event) => event.type === 'usage')).toBe(false);
     });
 
+    test('counts the rest of the output room of a response cut after its usage began', async () => {
+      // Usage as Anthropic gives it first: the prompt, and one token of output so far.
+      const begun: StreamEvent[] = [
+        { kind: 'start', message_id: 'm' },
+        { kind: 'usage', usage: { input: 1_000, output: 1, cache_read: 0, cache_creation: 0 } },
+        { kind: 'text_delta', text: 'a long answer' },
+      ];
+      const cut = (limit: number | undefined, how: 'thrown' | 'ended') => {
+        const h = harness([]);
+        if (limit !== undefined) h.deps.limits = { ...h.deps.limits, maxTokens: limit };
+        h.deps.provider = {
+          ...h.deps.provider,
+          async *generate() {
+            yield* begun;
+            if (how === 'thrown') throw new Error('connection reset');
+            yield {
+              kind: 'error',
+              code: 'anthropic.overloaded_error',
+              message: 'overloaded',
+              retryable: false,
+            };
+          },
+        };
+        return h;
+      };
+      for (const how of ['thrown', 'ended'] as const) {
+        const limited = cut(50_000, how);
+        await runTurn('go', limited.deps);
+        expect(limited.events.filter((event) => event.type === 'usage')).toEqual([
+          expect.objectContaining({ input: 1_000, output: 1 }),
+          expect.objectContaining({ input: 0, output: 999, estimated: true }),
+        ]);
+        // Without a limit, what the provider reported alone is shown.
+        const free = cut(undefined, how);
+        await runTurn('go', free.deps);
+        expect(free.events.filter((event) => event.type === 'usage')).toEqual([
+          expect.objectContaining({ input: 1_000, output: 1 }),
+        ]);
+      }
+    });
+
     test('measures a last step by the prompt it sends, whose tools are fewer', async () => {
       // A tool whose schema alone would not leave the last step room to answer.
       const large: Tool = {
@@ -833,6 +874,30 @@ describe('runTurn', () => {
       : [];
     expect(text.join('')).toContain('failed to parse arguments of call t2');
     expect(h.events.some((e) => e.type === 'warning')).toBe(true);
+  });
+
+  test('a tool call whose arguments nest too deep is reported back, without ending the process', async () => {
+    // Built without recursion: a million arrays, one inside the other.
+    let deep: unknown = [];
+    for (let i = 0; i < 1_000_000; i++) deep = [deep];
+    const h = harness([
+      [
+        { kind: 'start', message_id: 'm' },
+        { kind: 'tool_use_start', id: 't1', name: 'read_file' },
+        { kind: 'tool_use_stop', id: 't1', final_args: { path: 'a.ts', x: deep } },
+        { kind: 'stop', reason: 'tool_use' },
+      ],
+      textTurn('fixed'),
+    ]);
+    const result = await runTurn('go', h.deps);
+    expect(result.reason).toBe('done');
+    const sent = h.provider.calls[1]?.req.messages.at(-1);
+    const text = Array.isArray(sent?.content)
+      ? sent.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text)
+      : [];
+    expect(text.join('')).toContain(
+      'the arguments of tool call read_file (t1) nest deeper than 64 levels',
+    );
   });
 
   test('transient failures in different steps each get their own retries', async () => {

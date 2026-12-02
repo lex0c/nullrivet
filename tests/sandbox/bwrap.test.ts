@@ -394,6 +394,35 @@ describe('the project root of a sandbox', () => {
   const resolve = (cwd: string, env: Record<string, string> = {}) =>
     sandboxProject(cwd, { HOME: fakeHome, ...env });
 
+  // A bind mount, in a mount namespace of its own, shows the home directory at a second path.
+  test.if(runs)('is refused when it is the home directory under another path', () => {
+    if (typeof host === 'string') throw new Error(host);
+    const alias = join(scratch, 'home-alias');
+    mkdirSync(alias);
+    const read = Bun.spawnSync(
+      [
+        host.bwrap,
+        '--unshare-user',
+        '--dev-bind',
+        '/',
+        '/',
+        '--bind',
+        fakeHome,
+        alias,
+        process.execPath,
+        '-e',
+        `const { sandboxProject } = await import(${JSON.stringify(join(import.meta.dir, '../../src/sandbox/bwrap.ts'))});
+         const found = await sandboxProject(${JSON.stringify(alias)}, { HOME: ${JSON.stringify(fakeHome)} });
+         console.log('error' in found ? found.error : 'accepted');`,
+      ],
+      { stderr: 'pipe' },
+    );
+    expect(read.stderr.toString()).toBe('');
+    expect(read.stdout.toString()).toContain(
+      `the sandbox cannot expose ${alias}: it contains the home directory ${fakeHome}`,
+    );
+  });
+
   test('is the repository root above the working directory', async () => {
     expect(await resolve(join(project, 'src'))).toEqual({
       root: project,

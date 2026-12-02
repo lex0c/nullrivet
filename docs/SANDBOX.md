@@ -251,8 +251,10 @@ is accepted, `/tmp` itself is not. It is refused too when it contains `/etc`, `/
 `/sys`, where the sandbox has its own, or lies inside `/proc`, `/dev`, `/sys` or `/etc/nullrivet`:
 the project is bound after them, and would put the host's back, every account and the hosts file,
 the host's processes, its devices and the shared memory of `/dev/shm`, or its network interfaces.
-A `.git` that is a file, as in a worktree or a submodule, is not followed, because a repository
-could point it anywhere; git inside the sandbox then cannot find the repository.
+Directories are compared by their real paths and also by device and inode, so a bind mount that
+shows the home directory at a second path is refused as the home directory is. A `.git` that is a
+file, as in a worktree or a submodule, is not followed, because a repository could point it
+anywhere; git inside the sandbox then cannot find the repository.
 
 The environment is built from nothing: a fixed `PATH` of system directories, since a relative entry
 of the host's would run a program planted in the project, then `HOME`, `TMPDIR`, `USER`, `LOGNAME`,

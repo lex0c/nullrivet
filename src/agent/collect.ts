@@ -1,9 +1,11 @@
-import { STREAM_INCOMPLETE } from '../providers/errors.ts';
-import type {
-  ProviderReasoningBlock,
-  StopReason,
-  StreamEvent,
-  UsageInfo,
+import { INVALID_TOOL_CALL, STREAM_INCOMPLETE } from '../providers/errors.ts';
+import {
+  MAX_TOOL_ARGUMENT_DEPTH,
+  nestsDeeperThan,
+  type ProviderReasoningBlock,
+  type StopReason,
+  type StreamEvent,
+  type UsageInfo,
 } from '../providers/types.ts';
 import { emptyUsage } from '../providers/usage.ts';
 import type { AgentEvent } from './events.ts';
@@ -182,6 +184,16 @@ export const collectStep = async (
             out.errors.push({
               code: 'agent.orphan_tool_use_stop',
               message: `tool_use_stop for unknown id ${ev.id}`,
+              retryable: false,
+            });
+            break;
+          }
+          // Refused here, before anything walks the arguments by recursion, for every provider:
+          // the model is told the call was invalid, as for arguments that do not parse.
+          if (nestsDeeperThan(ev.final_args, MAX_TOOL_ARGUMENT_DEPTH)) {
+            out.errors.push({
+              code: INVALID_TOOL_CALL,
+              message: `the arguments of tool call ${name} (${ev.id}) nest deeper than ${MAX_TOOL_ARGUMENT_DEPTH} levels`,
               retryable: false,
             });
             break;

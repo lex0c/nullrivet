@@ -43,6 +43,7 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
       tokens?: number,
       accounting?: 'complete' | 'incomplete',
       mcp?: SessionRecord['mcp'],
+      extra?: Partial<SessionRecord>,
     ) => void;
     cancelled: boolean;
   }[] = [];
@@ -58,10 +59,15 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
       });
       const entry = {
         batch,
-        end: (_?: number, __?: 'complete' | 'incomplete', ___?: SessionRecord['mcp']) => {},
+        end: (
+          _?: number,
+          __?: 'complete' | 'incomplete',
+          ___?: SessionRecord['mcp'],
+          ____?: Partial<SessionRecord>,
+        ) => {},
         cancelled: false,
       };
-      entry.end = (tokens = 0, accounting = 'complete', mcp = undefined) =>
+      entry.end = (tokens = 0, accounting = 'complete', mcp = undefined, extra = {}) =>
         finish({
           ...(mcp === undefined ? {} : { mcp }),
           v: 1,
@@ -81,6 +87,7 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
           findings: [],
           report: '',
           evidence: null,
+          ...extra,
         });
       started.push(entry);
       const session: RunningSession = {
@@ -249,6 +256,121 @@ describe('Supervisor', () => {
     await h.settle();
     h.supervisor.event(line({ key: 'c' }));
     expect(h.supervisor.stats()).toMatchObject({ events: { deduplicated: 0 } });
+  });
+
+  test('forgets the keys of a batch whose session failed, so a repeat is taken', async () => {
+    const h = harness(config([rule({ dedupSeconds: 3_600 })]));
+    h.supervisor.event(line({ key: 'a', severity: 'critical' }));
+    h.started[0]?.end(0, 'incomplete', undefined, { exit: 1, reason: 'error' });
+    await h.settle();
+    h.supervisor.event(line({ key: 'a', severity: 'critical' }));
+    expect(h.started).toHaveLength(2);
+    expect(h.supervisor.stats()).toMatchObject({ events: { deduplicated: 0 } });
+    // A session that did not fail still holds its repeats back.
+    h.started[1]?.end();
+    await h.settle();
+    h.supervisor.event(line({ key: 'a', severity: 'critical' }));
+    expect(h.started).toHaveLength(2);
+    expect(h.supervisor.stats()).toMatchObject({ events: { deduplicated: 1 } });
+  });
+
+  test("holds the batches that wait for a rule's window to its share, not the other rules' places", async () => {
+    const window = {
+      path: '/e.json',
+      from: new Date(7 * 86_400_000),
+      until: new Date(8 * 86_400_000),
+      sha256: '',
+    };
+    const h = harness(
+      config([
+        rule({ id: 'lab', source: 'lab', preset: 'offensive', engagement: window }),
+        rule({ id: 'ids', source: 'ids' }),
+      ]),
+    );
+    for (let i = 0; i < 10; i += 1) h.supervisor.event(line({ source: 'lab', data: i }));
+    expect(h.supervisor.stats()).toMatchObject({
+      sessions: { queued: 5 },
+      events: { dropped: { queue: 5 } },
+    });
+    h.supervisor.event(line({ source: 'ids', severity: 'critical', data: 'intrusion' }));
+    expect(h.started.map((session) => session.batch.rule.id)).toEqual(['ids']);
+  });
+
+  test('holds a flooded rule to its share of the queue, and starts the gravest batch first', async () => {
+    const h = harness(
+      config([rule({ id: 'web', source: 'nginx' }), rule({ id: 'ids', source: 'suricata' })], {
+        queue: 4,
+      }),
+    );
+    for (let i = 0; i < 20; i += 1) h.supervisor.event(line({ source: 'nginx', data: i }));
+    // One runs, two wait in the rule's two places, and the rest is dropped.
+    expect(h.supervisor.stats()).toMatchObject({
+      sessions: { started: 1, queued: 2 },
+      events: { dropped: { queue: 17 } },
+    });
+    h.supervisor.event(line({ source: 'suricata', severity: 'critical', data: 'intrusion' }));
+    expect(h.supervisor.stats()).toMatchObject({ sessions: { queued: 3 } });
+    h.started[0]?.end();
+    await h.settle();
+    expect(h.started.map((session) => session.batch.rule.id)).toEqual(['web', 'ids']);
+  });
+
+  test('lets a graver batch take the place of the least grave and newest of its rule', async () => {
+    const h = harness(config([rule({ dedupSeconds: 3_600 })], { queue: 3 }));
+    h.supervisor.event(line({ key: 'running' }));
+    h.supervisor.event(line({ key: 'm', severity: 'medium' }));
+    h.supervisor.event(line({ key: 'l1', severity: 'low' }));
+    h.supervisor.event(line({ key: 'l2', severity: 'low' }));
+    h.supervisor.event(line({ key: 'c', severity: 'critical' }));
+    // A batch no graver than the least grave waiting is dropped itself.
+    h.supervisor.event(line({ key: 'l3', severity: 'low' }));
+    expect(h.supervisor.stats()).toMatchObject({
+      sessions: { queued: 3 },
+      events: { dropped: { queue: 2 } },
+    });
+    for (let i = 0; i < 4; i += 1) {
+      h.started[i]?.end();
+      await h.settle();
+    }
+    expect(h.started.map((session) => session.batch.events[0]?.key)).toEqual([
+      'running',
+      'c',
+      'm',
+      'l1',
+    ]);
+    // The dropped batch's key holds no repeat back.
+    h.supervisor.event(line({ key: 'l2', severity: 'low' }));
+    expect(h.supervisor.stats()).toMatchObject({ events: { deduplicated: 0 } });
+  });
+
+  test("drops a rule's less grave batches for the room of a graver event, and none when that is not enough", async () => {
+    const event = (key: string, severity: string, size: number) =>
+      line({ key, severity, data: 'x'.repeat(size) });
+    const h = harness(config([rule()]), 3_000);
+    h.supervisor.event(line({ key: 'running' }));
+    h.supervisor.event(event('c1', 'critical', 1_000));
+    h.supervisor.event(event('low', 'low', 200));
+    // 2,000 more would not fit even without the low batch: nothing is dropped for them.
+    h.supervisor.event(event('c2', 'critical', 2_000));
+    expect(h.supervisor.stats()).toMatchObject({
+      sessions: { queued: 2 },
+      events: { dropped: { memory: 1 } },
+    });
+    // 1,800 more fit once the low batch is dropped.
+    h.supervisor.event(event('c3', 'critical', 1_800));
+    expect(h.supervisor.stats()).toMatchObject({
+      sessions: { queued: 2 },
+      events: { dropped: { memory: 2 } },
+    });
+    for (let i = 0; i < 3; i += 1) {
+      h.started[i]?.end();
+      await h.settle();
+    }
+    expect(h.started.map((session) => session.batch.events[0]?.key)).toEqual([
+      'running',
+      'c1',
+      'c3',
+    ]);
   });
 
   test('starts no session for a window that ended since the last tick', async () => {

@@ -207,8 +207,20 @@ describe('notificationsOf', () => {
     ]);
     expect(quiet({ findings: [finding() as never] }).map((n) => n.type)).toEqual(['finding']);
     expect(quiet({ sourceSeverity: 'medium' })).toEqual([]);
-    // A session that failed, or that the daemon cancelled, is told otherwise, or not at all.
-    expect(quiet({ exit: 1, reason: 'error' }).map((n) => n.type)).toEqual(['session.failed']);
+    // A session that failed is told as failed too, since its model can make it fail; one the
+    // daemon cancelled is not told.
+    const failed = quiet({ exit: 1, reason: 'error', codes: ['sandbox.lost'] });
+    expect(failed.map((n) => `${n.type}/${n.routeSeverity}`)).toEqual([
+      'session.failed/medium',
+      'sandbox.failed/high',
+      'alert.unconfirmed/critical',
+    ]);
+    expect(failed[2]?.title).toBe(
+      'the session a1b2c3d4e5f6 failed and recorded no finding for events its source marked critical',
+    );
+    for (const failure of ['no end', 'deadline', 'unsafe'] as const) {
+      expect(quiet({ exit: null, failure }).map((n) => n.type)).toContain('alert.unconfirmed');
+    }
     expect(quiet({ exit: 130, reason: 'aborted', failure: 'cancelled' })).toEqual([]);
     const { title } = derive(session({ findings: [finding() as never] }))[0]?.notification ?? {};
     expect(title).toBe('Repeated SSH failures');

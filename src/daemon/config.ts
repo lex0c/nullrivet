@@ -13,7 +13,7 @@ import { isLoopback, plainProxyProblem } from '../http-proxy.ts';
 import { type McpSandbox, mcpSandboxProblem, mcpSecrets, readMcpConfig } from '../mcp/config.ts';
 import { isProviderFamily } from '../providers/resolve.ts';
 import type { ProviderEffort } from '../providers/types.ts';
-import { sandboxProject } from '../sandbox/bwrap.ts';
+import { holdsPath, sandboxProject } from '../sandbox/bwrap.ts';
 import { readEngagement, repeatedKey } from '../sandbox/engagement.ts';
 import { sha256 } from '../sandbox/evidence.ts';
 import { hostSecrets, type Secret } from '../sandbox/redaction.ts';
@@ -255,7 +255,7 @@ const realOrPlanned = (path: string): string | null => {
 // hold of it. Checked before each session.
 export const engagementChanged = async (rule: DaemonRule): Promise<string | null> => {
   if (rule.engagement === undefined) return null;
-  const read = await readEngagement(rule.engagement.path);
+  const read = await readEngagement(rule.engagement.path, { guarded: true });
   if (!read.ok) return read.error;
   const bytes = read.value.source?.bytes;
   if (bytes === undefined) return `the engagement file ${rule.engagement.path} could not be read`;
@@ -304,7 +304,7 @@ export const exposureProblem = async (
     if (path === undefined) continue;
     const real = realOrPlanned(path);
     if (real === null) return `the directory of ${what}, ${path}, cannot be resolved`;
-    if (isWithinDirectory(exposed, real)) {
+    if (await holdsPath(exposed, real)) {
       return `the directory its sandbox exposes, ${exposed}, holds ${what}, ${path}`;
     }
   }
@@ -418,7 +418,7 @@ const ruleOf = async (
     if (rule.engagement === undefined)
       fail(`${at}.engagement`, 'is required by the offensive preset');
     const path = pathIn(base, rule.engagement, `${at}.engagement`);
-    const read = await readEngagement(path);
+    const read = await readEngagement(path, { guarded: true });
     if (!read.ok) fail(`${at}.engagement`, read.error);
     const window = read.ok ? read.value.window : undefined;
     if (window === undefined) {

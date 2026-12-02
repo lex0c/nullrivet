@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { collectStep } from '../../src/agent/collect.ts';
+import { INVALID_TOOL_CALL } from '../../src/providers/errors.ts';
 import type { StreamEvent } from '../../src/providers/types.ts';
 
 const fromEvents = (events: StreamEvent[]): AsyncIterable<StreamEvent> =>
@@ -92,6 +93,38 @@ describe('collectStep', () => {
     );
     expect(out.tool_uses).toEqual([{ id: 't1', name: 'read_file', input: { path: '/x' } }]);
     expect(out.stop_reason).toBe('tool_use');
+  });
+
+  test('refuses arguments nested deeper than the bound as an invalid call, however deep', async () => {
+    // The arguments object, then `levels` arrays inside it.
+    const nested = (levels: number): Record<string, unknown> => {
+      let value: unknown = 1;
+      for (let i = 0; i < levels; i++) value = [value];
+      return { x: value };
+    };
+    const step = (args: Record<string, unknown>) =>
+      collectStep(
+        fromEvents([
+          { kind: 'start', message_id: 'm' },
+          { kind: 'tool_use_start', id: 't1', name: 'read_file' },
+          { kind: 'tool_use_stop', id: 't1', final_args: args },
+          { kind: 'stop', reason: 'tool_use' },
+        ]),
+      );
+    const within = await step(nested(63));
+    expect(within.tool_uses).toHaveLength(1);
+    expect(within.errors).toEqual([]);
+    for (const levels of [64, 1_000_000]) {
+      const past = await step(nested(levels));
+      expect(past.tool_uses).toEqual([]);
+      expect(past.errors).toEqual([
+        {
+          code: INVALID_TOOL_CALL,
+          message: 'the arguments of tool call read_file (t1) nest deeper than 64 levels',
+          retryable: false,
+        },
+      ]);
+    }
   });
 
   test('parallel tool_uses are tracked independently by id', async () => {
