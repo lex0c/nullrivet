@@ -181,17 +181,18 @@ export const unsent = (options: RequestOptions): McpRequestError | null =>
     : null;
 
 // Waits for `promise`, or rejects once `signal` is aborted: what the caller would have sent after
-// it was not sent.
+// it was not sent. `promise` is observed even when the signal was aborted already, so its failure
+// is never left unhandled.
 const unlessAborted = <T>(promise: Promise<T>, signal: AbortSignal, what: string): Promise<T> =>
   new Promise((resolve, reject) => {
     const onAbort = (): void =>
       reject(new McpRequestError('not_sent', `the call was cancelled while ${what}`));
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
     if (signal.aborted) {
       onAbort();
       return;
     }
     signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
   });
 
 // A tool as the server lists it. Only what reaches the model or decides something is kept.

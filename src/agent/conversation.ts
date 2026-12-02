@@ -20,14 +20,22 @@ const MIN_TRUSTED_USAGE_RATIO = 0.5;
 // Text the agent adds to a user message on its own (feedback about rejected tool calls, notes
 // after a compaction). The tag tells it apart from what the user typed.
 export const AGENT_NOTE_OPEN = '<agent-note>';
-export const agentNote = (text: string): string => `${AGENT_NOTE_OPEN}${text}</agent-note>`;
+const AGENT_NOTE_CLOSE = '</agent-note>';
+// A note can quote a name a model wrote, as a rejected tool call's: a closing tag in it is taken
+// out, so the note ends only where the runtime ends it.
+export const agentNote = (text: string): string =>
+  `${AGENT_NOTE_OPEN}${text.replaceAll(AGENT_NOTE_CLOSE, '')}${AGENT_NOTE_CLOSE}`;
 
 // Material supplied with a prompt (text piped on stdin, or the context a delegating agent passes
-// to a subagent), kept in its own block after the prompt and fenced as data. The fence value is
-// known only to this process, so a block that starts with it was made here.
+// to a subagent), kept in its own block after the prompt and fenced as data. A block is recognized
+// by its shape, with any fence value: a resumed session holds blocks made by the process that saved
+// it, whose value was another. A message of the user's shaped as such a block is then taken as
+// material, which only lowers its standing.
 const INPUT_TAG = 'input';
-const INPUT_OPEN = `<${INPUT_TAG} fence="${FENCE}">`;
-export const isAttachedInput = (text: string): boolean => text.startsWith(INPUT_OPEN);
+const ATTACHED_INPUT = new RegExp(
+  `^<${INPUT_TAG} fence="([0-9a-f]{${FENCE.length}})">\\n[\\s\\S]*\\n</${INPUT_TAG} fence="\\1">$`,
+);
+export const isAttachedInput = (text: string): boolean => ATTACHED_INPUT.test(text);
 
 export const interruptedResult = (toolUse: ProviderToolUseBlock): ProviderToolResultBlock => ({
   type: 'tool_result',

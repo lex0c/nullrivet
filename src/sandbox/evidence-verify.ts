@@ -428,12 +428,15 @@ export const verifyEvidence = (logPath: string, expectedHash?: string): Verdict 
 };
 
 // The verdict as the operator reads it.
+// A reason can quote the log, ids among them, and a log that was changed can hold anything: each
+// reason is kept on its own line, so none can add a line that reads as the verdict's.
+const reasonLine = (why: string): string => `- ${why.replace(/[\r\n\u2028\u2029]+/g, ' ')}`;
+
 export const formatVerdict = (verdict: Verdict): string => {
   if (verdict.status === 'corrupted') {
-    return [
-      `corrupted after ${verdict.entries} entries:`,
-      ...verdict.reasons.map((why) => `- ${why}`),
-    ].join('\n');
+    return [`corrupted after ${verdict.entries} entries:`, ...verdict.reasons.map(reasonLine)].join(
+      '\n',
+    );
   }
   const head =
     verdict.status === 'complete'
@@ -441,7 +444,7 @@ export const formatVerdict = (verdict: Verdict): string => {
       : `consistent, but incomplete: ${verdict.entries} entries`;
   return [
     head,
-    ...verdict.reasons.map((why) => `- ${why}`),
+    ...verdict.reasons.map(reasonLine),
     `final hash: ${verdict.finalHash}`,
     verdict.anchored
       ? 'the final hash is the one expected'

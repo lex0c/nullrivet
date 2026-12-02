@@ -18,6 +18,7 @@ import { SessionFile, type SessionLink } from './session-file.ts';
 import {
   confirmationCode,
   type Preview,
+  type ProjectOverlay,
   sessionFileError,
   type WorkspaceSession,
 } from './workspace-session.ts';
@@ -47,6 +48,8 @@ export interface SlashContext {
   workspace?: WorkspaceSession;
   // Set in a session of the security sandbox: its scope, which the operator can refresh.
   security?: SecurityCommands;
+  // Set when the sandbox holds the project under an overlay, where no session file may be saved.
+  overlay?: ProjectOverlay;
   // Set in a session with MCP servers: their state as it is now.
   mcp?: () => readonly McpServerStatus[];
   // Asks the operator a question, answered by the next line submitted; null when it is cancelled.
@@ -324,8 +327,8 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
         ctx.notice('error', opened.error);
         return;
       }
-      if (ctx.workspace !== undefined) {
-        const refused = await sessionFileError(opened.file.path, ctx.workspace.root);
+      if (ctx.overlay !== undefined) {
+        const refused = await sessionFileError(opened.file.path, ctx.overlay);
         if (refused !== null) {
           ctx.notice('error', refused);
           return;

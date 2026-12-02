@@ -13,9 +13,9 @@ export const AGENT_SECRET_ENV_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 // Variables whose values are credentials the session gave its MCP servers, named when their file
-// is read. Removed from child environments like the keys above. This keeps a command from reading
-// them by accident, not one that looks for them: without a sandbox, a command of the same user
-// can read the environment this process started with, in /proc.
+// is read. Removed from child environments like the keys above. The environment this process
+// started with stays out of a command's reach in /proc because the process is not dumpable, which
+// it sets at start on Linux.
 const sessionSecretKeys = new Set<string>();
 
 export const excludeFromChildEnv = (names: Iterable<string>): void => {

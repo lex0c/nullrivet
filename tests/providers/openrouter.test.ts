@@ -357,6 +357,40 @@ describe('createOpenRouterProvider', () => {
     expect(empty.body.messages.at(-1)).toEqual({ role: 'tool', tool_call_id: 'c', content: '' });
   });
 
+  // The provider accepts at most 4 markers in a request.
+  test('message markers give way to the system markers, and more than 4 of these are refused', () => {
+    const segments = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ id: `s${i}`, text: `s${i}`, cacheBreakpoint: true }));
+    const messages: ProviderMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'context', cacheBreakpoint: true },
+          { type: 'text', text: 'task' },
+        ],
+      },
+    ];
+    const four = toOpenRouterMessages(
+      reqGen({ systemSegments: segments(4), messages }),
+      false,
+      true,
+    );
+    expect(four.at(-1)).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'context\n\n' },
+        { type: 'text', text: 'task' },
+      ],
+    });
+    const system = four[0]?.content;
+    expect(
+      Array.isArray(system) ? system.filter((b) => b.cache_control !== undefined) : [],
+    ).toHaveLength(4);
+    expect(() =>
+      toOpenRouterMessages(reqGen({ systemSegments: segments(5), messages }), false, true),
+    ).toThrow('OpenRouter request has 5 cache markers; the provider accepts at most 4');
+  });
+
   test('a model without explicit caching keeps a flat system string', async () => {
     const { body } = await capture('deepseek/deepseek-v4-flash', {
       system: 'sys',

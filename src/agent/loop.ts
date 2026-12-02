@@ -274,6 +274,7 @@ const runProviderStep = async (
         deps.signal,
       ),
       forwardStreamEvent(deps.emit),
+      request.max_tokens,
     );
   } finally {
     deps.signal.removeEventListener('abort', forwardAbort);

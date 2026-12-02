@@ -7,6 +7,7 @@ import {
   isContextOverflowMessage,
   ProviderRequestError,
 } from '../errors.ts';
+import { providerFetch } from '../http-stream.ts';
 
 // Shared by the adapters that speak the OpenAI API through the OpenAI SDK (OpenAI itself and xAI).
 
@@ -46,7 +47,7 @@ export const buildCompatibleClient = (
     // The SDK logs to the console, which would write into the terminal interface.
     logLevel: 'off',
   };
-  if (options.fetch !== undefined) sdkOptions.fetch = options.fetch;
+  sdkOptions.fetch = providerFetch(options.fetch);
   return new OpenAI(sdkOptions);
 };
 

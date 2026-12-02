@@ -9,6 +9,7 @@ import {
   isContextOverflowMessage,
   ProviderRequestError,
 } from '../errors.ts';
+import { providerFetch } from '../http-stream.ts';
 import { toOpenAITools } from '../openai/convert.ts';
 import type { GenerateRequest, Provider, ProviderCapabilities, StreamEvent } from '../types.ts';
 import { buildReasoningParam, toOpenRouterMessages } from './messages.ts';
@@ -57,8 +58,10 @@ const buildClient = (options: CreateOpenRouterProviderOptions, env: Env): OpenAI
     project: null,
     // Retries happen in generateWithRetry; SDK retries would multiply the attempts.
     maxRetries: 0,
+    // The SDK logs to the console, which would write into the terminal interface.
+    logLevel: 'off',
   };
-  if (options.fetch !== undefined) sdkOptions.fetch = options.fetch;
+  sdkOptions.fetch = providerFetch(options.fetch);
   return new OpenAI(sdkOptions);
 };
 

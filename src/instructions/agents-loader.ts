@@ -75,6 +75,7 @@ export class InstructionsLoader {
   private readonly sizes = new Map<string, number>();
   private readonly lookups = new Map<string, string | null>();
   private readonly gitRoots = new Map<string, boolean>();
+  private readonly shared = new Map<string, boolean>();
   private totalBytes = 0;
   private readonly maxFileBytes: number;
   private readonly maxTotalBytes: number;
@@ -125,6 +126,7 @@ export class InstructionsLoader {
     this.sizes.clear();
     this.lookups.clear();
     this.gitRoots.clear();
+    this.shared.clear();
     this.totalBytes = 0;
   }
 
@@ -177,7 +179,10 @@ export class InstructionsLoader {
     for (let depth = 0; depth <= this.maxDepth; depth++) {
       try {
         const info = await stat(current);
-        const start = await realpath(info.isDirectory() ? current : dirname(current));
+        // A file that is a link is changed where it points, so it is governed by the instructions
+        // of its target's directory, not of the link's.
+        const real = await realpath(current);
+        const start = info.isDirectory() ? real : dirname(real);
         return this.confined(start) ? start : null;
       } catch {
         // A path that does not exist yet (a file about to be created) is governed by the
@@ -198,10 +203,27 @@ export class InstructionsLoader {
     return result;
   }
 
+  // A directory any user can write, as /tmp, /var/tmp or /dev/shm, holds files of other users: the
+  // instructions are not looked for in it, nor above it. A file the model reads in /tmp would
+  // otherwise bring along an AGENTS.md another user put there.
+  private async isShared(dir: string): Promise<boolean> {
+    const cached = this.shared.get(dir);
+    if (cached !== undefined) return cached;
+    let result: boolean;
+    try {
+      result = ((await stat(dir)).mode & 0o002) !== 0;
+    } catch {
+      result = true;
+    }
+    this.shared.set(dir, result);
+    return result;
+  }
+
   private async ancestors(start: string): Promise<string[]> {
     const dirs: string[] = [];
     let current = start;
     for (let depth = 0; depth < this.maxDepth; depth++) {
+      if (await this.isShared(current)) break;
       dirs.push(current);
       if (current === this.root || (await this.isGitRoot(current))) break;
       const parent = dirname(current);
@@ -223,6 +245,14 @@ export class InstructionsLoader {
       if ((await stat(candidate)).isFile()) resolved = await realpath(candidate);
     } catch {
       resolved = null;
+    }
+    // Another user's file is not taken as the user's instructions, wherever it is.
+    if (resolved !== null) {
+      const owner = (await stat(resolved).catch(() => null))?.uid;
+      if (owner !== process.getuid?.() && owner !== 0) {
+        warnings?.push(`${candidate} was not loaded: it belongs to another user`);
+        resolved = null;
+      }
     }
     if (resolved !== null && resolved !== candidate) {
       const boundary = await this.linkBoundary(dir);

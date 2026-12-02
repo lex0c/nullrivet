@@ -1,5 +1,6 @@
 import { AGENT_NOTE_OPEN, isAttachedInput, type SummaryState } from '../agent/conversation.ts';
 import { contentBlocks, type ProviderMessage, type ProviderTextBlock } from '../providers/types.ts';
+import { fenced } from '../sanitize/fence.ts';
 import { estimateMessagesTokens } from './tokens.ts';
 
 export const SUMMARY_OPEN = '[compacted_history]';
@@ -323,7 +324,12 @@ export const renderSummary = (state: SummaryState): string => {
     SUMMARY_OPEN,
     "Earlier parts of this conversation were compacted. The notes below were written by the agent about that work; the user's own requests are quoted verbatim under USER_REQUESTS.",
     '',
-    state.llmSummary.replaceAll(SUMMARY_CLOSE, '').trim() || '(no summary available)',
+    // The notes are written by a model that read tool results, so they are fenced as data: a
+    // heading or a runtime note in them cannot pass for the requests or the notes below.
+    fenced(
+      'notes',
+      state.llmSummary.replaceAll(SUMMARY_CLOSE, '').trim() || '(no summary available)',
+    ),
     '',
     'USER_REQUESTS (verbatim, oldest first):',
     ...(requests.length === 0 ? ['(none)'] : requests),
@@ -348,13 +354,16 @@ export const assembleHistory = (
 };
 
 // Shortens tool results in the kept tail when the compacted conversation is still above its
-// target. Errors and the latest results stay intact because they drive the next step, unless
-// `keepLatest` is off: the last resort when the latest exchange alone is too large.
+// target, each to `resultChars`. Errors and the latest results stay intact because they drive the
+// next step, unless `keepLatest` is off: the last resort when the latest exchange alone is too
+// large, where errors are shortened as well. A model can call tools any number of times in one
+// response, and their errors alone could keep the conversation above the window.
 export const reduceTail = (
   tail: readonly ProviderMessage[],
-  options: { keepLatest?: boolean } = {},
+  options: { keepLatest?: boolean; resultChars?: number } = {},
 ): ProviderMessage[] => {
   const keepLatest = options.keepLatest ?? true;
+  const resultChars = options.resultChars ?? TAIL_RESULT_CHARS;
   let lastResults = -1;
   tail.forEach((m, i) => {
     if (m.role === 'user' && contentBlocks(m.content).some((b) => b.type === 'tool_result'))
@@ -371,8 +380,8 @@ export const reduceTail = (
     return {
       role: 'user',
       content: message.content.map((block) =>
-        block.type === 'tool_result' && block.is_error !== true
-          ? { ...block, content: clipMiddle(block.content, TAIL_RESULT_CHARS) }
+        block.type === 'tool_result' && (block.is_error !== true || !keepLatest)
+          ? { ...block, content: clipMiddle(block.content, resultChars) }
           : block,
       ),
     };

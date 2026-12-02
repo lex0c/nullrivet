@@ -7,6 +7,7 @@ import { InvalidArgumentError } from '../tools/args.ts';
 import { finishOutput, outputFiles } from '../tools/output-files.ts';
 import { type Tool, type ToolResult, toolError } from '../tools/types.ts';
 import {
+  MAX_MESSAGE_BYTES,
   type McpClient,
   type McpFailure,
   McpRequestError,
@@ -210,7 +211,20 @@ const deeperThan = (value: unknown, max: number, depth = 0): boolean => {
 // text, with the credentials of the file taken out of it before it is serialized.
 const resultText = (result: Record<string, unknown>, secrets: readonly Secret[]): string => {
   const blocks = Array.isArray(result.content) ? result.content : [];
-  const text = blocks.map((block) => blockText(block, secrets)).join('\n');
+  // A block's text can be far longer than the block: a bare number in the list becomes a note of
+  // forty characters. The text stops at the size of the largest message a server can send.
+  const parts: string[] = [];
+  let length = 0;
+  for (const block of blocks) {
+    if (length >= MAX_MESSAGE_BYTES) break;
+    const part = blockText(block, secrets);
+    parts.push(part);
+    length += part.length + 1;
+  }
+  if (parts.length < blocks.length) {
+    parts.push(`[${blocks.length - parts.length} more content blocks omitted]`);
+  }
+  const text = parts.join('\n');
   if (text.trim() !== '') return text;
   const structured = result.structuredContent;
   if (structured === undefined) return '[no content]';

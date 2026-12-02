@@ -169,7 +169,10 @@ const nearMatch = (startLine: number, endLine: number, text: string): NearMatch 
 });
 
 // 0-based start indices of the line spans whose lines all equal the needle lines after
-// `normalize`. Every fallback locates regions through this; only the normalization differs.
+// `normalize`, overlapping spans included. Every fallback locates regions through this; only the
+// normalization differs. Knuth-Morris-Pratt over lines keeps it linear in the lines of the file and
+// of the needle: comparing each start with the needle takes their product, which on a file of
+// repeated lines blocks the process for minutes.
 const findSpans = (
   hayLines: string[],
   needleNorm: string[],
@@ -178,15 +181,21 @@ const findSpans = (
   const n = needleNorm.length;
   const starts: number[] = [];
   if (n === 0 || n > hayLines.length) return starts;
-  for (let s = 0; s + n <= hayLines.length; s++) {
-    let match = true;
-    for (let k = 0; k < n; k++) {
-      if (normalize(hayLines[s + k] ?? '') !== needleNorm[k]) {
-        match = false;
-        break;
-      }
+  // The length of the longest proper prefix of the needle that is also a suffix of needle[0..i].
+  const border = new Int32Array(n);
+  for (let i = 1, k = 0; i < n; i++) {
+    while (k > 0 && needleNorm[i] !== needleNorm[k]) k = border[k - 1] ?? 0;
+    if (needleNorm[i] === needleNorm[k]) k++;
+    border[i] = k;
+  }
+  for (let s = 0, k = 0; s < hayLines.length; s++) {
+    const line = normalize(hayLines[s] ?? '');
+    while (k > 0 && line !== needleNorm[k]) k = border[k - 1] ?? 0;
+    if (line === needleNorm[k]) k++;
+    if (k === n) {
+      starts.push(s - n + 1);
+      k = border[k - 1] ?? 0;
     }
-    if (match) starts.push(s);
   }
   return starts;
 };
@@ -345,6 +354,16 @@ const noMatch = (
   },
 });
 
+// A UTF-16 code unit is at least one byte in UTF-8, so a text longer than the limit in code units
+// is over it in bytes too.
+const tooLargeEdit = (index: number, abs: string, length: number): EditOutcome => ({
+  ok: false,
+  failure: {
+    code: 'fs.too_large',
+    message: `edits[${index}] would make the content of ${abs} at least ${formatBytes(length)}, over the ${formatBytes(MAX_FILE_BYTES)} limit`,
+  },
+});
+
 // Edits a batch sequentially: `current` is the result of the previous edits, not the file on disk.
 const applyEdit = (
   current: string,
@@ -378,6 +397,10 @@ const applyEdit = (
   }
   if (occurrences > 0) {
     if (edit.replaceAll) {
+      // Measured before the text is built: a short old_string replaced everywhere by a long
+      // new_string could make a string of gigabytes.
+      const length = current.length + occurrences * (edit.newString.length - edit.oldString.length);
+      if (length > MAX_FILE_BYTES) return tooLargeEdit(index, abs, length);
       return {
         ok: true,
         content: current.split(edit.oldString).join(edit.newString),
@@ -574,7 +597,12 @@ export const editFileTool: Tool = {
     let working = original;
     const results: { replacements: number; strategy: MatchStrategy }[] = [];
     for (const [index, edit] of edits.entries()) {
-      const outcome = applyEdit(working, edit, index, abs);
+      const applied = applyEdit(working, edit, index, abs);
+      // Each edit is bounded, so a batch cannot grow the text past the limit one edit at a time.
+      const outcome =
+        applied.ok && applied.content.length > MAX_FILE_BYTES
+          ? tooLargeEdit(index, abs, applied.content.length)
+          : applied;
       if (!outcome.ok) {
         const { code, message, hint, meta } = outcome.failure;
         const batchNote =

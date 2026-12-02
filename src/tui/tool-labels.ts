@@ -14,8 +14,10 @@ const VERBS: Record<string, { running: string; done: string }> = {
   bash_kill: { running: 'Stopping', done: 'Stopped' },
 };
 
+// The name of a tool the runtime does not know is the model's or the provider's text.
 export const toolVerb = (name: string, phase: 'running' | 'done'): string =>
-  VERBS[name]?.[phase] ?? (phase === 'running' ? `Calling ${name}` : `Called ${name}`);
+  VERBS[name]?.[phase] ??
+  (phase === 'running' ? `Calling ${oneLine(name, 64)}` : `Called ${oneLine(name, 64)}`);
 
 // Tool arguments come from the model, so they are cleaned for the terminal and flattened to one
 // line before being shown.

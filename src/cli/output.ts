@@ -9,7 +9,7 @@ import type { EvidenceFact, SecurityNoticeCode } from '../sandbox/security.ts';
 import { terminalText } from '../sanitize/display.ts';
 import { readFileDiff } from '../tools/line-diff.ts';
 import type { Finding } from '../tools/report-finding.ts';
-import { errorSummary, toolSubject } from '../tui/tool-labels.ts';
+import { errorSummary, oneLine, toolSubject } from '../tui/tool-labels.ts';
 import type { ChangesEvent } from './workspace-changes.ts';
 
 // The cause of a notice, for a consumer that acts on it without reading the message: why the task
@@ -126,7 +126,8 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
           return;
         }
         case 'tool:start':
-          diagnostic(grey(`› ${event.name} ${toolSubject(event.name, event.args)}`));
+          // An unknown tool's name is the model's or the provider's text.
+          diagnostic(grey(`› ${oneLine(event.name, 64)} ${toolSubject(event.name, event.args)}`));
           return;
         case 'tool:end': {
           if (event.isError) {

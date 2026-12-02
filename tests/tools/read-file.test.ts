@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { InvalidArgumentError } from '../../src/tools/args.ts';
+import { readRegularFile } from '../../src/tools/file-io.ts';
 import { readFileTool } from '../../src/tools/read-file.ts';
 import { abortedContext, errorCode, isRoot, TempDirs, toolContext } from './fixtures.ts';
 
@@ -213,6 +214,15 @@ describe('readFileTool', () => {
     expect(errorCode(out)).toBe('fs.too_large');
   });
 
+  // A file of /proc states its size as 0: pagemap holds gigabytes.
+  test.skipIf(!existsSync('/proc/self/pagemap'))(
+    'refuses a file that holds more than it states, without reading all of it',
+    async () => {
+      const out = await read({ path: '/proc/self/pagemap' });
+      expect(errorCode(out)).toBe('fs.too_large');
+    },
+  );
+
   test('returns fs.not_found for a missing file', async () => {
     const out = await read({ path: join(dir, 'nope.txt') });
     expect(out.isError).toBe(true);
@@ -268,5 +278,30 @@ describe('readFileTool', () => {
     writeFileSync(join(dir, 'a.txt'), 'hello\n');
     const out = await read({ path: 'a.txt', offset: 0 });
     expect(out.content).toBe('hello\n');
+  });
+});
+
+describe('readRegularFile', () => {
+  test.skipIf(!existsSync('/proc/self/status'))(
+    'stops past the limit, whatever size the file states',
+    async () => {
+      expect(await readRegularFile('/proc/self/status', 16)).toMatchObject({ kind: 'too_large' });
+      const whole = await readRegularFile('/proc/self/status', 1024 * 1024);
+      expect(whole.kind).toBe('ok');
+      if (whole.kind === 'ok') expect(new TextDecoder().decode(whole.bytes)).toContain('Name:');
+    },
+  );
+
+  test('reads a file of exactly the limit, and refuses one byte more', async () => {
+    const path = join(dir, 'exact.txt');
+    writeFileSync(path, 'x'.repeat(100_000));
+    const exact = await readRegularFile(path, 100_000);
+    expect(exact.kind === 'ok' && exact.bytes.length).toBe(100_000);
+    expect(await readRegularFile(path, 99_999)).toEqual({ kind: 'too_large', size: 100_000 });
+  });
+
+  test('refuses a directory and a device', async () => {
+    expect(await readRegularFile(dir, 10)).toEqual({ kind: 'not_regular' });
+    expect(await readRegularFile('/dev/null', 10)).toEqual({ kind: 'not_regular' });
   });
 });

@@ -1,8 +1,8 @@
-import { dlopen, FFIType } from 'bun:ffi';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { thrownToolError } from '../agent/tool-broker.ts';
 import { errorMessage } from '../errors.ts';
+import { makeNotDumpable } from '../not-dumpable.ts';
 import { BUILTIN_TOOLS } from '../tools/index.ts';
 import { createJobTools, JobRegistry } from '../tools/jobs.ts';
 import { jobLogs, outputFiles, removeOutputFiles } from '../tools/output-files.ts';
@@ -21,33 +21,6 @@ import {
   WORKER_TO_HOST_FD,
   type WorkerToHost,
 } from './protocol.ts';
-
-const PR_SET_DUMPABLE = 4;
-
-// The commands the worker starts run as the same user in the same namespaces. While the worker is
-// dumpable they can open its /proc entries: read its environment and descriptors, and write to the
-// protocol pipe. A process that is not dumpable has those entries owned by root, out of their
-// reach. Returns why that could not be done, or null.
-const makeNotDumpable = (): string | null => {
-  if (process.platform !== 'linux') return 'the sandbox worker runs on Linux only';
-  try {
-    const libc = dlopen('libc.so.6', {
-      prctl: {
-        args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],
-        returns: FFIType.i32,
-      },
-    });
-    try {
-      return libc.symbols.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) === 0
-        ? null
-        : 'prctl(PR_SET_DUMPABLE, 0) failed';
-    } finally {
-      libc.close();
-    }
-  } catch (error) {
-    return `prctl could not be called: ${errorMessage(error)}`;
-  }
-};
 
 // The host stops the sandbox on a result over the protocol's bounds, so a legitimate result is
 // held to them: meta the host would refuse is left out, and only the first valid touched paths are
@@ -115,6 +88,8 @@ export const runWorker = (argv: readonly string[]): void => {
     process.on(signal, () => undefined);
   }
 
+  // The commands the worker starts run as the same user in the same namespaces: a dumpable worker
+  // would let them read its environment and descriptors, and write to the protocol pipe.
   const dumpable = makeNotDumpable();
   if (dumpable !== null) {
     fail(dumpable);

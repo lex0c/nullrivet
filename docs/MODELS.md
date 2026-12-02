@@ -50,6 +50,10 @@ larger limit only shrinks the room left for context.
 
 `--context-window` and `--max-output` override the limits of whichever source was used.
 
+A `NULLRIVET_<FAMILY>_BASE_URL` over plain `http` to a host other than the loopback, for a model
+that needs an API key, is accepted with a warning: the key travels unencrypted. A compatible server
+on the local network often answers only over `http`, so it is not refused.
+
 ### What the catalog stores
 
 Only facts that belong to the API contract of a model id, which changes only when a provider
@@ -193,6 +197,9 @@ adaptive thinking think by default.
 
 - Models that accept a reasoning effort use the Responses API (with `store: false`, so nothing is
   kept on OpenAI's side); the others use Chat Completions.
+- A Responses answer left incomplete ends as cut by the output limit (`max_output_tokens`), as a
+  refusal (`content_filter`), or, for any other reason, with an `openai.incomplete` error: an
+  answer cut short does not pass for a complete one.
 - A prompt cache key derived from the system prompt and the tools keeps requests on warm caches.
 - `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` are never read or sent.
 
@@ -236,8 +243,9 @@ Request behavior:
 - **Prompt caching on models with explicit markers** (`cache_explicit_breakpoints`, the Qwen
   models, which Alibaba serves and caches only behind a marker): markers go on the system prompt,
   on the project's instructions and on the latest message, a tool result included, so each step
-  reads the steps before it from the cache, at most 4 in a request. Other models are sent no
-  markers. Alibaba's `prompt_cache_breakpoint` field is not used: OpenRouter accepts it and caches
+  reads the steps before it from the cache, at most 4 in a request. The markers of the messages
+  give way to those of the system prompt; a system prompt that alone asks for more than 4 is
+  refused before the request is sent. Other models are sent no markers. Alibaba's `prompt_cache_breakpoint` field is not used: OpenRouter accepts it and caches
   nothing.
 
 ### Free models
@@ -301,4 +309,6 @@ curl -s https://openrouter.ai/api/v1/models \
 ## Usage and cost
 
 Each model request reports its token usage in a `usage` event: input, output, cache read and cache
-write tokens, as the provider reports them. nullrivet does not compute cost.
+write tokens, as the provider reports them. nullrivet does not compute cost. A count that is not a
+positive number (negative, or of another type) counts as zero, and a fraction rounds up: a negative
+count would lower the session's total and let requests through `--max-tokens`.

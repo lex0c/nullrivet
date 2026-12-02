@@ -1,5 +1,6 @@
 import { errorMessage } from '../errors.ts';
 import { AbortError, certificateErrorCode, certificateRejection } from './errors.ts';
+import { PROVIDER_REDIRECT, redirectRefusal } from './http-stream.ts';
 import type { ProviderCapabilities } from './types.ts';
 
 export const DISCOVERY_TIMEOUT_MS = 5_000;
@@ -83,6 +84,7 @@ const fetchJson = async (
   const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
   const init: RequestInit = {
     method: request.method,
+    redirect: PROVIDER_REDIRECT,
     signal: combined,
     headers: { accept: 'application/json', ...request.headers },
   };
@@ -91,7 +93,12 @@ const fetchJson = async (
     const res = await fetchImpl(request.url, init);
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
-      return { ok: false, status: res.status, error: `${shown} returned HTTP ${res.status}` };
+      const refusal = redirectRefusal(res, request.url);
+      return {
+        ok: false,
+        status: res.status,
+        error: refusal ?? `${shown} returned HTTP ${res.status}`,
+      };
     }
     return { ok: true, payload: await res.json() };
   } catch (e) {

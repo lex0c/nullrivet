@@ -30,12 +30,20 @@ describe('runtime notices in one-shot output', () => {
     sink.event({ type: 'warning', message: `slow\x1b[2J${override}` });
     sink.event({ type: 'agent:end', reason: 'budget', message: 'limit\x1b[31m reached' });
     sink.notice('error', 'bad\x1b[0m model');
+    sink.event({
+      type: 'tool:start',
+      id: 'c1',
+      name: 'x\x1b]52;c;eA==\x07\x1b]0;owned\x07',
+      args: {},
+      step: 1,
+    });
     expect(stdout).toEqual(['abc\n']);
     expect(stderr).toEqual([
       'error: provider request failed: 500: boom\n',
       'warning: slow\n',
       'stopped: limit reached\n',
       'error: bad model\n',
+      '› x \n',
     ]);
   });
 

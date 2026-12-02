@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { InvalidArgumentError } from '../../src/tools/args.ts';
 import { compileGlob, listFiles } from '../../src/tools/file-walk.ts';
 import { globTool } from '../../src/tools/glob.ts';
 import { grepTool } from '../../src/tools/grep.ts';
+import { searchFiles } from '../../src/tools/grep-search.ts';
 import { abortedContext, errorCode, TempDirs, toolContext } from './fixtures.ts';
 
 const temp = new TempDirs();
@@ -196,6 +197,21 @@ describe('grep', () => {
     const single = await run(grepTool, { pattern: '42', path: 'dist/app.js' }, root);
     expect(single.content).toBe('dist/app.js:1: const answer = 42;');
   });
+
+  // A file of /proc states its size as 0: pagemap holds gigabytes.
+  test.skipIf(!existsSync('/proc/self/pagemap'))(
+    'skips a file that holds more than it states, without reading all of it',
+    async () => {
+      const single = await run(grepTool, { pattern: 'x', path: '/proc/self/pagemap' }, repo());
+      expect(errorCode(single)).toBe('fs.too_large');
+      const listed = await searchFiles({
+        files: [{ abs: '/proc/self/pagemap', display: 'pagemap' }],
+        source: 'x',
+        flags: '',
+      });
+      expect(listed).toMatchObject({ filesSearched: 0, skipped: 1 });
+    },
+  );
 
   test('literal searches for the text as is; an invalid expression explains how', async () => {
     const root = temp.create('search-literal');

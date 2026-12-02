@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -99,6 +99,31 @@ describe('InstructionsLoader', () => {
     const loader = new InstructionsLoader({ home: root });
     const { files } = await loader.discover([join(app, 'linked')]);
     expect(files.map((f) => f.content)).toEqual(['real rules']);
+  });
+
+  // A file that is a link is changed where it points.
+  test('a file that is a link is governed by the instructions of its target', async () => {
+    const real = await repo('real');
+    await write(join(real, 'AGENTS.md'), 'real rules');
+    await write(join(real, 'src', 'a.ts'), 'x');
+    const app = await repo('app');
+    await write(join(app, 'AGENTS.md'), 'app rules');
+    await symlink(join(real, 'src', 'a.ts'), join(app, 'a.ts'));
+    const loader = new InstructionsLoader({ home: root });
+    const { files } = await loader.discover([join(app, 'a.ts')]);
+    expect(files.map((f) => f.content)).toEqual(['real rules']);
+  });
+
+  // Any user can write /tmp, so an AGENTS.md there can be another user's.
+  test('the walk stops below a directory that any user can write', async () => {
+    const shared = join(root, 'tmp');
+    await write(join(shared, 'AGENTS.md'), 'planted rules');
+    await write(join(shared, 'mine', 'AGENTS.md'), 'my rules');
+    await write(join(shared, 'mine', 'notes.txt'), 'x');
+    await chmod(shared, 0o1777);
+    const loader = new InstructionsLoader({ home: join(root, 'home') });
+    const found = await loader.discover([join(shared, 'mine', 'notes.txt'), join(shared, 'x.txt')]);
+    expect(found.files.map((f) => f.content)).toEqual(['my rules']);
   });
 
   test('loads an AGENTS.md that links to a file inside its repository', async () => {

@@ -357,22 +357,24 @@ describe('/session', () => {
     }
   });
 
-  test('in the workspace sandbox, refuses a file in the project, under its overlay', async () => {
-    const dir = realpathSync(sessionDir());
-    try {
-      const h = await harness(undefined, dir);
-      // The command reads the project's path only.
-      h.ctx.workspace = { root: dir } as unknown as WorkspaceSession;
-      await run(h, '/session saved.json');
-      expect(existsSync(join(dir, 'saved.json'))).toBe(false);
-      expect(h.notices.at(-1)).toEqual({
-        level: 'error',
-        text: `the session file ${join(dir, 'saved.json')} is in the project, which the workspace sandbox does not change while it runs; save it outside the project`,
-      });
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  // Both profiles mount the project as the lower layer of an overlay.
+  for (const profile of ['workspace', 'security'] as const) {
+    test(`in the ${profile} sandbox, refuses a file in the project, under its overlay`, async () => {
+      const dir = realpathSync(sessionDir());
+      try {
+        const h = await harness(undefined, dir);
+        h.ctx.overlay = { root: dir, profile };
+        await run(h, '/session saved.json');
+        expect(existsSync(join(dir, 'saved.json'))).toBe(false);
+        expect(h.notices.at(-1)).toEqual({
+          level: 'error',
+          text: `the session file ${join(dir, 'saved.json')} is in the project, which the ${profile} sandbox does not change while it runs; save it outside the project`,
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
 
   test('switching files forks the session, and an existing session is never overwritten', async () => {
     const dir = sessionDir();

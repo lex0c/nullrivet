@@ -320,7 +320,9 @@ sandbox's memory limit, mounted by the launcher in a mount namespace of its own 
 starts, since Bubblewrap's `--tmp-overlay` takes no size. Its writes are never applied and are
 discarded at exit. A command that fills it is told there is no room, as for `/tmp`, rather than take
 the sandbox past its memory limit. What outlasts the session is the evidence log, when the
-engagement file enables it.
+engagement file enables it. As with `workspace`, a session file inside the project, given with
+`--session` or `/session`, is refused: saving it would change the overlay's lower layer while it is
+mounted.
 
 ## The workspace ChangeSet
 
@@ -911,7 +913,9 @@ line at a time, an entry past 64 MiB taken as corrupted, and checks:
 It exits 0 when the session is complete; 1 when it is corrupted, or its final hash is not the one
 expected, naming the first entry that is; and 4 when it is consistent but incomplete, with a line
 cut short, no end, operations without an outcome, or outputs not saved or preserved whole. Without
-`--expected-hash`, it says that only the consistency was checked.
+`--expected-hash`, it says that only the consistency was checked. A changed log can hold anything,
+and the verdict quotes ids from it: each reason stays on one line, and the verdict is printed
+without escape sequences, control bytes or bidirectional controls.
 
 ## Virtual machine
 

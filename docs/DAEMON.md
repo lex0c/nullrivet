@@ -230,8 +230,10 @@ reads the file itself, so before each session the daemon reads it again: a file 
 not start the session (`unsafe`), since its scope and window would not be the ones checked. The
 task is given the hash with `--engagement-sha256` and refuses a file whose bytes, as it reads them,
 have another, so the file cannot change between the daemon's check and the task's reading. A new
-engagement is taken by restarting the daemon. Each time, the file is opened without following a
-link, and must be a regular file of the user, not writable by its group or others, with one link.
+engagement is taken by restarting the daemon. Each time the daemon reads it, the file is opened
+without following a link, and must be a regular file of the user, not writable by its group or
+others, with one link. The task does not check these again: the hash holds it to the bytes the
+daemon checked.
 A rule's MCP file is kept the same way, and must be outside the directory each rule's sandbox
 exposes and outside `/usr` too.
 

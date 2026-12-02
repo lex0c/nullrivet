@@ -134,6 +134,21 @@ describe('runTurn', () => {
     expect(toolEnd).toMatchObject({ id: 't1', name: 'read_file', isError: false });
   });
 
+  // The stall timer does not fire while deltas keep arriving.
+  test('a response that streams without end is stopped at its output limit and not kept', async () => {
+    const h = harness([]);
+    h.provider.generate = async function* () {
+      yield { kind: 'start', message_id: 'm' };
+      for (;;) yield { kind: 'text_delta', text: 'z'.repeat(4_096) };
+    };
+    const result = await runTurn('go', h.deps);
+    expect(result.reason).toBe('error');
+    expect(result.message).toStartWith(
+      'stream.too_long: the response went past 1048576 characters',
+    );
+    expect(h.deps.conversation.messages().map((m) => m.role)).toEqual(['user']);
+  });
+
   test('readonly offers only read tools and refuses other calls without running them', async () => {
     let bashRuns = 0;
     const h = harness(

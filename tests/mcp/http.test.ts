@@ -516,6 +516,34 @@ describe('an ended session', () => {
     ]);
   });
 
+  // The new session is opened for the calls after it, whose failure nobody else waits for.
+  test('a call cancelled before it starts leaves no failure of the new session unhandled', async () => {
+    const fake = startServer();
+    const { client } = await connect(fake);
+    expect((await failureOf(call(client, 'expire'))).failure).toBe('session_lost');
+    fake.failListings = 1;
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', record);
+    try {
+      const controller = new AbortController();
+      controller.abort();
+      expect((await failureOf(call(client, 'echo', { n: 1 }, controller.signal))).failure).toBe(
+        'not_sent',
+      );
+      while (fake.seen.filter((request) => request.method === 'DELETE').length === 0) {
+        await Bun.sleep(5);
+      }
+      await Bun.sleep(50);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', record);
+    }
+    expect(textOf(await call(client, 'echo', { n: 2 }))).toBe('{"n":2}');
+  });
+
   test('a new session that failed after its handshake does not hold back the next one', async () => {
     const fake = startServer();
     const { client } = await connect(fake);

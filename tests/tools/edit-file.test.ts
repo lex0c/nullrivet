@@ -347,6 +347,33 @@ describe('editFileTool: batches', () => {
     expect(out.meta).toMatchObject({ bytesWritten: Buffer.byteLength('AA\nBB\nCC') });
     expect(text(path)).toBe('AA\nBB\nCC');
   });
+
+  // The limit is checked on the text an edit builds: one short old_string replaced everywhere by a
+  // long new_string would build a string of gigabytes, before the size of the result is known.
+  test('an edit that would grow the content past the limit is refused before it is built', async () => {
+    const original = 'a'.repeat(1024 * 1024);
+    const path = file('a.txt', original);
+    const out = await edit(path, [
+      { old_string: 'a', new_string: 'b'.repeat(400), replace_all: true },
+    ]);
+    expect(errorCode(out)).toBe('fs.too_large');
+    expect(out.content).toContain('edits[0] would make the content of');
+    expect(text(path)).toBe(original);
+  });
+
+  test('a batch cannot grow the content past the limit one edit at a time', async () => {
+    const original = 'a'.repeat(1024 * 1024);
+    const path = file('a.txt', original);
+    const doubling = { old_string: 'a', new_string: 'aa', replace_all: true };
+    const out = await edit(
+      path,
+      Array.from({ length: 12 }, () => doubling),
+    );
+    expect(errorCode(out)).toBe('fs.too_large');
+    expect(out.content).toContain('edits[3] would make the content of');
+    expect(out.content).toContain('none of the 12 edits were applied');
+    expect(text(path)).toBe(original);
+  });
 });
 
 describe('editFileTool: whitespace fallback', () => {
@@ -426,6 +453,22 @@ describe('editFileTool: whitespace fallback', () => {
     expect(out.meta).toMatchObject({ nearMatchLines: [1, 2] });
     expect(out.content).toContain('start at lines 1, 2');
     expect(text(path)).toBe(original);
+  });
+
+  test('reports overlapping near-matches', async () => {
+    const original = ['  x', '  x', '  x'].join('\n');
+    const path = file('a.ts', original);
+    const out = await edit(path, [{ old_string: 'x\nx', new_string: 'y' }]);
+    expect(out.meta).toMatchObject({ nearMatchLines: [1, 2] });
+  });
+
+  // Comparing each start with the whole needle took minutes on a file of repeated lines.
+  test('the search takes time linear in the lines of the file', async () => {
+    const path = file('a.txt', 'abc\n'.repeat(100_000));
+    const started = performance.now();
+    const out = await edit(path, [{ old_string: `${'abc\n'.repeat(5_000)}abd`, new_string: 'x' }]);
+    expect(errorCode(out)).toBe('edit.no_match');
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   test('an exact match inside an indented line needs no fallback', async () => {

@@ -193,6 +193,25 @@ describe('formatPermanent', () => {
     for (const row of rows) expect(stripAnsi(row)).toHaveLength(20);
   });
 
+  // The name of a tool the runtime does not know is the model's or the provider's text.
+  test('an unknown tool name is cleaned for the terminal', () => {
+    const lines = formatPermanent(
+      {
+        kind: 'tool',
+        name: 'x\x1b]52;c;cm0gLXJmIH4K\x07\x1b]0;owned\x07',
+        args: {},
+        isError: true,
+        content: "error [tool.unknown]: unknown tool 'x'",
+        meta: undefined,
+        durationMs: 1,
+      },
+      caps(80),
+    );
+    expect(lines.join('\n')).not.toContain('\x1b');
+    expect(lines.join('\n')).not.toContain('\x07');
+    expect(lines.join('\n')).toContain('Called x');
+  });
+
   test('a failed tool shows its error under the head', () => {
     const lines = formatPermanent(
       {

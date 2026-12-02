@@ -98,6 +98,32 @@ export class CollectStepError extends Error {
 const blockSeparator = (shown: string): string =>
   shown.endsWith('\n\n') ? '' : shown.endsWith('\n') ? '\n' : '\n\n';
 
+// The characters an event adds to the response. Tool arguments and reasoning data that arrive
+// whole are measured once their depth is known to be bounded.
+const streamedChars = (ev: StreamEvent): number => {
+  switch (ev.kind) {
+    case 'text_delta':
+    case 'thinking_delta':
+      return ev.text.length;
+    case 'tool_use_start':
+      return ev.name.length;
+    case 'tool_use_delta':
+      return ev.partial_args.length;
+    case 'tool_use_stop':
+      return nestsDeeperThan(ev.final_args, MAX_TOOL_ARGUMENT_DEPTH)
+        ? 0
+        : JSON.stringify(ev.final_args).length;
+    case 'reasoning':
+      return nestsDeeperThan(ev.data, MAX_TOOL_ARGUMENT_DEPTH)
+        ? 0
+        : (JSON.stringify(ev.data)?.length ?? 0);
+    case 'error':
+      return ev.message.length;
+    default:
+      return 0;
+  }
+};
+
 const emptyStep = (): CollectedStep => ({
   message_id: '',
   text: '',
@@ -111,11 +137,29 @@ const emptyStep = (): CollectedStep => ({
   usageSeen: false,
 });
 
+// A response holds at most its max_tokens, which bounds what it can stream. The bound stops only a
+// stream that never ends, so it sits far above what a response holds: a tokenizer has tokens of
+// many characters, such as a run of spaces or dashes, and opaque reasoning data, such as a
+// signature, has no relation to the token count. Each event counts one character besides its
+// content, so a stream of empty deltas, which keeps the stall timer from firing, reaches the bound
+// as well.
+const MAX_CHARS_PER_TOKEN = 64;
+const MIN_STREAM_CHARS = 1_048_576;
+const STREAM_TOO_LONG = 'stream.too_long';
+
+// With `maxOutputTokens`, a stream that goes past what that many tokens can hold is stopped: the
+// step fails, and what it streamed is not kept, as it would otherwise enter the conversation.
 export const collectStep = async (
   events: AsyncIterable<StreamEvent>,
   onEvent?: (event: StreamEvent) => void,
+  maxOutputTokens?: number,
 ): Promise<CollectedStep> => {
   const out = emptyStep();
+  const maxChars =
+    maxOutputTokens === undefined
+      ? Number.POSITIVE_INFINITY
+      : Math.max(MIN_STREAM_CHARS, maxOutputTokens * MAX_CHARS_PER_TOKEN);
+  let received = 0;
   let stopSeen = false;
   const toolNamesById = new Map<string, string>();
   // Contiguous text deltas become one ordered block, flushed before the next non-text block.
@@ -151,6 +195,21 @@ export const collectStep = async (
           // An observer failure must not abort the provider stream.
         }
       }
+      received += 1 + streamedChars(ev);
+      if (received > maxChars) {
+        out.text = '';
+        out.thinking = '';
+        out.tool_uses = [];
+        out.reasoning = [];
+        out.order = [];
+        pendingText = '';
+        out.errors.push({
+          code: STREAM_TOO_LONG,
+          message: `the response went past ${maxChars} characters, more than its limit of ${maxOutputTokens} output tokens can hold`,
+          retryable: false,
+        });
+        break;
+      }
       switch (ev.kind) {
         case 'start':
           out.message_id = ev.message_id;
@@ -163,6 +222,17 @@ export const collectStep = async (
           out.thinking += ev.text;
           break;
         case 'reasoning': {
+          // The data is stored and replayed as the provider sent it, and the size estimate and
+          // the session snapshot walk it by recursion: data nested thousands of levels deep would
+          // make every later request and save throw. It is not kept, and the step fails.
+          if (nestsDeeperThan(ev.data, MAX_TOOL_ARGUMENT_DEPTH)) {
+            out.errors.push({
+              code: 'agent.reasoning_too_deep',
+              message: `the reasoning data of the response nests deeper than ${MAX_TOOL_ARGUMENT_DEPTH} levels`,
+              retryable: false,
+            });
+            break;
+          }
           flushText();
           const block: ProviderReasoningBlock = {
             type: 'reasoning',

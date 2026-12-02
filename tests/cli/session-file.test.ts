@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
+  chmodSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -223,6 +224,22 @@ describe('SessionFile', () => {
     expect(errors[1]).toContain('not a regular file');
     expect(errors[2]).toContain('directory of the session file does not exist');
     expect(errors[3]).toContain('larger than 64 MiB');
+  });
+
+  // A session is continued as the user's own conversation, which another user must not write.
+  test('a file its group or others can write is refused, and accepted once it is not', async () => {
+    const path = join(tempDir(), 's.json');
+    const { file } = await openOk(path);
+    await file.save(state('mine'));
+    for (const mode of [0o620, 0o602]) {
+      chmodSync(path, mode);
+      const opened = await SessionFile.open(path);
+      expect(opened.ok ? 'opened' : opened.error).toBe(
+        `the session file can be written by its group or by others: ${path}`,
+      );
+    }
+    chmodSync(path, 0o600);
+    expect((await openOk(path)).data?.conversation).toEqual(state('mine').conversation);
   });
 
   test('an invalid conversation inside a session file is refused', () => {

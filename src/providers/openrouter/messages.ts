@@ -83,6 +83,30 @@ const markersIn = (messages: readonly ORMessage[]): number =>
     0,
   );
 
+// Markers on message blocks are an optimization, so they are dropped first when the request would
+// hold more than the provider accepts. The system segments' markers are the caller's choice: a
+// request they alone take past the limit is refused here, before it is sent.
+const withinMarkerLimit = (messages: ORMessage[]): ORMessage[] => {
+  if (markersIn(messages) <= MAX_CACHE_MARKERS) return messages;
+  const unmarked = messages.map((message) =>
+    message.role === 'system' || !Array.isArray(message.content)
+      ? message
+      : {
+          ...message,
+          content: message.content.map(
+            (block): ORTextBlock => ({ type: 'text', text: block.text }),
+          ),
+        },
+  );
+  const markers = markersIn(unmarked);
+  if (markers > MAX_CACHE_MARKERS) {
+    throw new Error(
+      `OpenRouter request has ${markers} cache markers; the provider accepts at most ${MAX_CACHE_MARKERS} (reduce the system segments flagged as cache breakpoints)`,
+    );
+  }
+  return unmarked;
+};
+
 const withTailCacheMarker = (messages: ORMessage[]): ORMessage[] => {
   const last = messages.at(-1);
   if (last === undefined || (last.role !== 'user' && last.role !== 'tool')) return messages;
@@ -203,7 +227,7 @@ export const toOpenRouterMessages = (
     }
   }
 
-  return explicitCache ? withTailCacheMarker(out) : out;
+  return explicitCache ? withTailCacheMarker(withinMarkerLimit(out)) : out;
 };
 
 export interface ORReasoningParam {

@@ -1,5 +1,5 @@
-import type { Stats } from 'node:fs';
-import { lstat, readFile, stat } from 'node:fs/promises';
+import { constants, type Stats } from 'node:fs';
+import { lstat, open, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Agent } from '../agent/agent.ts';
 import { type ConversationSnapshot, parseConversationSnapshot } from '../agent/snapshot.ts';
@@ -7,7 +7,7 @@ import { errorMessage } from '../errors.ts';
 import { mcpServerOf, SERVER_NAME } from '../mcp/config.ts';
 import type { ProviderEffort, ProviderMessage } from '../providers/types.ts';
 import { atomicWrite } from '../tools/atomic-write.ts';
-import { isNotFoundError } from '../tools/file-io.ts';
+import { isNotFoundError, readUpTo } from '../tools/file-io.ts';
 import {
   type ExecutionMode,
   isExecutionMode,
@@ -197,15 +197,34 @@ export class SessionFile {
     if (!info.isFile()) {
       return { ok: false, error: `the session file is not a regular file: ${path}` };
     }
-    if (info.size > maxBytes) {
-      return {
-        ok: false,
-        error: `the session file is larger than ${sizeLabel(maxBytes)}: ${path}`,
-      };
-    }
+    const tooLarge = `the session file is larger than ${sizeLabel(maxBytes)}: ${path}`;
+    if (info.size > maxBytes) return { ok: false, error: tooLarge };
+    // A session is continued as the user's own conversation: a file another user could have
+    // written would put words in the user's mouth. The checks are made on the descriptor that is
+    // read, opened without following a link, so the file cannot be swapped between them.
     let text: string;
     try {
-      text = await readFile(path, 'utf8');
+      const handle = await open(
+        path,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      try {
+        const opened = await handle.stat();
+        const refused =
+          !opened.isFile() || opened.ino !== info.ino || opened.dev !== info.dev
+            ? 'was replaced while it was opened'
+            : opened.uid !== process.getuid?.()
+              ? 'belongs to another user'
+              : (opened.mode & 0o022) !== 0
+                ? 'can be written by its group or by others'
+                : null;
+        if (refused !== null) return { ok: false, error: `the session file ${refused}: ${path}` };
+        const bytes = await readUpTo(handle, maxBytes);
+        if (bytes === null) return { ok: false, error: tooLarge };
+        text = bytes.toString('utf8');
+      } finally {
+        await handle.close();
+      }
     } catch (error) {
       return { ok: false, error: `cannot read the session file ${path}: ${errorMessage(error)}` };
     }

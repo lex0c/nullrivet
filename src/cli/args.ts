@@ -176,7 +176,15 @@ const parseEffort = (value: string | undefined, name: string): ProviderEffort | 
   return value as ProviderEffort;
 };
 
+// An empty variable counts as unset, as shells leave them. An empty flag does not: a script that
+// passes `--sandbox "$PROFILE"` with the variable unset would otherwise run without a sandbox, or
+// in auto mode, without a word.
+const refuseEmptyFlag = (value: string | undefined, name: string): void => {
+  if (value === '' && name.startsWith('--')) throw new UsageError(`${name} needs a value`);
+};
+
 const parseSandbox = (value: string | undefined, name: string): SandboxProfile | undefined => {
+  refuseEmptyFlag(value, name);
   if (value === undefined || value === '') return undefined;
   if (!isSandboxProfile(value)) {
     throw new UsageError(`${name} must be ${SANDBOX_PROFILE_NAMES}, got '${value}'`);
@@ -185,6 +193,7 @@ const parseSandbox = (value: string | undefined, name: string): SandboxProfile |
 };
 
 const parseMode = (value: string | undefined, name: string): ExecutionMode | undefined => {
+  refuseEmptyFlag(value, name);
   if (value === undefined || value === '') return undefined;
   if (!isExecutionMode(value))
     throw new UsageError(`${name} must be auto or readonly, got '${value}'`);

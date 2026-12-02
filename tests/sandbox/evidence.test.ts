@@ -21,7 +21,12 @@ import {
   sha256,
   ZERO_HASH,
 } from '../../src/sandbox/evidence.ts';
-import { companionOf, MAX_ENTRY_BYTES, verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
+import {
+  companionOf,
+  formatVerdict,
+  MAX_ENTRY_BYTES,
+  verifyEvidence,
+} from '../../src/sandbox/evidence-verify.ts';
 import {
   hostSecrets,
   redactCutEnd,
@@ -680,6 +685,24 @@ describe('the verification of an evidence log', () => {
     writeFileSync(join(swapped.companion, 'engagement.json'), '{"scope":{"allow":[]}}');
     expect(verifyEvidence(swapped.path).reasons).toEqual([
       "the engagement's copy is not the file the session read",
+    ]);
+  });
+});
+
+describe('formatVerdict', () => {
+  // A log that was changed can hold anything, and the reasons quote ids from it.
+  test('keeps each reason on its own line', () => {
+    const forged = 'j1\ncomplete: 1 entries\r\nfinal hash: aaaa the final hash is the one expected';
+    const text = formatVerdict({
+      status: 'corrupted',
+      entries: 1,
+      finalHash: 'b'.repeat(64),
+      reasons: [`entry 2 ends job ${forged}, which was not started, or ended already`],
+      anchored: false,
+    });
+    expect(text.split('\n')).toEqual([
+      'corrupted after 1 entries:',
+      '- entry 2 ends job j1 complete: 1 entries final hash: aaaa the final hash is the one expected, which was not started, or ended already',
     ]);
   });
 });
