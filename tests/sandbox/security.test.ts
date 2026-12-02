@@ -29,6 +29,7 @@ import { sha256 } from '../../src/sandbox/evidence.ts';
 import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
 import {
   enterArgs,
+  enterFds,
   inNewNamespaces,
   type NetworkTools,
   networkTools,
@@ -1379,14 +1380,16 @@ describe.if(linux && runs && vmTestsRun)(
       const tools = networkTools() as NetworkTools;
       const namespaces = pinNamespaces(session.pid);
       const [file, ...args] = [
-        ...enterArgs(tools, namespaces),
+        ...enterArgs(tools),
         'python3',
         '-I',
         '-u',
         '-c',
         'import socket\ns = socket.socket(); s.bind(("127.0.0.1", 47301)); s.listen(); print("listening")\nwhile True:\n c, _ = s.accept(); c.sendall(b"own"); c.close()',
       ];
-      const service = spawn(file as string, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+      const service = spawn(file as string, args, {
+        stdio: ['ignore', 'pipe', 'ignore', ...enterFds(namespaces)],
+      });
       try {
         await new Promise((resolve) => service.stdout?.once('data', resolve));
         expect(
@@ -1436,9 +1439,9 @@ describe.if(linux && runs && vmTestsRun)(
       '    try: t.connect((address, 53)); t.sendall(struct.pack(">H", len(query)) + query); print(("tcp answered " if t.recv(64) else "tcp closed ") + address)',
       '    except OSError: print("tcp refused " + address)',
     ].join('\n');
-    const resolver = (command: string[]) => {
+    const resolver = (command: string[], fds: number[] = []) => {
       const [file, ...args] = command;
-      const child = spawn(file as string, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+      const child = spawn(file as string, args, { stdio: ['ignore', 'pipe', 'ignore', ...fds] });
       let heard = '';
       child.stdout?.on('data', (chunk: Buffer) => {
         heard += chunk.toString();
@@ -1479,14 +1482,10 @@ describe.if(linux && runs && vmTestsRun)(
       if ('error' in chosen) throw new Error(chosen.error);
       const { dns, dns6 } = chosen.network as GuestNetwork;
       const namespaces = pinNamespaces(session.pid);
-      const listening = resolver([
-        ...enterArgs(tools, namespaces),
-        'python3',
-        '-I',
-        '-u',
-        '-c',
-        RESOLVER,
-      ]);
+      const listening = resolver(
+        [...enterArgs(tools), 'python3', '-I', '-u', '-c', RESOLVER],
+        enterFds(namespaces),
+      );
       try {
         await listening.listening;
         const answered = await run('bash', {

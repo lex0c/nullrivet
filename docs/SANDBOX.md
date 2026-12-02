@@ -516,9 +516,11 @@ process never joins them, so the agent loop and the providers keep the host's ne
    checks that the reported process has the started process for parent and shares its network
    namespace, and that the started process's user namespace is neither the host's nor the sandbox's;
    then it opens the two namespaces and checks they are the ones named.
-2. Helpers enter the namespaces from outside, through the host's descriptors
-   (`nsenter --user=/proc/<host>/fd/N --net=/proc/<host>/fd/M --preserve-credentials`), which name
-   them whatever happens to the process they were taken from. In order, they install a ruleset that
+2. Helpers enter the namespaces from outside, through the host's descriptors, which name them
+   whatever happens to the process they were taken from. Each helper is given them as its
+   descriptors 3 and 4 and enters through its own `/proc` entry
+   (`nsenter --user=/proc/self/fd/3 --net=/proc/self/fd/4 --preserve-credentials`): the host is not
+   dumpable, so its `/proc/<pid>/fd` belongs to root. In order, they install a ruleset that
    authorizes nothing; set the ping group range, so ICMP echo works without raw sockets; start
    pasta, which gives the namespace its way out, still closed; and install the scope's ruleset in
    one transaction, then check that the kernel holds exactly what was written. The rules go to nft

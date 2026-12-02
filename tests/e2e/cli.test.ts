@@ -8,6 +8,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -313,7 +314,7 @@ describe('tools', () => {
             name: 'bash',
             args: {
               command:
-                'echo "parent=$(cat /proc/$PPID/comm)"; tr "\\0" "\\n" < /proc/$PPID/environ || echo unreadable',
+                'echo "parent=$PPID"; tr "\\0" "\\n" < /proc/$PPID/environ || echo unreadable',
             },
           },
         ]),
@@ -323,7 +324,8 @@ describe('tools', () => {
       expect(code).toBe(0);
       expect(stderr).not.toContain('warning');
       const result = toolMessages(server.requests.at(-1))[0]?.content ?? '';
-      expect(result).toContain('parent=bun');
+      // The command's parent is the host: the sources or the compiled executable.
+      expect(result).toContain(`parent=${cli.child.pid}`);
       expect(result).toContain('unreadable');
       expect(result).not.toContain(probe);
     },
@@ -397,7 +399,7 @@ describe('sessions', () => {
     expect(second.events).toContainEqual(
       expect.objectContaining({
         type: 'info',
-        message: `continuing the session in ${join(cwd, 'run.json')}: 2 earlier messages`,
+        message: `continuing the session in ${join(realpathSync(cwd), 'run.json')}: 2 earlier messages`,
       }),
     );
     const users = (server.requests.at(-1)?.messages ?? [])
