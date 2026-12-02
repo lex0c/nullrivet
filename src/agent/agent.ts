@@ -138,6 +138,8 @@ export interface Agent {
   readonly bootWarnings: readonly string[];
   // The sandbox the tools run in, fixed for the agent's life; undefined when they run in process.
   readonly sandbox: SandboxScope | undefined;
+  // The MCP servers whose tools the agent has, fixed for its life.
+  readonly mcp: readonly McpServerFacts[];
   mode: ExecutionMode;
   effort: ProviderEffort | undefined;
   provider: Provider;
@@ -393,6 +395,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
     conversation,
     bootWarnings,
     sandbox: options.sandbox,
+    mcp: options.mcp ?? [],
     mode: options.mode,
     effort: options.effort,
     provider: options.provider,

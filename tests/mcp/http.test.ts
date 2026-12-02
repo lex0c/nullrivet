@@ -23,6 +23,8 @@ interface FakeHttp {
   initializeDelayMs: number;
   // Whether a handshake is answered with HTTP 500.
   refuseInitialize: boolean;
+  // How many listings of the tools to answer with HTTP 500 before answering them.
+  failListings: number;
   stop(): void;
 }
 
@@ -72,6 +74,7 @@ const startServer = (): FakeHttp => {
     deleteStatus: 204,
     initializeDelayMs: 0,
     refuseInitialize: false,
+    failListings: 0,
     stop: () => undefined,
   };
   const server = Bun.serve({
@@ -94,6 +97,10 @@ const startServer = (): FakeHttp => {
       seen.push({ method: 'POST', rpc: String(body.method ?? 'response'), headers, body });
       const id = body.id;
       if (body.method === 'initialize') {
+        // As the TypeScript SDK does: a session is opened only by a handshake sent without one.
+        if (headers['mcp-session-id'] !== undefined) {
+          return new Response('already initialized', { status: 400 });
+        }
         await Bun.sleep(fake.initializeDelayMs);
         if (fake.refuseInitialize) return new Response('down', { status: 500 });
         session += 1;
@@ -111,6 +118,10 @@ const startServer = (): FakeHttp => {
       // Notifications and the client's answers to this server's requests.
       if (id === undefined || body.method === undefined) return new Response(null, { status: 202 });
       if (body.method === 'tools/list') {
+        if (fake.failListings > 0) {
+          fake.failListings -= 1;
+          return new Response('busy', { status: 500 });
+        }
         return json({ jsonrpc: '2.0', id, result: { tools: fake.tools } });
       }
       const params = body.params as { name: string; arguments: Record<string, unknown> };
@@ -142,6 +153,21 @@ const startServer = (): FakeHttp => {
             ),
             `data: ${JSON.stringify(textResult(id, 'flooded'))}\n\n`,
           ]);
+        // The connection breaks in the middle of a JSON body.
+        case 'cutjson':
+          return new Response(
+            new ReadableStream({
+              async start(controller) {
+                controller.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0","id":'));
+                await Bun.sleep(50);
+                controller.error(new Error('connection reset'));
+              },
+            }),
+            { headers: { 'content-type': 'application/json', 'content-length': '1000' } },
+          );
+        // A cursor, then an empty id, which takes it back, before the stream closes.
+        case 'emptyid':
+          return sse(['id: e1\ndata:\n\n', 'id:\ndata:\n\n']);
         case 'far':
           return sse(['id: e9\nretry: 99999999999\ndata:\n\n']);
         // Answered once released, as the session then stands.
@@ -267,6 +293,21 @@ describe('requests', () => {
       client.callTool('far', {}, { signal: new AbortController().signal, timeoutMs: 300 }),
     );
     expect(failed.failure).toBe('timeout');
+    expect(fake.seen.filter((request) => request.method === 'GET')).toHaveLength(0);
+  });
+
+  test('a JSON response cut off by the connection is lost, not a failure of the client', async () => {
+    const fake = startServer();
+    const { client } = await connect(fake);
+    const failed = await failureOf(call(client, 'cutjson'));
+    expect(failed.failure).toBe('result_lost');
+    expect(failed.message).toStartWith('the response was cut off');
+  });
+
+  test('an empty event id leaves no cursor, so the stream is not resumed', async () => {
+    const fake = startServer();
+    const { client } = await connect(fake);
+    expect((await failureOf(call(client, 'emptyid'))).failure).toBe('result_lost');
     expect(fake.seen.filter((request) => request.method === 'GET')).toHaveLength(0);
   });
 
@@ -401,6 +442,39 @@ describe('an ended session', () => {
       'expire',
       'echo',
     ]);
+  });
+
+  test('a new session that failed after its handshake does not hold back the next one', async () => {
+    const fake = startServer();
+    const { client } = await connect(fake);
+    expect((await failureOf(call(client, 'expire'))).failure).toBe('session_lost');
+    fake.failListings = 1;
+    expect((await failureOf(call(client, 'echo'))).message).toStartWith(
+      'a new session could not be opened',
+    );
+    expect(textOf(await call(client, 'echo', { n: 1 }))).toBe('{"n":1}');
+    const handshakes = fake.seen.filter((request) => request.rpc === 'initialize');
+    expect(handshakes.map((request) => request.headers['mcp-session-id'])).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  test('a request after the server ended the session is refused unsent until a new one opens', async () => {
+    const fake = startServer();
+    const { client, transport } = await connect(fake);
+    expect((await failureOf(call(client, 'expire'))).failure).toBe('session_lost');
+    const refused = await failureOf(
+      transport.request(
+        'tools/call',
+        { name: 'echo', arguments: {} },
+        { timeoutMs: 5_000, cancellable: true },
+      ),
+    );
+    expect(refused.failure).toBe('session_lost');
+    expect(fake.seen.filter((request) => request.rpc === 'tools/call')).toHaveLength(1);
+    expect(textOf(await call(client, 'echo', { n: 2 }))).toBe('{"n":2}');
   });
 
   test('three new sessions that fail in a row leave the server unavailable', async () => {

@@ -66,6 +66,7 @@ const text = (value: string): Record<string, unknown> => ({
 const call = async (
   name: string,
   args: Record<string, unknown>,
+  id: unknown,
 ): Promise<Record<string, unknown>> => {
   switch (name) {
     case 'echo':
@@ -112,6 +113,12 @@ const call = async (
     case 'die':
       process.exit(3);
       return {};
+    // Answers, then exits at once, its answer possibly still in the pipe.
+    case 'last': {
+      send({ id, result: text('the last words') });
+      process.exit(0);
+      return {};
+    }
     case 'hang':
       return new Promise(() => undefined);
     // Blocks the whole process, its reading of stdin included.
@@ -181,6 +188,7 @@ const handle = async (message: Record<string, unknown>): Promise<void> => {
       const result = await call(
         String(params.name),
         (params.arguments ?? {}) as Record<string, unknown>,
+        id,
       );
       send({ id, result });
       return;

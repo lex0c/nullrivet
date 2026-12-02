@@ -5,12 +5,13 @@ import { headTailSummary } from '../context/output-reduction.ts';
 import { errorMessage } from '../errors.ts';
 import { formatTokens } from '../format.ts';
 import type { InstructionsLoader } from '../instructions/agents-loader.ts';
+import { mcpServerOf } from '../mcp/config.ts';
 import type { Provider, ProviderEffort } from '../providers/types.ts';
 import { optionalString, requireNonEmptyString } from '../tools/args.ts';
 import { fileSystemError } from '../tools/file-io.ts';
 import { finishOutput, outputFiles } from '../tools/output-files.ts';
 import { isWithinDirectory, resolvePath } from '../tools/paths.ts';
-import type { SandboxScope } from '../tools/policy.ts';
+import { isToolAllowed, type SandboxScope } from '../tools/policy.ts';
 import { type Tool, type ToolResult, toolError } from '../tools/types.ts';
 import { Conversation } from './conversation.ts';
 import type {
@@ -345,8 +346,14 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
     return this.runtime.timeLimitMs ?? SUBAGENT_DEFAULT_TIME_LIMIT_MS;
   }
 
+  // The MCP servers a subagent can call: those with a tool it is offered, a read one.
   get mcpServers(): readonly McpServerFacts[] {
-    return this.runtime.mcp ?? [];
+    const reached = new Set(
+      this.runtime.tools
+        .filter((tool) => isToolAllowed('readonly', tool))
+        .flatMap((tool) => mcpServerOf(tool.name) ?? []),
+    );
+    return (this.runtime.mcp ?? []).filter((server) => reached.has(server.name));
   }
 
   // How many subagents this registry has accepted; a turn that leaves it unchanged delegated nothing.
@@ -605,7 +612,7 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
               ...(runtime.engagement === undefined
                 ? {}
                 : { engagement: runtime.engagement.scope() }),
-              ...(runtime.mcp === undefined ? {} : { mcp: runtime.mcp }),
+              ...(this.mcpServers.length === 0 ? {} : { mcp: this.mcpServers }),
             }),
           projectContext: () => projectContext,
           instructions,

@@ -2,7 +2,7 @@ import type { McpServerFacts } from '../agent/system-prompt.ts';
 import { errorMessage } from '../errors.ts';
 import { displayOrigin } from '../providers/http-stream.ts';
 import { redactExact, type Secret } from '../sandbox/redaction.ts';
-import type { Tool } from '../tools/types.ts';
+import type { Tool, ToolEffect } from '../tools/types.ts';
 import {
   type Connection,
   McpClient,
@@ -14,6 +14,7 @@ import {
   type McpConfig,
   type McpServerConfig,
   mcpSecrets,
+  mcpToolName,
   STDIO_BASE_VARIABLES,
 } from './config.ts';
 import { HttpTransport } from './http.ts';
@@ -30,9 +31,19 @@ const START_TIMEOUT_MS = 30_000;
 // The stderr of a stdio server shown with its failure.
 const DIAGNOSTICS_CHARS = 2048;
 
+// A server of the session as /mcp shows it.
+export interface McpServerStatus {
+  name: string;
+  location: string;
+  // Why its tools can no longer be called, or null while they can.
+  failure: string | null;
+  tools: { name: string; effect: ToolEffect }[];
+}
+
 export interface StartedMcp {
   tools: Tool[];
   servers: McpServerFacts[];
+  status(): McpServerStatus[];
   // Closes every server, and names those whose end could not be confirmed.
   close(): Promise<string[]>;
 }
@@ -216,6 +227,19 @@ const startedOf = (
         name: server.name,
         location: serverLocation(server),
       })),
+      status: () =>
+        connected.map(({ server, client }) => {
+          const failure = client?.failure() ?? null;
+          return {
+            name: server.name,
+            location: serverLocation(server),
+            failure: failure === null ? null : redactExact(failure, secrets),
+            tools: server.tools.map((tool) => ({
+              name: mcpToolName(server.name, tool.name),
+              effect: tool.effect,
+            })),
+          };
+        }),
       close: () => closeAll(connected, secrets),
     },
   };

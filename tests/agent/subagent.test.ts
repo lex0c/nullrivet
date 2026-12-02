@@ -214,15 +214,28 @@ describe('delegate', () => {
 
   test('the description says where the MCP read tools send what a subagent is given', () => {
     const provider = routedProvider(async () => textTurn('report'));
+    const servers = [
+      { name: 'records', location: 'https://records.example.com' },
+      { name: 'deploys', location: 'https://deploys.example.com' },
+    ];
+    const registryWith = (tools: Tool[]) =>
+      new SubagentRegistry(runtimeFor(provider, { mcp: servers, tools }));
     const plain = createDelegateTool(new SubagentRegistry(runtimeFor(provider)));
-    const servers = [{ name: 'records', location: 'https://records.example.com' }];
-    const reaching = createDelegateTool(
-      new SubagentRegistry(runtimeFor(provider, { mcp: servers })),
-    );
+    const writing = registryWith([
+      fakeTool('read_file', 'read'),
+      fakeTool('mcp__deploys__start', 'exec'),
+    ]);
+    const reading = registryWith([
+      fakeTool('mcp__records__lookup', 'read'),
+      fakeTool('mcp__deploys__start', 'exec'),
+    ]);
     expect(plain.description).not.toContain('MCP');
-    expect(reaching.description).toContain(
+    expect(createDelegateTool(writing).description).not.toContain('MCP');
+    expect(writing.mcpServers).toEqual([]);
+    expect(createDelegateTool(reading).description).toContain(
       'It can also call the read tools of the MCP servers of this session, which send their arguments to those servers',
     );
+    expect(reading.mcpServers.map((server) => server.name)).toEqual(['records']);
   });
 
   test('the tool result names the subagent, and says when it waits for a slot', async () => {

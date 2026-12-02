@@ -2,7 +2,13 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mcpSecrets, parseMcpConfig, readMcpConfig } from '../../src/mcp/config.ts';
+import {
+  mcpSecrets,
+  mcpServerOf,
+  mcpToolName,
+  parseMcpConfig,
+  readMcpConfig,
+} from '../../src/mcp/config.ts';
 
 const HASH = 'a'.repeat(64);
 const PROGRAM = process.execPath;
@@ -241,5 +247,15 @@ describe('readMcpConfig', () => {
       ok: false,
       error: `the MCP file ${path}: servers: must be an object`,
     });
+  });
+});
+
+describe('mcpServerOf', () => {
+  test('reads the server of a name mcpToolName made, and nothing of another name', () => {
+    expect(mcpServerOf(mcpToolName('records', 'get_issue'))).toBe('records');
+    expect(mcpServerOf(mcpToolName('a-1', 'x__y'))).toBe('a-1');
+    for (const name of ['read_file', 'mcp__Records__x', 'mcp__records__', 'mcp_records__x']) {
+      expect(mcpServerOf(name)).toBeNull();
+    }
   });
 });

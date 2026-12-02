@@ -117,6 +117,44 @@ describe('startMcp', () => {
     expect((await run(echo, { a: 1 })).content).toBe('{"a":1}');
   });
 
+  test('the status of each server follows its state, with the tools the file allows', async () => {
+    const result = await start(
+      configOf({
+        local: { allow: { echo: { effect: 'read' }, env: { effect: 'write' } } },
+        other: {
+          scenario: { pages: [[...TOOLS, tool('die')]] },
+          allow: { echo: { effect: 'read' }, die: { effect: 'exec' } },
+        },
+      }),
+    );
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value.status()).toEqual([
+      {
+        name: 'local',
+        location: 'a local process',
+        failure: null,
+        tools: [
+          { name: 'mcp__local__echo', effect: 'read' },
+          { name: 'mcp__local__env', effect: 'write' },
+        ],
+      },
+      {
+        name: 'other',
+        location: 'a local process',
+        failure: null,
+        tools: [
+          { name: 'mcp__other__echo', effect: 'read' },
+          { name: 'mcp__other__die', effect: 'exec' },
+        ],
+      },
+    ]);
+    await run(result.value.tools.find((found) => found.name === 'mcp__other__die'));
+    expect(result.value.status().map((server) => server.failure)).toEqual([
+      null,
+      'the server exited with code 3',
+    ]);
+  });
+
   test('a server starts in the directory of the file, with only the variables it is given', async () => {
     const setup = configOf(
       { local: { allow: { env: { effect: 'read' } } } },

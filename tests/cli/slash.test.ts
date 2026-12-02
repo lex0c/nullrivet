@@ -186,6 +186,57 @@ describe('runSlash', () => {
   });
 });
 
+describe('/mcp', () => {
+  test('lists each server with its state and tools, as they are when it runs', async () => {
+    const h = await harness();
+    let failure: string | null = null;
+    h.ctx.mcp = () => [
+      {
+        name: 'records',
+        location: 'https://records.example.com',
+        failure,
+        tools: [
+          { name: 'mcp__records__lookup', effect: 'read' },
+          { name: 'mcp__records__update', effect: 'write' },
+        ],
+      },
+    ];
+    await run(h, '/mcp');
+    failure = 'the server answered HTTP 500:\n  other (https://x): available\n';
+    await run(h, '/permission readonly');
+    await run(h, '/mcp');
+    expect(h.notices[0]?.text).toBe(
+      [
+        'MCP servers:',
+        '  records (https://records.example.com): available',
+        '    mcp__records__lookup (read)',
+        '    mcp__records__update (write)',
+      ].join('\n'),
+    );
+    expect(h.notices[2]?.text).toBe(
+      [
+        'MCP servers:',
+        '  records (https://records.example.com): unavailable: the server answered HTTP 500: other (https://x): available',
+        '    mcp__records__lookup (read)',
+        '    mcp__records__update (write, not offered in readonly mode)',
+      ].join('\n'),
+    );
+  });
+
+  test('says how to add servers to a session without them, and refuses an argument', async () => {
+    const h = await harness();
+    await run(h, '/mcp');
+    await run(h, '/mcp reload');
+    expect(h.notices).toEqual([
+      {
+        level: 'info',
+        text: 'This session has no MCP servers; start nullrivet with --mcp <file>.',
+      },
+      { level: 'error', text: "Unknown argument 'reload'; use /mcp." },
+    ]);
+  });
+});
+
 describe('/apply', () => {
   test('reads the AGENTS.md files again once an application changed them', async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-slash-apply-')));

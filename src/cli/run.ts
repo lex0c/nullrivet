@@ -335,6 +335,15 @@ export const runCli = async (io: CliIO): Promise<number> => {
       if (resumed.cwd !== workCwd) {
         warnings.push(`this session was last run in ${resumed.cwd}; it continues in ${workCwd}`);
       }
+      // The conversation may count on tools that are no longer offered.
+      const connected = new Set(mcpConfig?.servers.map((server) => server.name) ?? []);
+      const missing = (resumed.mcp ?? []).filter((name) => !connected.has(name));
+      if (missing.length > 0) {
+        const one = missing.length === 1;
+        warnings.push(
+          `this session last ran with the MCP ${one ? 'server' : 'servers'} ${missing.join(', ')} and continues without ${one ? 'it' : 'them'}; pass --mcp with a file that names ${one ? 'it to offer its' : 'them to offer their'} tools again`,
+        );
+      }
     }
 
     const history = new PromptHistory(resumed?.history ?? []);
@@ -356,6 +365,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
               ),
             }),
         ...(sandbox?.security === undefined ? {} : { security: sandbox.security }),
+        ...(mcp === null ? {} : { mcp: mcp.status }),
         resolveModel: (id) => resolveWith(id, {}),
         warnings,
         notes,

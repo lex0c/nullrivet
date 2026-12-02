@@ -218,6 +218,7 @@ the tokens spent. The older part of a long conversation is summarized automatica
 | `/compact [focus]` | Summarize the older part of the conversation now; the focus guides the summary. |
 | `/clear` | Discard the conversation and clear the screen. A session file stops being saved and keeps the cleared conversation. |
 | `/instructions [reload]` | List the loaded `AGENTS.md` files, or read them again. |
+| `/mcp` | With `--mcp`: list the MCP servers, whether each can still be called, and their tools with their effects. |
 | `/stats` | Show the token usage since nullrivet started. |
 | `/session [file\|off]` | Show the session file, start saving to a new file, or stop saving. See [Sessions](#sessions). |
 | `/exit` | Exit. With `--sandbox workspace` and changes not applied, it asks first whether to apply or discard them. |

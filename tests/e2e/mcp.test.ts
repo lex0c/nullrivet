@@ -214,6 +214,30 @@ describe('a session with MCP servers', () => {
     }
   }, 30_000);
 
+  test('a session continued without its MCP servers says so', async () => {
+    const file = mcpFile();
+    const work = tempDir();
+    const session = join(tempDir(), 'session.json');
+    const runs = async (args: string[]) => {
+      const cli = startCli([...args, '--session', session, 'go on'], { env: env(), cwd: work });
+      expect((await cli.finished).code).toBe(0);
+      return cli.events.filter((e) => e.type === 'warning');
+    };
+    const missing = [
+      expect.objectContaining({
+        message:
+          'this session last ran with the MCP server fake and continues without it; pass --mcp with a file that names it to offer its tools again',
+      }),
+    ];
+    server.handle(toolsThenText([{ name: 'mcp__fake__echo', args: { text: 'hi' } }]));
+    expect(await runs(['--mcp', file.path])).toEqual([]);
+    server.handle(() => ({ text: 'done' }));
+    expect(await runs(['--mcp', file.path])).toEqual([]);
+    expect(await runs([])).toEqual(missing);
+    // The conversation still holds the call to its tool.
+    expect(await runs([])).toEqual(missing);
+  }, 30_000);
+
   test('--list-mcp-tools lists the definitions and their hashes without a model', async () => {
     const file = mcpFile({ hang: 'e'.repeat(64) });
     const child = Bun.spawn(cliCommand(['--mcp', file.path, '--list-mcp-tools']), {

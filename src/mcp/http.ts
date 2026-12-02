@@ -1,5 +1,4 @@
 import { errorMessage } from '../errors.ts';
-import { LineSplitter } from '../sandbox/lines.ts';
 import { MAX_TIMER_DELAY_MS } from '../tools/process.ts';
 import {
   abortFailure,
@@ -15,6 +14,7 @@ import {
   shown,
   unsent,
 } from './client.ts';
+import { EventLines } from './sse.ts';
 
 // A Streamable HTTP server: each message is POSTed to the server's URL, and a request's response
 // comes back as one JSON object or in a stream of server-sent events. A stream the server closes
@@ -64,7 +64,7 @@ const discard = async (body: { cancel(): Promise<void> } | null): Promise<void> 
 // What a stream of events has given so far: the cursor to resume it from, the wait the server
 // asked for, the bytes read and the requests of the server answered.
 interface StreamState {
-  lastEventId?: string;
+  lastEventId: string | undefined;
   retryMs?: number;
   bytes: number;
   serverRequests: number;
@@ -96,7 +96,8 @@ const pause = (ms: number, signal: AbortSignal): Promise<void> =>
     signal.addEventListener('abort', onAbort, { once: true });
   });
 
-// Reads a body in bounded memory.
+// Reads a body in bounded memory. A connection that breaks while it is read loses the response:
+// the server may have acted on the request.
 const readBody = async (response: Response, limit: number, state: StreamState): Promise<string> => {
   if (response.body === null) return '';
   const reader = response.body.getReader();
@@ -104,7 +105,17 @@ const readBody = async (response: Response, limit: number, state: StreamState): 
   let length = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      let chunk: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        if (isAbort(error)) throw error;
+        throw new McpRequestError(
+          'result_lost',
+          `the response was cut off: ${errorMessage(error)}`,
+        );
+      }
+      const { done, value } = chunk;
       if (done) break;
       length += value.length;
       state.bytes += value.length;
@@ -142,6 +153,9 @@ const errorBody = async (response: Response): Promise<string> => {
 export class HttpTransport implements McpTransport {
   private lastId = 0;
   private sessionId: string | undefined;
+  // Set when the server ended the session, until a handshake opens another: a request sent
+  // meanwhile would go without a session, and is refused unsent instead.
+  private sessionEnded = false;
   private protocolVersion: string | undefined;
   private closed: string | null = null;
 
@@ -151,12 +165,18 @@ export class HttpTransport implements McpTransport {
     if (this.closed !== null) throw new McpRequestError('unavailable', this.closed);
     const gaveUp = unsent(options);
     if (gaveUp !== null) throw gaveUp;
+    const handshake = method === 'initialize';
+    if (this.sessionEnded && !handshake) {
+      throw new McpRequestError('session_lost', 'the server ended its session');
+    }
     this.lastId += 1;
     const deadline = requestSignal(options);
     const exchange: Exchange = {
       id: this.lastId,
       signal: deadline.signal,
-      session: this.sessionId,
+      // A handshake opens a session of its own, even when one is held: a reopening that failed
+      // after its handshake leaves the session that handshake opened.
+      session: handshake ? undefined : this.sessionId,
     };
     try {
       return await this.exchange(exchange, method, params);
@@ -300,7 +320,10 @@ export class HttpTransport implements McpTransport {
     // a new session meanwhile, which this answer does not end.
     if (response.status === 404 && session !== undefined) {
       await discard(response.body);
-      if (this.sessionId === session) this.sessionId = undefined;
+      if (this.sessionId === session) {
+        this.sessionId = undefined;
+        this.sessionEnded = true;
+      }
       throw new McpRequestError('session_lost', 'the server ended its session');
     }
     if (!response.ok) {
@@ -310,20 +333,21 @@ export class HttpTransport implements McpTransport {
         `the server answered HTTP ${response.status}${body === '' ? '' : `: ${shown(body)}`}`,
       );
     }
-    // A session is given in answer to the handshake, the one request sent without one.
-    const given = response.headers.get('mcp-session-id');
-    if (given !== null && session === undefined) {
-      if (!SESSION_ID.test(given)) {
+    // A session is given in answer to the handshake, and replaces any held.
+    if (method === 'initialize') {
+      const given = response.headers.get('mcp-session-id');
+      if (given !== null && !SESSION_ID.test(given)) {
         await discard(response.body);
         throw new McpRequestError(
           'protocol',
           'the server gave a session id that is not visible ASCII',
         );
       }
-      this.sessionId = given;
+      this.sessionId = given ?? undefined;
+      this.sessionEnded = false;
     }
     const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
-    const state: StreamState = { bytes: 0, serverRequests: 0 };
+    const state: StreamState = { lastEventId: undefined, bytes: 0, serverRequests: 0 };
     if (type === 'application/json') {
       const message = parseMessage(await readBody(response, MAX_RESPONSE_BYTES, state));
       if (message.kind === 'invalid') throw new McpRequestError('protocol', message.problem);
@@ -397,15 +421,9 @@ export class HttpTransport implements McpTransport {
   ): Promise<McpResponse | null> {
     if (response.body === null) return null;
     const reader = response.body.getReader();
-    const lines: string[] = [];
-    let overflow = false;
-    const splitter = new LineSplitter(
-      MAX_MESSAGE_BYTES,
-      (line) => lines.push(line.endsWith('\r') ? line.slice(0, -1) : line),
-      () => {
-        overflow = true;
-      },
-    );
+    const splitter = new EventLines(MAX_MESSAGE_BYTES);
+    // A stream may start with a byte order mark, which is not part of its first line.
+    let first = true;
     let data: string[] = [];
     // The id of the event being read. It becomes the cursor of the stream only once the event is
     // complete: a stream resumed after an event cut short would never send that event again.
@@ -428,15 +446,19 @@ export class HttpTransport implements McpTransport {
             `the response is larger than ${MAX_RESPONSE_BYTES / 1024 / 1024} MiB`,
           );
         }
-        splitter.push(Buffer.from(chunk.value));
-        if (overflow)
+        const lines = splitter.push(chunk.value);
+        if (lines === null)
           throw new McpRequestError(
             'too_large',
             'the server sent an event line over the size limit',
           );
-        for (const line of lines.splice(0)) {
+        if (first && lines.length > 0) {
+          first = false;
+          lines[0] = (lines[0] ?? '').replace(/^\uFEFF/, '');
+        }
+        for (const line of lines) {
           if (line === '') {
-            if (eventId !== undefined) state.lastEventId = eventId;
+            state.lastEventId = eventId;
             const text = data.join('\n');
             data = [];
             if (text === '') continue;
@@ -475,7 +497,9 @@ export class HttpTransport implements McpTransport {
           const field = colon === -1 ? line : line.slice(0, colon);
           const value = colon === -1 ? '' : line.slice(colon + 1).replace(/^ /, '');
           if (field === 'data') data.push(value);
-          else if (field === 'id' && !value.includes('\0')) eventId = value;
+          // An empty id resets the cursor: a stream resumed from it would not be this one.
+          else if (field === 'id' && !value.includes('\0'))
+            eventId = value === '' ? undefined : value;
           else if (field === 'retry' && /^\d+$/.test(value)) {
             state.retryMs = Math.min(Number(value), MAX_RETRY_MS);
           }

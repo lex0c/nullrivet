@@ -42,6 +42,7 @@ const state = (text = 'hello'): SessionState => {
     effort: 'medium',
     mode: 'readonly',
     sandbox: undefined,
+    mcp: [],
     cwd: '/work',
     conversation: c.snapshot(),
     history: [text],
@@ -98,6 +99,41 @@ describe('SessionFile', () => {
     expect(readFileSync(path, 'utf8')).not.toContain('"sandbox"');
     await file.save({ ...state(), sandbox: 'inspect' });
     expect(JSON.parse(readFileSync(path, 'utf8')).sandbox).toBe('inspect');
+  });
+
+  test('the MCP servers are optional, checked, and saved only when there are some', async () => {
+    const parse = (mcp: unknown) =>
+      parseSessionFile(
+        JSON.stringify({
+          format: SESSION_FORMAT,
+          version: 1,
+          createdAt: 'a',
+          updatedAt: 'b',
+          ...state(),
+          mcp,
+        }),
+      );
+    const absent = parse(undefined);
+    expect(absent.ok && absent.data.mcp).toBeUndefined();
+    const named = parse(['records', 'issues']);
+    expect(named.ok && named.data.mcp).toEqual(['records', 'issues']);
+    const repeated = parse([
+      'records',
+      'records',
+      ...Array.from({ length: 70 }, (_, i) => `s${i}`),
+    ]);
+    expect(repeated.ok && repeated.data.mcp?.slice(0, 2)).toEqual(['records', 's0']);
+    expect(repeated.ok && repeated.data.mcp?.length).toBe(64);
+    for (const invalid of [['records', 7], ['\u001b[2Jrecords'], 'records']) {
+      const parsed = parse(invalid);
+      expect(parsed.ok ? 'ok' : parsed.error).toBe('mcp must be an array of MCP server names');
+    }
+    const path = join(tempDir(), 's.json');
+    const { file } = await openOk(path);
+    await file.save(state());
+    expect(readFileSync(path, 'utf8')).not.toContain('"mcp"');
+    await file.save({ ...state(), mcp: ['records'] });
+    expect(JSON.parse(readFileSync(path, 'utf8')).mcp).toEqual(['records']);
   });
 
   test('the prompt history is optional, checked, and kept to its limit when loaded', () => {
@@ -207,7 +243,7 @@ describe('SessionFile', () => {
 });
 
 describe('SessionLink', () => {
-  const agentWith = async () =>
+  const agentWith = async (mcp: { name: string; location: string }[] = []) =>
     createAgent({
       toolBackend: IN_PROCESS_BACKEND,
       provider: createMockProvider([]),
@@ -215,7 +251,30 @@ describe('SessionLink', () => {
       mode: 'auto',
       cwd: '/tmp',
       instructions: null,
+      mcp,
     });
+
+  test('records the MCP servers of the session and those its conversation called', async () => {
+    const agent = await agentWith([{ name: 'issues', location: 'a local process' }]);
+    const path = join(tempDir(), 's.json');
+    const link = new SessionLink(agent, '/tmp', () => undefined, new PromptHistory());
+    link.attach((await openOk(path)).file);
+    agent.conversation.appendUser('look it up');
+    agent.conversation.appendAssistant([
+      { type: 'tool_use', id: 'c1', name: 'mcp__records__lookup', input: {} },
+      { type: 'tool_use', id: 'c2', name: 'read_file', input: { path: 'a' } },
+    ]);
+    agent.conversation.appendToolResults([
+      { type: 'tool_result', tool_use_id: 'c1', content: 'found' },
+      { type: 'tool_result', tool_use_id: 'c2', content: 'text' },
+    ]);
+    await agent.checkpoint?.();
+    expect(JSON.parse(readFileSync(path, 'utf8')).mcp).toEqual(['issues', 'records']);
+    agent.clear();
+    await agent.checkpoint?.();
+    expect(JSON.parse(readFileSync(path, 'utf8')).mcp).toEqual(['issues']);
+    link.detach();
+  });
 
   test('saves through the agent checkpoint while attached', async () => {
     const agent = await agentWith();

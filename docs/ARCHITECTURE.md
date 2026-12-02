@@ -112,6 +112,7 @@ src/
     config.ts              the MCP file: validation, credentials read from the environment
     client.ts              JSON-RPC messages, the transport contract, handshake, listing, calls
     stdio.ts, http.ts      the stdio and Streamable HTTP transports
+    sse.ts                 the lines of a stream of server-sent events
     tools.ts               an allowed tool as a Tool: definition hash, limits, results, errors
     start.ts               starts every server or none, checks the approvals; --list-mcp-tools
   instructions/

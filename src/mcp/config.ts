@@ -95,6 +95,11 @@ export const STDIO_BASE_VARIABLES: readonly string[] = [
 
 export const mcpToolName = (server: string, tool: string): string => `mcp__${server}__${tool}`;
 
+// The server of a tool named by mcpToolName, or null for any other name. A server name holds no
+// "_", so the first "__" after the prefix ends it.
+export const mcpServerOf = (toolName: string): string | null =>
+  /^mcp__([a-z][a-z0-9-]{0,15})__./.exec(toolName)?.[1] ?? null;
+
 class Invalid extends Error {}
 
 const fail = (at: string, problem: string): never => {

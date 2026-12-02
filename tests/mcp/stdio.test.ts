@@ -206,6 +206,19 @@ describe('calls', () => {
     expect(transport.failure()).toContain('a message larger than 4 MiB');
   });
 
+  test('an answer written just before the server exits still reaches its call', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const transport = start();
+      const client = clientOf(transport);
+      await client.connect();
+      expect(textOf(await call(client, 'last'))).toBe('the last words');
+      const deadline = Date.now() + 3_000;
+      while (transport.failure() === null && Date.now() < deadline) await Bun.sleep(10);
+      expect(transport.failure()).toBe('the server exited with code 0');
+      expect((await failureOf(call(client, 'echo'))).failure).toBe('unavailable');
+    }
+  });
+
   test('a server that dies mid-call may have acted on it; later calls are not sent', async () => {
     const client = clientOf(start());
     await client.connect();

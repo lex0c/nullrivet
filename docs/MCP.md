@@ -52,6 +52,12 @@ started is closed: exit code 2 for a problem of the file or of an approval, 1 fo
 failed. A server whose end cannot be confirmed when the session ends, a process that outlives
 SIGKILL or a session the server does not end, is named in a warning.
 
+In an interactive session, `/mcp` lists the servers, whether each can still be called or why not,
+and the tools of each with their effects, those `readonly` mode does not offer marked. A session
+file records the servers a session ran with and those its conversation called; a session continued
+without one of them says so at the start, each time while a call to one is still in the
+conversation, which may count on tools that are no longer offered.
+
 ## The file
 
 ```json
@@ -152,13 +158,14 @@ never reaches the server, and a server that leaves more than 4 MiB unread is sto
 
 **Streamable HTTP.** Each message is POSTed to the URL, through the proxy of the environment as the
 providers' requests are. A response comes as one JSON object or in a stream of server-sent events,
-of 4 MiB at most in all. A stream the server closes before the response, after a complete event with
-an id, is resumed with `GET` and `Last-Event-ID` after the wait the server asked for: that reads the
-same stream and sends nothing again. The session id the server gives is sent with every later
-request, and the session is ended with `DELETE` when nullrivet's ends. When the server ends its
-session (HTTP 404), the call that found it is not sent again; the next call opens a new session, and
-if a definition the file allows has changed in it, or three new sessions fail in a row, the server
-stays unavailable for the rest of the session. Each request of the server in the stream of a call is
+of 4 MiB at most in all; its lines may end with CRLF, LF or CR, and a byte order mark that starts it
+is dropped. A stream the server closes before the response, after a complete event with an id, is
+resumed with `GET` and `Last-Event-ID` after the wait the server asked for: that reads the same
+stream and sends nothing again. The session id the server gives is sent with every later request,
+and the session is ended with `DELETE` when nullrivet's ends. When the server ends its session (HTTP
+404), the call that found it is not sent again; the next call opens a new session, and if a
+definition the file allows has changed in it, or three new sessions fail in a row, the server stays
+unavailable for the rest of the session. Each request of the server in the stream of a call is
 answered by a POST of its own, so more than 16 during one call end it as a break of the protocol.
 
 ## Calls and results
@@ -218,11 +225,18 @@ sandbox. Give each server a token of its own, with the least scope its tools nee
 | Server | Transports | Revision | Models whose providers accepted its schemas |
 |---|---|---|---|
 | `@modelcontextprotocol/server-everything` 2.4.0, the protocol's reference server | stdio, Streamable HTTP | `2025-11-25` | Anthropic, OpenAI, OpenRouter (DeepSeek), xAI |
+| `@modelcontextprotocol/server-filesystem` 2.4.1 | stdio | `2025-11-25` | Anthropic |
+| `@modelcontextprotocol/server-memory` 2.2.2 | stdio | `2025-11-25` | Anthropic |
+| `mcp-server-time` 2026.11.27 (Python SDK 2.3.0) | stdio | `2025-11-25` | Anthropic |
+| `mcp-server-git` 2026.11.27 (Python SDK 2.3.0) | stdio | `2025-11-25` | Anthropic |
+| A server of the Python SDK 2.3.0 (`MCPServer`) | Streamable HTTP | `2025-11-25` | Anthropic |
 
-Its input schemas declare `$schema` (JSON Schema 2020-12), and one carries a keyword of its own
-(`x-mcp-header`); the providers above accept them as they are. Text, images, embedded resources,
-resource links, structured content, progress and log notifications, and a `tools/list_changed` the
-client ignores were exercised on both transports.
+The reference server's input schemas declare `$schema` (JSON Schema 2020-12), and one carries a
+keyword of its own (`x-mcp-header`); the providers above accept them as they are. Text, images,
+embedded resources, resource links, structured content, progress and log notifications, and a
+`tools/list_changed` the client ignores were exercised on both transports, and the Python SDK's
+progress and log notifications in its event streams. A tool classified `write` was called in `auto`
+mode and was not offered in `readonly` mode.
 
 ## Not supported
 

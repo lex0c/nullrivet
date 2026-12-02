@@ -4,7 +4,8 @@ import { dirname } from 'node:path';
 import type { Agent } from '../agent/agent.ts';
 import { type ConversationSnapshot, parseConversationSnapshot } from '../agent/snapshot.ts';
 import { errorMessage } from '../errors.ts';
-import type { ProviderEffort } from '../providers/types.ts';
+import { mcpServerOf, SERVER_NAME } from '../mcp/config.ts';
+import type { ProviderEffort, ProviderMessage } from '../providers/types.ts';
 import { atomicWrite } from '../tools/atomic-write.ts';
 import { isNotFoundError } from '../tools/file-io.ts';
 import {
@@ -28,6 +29,8 @@ export const SESSION_VERSION = 1;
 // Well above what a compacted conversation reaches, and small enough to read into memory.
 const MAX_SESSION_BYTES = 64 * 1024 * 1024;
 const SESSION_FILE_MODE = 0o600;
+// The MCP server names kept of a session file; the rest are dropped when it is read.
+const MAX_MCP_SERVERS = 64;
 
 export interface SessionData {
   createdAt: string;
@@ -40,6 +43,10 @@ export interface SessionData {
   // The sandbox the tools last ran in, absent for none. Recorded, like the mode, to warn when a
   // conversation built in a sandbox, possibly on untrusted data, continues without one.
   sandbox?: SandboxProfile;
+  // The MCP servers the session last ran with and those whose tools its conversation called, by
+  // name, absent for none. Recorded, like the sandbox, to warn when the conversation continues
+  // without them; a server stays recorded while a call to it is in the conversation.
+  mcp?: string[];
   cwd: string;
   conversation: ConversationSnapshot;
   // Texts submitted in the interactive session, oldest first, for recalling them.
@@ -67,7 +74,7 @@ export const parseSessionFile = (text: string): Parsed => {
       error: `its format version ${String(value.version)} is not supported by this nullrivet`,
     };
   }
-  const { createdAt, updatedAt, model, effort, mode, sandbox, cwd } = value;
+  const { createdAt, updatedAt, model, effort, mode, sandbox, mcp, cwd } = value;
   if (
     typeof createdAt !== 'string' ||
     typeof updatedAt !== 'string' ||
@@ -81,6 +88,13 @@ export const parseSessionFile = (text: string): Parsed => {
   }
   if (sandbox !== undefined && (typeof sandbox !== 'string' || !isSandboxProfile(sandbox))) {
     return { ok: false, error: `sandbox must be ${SANDBOX_PROFILE_NAMES}` };
+  }
+  if (
+    mcp !== undefined &&
+    (!Array.isArray(mcp) ||
+      !mcp.every((name) => typeof name === 'string' && SERVER_NAME.test(name)))
+  ) {
+    return { ok: false, error: 'mcp must be an array of MCP server names' };
   }
   if (effort !== undefined && !EFFORT_LEVELS.includes(effort as ProviderEffort)) {
     return { ok: false, error: `effort must be one of ${EFFORT_LEVELS.join(', ')}` };
@@ -100,6 +114,9 @@ export const parseSessionFile = (text: string): Parsed => {
       ...(effort === undefined ? {} : { effort: effort as ProviderEffort }),
       mode,
       ...(sandbox === undefined ? {} : { sandbox }),
+      ...(mcp === undefined
+        ? {}
+        : { mcp: [...new Set(mcp as string[])].slice(0, MAX_MCP_SERVERS) }),
       cwd,
       conversation: conversation.snapshot,
       history: history.slice(-PROMPT_HISTORY_LIMIT),
@@ -128,6 +145,7 @@ export interface SessionState {
   effort: ProviderEffort | undefined;
   mode: ExecutionMode;
   sandbox: SandboxProfile | undefined;
+  mcp: readonly string[];
   cwd: string;
   // Read while the state is serialized, before the save waits for anything, so the conversation
   // written is the one at the time of the call.
@@ -216,6 +234,7 @@ export class SessionFile {
       ...(state.effort === undefined ? {} : { effort: state.effort }),
       mode: state.mode,
       ...(state.sandbox === undefined ? {} : { sandbox: state.sandbox }),
+      ...(state.mcp.length === 0 ? {} : { mcp: state.mcp }),
       cwd: state.cwd,
       conversation: state.conversation,
       history: state.history,
@@ -257,6 +276,19 @@ const sizeLabel = (bytes: number): string =>
 
 // Keeps a session file up to date with an agent's conversation, through the agent's checkpoint.
 // A file that cannot be written is detached with one warning; the task itself goes on.
+// The MCP servers of the session and those whose tools the conversation called.
+const mcpServersOf = (agent: Agent, messages: readonly ProviderMessage[]): string[] => {
+  const names = new Set(agent.mcp.map((server) => server.name));
+  for (const message of messages) {
+    if (typeof message.content === 'string') continue;
+    for (const block of message.content) {
+      const server = block.type === 'tool_use' ? mcpServerOf(block.name) : null;
+      if (server !== null) names.add(server);
+    }
+  }
+  return [...names];
+};
+
 export class SessionLink {
   private file: SessionFile | null = null;
   private savedAt: Date | null = null;
@@ -318,14 +350,16 @@ export class SessionLink {
   }
 
   private state(): SessionState {
+    const messages = [...this.agent.conversation.messages()];
     return {
       model: this.agent.provider.id,
       effort: this.agent.effort,
       mode: this.agent.mode,
       sandbox: this.agent.sandbox?.profile,
+      mcp: mcpServersOf(this.agent, messages),
       cwd: this.cwd,
       conversation: {
-        messages: [...this.agent.conversation.messages()],
+        messages,
         summary: this.agent.conversation.summary(),
         requestMode: this.agent.conversation.requestMode,
       },

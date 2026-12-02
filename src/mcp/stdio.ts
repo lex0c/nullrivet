@@ -82,9 +82,20 @@ export class StdioTransport implements McpTransport {
           if (emptied) this.untrack();
         });
       }
-      this.lose(
-        signal === null ? `the server exited with code ${code}` : `the server exited on ${signal}`,
-      );
+      const reason =
+        signal === null ? `the server exited with code ${code}` : `the server exited on ${signal}`;
+      // What the server wrote before it exited may still be in its stdout, which is read before
+      // the calls still waiting fail. A process outside the group can hold the pipe open, so the
+      // wait is bounded.
+      const stdout = child.stdout;
+      if (stdout === null || stdout.readableEnded) this.lose(reason);
+      else {
+        const timer = setTimeout(() => this.lose(reason), KILL_GRACE_MS);
+        stdout.once('end', () => {
+          clearTimeout(timer);
+          this.lose(reason);
+        });
+      }
       exited();
     });
     child.once('error', (error) => {
