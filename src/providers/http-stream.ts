@@ -39,6 +39,77 @@ export const readErrorBody = async (
   return new TextDecoder().decode(Buffer.concat(chunks, length));
 };
 
+// The whole body, or null once it holds more than maxBytes; the rest is not read.
+export const readBodyUpTo = async (res: Response, maxBytes: number): Promise<Buffer | null> => {
+  if (res.body === null) return Buffer.alloc(0);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, length);
+      length += value.length;
+      if (length > maxBytes) return null;
+      chunks.push(value);
+    }
+  } finally {
+    reader.cancel().catch(() => undefined);
+  }
+};
+
+// The SDK clients keep a server-sent event, or a body that is not a stream, whole before they parse
+// it, with no limit, and copy what they hold at each chunk received. A server that never sends the
+// blank line that ends an event would keep that buffer growing until the stall timer stops the
+// request, at a quadratic cost.
+export const MAX_EVENT_BYTES = 16 * 1024 * 1024;
+
+const LF = 0x0a;
+const CR = 0x0d;
+
+// The body, which fails once more than maxBytes come without a blank line. Lines end as in
+// server-sent events: with CRLF, LF or CR.
+const boundedEvents = (
+  body: ReadableStream<Uint8Array>,
+  origin: string,
+  maxBytes: number,
+): ReadableStream<Uint8Array> => {
+  let eventBytes = 0;
+  let lineBytes = 0;
+  let afterCR = false;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        for (let i = 0; i < chunk.length; i++) {
+          const byte = chunk[i];
+          if (byte === LF && afterCR) {
+            afterCR = false;
+            continue;
+          }
+          afterCR = byte === CR;
+          if (byte === LF || byte === CR) {
+            if (lineBytes === 0) eventBytes = 0;
+            lineBytes = 0;
+            continue;
+          }
+          lineBytes += 1;
+          eventBytes += 1;
+          if (eventBytes > maxBytes) {
+            controller.error(
+              new ProviderRequestError(
+                `${origin} sent more than ${maxBytes} bytes without the blank line that ends an event`,
+                { retryable: false },
+              ),
+            );
+            return;
+          }
+        }
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+};
+
 // Requests to a provider carry its API key in a header, and fetch keeps headers other than
 // Authorization when it follows a redirect to another server. Redirects are not followed: a
 // request that meets one fails with this message.
@@ -65,18 +136,24 @@ export type SdkFetch = (input: string | URL | Request, init?: RequestInit) => Pr
 
 // The fetch an SDK client is given. A redirect is not followed, and is answered with its refusal
 // as the body. The SDK reads an error response whole into its error message, so the body of one is
-// replaced with its first MAX_ERROR_BODY_BYTES.
+// replaced with its first MAX_ERROR_BODY_BYTES. A body that succeeds fails once an event of it
+// holds more than maxEventBytes.
 export const providerFetch =
-  (inner: SdkFetch = globalThis.fetch): SdkFetch =>
+  (inner: SdkFetch = globalThis.fetch, maxEventBytes = MAX_EVENT_BYTES): SdkFetch =>
   async (input, init) => {
     const res = await inner(input, { ...init, redirect: PROVIDER_REDIRECT });
-    if (res.ok) return res;
-    const body = redirectRefusal(res, urlOf(input)) ?? (await readErrorBody(res));
     const headers = new Headers(res.headers);
-    // The body was decoded by fetch and is shorter now.
+    // The body was decoded by fetch, and its length can differ from the one sent.
     headers.delete('content-length');
     headers.delete('content-encoding');
-    return new Response(body, { status: res.status, statusText: res.statusText, headers });
+    const meta = { status: res.status, statusText: res.statusText, headers };
+    if (res.ok) {
+      return res.body === null
+        ? res
+        : new Response(boundedEvents(res.body, displayOrigin(urlOf(input)), maxEventBytes), meta);
+    }
+    const body = redirectRefusal(res, urlOf(input)) ?? (await readErrorBody(res));
+    return new Response(body, meta);
   };
 
 export interface ReadLinesOptions {

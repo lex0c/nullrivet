@@ -1,6 +1,6 @@
 import { errorMessage } from '../errors.ts';
 import { AbortError, certificateErrorCode, certificateRejection } from './errors.ts';
-import { PROVIDER_REDIRECT, redirectRefusal } from './http-stream.ts';
+import { PROVIDER_REDIRECT, readBodyUpTo, redirectRefusal } from './http-stream.ts';
 import type { ProviderCapabilities } from './types.ts';
 
 export const DISCOVERY_TIMEOUT_MS = 5_000;
@@ -73,6 +73,9 @@ interface JsonRequest {
   body?: string;
 }
 
+// The largest answer read: the base URL can name any server, and a body is otherwise read whole.
+const MAX_DISCOVERY_BYTES = 16 * 1024 * 1024;
+
 const fetchJson = async (
   request: JsonRequest,
   fetchImpl: FetchLike,
@@ -100,7 +103,15 @@ const fetchJson = async (
         error: refusal ?? `${shown} returned HTTP ${res.status}`,
       };
     }
-    return { ok: true, payload: await res.json() };
+    const bytes = await readBodyUpTo(res, MAX_DISCOVERY_BYTES);
+    if (bytes === null) {
+      return {
+        ok: false,
+        status: undefined,
+        error: `${shown} returned more than ${MAX_DISCOVERY_BYTES} bytes`,
+      };
+    }
+    return { ok: true, payload: JSON.parse(new TextDecoder().decode(bytes)) };
   } catch (e) {
     if (signal?.aborted === true) throw new AbortError();
     if (timeout.aborted) {

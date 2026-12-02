@@ -7,8 +7,9 @@ import { randomBytes } from 'node:crypto';
 export const FENCE = randomBytes(6).toString('hex');
 
 // A model sees the value in its own prompt, and text it writes can be embedded later: a subagent's
-// report, or a file it wrote. The value is taken out of the content, so no content can close its
-// block and continue as instructions or runtime notes.
+// report, or a file it wrote. The value is taken out of the content and of the attributes, which
+// can name a path it created, so no content can close its block and continue as instructions or
+// runtime notes.
 const REMOVED_FENCE = '[fence]';
 
 export const fenced = (
@@ -17,7 +18,7 @@ export const fenced = (
   attributes: Readonly<Record<string, string>> = {},
 ): string => {
   const attrs = Object.entries(attributes)
-    .map(([name, value]) => ` ${name}=${JSON.stringify(value)}`)
+    .map(([name, value]) => ` ${name}=${JSON.stringify(value.replaceAll(FENCE, REMOVED_FENCE))}`)
     .join('');
   const body = content.replaceAll(FENCE, REMOVED_FENCE);
   return `<${tag}${attrs} fence="${FENCE}">\n${body}\n</${tag} fence="${FENCE}">`;

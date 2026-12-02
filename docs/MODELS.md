@@ -33,7 +33,8 @@ output limit, reasoning and sampling support) are resolved in this order:
 1. **Compiled catalog.** Curated entries built into nullrivet. When the id is in the catalog, the
    entry is used as is and nothing else is consulted.
 2. **Discovery.** For ids missing from the catalog, nullrivet asks the provider about the model,
-   with a 5 s timeout, and keeps the answer in memory for the rest of the process:
+   with a 5 s timeout and an answer of at most 16 MiB, and keeps the answer in memory for the rest
+   of the process:
    - Anthropic: `GET /v1/models/{model}` (with the API key);
    - OpenRouter: `GET /models`, the public listing (no key needed);
    - Ollama: `POST /api/show` on the server that serves the model;

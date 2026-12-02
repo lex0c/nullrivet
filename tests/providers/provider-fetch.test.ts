@@ -3,7 +3,11 @@ import { isRetryableError } from '../../src/agent/retry.ts';
 import { createAnthropicProvider } from '../../src/providers/anthropic/index.ts';
 import { discoverAnthropicModel } from '../../src/providers/discovery.ts';
 import { createGoogleProvider } from '../../src/providers/google/index.ts';
-import { MAX_ERROR_BODY_BYTES, readErrorBody } from '../../src/providers/http-stream.ts';
+import {
+  MAX_ERROR_BODY_BYTES,
+  providerFetch,
+  readErrorBody,
+} from '../../src/providers/http-stream.ts';
 import { createOllamaProvider } from '../../src/providers/ollama/index.ts';
 import { createOpenAIProvider } from '../../src/providers/openai/index.ts';
 import { createOpenRouterProvider } from '../../src/providers/openrouter/index.ts';
@@ -76,6 +80,72 @@ describe('an error response that never ends', () => {
       expect(message).toContain('AAAA');
       expect(message.length).toBeLessThan(MAX_ERROR_BODY_BYTES + 1_024);
     });
+  }
+});
+
+// The SDK clients keep an event whole before they parse it, with no limit of their own.
+describe('a stream whose event never ends', () => {
+  const streamOf = (...parts: string[]) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const part of parts) controller.enqueue(new TextEncoder().encode(part));
+        controller.close();
+      },
+    });
+  const read = async (body: ReadableStream<Uint8Array>, maxEventBytes: number) => {
+    const fetch = providerFetch(async () => new Response(body, { status: 200 }), maxEventBytes);
+    return (await fetch('https://api.test/v1/messages')).text();
+  };
+
+  test('events within the limit pass unchanged, whatever their line endings', async () => {
+    const parts = [
+      'data: 12345678\n\n',
+      'data: 1234\r\n',
+      'data: 5678\r\n\r\n',
+      'data: 87654321\r\r',
+    ];
+    expect(await read(streamOf(...parts), 20)).toBe(parts.join(''));
+  });
+
+  test('an event past the limit fails the stream, also over several lines and chunks', async () => {
+    for (const parts of [['data: 12345'], ['data: 1\n', 'data: 2\r\n', 'data: 3\n']]) {
+      await expect(read(streamOf(...parts), 10)).rejects.toThrow(
+        'https://api.test sent more than 10 bytes without the blank line that ends an event',
+      );
+    }
+  });
+
+  const capabilities = { context_window: 100_000, output_max_tokens: 1_000 };
+  const req: GenerateRequest = {
+    model: 'm',
+    messages: [{ role: 'user', content: 'hi' }],
+    max_tokens: 10,
+  };
+  for (const [name, create] of [
+    ['anthropic', createAnthropicProvider],
+    ['openai', createOpenAIProvider],
+    ['openrouter', createOpenRouterProvider],
+  ] as const) {
+    test(`${name}: fails without retry, having read a bounded part`, async () => {
+      const { body, state } = endlessBody();
+      const fetch = (async () =>
+        new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })) as never;
+      const provider = create('m', { capabilities, apiKey: 'k', env: {}, fetch });
+      let error: unknown;
+      try {
+        for await (const _ of provider.generate(req)) {
+          // No event is complete.
+        }
+      } catch (e) {
+        error = e;
+      }
+      expect(String(error)).toContain('without the blank line that ends an event');
+      expect(isRetryableError(error)).toBe(false);
+      expect(state.pulled).toBeLessThan(24 * 1024 * 1024);
+    }, 30_000);
   }
 });
 

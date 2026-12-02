@@ -221,7 +221,10 @@ provider.generate(request, stepSignal)
   goes into the error message, which can reach the logs. A redirect is not followed, by any client
   or by model discovery: fetch keeps the headers that carry the Anthropic and Gemini keys when it
   follows one to another server. The request fails, not retried, with an error naming where the
-  redirect pointed.
+  redirect pointed. A streamed event, or a line, is read up to 16 MiB: the SDK clients keep an
+  event whole before they parse it, so a response with more bytes before the blank line that ends
+  an event fails, not retried, as Gemini and Ollama fail a longer event or line. A discovery answer
+  is read up to 16 MiB, and a larger one makes discovery unavailable.
 - **Inside the stream**, a provider may report a transient error. If the step produced no text and
   no tool call yet, the step is repeated, up to 2 times per step.
 - **A stream cut short** (a dropped connection, a proxy closing it) must not pass for a complete
