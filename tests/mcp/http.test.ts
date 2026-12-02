@@ -296,6 +296,25 @@ describe('requests', () => {
     expect(fake.seen.filter((request) => request.method === 'GET')).toHaveLength(0);
   });
 
+  test('a response carries the bytes it came in, as JSON or in a stream', async () => {
+    const fake = startServer();
+    const { transport } = await connect(fake);
+    const listed = await transport.request(
+      'tools/list',
+      {},
+      { timeoutMs: 5_000, cancellable: true },
+    );
+    expect(listed.bytes).toBe(
+      JSON.stringify({ jsonrpc: '2.0', id: 3, result: { tools: fake.tools } }).length,
+    );
+    const streamed = await transport.request(
+      'tools/call',
+      { name: 'sse', arguments: {} },
+      { timeoutMs: 5_000, cancellable: true },
+    );
+    expect(streamed.bytes).toBeGreaterThan(0);
+  });
+
   test('a JSON response cut off by the connection is lost, not a failure of the client', async () => {
     const fake = startServer();
     const { client } = await connect(fake);

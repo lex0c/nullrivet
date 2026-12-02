@@ -15,6 +15,9 @@ export const ACCEPTED_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '202
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const MAX_LIST_PAGES = 16;
 const MAX_LISTED_TOOLS = 1024;
+// What the pages of one listing may bring in all: each page is bounded as any message is, and
+// sixteen of them, from several servers at once, would add up in this process.
+const MAX_LISTING_BYTES = 8 * 1024 * 1024;
 const MAX_TOOL_NAME_CHARS = 128;
 // New sessions that may fail in a row before the server is given up for the session: each is tried
 // by a call, and a server that keeps failing would otherwise get a handshake from every call.
@@ -27,6 +30,8 @@ export type JsonRpcId = number | string;
 export interface McpResponse {
   result?: Record<string, unknown>;
   error?: { code: number; message: string };
+  // The bytes it came in, as the transport read them.
+  bytes?: number;
 }
 
 export type McpMessage =
@@ -243,6 +248,9 @@ export interface McpClientOptions {
   // Checks the tools a new session lists, after the server ended the previous one: the reason
   // they are refused, or null. A refused listing leaves the server unavailable for good.
   verify?: (tools: readonly McpToolDefinition[]) => string | null;
+  // Which listed tools to keep; the others are dropped as each page arrives, so that only those
+  // the caller uses are held. Every one by default.
+  keep?: (name: string) => boolean;
 }
 
 export class McpClient {
@@ -305,21 +313,39 @@ export class McpClient {
     this.transport.setProtocolVersion(version);
     await this.transport.notify('notifications/initialized', undefined);
     const tools: McpToolDefinition[] = [];
+    // The name of every tool listed, kept or not, so that one listed twice is found.
+    const names = new Set<string>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
+    let bytes = 0;
     for (let page = 0; ; page += 1) {
       if (page === MAX_LIST_PAGES) {
         throw new McpRequestError('protocol', `tools/list has more than ${MAX_LIST_PAGES} pages`);
       }
-      const listed = resultOf(
-        await this.transport.request('tools/list', cursor === undefined ? {} : { cursor }, {
-          ...base,
-          cancellable: true,
-        }),
+      const response = await this.transport.request(
         'tools/list',
+        cursor === undefined ? {} : { cursor },
+        { ...base, cancellable: true },
       );
-      tools.push(...toolsOf(listed));
-      if (tools.length > MAX_LISTED_TOOLS) {
+      bytes += response.bytes ?? 0;
+      if (bytes > MAX_LISTING_BYTES) {
+        throw new McpRequestError(
+          'too_large',
+          `the listing of the tools is larger than ${MAX_LISTING_BYTES / 1024 / 1024} MiB`,
+        );
+      }
+      const listed = resultOf(response, 'tools/list');
+      for (const tool of toolsOf(listed)) {
+        if (names.has(tool.name)) {
+          throw new McpRequestError(
+            'protocol',
+            `the server lists the tool ${shown(tool.name)} twice`,
+          );
+        }
+        names.add(tool.name);
+        if (this.options.keep?.(tool.name) ?? true) tools.push(tool);
+      }
+      if (names.size > MAX_LISTED_TOOLS) {
         throw new McpRequestError(
           'protocol',
           `the server lists more than ${MAX_LISTED_TOOLS} tools`,
@@ -333,16 +359,6 @@ export class McpClient {
         throw new McpRequestError('protocol', 'tools/list returned a cursor it returned before');
       cursors.add(next);
       cursor = next;
-    }
-    const names = new Set<string>();
-    for (const tool of tools) {
-      if (names.has(tool.name)) {
-        throw new McpRequestError(
-          'protocol',
-          `the server lists the tool ${shown(tool.name)} twice`,
-        );
-      }
-      names.add(tool.name);
     }
     return { protocolVersion: version, tools };
   }

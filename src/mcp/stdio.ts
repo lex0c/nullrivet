@@ -294,7 +294,7 @@ export class StdioTransport implements McpTransport {
         const pending = this.pending.get(id);
         if (pending === undefined) return;
         this.pending.delete(id);
-        pending.resolve(message.response);
+        pending.resolve({ ...message.response, bytes: Buffer.byteLength(line, 'utf8') });
         return;
       }
     }

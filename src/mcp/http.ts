@@ -357,7 +357,7 @@ export class HttpTransport implements McpTransport {
           'the server answered with something other than the response',
         );
       }
-      return message.response;
+      return { ...message.response, bytes: state.bytes };
     }
     if (type !== 'text/event-stream') {
       await discard(response.body);
@@ -490,7 +490,7 @@ export class HttpTransport implements McpTransport {
                 'the server answered another request in this stream',
               );
             }
-            return message.response;
+            return { ...message.response, bytes: state.bytes };
           }
           if (line.startsWith(':')) continue;
           const colon = line.indexOf(':');

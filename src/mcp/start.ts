@@ -121,21 +121,25 @@ interface Connected {
   error: string | null;
 }
 
-// Connects each server, all at once, within START_TIMEOUT_MS and the signal.
+// Connects each server, all at once, within START_TIMEOUT_MS and the signal. A session keeps only
+// the definitions of the tools the file allows; `listing` keeps every one, to show them.
 const connectAll = async (
   config: McpConfig,
   env: Readonly<Record<string, string | undefined>>,
   signal: AbortSignal,
   secrets: readonly Secret[],
+  listing: boolean,
 ): Promise<Connected[]> => {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(START_TIMEOUT_MS)]);
   return Promise.all(
     config.servers.map(async (server): Promise<Connected> => {
       let client: McpClient;
       try {
+        const allowed = new Set(server.tools.map((tool) => tool.name));
         client = new McpClient(server.name, transportOf(server, config, env), {
           connectTimeoutMs: START_TIMEOUT_MS,
           verify: (tools) => approvedProblem(server, tools, secrets)?.problem ?? null,
+          ...(listing ? {} : { keep: (name: string) => allowed.has(name) }),
         });
       } catch (error) {
         const text = redactExact(errorMessage(error), secrets);
@@ -250,7 +254,7 @@ export const startMcp = async (
   options: { env: Readonly<Record<string, string | undefined>>; signal: AbortSignal },
 ): Promise<McpStartResult> => {
   const secrets = secretsOf(config);
-  const connected = await connectAll(config, options.env, options.signal, secrets);
+  const connected = await connectAll(config, options.env, options.signal, secrets, false);
   let started: McpStartResult;
   try {
     started = startedOf(config, connected, secrets, options.signal);
@@ -290,7 +294,7 @@ export const listMcpTools = async (
   options: { env: Readonly<Record<string, string | undefined>>; signal: AbortSignal },
 ): Promise<{ ok: boolean; text: string; warnings: string[] }> => {
   const secrets = secretsOf(config);
-  const connected = await connectAll(config, options.env, options.signal, secrets);
+  const connected = await connectAll(config, options.env, options.signal, secrets, true);
   const warnings = await closeAll(connected, secrets);
   const shown = (text: string): string => visible(redactExact(text, secrets));
   const sections: string[] = [];

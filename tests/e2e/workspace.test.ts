@@ -11,7 +11,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { McpToolDefinition } from '../../src/mcp/client.ts';
 import { stripAnsi } from '../../src/sanitize/ansi.ts';
+import { remoteMcpFile, startRemoteMcp } from '../helpers/mcp-http.ts';
 import { overlayTestsRun, tmpfsDirectory } from '../helpers/sandbox.ts';
 import {
   type ChatRequest,
@@ -262,9 +264,13 @@ describe.if(overlayTestsRun)('--sandbox workspace', () => {
 });
 
 // An interactive session in a terminal, whose output is read as it comes.
-const interactive = (w: ReturnType<typeof setup>) => {
-  const child = Bun.spawn(inTerminal(cliCommand(['--sandbox', 'workspace'])), {
-    env: { ...w.env, TERM: 'xterm-256color' },
+const interactive = (
+  w: ReturnType<typeof setup>,
+  args: string[] = [],
+  env: Record<string, string> = {},
+) => {
+  const child = Bun.spawn(inTerminal(cliCommand(['--sandbox', 'workspace', ...args])), {
+    env: { ...w.env, ...env, TERM: 'xterm-256color' },
     cwd: w.project,
     stdin: 'pipe',
     stdout: 'pipe',
@@ -462,4 +468,109 @@ describe.if(overlayTestsRun)('an interactive session in the workspace sandbox', 
     untouched(w);
     expect(readdirSync(w.runtime)).toEqual([]);
   }, 60_000);
+});
+
+// An HTTP MCP server with a read tool, echo, and a write one, update, opted in to the workspace
+// sandbox, in a file of its own beside the project.
+const mcpServer = () => {
+  const tools: McpToolDefinition[] = [
+    { name: 'echo', inputSchema: { type: 'object' } },
+    { name: 'update', inputSchema: { type: 'object' } },
+  ];
+  const remote = startRemoteMcp(tools);
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-e2e-workspace-mcp-')));
+  dirs.push(dir);
+  return {
+    remote,
+    file: remoteMcpFile(dir, remote, tools, ['workspace']),
+    env: { MCP_TOKEN: 'token-of-the-workspace-1' },
+  };
+};
+
+describe.if(overlayTestsRun)('MCP servers in the workspace sandbox', () => {
+  test('offer only their read tools, whose calls are outside the changes held for review', async () => {
+    const w = setup();
+    const mcp = mcpServer();
+    try {
+      server.handle((request) =>
+        toolMessages(request).length === 0
+          ? {
+              toolCalls: [
+                { name: 'mcp__remote__echo', args: { text: 'hi' } },
+                { name: 'mcp__remote__update', args: { id: 7 } },
+                { name: 'bash', args: { command: CHANGES } },
+              ],
+            }
+          : { text: 'done' },
+      );
+      const before = server.requests.length;
+      const cli = startCli(['--sandbox', 'workspace', '--mcp', mcp.file, 'change it'], {
+        env: { ...w.env, ...mcp.env },
+        cwd: w.project,
+      });
+      const { code, stderr } = await cli.finished;
+      expect(code, stderr).toBe(0);
+      const offered = (server.requests[before]?.tools ?? []).map((tool) => tool.function.name);
+      expect(offered).toContain('mcp__remote__echo');
+      expect(offered).not.toContain('mcp__remote__update');
+      const results = toolMessages(server.requests[before + 1]).map((m) => String(m.content));
+      expect(results[0]).toBe('{"text":"hi"}');
+      expect(results[1]).toContain("unknown tool 'mcp__remote__update'");
+      // The write tool never reached the server; the changes stayed in the sandbox.
+      expect(mcp.remote.called).toEqual(['echo']);
+      untouched(w);
+      expect(cli.events).toContainEqual(
+        expect.objectContaining({ type: 'changes:discarded', reason: 'not-requested' }),
+      );
+    } finally {
+      mcp.remote.stop();
+    }
+  }, 30_000);
+
+  test('keep answering once the changes are applied or discarded and a new sandbox runs', async () => {
+    const w = setup();
+    const mcp = mcpServer();
+    try {
+      server.handle((request) => {
+        const last = request.messages.at(-1);
+        const said = (text: string) => last?.role === 'user' && last.content.includes(text);
+        if (said('change it')) {
+          return { toolCalls: [{ name: 'bash', args: { command: CHANGES } }] };
+        }
+        if (said('ask it')) {
+          return { toolCalls: [{ name: 'mcp__remote__echo', args: { text: 'again' } }] };
+        }
+        return { text: 'done' };
+      });
+      const session = interactive(w, ['--mcp', mcp.file], mcp.env);
+      await session.waitFor(/Type \/help/);
+      const asked = async (count: number): Promise<void> => {
+        session.type('ask it\r');
+        const deadline = Date.now() + 20_000;
+        while (mcp.remote.called.length < count && Date.now() < deadline) await Bun.sleep(50);
+        expect(mcp.remote.called).toHaveLength(count);
+      };
+      // Discarded first: once applied, the same changes would leave nothing to discard.
+      for (const verb of ['discard', 'apply']) {
+        let mark = session.text().length;
+        session.type('change it\r');
+        await session.waitFor(/done/, mark);
+        mark = session.text().length;
+        session.type(`/${verb}\r`);
+        const [, code] = await session.waitFor(
+          new RegExp(`Type ${verb} ([0-9A-F]{4}) to confirm`),
+          mark,
+        );
+        session.type(`${verb} ${code}\r`);
+        await session.waitFor(/A new sandbox runs on the project as it is/, mark);
+        await asked(verb === 'discard' ? 1 : 2);
+      }
+      expect(mcp.remote.called).toEqual(['echo', 'echo']);
+      await Bun.sleep(300);
+      session.type('/exit\r');
+      expect(await session.exited()).toBe(0);
+    } finally {
+      mcp.remote.stop();
+    }
+  }, 90_000);
 });

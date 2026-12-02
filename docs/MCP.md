@@ -147,7 +147,9 @@ nullrivet speaks the protocol revisions that open with an `initialize` handshake
 answers with another revision is refused. The client declares no capabilities; every request a
 server sends but `ping` is answered as an unknown method, and its notifications are dropped. The
 handshake and the listing of the tools, all its pages, take 30 s at most in all, when the session
-starts and whenever a new session of a server is opened.
+starts and whenever a new session of a server is opened. The listing brings 8 MiB at most in all,
+over its 16 pages at most, and a session keeps only the definitions of the tools the file allows;
+`--list-mcp-tools` keeps every one, to show them.
 
 **stdio.** The program starts in the directory of the MCP file, never in the session's, which may be
 a repository that is not trusted: interpreters load code from the current directory. Its environment

@@ -100,8 +100,13 @@ describe('handshake and listing', () => {
   test('refuses a cursor given twice, too many pages and a tool listed twice', async () => {
     const tool = { name: 'a', inputSchema: { type: 'object' } };
     expect(
-      (await failureOf(clientOf(start({ pages: [[tool], [tool]], repeatCursor: true })).connect()))
-        .message,
+      (
+        await failureOf(
+          clientOf(
+            start({ pages: [[tool], [{ ...tool, name: 'b' }]], repeatCursor: true }),
+          ).connect(),
+        )
+      ).message,
     ).toContain('a cursor it returned before');
     const pages = Array.from({ length: 17 }, (_, i) => [{ ...tool, name: `t${i}` }]);
     expect((await failureOf(clientOf(start({ pages })).connect())).message).toContain(
@@ -110,6 +115,37 @@ describe('handshake and listing', () => {
     expect(
       (await failureOf(clientOf(start({ pages: [[tool, tool]] })).connect())).message,
     ).toContain('lists the tool a twice');
+  });
+
+  test('bounds the bytes of a listing in all, beyond those of each page', async () => {
+    const tool = (name: string) => ({ name, inputSchema: { type: 'object' } });
+    const transport = start({
+      pages: Array.from({ length: 4 }, (_, i) => [tool(`t${i}`)]),
+      listPadBytes: 3 * 1024 * 1024,
+    });
+    expect(await failureOf(clientOf(transport).connect())).toMatchObject({
+      failure: 'too_large',
+      message: 'the listing of the tools is larger than 8 MiB',
+    });
+  });
+
+  test('keeps only the tools asked for, and still finds one listed twice among the others', async () => {
+    const tool = (name: string) => ({ name, inputSchema: { type: 'object' } });
+    const keep = (name: string) => name === 'b';
+    const kept = await new McpClient(
+      'fake',
+      start({ pages: [[tool('a'), tool('b')], [tool('c')]] }),
+      {
+        connectTimeoutMs: 10_000,
+        keep,
+      },
+    ).connect();
+    expect(kept.tools.map((t) => t.name)).toEqual(['b']);
+    const twice = new McpClient('fake', start({ pages: [[tool('a')], [tool('a'), tool('b')]] }), {
+      connectTimeoutMs: 10_000,
+      keep,
+    });
+    expect((await failureOf(twice.connect())).message).toContain('lists the tool a twice');
   });
 
   test('a server that writes something other than JSON-RPC is stopped', async () => {

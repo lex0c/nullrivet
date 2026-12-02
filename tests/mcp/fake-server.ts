@@ -26,6 +26,8 @@ interface Scenario {
   silent?: boolean;
   // How long each page of the listing takes.
   listDelayMs?: number;
+  // Bytes of padding each listed tool carries, in a field the client does not keep.
+  listPadBytes?: number;
   // Starts a process in its own group that outlives it, and writes its pid to stderr.
   spawnChild?: boolean;
 }
@@ -189,10 +191,11 @@ const handle = async (message: Record<string, unknown>): Promise<void> => {
         writeSync(1, `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"tools":${tools}}}\n`);
         return;
       }
-      send({
-        id,
-        result: { tools: pages[index] ?? [], ...(next === undefined ? {} : { nextCursor: next }) },
-      });
+      const pad = scenario.listPadBytes;
+      const tools = (pages[index] ?? []).map((tool) =>
+        pad === undefined ? tool : { ...(tool as object), _meta: { pad: 'x'.repeat(pad) } },
+      );
+      send({ id, result: { tools, ...(next === undefined ? {} : { nextCursor: next }) } });
       return;
     }
     case 'tools/call': {
