@@ -11,7 +11,13 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { engagementChanged, loadConfig } from '../../src/daemon/config.ts';
+import {
+  daemonSecrets,
+  engagementChanged,
+  loadConfig,
+  mcpChanged,
+} from '../../src/daemon/config.ts';
+import { inertText } from '../../src/daemon/notifications.ts';
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-daemon-config-')));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -462,6 +468,123 @@ describe.if(process.platform === 'linux')('loadConfig inputs', () => {
     // The socket is made at a longer name of its directory first.
     expect(await refusal(valid([rule()], { socket: `/tmp/${'d'.repeat(95)}/s` }))).toContain(
       'in a directory of at most 94',
+    );
+  });
+});
+
+describe.if(process.platform === 'linux')('loadConfig MCP', () => {
+  const env = { RECORDS_TOKEN: 'records-token-1', NTFY_TOKEN: 'tk_phone_token' };
+  const records = {
+    url: 'https://records.example.com/mcp',
+    tokenEnv: 'RECORDS_TOKEN',
+    sandboxes: ['inspect'],
+    tools: { lookup: { effect: 'read', sha256: 'a'.repeat(64) } },
+  };
+  // A configuration whose rule names an MCP file beside it, or `where` in its directory.
+  const withMcp = (
+    servers: Record<string, unknown> = { records },
+    extra: Record<string, unknown> = {},
+    where = 'mcp.json',
+  ) => {
+    const made = setUp(valid([rule({ mcp: { file: `./${where}`, ...extra } })]));
+    const file = join(made.dir, where);
+    writeFileSync(file, JSON.stringify({ servers }), { mode: 0o600 });
+    return { ...made, file };
+  };
+  const refused = async (made: { path: string }) => {
+    const loaded = await loadConfig(made.path, env);
+    return loaded.ok ? 'accepted' : loaded.error.slice(loaded.error.indexOf(': ') + 2);
+  };
+
+  test('reads the file of a rule, the credentials it names and the calls a session may make', async () => {
+    const made = withMcp();
+    const loaded = await loadConfig(made.path, env);
+    if (!loaded.ok) throw new Error(loaded.error);
+    expect(loaded.value.rules[0]?.mcp).toEqual({
+      path: made.file,
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      variables: ['RECORDS_TOKEN'],
+      maxCalls: 50,
+    });
+    const limited = await loadConfig(withMcp({ records }, { maxCalls: 5 }).path, env);
+    expect(limited.ok && limited.value.rules[0]?.mcp?.maxCalls).toBe(5);
+  });
+
+  test('refuses a file the preset cannot take or the daemon would not read, naming the item', async () => {
+    const offensive = setUp(valid([rule({ preset: 'offensive', mcp: { file: './mcp.json' } })]));
+    expect(await refused(offensive)).toStartWith(
+      "rules[0].mcp: is refused with the offensive preset: its engagement limits the sandbox's network",
+    );
+    expect(await refused(withMcp({ records: { ...records, sandboxes: undefined } }))).toContain(
+      'rules[0].mcp.file: servers.records: is not opted in to the inspect sandbox',
+    );
+    expect(
+      await refused(withMcp({ local: { command: [process.execPath], tools: records.tools } })),
+    ).toContain('rules[0].mcp.file: servers.local: a stdio server runs on this machine');
+    expect(await refused(withMcp({ records }, { maxCalls: 0 }))).toBe(
+      'rules[0].mcp.maxCalls: must be an integer from 1 to 10000',
+    );
+    expect(await refused(withMcp({ records }, { calls: 5 }))).toBe(
+      'rules[0].mcp: unknown field "calls"',
+    );
+    const linked = withMcp();
+    linkSync(linked.file, join(linked.dir, 'second-name.json'));
+    expect(await refused(linked)).toContain('rules[0].mcp.file: the MCP file');
+    expect(await refused(linked)).toContain('has more than one link');
+  });
+
+  test("refuses a file the rule's sandbox would show", async () => {
+    const inside = withMcp({ records }, {}, 'project/mcp.json');
+    expect(await refused(inside)).toContain('holds the MCP file of the rule ssh-alerts');
+  });
+
+  test('refuses a channel credential that a rule gives its tasks', async () => {
+    const made = setUp(
+      valid([rule({ mcp: { file: './mcp.json' } })], {
+        notifications: {
+          channels: [
+            {
+              id: 'phone',
+              type: 'ntfy',
+              url: 'https://ntfy.example/sec',
+              tokenEnv: 'RECORDS_TOKEN',
+            },
+          ],
+          routes: [{ events: ['finding'], channels: ['phone'] }],
+        },
+      }),
+    );
+    writeFileSync(join(made.dir, 'mcp.json'), JSON.stringify({ servers: { records } }), {
+      mode: 0o600,
+    });
+    expect(await refused(made)).toBe(
+      'notifications.channels[0].tokenEnv: names RECORDS_TOKEN, which the MCP file of a rule gives its tasks; name a variable of its own',
+    );
+  });
+
+  test('counts the credentials of the file among the secrets kept out of notifications', async () => {
+    const loaded = await loadConfig(withMcp().path, env);
+    if (!loaded.ok) throw new Error(loaded.error);
+    const secrets = daemonSecrets(loaded.value, env);
+    expect(secrets).toContainEqual({
+      value: 'records-token-1',
+      what: 'credential of the MCP file of the rule ssh-alerts',
+    });
+    expect(inertText('Token records-token-1 found in config.yml', secrets)).not.toContain(
+      'records-token-1',
+    );
+  });
+
+  test('tells a file changed since it was read', async () => {
+    const made = withMcp();
+    const loaded = await loadConfig(made.path, env);
+    if (!loaded.ok) throw new Error(loaded.error);
+    const [read] = loaded.value.rules;
+    if (read === undefined) throw new Error('no rule');
+    expect(await mcpChanged(read, env)).toBeNull();
+    writeFileSync(made.file, JSON.stringify({ servers: { records, other: records } }));
+    expect(await mcpChanged(read, env)).toBe(
+      `the MCP file ${made.file} changed since the daemon read it; restart the daemon to take the new one`,
     );
   });
 });

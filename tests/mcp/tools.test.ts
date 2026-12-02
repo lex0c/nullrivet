@@ -337,6 +337,37 @@ describe('the tool', () => {
     });
   });
 
+  test('a call the server never received uses none of the calls the session may make', async () => {
+    const answers: McpRequestError[] = [new McpRequestError('session_lost', 'ended')];
+    const timedOut = [new McpRequestError('timeout', 'no response')];
+    const budgeted = (failures: McpRequestError[]) => {
+      const [tool] = createMcpTools({
+        server: server(),
+        client: new McpClient(
+          'web',
+          transportOf(() => {
+            const failure = failures.shift();
+            if (failure !== undefined) throw failure;
+            return { result: { content: [{ type: 'text', text: 'ok' }] } };
+          }),
+          { connectTimeoutMs: 1_000 },
+        ),
+        definitions: new Map([['search', DEFINITION]]),
+        secrets: [],
+        calls: { max: 1, remaining: 1 },
+      });
+      return tool as Tool;
+    };
+    const resent = budgeted(answers);
+    expect((await run(resent)).content).toContain('[mcp.session_lost]');
+    expect((await run(resent)).content).toBe('ok');
+    expect((await run(resent)).content).toContain('[mcp.limit]');
+    // A call that may have run is counted.
+    const acted = budgeted(timedOut);
+    expect((await run(acted)).content).toContain('[mcp.timeout]');
+    expect((await run(acted)).content).toContain('[mcp.limit]');
+  });
+
   test('a large result is reduced and saved whole to a file', async () => {
     const lines = Array.from({ length: 3000 }, (_, i) => `row ${i} ${'y'.repeat(30)}`).join('\n');
     const result = await run(answering({ content: [{ type: 'text', text: lines }] }));

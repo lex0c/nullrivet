@@ -306,7 +306,7 @@ describe('--mcp', () => {
     });
   });
 
-  test('is refused with the security sandbox and with an unattended task', () => {
+  test("is refused with the security sandbox, whether given or a preset's", () => {
     expect(() =>
       run(['--mcp', 's.json', '--sandbox', 'security', '--engagement', 'e.json', 'go']),
     ).toThrow(
@@ -315,9 +315,41 @@ describe('--mcp', () => {
     expect(() =>
       run(['--mcp', 's.json', '--engagement', 'e.json', 'go'], { NULLRIVET_SANDBOX: 'security' }),
     ).toThrow('--mcp is refused with NULLRIVET_SANDBOX=security');
-    expect(() => run(['--mcp', 's.json', '--unattended', 'monitor', 'go'])).toThrow(
-      '--mcp is refused with --unattended monitor',
+    expect(() =>
+      run(['--mcp', 's.json', '--unattended', 'offensive', '--engagement', 'e.json', 'go']),
+    ).toThrow('--mcp is refused with --unattended offensive, whose sandbox is security');
+  });
+
+  test('is taken with the unattended presets of the inspect sandbox', () => {
+    for (const preset of ['monitor', 'defensive']) {
+      expect(run(['--mcp', 's.json', '--unattended', preset, 'go'])).toMatchObject({
+        mcp: 's.json',
+        unattended: preset,
+        sandbox: 'inspect',
+      });
+    }
+  });
+
+  test('limits the calls of a session with --max-mcp-calls, which needs the file', () => {
+    expect(run(['--mcp', 's.json', '--max-mcp-calls', '20', 'go']).maxMcpCalls).toBe(20);
+    expect(run(['--mcp', 's.json', 'go']).maxMcpCalls).toBeUndefined();
+    expect(() => run(['--max-mcp-calls', '20', 'go'])).toThrow(
+      '--max-mcp-calls needs --mcp <file>, whose calls it limits',
     );
+    expect(() => run(['--mcp', 's.json', '--max-mcp-calls', '0', 'go'])).toThrow(
+      "--max-mcp-calls must be a positive integer, got '0'",
+    );
+    expect(() => run(['--mcp', 's.json', '--list-mcp-tools', '--max-mcp-calls', '5'])).toThrow(
+      '--max-mcp-calls limits the calls of a session; --list-mcp-tools makes none',
+    );
+  });
+
+  test('limits an unattended task to 50 calls unless told otherwise', () => {
+    expect(run(['--mcp', 's.json', '--unattended', 'monitor', 'go']).maxMcpCalls).toBe(50);
+    expect(
+      run(['--mcp', 's.json', '--unattended', 'monitor', '--max-mcp-calls', '7', 'go']).maxMcpCalls,
+    ).toBe(7);
+    expect(run(['--unattended', 'monitor', 'go']).maxMcpCalls).toBeUndefined();
   });
 
   test('listing the tools runs nothing, so a sandbox in the environment does not stop it', () => {

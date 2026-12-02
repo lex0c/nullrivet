@@ -6,7 +6,13 @@ import { redactExact, redactValue, type Secret, secretIn } from '../sandbox/reda
 import { InvalidArgumentError } from '../tools/args.ts';
 import { finishOutput, outputFiles } from '../tools/output-files.ts';
 import { type Tool, type ToolResult, toolError } from '../tools/types.ts';
-import { type McpClient, McpRequestError, type McpToolDefinition, shown } from './client.ts';
+import {
+  type McpClient,
+  type McpFailure,
+  McpRequestError,
+  type McpToolDefinition,
+  shown,
+} from './client.ts';
 import { type McpServerConfig, mcpToolName } from './config.ts';
 
 // The tools of MCP servers as nullrivet's own: each is called through its server's client, in this
@@ -274,7 +280,17 @@ export interface McpToolsOptions {
   definitions: ReadonlyMap<string, McpToolDefinition>;
   // The credentials of the MCP file, taken out of every result.
   secrets: readonly Secret[];
+  // The calls the session may still send, every server's together; no limit when absent.
+  calls?: McpCallBudget;
 }
+
+export interface McpCallBudget {
+  readonly max: number;
+  remaining: number;
+}
+
+// The failures of a call the server never received.
+const NOT_RECEIVED: ReadonlySet<McpFailure> = new Set(['not_sent', 'unavailable', 'session_lost']);
 
 // The tools the operator allowed on one server, in the order of the file.
 export const createMcpTools = (options: McpToolsOptions): Tool[] => {
@@ -309,8 +325,24 @@ export const createMcpTools = (options: McpToolsOptions): Tool[] => {
           );
         }
         let release: (() => void) | null = null;
+        // Counted when a call is about to be sent, and given back when it turns out the server
+        // never received it: a call given up before it is sent, or not sent, uses none.
+        const calls = options.calls;
+        let counted = false;
         try {
           release = await lane.acquire(ctx.signal);
+          if (calls !== undefined) {
+            if (calls.remaining <= 0) {
+              return finish(
+                toolError(
+                  'mcp.limit',
+                  `${name} was not executed: the session made the ${calls.max} MCP calls it may`,
+                ),
+              );
+            }
+            calls.remaining -= 1;
+            counted = true;
+          }
           const response = await client.callTool(allowed.name, input, {
             signal: ctx.signal,
             timeoutMs: server.timeoutMs,
@@ -340,6 +372,9 @@ export const createMcpTools = (options: McpToolsOptions): Tool[] => {
           return finish({ content, isError: false });
         } catch (error) {
           if (!(error instanceof McpRequestError)) throw error;
+          if (counted && calls !== undefined && NOT_RECEIVED.has(error.failure)) {
+            calls.remaining += 1;
+          }
           return finish(failureResult(error, name, server.name, server.timeoutMs));
         } finally {
           release?.();

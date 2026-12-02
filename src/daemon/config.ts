@@ -4,17 +4,20 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import {
   EFFORT_LEVELS,
   parseDuration,
+  UNATTENDED_DEFAULT_MCP_CALLS,
   UNATTENDED_DEFAULT_TIME_LIMIT_MS,
   UsageError,
 } from '../cli/args.ts';
 import { errorMessage } from '../errors.ts';
+import { type McpSandbox, mcpSandboxProblem, mcpSecrets, readMcpConfig } from '../mcp/config.ts';
 import { isProviderFamily } from '../providers/resolve.ts';
 import type { ProviderEffort } from '../providers/types.ts';
 import { sandboxProject } from '../sandbox/bwrap.ts';
 import { readEngagement, repeatedKey } from '../sandbox/engagement.ts';
 import { sha256 } from '../sandbox/evidence.ts';
+import { hostSecrets, type Secret } from '../sandbox/redaction.ts';
 import { isWithinDirectory } from '../tools/paths.ts';
-import { isUnattendedPreset, type UnattendedPreset } from '../tools/policy.ts';
+import { isUnattendedPreset, UNATTENDED_PRESETS, type UnattendedPreset } from '../tools/policy.ts';
 import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
 import { passedToSomeTask } from './task-env.ts';
 
@@ -54,6 +57,10 @@ export interface DaemonRule {
   maxSeverity?: FindingSeverity;
   // Whether its tasks read the project's AGENTS.md; they do not unless the project is trusted.
   agentsMd?: boolean;
+  // The MCP file its tasks are given: `sha256` of its text as validated, which each session's file
+  // must still have; `variables`, the credentials it names, which only this rule's tasks get; and
+  // the calls a session may make.
+  mcp?: { path: string; sha256: string; variables: string[]; maxCalls: number };
 }
 
 // What the daemon can notify of. A failed notification is not among them: it goes to the records
@@ -286,6 +293,11 @@ export const exposureProblem = async (
       `the evidence directory of the rule ${other.id}`,
       other.engagement?.evidence,
     ]),
+    // It decides which servers a task reaches and with which credentials.
+    ...config.rules.map((other): [string, string | undefined] => [
+      `the MCP file of the rule ${other.id}`,
+      other.mcp?.path,
+    ]),
   ];
   for (const [what, path] of kept) {
     if (path === undefined) continue;
@@ -309,7 +321,12 @@ const duration = (value: unknown, at: string): number => {
   }
 };
 
-const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonRule> => {
+const ruleOf = async (
+  value: unknown,
+  at: string,
+  base: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<DaemonRule> => {
   const rule = object(value, at, [
     'id',
     'source',
@@ -329,11 +346,15 @@ const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonR
     'vm',
     'maxSeverity',
     'agentsMd',
+    'mcp',
   ]);
   const preset =
     typeof rule.preset === 'string' && isUnattendedPreset(rule.preset)
       ? rule.preset
       : fail(`${at}.preset`, 'must be monitor, defensive or offensive');
+  // Before what the preset requires: an offensive rule refuses it whatever else it has.
+  const mcp =
+    rule.mcp === undefined ? undefined : await ruleMcp(rule.mcp, `${at}.mcp`, base, preset, env);
   const model =
     typeof rule.model === 'string' ? rule.model : fail(`${at}.model`, 'must be <family>/<model>');
   const slash = model.indexOf('/');
@@ -450,7 +471,86 @@ const ruleOf = async (value: unknown, at: string, base: string): Promise<DaemonR
               ? rule.agentsMd
               : fail(`${at}.agentsMd`, 'must be true or false'),
         }),
+    ...(mcp === undefined ? {} : { mcp }),
   };
+};
+
+// The MCP file of a rule, read as its tasks will read it, with the checks of the daemon's own files
+// besides: one link only, since a second could be inside a directory a sandbox shows. Its servers
+// must be opted in to the sandbox of the rule's preset, which offers only their read tools; the
+// offensive preset refuses them, its engagement limiting the sandbox's network and not what a
+// server does on the agent's behalf.
+const ruleMcp = async (
+  value: unknown,
+  at: string,
+  base: string,
+  preset: UnattendedPreset,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<NonNullable<DaemonRule['mcp']>> => {
+  const sandbox = UNATTENDED_PRESETS[preset].sandbox;
+  if (sandbox === 'security') {
+    return fail(
+      at,
+      `is refused with the ${preset} preset: its engagement limits the sandbox's network, not what a server does on the agent's behalf`,
+    );
+  }
+  const given = object(value, at, ['file', 'maxCalls']);
+  const read = await readMcpConfig(pathIn(base, given.file, `${at}.file`), env, {
+    singleLink: true,
+  });
+  if (!read.ok) return fail(`${at}.file`, read.error);
+  const problem = mcpSandboxProblem(read.value, sandbox satisfies McpSandbox);
+  if (problem !== null) fail(`${at}.file`, problem);
+  return {
+    path: read.value.path,
+    sha256: read.value.sha256,
+    variables: mcpSecrets(read.value).map(({ variable }) => variable),
+    maxCalls: optionalInteger(
+      given.maxCalls,
+      `${at}.maxCalls`,
+      1,
+      10_000,
+      UNATTENDED_DEFAULT_MCP_CALLS,
+    ),
+  };
+};
+
+// The secrets the daemon holds, taken out of what it sends and of the errors it tells: the
+// providers' keys, the proxy's password, the channels' credentials, and the credentials the rules'
+// MCP files name, which a task can come across and put in a finding.
+export const daemonSecrets = (
+  config: Pick<DaemonConfig, 'rules' | 'notifications'>,
+  env: Readonly<Record<string, string | undefined>>,
+): Secret[] => [
+  ...hostSecrets(env),
+  ...(config.notifications?.channels ?? []).flatMap((channel) =>
+    channel.secret === undefined
+      ? []
+      : [{ value: channel.secret, what: `credential of the channel ${channel.id}` }],
+  ),
+  ...config.rules.flatMap((rule) =>
+    (rule.mcp?.variables ?? []).flatMap((variable) => {
+      const value = env[variable];
+      return value === undefined
+        ? []
+        : [{ value, what: `credential of the MCP file of the rule ${rule.id}` }];
+    }),
+  ),
+];
+
+// Why a rule's MCP file is not the one validated, or null. The task reads the file itself; a file
+// changed since the daemon read it would give the task servers, tools and credentials the daemon
+// never checked. Checked before each session, as the engagement is.
+export const mcpChanged = async (
+  rule: DaemonRule,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<string | null> => {
+  if (rule.mcp === undefined) return null;
+  const read = await readMcpConfig(rule.mcp.path, env, { singleLink: true });
+  if (!read.ok) return read.error;
+  return read.value.sha256 === rule.mcp.sha256
+    ? null
+    : `the MCP file ${rule.mcp.path} changed since the daemon read it; restart the daemon to take the new one`;
 };
 
 const severity = (value: unknown, at: string): FindingSeverity =>
@@ -516,10 +616,17 @@ const credential = (
   name: unknown,
   at: string,
   env: Readonly<Record<string, string | undefined>>,
+  taskVariables: ReadonlySet<string>,
 ): string => {
   const variable = matching(name, at, VARIABLE, 'the name of an environment variable');
   if (passedToSomeTask(variable)) {
     fail(at, `names ${variable}, which the daemon gives its tasks; name a variable of its own`);
+  }
+  if (taskVariables.has(variable)) {
+    fail(
+      at,
+      `names ${variable}, which the MCP file of a rule gives its tasks; name a variable of its own`,
+    );
   }
   const value = env[variable];
   if (value === undefined || value === '') return fail(at, `the variable ${variable} is not set`);
@@ -544,6 +651,7 @@ const channelOf = (
   value: unknown,
   at: string,
   env: Readonly<Record<string, string | undefined>>,
+  taskVariables: ReadonlySet<string>,
 ): DaemonChannel => {
   const given = object(value, at, [
     'id',
@@ -578,7 +686,7 @@ const channelOf = (
         'is required: the receiver checks each notification by its signature',
       );
     }
-    const secret = credential(given.secretEnv, `${at}.secretEnv`, env);
+    const secret = credential(given.secretEnv, `${at}.secretEnv`, env, taskVariables);
     if (secret.length < MIN_HMAC_KEY_CHARS) {
       fail(`${at}.secretEnv`, `must name a key of at least ${MIN_HMAC_KEY_CHARS} characters`);
     }
@@ -601,7 +709,7 @@ const channelOf = (
       topic,
       ...(given.tokenEnv === undefined
         ? {}
-        : { secret: credential(given.tokenEnv, `${at}.tokenEnv`, env) }),
+        : { secret: credential(given.tokenEnv, `${at}.tokenEnv`, env, taskVariables) }),
       perMinute,
       ...modelText,
     };
@@ -611,7 +719,7 @@ const channelOf = (
   if (url.search !== '') fail(`${at}.url`, 'must not hold a query');
   if (!url.pathname.endsWith('/')) url.pathname = `${url.pathname}/`;
   if (given.tokenEnv === undefined) fail(`${at}.tokenEnv`, 'is required: it names the bot token');
-  const token = credential(given.tokenEnv, `${at}.tokenEnv`, env);
+  const token = credential(given.tokenEnv, `${at}.tokenEnv`, env, taskVariables);
   if (!TELEGRAM_TOKEN.test(token)) {
     fail(`${at}.tokenEnv`, 'must name a bot token, digits, a colon and letters, digits, - or _');
   }
@@ -662,9 +770,12 @@ const routeOf = (value: unknown, at: string, channels: readonly DaemonChannel[])
   };
 };
 
+// `taskVariables`: the credentials the MCP files of the rules give their tasks, which no channel
+// may name.
 const notificationsOf = (
   value: unknown,
   env: Readonly<Record<string, string | undefined>>,
+  taskVariables: ReadonlySet<string>,
 ): NonNullable<DaemonConfig['notifications']> => {
   const given = object(value, 'notifications', ['channels', 'routes']);
   if (
@@ -676,7 +787,7 @@ const notificationsOf = (
   }
   const channels: DaemonChannel[] = [];
   for (const [index, channel] of (given.channels as unknown[]).entries()) {
-    const parsed = channelOf(channel, `notifications.channels[${index}]`, env);
+    const parsed = channelOf(channel, `notifications.channels[${index}]`, env, taskVariables);
     if (channels.some((other) => other.id === parsed.id))
       fail(`notifications.channels[${index}].id`, `repeats ${parsed.id}`);
     channels.push(parsed);
@@ -823,7 +934,7 @@ export const loadConfig = async (
     }
     const rules: DaemonRule[] = [];
     for (const [index, rule] of (root.rules as unknown[]).entries()) {
-      const parsed = await ruleOf(rule, `rules[${index}]`, base);
+      const parsed = await ruleOf(rule, `rules[${index}]`, base, env);
       if (rules.some((other) => other.id === parsed.id))
         fail(`rules[${index}].id`, `repeats ${parsed.id}`);
       rules.push(parsed);
@@ -846,7 +957,13 @@ export const loadConfig = async (
       ...(root.socket === undefined ? {} : { socket: pathIn(base, root.socket, 'socket') }),
       ...(root.notifications === undefined
         ? {}
-        : { notifications: notificationsOf(root.notifications, env) }),
+        : {
+            notifications: notificationsOf(
+              root.notifications,
+              env,
+              new Set(rules.flatMap((rule) => rule.mcp?.variables ?? [])),
+            ),
+          }),
     };
     // A rule whose sessions the hourly budget could never hold would wait without end.
     for (const [index, rule] of rules.entries()) {
@@ -881,6 +998,7 @@ export const loadConfig = async (
       const evidence = rule.engagement?.evidence;
       if (evidence !== undefined)
         outsideSystem(evidence, `rules[${index}].engagement: its evidence directory`);
+      if (rule.mcp !== undefined) outsideSystem(rule.mcp.path, `rules[${index}].mcp.file`);
     }
     // A rule's evidence logs hold the commands and outputs of its sessions, and the records hold
     // every session's findings: no rule's sandbox may show them, nor the configuration.

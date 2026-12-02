@@ -4,15 +4,18 @@ import type { McpToolDefinition } from '../../src/mcp/client.ts';
 import { definitionHash } from '../../src/mcp/tools.ts';
 
 // A Streamable HTTP MCP server on this machine, for sessions run end to end: it lists `tools`,
-// answers each call with its arguments, and records the name of every tool called.
+// answers each call with its arguments, and records the name of every tool called and the
+// Authorization header it came with.
 export interface RemoteMcp {
   port: number;
   called: string[];
+  authorizations: (string | null)[];
   stop(): void;
 }
 
 export const startRemoteMcp = (tools: McpToolDefinition[]): RemoteMcp => {
   const called: string[] = [];
+  const authorizations: (string | null)[] = [];
   const server = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
@@ -24,7 +27,10 @@ export const startRemoteMcp = (tools: McpToolDefinition[]): RemoteMcp => {
         params?: { name?: string; arguments?: unknown };
       };
       if (body.id === undefined) return new Response(null, { status: 202 });
-      if (body.method === 'tools/call') called.push(String(body.params?.name));
+      if (body.method === 'tools/call') {
+        called.push(String(body.params?.name));
+        authorizations.push(req.headers.get('authorization'));
+      }
       const result =
         body.method === 'initialize'
           ? { protocolVersion: '2025-11-25', capabilities: { tools: {} } }
@@ -37,7 +43,7 @@ export const startRemoteMcp = (tools: McpToolDefinition[]): RemoteMcp => {
       );
     },
   });
-  return { port: server.port ?? 0, called, stop: () => server.stop(true) };
+  return { port: server.port ?? 0, called, authorizations, stop: () => server.stop(true) };
 };
 
 // An MCP file in `dir` allowing every tool of the server, `echo` as read and the others as write,

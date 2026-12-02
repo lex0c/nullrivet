@@ -133,6 +133,9 @@ export const sessionArgs = (rule: DaemonRule): string[] => [
   '--max-tokens',
   String(rule.maxTokens),
   ...(rule.engagement === undefined ? [] : ['--engagement', rule.engagement.path]),
+  ...(rule.mcp === undefined
+    ? []
+    : ['--mcp', rule.mcp.path, '--max-mcp-calls', String(rule.mcp.maxCalls)]),
   ...(rule.vm ? ['--vm'] : []),
   // The project's AGENTS.md comes first in the task's conversation, worded as the project's
   // conventions: in a repository others write to, an instruction there reaches the model more
@@ -142,14 +145,19 @@ export const sessionArgs = (rule: DaemonRule): string[] => [
   rule.objective,
 ];
 
+// The task's environment: what every task is given, its model's family's key and settings, and
+// the credentials its rule's MCP file names, which no other rule's task gets.
 export const sessionEnv = (
   rule: DaemonRule,
   env: Readonly<Record<string, string | undefined>>,
 ): Record<string, string> => {
   const family = rule.model.slice(0, rule.model.indexOf('/')) as ProviderFamily;
+  const mcp = rule.mcp?.variables ?? [];
   const passed: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
-    if (value !== undefined && passedToTask(name, family)) passed[name] = value;
+    if (value !== undefined && (passedToTask(name, family) || mcp.includes(name))) {
+      passed[name] = value;
+    }
   }
   return passed;
 };

@@ -108,7 +108,8 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |
 | `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. The interactive session uses `/apply` instead. |
 | `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor`, `defensive` or `offensive`. See [Unattended tasks](#unattended-tasks). |
-| `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. With `--sandbox inspect` or `workspace`, only HTTP servers the file opts in to that profile; refused with `--sandbox security` and `--unattended`. See [MCP servers](#mcp-servers). |
+| `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. With `--sandbox inspect` or `workspace`, and `--unattended monitor` or `defensive`, only the read tools of HTTP servers the file opts in to that sandbox; refused with `--sandbox security` and `--unattended offensive`. See [MCP servers](#mcp-servers). |
+| `--max-mcp-calls <n>` | With `--mcp`: the calls a session may make to its servers, all of them together; 50 with `--unattended`. A call the server never received is not counted. |
 | `--list-mcp-tools` | With `--mcp`: list every tool of its servers, with its description, schema and hash, for review, and exit. |
 | `-C, --cwd <dir>` | Starting directory for relative paths, commands and `AGENTS.md` lookup. It does not restrict file access. |
 | `--json` | Emit agent events as NDJSON on stdout. |
@@ -468,8 +469,9 @@ nullrivet --mcp servers.json "summarize the issues labelled crash"
 - The servers are reached from the nullrivet process, outside any sandbox. With `--sandbox
   inspect` or `workspace`, every server of the file must be an HTTP one that lists that profile in
   its `"sandboxes"` and allows a `read` tool, or the session does not start; only `read` tools are
-  offered, since a tool that acts would do so outside the sandbox. `--mcp` is refused with
-  `--sandbox security` and `--unattended`.
+  offered, since a tool that acts would do so outside the sandbox. `--unattended monitor` and
+  `defensive`, and the daemon's rules of those presets, take servers the same way, in `inspect`.
+  `--mcp` is refused with `--sandbox security` and `--unattended offensive`.
 - Commands do not inherit the tokens the file names, and their values, of 8 characters or more,
   are removed from the servers' results. Without a sandbox, a command that looks for them can
   still read the environment nullrivet started with; in a sandbox, commands see neither the

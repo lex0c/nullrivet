@@ -264,7 +264,11 @@ export const runCli = async (io: CliIO): Promise<number> => {
     // Before the model is resolved, as the sandbox: a session whose servers cannot start stops
     // before any request leaves the machine.
     if (mcpConfig !== null) {
-      const started = await startMcp(mcpConfig, { env: io.env, signal: io.signal });
+      const started = await startMcp(mcpConfig, {
+        env: io.env,
+        signal: io.signal,
+        ...(config.maxMcpCalls === undefined ? {} : { maxCalls: config.maxMcpCalls }),
+      });
       if (!started.ok) {
         if (io.signal.aborted) return fail(started.error, 'aborted', EXIT_CODES.aborted);
         return started.cause === 'config'
@@ -332,7 +336,11 @@ export const runCli = async (io: CliIO): Promise<number> => {
         config.sandbox === undefined
           ? ''
           : '. They are reached from this process, outside the sandbox, which offers only their read tools';
-      notes.push(`MCP servers: ${described.join(', ')}${outside}`);
+      const limit =
+        config.maxMcpCalls === undefined
+          ? ''
+          : `. The session may make ${config.maxMcpCalls} MCP ${config.maxMcpCalls === 1 ? 'call' : 'calls'}`;
+      notes.push(`MCP servers: ${described.join(', ')}${outside}${limit}`);
     }
     // Shown when it happens, by the interactive session once it runs; the model reads it with its
     // next request.

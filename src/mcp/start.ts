@@ -191,6 +191,7 @@ const startedOf = (
   connected: readonly Connected[],
   secrets: readonly Secret[],
   signal: AbortSignal,
+  maxCalls: number | undefined,
 ): McpStartResult => {
   const problems: { problem: string; cause: 'config' | 'start' }[] = [];
   for (const { server, connection, error } of connected) {
@@ -213,6 +214,10 @@ const startedOf = (
       cause: problems.some(({ cause }) => cause === 'start') ? 'start' : 'config',
     };
   }
+  if (maxCalls !== undefined && (!Number.isSafeInteger(maxCalls) || maxCalls < 1)) {
+    throw new Error(`maxCalls must be a positive integer, got ${maxCalls}`);
+  }
+  const calls = maxCalls === undefined ? undefined : { max: maxCalls, remaining: maxCalls };
   const tools = connected.flatMap(({ server, client, connection }) =>
     client === null
       ? []
@@ -221,6 +226,7 @@ const startedOf = (
           client,
           definitions: new Map((connection?.tools ?? []).map((tool) => [tool.name, tool])),
           secrets,
+          ...(calls === undefined ? {} : { calls }),
         }),
   );
   return {
@@ -249,15 +255,20 @@ const startedOf = (
   };
 };
 
+// `maxCalls`: the MCP calls the session may make, every server's together.
 export const startMcp = async (
   config: McpConfig,
-  options: { env: Readonly<Record<string, string | undefined>>; signal: AbortSignal },
+  options: {
+    env: Readonly<Record<string, string | undefined>>;
+    signal: AbortSignal;
+    maxCalls?: number;
+  },
 ): Promise<McpStartResult> => {
   const secrets = secretsOf(config);
   const connected = await connectAll(config, options.env, options.signal, secrets, false);
   let started: McpStartResult;
   try {
-    started = startedOf(config, connected, secrets, options.signal);
+    started = startedOf(config, connected, secrets, options.signal, options.maxCalls);
   } catch (error) {
     // Whatever fails, no server outlives a session that did not start.
     await closeAll(connected, secrets);

@@ -33,6 +33,8 @@ export interface CliConfig {
   unattended: UnattendedPreset | undefined;
   // The MCP file, as given: the servers the session reaches and the tools it may call.
   mcp: string | undefined;
+  // The MCP calls a session may make, every server's together; no limit when undefined.
+  maxMcpCalls: number | undefined;
   // List the tools of the MCP file's servers instead of running.
   listMcpTools: boolean;
   cwd: string;
@@ -86,9 +88,12 @@ Options:
                               or offensive (auto, security, with an engagement that has a
                               window); findings are recorded with report_finding
       --mcp <file>            Offer the tools of the MCP servers this file allows, each with
-                              the definition it approves; with --sandbox inspect or workspace,
-                              only the read tools of HTTP servers the file opts in to it (not
-                              with --sandbox security or --unattended)
+                              the definition it approves; in the inspect or workspace sandbox,
+                              --unattended monitor and defensive included, only the read tools
+                              of HTTP servers the file opts in to it (not with --sandbox
+                              security or --unattended offensive)
+      --max-mcp-calls <n>     With --mcp: the calls a session may make to its servers, all of
+                              them together; 50 with --unattended
       --list-mcp-tools        With --mcp: list every tool of its servers with the hash of its
                               definition, for review, and exit
   -C, --cwd <dir>             Starting directory (does not restrict file access)
@@ -123,6 +128,10 @@ Environment:
 // The time limit of an unattended task without --timeout: nobody watches it, and a task without a
 // limit could hold what started it without end.
 export const UNATTENDED_DEFAULT_TIME_LIMIT_MS = 30 * 60_000;
+
+// The MCP calls of an unattended task without --max-mcp-calls: each sends its arguments to a
+// server, and nobody watches a task an injected instruction could keep calling.
+export const UNATTENDED_DEFAULT_MCP_CALLS = 50;
 
 const DURATION_UNITS: Record<string, number> = { s: 1_000, m: 60_000, h: 3_600_000 };
 
@@ -225,6 +234,7 @@ export const parseCli = (
         unattended: { type: 'string' },
         mcp: { type: 'string' },
         'list-mcp-tools': { type: 'boolean' },
+        'max-mcp-calls': { type: 'string' },
         cwd: { type: 'string', short: 'C' },
         json: { type: 'boolean' },
         'no-agents': { type: 'boolean' },
@@ -344,25 +354,36 @@ export const parseCli = (
   }
   // The servers a session reaches are the operator's decision for each run, so the file has no
   // environment variable either. Their tools run in this process, outside any sandbox: the file
-  // opts a server in to the inspect and workspace profiles, which run checks once it is read. The
-  // security profile limits the sandbox's network to an engagement, which a server is outside of,
-  // and unattended tasks are not given servers yet.
+  // opts a server in to the inspect and workspace profiles, which run checks once it is read, and
+  // an unattended task takes them in its preset's sandbox. The security profile limits the
+  // sandbox's network to an engagement, which a server is outside of.
   const mcp = str('mcp');
   if (listMcpTools && mcp === undefined) {
     throw new UsageError('--list-mcp-tools needs --mcp <file>, whose servers it lists');
   }
-  if (runs && mcp !== undefined && unattended !== undefined) {
-    throw new UsageError(
-      `--mcp is refused with --unattended ${unattended}, whose sandbox its servers would be outside of`,
-    );
-  }
   if (runs && mcp !== undefined && sandbox === 'security') {
     const given =
-      str('sandbox') === undefined ? `NULLRIVET_SANDBOX=${sandbox}` : `--sandbox ${sandbox}`;
+      unattended !== undefined
+        ? `--unattended ${unattended}, whose sandbox is security`
+        : str('sandbox') === undefined
+          ? `NULLRIVET_SANDBOX=${sandbox}`
+          : `--sandbox ${sandbox}`;
     throw new UsageError(
       `--mcp is refused with ${given}: the engagement limits the sandbox's network, not what a server does on the agent's behalf`,
     );
   }
+  const givenMcpCalls = positiveInteger(str('max-mcp-calls'), '--max-mcp-calls');
+  if (givenMcpCalls !== undefined && mcp === undefined) {
+    throw new UsageError('--max-mcp-calls needs --mcp <file>, whose calls it limits');
+  }
+  if (givenMcpCalls !== undefined && listMcpTools) {
+    throw new UsageError(
+      '--max-mcp-calls limits the calls of a session; --list-mcp-tools makes none',
+    );
+  }
+  const maxMcpCalls =
+    givenMcpCalls ??
+    (mcp !== undefined && unattended !== undefined ? UNATTENDED_DEFAULT_MCP_CALLS : undefined);
   if (vmKernel !== undefined && !vm) {
     throw new UsageError('--vm-kernel needs --vm, whose guest it boots');
   }
@@ -390,6 +411,7 @@ export const parseCli = (
     apply,
     unattended,
     mcp,
+    maxMcpCalls,
     listMcpTools,
     cwd: str('cwd') ?? defaultCwd,
     json: values.json === true,

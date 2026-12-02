@@ -155,6 +155,29 @@ describe('startMcp', () => {
     ]);
   });
 
+  test('the calls a session may make are counted across its servers, and the rest not sent', async () => {
+    const setup = configOf({
+      one: { allow: { echo: { effect: 'read' } } },
+      two: { allow: { echo: { effect: 'read' } } },
+    });
+    const result = await startMcp(setup.config, {
+      env: setup.env,
+      signal: new AbortController().signal,
+      maxCalls: 2,
+    });
+    if (!result.ok) throw new Error(result.error);
+    started.push(result.value);
+    const find = (name: string) => result.value.tools.find((found) => found.name === name);
+    expect((await run(find('mcp__one__echo'), { n: 1 })).content).toBe('{"n":1}');
+    expect((await run(find('mcp__two__echo'), { n: 2 })).content).toBe('{"n":2}');
+    const refused = await run(find('mcp__one__echo'), { n: 3 });
+    expect(refused).toMatchObject({
+      isError: true,
+      content:
+        'error [mcp.limit]: mcp__one__echo was not executed: the session made the 2 MCP calls it may',
+    });
+  });
+
   test('a server starts in the directory of the file, with only the variables it is given', async () => {
     const setup = configOf(
       { local: { allow: { env: { effect: 'read' } } } },

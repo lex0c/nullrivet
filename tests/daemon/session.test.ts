@@ -131,6 +131,26 @@ describe('the arguments and the environment of a task', () => {
     expect(sessionArgs(rule({ agentsMd: true }))).not.toContain('--no-agents');
   });
 
+  test('name the MCP file of the rule and the calls a session may make', () => {
+    const mcp = { path: '/etc/rules/mcp.json', sha256: '', variables: [], maxCalls: 20 };
+    const args = sessionArgs(rule({ mcp }));
+    expect(args.slice(args.indexOf('--mcp'), args.indexOf('--mcp') + 4)).toEqual([
+      '--mcp',
+      '/etc/rules/mcp.json',
+      '--max-mcp-calls',
+      '20',
+    ]);
+    expect(args.indexOf('--mcp')).toBeLessThan(args.indexOf('--'));
+    expect(sessionArgs(rule())).not.toContain('--mcp');
+  });
+
+  test("give the credentials of the rule's MCP file to its tasks only", () => {
+    const daemonEnv = { PATH: '/usr/bin', RECORDS_TOKEN: 'r', DEPLOYS_TOKEN: 'd' };
+    const mcp = { path: '/m.json', sha256: '', variables: ['RECORDS_TOKEN'], maxCalls: 50 };
+    expect(sessionEnv(rule({ mcp }), daemonEnv)).toEqual({ PATH: '/usr/bin', RECORDS_TOKEN: 'r' });
+    expect(sessionEnv(rule(), daemonEnv)).toEqual({ PATH: '/usr/bin' });
+  });
+
   test("hold the key of the model's family and its settings, and nothing else of the daemon's", () => {
     expect(
       sessionEnv(rule(), {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
@@ -52,6 +53,8 @@ export interface McpConfig {
   path: string;
   directory: string;
   servers: McpServerConfig[];
+  // The SHA-256 of its text, which a file read again must still have to be the one validated.
+  sha256: string;
 }
 
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -437,7 +440,15 @@ export const parseMcpConfig = (
     ).map(([name, server]) => serverOf(server, name, `servers.${name}`, env));
     const total = servers.reduce((sum, server) => sum + server.tools.length, 0);
     if (total > MAX_TOOLS) fail('servers', `allow ${total} tools, more than ${MAX_TOOLS} in all`);
-    return { ok: true, value: { path, directory: dirname(path), servers } };
+    return {
+      ok: true,
+      value: {
+        path,
+        directory: dirname(path),
+        servers,
+        sha256: createHash('sha256').update(text, 'utf8').digest('hex'),
+      },
+    };
   } catch (error) {
     if (error instanceof Invalid) return { ok: false, error: error.message };
     throw error;
@@ -447,9 +458,12 @@ export const parseMcpConfig = (
 // Reads and validates the MCP file at `path`. It decides which programs run and with which
 // credentials, so it is opened without following a link and must be a regular file of this user
 // that neither its group nor others can write.
+// `singleLink`: refuse a file with a second link, which could be inside a directory a sandbox
+// shows, as the daemon does for the files it reads.
 export const readMcpConfig = async (
   path: string,
   env: Readonly<Record<string, string | undefined>>,
+  options: { singleLink?: boolean } = {},
 ): Promise<Result<McpConfig>> => {
   let text: string;
   let real: string;
@@ -466,9 +480,11 @@ export const readMcpConfig = async (
           ? 'belongs to another user'
           : (info.mode & 0o022) !== 0
             ? 'can be written by its group or by others'
-            : info.size > MAX_FILE_BYTES
-              ? 'is larger than 1 MiB'
-              : null;
+            : options.singleLink === true && info.nlink !== 1
+              ? 'has more than one link'
+              : info.size > MAX_FILE_BYTES
+                ? 'is larger than 1 MiB'
+                : null;
       if (refused !== null) return { ok: false, error: `the MCP file ${path} ${refused}` };
       const bytes = await handle.readFile();
       if (bytes.length > MAX_FILE_BYTES) {

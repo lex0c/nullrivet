@@ -33,9 +33,9 @@ Non-goals:
   user's privileges before any tool of it is checked; a remote one acts with its own credentials.
   Both are trusted as installed software is.
 - **Confining a server.** The servers are reached from the nullrivet process, never from a
-  sandbox. The `inspect` and `workspace` sandboxes take an HTTP server the file opts in to them,
-  and keep their commands from it; `security` and `--unattended` refuse `--mcp`. See
-  [Sandboxes](#sandboxes).
+  sandbox. The `inspect` and `workspace` sandboxes, and the unattended presets that run in
+  `inspect`, take an HTTP server the file opts in to them, and keep their commands from it;
+  `security` refuses `--mcp`. See [Sandboxes](#sandboxes).
 - **Authentication flows.** A server is given a static bearer token, or nothing; OAuth is not
   supported.
 
@@ -206,6 +206,7 @@ the tool's name on it.
 | `mcp.too_large` | The answer exceeded 4 MiB and was dropped. | Yes |
 | `mcp.session_lost` | The server ended its session; the call was not processed. | No |
 | `mcp.unavailable` | The server stopped, its new session was refused, or a stdio server read none of the call within the time limit; the call was not sent. | No |
+| `mcp.limit` | The session made the calls `--max-mcp-calls` allows; the call was not sent. | No |
 
 Cancelling a call tells the server to stop; it does not undo what the server did. Nothing is sent
 twice: when a result may be lost, the model is told to check the call's effect before issuing it
@@ -279,12 +280,25 @@ the others. A server on this machine reached over `http://` acts with this machi
 it in gives the sandboxed session what its read tools do here.
 
 `--sandbox security` refuses `--mcp`: its engagement limits the sandbox's network to authorized
-destinations, and a server acts outside that limit on the agent's behalf. `--unattended` refuses it
-too, until its presets can name servers.
+destinations, and a server acts outside that limit on the agent's behalf.
+
+## Unattended tasks and the daemon
+
+`--unattended monitor` and `--unattended defensive` run in the `inspect` sandbox, and take `--mcp`
+as it does: every server must be an HTTP one opted in to `inspect`, and only `read` tools are
+offered. `--unattended offensive`, which runs in `security`, refuses it. A rule of the daemon names
+its file with `"mcp": {"file": "mcp.json"}`; the daemon validates it when it starts, keeps its hash
+and checks it again before each session, and gives the credentials it names to the tasks of that
+rule only ([DAEMON.md](DAEMON.md#mcp-servers)).
+
+`--max-mcp-calls <n>` limits the calls a session makes, every server's together: 50 by default in
+an unattended task, and a rule of the daemon sets it with `maxCalls`. A call past the limit is not
+sent, and the model is told so (`mcp.limit`); a call the server never received, not sent,
+unavailable or of an ended session, is not counted.
 
 ## Not supported
 
-Unattended tasks (`--unattended`, the daemon) and the `security` sandbox; the protocol revision
-`2026-07-28`, which drops the handshake, and the HTTP+SSE transport of earlier revisions; OAuth;
-resources, prompts, sampling, elicitation, roots, logging, completions and tasks; renaming a tool;
-validating arguments against the schema before they are sent.
+The `security` sandbox, and `--unattended offensive`; stdio servers in a sandbox; the protocol
+revision `2026-07-28`, which drops the handshake, and the HTTP+SSE transport of earlier revisions;
+OAuth; resources, prompts, sampling, elicitation, roots, logging, completions and tasks; renaming a
+tool; validating arguments against the schema before they are sent.

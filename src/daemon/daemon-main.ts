@@ -3,9 +3,15 @@ import { resolve } from 'node:path';
 import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
-import { hostSecrets, type Secret } from '../sandbox/redaction.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
-import { type DaemonConfig, engagementChanged, exposureProblem, loadConfig } from './config.ts';
+import {
+  type DaemonConfig,
+  daemonSecrets,
+  engagementChanged,
+  exposureProblem,
+  loadConfig,
+  mcpChanged,
+} from './config.ts';
 import { type Batch, MAX_EVENT_LINE_BYTES } from './events.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
@@ -30,17 +36,6 @@ const NOTIFY_DRAIN_MS = 10_000;
 
 const USAGE = 'usage: nullrivet --daemon <config.json> [--check | --test-notifications]';
 
-// The secrets the daemon holds, taken out of what it sends and of the errors it tells: the
-// providers' keys, the proxy's password and the channels' credentials.
-const daemonSecrets = (config: DaemonConfig): Secret[] => [
-  ...hostSecrets(process.env),
-  ...(config.notifications?.channels ?? []).flatMap((channel) =>
-    channel.secret === undefined
-      ? []
-      : [{ value: channel.secret, what: `credential of the channel ${channel.id}` }],
-  ),
-];
-
 // Sends a test notification to every channel, and exits with 1 when one was not delivered.
 const testNotifications = async (config: DaemonConfig): Promise<number> => {
   const notifications = config.notifications;
@@ -48,7 +43,10 @@ const testNotifications = async (config: DaemonConfig): Promise<number> => {
     process.stderr.write('error: the configuration has no notification channels\n');
     return EXIT.usage;
   }
-  const results = await testChannels({ ...config, notifications }, daemonSecrets(config));
+  const results = await testChannels(
+    { ...config, notifications },
+    daemonSecrets(config, process.env),
+  );
   for (const { channel, error } of results) {
     process.stdout.write(
       `channel ${channel.id} (${channel.type}): ${error === null ? 'delivered' : `not delivered: ${error}`}\n`,
@@ -142,7 +140,7 @@ const run = async (args: readonly string[]): Promise<number> => {
           config: { ...config, notifications },
           // A failed notification goes to the records only, never to a channel.
           write: (record) => output.write(record),
-          secrets: daemonSecrets(config),
+          secrets: daemonSecrets(config, process.env),
         });
   const record = (written: OutputRecord, batch?: Batch): void => {
     output.write(written);
@@ -157,7 +155,9 @@ const run = async (args: readonly string[]): Promise<number> => {
         command: nullrivetCommand,
         env: process.env,
         check: async (rule) =>
-          (await engagementChanged(rule)) ?? (await exposureProblem(rule, config, process.env)),
+          (await engagementChanged(rule)) ??
+          (await mcpChanged(rule, process.env)) ??
+          (await exposureProblem(rule, config, process.env)),
         verify: evidenceVerifier(nullrivetCommand, process.env),
       }),
     write: record,
