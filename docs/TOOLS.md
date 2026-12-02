@@ -1,7 +1,8 @@
 # Tools
 
 nullrivet exposes eleven tools to the model. Each declares an effect, which decides whether it is
-available in `readonly` mode. `delegate` is offered only in the interactive session.
+available in `readonly` mode. `delegate` is offered only in the interactive session. With `--mcp`,
+the tools of MCP servers are added, with the effect the MCP file gives each ([MCP.md](MCP.md)).
 
 | Tool | Effect | `auto` | `readonly` |
 |---|---|---|---|
@@ -47,8 +48,8 @@ Common behavior:
 - **Errors** come back to the model as text of the form `error [<code>]: <message>`, followed by a
   `hint:` line when there is one. They never end the task.
 - **Output** has terminal escape sequences and control bytes removed before it enters the
-  conversation. When `bash`, `git` or `delegate` reduce a result, the complete output is saved to
-  files named in the result (see [Saved output](#saved-output)).
+  conversation. When `bash`, `git`, `delegate` or an MCP tool reduce a result, the complete output
+  is saved to files named in the result (see [Saved output](#saved-output)).
 
 ## read_file
 
@@ -462,9 +463,9 @@ that had already ended is left as it was.
 
 ## Saved output
 
-When `bash`, `git` or `delegate` reduce a result, the complete output is also written to files,
-and a line at the end of the result names them. It comes last because compaction keeps the start
-and the end of older results, so the line survives it. The model reads the omitted part with
+When `bash`, `git`, `delegate` or an MCP tool reduce a result, the complete output is also written
+to files, and a line at the end of the result names them. It comes last because compaction keeps
+the start and the end of older results, so the line survives it. The model reads the omitted part with
 `read_file` or searches it with `grep` instead of running the command again. Both are `read`
 tools, so this works in `readonly` mode too.
 

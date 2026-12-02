@@ -35,7 +35,12 @@ import {
   SubagentRegistry,
   subagentDataBytes,
 } from './subagent.ts';
-import { buildSystemPrompt, localDate, renderProjectContext } from './system-prompt.ts';
+import {
+  buildSystemPrompt,
+  localDate,
+  type McpServerFacts,
+  renderProjectContext,
+} from './system-prompt.ts';
 import { type AgentEngagement, IN_PROCESS_BACKEND, type ToolBackend } from './tool-broker.ts';
 
 export const DEFAULT_MAX_STEPS = 200;
@@ -84,6 +89,8 @@ export interface AgentOptions {
   // asks for the report, since nobody can ask for it after; a task that reaches it ends at that
   // limit, so the caller tells a task cut short from a finished one.
   unattended?: UnattendedPreset;
+  // The MCP servers whose tools are among `tools`, which the system prompts name.
+  mcp?: readonly McpServerFacts[];
   stallMs?: number;
 }
 
@@ -257,6 +264,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           maxSteps,
           timeLimitMs,
           ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
+          ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
           isGitRepo: isInsideGitRepo,
         });
   const delegate = subagents === null ? [] : [createDelegateTool(subagents)];
@@ -299,6 +307,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
       ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
       ...(options.engagement === undefined ? {} : { engagement: options.engagement.scope() }),
       ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
+      ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
     });
   // Rendered when the instructions are loaded, not for every request.
   let projectContextText = renderProjectContext(bootInstructions);

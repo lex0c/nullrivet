@@ -279,3 +279,40 @@ describe('--unattended', () => {
     ).toBe(7_200_000);
   });
 });
+
+describe('--mcp', () => {
+  const run = (argv: string[], env: Record<string, string> = {}) => parseCli(argv, env, '/tmp');
+
+  test('names the file, which no environment variable gives', () => {
+    expect(run(['--mcp', 'servers.json', 'go'])).toMatchObject({
+      mcp: 'servers.json',
+      listMcpTools: false,
+    });
+    expect(run(['go']).mcp).toBeUndefined();
+    expect(run(['--mcp', 'servers.json', '--list-mcp-tools'])).toMatchObject({
+      mcp: 'servers.json',
+      listMcpTools: true,
+    });
+  });
+
+  test('is refused with a sandbox and with an unattended task, which run tools outside it', () => {
+    expect(() => run(['--mcp', 's.json', '--sandbox', 'inspect', 'go'])).toThrow(
+      '--mcp is refused with --sandbox inspect: its servers are reached from this process, outside the sandbox',
+    );
+    expect(() => run(['--mcp', 's.json', 'go'], { NULLRIVET_SANDBOX: 'workspace' })).toThrow(
+      '--mcp is refused with NULLRIVET_SANDBOX=workspace',
+    );
+    expect(() => run(['--mcp', 's.json', '--unattended', 'monitor', 'go'])).toThrow(
+      '--mcp is refused with --unattended monitor',
+    );
+  });
+
+  test('listing the tools runs nothing, so a sandbox in the environment does not stop it', () => {
+    expect(
+      run(['--mcp', 's.json', '--list-mcp-tools'], { NULLRIVET_SANDBOX: 'inspect' }).listMcpTools,
+    ).toBe(true);
+    expect(() => run(['--list-mcp-tools'])).toThrow(
+      '--list-mcp-tools needs --mcp <file>, whose servers it lists',
+    );
+  });
+});

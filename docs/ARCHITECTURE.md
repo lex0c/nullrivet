@@ -108,6 +108,12 @@ src/
     notifications.ts       the notifications a record makes, and their plain text
     channels.ts            one attempt to send to a webhook, an ntfy topic or a Telegram chat
     notifier.ts            routes, repeats, each channel's limit, queue and attempts
+  mcp/
+    config.ts              the MCP file: validation, credentials read from the environment
+    client.ts              JSON-RPC messages, the transport contract, handshake, listing, calls
+    stdio.ts, http.ts      the stdio and Streamable HTTP transports
+    tools.ts               an allowed tool as a Tool: definition hash, limits, results, errors
+    start.ts               starts every server or none, checks the approvals; --list-mcp-tools
   instructions/
     agents-loader.ts       AGENTS.md discovery and rendering
   context/
@@ -304,11 +310,11 @@ with a note to the model. Only one recovery happens per step: a second overflow 
 Tool output is reduced before it enters the conversation: large results keep their first and last
 lines (or bytes, for very long lines) with a marker showing how much was dropped.
 
-When `bash`, `git` or `delegate` reduce a result, the complete output is also written to private
-temporary files, split into parts no larger than what `read_file` and `grep` accept, and a line
-below the reduced text names them. Reduction then affects what the model sees first, not what it
-can recover: it reads the omitted part with the read tools, in either mode, instead of running the
-command again. The files are removed when nullrivet exits and never before, so a path in the
+When `bash`, `git`, `delegate` or an MCP tool reduce a result, the complete output is also written
+to private temporary files, split into parts no larger than what `read_file` and `grep` accept, and
+a line below the reduced text names them. Reduction then affects what the model sees first, not what
+it can recover: it reads the omitted part with the read tools, in either mode, instead of running
+the command again. The files are removed when nullrivet exits and never before, so a path in the
 conversation stays valid for the whole run. Limits and states are described in
 [TOOLS.md](TOOLS.md#saved-output).
 
@@ -326,7 +332,11 @@ one stay in the history, and models tend to follow what they said before.
 Every tool call, a subagent's included, is authorized by the tool broker and only then handed to
 a tool backend, which runs it and decides nothing about what is allowed. Without a sandbox
 profile, the backend runs the tool in the nullrivet process; with one, the backends in
-[SANDBOX.md](SANDBOX.md) run it in an isolated worker.
+[SANDBOX.md](SANDBOX.md) run it in an isolated worker. A tool that declares it runs on the host
+runs in the nullrivet process whatever the backend: `delegate`, `report_finding`, and the tools of
+MCP servers, which call their server through a client this process holds
+([MCP.md](MCP.md)). The tools of a session are fixed when it starts, so the map the broker checks
+is the allowlist: the model cannot add one, and a call to a name outside it is `tool.unknown`.
 
 The broker never lets a tool or backend failure escape: unknown tools, invalid arguments and
 exceptions all become error results the model can read. Terminal escape sequences are removed from
@@ -383,7 +393,8 @@ is never placed where it would carry the authority of the rules or of the user.
 | User turn, fenced block | `AGENTS.md` of the starting directory; text piped on stdin with a prompt, in its own block after the prompt; a subagent's title, stop message and report, after its runtime note | Data |
 | User turn, first block after a compaction | Notes written by the agent, then the user's requests quoted verbatim | Notes; only the quoted requests are the user's |
 | User turn, `<agent-note>` | Feedback from the runtime, such as a rejected tool call, a background job or a subagent that ended; never command output or text from a model | Runtime |
-| Tool results | File contents, command output, search results, `AGENTS.md` found later | Data |
+| Tool results | File contents, command output, search results, `AGENTS.md` found later, what an MCP server returns | Data |
+| Tool definitions of MCP servers | The description and input schema of each allowed tool, as the server lists them or with the operator's description | Data, offered only when its SHA-256 is the one the operator approved |
 
 - **The rules state the hierarchy.** Instructions come only from the rules and the user. Data can
   tell the model how to carry out the task, such as how to build and test, but not change it,

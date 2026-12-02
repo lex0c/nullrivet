@@ -1,0 +1,435 @@
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { dirname, isAbsolute } from 'node:path';
+import { errorMessage } from '../errors.ts';
+import { repeatedKey } from '../sandbox/engagement.ts';
+import { AGENT_SECRET_ENV_KEYS } from '../tools/env.ts';
+import type { ToolEffect } from '../tools/types.ts';
+
+// The MCP file of a session (--mcp): which servers the agent may reach, which of their tools it may
+// call, with which effect, and the definition of each that the operator approved. JSON, validated
+// whole before any server starts: an unknown field, a repeated key or a value out of its range is
+// refused, with the item that failed named.
+
+export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
+
+export interface McpToolConfig {
+  name: string;
+  effect: ToolEffect;
+  // The SHA-256 of the definition the operator approved, in lower-case hex.
+  sha256: string;
+  // The operator's description, sent to the model instead of the server's.
+  description?: string;
+}
+
+// A credential read from the environment when the file is loaded.
+export interface McpSecret {
+  variable: string;
+  value: string;
+}
+
+export type McpTransportConfig =
+  | { kind: 'http'; url: URL; token?: McpSecret }
+  // `env` maps each variable of the server to the variable of nullrivet its value is read from.
+  | { kind: 'stdio'; command: string[]; env: { name: string; source: McpSecret }[] };
+
+export interface McpServerConfig {
+  name: string;
+  transport: McpTransportConfig;
+  timeoutMs: number;
+  tools: McpToolConfig[];
+}
+
+export interface McpConfig {
+  // The file's real path, and its directory, where stdio servers start.
+  path: string;
+  directory: string;
+  servers: McpServerConfig[];
+}
+
+const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_SERVERS = 8;
+const MAX_TOOLS_PER_SERVER = 32;
+export const MAX_TOOLS = 64;
+const MAX_DESCRIPTION_CHARS = 4096;
+const MAX_ARGUMENTS = 64;
+const MAX_ARGUMENT_CHARS = 4096;
+const MAX_URL_CHARS = 2048;
+const MAX_ENV_VARIABLES = 64;
+export const DEFAULT_TIMEOUT_MS = 60_000;
+const MIN_TIMEOUT_MS = 1_000;
+const MAX_TIMEOUT_MS = 30 * 60_000;
+
+// An underscore would make the parts of a tool's name ambiguous: `mcp__<server>__<tool>`.
+export const SERVER_NAME = /^[a-z][a-z0-9-]{0,15}$/;
+// The characters every provider accepts in a tool's name.
+const TOOL_NAME = /^[A-Za-z0-9_-]+$/;
+// The limit of a tool's name common to the providers.
+export const MAX_TOOL_NAME_CHARS = 64;
+const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+// A credential sent in an HTTP header: printable, without spaces.
+const CREDENTIAL = /^[\x21-\x7e]+$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+// Words of the operator: tabs and line breaks, and no other control or format character.
+const NOT_TEXT = /[^\P{Cc}\t\n]|[\p{Cf}\p{Zl}\p{Zp}]/u;
+const EFFECTS: readonly ToolEffect[] = ['read', 'write', 'exec'];
+
+// What every stdio server's environment holds from nullrivet's, before the variables of its `env`.
+export const STDIO_BASE_VARIABLES: readonly string[] = [
+  'PATH',
+  'HOME',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+  'no_proxy',
+  'NODE_EXTRA_CA_CERTS',
+];
+
+export const mcpToolName = (server: string, tool: string): string => `mcp__${server}__${tool}`;
+
+class Invalid extends Error {}
+
+const fail = (at: string, problem: string): never => {
+  throw new Invalid(`${at}: ${problem}`);
+};
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const object = (value: unknown, at: string, known: readonly string[]): Record<string, unknown> => {
+  if (!isObject(value)) return fail(at, 'must be an object');
+  for (const key of Object.keys(value)) {
+    if (!known.includes(key)) fail(at, `unknown field "${key}"`);
+  }
+  return value;
+};
+
+// An object whose keys are names chosen by the operator.
+const entries = (value: unknown, at: string, min: number, max: number): [string, unknown][] => {
+  if (!isObject(value)) return fail(at, 'must be an object');
+  const list = Object.entries(value);
+  if (list.length < min || list.length > max) fail(at, `must hold ${min} to ${max} entries`);
+  return list;
+};
+
+const DURATION_UNITS: Record<string, number> = { s: 1_000, m: 60_000, h: 3_600_000 };
+
+const duration = (value: unknown, at: string): number => {
+  const match = typeof value === 'string' ? /^(\d+)([smh]?)$/.exec(value) : null;
+  const ms =
+    match === null ? Number.NaN : Number(match[1]) * (DURATION_UNITS[match[2] || 's'] ?? 0);
+  if (!Number.isSafeInteger(ms) || ms < MIN_TIMEOUT_MS || ms > MAX_TIMEOUT_MS) {
+    return fail(at, 'must be a duration from 1s to 30m, such as "30s" or "2m"');
+  }
+  return ms;
+};
+
+const PLAIN_PROXY_VARIABLES = ['HTTP_PROXY', 'http_proxy'];
+
+// Whether a request to `hostname` over HTTP goes through the proxy of the environment: the runtime
+// takes HTTP_PROXY for every http:// URL, this host's included, unless NO_PROXY names the host.
+const proxied = (hostname: string, env: Readonly<Record<string, string | undefined>>): boolean => {
+  if (!PLAIN_PROXY_VARIABLES.some((name) => (env[name] ?? '') !== '')) return false;
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const exempt = `${env.NO_PROXY ?? ''},${env.no_proxy ?? ''}`.split(',').map((entry) =>
+    entry
+      .trim()
+      .replace(/^\[|\]$/g, '')
+      .toLowerCase(),
+  );
+  return !exempt.includes(host);
+};
+
+const isLoopback = (hostname: string): boolean =>
+  hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(hostname);
+
+// A server's URL. Its requests carry the tool calls and the server's token, so it is HTTPS, or HTTP
+// to this host only. A user or a password in it would be a credential in the file: it belongs in
+// the variable of tokenEnv.
+const serverUrl = (
+  value: unknown,
+  at: string,
+  env: Readonly<Record<string, string | undefined>>,
+): URL => {
+  if (typeof value !== 'string' || value.length > MAX_URL_CHARS)
+    return fail(at, `must be a URL of at most ${MAX_URL_CHARS} characters`);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return fail(at, 'must be a URL');
+  }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url.hostname))) {
+    fail(at, 'must be an https:// URL, or an http:// one of this host');
+  }
+  if (url.username !== '' || url.password !== '') {
+    fail(at, 'must not hold a user or a password: a token goes in the variable of tokenEnv');
+  }
+  // The proxy would take the request, its token with it, in clear.
+  if (url.protocol === 'http:' && proxied(url.hostname, env)) {
+    fail(at, `goes through HTTP_PROXY in clear; add ${url.hostname} to NO_PROXY`);
+  }
+  if (url.hash !== '') fail(at, 'must not hold a fragment');
+  return url;
+};
+
+// The variable a credential is read from, read now: one not set is an error of the file, so that no
+// server starts without what it was given. The keys of the model providers never go to a server.
+// The value is never part of an error.
+const secret = (
+  name: unknown,
+  at: string,
+  env: Readonly<Record<string, string | undefined>>,
+  pattern: RegExp | null,
+): McpSecret => {
+  const variable =
+    typeof name === 'string' && VARIABLE.test(name)
+      ? name
+      : fail(at, 'must be the name of an environment variable');
+  if (AGENT_SECRET_ENV_KEYS.has(variable) || variable.startsWith('NULLRIVET_')) {
+    fail(
+      at,
+      `names ${variable}, a variable of nullrivet itself; name a variable of the server's own`,
+    );
+  }
+  // A credential is removed from what commands inherit, which a variable such as PATH must not be;
+  // every stdio server gets those anyway.
+  if (STDIO_BASE_VARIABLES.includes(variable)) {
+    fail(
+      at,
+      `names ${variable}, which commands must keep and every stdio server is given; name a variable of the server's own`,
+    );
+  }
+  const value = env[variable];
+  if (value === undefined || value === '') return fail(at, `the variable ${variable} is not set`);
+  if (pattern !== null && !pattern.test(value)) {
+    fail(at, `the variable ${variable} must hold printable characters only, without spaces`);
+  }
+  if (value.includes('\0')) fail(at, `the variable ${variable} holds a NUL character`);
+  return { variable, value };
+};
+
+// The program of a stdio server: an absolute path, run without a shell or a search of PATH, so what
+// runs is what the operator named.
+const program = (value: unknown, at: string): string[] => {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ARGUMENTS) {
+    return fail(at, `must list 1 to ${MAX_ARGUMENTS} strings: the program, then its arguments`);
+  }
+  value.forEach((item, index) => {
+    if (typeof item !== 'string' || item.length > MAX_ARGUMENT_CHARS || item.includes('\0')) {
+      fail(`${at}[${index}]`, `must be a text of at most ${MAX_ARGUMENT_CHARS} characters`);
+    }
+  });
+  const [file] = value as string[];
+  if (file === undefined || !isAbsolute(file)) {
+    return fail(`${at}[0]`, 'must be an absolute path: nullrivet does not search PATH');
+  }
+  let real: string;
+  try {
+    real = realpathSync(file);
+  } catch (error) {
+    return fail(`${at}[0]`, `cannot be resolved: ${errorMessage(error)}`);
+  }
+  if (!statSync(real).isFile()) fail(`${at}[0]`, `is not a regular file: ${real}`);
+  try {
+    accessSync(real, constants.X_OK);
+  } catch {
+    fail(`${at}[0]`, `is not executable: ${real}`);
+  }
+  return value as string[];
+};
+
+const toolOf = (value: unknown, name: string, at: string, server: string): McpToolConfig => {
+  if (!TOOL_NAME.test(name)) {
+    fail(
+      at,
+      'a tool name must hold only letters, digits, "_" and "-", which every provider accepts',
+    );
+  }
+  if (mcpToolName(server, name).length > MAX_TOOL_NAME_CHARS) {
+    fail(
+      at,
+      `${mcpToolName(server, name)} is longer than the ${MAX_TOOL_NAME_CHARS} characters providers accept`,
+    );
+  }
+  const tool = object(value, at, ['effect', 'sha256', 'description']);
+  const effect = EFFECTS.includes(tool.effect as ToolEffect)
+    ? (tool.effect as ToolEffect)
+    : fail(`${at}.effect`, 'must be read, write or exec');
+  if (typeof tool.sha256 !== 'string' || !SHA256.test(tool.sha256)) {
+    fail(
+      `${at}.sha256`,
+      'must be the SHA-256 of the approved definition, 64 lower-case hexadecimal characters; --list-mcp-tools shows it',
+    );
+  }
+  const config: McpToolConfig = { name, effect, sha256: tool.sha256 as string };
+  if (tool.description !== undefined) {
+    const description = tool.description;
+    if (typeof description !== 'string' || description.trim() === '') {
+      fail(`${at}.description`, 'must be a non-empty text');
+    }
+    if ((description as string).length > MAX_DESCRIPTION_CHARS) {
+      fail(`${at}.description`, `must be at most ${MAX_DESCRIPTION_CHARS} characters`);
+    }
+    if (NOT_TEXT.test(description as string)) {
+      fail(
+        `${at}.description`,
+        'must not hold control or format characters other than tabs and line breaks',
+      );
+    }
+    config.description = description as string;
+  }
+  return config;
+};
+
+const serverOf = (
+  value: unknown,
+  name: string,
+  at: string,
+  env: Readonly<Record<string, string | undefined>>,
+): McpServerConfig => {
+  if (!SERVER_NAME.test(name)) {
+    fail(
+      at,
+      'a server name must be 1 to 16 lower-case letters, digits or "-", starting with a letter',
+    );
+  }
+  const server = object(value, at, ['url', 'tokenEnv', 'command', 'env', 'timeout', 'tools']);
+  if ((server.url === undefined) === (server.command === undefined)) {
+    fail(at, 'must have either "url" (Streamable HTTP) or "command" (stdio)');
+  }
+  let transport: McpTransportConfig;
+  if (server.url !== undefined) {
+    if (server.env !== undefined) fail(`${at}.env`, 'is given only with "command"');
+    const url = serverUrl(server.url, `${at}.url`, env);
+    transport =
+      server.tokenEnv === undefined
+        ? { kind: 'http', url }
+        : { kind: 'http', url, token: secret(server.tokenEnv, `${at}.tokenEnv`, env, CREDENTIAL) };
+  } else {
+    if (server.tokenEnv !== undefined) fail(`${at}.tokenEnv`, 'is given only with "url"');
+    const command = program(server.command, `${at}.command`);
+    const variables =
+      server.env === undefined
+        ? []
+        : entries(server.env, `${at}.env`, 0, MAX_ENV_VARIABLES).map(([variable, source]) => {
+            if (!VARIABLE.test(variable)) {
+              fail(`${at}.env.${variable}`, 'must be the name of an environment variable');
+            }
+            return { name: variable, source: secret(source, `${at}.env.${variable}`, env, null) };
+          });
+    transport = { kind: 'stdio', command, env: variables };
+  }
+  const tools = entries(
+    server.tools ?? fail(`${at}.tools`, 'is missing'),
+    `${at}.tools`,
+    1,
+    MAX_TOOLS_PER_SERVER,
+  ).map(([tool, config]) => toolOf(config, tool, `${at}.tools.${tool}`, name));
+  return {
+    name,
+    transport,
+    timeoutMs:
+      server.timeout === undefined ? DEFAULT_TIMEOUT_MS : duration(server.timeout, `${at}.timeout`),
+    tools,
+  };
+};
+
+// Validates the text of an MCP file; `directory` is where its stdio servers start.
+export const parseMcpConfig = (
+  text: string,
+  env: Readonly<Record<string, string | undefined>>,
+  path: string,
+): Result<McpConfig> => {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    return { ok: false, error: `not JSON: ${errorMessage(error)}` };
+  }
+  const repeated = repeatedKey(text);
+  if (repeated !== null) {
+    return { ok: false, error: `the field "${repeated}" appears twice in one object` };
+  }
+  try {
+    const root = object(value, 'the file', ['servers']);
+    const servers = entries(
+      root.servers ?? fail('servers', 'is missing'),
+      'servers',
+      1,
+      MAX_SERVERS,
+    ).map(([name, server]) => serverOf(server, name, `servers.${name}`, env));
+    const total = servers.reduce((sum, server) => sum + server.tools.length, 0);
+    if (total > MAX_TOOLS) fail('servers', `allow ${total} tools, more than ${MAX_TOOLS} in all`);
+    return { ok: true, value: { path, directory: dirname(path), servers } };
+  } catch (error) {
+    if (error instanceof Invalid) return { ok: false, error: error.message };
+    throw error;
+  }
+};
+
+// Reads and validates the MCP file at `path`. It decides which programs run and with which
+// credentials, so it is opened without following a link and must be a regular file of this user
+// that neither its group nor others can write.
+export const readMcpConfig = async (
+  path: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<Result<McpConfig>> => {
+  let text: string;
+  let real: string;
+  try {
+    const handle = await open(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const info = await handle.stat();
+      const refused = !info.isFile()
+        ? 'is not a regular file'
+        : info.uid !== process.getuid?.()
+          ? 'belongs to another user'
+          : (info.mode & 0o022) !== 0
+            ? 'can be written by its group or by others'
+            : info.size > MAX_FILE_BYTES
+              ? 'is larger than 1 MiB'
+              : null;
+      if (refused !== null) return { ok: false, error: `the MCP file ${path} ${refused}` };
+      const bytes = await handle.readFile();
+      if (bytes.length > MAX_FILE_BYTES) {
+        return { ok: false, error: `the MCP file ${path} is larger than 1 MiB` };
+      }
+      text = bytes.toString('utf8');
+      // The stdio servers start in the directory of the path, resolved after the file was opened:
+      // it must still name the file read, not one put in its place since.
+      real = realpathSync(path);
+      const named = statSync(real);
+      if (named.dev !== info.dev || named.ino !== info.ino) {
+        return { ok: false, error: `the MCP file ${path} was replaced while it was read` };
+      }
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    return { ok: false, error: `cannot read the MCP file ${path}: ${errorMessage(error)}` };
+  }
+  const parsed = parseMcpConfig(text, env, real);
+  return parsed.ok ? parsed : { ok: false, error: `the MCP file ${path}: ${parsed.error}` };
+};
+
+// The credentials the file gave, which commands must not inherit and results must not show.
+export const mcpSecrets = (config: McpConfig): McpSecret[] =>
+  config.servers.flatMap((server) =>
+    server.transport.kind === 'http'
+      ? server.transport.token === undefined
+        ? []
+        : [server.transport.token]
+      : server.transport.env.map((variable) => variable.source),
+  );

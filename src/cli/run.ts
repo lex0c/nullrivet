@@ -6,6 +6,8 @@ import { IN_PROCESS_BACKEND } from '../agent/tool-broker.ts';
 import { headTailSummary } from '../context/output-reduction.ts';
 import { errorMessage } from '../errors.ts';
 import { InstructionsLoader } from '../instructions/agents-loader.ts';
+import { type McpConfig, mcpSecrets, readMcpConfig } from '../mcp/config.ts';
+import { listMcpTools, type StartedMcp, startMcp } from '../mcp/start.ts';
 import { MODEL_CATALOG } from '../providers/catalog.ts';
 import type { FetchLike } from '../providers/discovery.ts';
 import { type ModelOverrides, resolveModel } from '../providers/resolve.ts';
@@ -15,6 +17,7 @@ import type { SecurityNotice } from '../sandbox/security.ts';
 import { SandboxSession } from '../sandbox/session.ts';
 import { type StartedSandbox, type StartedWorkspace, startSandbox } from '../sandbox/start.ts';
 import { isLiveWorkspaceDirectory, removeWorkspaceDirectory } from '../sandbox/workspace.ts';
+import { excludeFromChildEnv } from '../tools/env.ts';
 import { BUILTIN_TOOLS } from '../tools/index.ts';
 import type { JobSession } from '../tools/jobs.ts';
 import { outputFiles } from '../tools/output-files.ts';
@@ -95,6 +98,21 @@ export const runCli = async (io: CliIO): Promise<number> => {
     io.stdout(`${formatVerdict(verdict)}\n`);
     return EVIDENCE_EXIT_CODES[verdict.status];
   }
+  if (config.listMcpTools && config.mcp !== undefined) {
+    const read = await readMcpConfig(resolve(io.cwd, config.mcp), io.env);
+    if (!read.ok) {
+      io.stderr(`error: ${read.error}\n`);
+      return EXIT_CODES.usage;
+    }
+    const listed = await listMcpTools(read.value, { env: io.env, signal: io.signal });
+    for (const warning of listed.warnings) io.stderr(`warning: ${warning}\n`);
+    if (io.signal.aborted) {
+      io.stderr('error: aborted while the MCP servers were listed\n');
+      return EXIT_CODES.aborted;
+    }
+    io.stdout(listed.text);
+    return listed.ok ? 0 : EXIT_CODES.error;
+  }
 
   const sink = config.json
     ? createJsonSink(io.stdout)
@@ -145,6 +163,15 @@ export const runCli = async (io: CliIO): Promise<number> => {
     return fail('no model selected; pass --model <family>/<model> or set NULLRIVET_MODEL', 'model');
   }
   const effort = config.effort ?? resumed?.effort;
+  // The MCP file is checked whole before anything starts. The credentials it names are taken out
+  // of what commands inherit from here on.
+  let mcpConfig: McpConfig | null = null;
+  if (config.mcp !== undefined) {
+    const read = await readMcpConfig(resolve(io.cwd, config.mcp), io.env);
+    if (!read.ok) return fail(read.error, 'mcp.config');
+    mcpConfig = read.value;
+    excludeFromChildEnv(mcpSecrets(mcpConfig).map(({ variable }) => variable));
+  }
   // The sandbox starts before the model is resolved, so a session that cannot have one stops
   // before any request leaves the machine. Subagent reports are written by this process and read
   // by the tools, so their directory is exposed read-only.
@@ -215,7 +242,20 @@ export const runCli = async (io: CliIO): Promise<number> => {
         )
       : null;
   const workCwd = sandbox?.cwd ?? cwd;
+  let mcp: StartedMcp | null = null;
   try {
+    // Before the model is resolved, as the sandbox: a session whose servers cannot start stops
+    // before any request leaves the machine.
+    if (mcpConfig !== null) {
+      const started = await startMcp(mcpConfig, { env: io.env, signal: io.signal });
+      if (!started.ok) {
+        if (io.signal.aborted) return fail(started.error, 'aborted', EXIT_CODES.aborted);
+        return started.cause === 'config'
+          ? fail(started.error, 'mcp.config')
+          : fail(started.error, 'mcp.start', EXIT_CODES.error);
+      }
+      mcp = started.value;
+    }
     // Overrides from the command line describe the model chosen there, not models switched to
     // later.
     const resolveWith = (id: string, overrides: ModelOverrides) =>
@@ -238,7 +278,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
     const security = sandbox?.security;
     const agent = await createAgent({
       provider: resolved.provider,
-      tools: BUILTIN_TOOLS,
+      tools: mcp === null ? BUILTIN_TOOLS : [...BUILTIN_TOOLS, ...mcp.tools],
       toolBackend: restartable ?? sandbox?.backend ?? IN_PROCESS_BACKEND,
       // In a sandboxed session, the jobs run in the sandbox, which reports them to the agent.
       backgroundJobs: jobSession,
@@ -259,10 +299,18 @@ export const runCli = async (io: CliIO): Promise<number> => {
       ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),
       ...(config.timeLimitMs === undefined ? {} : { timeLimitMs: config.timeLimitMs }),
       ...(config.unattended === undefined ? {} : { unattended: config.unattended }),
+      ...(mcp === null ? {} : { mcp: mcp.servers }),
     });
     const warnings = [...resolved.warnings, ...agent.bootWarnings, ...(sandbox?.warnings ?? [])];
     // The scope the engagement authorizes, as the operator is to check it.
     const notes = sandbox?.security === undefined ? [] : [sandbox.security.scope().join('\n')];
+    if (mcp !== null && mcpConfig !== null) {
+      const described = mcpConfig.servers.map((server, index) => {
+        const count = server.tools.length;
+        return `${server.name} (${mcp?.servers[index]?.location}, ${count} ${count === 1 ? 'tool' : 'tools'})`;
+      });
+      notes.push(`MCP servers: ${described.join(', ')}`);
+    }
     // Shown when it happens, by the interactive session once it runs; the model reads it with its
     // next request.
     let show: SecurityNotice = (level, text, code) => sink.notice(level, text, code);
@@ -361,6 +409,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
     sink.finish();
     return code;
   } finally {
+    for (const problem of (await mcp?.close()) ?? []) sink.notice('warning', problem);
     // The changes of an interactive session not applied by now are discarded with its sandbox.
     await restartable?.close();
     if (sandbox?.security !== undefined) {

@@ -31,6 +31,10 @@ export interface CliConfig {
   apply: boolean;
   // The task runs without a user, with the mode and the profile of this preset.
   unattended: UnattendedPreset | undefined;
+  // The MCP file, as given: the servers the session reaches and the tools it may call.
+  mcp: string | undefined;
+  // List the tools of the MCP file's servers instead of running.
+  listMcpTools: boolean;
   cwd: string;
   json: boolean;
   agentsMd: boolean;
@@ -81,6 +85,10 @@ Options:
                               preset: monitor (readonly, inspect), defensive (auto, inspect)
                               or offensive (auto, security, with an engagement that has a
                               window); findings are recorded with report_finding
+      --mcp <file>            Offer the tools of the MCP servers this file allows, each with
+                              the definition it approves (not with --sandbox or --unattended)
+      --list-mcp-tools        With --mcp: list every tool of its servers with the hash of its
+                              definition, for review, and exit
   -C, --cwd <dir>             Starting directory (does not restrict file access)
       --json                  Emit agent events as NDJSON on stdout
       --no-agents             Do not load AGENTS.md project instructions
@@ -213,6 +221,8 @@ export const parseCli = (
         'vm-qemu-fixed': { type: 'string' },
         apply: { type: 'boolean' },
         unattended: { type: 'string' },
+        mcp: { type: 'string' },
+        'list-mcp-tools': { type: 'boolean' },
         cwd: { type: 'string', short: 'C' },
         json: { type: 'boolean' },
         'no-agents': { type: 'boolean' },
@@ -243,10 +253,12 @@ export const parseCli = (
   // A run of a task: not one that only prints help, the version or the models, or checks an
   // evidence log. NULLRIVET_SANDBOX can name the profile for every run, and the engagement file
   // comes with each, so their checks apply to a run only, as the preset's do.
+  const listMcpTools = values['list-mcp-tools'] === true;
   const runs =
     values.help !== true &&
     values.version !== true &&
     values['list-models'] !== true &&
+    !listMcpTools &&
     verifyEvidence === undefined;
   const sandbox =
     unattended === undefined
@@ -328,6 +340,25 @@ export const parseCli = (
       '--vm needs --sandbox security, whose commands it runs in a virtual machine',
     );
   }
+  // The servers a session reaches are the operator's decision for each run, so the file has no
+  // environment variable either. Their tools run in this process, outside any sandbox, so a
+  // session with one does not take them.
+  const mcp = str('mcp');
+  if (listMcpTools && mcp === undefined) {
+    throw new UsageError('--list-mcp-tools needs --mcp <file>, whose servers it lists');
+  }
+  if (runs && mcp !== undefined && unattended !== undefined) {
+    throw new UsageError(
+      `--mcp is refused with --unattended ${unattended}, whose sandbox its servers would be outside of`,
+    );
+  }
+  if (runs && mcp !== undefined && sandbox !== undefined) {
+    const given =
+      str('sandbox') === undefined ? `NULLRIVET_SANDBOX=${sandbox}` : `--sandbox ${sandbox}`;
+    throw new UsageError(
+      `--mcp is refused with ${given}: its servers are reached from this process, outside the sandbox`,
+    );
+  }
   if (vmKernel !== undefined && !vm) {
     throw new UsageError('--vm-kernel needs --vm, whose guest it boots');
   }
@@ -354,6 +385,8 @@ export const parseCli = (
     vmQemuFixed,
     apply,
     unattended,
+    mcp,
+    listMcpTools,
     cwd: str('cwd') ?? defaultCwd,
     json: values.json === true,
     agentsMd: values['no-agents'] !== true,

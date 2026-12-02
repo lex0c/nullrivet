@@ -212,6 +212,19 @@ describe('delegate', () => {
     expect(ran).toEqual(['bash', 'read_file']);
   });
 
+  test('the description says where the MCP read tools send what a subagent is given', () => {
+    const provider = routedProvider(async () => textTurn('report'));
+    const plain = createDelegateTool(new SubagentRegistry(runtimeFor(provider)));
+    const servers = [{ name: 'records', location: 'https://records.example.com' }];
+    const reaching = createDelegateTool(
+      new SubagentRegistry(runtimeFor(provider, { mcp: servers })),
+    );
+    expect(plain.description).not.toContain('MCP');
+    expect(reaching.description).toContain(
+      'It can also call the read tools of the MCP servers of this session, which send their arguments to those servers',
+    );
+  });
+
   test('the tool result names the subagent, and says when it waits for a slot', async () => {
     const gate = Promise.withResolvers<void>();
     const provider = routedProvider(async (_req, signal) => {

@@ -27,7 +27,12 @@ import {
   TimeLimitReached,
   type TurnResult,
 } from './loop.ts';
-import { buildSystemPrompt, localDate, renderProjectContext } from './system-prompt.ts';
+import {
+  buildSystemPrompt,
+  localDate,
+  type McpServerFacts,
+  renderProjectContext,
+} from './system-prompt.ts';
 import type { AgentEngagement, ToolBackend } from './tool-broker.ts';
 
 export const MAX_RUNNING_SUBAGENTS = 4;
@@ -78,6 +83,8 @@ export interface SubagentRuntime {
   maxSteps: number;
   timeLimitMs: number | undefined;
   maxTokens?: number;
+  // The MCP servers of the session, whose read tools are among `tools`.
+  mcp?: readonly McpServerFacts[];
   isGitRepo: (cwd: string) => Promise<boolean>;
 }
 
@@ -338,6 +345,10 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
     return this.runtime.timeLimitMs ?? SUBAGENT_DEFAULT_TIME_LIMIT_MS;
   }
 
+  get mcpServers(): readonly McpServerFacts[] {
+    return this.runtime.mcp ?? [];
+  }
+
   // How many subagents this registry has accepted; a turn that leaves it unchanged delegated nothing.
   get startedCount(): number {
     return this.sequence;
@@ -594,6 +605,7 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
               ...(runtime.engagement === undefined
                 ? {}
                 : { engagement: runtime.engagement.scope() }),
+              ...(runtime.mcp === undefined ? {} : { mcp: runtime.mcp }),
             }),
           projectContext: () => projectContext,
           instructions,
@@ -644,6 +656,12 @@ export const createDelegateTool = (registry: SubagentRegistry): Tool => ({
     'Start a subagent in the background on a self-contained investigation, and return at once with its id: continue with other work meanwhile.',
     'The subagent starts with an empty conversation: it sees only `objective` and `context`, never this conversation, so include every path, constraint and decision it needs. Requirements go in `objective`; `context` reaches the subagent as data.',
     'It only reads: it reads and searches files and inspects git history, but never changes files or runs commands.',
+    // The model decides what to pass a subagent from this text, so it says where that can go.
+    ...(registry.mcpServers.length === 0
+      ? []
+      : [
+          'It can also call the read tools of the MCP servers of this session, which send their arguments to those servers: give it only the context the investigation needs.',
+        ]),
     'Its report reaches you as a runtime note with the report attached as data: at your next step, or by a new turn of your own once you have finished. To wait for it, end your turn: no tool waits for a subagent, so do not sleep or poll. Files may have changed since it read them.',
     `Up to ${registry.maxRunning} subagents run at once and up to ${MAX_QUEUED_SUBAGENTS} more wait for a slot. A subagent has at most ${registry.maxSteps} steps and ${formatDuration(registry.timeLimitMs)}, and cannot delegate further.`,
   ].join(' '),

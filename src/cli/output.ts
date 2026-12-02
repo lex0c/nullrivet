@@ -19,6 +19,8 @@ export type NoticeCode =
   | 'model'
   | 'session'
   | 'sandbox.start'
+  | 'mcp.config'
+  | 'mcp.start'
   | 'aborted'
   | SecurityNoticeCode;
 

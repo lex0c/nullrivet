@@ -1,0 +1,236 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { McpClient, McpRequestError } from '../../src/mcp/client.ts';
+import { StdioTransport } from '../../src/mcp/stdio.ts';
+
+const FAKE = join(import.meta.dir, 'fake-server.ts');
+const opened: StdioTransport[] = [];
+const dirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(opened.splice(0).map((transport) => transport.close()));
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const tempDir = (): string => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-mcp-')));
+  dirs.push(dir);
+  return dir;
+};
+
+const start = (
+  scenario: Record<string, unknown> = {},
+  options: { env?: Record<string, string>; cwd?: string; command?: string[] } = {},
+): StdioTransport => {
+  const transport = StdioTransport.start({
+    command: options.command ?? [process.execPath, FAKE],
+    cwd: options.cwd ?? tmpdir(),
+    env: { FAKE_MCP: JSON.stringify(scenario), ...options.env },
+  });
+  opened.push(transport);
+  return transport;
+};
+
+const clientOf = (transport: StdioTransport): McpClient =>
+  new McpClient('fake', transport, { connectTimeoutMs: 10_000 });
+
+const call = (
+  client: McpClient,
+  name: string,
+  args: Record<string, unknown> = {},
+  timeoutMs = 10_000,
+) => client.callTool(name, args, { signal: new AbortController().signal, timeoutMs });
+
+const failureOf = async (promise: Promise<unknown>): Promise<McpRequestError> => {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof McpRequestError) return error;
+    throw error;
+  }
+  throw new Error('the request did not fail');
+};
+
+const textOf = (response: { result?: Record<string, unknown> }): string =>
+  ((response.result?.content as { text: string }[] | undefined) ?? [])[0]?.text ?? '';
+
+const pidOf = (transport: StdioTransport): number =>
+  Number(/pid (\d+)/.exec(transport.diagnostics())?.[1] ?? Number.NaN);
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+describe('handshake and listing', () => {
+  test('declares no capabilities and lists the tools of every page', async () => {
+    const tool = (name: string) => ({ name, inputSchema: { type: 'object' } });
+    const transport = start({ pages: [[tool('a')], [tool('b')], [tool('c')]] });
+    const connection = await clientOf(transport).connect();
+    expect(connection.protocolVersion).toBe('2025-11-25');
+    expect(connection.tools.map((t) => t.name)).toEqual(['a', 'b', 'c']);
+    const initialize = /initialize (.*)/.exec(transport.diagnostics())?.[1] ?? '{}';
+    expect(JSON.parse(initialize)).toMatchObject({
+      protocolVersion: '2025-11-25',
+      capabilities: {},
+      clientInfo: { name: 'nullrivet' },
+    });
+    expect(transport.diagnostics()).toContain('notification notifications/initialized');
+  });
+
+  test('accepts the previous revision and refuses an older one', async () => {
+    expect((await clientOf(start({ version: '2025-06-18' })).connect()).protocolVersion).toBe(
+      '2025-06-18',
+    );
+    const refused = await failureOf(clientOf(start({ version: '2025-03-26' })).connect());
+    expect(refused.message).toContain('the server speaks protocol 2025-03-26');
+  });
+
+  test('refuses a server that offers no tools', async () => {
+    const refused = await failureOf(clientOf(start({ noTools: true })).connect());
+    expect(refused.message).toBe('the server offers no tools');
+  });
+
+  test('refuses a cursor given twice, too many pages and a tool listed twice', async () => {
+    const tool = { name: 'a', inputSchema: { type: 'object' } };
+    expect(
+      (await failureOf(clientOf(start({ pages: [[tool], [tool]], repeatCursor: true })).connect()))
+        .message,
+    ).toContain('a cursor it returned before');
+    const pages = Array.from({ length: 17 }, (_, i) => [{ ...tool, name: `t${i}` }]);
+    expect((await failureOf(clientOf(start({ pages })).connect())).message).toContain(
+      'more than 16 pages',
+    );
+    expect(
+      (await failureOf(clientOf(start({ pages: [[tool, tool]] })).connect())).message,
+    ).toContain('lists the tool a twice');
+  });
+
+  test('a server that writes something other than JSON-RPC is stopped', async () => {
+    const transport = start({ garbage: 'starting up...' });
+    const refused = await failureOf(clientOf(transport).connect());
+    expect(refused.failure).toBe('result_lost');
+    expect(transport.failure()).toContain('the server broke the protocol: not JSON');
+  });
+
+  test('a server that exits at once leaves its stderr for the operator', async () => {
+    const transport = start({ exitAtStart: true });
+    const refused = await failureOf(clientOf(transport).connect());
+    expect(['unavailable', 'result_lost']).toContain(refused.failure);
+    expect(transport.failure()).toBe('the server exited with code 7');
+    expect(transport.diagnostics()).toContain('refusing to start');
+  });
+
+  test('a program that cannot start is reported', async () => {
+    const transport = start({}, { command: ['/nonexistent/mcp-server'] });
+    const refused = await failureOf(clientOf(transport).connect());
+    expect(refused.failure).toBe('unavailable');
+    expect(transport.failure()).toContain('the server could not start');
+  });
+});
+
+describe('calls', () => {
+  test('a tool call returns the result of the server', async () => {
+    const client = clientOf(start());
+    await client.connect();
+    expect(textOf(await call(client, 'echo', { text: 'hi' }))).toBe('{"text":"hi"}');
+  });
+
+  test('the requests of the server are answered, ping alone with a result', async () => {
+    const client = clientOf(start());
+    await client.connect();
+    expect(JSON.parse(textOf(await call(client, 'ask')))).toMatchObject({
+      error: { code: -32601 },
+    });
+    expect(JSON.parse(textOf(await call(client, 'ping')))).toMatchObject({ result: {} });
+  });
+
+  test('notifications of the server are dropped', async () => {
+    const client = clientOf(start());
+    await client.connect();
+    expect(textOf(await call(client, 'notify'))).toBe('notified');
+    expect(textOf(await call(client, 'echo'))).toBe('{}');
+  });
+
+  test('a server starts with only the environment and directory it is given', async () => {
+    const cwd = tempDir();
+    const client = clientOf(start({}, { cwd, env: { ONLY_THIS: 'yes' } }));
+    await client.connect();
+    const seen = JSON.parse(textOf(await call(client, 'env')));
+    expect(seen.cwd).toBe(cwd);
+    expect(seen.env.ONLY_THIS).toBe('yes');
+    expect(seen.env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  test('an abort sends notifications/cancelled and gives up the call', async () => {
+    const transport = start();
+    const client = clientOf(transport);
+    await client.connect();
+    const controller = new AbortController();
+    const pending = client.callTool('hang', {}, { signal: controller.signal, timeoutMs: 10_000 });
+    setTimeout(() => controller.abort(), 100);
+    expect((await failureOf(pending)).failure).toBe('cancelled');
+    await Bun.sleep(100);
+    expect(transport.diagnostics()).toMatch(/cancelled \d+/);
+  });
+
+  test('a time limit sends notifications/cancelled, and a late response is dropped', async () => {
+    const transport = start();
+    const client = clientOf(transport);
+    await client.connect();
+    expect((await failureOf(call(client, 'late', { ms: 400 }, 100))).failure).toBe('timeout');
+    await Bun.sleep(600);
+    expect(transport.failure()).toBeNull();
+    expect(textOf(await call(client, 'echo'))).toBe('{}');
+    expect(transport.diagnostics()).toMatch(/cancelled \d+/);
+  });
+
+  test('a server that breaks the protocol mid-call loses the call and the rest', async () => {
+    const client = clientOf(start());
+    await client.connect();
+    expect((await failureOf(call(client, 'garbage'))).failure).toBe('result_lost');
+    expect((await failureOf(call(client, 'echo'))).failure).toBe('unavailable');
+  });
+
+  test('a message over 4 MiB stops the server', async () => {
+    const transport = start();
+    const client = clientOf(transport);
+    await client.connect();
+    expect((await failureOf(call(client, 'huge'))).failure).toBe('result_lost');
+    expect(transport.failure()).toContain('a message larger than 4 MiB');
+  });
+
+  test('a server that dies mid-call may have acted on it; later calls are not sent', async () => {
+    const client = clientOf(start());
+    await client.connect();
+    expect((await failureOf(call(client, 'die'))).failure).toBe('result_lost');
+    expect((await failureOf(call(client, 'echo'))).failure).toBe('unavailable');
+  });
+});
+
+describe('close', () => {
+  test('a server exits when its stdin closes', async () => {
+    const transport = start();
+    await clientOf(transport).connect();
+    const pid = pidOf(transport);
+    await transport.close();
+    expect(alive(pid)).toBe(false);
+    expect(transport.diagnostics()).toContain('stdin closed');
+  });
+
+  test('a server that ignores the end of its stdin is terminated', async () => {
+    const transport = start({ ignoreEnd: true });
+    await clientOf(transport).connect();
+    const pid = pidOf(transport);
+    const startedAt = Date.now();
+    await transport.close();
+    expect(alive(pid)).toBe(false);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_900);
+  });
+});

@@ -1,0 +1,476 @@
+import { errorMessage } from '../errors.ts';
+import { LineSplitter } from '../sandbox/lines.ts';
+import { MAX_TIMER_DELAY_MS } from '../tools/process.ts';
+import {
+  abortFailure,
+  type JsonRpcId,
+  MAX_MESSAGE_BYTES,
+  McpRequestError,
+  type McpResponse,
+  type McpTransport,
+  parseMessage,
+  type RequestOptions,
+  replyTo,
+  requestSignal,
+  shown,
+  unsent,
+} from './client.ts';
+
+// A Streamable HTTP server: each message is POSTed to the server's URL, and a request's response
+// comes back as one JSON object or in a stream of server-sent events. A stream the server closes
+// before the response is resumed with GET and Last-Event-ID, which reads the same stream and sends
+// nothing again. Redirects are refused, so the token never follows a request to another origin.
+
+// What one response may bring in all, the events of a resumed stream included.
+const MAX_RESPONSE_BYTES = MAX_MESSAGE_BYTES;
+// The text of an HTTP error kept for the message.
+const ERROR_BODY_BYTES = 2048;
+// The wait between two resumptions of a stream when the server gives none, and the least one. A
+// longer wait than a timer holds would fire at once; the call's time limit ends it sooner anyway.
+const DEFAULT_RETRY_MS = 1000;
+const MIN_RETRY_MS = 250;
+const MAX_RETRY_MS = MAX_TIMER_DELAY_MS;
+// How long a notification, the cancellation of a call or the end of the session may take.
+const SIDE_REQUEST_MS = 2000;
+// What the session id may hold: visible ASCII.
+const SESSION_ID = /^[\x21-\x7e]+$/;
+
+export interface HttpOptions {
+  url: URL;
+  token?: string;
+}
+
+// Errors of a connection that never reached the server.
+const NOT_CONNECTED = new Set([
+  'ConnectionRefused',
+  'FailedToOpenSocket',
+  'ECONNREFUSED',
+  'ENOTFOUND',
+]);
+
+const isAbort = (error: unknown): boolean =>
+  error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+
+// Releases a body that is not read further. Its failure is not reported: the connection is
+// dropped either way, and nothing that was read depends on it.
+const discard = async (body: { cancel(): Promise<void> } | null): Promise<void> => {
+  await body?.cancel().catch(() => undefined);
+};
+
+// What a stream of events has given so far: the cursor to resume it from, the wait the server
+// asked for, and the bytes read.
+interface StreamState {
+  lastEventId?: string;
+  retryMs?: number;
+  bytes: number;
+}
+
+// One request: its id, the signal that ends it, and the session it was sent in, which its stream,
+// its cancellation and the answers to the server's requests in it belong to.
+interface Exchange {
+  id: JsonRpcId;
+  signal: AbortSignal;
+  session: string | undefined;
+}
+
+// Waits `ms`, or rejects with the signal's reason once it is aborted.
+const pause = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+
+// Reads a body in bounded memory.
+const readBody = async (response: Response, limit: number, state: StreamState): Promise<string> => {
+  if (response.body === null) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.length;
+      state.bytes += value.length;
+      if (state.bytes > limit) {
+        throw new McpRequestError(
+          'too_large',
+          `the response is larger than ${limit / 1024 / 1024} MiB`,
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    await discard(reader);
+  }
+  return Buffer.concat(chunks, length).toString('utf8');
+};
+
+// The start of an error's body, for its message: a body that cannot be read leaves only the
+// status, which the message has anyway.
+const errorBody = async (response: Response): Promise<string> => {
+  if (response.body === null) return '';
+  const reader = response.body.getReader();
+  try {
+    const { value } = await reader.read();
+    const text =
+      value === undefined ? '' : Buffer.from(value.subarray(0, ERROR_BODY_BYTES)).toString('utf8');
+    return text.trim();
+  } catch {
+    return '';
+  } finally {
+    await discard(reader);
+  }
+};
+
+export class HttpTransport implements McpTransport {
+  private lastId = 0;
+  private sessionId: string | undefined;
+  private protocolVersion: string | undefined;
+  private closed: string | null = null;
+
+  constructor(private readonly options: HttpOptions) {}
+
+  async request(method: string, params: unknown, options: RequestOptions): Promise<McpResponse> {
+    if (this.closed !== null) throw new McpRequestError('unavailable', this.closed);
+    const gaveUp = unsent(options);
+    if (gaveUp !== null) throw gaveUp;
+    this.lastId += 1;
+    const deadline = requestSignal(options);
+    const exchange: Exchange = {
+      id: this.lastId,
+      signal: deadline.signal,
+      session: this.sessionId,
+    };
+    try {
+      return await this.exchange(exchange, method, params);
+    } catch (error) {
+      if (!deadline.signal.aborted) throw error;
+      // A closed connection is not a cancellation for the server: it is told so. A failure to
+      // tell it is not reported: the call has already failed with its own error.
+      if (options.cancellable) {
+        void this.post(
+          {
+            jsonrpc: '2.0',
+            method: 'notifications/cancelled',
+            params: {
+              requestId: exchange.id,
+              reason: deadline.timedOut() ? 'timeout' : 'cancelled by the user',
+            },
+          },
+          AbortSignal.timeout(SIDE_REQUEST_MS),
+          exchange.session,
+        )
+          .then((response) => discard(response.body))
+          .catch(() => undefined);
+      }
+      throw abortFailure(deadline.timedOut(), options.timeoutMs);
+    } finally {
+      deadline.dispose();
+    }
+  }
+
+  async notify(method: string, params: unknown): Promise<void> {
+    if (this.closed !== null) throw new McpRequestError('unavailable', this.closed);
+    const response = await this.post(
+      { jsonrpc: '2.0', method, ...(params === undefined ? {} : { params }) },
+      AbortSignal.timeout(SIDE_REQUEST_MS),
+      this.sessionId,
+    ).catch((error: unknown) => {
+      throw new McpRequestError(
+        'unavailable',
+        `${method} could not be sent: ${errorMessage(error)}`,
+      );
+    });
+    await discard(response.body);
+    if (!response.ok) {
+      throw new McpRequestError('http', `${method} was answered with HTTP ${response.status}`);
+    }
+  }
+
+  setProtocolVersion(version: string): void {
+    this.protocolVersion = version;
+  }
+
+  failure(): string | null {
+    return this.closed;
+  }
+
+  diagnostics(): string {
+    return '';
+  }
+
+  // Ends the server's session, without waiting long or trying again.
+  async close(): Promise<void> {
+    if (this.closed !== null) return;
+    this.closed = 'the server was closed';
+    const session = this.sessionId;
+    if (session === undefined) return;
+    let response: Response;
+    try {
+      response = await fetch(this.options.url, {
+        method: 'DELETE',
+        headers: this.headers({}, session),
+        redirect: 'error',
+        signal: AbortSignal.timeout(SIDE_REQUEST_MS),
+      });
+    } catch (error) {
+      throw new Error(`its session may still be open: ${errorMessage(error)}`);
+    }
+    await discard(response.body);
+    // 405: the server does not let clients end sessions; 404: it has ended this one already.
+    if (!response.ok && response.status !== 404 && response.status !== 405) {
+      throw new Error(`its session may still be open: the server answered HTTP ${response.status}`);
+    }
+  }
+
+  private headers(
+    extra: Record<string, string>,
+    session: string | undefined,
+  ): Record<string, string> {
+    return {
+      ...extra,
+      ...(this.options.token === undefined
+        ? {}
+        : { authorization: `Bearer ${this.options.token}` }),
+      ...(this.protocolVersion === undefined
+        ? {}
+        : { 'mcp-protocol-version': this.protocolVersion }),
+      ...(session === undefined ? {} : { 'mcp-session-id': session }),
+    };
+  }
+
+  private post(
+    message: Record<string, unknown>,
+    signal: AbortSignal,
+    session: string | undefined,
+  ): Promise<Response> {
+    return fetch(this.options.url, {
+      method: 'POST',
+      headers: this.headers(
+        {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        session,
+      ),
+      body: JSON.stringify(message),
+      redirect: 'error',
+      signal,
+    });
+  }
+
+  private async exchange(
+    exchange: Exchange,
+    method: string,
+    params: unknown,
+  ): Promise<McpResponse> {
+    const { id, signal, session } = exchange;
+    let response: Response;
+    try {
+      response = await this.post(
+        { jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) },
+        signal,
+        session,
+      );
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      const code = (error as { code?: unknown }).code;
+      const failure =
+        typeof code === 'string' && NOT_CONNECTED.has(code) ? 'unavailable' : 'result_lost';
+      throw new McpRequestError(failure, `the request failed: ${errorMessage(error)}`);
+    }
+    // The server ended the session and did not process the request. Another call may have opened
+    // a new session meanwhile, which this answer does not end.
+    if (response.status === 404 && session !== undefined) {
+      await discard(response.body);
+      if (this.sessionId === session) this.sessionId = undefined;
+      throw new McpRequestError('session_lost', 'the server ended its session');
+    }
+    if (!response.ok) {
+      const body = await errorBody(response);
+      throw new McpRequestError(
+        'http',
+        `the server answered HTTP ${response.status}${body === '' ? '' : `: ${shown(body)}`}`,
+      );
+    }
+    // A session is given in answer to the handshake, the one request sent without one.
+    const given = response.headers.get('mcp-session-id');
+    if (given !== null && session === undefined) {
+      if (!SESSION_ID.test(given)) {
+        await discard(response.body);
+        throw new McpRequestError(
+          'protocol',
+          'the server gave a session id that is not visible ASCII',
+        );
+      }
+      this.sessionId = given;
+    }
+    const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
+    const state: StreamState = { bytes: 0 };
+    if (type === 'application/json') {
+      const message = parseMessage(await readBody(response, MAX_RESPONSE_BYTES, state));
+      if (message.kind === 'invalid') throw new McpRequestError('protocol', message.problem);
+      if (message.kind !== 'response' || message.id !== id) {
+        throw new McpRequestError(
+          'protocol',
+          'the server answered with something other than the response',
+        );
+      }
+      return message.response;
+    }
+    if (type !== 'text/event-stream') {
+      await discard(response.body);
+      throw new McpRequestError(
+        'protocol',
+        `the server answered with content type ${shown(type ?? '')}`,
+      );
+    }
+    let stream: Response = response;
+    for (;;) {
+      const found = await this.readEvents(stream, exchange, state);
+      if (found !== null) return found;
+      if (state.lastEventId === undefined) {
+        throw new McpRequestError(
+          'result_lost',
+          'the server closed the stream before the response',
+        );
+      }
+      await pause(Math.max(MIN_RETRY_MS, state.retryMs ?? DEFAULT_RETRY_MS), signal);
+      stream = await this.resume(state.lastEventId, exchange);
+    }
+  }
+
+  // Opens the stream again from the last event received.
+  private async resume(lastEventId: string, exchange: Exchange): Promise<Response> {
+    let response: Response;
+    try {
+      response = await fetch(this.options.url, {
+        method: 'GET',
+        headers: this.headers(
+          { accept: 'text/event-stream', 'last-event-id': lastEventId },
+          exchange.session,
+        ),
+        redirect: 'error',
+        signal: exchange.signal,
+      });
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      throw new McpRequestError(
+        'result_lost',
+        `the stream could not be resumed: ${errorMessage(error)}`,
+      );
+    }
+    const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
+    if (!response.ok || type !== 'text/event-stream') {
+      await discard(response.body);
+      throw new McpRequestError(
+        'result_lost',
+        `the stream could not be resumed: the server answered HTTP ${response.status}`,
+      );
+    }
+    return response;
+  }
+
+  // Reads events until the response to the exchange's request, or the end of the stream, which
+  // gives null. Requests of the server are answered; its notifications are dropped.
+  private async readEvents(
+    response: Response,
+    exchange: Exchange,
+    state: StreamState,
+  ): Promise<McpResponse | null> {
+    if (response.body === null) return null;
+    const reader = response.body.getReader();
+    const lines: string[] = [];
+    let overflow = false;
+    const splitter = new LineSplitter(
+      MAX_MESSAGE_BYTES,
+      (line) => lines.push(line.endsWith('\r') ? line.slice(0, -1) : line),
+      () => {
+        overflow = true;
+      },
+    );
+    let data: string[] = [];
+    // The id of the event being read. It becomes the cursor of the stream only once the event is
+    // complete: a stream resumed after an event cut short would never send that event again.
+    let eventId = state.lastEventId;
+    try {
+      for (;;) {
+        let chunk: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          chunk = await reader.read();
+        } catch {
+          if (exchange.signal.aborted) throw exchange.signal.reason;
+          // A broken connection is resumed like a stream the server closed.
+          return null;
+        }
+        if (chunk.done) return null;
+        state.bytes += chunk.value.length;
+        if (state.bytes > MAX_RESPONSE_BYTES) {
+          throw new McpRequestError(
+            'too_large',
+            `the response is larger than ${MAX_RESPONSE_BYTES / 1024 / 1024} MiB`,
+          );
+        }
+        splitter.push(Buffer.from(chunk.value));
+        if (overflow)
+          throw new McpRequestError(
+            'too_large',
+            'the server sent an event line over the size limit',
+          );
+        for (const line of lines.splice(0)) {
+          if (line === '') {
+            if (eventId !== undefined) state.lastEventId = eventId;
+            const text = data.join('\n');
+            data = [];
+            if (text === '') continue;
+            const message = parseMessage(text);
+            if (message.kind === 'invalid') throw new McpRequestError('protocol', message.problem);
+            if (message.kind === 'request') {
+              // Not awaited, and a failure is not reported: the server decides what an
+              // unanswered request of its own means, and the call goes on either way.
+              void this.post(
+                replyTo(message.id, message.method),
+                AbortSignal.timeout(SIDE_REQUEST_MS),
+                exchange.session,
+              )
+                .then((reply) => discard(reply.body))
+                .catch(() => undefined);
+              continue;
+            }
+            if (message.kind === 'notification') continue;
+            if (message.id !== exchange.id) {
+              throw new McpRequestError(
+                'protocol',
+                'the server answered another request in this stream',
+              );
+            }
+            return message.response;
+          }
+          if (line.startsWith(':')) continue;
+          const colon = line.indexOf(':');
+          const field = colon === -1 ? line : line.slice(0, colon);
+          const value = colon === -1 ? '' : line.slice(colon + 1).replace(/^ /, '');
+          if (field === 'data') data.push(value);
+          else if (field === 'id' && !value.includes('\0')) eventId = value;
+          else if (field === 'retry' && /^\d+$/.test(value)) {
+            state.retryMs = Math.min(Number(value), MAX_RETRY_MS);
+          }
+        }
+      }
+    } finally {
+      await discard(reader);
+    }
+  }
+}

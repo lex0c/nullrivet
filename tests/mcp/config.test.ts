@@ -1,0 +1,245 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { chmodSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mcpSecrets, parseMcpConfig, readMcpConfig } from '../../src/mcp/config.ts';
+
+const HASH = 'a'.repeat(64);
+const PROGRAM = process.execPath;
+const ENV = { SERVER_TOKEN: 'token-value-1', DB_URL: 'postgres://ro@db/app' };
+const dirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const http = (extra: Record<string, unknown> = {}) => ({
+  url: 'https://mcp.example.com/mcp',
+  tools: { get_issue: { effect: 'read', sha256: HASH } },
+  ...extra,
+});
+
+const parse = (value: unknown, env: Record<string, string | undefined> = ENV) =>
+  parseMcpConfig(
+    typeof value === 'string' ? value : JSON.stringify(value),
+    env,
+    '/etc/mcp/file.json',
+  );
+
+const errorOf = (value: unknown, env?: Record<string, string | undefined>): string => {
+  const result = parse(value, env);
+  if (result.ok) throw new Error('the file was accepted');
+  return result.error;
+};
+
+describe('parseMcpConfig', () => {
+  test('reads servers of both transports in the order of the file', () => {
+    const result = parse({
+      servers: {
+        github: http({ tokenEnv: 'SERVER_TOKEN', timeout: '30s' }),
+        pg: {
+          command: [PROGRAM, '--readonly'],
+          env: { DATABASE_URL: 'DB_URL' },
+          tools: {
+            query: { effect: 'read', sha256: HASH },
+            drop: { effect: 'write', sha256: HASH, description: 'Drop a table.' },
+          },
+        },
+      },
+    });
+    if (!result.ok) throw new Error(result.error);
+    const [github, pg] = result.value.servers;
+    expect(result.value.directory).toBe('/etc/mcp');
+    expect(github).toMatchObject({
+      name: 'github',
+      timeoutMs: 30_000,
+      transport: { kind: 'http', token: { variable: 'SERVER_TOKEN', value: 'token-value-1' } },
+    });
+    expect(pg?.timeoutMs).toBe(60_000);
+    expect(pg?.transport).toEqual({
+      kind: 'stdio',
+      command: [PROGRAM, '--readonly'],
+      env: [
+        { name: 'DATABASE_URL', source: { variable: 'DB_URL', value: 'postgres://ro@db/app' } },
+      ],
+    });
+    expect(pg?.tools.map((tool) => tool.name)).toEqual(['query', 'drop']);
+    expect(pg?.tools[1]).toEqual({
+      name: 'drop',
+      effect: 'write',
+      sha256: HASH,
+      description: 'Drop a table.',
+    });
+    expect(mcpSecrets(result.value).map((secret) => secret.variable)).toEqual([
+      'SERVER_TOKEN',
+      'DB_URL',
+    ]);
+  });
+
+  test.each([
+    [{}, 'servers: is missing'],
+    [{ servers: {}, extra: 1 }, 'the file: unknown field "extra"'],
+    [{ servers: {} }, 'servers: must hold 1 to 8 entries'],
+    [{ servers: { Bad_Name: http() } }, 'servers.Bad_Name: a server name must be'],
+    [{ servers: { a: { tools: {} } } }, 'servers.a: must have either "url"'],
+    [{ servers: { a: http({ command: [PROGRAM] }) } }, 'servers.a: must have either "url"'],
+    [
+      { servers: { a: http({ url: 'http://mcp.example.com/' }) } },
+      'servers.a.url: must be an https:// URL',
+    ],
+    [
+      { servers: { a: http({ url: 'https://u:p@mcp.example.com/' }) } },
+      'must not hold a user or a password',
+    ],
+    [{ servers: { a: http({ url: 'https://mcp.example.com/#x' }) } }, 'must not hold a fragment'],
+    [{ servers: { a: http({ env: {} }) } }, 'servers.a.env: is given only with "command"'],
+    [
+      { servers: { a: http({ tokenEnv: 'MISSING' }) } },
+      'servers.a.tokenEnv: the variable MISSING is not set',
+    ],
+    [{ servers: { a: http({ tokenEnv: 'ANTHROPIC_API_KEY' }) } }, 'a variable of nullrivet itself'],
+    [{ servers: { a: http({ tokenEnv: 'NULLRIVET_MODEL' }) } }, 'a variable of nullrivet itself'],
+    [
+      { servers: { a: http({ timeout: '500ms' }) } },
+      'servers.a.timeout: must be a duration from 1s to 30m',
+    ],
+    [
+      { servers: { a: http({ timeout: '31m' }) } },
+      'servers.a.timeout: must be a duration from 1s to 30m',
+    ],
+    [{ servers: { a: http({ tools: {} }) } }, 'servers.a.tools: must hold 1 to 32 entries'],
+    [
+      { servers: { a: http({ tools: { 'get.issue': { effect: 'read', sha256: HASH } } }) } },
+      'only letters, digits',
+    ],
+    [
+      { servers: { a: http({ tools: { x: { effect: 'delete', sha256: HASH } } }) } },
+      'servers.a.tools.x.effect: must be read, write or exec',
+    ],
+    [
+      { servers: { a: http({ tools: { x: { effect: 'read' } } }) } },
+      'servers.a.tools.x.sha256: must be the SHA-256',
+    ],
+    [
+      { servers: { a: http({ tools: { x: { effect: 'read', sha256: HASH.toUpperCase() } } }) } },
+      'servers.a.tools.x.sha256',
+    ],
+    [
+      {
+        servers: { a: http({ tools: { x: { effect: 'read', sha256: HASH, description: 'a‮b' } } }) },
+      },
+      'must not hold control or format characters',
+    ],
+    [
+      { servers: { a: { command: ['relative/server'], tools: http().tools } } },
+      'servers.a.command[0]: must be an absolute path',
+    ],
+    [
+      { servers: { a: { command: ['/nonexistent/server'], tools: http().tools } } },
+      'servers.a.command[0]: cannot be resolved',
+    ],
+    [{ servers: { a: { command: ['/etc/hostname'], tools: http().tools } } }, 'is not executable'],
+    [
+      { servers: { a: { command: [PROGRAM], tokenEnv: 'SERVER_TOKEN', tools: http().tools } } },
+      'servers.a.tokenEnv: is given only with "url"',
+    ],
+    [
+      { servers: { a: { command: [PROGRAM], env: { X: 'PATH' }, tools: http().tools } } },
+      'servers.a.env.X: names PATH, which commands must keep and every stdio server is given',
+    ],
+    [
+      { servers: { a: http({ tokenEnv: 'HOME' }) } },
+      'servers.a.tokenEnv: names HOME, which commands must keep and every stdio server is given',
+    ],
+  ])('refuses %j', (value, message) => {
+    expect(errorOf(value)).toContain(message);
+  });
+
+  test('refuses a tool whose full name providers would not accept', () => {
+    const long = 'x'.repeat(50);
+    expect(
+      errorOf({
+        servers: {
+          'server-name-16ch': http({ tools: { [long]: { effect: 'read', sha256: HASH } } }),
+        },
+      }),
+    ).toContain(`mcp__server-name-16ch__${long} is longer than the 64 characters`);
+  });
+
+  test('refuses more than 64 tools in all', () => {
+    const tools = Object.fromEntries(
+      Array.from({ length: 32 }, (_, i) => [`t${i}`, { effect: 'read', sha256: HASH }]),
+    );
+    const servers = Object.fromEntries(['a', 'b', 'c'].map((name) => [name, http({ tools })]));
+    expect(errorOf({ servers })).toBe('servers: allow 96 tools, more than 64 in all');
+  });
+
+  test('refuses a key given twice and text that is not JSON', () => {
+    expect(errorOf('{"servers": {}, "servers": {}}')).toBe(
+      'the field "servers" appears twice in one object',
+    );
+    expect(errorOf('{servers')).toContain('not JSON');
+  });
+
+  test('a credential is never part of an error', () => {
+    const error = errorOf(
+      { servers: { a: http({ tokenEnv: 'SPACED' }) } },
+      { SPACED: 'secret with spaces' },
+    );
+    expect(error).toBe(
+      'servers.a.tokenEnv: the variable SPACED must hold printable characters only, without spaces',
+    );
+  });
+
+  test('a local server over http needs NO_PROXY when HTTP_PROXY would take it', () => {
+    const local = { servers: { a: http({ url: 'http://127.0.0.1:8080/mcp' }) } };
+    expect(parse(local).ok).toBe(true);
+    expect(errorOf(local, { HTTP_PROXY: 'http://proxy:3128' })).toContain(
+      'add 127.0.0.1 to NO_PROXY',
+    );
+    expect(parse(local, { HTTP_PROXY: 'http://proxy:3128', NO_PROXY: '127.0.0.1' }).ok).toBe(true);
+  });
+});
+
+describe('readMcpConfig', () => {
+  const write = (text: string, mode = 0o600): string => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-mcp-config-')));
+    dirs.push(dir);
+    const path = join(dir, 'mcp.json');
+    writeFileSync(path, text);
+    chmodSync(path, mode);
+    return path;
+  };
+  const valid = JSON.stringify({ servers: { a: http() } });
+
+  test('reads a file of the user and names its directory', async () => {
+    const path = write(valid);
+    const result = await readMcpConfig(path, ENV);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value.path).toBe(path);
+    expect(result.value.directory).toBe(join(path, '..'));
+  });
+
+  test('refuses a file others can write, a link and a directory', async () => {
+    const path = write(valid, 0o622);
+    expect(await readMcpConfig(path, ENV)).toEqual({
+      ok: false,
+      error: `the MCP file ${path} can be written by its group or by others`,
+    });
+    const link = join(path, '..', 'link.json');
+    chmodSync(path, 0o600);
+    symlinkSync(path, link);
+    const linked = await readMcpConfig(link, ENV);
+    expect(linked.ok ? '' : linked.error).toContain(`cannot read the MCP file ${link}`);
+    const directory = await readMcpConfig(join(path, '..'), ENV);
+    expect(directory.ok ? '' : directory.error).toContain('is not a regular file');
+  });
+
+  test('names the file in the error of its content', async () => {
+    const path = write('{"servers": 1}');
+    expect(await readMcpConfig(path, ENV)).toEqual({
+      ok: false,
+      error: `the MCP file ${path}: servers: must be an object`,
+    });
+  });
+});
