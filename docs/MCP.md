@@ -213,6 +213,17 @@ memory of both can be read through `ptrace` where the kernel's Yama setting allo
 files the tokens are kept in stay readable. The provider keys have the same limit without a
 sandbox. Give each server a token of its own, with the least scope its tools need.
 
+## Verified servers
+
+| Server | Transports | Revision | Models whose providers accepted its schemas |
+|---|---|---|---|
+| `@modelcontextprotocol/server-everything` 2.4.0, the protocol's reference server | stdio, Streamable HTTP | `2025-11-25` | Anthropic, OpenAI, OpenRouter (DeepSeek), xAI |
+
+Its input schemas declare `$schema` (JSON Schema 2020-12), and one carries a keyword of its own
+(`x-mcp-header`); the providers above accept them as they are. Text, images, embedded resources,
+resource links, structured content, progress and log notifications, and a `tools/list_changed` the
+client ignores were exercised on both transports.
+
 ## Not supported
 
 Sandboxes and unattended tasks (`--sandbox`, `--unattended`, the daemon); the protocol revision
