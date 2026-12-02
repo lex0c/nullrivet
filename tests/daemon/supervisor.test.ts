@@ -274,6 +274,19 @@ describe('Supervisor', () => {
     expect(h.supervisor.stats()).toMatchObject({ events: { deduplicated: 1 } });
   });
 
+  test('keeps the key a graver repeat holds when the session of an earlier event fails', async () => {
+    const h = harness(config([rule({ dedupSeconds: 3_600 })]));
+    h.supervisor.event(line({ key: 'a', severity: 'low' }));
+    // Taken while the first session runs, since it is graver.
+    h.supervisor.event(line({ key: 'a', severity: 'critical' }));
+    h.started[0]?.end(0, 'incomplete', undefined, { exit: 1, reason: 'error' });
+    await h.settle();
+    expect(h.started).toHaveLength(2);
+    h.supervisor.event(line({ key: 'a', severity: 'critical' }));
+    expect(h.started).toHaveLength(2);
+    expect(h.supervisor.stats()).toMatchObject({ events: { deduplicated: 1 } });
+  });
+
   test("holds the batches that wait for a rule's window to its share, not the other rules' places", async () => {
     const window = {
       path: '/e.json',

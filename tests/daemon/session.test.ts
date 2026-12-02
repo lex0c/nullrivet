@@ -99,7 +99,12 @@ describe('the arguments and the environment of a task', () => {
           preset: 'offensive',
           effort: 'high',
           maxSteps: 30,
-          engagement: { path: '/lab.json', from: new Date(0), until: new Date(1), sha256: '' },
+          engagement: {
+            path: '/lab.json',
+            from: new Date(0),
+            until: new Date(1),
+            sha256: 'e'.repeat(64),
+          },
           vm: true,
           objective: '--permission auto',
         }),
@@ -122,6 +127,8 @@ describe('the arguments and the environment of a task', () => {
       '50000',
       '--engagement',
       '/lab.json',
+      '--engagement-sha256',
+      'e'.repeat(64),
       '--vm',
       // The project's AGENTS.md is read only by a rule that trusts it.
       '--no-agents',

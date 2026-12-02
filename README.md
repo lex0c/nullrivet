@@ -103,6 +103,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `-p, --permission <mode>` | `auto` (default) or `readonly`. |
 | `--sandbox <profile>` | Run the tools in a sandbox. Linux with Bubblewrap installed in a system directory; the profile is `inspect` (Bubblewrap 0.8 or later), `workspace` or `security` (0.10 or later). See [Sandbox](#sandbox). |
 | `--engagement <file>` | With `--sandbox security`, which requires it: the engagement file, which sets what the sandbox may reach and when. |
+| `--engagement-sha256 <hash>` | With `--engagement`: the SHA-256 the file must have; a file whose bytes, as they are read, have another is refused. |
 | `--vm` | With `--sandbox security`: run the commands in a virtual machine with a kernel of its own, inside the same sandbox. Linux x86-64 with KVM, QEMU, and a kernel the user can read. |
 | `--vm-kernel <file>` | With `--vm`: the guest's kernel, whose modules must be installed; the host's own otherwise. |
 | `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |

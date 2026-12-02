@@ -59,6 +59,8 @@ export interface StartedSandbox {
 // The engagement of a security sandbox, and where it says what happens to its window and network.
 export interface StartEngagement {
   path: string;
+  // The SHA-256 the file must have: a file changed since the caller checked it is refused.
+  sha256?: string;
   // The engagement must have a window, as an unattended task's must.
   requireWindow?: boolean;
   notice: SecurityNotice;
@@ -117,6 +119,7 @@ export const startSandbox = async (
       launch: options,
       env,
       engagementPath: engagement.path,
+      ...(engagement.sha256 === undefined ? {} : { engagementSha256: engagement.sha256 }),
       ...(engagement.requireWindow === true ? { requireWindow: true } : {}),
       notice: engagement.notice,
       ...(engagement.onEvidence === undefined ? {} : { onEvidence: engagement.onEvidence }),

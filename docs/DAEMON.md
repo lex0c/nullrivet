@@ -227,7 +227,9 @@ process of the same user that changes them meanwhile, which could read those fil
 
 An offensive rule's engagement file is read when the daemon starts, and its hash kept. The task
 reads the file itself, so before each session the daemon reads it again: a file changed since does
-not start the session (`unsafe`), since its scope and window would not be the ones checked. A new
+not start the session (`unsafe`), since its scope and window would not be the ones checked. The
+task is given the hash with `--engagement-sha256` and refuses a file whose bytes, as it reads them,
+have another, so the file cannot change between the daemon's check and the task's reading. A new
 engagement is taken by restarting the daemon. Each time, the file is opened without following a
 link, and must be a regular file of the user, not writable by its group or others, with one link.
 A rule's MCP file is kept the same way, and must be outside the directory each rule's sandbox
@@ -342,7 +344,8 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   at most, each rule its share, the oldest leaving first, since keys come from events an attacker
   can multiply; the keys past their time are removed once a second, the oldest first. An event is
   remembered only once it is taken: one dropped for lack of room holds no repeat back, and the keys
-  of a batch dropped from the queue, or of one whose session failed, are forgotten.
+  of a batch dropped from the queue, or of one whose session failed, are forgotten, each unless a
+  repeat of it was taken since, graver or once its time had passed, whose own session decides.
 - **Batches.** A rule gathers its events until `batch.events` of them, `batch.bytes` of their lines,
   or `batch.seconds` after the first. A batch is given to its task as one line per event, reduced
   to `batch.bytes` with its first and last lines kept and a marker of what was left out. Its floor

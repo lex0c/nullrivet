@@ -234,6 +234,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
             // Relative to where nullrivet was started, like any other path given on the command
             // line.
             path: resolve(io.cwd, config.engagement),
+            ...(config.engagementSha256 === undefined ? {} : { sha256: config.engagementSha256 }),
             ...(config.unattended === undefined ? {} : { requireWindow: true }),
             notice: (level, text, code) => tellSecurity(level, text, code),
             onEvidence: (fact) => sink.evidence(fact),

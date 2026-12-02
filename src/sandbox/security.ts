@@ -121,6 +121,9 @@ export interface SecurityOptions {
   launch: LaunchOptions;
   env: Record<string, string | undefined>;
   engagementPath: string;
+  // The SHA-256 the engagement file must have, checked on the bytes read: a caller that validated
+  // the file, as the daemon does, gives it, and a file changed since is refused.
+  engagementSha256?: string;
   // The engagement must have a window: a task nobody watches is authorized only within one.
   requireWindow?: boolean;
   // Told what happens to the window and the network, for the operator and the model.
@@ -376,6 +379,14 @@ export class SecuritySession implements EngagementWindow {
     const read = await readEngagement(options.engagementPath);
     if (!read.ok) return { error: read.error };
     const engagement = read.value;
+    if (options.engagementSha256 !== undefined) {
+      const actual = sha256(engagement.source?.bytes ?? Buffer.alloc(0));
+      if (actual !== options.engagementSha256) {
+        return {
+          error: `the engagement file ${options.engagementPath} has sha256 ${actual}, not the expected ${options.engagementSha256}`,
+        };
+      }
+    }
     if (options.requireWindow === true && engagement.window === undefined) {
       return {
         error:

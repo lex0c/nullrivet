@@ -639,6 +639,16 @@ describe.if(linux && runs)('a sandbox of the security profile', () => {
     expect('error' in ended ? ended.error : 'started').toBe(
       'the engagement window ended at 2020-01-02T00:00:00.000Z',
     );
+    // A file other than the one its caller checked.
+    const pinnedPath = engagementFile({ scope: {} });
+    const pinned = await SecuritySession.start({
+      ...common,
+      engagementPath: pinnedPath,
+      engagementSha256: 'f'.repeat(64),
+    });
+    expect('error' in pinned ? pinned.error : 'started').toBe(
+      `the engagement file ${pinnedPath} has sha256 ${sha256(readFileSync(pinnedPath))}, not the expected ${'f'.repeat(64)}`,
+    );
     const interrupted = new AbortController();
     interrupted.abort();
     const givenUp = await SecuritySession.start({

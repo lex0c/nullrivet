@@ -138,7 +138,15 @@ export const sessionArgs = (rule: DaemonRule): string[] => [
   `${Math.ceil(rule.timeoutMs / 1000)}s`,
   '--max-tokens',
   String(rule.maxTokens),
-  ...(rule.engagement === undefined ? [] : ['--engagement', rule.engagement.path]),
+  ...(rule.engagement === undefined
+    ? []
+    : [
+        '--engagement',
+        rule.engagement.path,
+        // The task refuses a file other than the one the daemon checked, changed since.
+        '--engagement-sha256',
+        rule.engagement.sha256,
+      ]),
   ...(rule.mcp === undefined
     ? []
     : [

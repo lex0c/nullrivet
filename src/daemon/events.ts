@@ -111,6 +111,10 @@ export class RuleBatcher {
   // when it holds repeats back. Every key is held dedupSeconds from when it was taken, so the
   // order is also the order they expire in.
   private readonly seen = new Map<string, { rank: number; until: number }>();
+  // The entry each taken event set. A key is forgotten for an event only while that entry still
+  // holds it: a graver repeat, or a repeat taken after the time had passed, has set another since,
+  // whose own session decides it.
+  private readonly setBy = new WeakMap<Envelope, { rank: number; until: number }>();
 
   constructor(
     readonly rule: DaemonRule,
@@ -148,7 +152,9 @@ export class RuleBatcher {
         : this.rankOf(event);
     // Deleted first, so the key moves to the end of the order the oldest leave by.
     this.seen.delete(id);
-    this.seen.set(id, { rank, until: now + this.rule.dedupSeconds * 1000 });
+    const entry = { rank, until: now + this.rule.dedupSeconds * 1000 };
+    this.seen.set(id, entry);
+    this.setBy.set(event, entry);
     if (this.seen.size > this.maxKeys) {
       const oldest = this.seen.keys().next().value;
       if (oldest !== undefined) this.seen.delete(oldest);
@@ -169,7 +175,9 @@ export class RuleBatcher {
   // seen through.
   forget(events: readonly Envelope[]): void {
     for (const event of events) {
-      if (event.key !== undefined) this.seen.delete(`${event.source}\0${event.key}`);
+      const id = this.idOf(event);
+      const entry = this.setBy.get(event);
+      if (id !== null && entry !== undefined && this.seen.get(id) === entry) this.seen.delete(id);
     }
   }
 

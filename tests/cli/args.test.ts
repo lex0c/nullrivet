@@ -355,6 +355,18 @@ describe('--mcp', () => {
     );
   });
 
+  test('takes the hash the engagement file must have, which needs the file', () => {
+    const hash = 'a'.repeat(64);
+    const given = ['--sandbox', 'security', '--engagement', 'e.json'];
+    expect(run([...given, '--engagement-sha256', hash, 'go']).engagementSha256).toBe(hash);
+    expect(() => run(['--engagement-sha256', hash, 'go'])).toThrow(
+      '--engagement-sha256 needs --engagement <file>, whose hash it gives',
+    );
+    expect(() => run([...given, '--engagement-sha256', 'ABC', 'go'])).toThrow(
+      '--engagement-sha256 must be 64 lower-case hexadecimal characters',
+    );
+  });
+
   test('limits an unattended task to 50 calls unless told otherwise', () => {
     expect(run(['--mcp', 's.json', '--unattended', 'monitor', 'go']).maxMcpCalls).toBe(50);
     expect(
