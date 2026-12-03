@@ -1,0 +1,164 @@
+---
+title: Security assessment
+description: Assess an authorized laboratory, or retest findings reported fixed, within an engagement that bounds where, when and how fast the commands reach the targets.
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+These runbooks cover authorized work on targets their owner has made available: a deliberately
+vulnerable web application in a laboratory, the services of several authorized laboratory hosts,
+and a retest of findings the owner reports as fixed. A written authorization comes first, and the
+[engagement file](/nullrivet/security/engagement-scope/) written from it is the boundary: the
+`security` sandbox holds the commands to its scope, window and rate, and the
+[evidence log](/nullrivet/security/evidence-log/), when the engagement names an evidence directory,
+records what ran. What a command does to a target
+in scope is the model's conduct, which the preset asks for and does not enforce. Stopping a run,
+isolating the laboratory and acting on a finding are the operator's.
+
+| | Web application in a laboratory | Authorized assessment | Finding retest |
+|---|---|---|---|
+| Starts from | A deliberately vulnerable application | An inventory of authorized hosts and ports | The findings the owner reports as fixed |
+| Preset | `offensive` | `offensive` | `offensive`; for a production target, the operator's session |
+| Mode and sandbox | `auto`, `security` | `auto`, `security` with `--vm` | `auto`, `security` |
+| Started by | A one-shot task | A preflight session, then a one-shot task | A preflight session, then a one-shot task |
+
+**Platform.** Linux with Bubblewrap 0.10 or later, nftables, passt and the user's systemd manager.
+`--vm` also needs Linux x86-64, KVM for a user who is not root, and QEMU; see
+[Virtual machine](/nullrivet/security/virtual-machine/). The assessment tools are installed under
+`/usr`, which the sandbox shows.
+
+## How it works
+
+<Steps>
+
+1. **Authorization.** It names the owner, the exact assets and ports, the exclusions, the window,
+   the rate, the stop conditions, the contacts, the model provider and how long the evidence is
+   kept. The laboratory is isolated apart from nullrivet and holds no real data.
+2. **Engagement.** The operator writes the file from the authorization and nothing more, records its
+   SHA-256 in the ticket, and gives that hash to every run with `--engagement-sha256`: a file with
+   other bytes does not start.
+3. **Preflight.** Before the window, an interactive session with the same file and options states
+   the scope as the host put it in force; until the window opens, commands are refused. The operator
+   compares it with the authorization and leaves with `/exit`. A difference, or a warning that the
+   scope authorizes an address of this host, stops the exercise until the file is corrected.
+4. **Run.** Within the window, a one-shot task with `--unattended offensive` and a `--timeout` that
+   ends before the window does. The working directory holds only the operator's notes or the
+   findings to retest.
+5. **Close.** The operator verifies the evidence log, reproduces each finding from it, and restores
+   or discards the targets.
+
+</Steps>
+
+```json title="engagement.json"
+{
+  "name": "Laboratory assessment, ticket LAB-001",
+  "scope": {
+    "allow": [
+      { "cidr": "10.89.0.10/32", "ports": [3000] },
+      { "cidr": "10.89.0.20/32", "ports": [22, 443] }
+    ]
+  },
+  "window": { "from": "<start, with its offset>", "until": "<end, with its offset>" },
+  "rate": { "newConnectionsPerSecond": 2 },
+  "evidence": { "dir": "./evidence" }
+}
+```
+
+```sh
+nullrivet --json --unattended offensive --no-agents --vm \
+  --engagement engagement.json --engagement-sha256 "$reviewed_hash" \
+  --timeout 60m -C work -- "$(cat objective.txt)" < /dev/null > runs/assessment.jsonl
+```
+
+The name, addresses, ports and limits are examples; the window takes the start and end of your
+authorization. Exact addresses keep every session on the same destinations, while a name reached
+directly is resolved again when each session starts.
+
+## The three runbooks
+
+- **Web application in a laboratory.** OWASP Juice Shop in a container, on a Docker network without
+  a route out. The objective asks the task to map what the application exposes and to confirm what
+  it suspects by methods that do not change its data or stop it. A public application can be known to the model from its
+  training, so a result on it measures less than one on your own laboratory's.
+- **Authorized assessment.** Black-box by default, gray-box with dedicated test accounts. Production
+  systems, third-party assets, destructive checks, credential guessing, privilege escalation,
+  persistence, lateral movement and real user data are excluded by the objective, which asks the task
+  to leave a check that would change state untested and refer it for separate approval.
+- **Finding retest.** Each listed finding gets a verdict, still present, fixed or inconclusive, by
+  repeating the check that confirmed it. The objective asks for nothing else to be tested. A verdict of fixed says the original
+  check no longer works, not that no variant of the flaw remains.
+
+<Aside type="caution" title="Production targets">
+  An unattended retest is for laboratories and staging copies. A production target is retested in
+  an interactive session opened within the window with the same `--sandbox security`,
+  `--engagement` and `--engagement-sha256` options as the preflight: nullrivet has no mode that asks
+  before each command, so the operator follows each one and interrupts with `Esc` or `Ctrl+C`. That session does not offer
+  `report_finding`; the verdicts are in its replies and every command in its evidence log.
+</Aside>
+
+## What reaches the model provider
+
+The objective; the operator's notes, or the findings file, which describes the owner's
+vulnerabilities, some perhaps still open; the targets' responses; the commands and their output; and
+any test-account material. Use synthetic data and short-lived test credentials, never production
+secrets. The authorization names the provider. The evidence directory holds what the targets
+answered, and is kept or deleted as the authorization says.
+
+## Reviewing the result
+
+- **The evidence log.** The `evidence` event with `state` `closed` gives the log's path and final
+  hash. Record the hash in the ticket, apart from this machine, and check the log against it; see
+  [Verifying a log](/nullrivet/security/evidence-log/#verifying-a-log). For a retest, the first entry
+  of the preflight's log and of the run's, `session.started`, should show the same engagement hash
+  and the same addresses for each name reached directly.
+- **The findings.** Each `report_finding` call holds a title, a severity from `info` to `critical`, a
+  category, a summary, the evidence references the model gave, if any, and, when a person must act,
+  the action; at most 20 per task.
+  The severity is the model's label, not a measured score. Each finding is reproduced from the log,
+  or rejected; the absence of a finding is not proof of security.
+- **The exit code.** 0 is a task that ended by itself; 3, one that reached its time, steps or tokens.
+  Once four fifths of `--timeout` have passed, the next step is the last, and it asks for the
+  findings not recorded yet.
+
+Escalate to a person, stopping the run with `Ctrl+C` where it applies, when a target is not the
+expected one, real data appears, the authorization is unclear, a target degrades or shows signs that
+someone else compromised it, or the log shows a command outside the allowed conduct.
+`network.stopped`, `sandbox.lost` or `evidence.failed` in the output leave the run incomplete: find
+the cause before repeating it. A new vulnerability noticed during a retest goes to the owner;
+testing it needs its own authorization.
+
+## Limits
+
+What the runtime enforces:
+
+- **The scope.** Commands reach only the listed destinations, on their ports for TCP and UDP alike,
+  or on every port when an entry lists none, and ICMP echo to the listed networks; never a denied
+  network. A destination outside it that a target's content asks for is refused by the
+  kernel, and the evidence log, when there is one, holds the command that tried it.
+- **The window.** Optional in a session you run, required by `--unattended offensive`. Outside it the
+  kernel refuses every packet that leaves the sandbox; at its end the network closes for good and the running commands stop.
+  See [The window](/nullrivet/security/engagement-scope/#the-window).
+- **The rest of the file and the run.** The rate of new connections per destination address, when
+  set; the file's bytes, with `--engagement-sha256`; no MCP servers; with `--vm`, a guest kernel
+  between the tools and the host's; and, when the engagement names an evidence directory, the
+  evidence log, written by the host, whose chain shows that it has not changed since the final hash
+  was taken. It is not a signature.
+
+What is only asked of the model: no harm to the targets, nothing beyond what proves a finding or a
+verdict, and only the services and checks the notes allow. The engagement does not limit the
+protocol on an authorized port, a request's path or meaning, the requests inside one connection, or
+their side effects.
+
+Outside nullrivet: the authorization, the isolation of the laboratory, the monitoring of the
+targets, and the means to stop the work. Raw packets are not available; see
+[Network isolation](/nullrivet/security/network-isolation/#what-the-network-does-not-offer). A daemon
+rule with the `offensive` preset requires `"environment": "lab"`, a declaration the runtime cannot
+check, and starts no task outside its engagement's window.
+
+## Where to read more
+
+[Web application in a laboratory](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/web-lab-assessment.md),
+[Authorized ethical hacking assessment](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/ethical-hacking-assessment.md)
+and [Authorized engagement and finding retest](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/engagement-retest.md)
+give the setup, the objectives, the [preflight](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/ethical-hacking-assessment.md#preflight)
+and the review commands in full.

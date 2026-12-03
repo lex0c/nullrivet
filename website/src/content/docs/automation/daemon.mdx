@@ -1,0 +1,245 @@
+---
+title: Daemon
+description: Run unattended tasks for incoming events and on intervals, within a concurrency, a queue and an hourly budget, with a record of every session.
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+`nullrivet --daemon <config.json>` runs [unattended tasks](/nullrivet/automation/unattended-tasks/)
+for events it reads on stdin or on a Unix socket, and for rules that run at an interval. Each
+session is a `nullrivet --unattended` process of its own, with its own sandbox, conversation and
+evidence log; nothing passes from one session to the next. The daemon takes the events, gathers
+them into batches, decides when a task may start, records what each one did and sends
+[notifications](/nullrivet/automation/notifications/).
+
+It is meant for events that are few and worth a model's attention, such as the alerts of a SIEM or
+an IDS, not for raw logs: every session starts a sandbox and makes at least one model request, and
+the events it is given are sent to the provider. Filtering belongs to the tools that produce the
+events.
+
+The daemon runs on Linux only and refuses to run as root, since the sandboxes need an
+unprivileged user.
+
+## From an event to a finding
+
+<Steps>
+
+1. A program, the shim, writes one event per line on the daemon's stdin or socket. It decides the
+   event's `source`, an optional `key` and an optional `severity`.
+2. The daemon routes the event to the rules that take its `source`, drops repeats of the same key
+   within `dedupSeconds`, and gathers the rest into a batch.
+3. A closed batch waits in the queue until the concurrency and the hourly budget allow its session.
+4. The session runs `nullrivet --json --unattended <preset>` with the rule's objective as the task
+   and the batch on stdin, as data.
+5. When it ends, the daemon writes a record of the session, with its findings, and notifies the
+   channels whose routes take them.
+
+</Steps>
+
+## Usage
+
+```bash
+nullrivet --daemon daemon.json --check                 # validate the configuration and exit
+nullrivet --daemon daemon.json --test-notifications    # send one test message to each channel
+journalctl -u ssh -f -o json \
+  | jq -c --unbuffered '{source: "sshd", key: ._PID, data: .MESSAGE}' \
+  | nullrivet --daemon daemon.json
+```
+
+`--daemon` must be the first argument. A program between the source and the daemon must not hold
+its output back: `jq` without `--unbuffered` writes to a pipe in blocks, and a few events an hour
+would wait in its buffer.
+
+| Code | Meaning |
+|---|---|
+| `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
+| `1` | The socket or the records failed, or sessions had to be killed. With `--test-notifications`, a channel did not take its message. |
+| `2` | Invalid usage or configuration, a system other than Linux, or no input at all. |
+
+## Events
+
+```json
+{"source":"sshd","key":"203.0.113.77","severity":"high","data":"Failed password for root from 203.0.113.77"}
+```
+
+| Field | Use |
+|---|---|
+| `source` | Required. Which rules take the event. |
+| `key` | Deduplication: repeats of a source and key within `dedupSeconds` are dropped, unless graver. |
+| `severity` | `info` to `critical`: the floor of the findings' severity. |
+| `data` | Required. Any JSON value: the material, given to the task as data. |
+
+`source`, `key` and `severity` come from the shim and are trusted for routing, deduplication and
+the severity floor; they never become instructions. `data` may have been written by anyone,
+including whoever caused the event. An event holds at most 256 KiB; a line that is not a valid
+event is dropped and counted. Integrations with Wazuh, Suricata, the journal or a repository are
+shims that write these lines, outside the daemon.
+
+stdin is an input unless it is a terminal or `/dev/null`. With `socket`, the daemon also listens on
+a Unix socket, with mode 0600 in a directory only you can enter, that several shims may write to,
+up to 64 connections at once. A daemon run as a systemd unit reads its events there.
+
+## Configuration
+
+The configuration is JSON, validated whole before anything starts; an error names the item, as
+`rules[2].batch.seconds: must be an integer from 1 to 3600`. Relative paths are resolved against
+the file's directory.
+
+```json title="daemon.json"
+{
+  "concurrency": 2,
+  "budget": { "sessionsPerHour": 30, "tokensPerHour": 2000000 },
+  "output": "./records.jsonl",
+  "socket": "/run/user/1000/nullrivet/daemon.sock",
+  "rules": [
+    {
+      "id": "ssh-alerts",
+      "source": "sshd",
+      "preset": "monitor",
+      "cwd": "/srv/app",
+      "model": "anthropic/claude-sonnet-5-5",
+      "objective": "Classify the authentication events in the input and record what needs attention.",
+      "batch": { "events": 50, "seconds": 60 },
+      "dedupSeconds": 600,
+      "timeout": "10m",
+      "maxTokens": 200000,
+      "maxSeverity": "high"
+    },
+    {
+      "id": "deps-audit",
+      "every": "24h",
+      "preset": "monitor",
+      "cwd": "/srv/app",
+      "model": "anthropic/claude-sonnet-5-5",
+      "objective": "Check the project's dependencies against the advisories in its lock files and record what needs an update.",
+      "maxTokens": 200000
+    }
+  ]
+}
+```
+
+The paths, the model and the user id in the socket's path are examples; replace them with your own.
+
+| Field | Meaning |
+|---|---|
+| `concurrency` | Sessions running at once, 1 to 16; 1 by default. |
+| `queue` | Batches waiting to start, 256 by default, shared among the rules. |
+| `budget` | Required: `sessionsPerHour` and `tokensPerHour`, and optionally `mcpCallsPerHour`. |
+| `output` | A file the records are appended to, besides stdout. |
+| `socket` | A Unix socket events are read on, besides stdin. |
+| `rules[].id` | Required. A unique name: lower-case letters, digits and hyphens. |
+| `rules[].source` or `rules[].every` | The events the rule takes, or the interval it runs at without events, `1m` at least. |
+| `rules[].preset` | `monitor`, `defensive` or `offensive`. A rule has no field for the mode or the sandbox. |
+| `rules[].objective` | The task. Without it, the events would become the task, so it is never empty. |
+| `rules[].cwd`, `rules[].model`, `rules[].effort` | Where the tasks run, and their model. |
+| `rules[].batch` | How events are gathered: `events`, `seconds` and `bytes`. By default, one event per session. |
+| `rules[].dedupSeconds` | How long a key holds repeats back; 0 by default, no deduplication. |
+| `rules[].timeout`, `rules[].maxSteps`, `rules[].maxTokens` | The limits of each session; `maxTokens` is required, the timeout 30 minutes by default. |
+| `rules[].maxSeverity` | The highest severity the rule's findings are routed as, unless the shim's floor is higher. |
+| `rules[].agentsMd` | `true` to give the tasks the project's `AGENTS.md`; off by default. |
+| `rules[].mcp` | With `monitor` or `defensive`: an MCP file and the calls a session may make. |
+| `rules[].engagement`, `rules[].environment`, `rules[].vm` | With `offensive` only, which requires an engagement with a `window` and `"environment": "lab"`. |
+| `notifications` | Channels and routes; see [Notifications](/nullrivet/automation/notifications/). |
+
+The full list of fields and their ranges is in
+[DAEMON.md](https://github.com/lex0c/nullrivet/blob/main/docs/DAEMON.md#configuration).
+
+## What keeps a session bounded
+
+- **The preset** fixes the mode and the sandbox, and the task's command line refuses anything that
+  would weaken it.
+- **The environment** of a task holds the credential and the `NULLRIVET_<FAMILY>_*` settings of its
+  own model family, the credentials of its rule's MCP file, the proxy variables and a few system
+  variables; no other provider's key and none of the daemon's settings.
+- **`AGENTS.md`** is not read unless the rule sets `agentsMd`, since a repository that takes outside
+  contributions could place instructions there.
+- **The daemon's files are out of reach.** The configuration, the records, the socket's directory,
+  the evidence directories and the MCP files must be outside every directory a rule's sandbox
+  exposes, checked when the configuration is read and again before each session.
+- **An engagement or MCP file cannot change** between the daemon's check and the task's reading: the
+  task is given its hash and refuses other bytes.
+- **A deadline** of the rule's timeout plus 2 minutes holds the whole process, the sandbox's start
+  and close included.
+
+<Aside type="caution" title="The working directory reaches the provider">
+  A sandbox exposes the project around a rule's `cwd`: the nearest directory above it that holds a
+  `.git`, or `cwd` itself. Whatever the tasks read there is sent to the model provider and can
+  appear in a finding. Do not point a rule at a directory that holds secrets, such as a production
+  `.env`.
+</Aside>
+
+## Batches, queue and budget
+
+- **Batches.** A rule gathers its events until `batch.events` of them, `batch.bytes` of their lines,
+  or `batch.seconds` after the first. A batch over `batch.bytes` keeps its first and last lines.
+- **Queue.** Sessions start `concurrency` at a time, the batch with the gravest severity first. Each
+  rule holds at most its share of the queue, so a flooded rule does not take the places of the
+  others; a batch that finds no place replaces a less grave one of its rule, or is dropped and
+  counted.
+- **Hourly budget.** A session reserves its rule's `maxTokens` and one session against the last
+  hour's budget, and its MCP calls with `mcpCallsPerHour`, and starts only when they fit; when it
+  ends, the reservation is settled at what it spent, or kept whole when its usage could not be
+  fully counted. When the budget holds sessions back, a `budget.exceeded` record says so once. The budget
+  lives in memory, and a restart starts it again.
+- **Periodic rules.** A rule with `every` runs its objective alone, the first time after its interval
+  or an hour, whichever is shorter. A run due while the previous one still waits or runs is skipped
+  and counted.
+- **Engagement windows.** A batch of an `offensive` rule waits for its window to open; once it has
+  ended, no session of the rule starts, and a `scope.expired` record says so.
+
+## Records
+
+Each record is one NDJSON line with `v: 1`, on stdout and, with `output`, appended to its file.
+
+| `type` | When |
+|---|---|
+| `daemon.started`, `daemon.stopping` | The daemon starts, or begins to stop, with the reason. |
+| `session` | A session ended: its rule, preset, events, exit code and end, tokens, findings, the model's last report, MCP calls and the evidence log, verified. |
+| `budget.exceeded`, `scope.expired` | The budget held a session back, or an `offensive` rule's window ended. |
+| `input.closed` | An input ended. |
+| `events.dropped` | Once a minute, the events dropped and why. |
+| `notification.failed` | A notification that was not sent. |
+| `stats` | Every 15 minutes and at the end: events, sessions, findings, budget and notifications. |
+
+In a `session` record, each finding carries `modelSeverity`, the model's, `sourceSeverity`, the
+shim's floor, and `severity`, the higher of the two: an event cannot talk the model into lowering an
+alert below what the shim said. The `report` is the model's text, not a fact of the runtime. A
+failure to write a record stops the daemon, which does not go on without its records.
+
+## Stopping
+
+The first `SIGINT`, `SIGTERM` or `SIGHUP` drains: the daemon stops reading events, drops and counts
+the batches not yet started, cancels the running sessions so that they close their sandboxes and evidence logs, waits up to 60 seconds for
+them, and exits with 0. Sessions still running then are killed, and the daemon exits with 1. A
+second signal kills every session at once.
+
+## As a systemd unit
+
+[`docs/systemd/`](https://github.com/lex0c/nullrivet/tree/main/docs/systemd) holds a unit of your
+user's service manager and a unit its `OnFailure=` starts to report a failure.
+
+```bash
+mkdir -p ~/.config/systemd/user ~/.config/nullrivet
+cp docs/systemd/nullrivet-daemon.service docs/systemd/nullrivet-daemon-failed.service ~/.config/systemd/user/
+# daemon.json, daemon.env (the keys and credentials) and failed.curl, each with mode 0600
+systemctl --user daemon-reload
+systemctl --user enable --now nullrivet-daemon
+loginctl enable-linger "$USER"
+```
+
+- The unit reads `~/.config/nullrivet/daemon.json`, with its keys and credentials in
+  `~/.config/nullrivet/daemon.env`, which must exist, empty if nothing goes in it.
+- A unit's stdin is `/dev/null`, so the daemon reads its events on its socket and runs its periodic
+  rules.
+- It is restarted after a failure, and starts at most three times an hour, since each start begins
+  the hourly budget again. An invalid configuration is not restarted.
+- `systemctl --user stop nullrivet-daemon` drains the sessions. `loginctl enable-linger` keeps your
+  service manager running when you are not logged in.
+- The daemon rotates nothing: its records file grows until you rotate it.
+
+## Where to read more
+
+[DAEMON.md](https://github.com/lex0c/nullrivet/blob/main/docs/DAEMON.md) holds the threat model,
+every field and record, and the rules of deduplication, queue and budget. The
+[use cases](/nullrivet/use-cases/alert-triage/) show the daemon in alert triage and host
+monitoring.

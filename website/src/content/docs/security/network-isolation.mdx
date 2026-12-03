@@ -37,8 +37,8 @@ The commands reach only the destinations of the
 
 - **The ruleset** is installed in the kernel, in the sandbox's network namespace, before the worker
   starts. It drops everything by default, matches every packet, not only the first of a connection,
-  against the authorized destinations with their ports and protocols, and rejects what is out of
-  scope at once, so a tool reports the refusal instead of waiting. IPv4 and IPv6 share the same
+  against the authorized destinations with their TCP and UDP ports, allows ICMP echo to the
+  authorized networks, and rejects what is out of scope at once, so a tool reports the refusal instead of waiting. IPv4 and IPv6 share the same
   policy.
 - **The window,** when the file sets one, is part of the ruleset: outside it, the kernel refuses every packet that leaves the
   sandbox, and at its end

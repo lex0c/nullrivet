@@ -1,0 +1,134 @@
+---
+title: Infrastructure troubleshooting
+description: Find the cause of an operational problem from reviewed observations of the host and its dependencies, without changing them.
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+An investigation starts from a symptom: HTTP 502 responses, latency, a saturated resource, a service
+that restarts, a DNS or TLS failure, a regression after a deployment. The operator collects bounded
+observations on the real systems, reviews them, and gives them to nullrivet, which builds a
+timeline, compares competing hypotheses, and recommends an ordered remediation with the checks that
+show recovery. In the `inspect` sandbox it cannot restart services, stop processes, change
+configurations or apply a fix: the operator decides and acts. When the material does not establish a cause, the report says what is
+missing.
+
+| Setting | Value |
+|---|---|
+| Preset | `defensive` for a one-shot task; `monitor` for a daemon rule; none for an interactive session |
+| Execution mode | `auto`: every tool, with writes reaching only the sandbox's temporary directories; `readonly` with `monitor` |
+| Sandbox | `inspect`: the case directory read-only, no network for commands |
+| Started by | An interactive session, a one-shot task with `--unattended defensive`, or the daemon |
+| Platform | Linux with Bubblewrap 0.8 or later; the collection tools on the systems observed |
+
+<Aside type="caution" title="The sandbox is not the host">
+  `inspect` has processes and a network namespace of its own. `ps`, `ss`, `curl` or `systemctl` run
+  inside it describe the sandbox, not the affected host. The measurements are taken outside it, by
+  the operator, and the task analyses their reviewed output.
+</Aside>
+
+## How it works
+
+<Steps>
+
+1. **Prepare the case.** Create private directories outside any git repository: `raw` for unreviewed
+   data, `work` for reviewed material, the only one the sandbox shows, and `runs` for the output.
+   Write `work/incident.txt` with the symptom, the window in UTC, the service, the expected behaviour
+   and the recent changes: facts, not a diagnosis.
+2. **Collect on the real host.** As an operator without extra privileges, in the `systemd-journal`
+   group for the journal sections, run the runbook's
+   collection script: a fixed list of diagnostic commands, each with a time limit and a 64 KiB cap,
+   with its exit status and time recorded. Add targeted checks, such as one DNS lookup or one timed
+   request to a health endpoint, only where the symptom calls for them.
+3. **Review and redact.** Copy individual files from `raw` to `work`, removing what the incident does
+   not need. Never copy `raw` whole.
+4. **Investigate.** Run nullrivet on `work`, with the objective kept outside it.
+5. **Decide.** Confirm each material conclusion against the original telemetry. A change is the
+   operator's, and a new collection after it shows whether the service recovered.
+
+</Steps>
+
+```sh
+# Interactive, on the reviewed case; $case is an example variable
+nullrivet --permission auto --sandbox inspect --no-agents -C "$case/work"
+
+# Unattended, with findings recorded; the limits are examples
+nullrivet --json --unattended defensive --no-agents \
+  --timeout 15m --max-steps 40 --max-tokens 300000 \
+  -C "$case/work" -- "$(cat "$case/objective.txt")" < /dev/null > "$case/runs/triage.jsonl"
+```
+
+`--no-agents` keeps an `AGENTS.md` among the incident material from being read as project
+instructions. The interactive session asks for no approval before each command, and does not offer
+`report_finding`; its conclusions are in its replies.
+
+**Live telemetry.** For observations the case lacks, an HTTP
+[MCP server](/nullrivet/automation/mcp-servers/) opted in to `inspect` can offer time-bounded queries
+of metrics or logs. Only its `read` tools are offered, each approved by the hash of its definition,
+and `--max-mcp-calls` bounds the calls when it is given, 50 by default in an unattended task. `read` is your declaration, not a property of the server:
+give the server credentials that cannot change anything, limited to the incident's resources.
+nullrivet ships no such server.
+
+**Events.** A daemon rule with the `monitor` preset can read a normalized incident event, which an
+adapter sends when interpretation is needed. The adapter, not the model, chooses its source, key and
+severity. nullrivet does not read the alerts of a monitoring system directly.
+
+## What reaches the model provider
+
+The case files, the incident description, the output of the commands the model reads, and the
+arguments and results of MCP calls. These can hold internal host names, addresses, user identifiers,
+request paths, SQL text, customer data and secrets that reached a log. Leave out private keys,
+tokens, connection strings, process environments, full command lines, authorization headers, request
+bodies and database rows. A read-only sandbox does not filter what the model reads: what is in
+`work` reaches the provider. Where policy requires it, use a model the organization hosts.
+
+## Reviewing the result
+
+- **The exit code.** 0 is a task that ended by itself; 3, one that reached its time, steps or tokens,
+  which is not a complete investigation; 1, a failure.
+- **The findings** of an unattended task: each `report_finding` call, at most 20 per task, with a
+  title, a severity, a category, a summary, the evidence references the model gave, if any, and,
+  when a person must act, the action.
+  Open hypotheses are in the final reply. The absence of a finding is not proof of health.
+- **The report:** the impact, a UTC timeline, the confirmed findings, the most likely cause with its
+  confidence, the alternative explanations with the evidence against each, the missing observations,
+  and ordered actions with their recovery checks. An inconclusive report is acceptable; a confident
+  one that the evidence does not support is not.
+- **The record.** `inspect` keeps no evidence log. The run's output and its hash record what was
+  reviewed; they are not a signature.
+
+Escalate to a person, without waiting for the task, for a widespread failure, a risk of data loss or
+a breached service objective. A suspected compromise goes to security incident response, with
+evidence from outside the host; see [Incident response](/nullrivet/use-cases/incident-response/).
+Missing or contradictory telemetry is answered by requesting the specific observation, not by
+widening privileges or scope. Sensitive material collected by mistake stops being shared, and the
+organization's data handling policy applies.
+
+## Limits
+
+What the runtime enforces: the execution mode; the `inspect` sandbox, with the case directory
+read-only and no network for commands; the MCP tools offered, only the `read` tools of servers opted
+in to `inspect`, and the number of their calls when a limit applies; and the limits of time, steps
+and tokens.
+
+What is only asked of the model: to keep observations apart from inferences, not to claim a cause
+the evidence does not support, and to keep its MCP queries to the affected systems. What a server
+does with a `read` call depends on the server and its credentials.
+
+Outside this use case:
+
+- A snapshot is a set of observations, not a time series. Past outages need the telemetry of their
+  time.
+- Queries and health requests consume resources. Keep them bounded, and run no load tests.
+- The daemon keeps its events in memory, with no durable queue. Existing monitoring and alerting
+  remain the authority; this is a layer of interpretation.
+- The collection script and the integrations are examples, to validate in a disposable environment
+  before operational use.
+
+## Where to read more
+
+[Infrastructure troubleshooting](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/infrastructure-troubleshooting.md)
+gives the [collection script](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/infrastructure-troubleshooting.md#collect-a-bounded-linux-snapshot),
+the objective, a guide to the investigation by symptom, and the daemon rule.
+[Alert triage](/nullrivet/use-cases/alert-triage/) and [Host monitoring](/nullrivet/use-cases/host-monitoring/)
+cover the events that start from an alert or a failed unit.

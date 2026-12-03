@@ -51,6 +51,26 @@ export default defineConfig({
           ],
         },
         {
+          label: 'Automation',
+          items: [
+            'automation/unattended-tasks',
+            'automation/daemon',
+            'automation/events',
+            'automation/notifications',
+            'automation/mcp-servers',
+          ],
+        },
+        {
+          label: 'Use cases',
+          items: [
+            'use-cases/alert-triage',
+            'use-cases/host-monitoring',
+            'use-cases/infrastructure-troubleshooting',
+            'use-cases/incident-response',
+            'use-cases/security-assessment',
+          ],
+        },
+        {
           label: 'Architecture',
           items: [
             'architecture/design-principles',

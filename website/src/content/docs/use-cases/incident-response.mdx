@@ -1,0 +1,142 @@
+---
+title: Incident response
+description: Examine the disk image of a host suspected of compromise, and a suspicious file in a virtual machine, without containing or changing anything.
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+After a detection, two questions often follow: what happened on a host, and what a file found there
+does. In both runbooks, nullrivet works on a copy, on a trusted workstation, never on the suspect
+host: a host compromised with privileges can falsify its programs, its logs and what its commands
+answer. nullrivet acquires nothing and contains nothing. Isolating a host, rotating credentials and
+blocking indicators are the operator's decisions, taken once the findings are confirmed.
+
+| | Compromised host | Suspicious sample |
+|---|---|---|
+| Material | A raw image of the host's disk | One file, in a password-protected archive |
+| Preset | `defensive`, then an interactive session | None: the operator's own task |
+| Execution mode | `auto` | `auto` |
+| Sandbox | `inspect`: the case directory read-only, no network | `security` with `--vm`, and an engagement whose scope is empty: no network |
+| Record | The run's output and its hash | An [evidence log](/nullrivet/security/evidence-log/), verified against its final hash |
+| Platform | Linux, Bubblewrap 0.8 or later, The Sleuth Kit | Linux x86-64 with KVM and QEMU, Bubblewrap 0.10 or later, nftables, passt, the user's systemd manager; not as root |
+
+The sandboxes show `/usr` and an empty home, so the examination tools must be installed under `/usr`.
+
+## Compromised Linux host
+
+<Steps>
+
+1. **Prepare the case.** The image comes from the platform or the hypervisor, with its SHA-256
+   recorded at acquisition. A working copy goes into a case directory outside the home directory,
+   `/tmp` and any git repository, with a `notes.txt` of what the operator knows.
+2. **Triage.** A one-shot `defensive` task examines the image as a file, with The Sleuth Kit, without
+   mounting it: a mount runs the file system's code on hostile data, and replaying a journal changes
+   the image. The objective asks for each indicator as a finding with the path, the inode and the
+   times behind it.
+3. **Follow up.** The operator continues with `nullrivet --sandbox inspect` on the same image. The
+   session starts without the triage's conversation; the operator gives it the findings to examine.
+4. **Confirm.** Each finding is checked on the image, with `istat`, `icat` and the timeline, before
+   it enters the case's report.
+
+</Steps>
+
+```sh
+# The case directories, the limits and the objective file are examples.
+nullrivet --json --unattended defensive --no-agents --timeout 2h --max-tokens 4000000 \
+  -C /srv/cases/case-041 -- "$(cat objective.txt)" \
+  < /dev/null > /srv/cases/case-041-out/triage.jsonl
+```
+
+`--no-agents` matters here: files of the image could include an `AGENTS.md` the attacker wrote.
+
+## Suspicious sample in a virtual machine
+
+The unattended presets fix their sandbox, and `--vm` runs only in `security`, whose preset,
+`offensive`, asks for conduct against the targets of a scope. A sample is not a target, so the
+examination is the operator's own task in `auto` mode, and its findings are in its report:
+`report_finding` belongs to unattended tasks.
+
+<Steps>
+
+1. **Prepare.** The archive, protected with the conventional password `infected`, goes into the
+   task's working directory. It is extracted inside the sandbox, so the file in clear is written only
+   to the sandbox's memory.
+2. **Close the network.** The engagement file has an empty scope, `"scope": {}`, so every
+   connection is refused, and an `evidence` directory outside what the sandbox shows.
+3. **Examine.** A one-shot task in `--sandbox security --vm` identifies the file and examines it
+   statically. When it is a Linux x86-64 program or a script, the objective asks for one run under
+   `strace`, for a bounded time, and a record of what it attempts. An interactive session can follow,
+   in a new guest.
+4. **Verify.** The operator checks the evidence log against its final hash, then confirms each
+   indicator in the output of the command that showed it.
+
+</Steps>
+
+## What reaches the model provider
+
+- **The disk image:** what the model reads of it, such as file listings, the timeline, logs and any
+  file it opens. On a server that includes `/etc/shadow`, private keys and the application's secrets
+  and data.
+- **The sample:** its strings, headers, disassembly and trace, which can hold a victim's names,
+  stolen data and the credentials of the attacker's infrastructure. The file itself goes nowhere.
+
+Use a provider whose data handling the organization accepts for the case. Material that may not
+leave the organization needs a model it hosts itself.
+
+## Reviewing the result
+
+- **The triage's findings,** each with a title, a severity, a category, a summary, the evidence
+  references the model gave, if any, and, when a person must act, the action. The final reply holds the timeline and what remained open, and
+  the `tool:start` events list the commands in order, which an examiner needs to repeat the work.
+  Exit code 0 is a task that ended by itself; 3, one that reached a limit, which usually ends with a
+  last step that asked for the findings not recorded yet, unless the time limit cut a step short.
+- **The sample's record.** The `evidence` event with `state` `closed` gives the log's path and final
+  hash. Keep the hash apart from the log, as in the case's ticket, and check the log against it; see
+  [Verifying a log](/nullrivet/security/evidence-log/#verifying-a-log).
+
+A finding or an indicator with no output behind it is the model's inference, or the attacker's text,
+and is recorded as such.
+
+Escalate to a person when:
+
+- **A compromise is confirmed:** containment of the host and of what its credentials reach, their
+  rotation, and examination of the hosts it could reach go to the incident process.
+- **Credentials appear on the image:** they are rotated whether or not their use was confirmed.
+- **Personal data is in the affected area:** whoever decides on notifications is told.
+- **The image does not match its recorded hash:** the examination stops and the copy is taken again.
+- **The sample stopped the guest,** shown by an `error` event with the code `sandbox.lost` while it
+  ran: it is reviewed as a possible attempt on the guest's boundary and, since the guest runs the
+  host's kernel release, as a flaw the host may share.
+
+## Limits
+
+What the runtime enforces: for the image, `auto` lets the task run commands inside `inspect`, where
+the case directory is read-only and there is no network, so a file of the image cannot change the
+evidence or reach outside through them. For the sample, the `security` sandbox with an empty scope
+refuses every connection in the kernel; `--vm` gives the commands a kernel of their own; the
+writable layers are discarded at the end; and the host writes the evidence log, which the guest
+never sees.
+
+What is only asked of the model: to examine the image without mounting it, to run the sample only
+under `strace` and for a bounded time, and to keep what it observed apart from what it infers. The
+content of the image or of the sample can lead it to miss or invent an indicator; the confirmation is
+part of the procedure, not a check of it.
+
+Outside this use case:
+
+- **The image alone.** `inspect` keeps no evidence log, and the custody of the image is the
+  organization's process. Memory, network traffic and the platform's logs are outside the image, and
+  a privileged attacker could have altered the times and logs it holds.
+- **No network for the sample.** It shows only its attempts to reach a server. Linux x86-64 programs
+  and scripts run; a 32-bit x86 program gets `ENOSYS` from its system calls, and other platforms'
+  programs are examined statically. A sample that detects a virtual machine or a tracer can behave
+  differently.
+- **The guest reports on itself.** A sample that exploits the guest's kernel controls what the guest
+  reports. The host's records stay intact, but do not attest that the guest told the truth; see
+  [Virtual machine](/nullrivet/security/virtual-machine/).
+
+## Where to read more
+
+[Compromised Linux host](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/compromised-linux-host.md)
+and [Suspicious sample in a virtual machine](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/sample-in-vm.md)
+give the objectives, the engagement file, the review commands and the escalation in full.

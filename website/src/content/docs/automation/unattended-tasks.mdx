@@ -1,0 +1,126 @@
+---
+title: Unattended tasks
+description: Run a task that nobody watches, with a preset that fixes its execution mode and sandbox, and collect its findings.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`--unattended <preset>` runs a one-shot task that nobody watches: started by a script, a timer, the
+[daemon](/nullrivet/automation/daemon/) or another program. Nobody can answer a question or confirm
+an action, so the preset fixes what the task may do, and the task records what it found as
+structured findings.
+
+Unattended tasks run on Linux only, since every preset runs in a sandbox; see
+[Installation](/nullrivet/getting-started/installation/#sandbox-requirements).
+
+## Presets
+
+| Preset | Mode | Sandbox | Conduct asked of the model |
+|---|---|---|---|
+| `monitor` | `readonly` | `inspect` | Classify what the attached material shows and report what needs attention. |
+| `defensive` | `auto` | `inspect` | Investigate with local commands, without changing evidence or applying fixes. |
+| `offensive` | `auto` | `security` | Validate findings against the engagement's targets only, by methods that do not harm them. |
+
+The mode and the sandbox are enforced by the runtime; see
+[Execution modes](/nullrivet/security/execution-modes/) and
+[Sandbox profiles](/nullrivet/security/sandbox-profiles/). The conduct is stated in the system
+prompt, together with the fact that nobody can answer: it is asked of the model, not enforced.
+
+```bash
+journalctl -u ssh --since "1 hour ago" -o cat \
+  | nullrivet --json --unattended monitor "Classify the authentication events in the attached log"
+
+nullrivet --json --unattended offensive --engagement lab.json "Re-validate the findings in findings.md"
+```
+
+## What the preset fixes
+
+- **No way around it.** `--permission`, `--sandbox`, `NULLRIVET_PERMISSION` and `NULLRIVET_SANDBOX`
+  naming another mode or profile are refused, not overridden, and so are `--apply` and
+  `--session`.
+- **`offensive` needs a window.** Its [engagement file](/nullrivet/security/engagement-scope/) must
+  have a `window`: a task nobody watches is authorized only within one. MCP servers are refused, as
+  in every `security` session.
+- **MCP in `monitor` and `defensive`** follows the rules of the `inspect` sandbox: only HTTP servers
+  opted in to `inspect`, and only their `read` tools. A task makes at most 50 MCP calls unless
+  `--max-mcp-calls` says otherwise. See [MCP servers](/nullrivet/automation/mcp-servers/).
+
+## The task and its material
+
+The task is the argument, which is required. Text piped on stdin is sent after it, fenced as data:
+an unattended task often reads material that anyone could have written, such as a log line, and
+that material must never become the task.
+
+Piped stdin is read to its end before the task starts, and material over 128 KiB is shortened to
+its first and last lines. A program that starts a task with stdin left open and nothing to send must
+close it, for example with `< /dev/null`.
+
+## Limits and the last step
+
+| Limit | Default |
+|---|---|
+| `--timeout` | 30 minutes |
+| `--max-steps` | 200 |
+| `--max-tokens` | None; set one to bound what a task spends |
+
+Before a limit cuts the task short, its last step asks the model for the report and for the
+findings it has not recorded yet. That step offers `report_finding` alone, and any other call is
+refused without running. It comes at the step limit, in the first step that starts after four
+fifths of the time limit, or when the token limit leaves room for one more request only.
+
+A task that reaches that step ends at its limit with exit code 3, even when the model answers in
+it: it was cut short, and its caller can tell.
+
+## Findings
+
+The model records each finding with the `report_finding` tool, which is offered only to unattended
+tasks. The tool validates a finding before it is recorded, and a task records at most 20:
+
+| Field | Content |
+|---|---|
+| `title` | Required. One line, at most 200 characters. |
+| `severity` | Required. `info`, `low`, `medium`, `high` or `critical`. |
+| `category` | Required. A short classification, such as `authentication`, at most 64 characters. |
+| `summary` | Required. What was found, at most 4,096 characters. |
+| `evidence` | Optional. Up to 20 references that support it, each one line of at most 512 characters: a log line, a path, a command. |
+| `actionRequired`, `action` | Whether a person needs to act and, only then and required, what to do. |
+
+With `--json`, each finding is in the `tool:end` event of its call, in `meta.finding`, as the tool
+validated it; the model never reads `meta` back. Without `--json`, each finding is shown on stderr
+with its severity, title, summary, action and references.
+
+```bash
+nullrivet --json --unattended monitor "Classify the alerts in the input" < alerts.ndjson \
+  | jq -c 'select(.type == "tool:end" and .meta.finding) | .meta.finding'
+```
+
+<Aside type="caution" title="A finding is the model's reading">
+  `report_finding` checks the form of a finding, not that it is true. A model can miss a finding,
+  invent one or misjudge its severity, particularly when the material was written to mislead it.
+  Confirm a finding before acting on it.
+</Aside>
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The task finished. |
+| `1` | The task failed, or could not start: a provider error, an MCP server that did not start, or a sandbox that did not start, such as an `offensive` engagement without a window or whose window has ended. |
+| `2` | Invalid usage or configuration, including a mode, profile or option the preset refuses. |
+| `3` | A limit was reached, also when the last step produced the report. |
+| `130` | Interrupted. |
+| `143`, `129` | Ended by `SIGTERM` or `SIGHUP`, at once and without a report. |
+
+## Where its guarantees end
+
+- The preset bounds what the tools can do, not the model's judgment. The conduct of a preset is a
+  request.
+- With `offensive`, the scope, the rate and the window limit where, how fast and when commands
+  reach the targets, not what a command does to a target in scope. Run it in laboratories and
+  disposable environments.
+- Every event, file and command output the task reads is sent to the model provider.
+
+## Where to read more
+
+[README](https://github.com/lex0c/nullrivet/blob/main/README.md#unattended-tasks) describes the
+options, and the [use cases](/nullrivet/use-cases/alert-triage/) show unattended tasks in context.

@@ -11,8 +11,7 @@ nullrivet --daemon <config.json> [--check | --test-notifications]
 With a prompt, nullrivet runs the task and exits. Without one, in a terminal and without `--json`,
 it starts an interactive session. Text piped on stdin is appended to the prompt, or is the prompt
 when none is given. `--daemon` runs unattended tasks for the events it reads on stdin or on a
-socket, and for rules that run at an interval; see
-[DAEMON.md](https://github.com/lex0c/nullrivet/blob/main/docs/DAEMON.md).
+socket, and for rules that run at an interval; see [Daemon](/nullrivet/automation/daemon/).
 
 Options take precedence over environment variables, which take precedence over the defaults.
 

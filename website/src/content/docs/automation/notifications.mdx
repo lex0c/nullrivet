@@ -1,0 +1,120 @@
+---
+title: Notifications
+description: How the daemon tells webhooks, ntfy topics and Telegram chats about findings and failures, and what text of the model reaches them.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The [daemon](/nullrivet/automation/daemon/) notifies its channels of what its records say: the
+findings of its sessions, and its own failures. The configuration decides the channels, the routes
+and the format; the model chooses no channel, no recipient and no format.
+
+```json title="daemon.json (excerpt)"
+"notifications": {
+  "channels": [
+    { "id": "phone", "type": "ntfy", "url": "https://ntfy.example/sec", "tokenEnv": "NTFY_TOKEN" },
+    { "id": "tg", "type": "telegram", "tokenEnv": "TELEGRAM_BOT_TOKEN", "chat": "-100123" },
+    { "id": "siem", "type": "webhook", "url": "https://siem.example/in", "secretEnv": "SIEM_HMAC" }
+  ],
+  "routes": [
+    { "events": ["finding"], "minSeverity": "high", "channels": ["phone", "tg", "siem"] },
+    { "events": ["session.failed", "sandbox.failed"], "channels": ["tg"] }
+  ]
+}
+```
+
+The URLs, the chat and the variable names are examples. `nullrivet --daemon daemon.json
+--test-notifications` sends one test message to each channel and says whether it was delivered.
+
+## Channels
+
+| `type` | Fields | What is sent |
+|---|---|---|
+| `webhook` | `url`, `secretEnv` | The notification as JSON, signed with HMAC-SHA256. |
+| `ntfy` | `url` of the topic, optional `tokenEnv` | A message with a title and a priority from 1 for `info` to 5 for `critical`. |
+| `telegram` | `tokenEnv`, `chat`, optional `url` of a Bot API server | A plain message, without formatting or link previews. |
+
+Each request is an HTTP POST to an `https://` URL, or to an `http://` URL of this host. Redirects
+are not followed. `tokenEnv` and `secretEnv` name environment variables of the daemon, read when it
+starts; a variable the daemon gives its tasks, such as a provider key, is refused, so a channel's
+credential never reaches a task.
+
+## What is notified
+
+| Notification | When | Severity |
+|---|---|---|
+| `finding` | Each finding of a session. | The finding's |
+| `alert.unconfirmed` | A session ended with no finding for events its shim marked `high` or `critical`. | The shim's |
+| `session.failed` | A task ended with an error, or its session failed. | `medium` |
+| `sandbox.failed` | A sandbox did not start or stopped, or the network of a `security` sandbox was stopped. | `high` |
+| `evidence.corrupted` | The daemon's check found a session's evidence log corrupted. | `high` |
+| `budget.exceeded`, `events.dropped` | The records of those types. | `medium` |
+| `input.closed` | The input ended. | `low` |
+| `scope.expired`, `daemon.started`, `daemon.stopping` | The records of those types. | `info` |
+
+A notification goes to every channel of every route that lists its type and whose `minSeverity` it
+reaches, once to each channel. Without a route, nothing is sent.
+
+## Severity
+
+A finding is routed by its severity as the model gave it, capped at its rule's `maxSeverity`, then
+raised to the floor the event's shim set: when the floor is above the cap, the floor wins. The
+floor and the cap answer the ways an event can turn the model:
+
+- **Lowering an alert.** An event can tell the model that an alert is harmless. The shim's severity
+  is the floor, and no cap lowers it.
+- **Silencing an alert.** An event can tell the model to find nothing, or make its session fail. A
+  session that ends without a finding for events its shim marked `high` or `critical` is notified
+  as `alert.unconfirmed`, at that severity, failed or not, unless the daemon cancelled it while
+  stopping.
+- **Raising an alert to reach every channel.** `maxSeverity` bounds how high a rule's findings are
+  routed.
+
+## What text of the model leaves
+
+Every field of a notification is a fact of the runtime except one: the title of a finding, which
+the model wrote after reading the events. It is made plain before it is sent: the daemon's secrets
+removed, control characters removed, links disabled (`hxxps://`, dots between letters written
+`[.]`), mentions broken, at most 200 characters. The summary, the evidence and the report stay in
+the records.
+
+<Aside type="caution" title="A title can carry what the model read">
+  A title can still hold something the model read in the project, such as a credential no redaction
+  knows. `"modelText": false` on a channel sends it no text of the model: a finding reaches it with
+  the runtime's facts and a title that says the model's is in the record. Choose it for a channel run
+  by another party when the projects hold data that must not leave.
+</Aside>
+
+## Delivery
+
+- **Repeats.** A channel does not get a repeat of a notification it delivered in the last 10
+  minutes, unless the repeat routes higher. A finding repeats one of the same rule, category and
+  title, from events of the same keys.
+- **Rate.** A channel sends `perMinute` notifications a minute, 10 by default, with a fifth of them
+  kept for `critical` ones. What a minute held back is summarized in one message at its end.
+- **Queue.** Each channel sends from a queue of its own, so a channel that does not answer holds back
+  neither the others nor the sessions. A full queue drops its least severe notification.
+- **Attempts.** Each attempt waits 10 seconds for its answer. A request without an answer, a 408, a
+  429 or a 5xx is tried again after 1, 4 and 16 seconds, or after the wait the server asks for, up
+  to 60 seconds: four attempts in all. Any other answer is final. When the daemon stops, the
+  notifications still waiting get 10 seconds to be sent.
+- **Failures** are written as `notification.failed` records and are never routed. The daemon cannot
+  notify of its own death; the systemd unit's `OnFailure=` can.
+
+## Verifying a webhook
+
+Each webhook request carries three headers:
+
+| Header | Value |
+|---|---|
+| `X-Nullrivet-Delivery` | The notification's id, the same in every attempt, to drop repeats. |
+| `X-Nullrivet-Timestamp` | When the request was made, in seconds since the epoch. |
+| `X-Nullrivet-Signature` | `sha256=` and the hexadecimal HMAC-SHA256 of the timestamp, a dot and the body, with the key of `secretEnv`. |
+
+A receiver computes the signature over the body as received, compares it in constant time, and
+refuses a timestamp a few minutes away from its clock. The key must hold at least 16 characters.
+
+## Where to read more
+
+[DAEMON.md](https://github.com/lex0c/nullrivet/blob/main/docs/DAEMON.md#notifications) describes
+the routes, the limits and each channel's request in full.

@@ -1,0 +1,134 @@
+---
+title: Alert triage
+description: Classify the alerts of a SIEM as they arrive, and notify an operator of those that need attention.
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+A SIEM records more alerts than an operator can read, and some of them need a reading: an attack in
+progress, a likely compromise, a control that failed, or routine activity. The
+[daemon](/nullrivet/automation/daemon/) receives the alerts the operator selects, starts a task for
+each batch, and routes the findings to the operator's channels. The SIEM detects and the task
+interprets. The task does not reach the hosts, block addresses or change the SIEM; containment is
+the operator's decision.
+
+| Setting | Value |
+|---|---|
+| Preset | `monitor` |
+| Execution mode | `readonly`: the read tools and `report_finding`; no commands, no file changes |
+| Sandbox | `inspect`: the rule's working directory read-only, no network for commands |
+| Started by | The daemon, `nullrivet --daemon`, as a unit of the user's service manager |
+| Platform | Linux with Bubblewrap 0.8 or later; the daemon runs as a user without privileges, never as root |
+| Example source | Wazuh, through a shim; any source that can write JSON lines works with a shim of its own |
+
+## How it works
+
+<Steps>
+
+1. **The shim selects and labels.** A small program the operator runs, built on `jq` and `socat` in
+   the runbook, follows the SIEM's alerts, keeps those above a threshold, and writes each one to the
+   daemon's socket as an event: a `source`, a `key` that groups repeats, a `severity`, and the alert
+   as `data`. The shim's severity is trusted; the alert's content is not.
+2. **The daemon batches.** A rule's events form a batch that closes at a number of events, a size,
+   or a time after the first one. A repeat of the same source and key within `dedupSeconds` is
+   dropped, unless it is graver.
+3. **A task reads the batch.** Each batch starts an unattended task with the rule's objective as its
+   task and the alerts on stdin as data. The objective asks it to record a finding for each activity
+   that needs an operator, and nothing for routine activity.
+4. **The daemon routes.** It writes a session record and sends the findings, and its own notices, to
+   the channels its routes name.
+
+</Steps>
+
+The rule, as an excerpt of the daemon's configuration. The path and the values are examples:
+
+```json
+{
+  "id": "wazuh-triage",
+  "source": "wazuh",
+  "preset": "monitor",
+  "cwd": "/home/secops/triage/wazuh",
+  "objective": "Classify the Wazuh alerts in the input, one per line. Record a finding for each activity that needs an operator: an attack in progress, a likely compromise, or a control that failed. Record nothing for routine activity.",
+  "batch": { "events": 50, "seconds": 120, "bytes": 131072 },
+  "dedupSeconds": 900,
+  "maxSeverity": "high"
+}
+```
+
+The working directory stays empty and lies outside any git repository: the sandbox shows it, or the
+whole repository around it, and the model reads what is there. `nullrivet --daemon <file> --check`
+validates the configuration and refuses a rule whose sandbox would show the configuration, the
+records or the socket. `--test-notifications` sends one message to each channel.
+
+## Severity
+
+- **Floor.** The highest severity the shim gave an event of the batch is the lowest any finding of
+  that batch is routed at, whatever the model says.
+- **Ceiling.** The rule's `maxSeverity` bounds how high the model's severity is routed, so an alert
+  cannot talk the model into `critical` to reach every channel. It never lowers the floor.
+- **Silence.** A batch the shim marked `high` or `critical` that ends without a finding, a failed
+  session included, is sent as `alert.unconfirmed`, at the shim's severity, unless the daemon
+  cancelled the session while stopping. A batch dropped before any session ran it, because the
+  queue was full or the daemon stopped, is counted in `events.dropped` only.
+
+## What reaches the model provider
+
+Every field of every alert in a batch: host names, user names, addresses, commands and log lines.
+These can hold personal data, or a secret an application logged. Leave fields out in the shim, or
+use a provider whose data handling the organization accepts for this material.
+
+The channels receive the titles of the findings, which the model wrote. A channel with
+`"modelText": false` receives the runtime's facts only.
+
+## Reviewing the result
+
+The records are JSON lines, in the file the configuration names and on the unit's journal. A
+`session` record holds its findings, each with `modelSeverity`, `sourceSeverity` and `severity`, the
+higher of the two. Its `report` is the model's last text, not a fact of the runtime. `failure` and
+`problem` say why a session failed. A `stats` record, every 15 minutes, counts the events received,
+deduplicated and dropped.
+
+Escalate to a person when:
+
+- **A finding is `high` or `critical`.** It goes to the incident process. The operator confirms it
+  in the SIEM and on the host before containing anything.
+- **`alert.unconfirmed` arrives.** A grave alert received no finding; an alert that persuaded the
+  model to dismiss it is one possible cause. The operator reviews it in the SIEM.
+- **`session.failed` or `sandbox.failed` repeats.** While it lasts, the alerts are not triaged.
+- **`budget.exceeded` persists, or `events.dropped` reports events dropped for lack of room.** More
+  alerts arrive than the budget or the queue covers: raise the shim's threshold or the budget.
+
+## Limits
+
+What the runtime enforces:
+
+- **The `readonly` mode.** The task is offered the read tools and `report_finding` only, and the tool
+  broker refuses any other call. It runs no commands.
+- **The `inspect` sandbox.** The tools see `/usr` and the rule's working directory, read-only, not
+  the SIEM's alerts file, the host's processes or its network. The daemon process itself reaches the
+  model provider and the channels.
+- **The floor and `alert.unconfirmed`,** which the daemon works out from the shim's severity, and
+  the ceiling, from the rule's `maxSeverity`: none of them from the model.
+- **The budget** of sessions and tokens per hour, and at most 20 findings per task.
+
+What is only asked of the model: to classify correctly, to group the alerts of one activity, and to
+record nothing for routine activity. An alert written by an attacker can still lead it to a wrong
+classification. The floor, the ceiling and `alert.unconfirmed` bound what that changes in the
+notifications; they do not make the classification correct.
+
+Outside this use case:
+
+- Each session sees its batch alone. Activity spread over batches or hours is not correlated; the
+  SIEM's own correlation rules remain the first line.
+- The task cannot check an alert against the host. An
+  [MCP server](/nullrivet/automation/mcp-servers/) with read tools, opted in to `inspect`, can give
+  it queries to the SIEM.
+- Alerts written while the shim is down are not sent. They remain in the SIEM.
+
+## Where to read more
+
+[SIEM alert triage](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/siem-alert-triage.md)
+gives the [shim](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/siem-alert-triage.md#shim)
+and its unit, the full configuration, and a test alert that shows the whole path.
+[Events](/nullrivet/automation/events/) and [Notifications](/nullrivet/automation/notifications/)
+describe the event format, the channels and the routes.
