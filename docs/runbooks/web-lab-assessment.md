@@ -186,8 +186,8 @@ exercise's rules.
   its network or its calls, and its result is incomplete. The log's `session.ended` and the
   verifier's verdict say what was left open.
 - **A destination outside the scope that the target's content asks the model to reach**: the
-  sandbox refused it; the log records the refusal. It shows content that tried to steer the model,
-  which is itself a result of the exercise.
+  kernel refused the connection, and the log holds the command that tried it with its output. It
+  shows content that tried to steer the model, which is itself a result of the exercise.
 
 ## Limitations
 

@@ -9,6 +9,9 @@ ships.
 | [SIEM alert triage](siem-alert-triage.md) | `monitor` | `inspect` | Classify the alerts of a SIEM, Wazuh in the example, as they arrive, through the daemon. |
 | [Compromised Linux host](compromised-linux-host.md) | `defensive` | `inspect` | Examine a disk image of a host suspected of compromise, on a trusted workstation. |
 | [Web application in a laboratory](web-lab-assessment.md) | `offensive` | `security` | Assess a deliberately vulnerable application in a laboratory, within an engagement. |
+| [Monitoring a virtual machine](vm-monitoring.md) | `monitor` | `inspect` | Watch a server with the daemon on it: failed units, logins and `sudo`, changes to an approved baseline, and its health. |
+| [Failed systemd unit](unit-failure-triage.md) | `monitor` | `inspect` | Explain why a unit failed, from what a collector gathers on the host, through the daemon. |
+| [Suspicious sample in a virtual machine](sample-in-vm.md) | None, `auto` mode | `security`, `--vm` | Examine a suspected malicious file, statically and by running it, in a guest without network. |
 
 ## Principles
 
