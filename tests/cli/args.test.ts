@@ -395,3 +395,66 @@ describe('--mcp', () => {
     );
   });
 });
+
+describe('usage errors', () => {
+  const message = (argv: string[]): string => {
+    try {
+      parseCli(argv, {}, '/tmp');
+    } catch (error) {
+      if (error instanceof UsageError) return error.message;
+      throw error;
+    }
+    throw new Error(`${argv.join(' ')} was accepted`);
+  };
+
+  test('name the option that parseArgs refused, in the wording of the other usage errors', () => {
+    expect(message(['--sanbox', 'inspect', 'go'])).toBe(
+      "unknown option --sanbox; a prompt that starts with '-' goes after --",
+    );
+    expect(message(['-x', 'go'])).toBe(
+      "unknown option -x; a prompt that starts with '-' goes after --",
+    );
+    expect(message(['--model'])).toBe('--model needs a value');
+    expect(message(['-m'])).toBe('--model needs a value');
+    expect(message(['--json=1', 'go'])).toBe('--json takes no value');
+    expect(message(['--session', '--json', 'go'])).toBe(
+      "--session needs a value; one that starts with '-' is given as --session=<value>",
+    );
+  });
+
+  test('name an unknown option whole, whatever characters it holds', () => {
+    for (const option of ['--model.x', '--sandbox:inspect', '--jsön', "--it's"]) {
+      expect(message([option, 'go'])).toBe(
+        `unknown option ${option}; a prompt that starts with '-' goes after --`,
+      );
+    }
+  });
+
+  test('name an unknown short option of a group with its dash', () => {
+    expect(message(['-jm', 'x/y', 'go'])).toStartWith('unknown option -j;');
+  });
+
+  // A short option followed by `=` takes the `=` as part of its value.
+  test('give the value of a short option that starts with a dash by the long name', () => {
+    expect(message(['-C', '-build', 'go'])).toBe(
+      "--cwd needs a value; one that starts with '-' is given as --cwd=<value>",
+    );
+    expect(parseCli(['--cwd=-build', 'go'], {}, '/tmp').cwd).toBe('-build');
+  });
+
+  test('say that --daemon is the first argument, followed by its file', () => {
+    const usage = 'nullrivet --daemon <config.json> [--check | --test-notifications]';
+    expect(message(['--json', '--daemon', 'd.json'])).toBe(
+      `--daemon must be the first argument: ${usage}`,
+    );
+    expect(message(['--daemon=d.json'])).toBe(
+      `--daemon takes its file as the next argument: ${usage}`,
+    );
+    // Not when --daemon is the value an option is missing, or a word of the prompt.
+    expect(message(['--session', '--daemon'])).toStartWith('--session needs a value');
+    expect(parseCli(['--', '--daemon'], {}, '/tmp').prompt).toBe('--daemon');
+    expect(parseCli(['explain the --daemon flag'], {}, '/tmp').prompt).toBe(
+      'explain the --daemon flag',
+    );
+  });
+});

@@ -488,7 +488,11 @@ describe('sessions', () => {
     });
     const { code, stderr } = await cli.finished;
     expect(code).toBe(2);
-    expect(stderr).toContain("--permission must be auto or readonly, got 'sometimes'");
+    expect(stderr).toContain(
+      "error: --permission must be auto or readonly, got 'sometimes'\nRun 'nullrivet --help' for the options.\n",
+    );
+    // The help itself would push the error off screen.
+    expect(stderr).not.toContain('Options:');
     expect(cli.events).toEqual([
       {
         v: 1,
