@@ -590,9 +590,10 @@ as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
   `workspace` sandboxes, unattended tasks and the daemon, and the servers verified.
 - [docs/runbooks/](docs/runbooks/README.md): procedures for operational work: the monitoring of a
   virtual machine and the triage of a SIEM's alerts and of failed systemd units through the daemon,
-  the examination of a compromised host's disk image and of a suspicious sample in a virtual
-  machine, the assessment of a web application and of a laboratory's hosts, and the retest of
-  findings within an authorized engagement.
+  the troubleshooting of an infrastructure incident from its symptoms, the examination of a
+  compromised host's disk image and of a suspicious sample in a virtual machine, the assessment of
+  a web application and of a laboratory's hosts, and the retest of findings within an authorized
+  engagement.
 
 ## License
 
