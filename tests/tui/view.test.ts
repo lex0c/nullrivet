@@ -228,6 +228,54 @@ describe('formatPermanent', () => {
     expect(lines.join('\n')).toContain('● Ran make');
     expect(lines.join('\n')).toContain('└─ could not start bash');
   });
+
+  // A stopped command's result starts with its output; the reason comes last.
+  test('a command that was stopped shows why, not the first line of its output', () => {
+    const stopped = (termination: string) =>
+      formatPermanent(
+        {
+          kind: 'tool',
+          name: 'bash',
+          args: { command: 'ls -la && sleep 9' },
+          isError: true,
+          content: 'total 4\n[aborted; the command and its process group were terminated]',
+          meta: { exitCode: null, termination },
+          durationMs: 1300,
+        },
+        caps(80),
+      ).join('\n');
+    expect(stopped('aborted')).toContain('└─ stopped');
+    expect(stopped('timeout')).toContain('└─ timed out');
+    expect(stopped('aborted')).not.toContain('total 4');
+    // Any other value falls back to the first line, whatever the meta holds.
+    expect(stopped('constructor')).toContain('└─ total 4');
+  });
+
+  test('a command killed by a signal names it in the head, as a failed exit code is', () => {
+    const head = (meta: Record<string, unknown>) =>
+      formatPermanent(
+        {
+          kind: 'tool',
+          name: 'bash',
+          args: { command: 'make test' },
+          isError: false,
+          content: '[no output]',
+          meta,
+          durationMs: 40,
+        },
+        caps(80),
+      ).join('\n');
+    expect(head({ exitCode: 2, signal: null, termination: 'exited' })).toContain(
+      'make test  exit 2',
+    );
+    expect(head({ exitCode: null, signal: 'SIGKILL', termination: 'exited' })).toContain(
+      'make test  terminated by SIGKILL',
+    );
+    expect(head({ exitCode: 0, signal: null, termination: 'exited' })).not.toContain('exit');
+    const forged = head({ exitCode: null, signal: '\x1b]0;owned\x07', termination: 'exited' });
+    expect(forged).not.toContain('terminated');
+    expect(forged).not.toContain('\x1b');
+  });
 });
 
 describe('scrollback width', () => {

@@ -9,7 +9,7 @@ import type { EvidenceFact, SecurityNoticeCode } from '../sandbox/security.ts';
 import { terminalText } from '../sanitize/display.ts';
 import { readFileDiff } from '../tools/line-diff.ts';
 import type { Finding } from '../tools/report-finding.ts';
-import { errorSummary, oneLine, toolSubject } from '../tui/tool-labels.ts';
+import { exitLabel, failureSummary, oneLine, toolSubject } from '../tui/tool-labels.ts';
 import type { ChangesEvent } from './workspace-changes.ts';
 
 // The cause of a notice, for a consumer that acts on it without reading the message: why the task
@@ -131,7 +131,7 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
           return;
         case 'tool:end': {
           if (event.isError) {
-            diagnostic(red(`  ✗ ${errorSummary(event.content, 200)}`));
+            diagnostic(red(`  ✗ ${failureSummary(event.content, event.meta, 200)}`));
             return;
           }
           // A recorded finding is the task's output, which the reply does not repeat.
@@ -149,6 +149,8 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
             }
             return;
           }
+          const ended = exitLabel(event.meta);
+          if (ended !== null) diagnostic(yellow(`  ${ended}`));
           const diff = readFileDiff(event.meta);
           if (diff !== null && diff.added + diff.removed > 0) {
             diagnostic(`  ${green(`+${diff.added}`)} ${red(`-${diff.removed}`)}`);

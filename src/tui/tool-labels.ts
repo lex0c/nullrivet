@@ -71,8 +71,30 @@ const TOOL_ROW_RESERVED = 30;
 export const subjectWidth = (caps: { cols: number }): number =>
   Math.max(10, caps.cols - TOOL_ROW_RESERVED);
 
-// First line of an error result, without the code prefix the model sees.
-export const errorSummary = (content: string, max = 160): string => {
+// How a command that ran to its end ended, when not with code 0: its exit code, or the signal a
+// command killed from outside has instead, as when the kernel ends it for lack of memory.
+export const exitLabel = (meta: Record<string, unknown> | undefined): string | null => {
+  const code = meta?.exitCode;
+  if (typeof code === 'number') return code === 0 ? null : `exit ${code}`;
+  // The meta of a sandbox's worker is not trusted to hold a signal's name.
+  const signal = meta?.signal;
+  if (typeof signal === 'string' && /^SIG[A-Z0-9]+$/.test(signal)) {
+    return `terminated by ${signal}`;
+  }
+  return null;
+};
+
+// Why a failed call failed: the first line of its result, without the code prefix the model sees.
+// A command stopped before it exited gives its output first and the reason last, so for it the
+// first line would show output as if it were the error. An interrupt and the task's time limit
+// both stop it, so it says neither: the end of the turn tells which.
+export const failureSummary = (
+  content: string,
+  meta: Record<string, unknown> | undefined,
+  max = 160,
+): string => {
+  if (meta?.termination === 'aborted') return 'stopped';
+  if (meta?.termination === 'timeout') return 'timed out';
   const first = content.split('\n')[0] ?? '';
   return oneLine(first.replace(/^error \[[^\]]+\]: /, ''), max);
 };

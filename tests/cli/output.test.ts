@@ -70,6 +70,36 @@ describe('runtime notices in one-shot output', () => {
     expect(stderr).toEqual(['  +2 -1\n', '  ✗ x\n']);
   });
 
+  test('the plain output shows how a command that failed ended, and why one was stopped', () => {
+    const stderr: string[] = [];
+    const sink = createPlainSink({
+      stdout: () => {},
+      stderr: (text) => stderr.push(text),
+      color: false,
+    });
+    const end = (content: string, isError: boolean, meta: Record<string, unknown>) =>
+      sink.event({ type: 'tool:end', id: 't', name: 'bash', content, isError, meta });
+    end('ok\n[exit code 0]', false, { exitCode: 0, termination: 'exited' });
+    end('[stderr]\nboom\n[exit code 2]', false, { exitCode: 2, termination: 'exited' });
+    end('total 4\n[aborted; terminated]', true, { exitCode: null, termination: 'aborted' });
+    end('building\n[timed out after 100ms; terminated]', true, {
+      exitCode: null,
+      termination: 'timeout',
+    });
+    end('[no output]\n[terminated by SIGKILL]', false, {
+      exitCode: null,
+      signal: 'SIGKILL',
+      termination: 'exited',
+    });
+    end('x', false, { exitCode: null, signal: '\x1b]0;owned\x07', termination: 'exited' });
+    expect(stderr).toEqual([
+      '  exit 2\n',
+      '  ✗ stopped\n',
+      '  ✗ timed out\n',
+      '  terminated by SIGKILL\n',
+    ]);
+  });
+
   test('the NDJSON output carries the counts of a diff, without the lines of the file', () => {
     const lines: string[] = [];
     const sink = createJsonSink((line) => lines.push(line));

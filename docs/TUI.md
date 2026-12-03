@@ -35,7 +35,12 @@ slash commands ─────────┘        └──> permanent items 
   Subagent rows stay while no turn runs, since a subagent outlives the turn that started it.
   `src/tui/permanent.ts` formats the scrollback items. The card of an `edit_file` or
   `write_file` call shows the counts of added and removed lines in its head and, under it, the
-  first changed region with line numbers. The model's text, file content, command lines and
+  first changed region with line numbers. A command that exits with a code other than 0 shows
+  it in the head, and one killed by a signal from outside, such as the kernel's when memory runs
+  out, names the signal. A failed call shows under its head the first line of its error, or, for
+  a command stopped before it exited, `stopped` (by an interrupt or the task's time limit, which
+  the end of the turn names) or `timed out` (its own timeout): its output comes first in the
+  result and the reason last. The model's text, file content, command lines and
   messages from tools and providers have escape sequences, control bytes and Unicode
   bidirectional controls removed before they are drawn, so a row shows the characters it holds,
   in their order.

@@ -14,7 +14,7 @@ import { visualWidth } from './render/width.ts';
 import { wrapInputLine } from './render/wrap.ts';
 import type { PermanentItem } from './state.ts';
 import { type Capabilities, paint, reverse } from './term.ts';
-import { errorSummary, subjectWidth, toolSubject, toolVerb } from './tool-labels.ts';
+import { exitLabel, failureSummary, subjectWidth, toolSubject, toolVerb } from './tool-labels.ts';
 
 const TOOL_DONE_GLYPH = '●';
 
@@ -52,9 +52,9 @@ const toolLines = (
     Math.max(10, subjectWidth(caps) - stripAnsi(counts).length),
   );
   const head = `${TOOL_DONE_GLYPH} ${toolVerb(item.name, 'done')}${subject === '' ? '' : ` ${subject}`}`;
-  const exitCode = item.meta?.exitCode;
-  const exit =
-    typeof exitCode === 'number' && exitCode !== 0 ? paint(caps, 'warn', `  exit ${exitCode}`) : '';
+  // A failed call says why under its head.
+  const ended = item.isError ? null : exitLabel(item.meta);
+  const exit = ended === null ? '' : paint(caps, 'warn', `  ${ended}`);
   const metric = paint(caps, 'secondary', `  [${formatChipDuration(item.durationMs)}]`);
   const lines = [
     '',
@@ -67,7 +67,7 @@ const toolLines = (
         paint(
           caps,
           'error',
-          `${subContentConnector(caps)}${errorSummary(item.content, frameWidth(caps) - 3)}`,
+          `${subContentConnector(caps)}${failureSummary(item.content, item.meta, frameWidth(caps) - 3)}`,
         ),
       ),
     );
