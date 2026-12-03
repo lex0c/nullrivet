@@ -4,11 +4,13 @@ description: Run unattended tasks for incoming events and on intervals, within a
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
+import DaemonDiagram from '../../../components/diagrams/DaemonDiagram.astro';
 
 `nullrivet --daemon <config.json>` runs [unattended tasks](/nullrivet/automation/unattended-tasks/)
 for events it reads on stdin or on a Unix socket, and for rules that run at an interval. Each
-session is a `nullrivet --unattended` process of its own, with its own sandbox, conversation and
-evidence log; nothing passes from one session to the next. The daemon takes the events, gathers
+session is a `nullrivet --unattended` process of its own, with its own sandbox and conversation,
+and its own evidence log when the rule's engagement names an evidence directory; nothing passes from
+one session to the next. The daemon takes the events, gathers
 them into batches, decides when a task may start, records what each one did and sends
 [notifications](/nullrivet/automation/notifications/).
 
@@ -21,6 +23,8 @@ The daemon runs on Linux only and refuses to run as root, since the sandboxes ne
 unprivileged user.
 
 ## From an event to a finding
+
+<DaemonDiagram />
 
 <Steps>
 
