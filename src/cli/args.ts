@@ -1,5 +1,6 @@
-import { parseArgs } from 'node:util';
+import { type ParseArgsOptionsConfig, parseArgs } from 'node:util';
 import { MAX_TIME_LIMIT_MS } from '../agent/agent.ts';
+import { DAEMON_USAGE } from '../daemon/usage.ts';
 import { errorMessage } from '../errors.ts';
 import type { ProviderEffort } from '../providers/types.ts';
 import { ADVISORY_ID } from '../sandbox/vm/advisories.ts';
@@ -66,9 +67,102 @@ export class UsageError extends Error {
   }
 }
 
-export const USAGE = `Usage: nullrivet [options] [prompt...]
+// Printed after a usage error instead of the whole help, which would push the error off screen.
+export const USAGE_HINT = "Run 'nullrivet --help' for the options.";
 
-Runs one task and exits. Text piped on stdin is appended to the prompt.
+const OPTIONS = {
+  model: { type: 'string', short: 'm' },
+  effort: { type: 'string', short: 'e' },
+  permission: { type: 'string', short: 'p' },
+  sandbox: { type: 'string' },
+  engagement: { type: 'string' },
+  'engagement-sha256': { type: 'string' },
+  vm: { type: 'boolean' },
+  'vm-kernel': { type: 'string' },
+  'vm-qemu-fixed': { type: 'string' },
+  apply: { type: 'boolean' },
+  unattended: { type: 'string' },
+  mcp: { type: 'string' },
+  'list-mcp-tools': { type: 'boolean' },
+  'max-mcp-calls': { type: 'string' },
+  'mcp-sha256': { type: 'string' },
+  cwd: { type: 'string', short: 'C' },
+  json: { type: 'boolean' },
+  'no-agents': { type: 'boolean' },
+  'max-steps': { type: 'string' },
+  'max-tokens': { type: 'string' },
+  timeout: { type: 'string' },
+  session: { type: 'string' },
+  'context-window': { type: 'string' },
+  'max-output': { type: 'string' },
+  'list-models': { type: 'boolean' },
+  'verify-evidence': { type: 'string' },
+  'expected-hash': { type: 'string' },
+  help: { type: 'boolean', short: 'h' },
+  version: { type: 'boolean', short: 'v' },
+} as const satisfies ParseArgsOptionsConfig;
+
+// The long name of a known option, given by its short one. Its value can always be given as
+// --name=<value>; a short one followed by `=` would take the `=` as part of its value.
+const longName = (option: string): string => {
+  const short = /^-(\w)$/.exec(option)?.[1];
+  const name = Object.entries(OPTIONS).find(
+    ([, config]) => 'short' in config && config.short === short,
+  )?.[0];
+  return name === undefined ? option : `--${name}`;
+};
+
+// parseArgs gives a code but not the option, so the option is read from its message. An unknown
+// option is quoted whole, up to the sentence after it, since it can hold any character; Bun names
+// a short option of a group without its dash.
+const unknownOption = (message: string): string | null => {
+  const quoted = /'([\s\S]*?)'\. To specify/.exec(message)?.[1];
+  if (quoted === undefined || quoted === '') return null;
+  return quoted.startsWith('-') ? quoted : `-${quoted}`;
+};
+
+// A known option, which an invalid value names by its long name, its short one, or both.
+const knownOption = (message: string): string | null => {
+  const quoted = /'([^']+)'/.exec(message)?.[1];
+  if (quoted === undefined) return null;
+  return /--[\w-]+/.exec(quoted)?.[0] ?? longName(quoted);
+};
+
+// The errors of parseArgs in the wording of the other usage errors. An error it words in a way
+// not recognized here keeps its own message, on one line.
+const parseArgsMessage = (error: unknown, argv: readonly string[]): string => {
+  const message = errorMessage(error);
+  const code = (error as { code?: unknown }).code;
+  if (code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+    const unknown = unknownOption(message);
+    // The entry point starts the daemon only when its first argument is exactly --daemon.
+    if (unknown === '--daemon') {
+      return argv[0]?.startsWith('--daemon=')
+        ? `--daemon takes its file as the next argument: ${DAEMON_USAGE}`
+        : `--daemon must be the first argument: ${DAEMON_USAGE}`;
+    }
+    if (unknown !== null) {
+      return `unknown option ${unknown}; a prompt that starts with '-' goes after --`;
+    }
+  }
+  const option = knownOption(message);
+  if (option !== null && code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') {
+    if (message.includes('does not take an argument')) return `${option} takes no value`;
+    if (message.includes('argument missing')) return `${option} needs a value`;
+    if (message.includes('ambiguous')) {
+      return `${option} needs a value; one that starts with '-' is given as ${option}=<value>`;
+    }
+  }
+  return message.replace(/\s+/g, ' ').trim();
+};
+
+export const USAGE = `Usage: nullrivet [options] [prompt...]
+       ${DAEMON_USAGE}
+
+With a prompt, runs the task and exits. Without one, in a terminal and without --json, starts
+an interactive session. Text piped on stdin is appended to the prompt, or is the prompt when
+none is given. --daemon runs unattended tasks for the events it reads on stdin or on a socket,
+and for rules that run at an interval.
 
 Options:
   -m, --model <id>            Model as <family>/<model>, e.g. anthropic/claude-sonnet-5-5
@@ -239,40 +333,10 @@ export const parseCli = (
       args: [...argv],
       allowPositionals: true,
       strict: true,
-      options: {
-        model: { type: 'string', short: 'm' },
-        effort: { type: 'string', short: 'e' },
-        permission: { type: 'string', short: 'p' },
-        sandbox: { type: 'string' },
-        engagement: { type: 'string' },
-        'engagement-sha256': { type: 'string' },
-        vm: { type: 'boolean' },
-        'vm-kernel': { type: 'string' },
-        'vm-qemu-fixed': { type: 'string' },
-        apply: { type: 'boolean' },
-        unattended: { type: 'string' },
-        mcp: { type: 'string' },
-        'list-mcp-tools': { type: 'boolean' },
-        'max-mcp-calls': { type: 'string' },
-        'mcp-sha256': { type: 'string' },
-        cwd: { type: 'string', short: 'C' },
-        json: { type: 'boolean' },
-        'no-agents': { type: 'boolean' },
-        'max-steps': { type: 'string' },
-        'max-tokens': { type: 'string' },
-        timeout: { type: 'string' },
-        session: { type: 'string' },
-        'context-window': { type: 'string' },
-        'max-output': { type: 'string' },
-        'list-models': { type: 'boolean' },
-        'verify-evidence': { type: 'string' },
-        'expected-hash': { type: 'string' },
-        help: { type: 'boolean', short: 'h' },
-        version: { type: 'boolean', short: 'v' },
-      },
+      options: OPTIONS,
     });
   } catch (error) {
-    throw new UsageError(errorMessage(error));
+    throw new UsageError(parseArgsMessage(error, argv));
   }
   const values = parsed.values as Record<string, string | boolean | undefined>;
   const str = (key: string): string | undefined => {

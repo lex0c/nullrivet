@@ -30,7 +30,7 @@ import { BUILTIN_TOOLS } from '../tools/index.ts';
 import type { JobSession } from '../tools/jobs.ts';
 import { outputFiles } from '../tools/output-files.ts';
 import type { ToolEffect } from '../tools/types.ts';
-import { parseCli, USAGE, UsageError } from './args.ts';
+import { parseCli, USAGE, USAGE_HINT, UsageError } from './args.ts';
 import { EVIDENCE_EXIT_CODES, EXIT_CODES } from './exit-codes.ts';
 import { formatModelList } from './list-models.ts';
 import { createJsonSink, createPlainSink, type NoticeCode } from './output.ts';
@@ -80,7 +80,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
     config = parseCli(io.argv, io.env, io.cwd);
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
-    io.stderr(`error: ${error.message}\n\n${USAGE}\n`);
+    io.stderr(`error: ${error.message}\n${USAGE_HINT}\n`);
     // A program that asked for --json reads stdout: the error reaches it there too, with its cause.
     // The options end at `--`, after which --json is a word of the task.
     const end = io.argv.indexOf('--');

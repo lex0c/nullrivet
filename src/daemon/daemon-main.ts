@@ -18,6 +18,7 @@ import { RecordOutput } from './output.ts';
 import { evidenceVerifier, startSession } from './session.ts';
 import { EventSocket } from './socket.ts';
 import { type OutputRecord, Supervisor } from './supervisor.ts';
+import { DAEMON_USAGE } from './usage.ts';
 
 // `nullrivet --daemon <config.json> [--check | --test-notifications]`: runs a session for the
 // events read on stdin and on the configuration's socket, one NDJSON line each, and for its
@@ -34,7 +35,7 @@ const KILL_WAIT_MS = 10_000;
 // How long the notifications still waiting at the end are given to be sent.
 const NOTIFY_DRAIN_MS = 10_000;
 
-const USAGE = 'usage: nullrivet --daemon <config.json> [--check | --test-notifications]';
+const USAGE = `usage: ${DAEMON_USAGE}`;
 
 // Sends a test notification to every channel, and exits with 1 when one was not delivered.
 const testNotifications = async (config: DaemonConfig): Promise<number> => {
