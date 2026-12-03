@@ -20,6 +20,22 @@ your choice: Anthropic, OpenAI, Google, xAI, OpenRouter or Ollama. It runs as an
 in the terminal, or as a single task that prints its answer and exits, so it fits in pipes and
 scripts.
 
+<figure class="demo">
+  <picture>
+    <source srcset="/nullrivet/demo/session.png" media="(prefers-reduced-motion: reduce)" />
+    <img
+      src="/nullrivet/demo/session.gif"
+      width="760"
+      height="600"
+      alt="An interactive nullrivet session in a terminal. The user writes: The tests fail when I run python3 -m unittest. Find the cause and fix it. The agent runs the tests, reads cart.py and test_cart.py, and edits subtotal() to multiply each price by its quantity and to raise ValueError for a negative quantity; the diff shows four lines added and one removed. It runs the tests again and reports, after 7 seconds, that all three pass."
+    />
+  </picture>
+  <figcaption>
+    A session on a small example project, with `anthropic/claude-sonnet-5-5` in the default `auto`
+    mode, recorded at its real speed.
+  </figcaption>
+</figure>
+
 The conversation lives in memory and is saved only to a session file you name. nullrivet keeps no
 database, history, cache or configuration of its own, and writes a file only where you ask for one,
 such as a session file, the evidence log of an engagement or the file the daemon appends its

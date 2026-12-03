@@ -98,6 +98,24 @@
   white-space: nowrap;
 }
 
+/* The terminal recording on the Overview; a visitor who asks for reduced motion gets its last frame. */
+.demo {
+  margin-block: 1.5rem;
+}
+
+.demo img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 0.5rem;
+}
+
+.demo figcaption {
+  margin-top: 0.5rem;
+  font-size: var(--sl-text-sm);
+  color: var(--sl-color-gray-2);
+}
+
 /*
  * Diagrams: inline SVG drawn with the theme's variables, so each follows the dark and the light
  * theme. Text uses the same colours as the page's text, on the page's or a box's background, and
