@@ -45,16 +45,16 @@ const toolLines = (
 ): string[] => {
   const diff = item.isError ? null : readFileDiff(item.meta);
   const counts = diff === null ? '' : diffCounts(diff, caps);
-  // The counts take their room from the subject, down to its minimum width.
-  const subject = toolSubject(
-    item.name,
-    item.args,
-    Math.max(10, subjectWidth(caps) - stripAnsi(counts).length),
-  );
-  const head = `${TOOL_DONE_GLYPH} ${toolVerb(item.name, 'done')}${subject === '' ? '' : ` ${subject}`}`;
   // A failed call says why under its head.
   const ended = item.isError ? null : exitLabel(item.meta);
   const exit = ended === null ? '' : paint(caps, 'warn', `  ${ended}`);
+  // The counts and the exit take their room from the subject, down to its minimum width.
+  const subject = toolSubject(
+    item.name,
+    item.args,
+    Math.max(10, subjectWidth(caps) - stripAnsi(counts).length - stripAnsi(exit).length),
+  );
+  const head = `${TOOL_DONE_GLYPH} ${toolVerb(item.name, 'done')}${subject === '' ? '' : ` ${subject}`}`;
   const metric = paint(caps, 'secondary', `  [${formatChipDuration(item.durationMs)}]`);
   const lines = [
     '',

@@ -275,6 +275,33 @@ describe('formatPermanent', () => {
     const forged = head({ exitCode: null, signal: '\x1b]0;owned\x07', termination: 'exited' });
     expect(forged).not.toContain('terminated');
     expect(forged).not.toContain('\x1b');
+    // A name shaped like a signal's that the platform does not give one, of any length.
+    const long = head({ exitCode: null, signal: `SIG${'A'.repeat(4096)}`, termination: 'exited' });
+    expect(long).not.toContain('terminated');
+  });
+
+  test('the head of a command fits the terminal with its exit and its duration', () => {
+    for (const meta of [
+      { exitCode: 2, signal: null, termination: 'exited' },
+      { exitCode: null, signal: 'SIGVTALRM', termination: 'exited' },
+    ]) {
+      const lines = formatPermanent(
+        {
+          kind: 'tool',
+          name: 'bash',
+          args: { command: `make ${'target '.repeat(40)}` },
+          isError: false,
+          content: '[no output]',
+          meta,
+          durationMs: 61_000,
+        },
+        caps(80),
+      );
+      const head = lines.map(stripAnsi).find((line) => line.startsWith('● Ran make'));
+      expect(head).toBeDefined();
+      expect(head?.length ?? 0).toBeLessThanOrEqual(80);
+      expect(head).toEndWith(']');
+    }
   });
 });
 

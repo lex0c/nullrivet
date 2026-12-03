@@ -1,3 +1,4 @@
+import { constants } from 'node:os';
 import { terminalText } from '../sanitize/display.ts';
 
 const VERBS: Record<string, { running: string; done: string }> = {
@@ -76,9 +77,10 @@ export const subjectWidth = (caps: { cols: number }): number =>
 export const exitLabel = (meta: Record<string, unknown> | undefined): string | null => {
   const code = meta?.exitCode;
   if (typeof code === 'number') return code === 0 ? null : `exit ${code}`;
-  // The meta of a sandbox's worker is not trusted to hold a signal's name.
+  // The meta of a sandbox's worker is not trusted: only a name the platform gives a signal is
+  // shown, which also bounds its length.
   const signal = meta?.signal;
-  if (typeof signal === 'string' && /^SIG[A-Z0-9]+$/.test(signal)) {
+  if (typeof signal === 'string' && Object.hasOwn(constants.signals, signal)) {
     return `terminated by ${signal}`;
   }
   return null;
