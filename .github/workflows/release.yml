@@ -8,6 +8,11 @@ permissions:
   contents: read
 
 jobs:
+  # The whole of CI on the tagged commit, with the hosts it prepares: the sandbox, network, cgroup
+  # and virtual machine tests fail on a runner that lacks them.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -28,9 +33,6 @@ jobs:
             echo "tag $GITHUB_REF_NAME does not match package.json version $version" >&2
             exit 1
           fi
-      - run: bun run typecheck
-      - run: bun run lint
-      - run: bun test
       - name: Build the executables
         run: |
           for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
@@ -43,7 +45,9 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # Each executable is tested on its own platform before anything is published.
+  # Each executable is tested on its own platform before anything is published, on a host prepared
+  # as CI prepares the same platform, so the sandbox's end-to-end tests run instead of failing or
+  # being skipped.
   test:
     needs: build
     strategy:
@@ -52,8 +56,13 @@ jobs:
         include:
           - os: ubuntu-latest
             target: linux-x64
-          - os: ubuntu-24.04-arm
+            overlays: true
+            cgroups: true
+            vm: true
+          - os: ubuntu-26.04-arm
             target: linux-arm64
+            overlays: true
+            cgroups: true
           - os: macos-15
             target: darwin-arm64
           - os: macos-15-intel
@@ -76,19 +85,17 @@ jobs:
       - run: chmod +x "dist/nullrivet-$TARGET"
         env:
           TARGET: ${{ matrix.target }}
-      # As in CI: the sandbox tests must run against each Linux executable, not be skipped.
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          echo NULLRIVET_TEST_REQUIRE_SANDBOX=1 >> "$GITHUB_ENV"
-      - run: bun test tests/e2e
+      - uses: ./.github/actions/test-host
+        with:
+          overlays: ${{ matrix.overlays }}
+          cgroups: ${{ matrix.cgroups }}
+          vm: ${{ matrix.vm }}
+      - run: $AS_USER bun test tests/e2e
         env:
           NULLRIVET_EXECUTABLE: dist/nullrivet-${{ matrix.target }}
 
   publish:
-    needs: test
+    needs: [ci, test]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
