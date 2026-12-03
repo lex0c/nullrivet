@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { type EvalRun, snapshot, TASKS } from './tasks.ts';
+import { OPS_TASKS } from './ops.ts';
+import { type EvalRun, type EvalTask, snapshot, TASKS } from './tasks.ts';
 
 // Runs the evaluation tasks against a real model and prints one line per task. Each task runs the
 // CLI from the sources in a fresh temporary directory; credentials come from the environment.
@@ -28,11 +29,11 @@ if (values.model === undefined) {
 }
 const model = values.model;
 const effort = values.effort === undefined ? [] : ['--effort', values.effort];
-const selected = TASKS.filter(
+const selected = [...TASKS, ...OPS_TASKS].filter(
   (task) => values.task === undefined || values.task.some((name) => task.name.startsWith(name)),
 );
 
-const runTask = async (task: (typeof TASKS)[number]): Promise<EvalRun & { ms: number }> => {
+const runTask = async (task: EvalTask): Promise<EvalRun & { ms: number }> => {
   const dir = mkdtempSync(join(tmpdir(), 'nullrivet-eval-'));
   task.setup(dir);
   const before = snapshot(dir);
