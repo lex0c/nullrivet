@@ -49,7 +49,8 @@ model the provider says it does not have is an error rather than a fallback to d
 fail early. Discovered output limits are capped at 32,768 tokens, like the catalog's, because a
 larger limit only shrinks the room left for context.
 
-`--context-window` and `--max-output` override the limits of whichever source was used.
+`--context-window` and `--max-output` override the limits of the model chosen at start, whichever
+source was used. A model switched to with `/model` is resolved without them.
 
 A `NULLRIVET_<FAMILY>_BASE_URL` over plain `http` to a host other than the loopback, for a model
 that needs an API key, is accepted with a warning: the key travels unencrypted. A compatible server
@@ -256,7 +257,9 @@ mind:
 
 - OpenRouter can withdraw a free route at any time; a route that existed yesterday may answer 404
   today, which is why the catalog keeps only free models verified to work with tools;
-- free routes have stricter rate limits (nullrivet retries 429 responses, honoring `Retry-After`);
+- free routes have stricter rate limits: nullrivet retries a 429 response up to 3 attempts in all,
+  honoring `Retry-After` up to 8 s, so a longer limit can still fail the request
+  ([retries](ARCHITECTURE.md#provider-step-and-retries));
 - some free endpoints may record prompts on the provider side; each model's page on OpenRouter
   states its data policy.
 
