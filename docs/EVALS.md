@@ -7,6 +7,7 @@ actually completes work. They need credentials and spend tokens, so they are not
 ```bash
 bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --effort medium
 bun --env-file=.env evals/run.ts --model anthropic/claude-sonnet-5-5 --task long-horizon
+bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --task ops/ --repeat 5
 ```
 
 | Option | Description |
@@ -14,12 +15,18 @@ bun --env-file=.env evals/run.ts --model anthropic/claude-sonnet-5-5 --task long
 | `--model <id>` | Model to evaluate (required). |
 | `--effort <level>` | Reasoning effort passed to the CLI. |
 | `--task <name>` | Run only the tasks whose name starts with this; repeatable. |
-| `--keep` | Keep the task directories; failed ones are always kept. |
+| `--repeat <n>` | Run each task `n` times, and report how many runs passed. |
+| `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
 per task (steps, tokens, compactions, duration) with the reasons for any failure, and exits with 1
 when a task fails.
+
+A model's answers vary from run to run, so a single pass or failure says little about a task the
+model gets right only some of the time. With `--repeat`, the line of a task gives how many of its
+runs passed and the median of their statistics, and each reason for a failure with the number of
+runs that gave it; the runner exits with 1 when any run fails. The runs are sequential.
 
 ## Tasks
 
