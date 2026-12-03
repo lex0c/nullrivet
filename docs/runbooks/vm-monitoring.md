@@ -604,7 +604,8 @@ journalctl -u auth-shim -u vm-drift -u 'unit-triage@*' --since today
 ```
 
 - The `session` records, by rule, with their findings: each with `modelSeverity`, `sourceSeverity`
-  and the `severity` routed, and `report`, the model's last text. See
+  and `severity`, the higher of the two, and `report`, the model's last text. The channels receive a
+  finding capped at its rule's `maxSeverity`, never below `sourceSeverity`. See
   [Records](../DAEMON.md#records).
 - A collector that failed is listed by `systemctl --failed`, and its journal says why, most often a
   daemon that is not running.

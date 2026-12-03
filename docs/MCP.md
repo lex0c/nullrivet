@@ -130,6 +130,11 @@ schema, since it cannot be approved. Characters a terminal would not show as the
 bidirectional controls and zero-width characters, are written as escapes (`\u{202e}`), so the text
 reviewed reads as the model will read it.
 
+The file is validated before anything is listed, so every `sha256` must already be 64 lower-case
+hexadecimal characters. A first file holds 64 zeros for each: `--list-mcp-tools` shows each
+definition with its real hash and marks the zeros as not approved, and a session refuses the tool
+until they are replaced with the hash of the definition reviewed.
+
 A hash computed when the session starts only identifies what arrived; approving it is what
 authenticates it. There is no mode that trusts a first definition: a tool without a hash is
 refused by the file's validation.

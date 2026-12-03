@@ -173,7 +173,8 @@ applied and what was not, with the reason.
   reporting) before the error is printed and nullrivet exits with code 1.
 - `Ctrl+C` on an empty prompt with no task running arms an exit; a second `Ctrl+C` within two
   seconds exits with code 0, since nothing is interrupted. Typing anything disarms it. Leaving
-  while a task is still stopping, or on a signal from outside, exits with 130.
+  while a task is still stopping exits with 130. A signal from outside exits with 130 for
+  `SIGINT`, 143 for `SIGTERM` and 129 for `SIGHUP`.
 - With `--sandbox workspace`, exiting discards the changes not applied. `/exit` and `Ctrl+D` show
   them first and ask: `apply <code>` applies them and exits, `discard` discards them and exits,
   and any other answer keeps the session. The first `Ctrl+C` counts them, and the status line says

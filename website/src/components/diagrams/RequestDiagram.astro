@@ -1,0 +1,40 @@
+---
+import Diagram from '../Diagram.astro';
+
+const parts = [
+  'Tool definitions',
+  'System prompt',
+  'Project instructions',
+  'Summary, once compacted',
+  'Recent messages',
+  'Latest message',
+];
+---
+
+<Diagram
+  id="request"
+  title="The parts of a request, in the order providers read them"
+  description="A request holds, in order: the tool definitions, the system prompt, the project instructions, the summary once the conversation has been compacted, the recent messages and the latest message. A compaction keeps the first three as they were, so their cached prefix can still be read; from the summary on, the request differs after a compaction. Each request repeats the one before it and adds the latest message."
+  width={480}
+  height={312}
+>
+  {
+    parts.map((part, index) => (
+      <>
+        <rect class="d-box" x="20" y={10 + index * 42} width="300" height="36" rx="4" />
+        <text x="34" y={33 + index * 42}>
+          {part}
+        </text>
+      </>
+    ))
+  }
+  <path class="d-line" d="M336 12 H344 V128 H336"></path>
+  <text class="d-small" x="354" y="66">Kept by a</text>
+  <text class="d-small" x="354" y="84">compaction</text>
+  <path class="d-line" d="M336 138 H344 V254 H336"></path>
+  <text class="d-small" x="354" y="192">Differs after</text>
+  <text class="d-small" x="354" y="210">a compaction</text>
+
+  <text class="d-small" x="20" y="286">Each request repeats the one before it and adds the latest</text>
+  <text class="d-small" x="20" y="304">message, so a provider can read the shared start from its cache.</text>
+</Diagram>

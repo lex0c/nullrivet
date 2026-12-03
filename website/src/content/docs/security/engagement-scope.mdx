@@ -1,0 +1,113 @@
+---
+title: Engagement scope
+description: The engagement file of the security sandbox, how it is validated, and how its names, window and rate are put in force.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`--sandbox security` requires an engagement file, given with `--engagement`. It states what the
+sandbox's commands may reach and, when you set them, during which window and at what rate, and
+whether the session keeps an evidence log. The host validates it, resolves it and installs it in the kernel; the model only reads it.
+
+```json title="engagement.json"
+{
+  "name": "ACME external test",
+  "scope": {
+    "allow": [
+      { "cidr": "203.0.113.0/28", "ports": [80, 443] },
+      { "host": "app.acme.example", "ports": [443] }
+    ],
+    "deny": [{ "cidr": "203.0.113.5/32" }]
+  },
+  "window": { "from": "2026-11-20T09:00:00-03:00", "until": "2026-11-20T18:00:00-03:00" },
+  "rate": { "newConnectionsPerSecond": 20 },
+  "evidence": { "dir": "./evidence" }
+}
+```
+
+```bash
+nullrivet --sandbox security --engagement engagement.json \
+  --engagement-sha256 "$(sha256sum engagement.json | cut -d' ' -f1)"
+```
+
+The destinations and dates above are an example: replace them with those of your own
+authorization. A window that has already ended, as this one has, stops the session at start.
+`--engagement-sha256` makes the session refuse a file whose content is not the one you checked.
+
+## Fields
+
+| Field | Meaning |
+|---|---|
+| `name` | A label for the engagement. |
+| `scope.allow` | The destinations: a `cidr`, a network or an address, or a `host` name, each with its `ports`, or every port when they are left out. |
+| `scope.deny` | Networks never reached. A denial wins over any `allow`. |
+| `window` | Optional. `from` and `until`, with their offset. Outside the window, nothing leaves the sandbox. Without it, the scope holds for as long as the session runs. |
+| `rate` | Optional. `newConnectionsPerSecond`, per destination address. Without it, new connections are not limited. |
+| `evidence` | `dir`, the directory of the [evidence log](/nullrivet/security/evidence-log/), relative to the engagement file. Without it, no log is kept. |
+
+A file without `allow` entries leaves the sandbox without network. A host entry can add
+`"via": "proxy"`, so that the name is reached through the proxy alone; see
+[Network isolation](/nullrivet/security/network-isolation/#security).
+
+## Validation
+
+The file is checked whole before anything starts, and an error names the item that failed, as
+`scope.allow[2].ports[0]: must be an integer from 1 to 65535`. It is refused for:
+
+- an unknown field at any level, or a key repeated in one object;
+- an address or network that does not parse, or a network with bits set past its prefix, as
+  `203.0.113.7/28`;
+- an IPv4 address written as IPv6, as `::ffff:203.0.113.5`, which no IPv6 rule would hold;
+- an entry with both `cidr` and `host`, or neither, and a host name that is an address or a number;
+- ports out of 1 to 65535, or an empty list;
+- a time without its offset or that the calendar does not have, and a window that ends before it
+  starts;
+- a rate out of 1 to 1,000,000;
+- `via` on a `cidr` entry, or a name reached both directly and through the proxy;
+- a `name` longer than 200 characters or with control characters, and a time before 1970 or after
+  2500.
+
+A file holds at most 4 MiB and 1,000 host entries, and the scope, once resolved, 20,000
+destinations.
+
+## Host names
+
+The ruleset matches addresses, so the host resolves the names when the session starts, every address
+of both families, and authorizes each address with its name's ports. A name that resolves to
+nothing, or not in time, stops the session, as a mistake in a target would.
+
+A name that resolves to an address off the public internet, such as a private network, an address
+of the host itself or a cloud's metadata service at `169.254.169.254`, also stops the session,
+unless a `cidr` of the file covers that address: in `deny`, or in `allow` with every port of the
+name. A name marked `"via": "proxy"` must resolve to public addresses, whatever the networks of the
+file say. An answer of DNS cannot open the way to an internal network; to authorize a private
+network, name it.
+
+`/scope` shows the scope in force, and `/scope refresh` resolves the names again. Every name is
+resolved and checked first, and a failure there changes nothing; then the new scope takes effect in
+one step, and a destination no longer authorized is refused at its next packet. A failure while the
+new scope is installed closes the network for the rest of the session.
+
+## The window
+
+The window is optional in a session you run: without one, the scope has no time limit, and the
+session reaches it until you end it. An unattended task with the `offensive` preset requires a
+window.
+
+Before the window, the scope is installed but the kernel refuses everything, and commands are
+refused. At its end, the network closes for good, the running commands are cancelled and the
+background jobs stopped; reading the files written in the sandbox stays possible. A window that
+ended before the session starts stops it.
+
+<Aside>
+  At the start, and in the system prompt, the scope is stated as facts the host validated and
+  resolved: each network and name with its ports and addresses, what is denied, the rate and the
+  window. The enforcement does not depend on the model reading them.
+</Aside>
+
+## Where to read more
+
+[SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#engagement-file) lists
+every rule of the file, and the
+[runbooks](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/README.md) walk through
+authorized assessments of a laboratory.

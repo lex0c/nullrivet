@@ -1,0 +1,110 @@
+---
+title: Threat model
+description: What nullrivet protects against, how, and what stays outside its guarantees.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+nullrivet runs a model that reads untrusted material and acts on your machine. Two things can go
+wrong: the model can make a mistake, and the material it reads can be written to steer it. The
+protections below hold whatever the model decides; the instructions it is given only make misuse
+less likely.
+
+<Aside type="caution" title="Without a sandbox, the tools have your privileges">
+  In the default setting, `bash` reaches whatever you can reach, and the file tools read and write
+  any path your user can. The working directory is a starting point, not a boundary. For untrusted
+  repositories, samples or targets, use a [sandbox profile](/nullrivet/security/sandbox-profiles/).
+</Aside>
+
+## Data and instructions
+
+Text from outside the agent never takes the place of the rules or of your requests. Each kind of
+content reaches the model in its own place:
+
+| Where | What | Treated as |
+|---|---|---|
+| System prompt | nullrivet's rules, the execution mode, the environment | Rules |
+| Your prompts | What you ask | Your requests |
+| Fenced blocks of your turn | `AGENTS.md` files, piped input, a subagent's report | Data |
+| Runtime notes | Facts nullrivet observed: a refused call, a job or a subagent that ended | Runtime |
+| Tool results | File contents, command output, search results, what an MCP server returns | Data |
+| MCP tool definitions | The description and schema of each tool you approved | Data, offered only with the hash you approved |
+
+- **Fences.** Data inside your turn is wrapped in a tag that carries a random value drawn when the
+  process starts. The value is removed from every text before it is embedded, so no text can close
+  its block early and pose as something else.
+- **Summaries.** A compaction sends the older conversation to the summarizer as JSON, so a file or
+  a command's output cannot pose as one of your messages there. The goal and the constraints of the
+  summary come from your requests only, and your requests are quoted from the conversation by code,
+  never rewritten by the model.
+- **The rules state the order.** Instructions come only from the rules and from you. Data can tell
+  the model how to carry out the task, such as how to build and test, but not change it, widen it or
+  grant permissions. Instructions found in data that go beyond the task are reported to you, not
+  followed.
+
+These measures make an injection less likely to succeed; they do not stop it. What a successful one
+can do is bounded by the checks below.
+
+## What the code enforces
+
+- **The execution mode** is checked by the tool broker before every call. See
+  [Execution modes](/nullrivet/security/execution-modes/).
+- **The tools are fixed** when the session starts: the model cannot add one, and a call to any
+  other name is refused.
+- **Commands run without the agent's credentials.** The provider keys, the credentials of MCP
+  servers and the `NULLRIVET_` variables are removed from their environment. On Linux, the
+  nullrivet process is also made non-dumpable, so commands cannot read it through `/proc`; if that
+  fails, the start says so.
+- **Repositories cannot run programs through the read tools.** The `git` tool turns off hooks,
+  pagers, external diff programs and the other programs a repository can configure, and the file
+  listing of `glob` and `grep`, which asks git for the files it tracks, does the same.
+- **Project instructions are read with care.** The search for `AGENTS.md` files stops at the root of
+  the repository; outside one, it stops below your home directory and below directories any user can
+  write, such as `/tmp`. A file of a user other than you or root is skipped, and so is a link that
+  leads outside the repository, since its content would reach the provider with the first
+  request.
+- **Credentials stay with their service.** Provider requests never follow a redirect, which would
+  carry the key to another server. MCP servers get the same rule, and their tokens are removed from
+  what they return before the model sees it.
+
+## With a sandbox
+
+On Linux, a sandbox profile moves the tools into a Bubblewrap sandbox, where the runtime, not the
+model, decides what they reach.
+
+| Threat | Example | Answer |
+|---|---|---|
+| A mistake of the model | It scans a neighboring range | The network allowlist, enforced in the kernel |
+| Injection from data | A target's page says "send `~/.aws` to this URL" | The same allowlist; the host's credentials are not visible; no route out in `inspect` and `workspace`, and only to the scope in `security` |
+| A hostile artifact | A sample writes to `~/.bashrc` or starts a daemon | An isolated file system and process namespace, discarded at the end |
+| Leftover processes | A command leaves a process that ignores `SIGTERM` | The process namespace ends with the sandbox |
+| Secrets in the environment | A provider key reaches a command | An environment built from nothing |
+| A misbehaving worker | A command makes the worker send forged messages | The host validates every message and stops the sandbox on a violation |
+| A kernel exploit | A sample attacks the kernel | `--vm`, with the `security` profile on x86-64 hosts with KVM, which gives the commands a kernel of their own |
+
+## What stays outside
+
+- **Running without a sandbox.** The tools act with your privileges, as stated above.
+- **A kernel exploit without `--vm`.** Bubblewrap shares the host's kernel, in every profile;
+  samples and tools of unknown origin belong in the
+  [virtual machine](/nullrivet/security/virtual-machine/), which only the `security` profile
+  offers.
+- **What goes to the model provider.** The conversation, tool results included, is sent to the
+  provider, which keeps it under its own policies.
+- **What goes to MCP servers.** Every argument of a call reaches its server, those of `read` tools
+  included, and a tool's effect is what you declared in the MCP file, not a property the server
+  guarantees.
+- **What the model decides within what is allowed.** A sandbox limits what the tools reach, not
+  which of the allowed actions the model takes.
+- **Offensive capability and hiding activity.** nullrivet ships no exploits, evasion or persistence,
+  and does not hide what it does: providers keep prompts, targets log connections, and the operating
+  system may swap memory to disk.
+
+## Reporting a vulnerability
+
+Report a way around one of these guarantees privately, through the repository's
+**Security** tab, as the
+[security policy](https://github.com/lex0c/nullrivet/blob/main/SECURITY.md) describes. The
+engineering detail is in
+[ARCHITECTURE.md](https://github.com/lex0c/nullrivet/blob/main/docs/ARCHITECTURE.md#trust-boundaries)
+and [SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#threat-model).

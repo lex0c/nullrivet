@@ -266,7 +266,11 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
       }
       // A turn interrupted on the way out may not have reached its own checkpoint before the
       // process exits, so the conversation as it stands is saved first.
-      void session.save().finally(() => resolveExit(code));
+      try {
+        session.save();
+      } finally {
+        resolveExit(code);
+      }
     };
 
     // Errors thrown from key, render or timer callbacks would otherwise end the process with the

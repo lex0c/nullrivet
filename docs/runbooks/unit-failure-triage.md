@@ -256,8 +256,10 @@ jq -c 'select(.type == "session" and .rule == "unit-failures") | {id, events, re
   ~/.local/state/nullrivet/records.jsonl
 ```
 
-- A `session` record holds the findings, each with `modelSeverity`, `sourceSeverity` and the
-  `severity` routed, and `report`, the model's last text, which is not a fact of the runtime.
+- A `session` record holds the findings, each with `modelSeverity`, `sourceSeverity` and
+  `severity`, the higher of the two, and `report`, the model's last text, which is not a fact of the
+  runtime. The channels receive a finding capped at the rule's `maxSeverity`, never below
+  `sourceSeverity`.
 - A collector that failed is in its unit's journal: `journalctl -u 'unit-triage@*'`.
 - See [Records](../DAEMON.md#records) for every field.
 

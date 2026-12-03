@@ -1,0 +1,14 @@
+{
+  "name": "nullrivet-website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "ASTRO_TELEMETRY_DISABLED=1 bun --bun astro dev",
+    "build": "ASTRO_TELEMETRY_DISABLED=1 bun --bun astro build && bun scripts/check-links.ts",
+    "preview": "ASTRO_TELEMETRY_DISABLED=1 bun --bun astro preview"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "~0.43.2",
+    "astro": "~7.4.14"
+  }
+}

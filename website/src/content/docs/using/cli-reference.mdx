@@ -1,0 +1,131 @@
+---
+title: CLI reference
+description: Every option, environment variable and exit code of the nullrivet command.
+---
+
+```
+nullrivet [options] [prompt...]
+nullrivet --daemon <config.json> [--check | --test-notifications]
+```
+
+With a prompt, nullrivet runs the task and exits. Without one, in a terminal and without `--json`,
+it starts an interactive session. Text piped on stdin is appended to the prompt, or is the prompt
+when none is given. `--daemon` runs unattended tasks for the events it reads on stdin or on a
+socket, and for rules that run at an interval; see [Daemon](/nullrivet/automation/daemon/).
+
+Options take precedence over environment variables, which take precedence over the defaults.
+
+## Model
+
+| Option | Description |
+|---|---|
+| `-m, --model <id>` | Model as `<family>/<model>`. Required unless `NULLRIVET_MODEL` is set or a session file supplies one. |
+| `-e, --effort <level>` | Reasoning effort: `low`, `medium`, `high`, `xhigh`, `max`. Ignored by models without reasoning. |
+| `--context-window <n>` | Override the model's context window, in tokens. |
+| `--max-output <n>` | Override the model's output token limit. |
+| `--list-models` | List the models of the built-in catalog and exit. |
+
+## Execution
+
+| Option | Description |
+|---|---|
+| `-p, --permission <mode>` | `auto` (default) or `readonly`. |
+| `-C, --cwd <dir>` | Starting directory for relative paths, commands and `AGENTS.md` lookup. It does not restrict file access. |
+| `--no-agents` | Do not load `AGENTS.md` files. |
+| `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor` (`readonly`, `inspect`), `defensive` (`auto`, `inspect`) or `offensive` (`auto`, `security`, with an engagement that has a window). |
+
+## Sandbox
+
+Linux only. See [Installation](/nullrivet/getting-started/installation/#sandbox-requirements) for
+the requirements.
+
+| Option | Description |
+|---|---|
+| `--sandbox <profile>` | Run the tools in a sandbox: `inspect`, `workspace` or `security`. |
+| `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. |
+| `--engagement <file>` | With `--sandbox security`, which requires it: the engagement file, which sets what the sandbox may reach and when. |
+| `--engagement-sha256 <hash>` | With `--engagement`: the SHA-256 the file must have. |
+| `--vm` | With `--sandbox security`: run the commands in a virtual machine with a kernel of its own, inside the same sandbox. Linux x86-64 with KVM and QEMU. |
+| `--vm-kernel <file>` | With `--vm`: the guest's kernel, whose modules must be installed; the host's own otherwise. |
+| `--vm-qemu-fixed <ids>` | With `--vm`: CVE identifiers, separated by commas, of QEMU or libslirp flaws whose fix the distribution's build holds although its version predates it. |
+| `--verify-evidence <file>` | Check an evidence log of `--sandbox security` and the copies beside it, print its final hash, and exit: 0 when complete, 4 when consistent but incomplete, 1 when corrupted. |
+| `--expected-hash <sha256>` | With `--verify-evidence`: the final hash kept apart from the log, which the log's must be. |
+
+## MCP servers
+
+| Option | Description |
+|---|---|
+| `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. In the `inspect` and `workspace` sandboxes, every server must be an HTTP one that the file opts in to that sandbox and that allows a read tool, or the session does not start; only read tools are offered. Refused with `--sandbox security` and `--unattended offensive`. |
+| `--mcp-sha256 <hash>` | With `--mcp`: the SHA-256 the file must have. |
+| `--max-mcp-calls <n>` | With `--mcp`: the calls a session may make to its servers, all together; 50 with `--unattended`. |
+| `--list-mcp-tools` | With `--mcp`: list every tool of its servers, with its description, schema and hash, and exit. |
+
+## Limits
+
+| Option | Description |
+|---|---|
+| `--max-steps <n>` | Maximum model requests for the task, and for each subagent. Default 200. |
+| `--max-tokens <n>` | Tokens the task may spend, and each subagent apart: prompt, cache and answer of every request, summaries included. No limit by default. |
+| `--timeout <time>` | Time limit for the task, and for each subagent: `90s`, `30m`, `2h`, or seconds, at most `596h`. By default, none for the task (30 minutes with `--unattended`) and 30 minutes for each subagent. |
+
+## Output and sessions
+
+| Option | Description |
+|---|---|
+| `--json` | Emit agent events as NDJSON on stdout. |
+| `--session <file>` | Save the conversation to this file, and continue it if the file already holds one. |
+| `-h, --help` | Show help. |
+| `-v, --version` | Show the version. |
+
+## Environment
+
+| Variable | Description |
+|---|---|
+| `ANTHROPIC_API_KEY` | Credentials for `anthropic/*` models. |
+| `OPENAI_API_KEY` | Credentials for `openai/*` models. |
+| `GEMINI_API_KEY` | Credentials for `google/*` models. |
+| `XAI_API_KEY` | Credentials for `xai/*` models. |
+| `OPENROUTER_API_KEY` | Credentials for `openrouter/*` models. |
+| `OLLAMA_API_KEY` | Credentials for Ollama Cloud models; a local Ollama server needs none. |
+| `NULLRIVET_MODEL` | Default model id. |
+| `NULLRIVET_EFFORT` | Default reasoning effort. |
+| `NULLRIVET_PERMISSION` | Default execution mode. |
+| `NULLRIVET_SANDBOX` | Default sandbox profile. |
+| `NULLRIVET_MAX_STEPS` | Default step limit, per task and per subagent. |
+| `NULLRIVET_MAX_TOKENS` | Default token limit, per task and per subagent. |
+| `NULLRIVET_TIMEOUT` | Default time limit, per task and per subagent. |
+| `NULLRIVET_<FAMILY>_BASE_URL` | Endpoint of a provider family, e.g. `NULLRIVET_OPENAI_BASE_URL`. |
+
+An empty `NULLRIVET_PERMISSION` or `NULLRIVET_SANDBOX` counts as unset. Provider-specific settings
+are in [MODELS.md](https://github.com/lex0c/nullrivet/blob/main/docs/MODELS.md).
+
+## Proxy
+
+Requests to the model providers go through the HTTP proxy named by the standard variables:
+
+| Variable | Description |
+|---|---|
+| `HTTPS_PROXY` | Proxy for `https://` endpoints. |
+| `HTTP_PROXY` | Proxy for `http://` endpoints, such as a local Ollama server. |
+| `ALL_PROXY` | Proxy for `http://` endpoints too. |
+| `NO_PROXY` | Comma-separated hosts reached directly, e.g. `localhost,127.0.0.1`. |
+
+Local addresses are not excluded on their own: with `HTTP_PROXY` or `ALL_PROXY` set, a local Ollama
+server is reached through the proxy unless `NO_PROXY` lists its host. Commands the agent runs
+without a sandbox inherit these variables; the `inspect` and `workspace` sandboxes give commands no
+host environment. For a proxy that inspects TLS, add its CA with
+`NODE_EXTRA_CA_CERTS=/path/to/ca.pem`.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The task finished. |
+| `1` | The task failed, or could not start: a provider error, an unrecoverable stream error, a sandbox or an MCP server that did not start. |
+| `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials. |
+| `3` | A limit was reached: steps, time, tokens, output, or a conversation that no longer fits the context window. |
+| `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied. |
+| `5` | With `--sandbox workspace --apply`: applying the changes stopped part-way. |
+| `130` | Interrupted. |
+
+With `--sandbox workspace --apply`, the project holds the changes reported as applied.

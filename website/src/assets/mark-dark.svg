@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="nullrivet" viewBox="13 13 438 330">
+  <g transform="translate(-278 -163)">
+    <g fill="#ffffff">
+      <path d="M291 176 L396 271 Q371 295 365 327 H354 V358 H357 V494 H291 Z"/>
+      <path d="M440 185 H594 C650 185 695 233 695 288 C695 337 668 373 629 392 L729 494 H627 L533 399 Q544 380 548 360 H559 V329 H548 V328 H594 C614 328 628 313 628 293 C628 273 614 259 594 259 H511 V267 Q492 256 473 251 V241 H440 Z"/>
+      <path d="M444 442 H471 V433 Q492 430 511 419 V506 Z"/>
+      <circle cx="457" cy="343" r="72" fill="none" stroke="#ffffff" stroke-width="14"/>
+      <path d="M452 250 H462 V271 H452 Z M452 415 H462 V434 H452 Z M364 339 H385 V349 H364 Z M529 339 H550 V349 H529 Z"/>
+      <path d="M420 312 L458 335 V347 L420 370 V356 L443 341 L420 326 Z"/>
+    </g>
+    <g fill="#0c0e0d">
+      <circle cx="457" cy="272" r="4.5"/>
+      <circle cx="386" cy="344" r="4.5"/>
+      <circle cx="529" cy="344" r="4.5"/>
+      <circle cx="457" cy="414" r="4.5"/>
+    </g>
+    <rect x="459" y="358" width="42" height="13" fill="#24d74d"/>
+  </g>
+</svg>

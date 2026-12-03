@@ -127,6 +127,14 @@ For bug fixes, add a regression test when practical.
 
 Do not weaken or remove tests just to make a change pass.
 
+## Documentation
+
+`README.md` and `docs/` are the engineering documentation. The site in `website/` is the user
+manual: its pages are written for users, not copied from those documents. A change to a public
+interface (options, environment variables, configuration files, events, exit codes or defaults)
+updates, in the same pull request, the README, the matching `docs/` file and the site pages that
+describe it.
+
 ## Final Check
 
 Before finishing, verify:

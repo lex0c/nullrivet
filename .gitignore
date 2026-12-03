@@ -6,6 +6,7 @@ docs/nullrivet.md
 node_modules/
 dist/
 *.tsbuildinfo
+website/.astro/
 
 .DS_Store
 *.swp

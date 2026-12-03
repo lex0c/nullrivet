@@ -57,8 +57,11 @@ Non-goals:
 ```sh
 nullrivet --daemon daemon.json --check
 nullrivet --daemon daemon.json --test-notifications
-journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", key: ._PID, data: .MESSAGE}' | nullrivet --daemon daemon.json
+journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", data: .MESSAGE}' | nullrivet --daemon daemon.json
 ```
+
+The pipeline sends every line of the journal, without a `key` or a `severity`; a real source goes
+through a shim that selects and classifies its events first (see [Input](#input)).
 
 A program between the source and the daemon must not hold its output back: `jq` without
 `--unbuffered` writes to a pipe in blocks, and a few events an hour would wait in its buffer.
@@ -147,7 +150,6 @@ the file's directory.
       "model": "anthropic/claude-sonnet-5-5",
       "objective": "Classify the authentication events in the input and record what needs attention.",
       "batch": { "events": 50, "seconds": 60, "bytes": 65536 },
-      "dedupSeconds": 600,
       "timeout": "10m",
       "maxTokens": 200000,
       "maxSeverity": "high"
@@ -158,7 +160,7 @@ the file's directory.
       "preset": "monitor",
       "cwd": "/srv/app",
       "model": "anthropic/claude-sonnet-5-5",
-      "objective": "Check the project's dependencies against the advisories in its lock files and record what needs an update.",
+      "objective": "Read reports/audit.json, the report the dependency scanner writes each night, and record the vulnerable dependencies that need an update.",
       "maxTokens": 200000
     }
   ],
@@ -290,7 +292,9 @@ end without a line break:
 | `data` | Any JSON value; required | The material, given to the task as data |
 
 `source`, `key` and `severity` come from the shim that writes the events, and only route,
-deduplicate and set a floor; they never become instructions. `data` may have been written by
+deduplicate and set a floor; they never become instructions. A `key` names what repeats, as an
+alert's rule and source address: a process id or a timestamp would merge unrelated events, or none.
+Events without a `severity` set no floor, and their sessions never raise `alert.unconfirmed`. `data` may have been written by
 anyone, such as an attacker who caused the events. A line that is not an event, with an unknown
 field or past the limit, is dropped and counted, and reading goes on at the next line. Integrations
 with Wazuh, Suricata, the journal or a repository are shims that write these lines: an adapter in

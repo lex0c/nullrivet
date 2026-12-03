@@ -1,0 +1,95 @@
+---
+title: Agent lifecycle
+description: How a turn runs, how it ends, and how failures of the model provider are handled.
+---
+
+import TurnDiagram from '../../../components/diagrams/TurnDiagram.astro';
+
+A task is one turn of the agent: a loop of model requests and tool calls that ends when the model
+answers without asking for a tool. A one-shot run is a single turn. The interactive session runs one
+turn per prompt, keeping the conversation between them.
+
+<TurnDiagram />
+
+## A turn, step by step
+
+1. The prompt is appended to the conversation.
+2. A request is built from the system prompt, the conversation and the tools of the current
+   execution mode. The `AGENTS.md` files of the starting directory go at the start of the first
+   message. Runtime notes, such as a background job or a subagent that ended, are added after a
+   compaction if one was needed.
+3. The model's answer is streamed: text, reasoning and tool calls, in the order the model wrote them.
+4. If the answer has no tool calls, the turn ends.
+5. Each tool call runs in order, through the tool broker. The results, and any `AGENTS.md` file that
+   now applies to a path a call touched, are appended as one message.
+6. With a session file, the conversation is saved, and the loop goes back to step 2.
+
+## How a turn ends
+
+| Reason | When |
+|---|---|
+| `done` | The model answered without tool calls. |
+| `aborted` | The turn was interrupted: `Esc` or `Ctrl+C` in a session, `Ctrl+C` in a one-shot run. |
+| `error` | The provider failed, the stream broke in a way the model cannot correct, or the sandbox that runs the tools stopped. |
+| `budget` | A limit was reached: steps, time, tokens, the output limit, or a conversation that no longer fits the context window. |
+
+The reason is in the `agent:end` event, and decides the exit code of a one-shot run: 0 for `done`,
+1 for `error`, 3 for `budget` and 130 for `aborted`.
+
+## Limits
+
+| Limit | Option | Default |
+|---|---|---|
+| Model requests | `--max-steps` | 200 |
+| Time | `--timeout` | None for a task you run; 30 minutes for an `--unattended` task and for each subagent |
+| Tokens | `--max-tokens` | None |
+
+A time limit stops the task as an interrupt would, terminating its running commands, and then
+ends it with `budget`. Subagents and unattended tasks get a last step before their limits: a runtime
+note asks for the report without more tool calls, at the step limit, when the token limit leaves
+room for one request only, and in the first step that starts after four fifths of the time limit.
+In that step, an unattended task can still record findings with `report_finding`, and every other
+tool is refused. A task you run yourself stops at the limit.
+
+The token limit is a budget kept on estimates and on the usage the provider reports. A request is
+made only while its estimate leaves room for one more, short request after it; when none fits, the
+turn ends with `budget`. A provider can still count a request above its estimate, so the limit is
+not a ceiling the provider guarantees.
+
+## When the provider fails
+
+- **Before the answer starts,** HTTP 429 and 5xx responses, network errors and refused connections
+  are retried, up to three attempts in all. The wait is 200 ms, then 800 ms, or what the provider
+  asks for in `Retry-After`, up to 8 seconds. A redirect is never followed.
+- **Once text has been streamed,** the request is never sent again, since you have already seen its
+  output. A transient error reported inside the stream repeats the step only when nothing came
+  through yet, up to twice.
+- **A stream that stops without its end,** a dropped connection for instance, never passes for a
+  complete answer: the step is repeated when it ended before any text or tool call came through,
+  and the turn ends with an error otherwise.
+- **A stream without events for 120 seconds** ends the turn with `error`, without a retry, and an
+  interrupt cancels the request at once. No request keeps running after its step ends.
+- **A malformed tool call,** without a name or with arguments that are not a JSON object, does not
+  end the turn: the valid calls run, and the model is told which ones were rejected.
+
+## What the conversation guarantees
+
+Provider APIs require some properties of the history, which the conversation keeps:
+
+- user and assistant messages alternate;
+- every tool call is answered by a result in the next message; calls an interrupt left without one
+  get an `interrupted` result;
+- no empty message is stored;
+- tool arguments are stored with their keys sorted, so the same call is always the same bytes.
+
+## Turns without a prompt
+
+In the interactive session, a background job or a subagent that ends can start a turn on its own,
+so the model handles the event without waiting for your next prompt. At most five such turns that
+start new background work follow one prompt, and an interrupt, or a turn that ended other than with
+`done`, suspends them until you write again.
+
+## Where to read more
+
+[ARCHITECTURE.md](https://github.com/lex0c/nullrivet/blob/main/docs/ARCHITECTURE.md#a-turn)
+describes the turn, the token budget and the provider pipeline in full.

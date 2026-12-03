@@ -1,0 +1,67 @@
+---
+title: Runtime architecture
+description: The parts of the nullrivet process, what each one owns and what crosses its boundaries.
+---
+
+import RuntimeDiagram from '../../../components/diagrams/RuntimeDiagram.astro';
+
+One executable runs as the command-line program, as the daemon with `--daemon`, or, started by
+nullrivet itself, as the worker of a sandbox and as the proxy of the `security` sandbox. Everything that decides what happens stays in the
+main process; what runs commands can be moved into a sandbox.
+
+<RuntimeDiagram />
+
+## Parts of the process
+
+| Part | Role |
+|---|---|
+| Agent loop | Holds the conversation, builds each request, streams the answer and runs the tool calls in it. |
+| Provider adapters | Translate requests and streams for Anthropic, OpenAI, Google, xAI, OpenRouter and Ollama, and hold the provider keys. |
+| Tool broker | Authorizes every tool call, the subagents' included, and hands it to a backend. |
+| Tool backend | Runs the file tools, `git` and `bash`: in the process itself, or in the sandbox's worker with `--sandbox`. |
+| Host tools | `delegate`, `report_finding` and the tools of MCP servers. They act on the agent or call a server, and run in the process whatever the sandbox. |
+| Interface | Plain output, the `--json` stream or the interactive session, each a reader of the agent's events. |
+
+The session file, the review of a `workspace` sandbox's changes and the evidence log also live in
+the main process. The worker of a sandbox never holds a provider key and never decides what is
+allowed.
+
+## What crosses a boundary
+
+- **To the model provider:** requests from the main process, with the provider key when the
+  provider requires one. They use HTTPS, or HTTP for an endpoint configured with `http://`, such as
+  a local Ollama server; nullrivet warns when a key would travel unencrypted to a host other than
+  your own machine. A sandbox never changes this connection.
+- **To the sandbox's worker:** one JSON object per line over a pipe. The worker runs the commands
+  the model chose, so the host validates every message it sends; a malformed or oversized message
+  stops the sandbox, and the session refuses every later tool call instead of running it outside.
+- **To MCP servers:** stdio or HTTP, from the main process. With the `inspect` or `workspace`
+  sandbox, only HTTP servers the MCP file opts in are allowed, and they are still called from
+  outside the sandbox; `security` refuses MCP servers.
+- **To commands:** each command is a child process in a process group of its own, with stdin
+  closed and an environment without the provider keys.
+
+## Events
+
+The agent reports what happens as events: the start and end of a task, text and reasoning as they
+arrive, each tool call and its result, the token usage of each request, compactions, runtime notes,
+warnings and errors, and in the interactive session the progress of subagents. The command line
+adds its own, such as the path of an evidence log or the changes of a `workspace` sandbox. With
+`--json`, each event is one line of NDJSON with a `v` schema version. New event types can be added
+within a version; the meaning of an existing one does not change. The full list is in the
+[README](https://github.com/lex0c/nullrivet/blob/main/README.md#output).
+
+## Processes
+
+A command runs in its own process group. A timeout, an interrupt or the end of the command
+terminates the group: `SIGTERM`, then `SIGKILL` two seconds later. Background jobs started with
+`bash_background` are not tied to a turn, but their groups are killed with the rest when nullrivet
+exits, `SIGTERM` and `SIGHUP` included. A process that a command moves to a group or session of its
+own is not reached, unless the command ran in a sandbox, whose processes all end with it.
+
+## Where to read more
+
+[ARCHITECTURE.md](https://github.com/lex0c/nullrivet/blob/main/docs/ARCHITECTURE.md#module-map)
+maps every module of the source, and
+[SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#worker-protocol) describes
+the worker's protocol.

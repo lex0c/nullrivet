@@ -343,7 +343,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
         return;
       }
       const previous = ctx.session.path;
-      const failure = await ctx.session.switchTo(opened.file);
+      const failure = ctx.session.switchTo(opened.file);
       if (failure !== null) {
         ctx.notice(
           'error',

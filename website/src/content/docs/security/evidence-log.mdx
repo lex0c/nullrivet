@@ -1,0 +1,93 @@
+---
+title: Evidence log
+description: How the security sandbox records a session, what the record shows, and how to verify it.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+With `evidence` in the [engagement file](/nullrivet/security/engagement-scope/), the host records
+the session in a JSON lines file: what ran, and what the sandbox could reach at each moment. Without
+it, nothing is written. The worker never sees the evidence directory, and individual packets are not
+recorded.
+
+## What it records
+
+| Entry | When |
+|---|---|
+| `session.started` | Before the sandbox runs anything: the version and profile, the engagement file's SHA-256, the resolved scope, and with `--vm` what the guest runs. |
+| `tool.started` | Before each call is dispatched, written to disk first: the tool, its arguments with credentials taken out, the agent that made it, the main one or a subagent. |
+| `tool.finished`, `tool.refused` | The result, exit code and outputs of a call, or why the broker refused it. |
+| `job.started`, `job.finished`, `job.lost` | The background jobs and their ends, or the jobs whose end was never reported. |
+| `scope.refreshed`, `scope.refresh.failed`, `network.stopped`, `window.ended` | Changes of what the sandbox could reach, and refreshes that failed. |
+| `proxy.authorized`, `proxy.refused`, `proxy.refused.omitted` | The proxy's decisions for names reached through it. Past 20 refusals in a second, the rest are counted, not recorded one by one. |
+| `preservation.incomplete` | Copies of outputs still under way 10 seconds after the session ended. |
+| `session.ended` | The calls started without an outcome and the jobs without an end. |
+
+Every call is recorded, those that run on the host and those of subagents included. The start and
+the end of the session, the start of each call and job, each refused call and each change of the
+scope, the network or the window are synced to disk before the session goes on. Outcomes are left to the
+system, so a loss of power shows as an operation without an outcome.
+
+## What it shows
+
+Each entry holds the SHA-256 of the line before it, so an entry edited, removed or reordered breaks
+the chain. The chain alone cannot show that the whole file was not rewritten with new hashes; at the
+end of the session you are given the final hash, and a log whose final hash matches the one you kept
+apart has not changed since. It is not a proof of authenticity, which would need a signature or a
+record kept by someone else.
+
+With `--json`, an `evidence` event gives the log's path as soon as it is opened, so a process killed
+later still names it, and another gives the final hash when it closes.
+
+## Files
+
+The directory is the user's own and not writable by others, and lies outside what the sandbox sees.
+Each session writes `<UTC time>-<pid>.jsonl`, readable by you alone, and a directory of the same
+name that holds a copy of the engagement file as it was read and the copies of outputs.
+
+- **Outputs.** An output short enough is recorded inline. A longer one, which the sandbox saved to
+  files, is copied into the evidence directory, with the hashes of what the command produced, what
+  was saved and what was copied, so a copy that differs from what the command wrote is visible. The
+  copies of a session take 2 GiB at most, and the log 1 GiB; see below for what happens at each
+  limit.
+- **Credentials.** In the arguments, the secrets the host holds, the provider keys and the proxy's
+  credential, are removed by exact match when they are at least 8 characters long, and common forms such as `Authorization` headers,
+  passwords in URLs and `--token` values by pattern, as a best effort. In results, the host's secrets
+  are removed by exact match only, and the copies of outputs are kept as produced, since they are
+  the findings.
+
+<Aside type="caution">
+  The evidence directory holds what the commands found, possibly secrets of the targets. Keep it as
+  you would keep the findings of the engagement.
+</Aside>
+
+## When it cannot be written
+
+A session with an evidence log does not go on unrecorded. If a write or a sync of the log or of a
+copy fails, or the log reaches 1 GiB, the network closes, the running commands are cancelled, every
+later call is refused with `evidence.failed`, and you are told the hash of the last line written.
+Past 2 GiB of copies, later outputs are recorded as not preserved and the session goes on; the check
+then reports the log as incomplete.
+
+## Verifying a log
+
+```bash
+nullrivet --verify-evidence evidence/<session>.jsonl --expected-hash <sha256>
+```
+
+The check follows the chain and the sequence, compares the final hash with the one you give, follows
+the scope through each refresh, checks that every operation has a start before its outcome, and works
+out the hash of each copy again against its record.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The log is complete and consistent. |
+| `4` | Consistent but incomplete: a line cut short, no end, operations without an outcome, or outputs not saved whole. |
+| `1` | Corrupted, or its final hash is not the one expected; the first entry that fails is named. |
+
+Without `--expected-hash`, the result says that only the consistency was checked.
+
+## Where to read more
+
+[SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#evidence-log) lists every
+entry, its fields and the rules of the check.
