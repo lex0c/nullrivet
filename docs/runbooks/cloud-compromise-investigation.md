@@ -165,13 +165,18 @@ capture() {
   shift
   local d="$base/raw/$name"
   mkdir -m 700 -- "$d" || return 1
-  {
-    printf 'Started UTC: %s\n' "$(date -u +%FT%TZ)"
-    printf 'Command:'; printf ' %q' "$@"; printf '\n'
-  } > "$d/status.txt"
+  if ! printf 'Started UTC: %s\nCommand:%s\n' "$(date -u +%FT%TZ)" "$(printf ' %q' "$@")" \
+      > "$d/status.txt"; then
+    printf 'Collection record failed: %s\n' "$name" >&2
+    return 1
+  fi
   timeout --kill-after=10s 300s "$@" > "$d/stdout" 2> "$d/stderr" || rc=$?
-  printf 'Finished UTC: %s\nExit: %s\n' "$(date -u +%FT%TZ)" "$rc" >> "$d/status.txt"
-  (cd "$d" && sha256sum stdout stderr status.txt > SHA256SUMS)
+  if ! printf 'Finished UTC: %s\nExit: %s\n' "$(date -u +%FT%TZ)" "$rc" >> "$d/status.txt" ||
+      ! (cd "$d" && sha256sum stdout stderr status.txt > SHA256SUMS); then
+    printf 'Collection record or integrity manifest failed: %s (command exit %s)\n' \
+      "$name" "$rc" >&2
+    return 1
+  fi
   if (( rc != 0 )); then
     printf 'Incomplete or failed collection: %s (exit %s)\n' "$name" "$rc" >&2
   fi
@@ -179,7 +184,9 @@ capture() {
 }
 ```
 
-`capture` returns the exit status of the command. A timeout, denied permission, missing utility or
+`capture` returns the exit status of the command, or 1 when it could not write the collection's
+record or its `SHA256SUMS`; the message on stderr says which. A collection without its record and
+manifest is repeated under a new name, not used. A timeout, denied permission, missing utility or
 parse failure is a gap, not a negative result.
 This wrapper bounds elapsed time, not disk usage or API cost. Use narrow windows and storage quotas,
 and monitor capacity. Record collection host, operator, tool versions and source resource IDs in
@@ -188,10 +195,27 @@ acquisition authenticity or chain of custody.
 
 ### 3. Collect cloud audit records first
 
-Select the investigation account explicitly, on the trusted workstation. Verify the active account
-and target project. Do not run commands that print tokens or activate credentials from a suspect host.
-The investigation identity's own calls appear in the audit logs under its principal, which keeps
-them apart from the activity under investigation.
+Pin the investigation identity in a gcloud configuration of the case, on the trusted workstation,
+so that no collection falls back to the workstation's active account. Do not run commands that print
+tokens or activate credentials from a suspect host. The investigation identity's own calls appear in
+the audit logs under its principal, which keeps them apart from the activity under investigation.
+
+```bash
+# Once per case: a configuration that names only the investigation account and project.
+gcloud config configurations create inc-1042 --no-activate
+gcloud --configuration=inc-1042 config set account investigator@example.com
+gcloud --configuration=inc-1042 config set project example-prod
+
+# In every shell of the case, before any collection.
+export CLOUDSDK_ACTIVE_CONFIG_NAME=inc-1042
+env | grep '^CLOUDSDK_'
+capture gcloud-identity gcloud config list --format=json
+```
+
+`env` must show `CLOUDSDK_ACTIVE_CONFIG_NAME` alone: another `CLOUDSDK_` variable can override the
+account or the credentials. The `gcloud-identity` record must name the investigation account and no
+`impersonate_service_account`; keep it with the case, since it states the identity of every
+collection that follows.
 
 ```bash
 project=example-prod
@@ -236,11 +260,15 @@ status, timestamp and insert ID. Some fields may be absent, redacted or not attr
 single host. Preserve full original records in restricted storage; export selected fields to the
 model. Do not include arbitrary `request` or `response` bodies without review.
 
-`callerIp` separates cases that the principal alone does not. A call from a VM shows the VM's
-external address or, from a VM without one in the same organization as the resource, its internal
-address; a call through a proxy shows the proxy's. A token of a VM's attached service account used
-from any other address has left the VM: its operations reach the APIs directly, and nothing they
-read crosses the VM, its network metrics or its flow logs. A request to the metadata server
+`callerIp` is an attribution lead, not proof of where a credential came from. A call from a VM shows
+the VM's external address or, from a VM without one in the same organization as the resource, its
+internal address; a call through a proxy shows the proxy's. A call under a VM's attached service
+account from an address that belongs to none of the VMs, workloads, proxies and NAT gateways known
+to use that identity suggests the token was used away from the VM. Before concluding so, rule out
+another holder of the same identity, impersonation (the delegation fields), and a NAT or proxy not
+yet mapped, and correlate the call with the host's records and the identity's other activity. A
+token used away from the VM reaches the APIs directly, and nothing its calls read crosses the VM,
+its network metrics or its flow logs. A request to the metadata server
 (`169.254.169.254`, `metadata.google.internal`, `computeMetadata`) in the access logs of an exposed
 application is how a server-side request forgery obtains that token, and links H1 to H3. A call
 between Google services shows `private`, and one from a VM without an external address in another
@@ -310,12 +338,13 @@ measured outside the guest and need no agent or prior configuration. They give h
 and received, and when, by the minute; they do not give the destination. Cloud Monitoring keeps them
 at that one-minute sampling for six weeks, then at 10-minute intervals for the rest of 24 months:
 export the series of the affected VMs at the start of the case, through Metrics Explorer or the
-Monitoring API, grouped by instance, since a project total hides a single VM. A sustained rise of
-sent bytes over received bytes on a VM that serves requests is the shape of an outbound transfer.
-The internet egress lines of the Cloud Billing data, at a daily grain, show whether traffic left
-Google Cloud; a rise in the metric without one in billing points to traffic that stayed inside,
-such as staging on another VM. Neither source sees a token used from elsewhere: see `callerIp` in
-step 3.
+Monitoring API, grouped by instance, since a project total hides a single VM. The metrics are a
+signal of volume and of anomaly: a sustained rise of sent bytes over received bytes on a VM that
+serves requests has the shape of an outbound transfer, which other records confirm or explain. The
+internet egress lines of the Cloud Billing data are complementary evidence only. They are daily,
+arrive late, aggregate resources, and depend on free tiers and on the rate of each destination; a
+rise of the metric without one in billing does not show that the traffic stayed inside Google
+Cloud. Neither source sees a token used from elsewhere: see `callerIp` in step 3.
 
 ### 6. Preserve and examine affected Linux hosts
 
@@ -376,10 +405,12 @@ timestomping; a wildcard listener is not proof of external reachability.
 ### 7. Examine Kubernetes and CI/CD
 
 Verify the selected context and investigator RBAC outside the agent. Use the explicit context on
-every command; do not rely on the workstation's default context.
+every command; do not rely on the workstation's default context. `k8s-identity` records the identity
+the cluster sees, which must be the investigation identity before any other collection.
 
 ```bash
 ctx=example-prod-gke
+capture k8s-identity kubectl --context="$ctx" auth whoami -o json
 capture k8s-nodes kubectl --context="$ctx" get nodes -o json
 capture k8s-pods kubectl --context="$ctx" get pods -A -o json
 capture k8s-workloads kubectl --context="$ctx" get deployments,statefulsets,daemonsets,jobs,cronjobs -A -o json
@@ -595,10 +626,13 @@ hypothesis, especially where evidence comes entirely from a suspect host.
   restricts or disables compromised identities and removes unauthorized grants and keys as
   appropriate. A VM is isolated at the cloud firewall, with a network tag and deny rules that root
   inside the guest cannot undo, and kept running until its volatile state is acquired; powering it
-  off loses its memory. Every affected asset and identity is contained in one coordinated action:
-  partial containment alerts the attacker without removing the access. Plan around service
-  dependencies and existing short-lived credentials; deleting a key alone is not sufficient to
-  address all token or persistence paths.
+  off loses its memory. The deny rules must take precedence over every rule and firewall policy
+  that allows the VM's traffic, and the isolation holds only once a check from outside the guest,
+  such as flow logs or a test from the analysis network, shows that the traffic stopped. Every
+  affected asset and identity is contained in one coordinated action: partial containment alerts
+  the attacker without removing the access. Plan around service dependencies and existing
+  short-lived credentials; deleting a key alone is not sufficient to address all token or
+  persistence paths.
 - **Suspected root or node compromise:** preserve relevant volatile data and disk snapshots through
   trusted acquisition, then plan replacement from known-good images. Do not rely on in-guest cleanup
   as proof of recovery.
@@ -609,8 +643,12 @@ hypothesis, especially where evidence comes entirely from a suspect host.
 - **Suspected GKE compromise:** notify the cluster owner; preserve control-plane and workload
   telemetry, review identities and controllers before authorized quarantine or redeployment.
   Deleting a pod is not containment: its controller recreates it, and its writable layer and logs
-  are lost. Where the cluster enforces network policies, a policy that denies the pod's traffic
-  isolates it and keeps it running for acquisition.
+  are lost. A network policy that denies a pod's traffic does not isolate it by itself: policies
+  add up, so a pod still receives what any other policy selecting it allows; what they do for a
+  pod on the host network is undefined; whether a change ends connections already open depends on
+  the network plugin; and a pod is always reachable from its node. Isolating a pod requires a
+  review of every policy that selects it and of what the cluster's network plugin enforces, then a
+  check, from a source independent of the pod, that its traffic stopped.
 - **Potential data access or loss:** involve data owners, legal and privacy, and incident
   leadership; determine actual accessed resources, not merely what the principal could access.
   Notification deadlines run from knowledge of the incident, not from the end of the analysis:
