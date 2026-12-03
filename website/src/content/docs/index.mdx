@@ -20,11 +20,13 @@ your choice: Anthropic, OpenAI, Google, xAI, OpenRouter or Ollama. It runs as an
 in the terminal, or as a single task that prints its answer and exits, so it fits in pipes and
 scripts.
 
-The conversation lives in memory. nullrivet writes no database, history, logs or configuration of
-its own, and saves a conversation only to a file you name. The one exception is the complete
-output of tool results shortened for the model, kept in private temporary files while nullrivet
-runs and removed when it exits. The `workspace` and `security` sandboxes also keep their files in
-`$XDG_RUNTIME_DIR` while they run.
+The conversation lives in memory and is saved only to a session file you name. nullrivet keeps no
+database, history, cache or configuration of its own, and writes a file only where you ask for one,
+such as a session file, the evidence log of an engagement or the file the daemon appends its
+records to. While it runs, the complete output of tool results shortened for the model is kept in
+private temporary files, and the `workspace` and `security` sandboxes keep their files in
+`$XDG_RUNTIME_DIR`. They are removed when nullrivet exits; a process killed with `SIGKILL` can leave
+them behind. The files the agent writes, and what its commands do, persist as any other change.
 
 ## What you can do
 

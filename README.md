@@ -4,10 +4,12 @@ Ephemeral AI agent for the terminal. It carries out programming tasks, and secur
 environments you are authorized to test, by reading and editing files, running commands and
 inspecting git repositories.
 
-- **Ephemeral.** The conversation lives in memory. nullrivet writes no database, history, logs,
-  caches or configuration; a conversation is saved only to a file you name with
-  [`--session`](#sessions). The one exception is the complete output of tool results reduced for
-  the model, kept in private temporary files while nullrivet runs and removed when it exits
+- **Ephemeral.** The conversation lives in memory and is saved only to a file you name with
+  [`--session`](#sessions). nullrivet writes no database, history, caches or configuration, and
+  writes a file only where you ask for one, such as a session file, the evidence log of an
+  engagement or the file the daemon appends its records to. The complete output of tool results
+  reduced for the model is kept in private temporary files while nullrivet runs and removed when it
+  exits; a process killed with SIGKILL leaves them until the next run
   ([saved output](docs/TOOLS.md#saved-output)). Commands the agent runs and the model provider may
   keep their own records.
 - **Two execution modes.** `auto` runs every tool without confirmation; `readonly` exposes only
@@ -88,9 +90,12 @@ With a prompt, it runs one task and exits. Piped stdin is attached to the prompt
 becomes the prompt when no argument is given:
 
 ```bash
-git diff | nullrivet "Review this change for bugs"
-journalctl -u app --since today | nullrivet "Why does the service restart?"
+git diff | nullrivet --permission readonly "Review this change for bugs"
+journalctl -u app --since today | nullrivet --permission readonly "Why does the service restart?"
 ```
+
+Piped text can carry instructions meant to mislead the agent. For a task that only reads,
+`--permission readonly` keeps the agent from running commands or writing files.
 
 Large input is reduced to its first and last lines. When stdin is not a terminal, nullrivet reads
 it until end of file, so programs that start nullrivet without piping anything should pass
@@ -188,8 +193,10 @@ the Bun runtime reads when nullrivet starts:
 | `5` | With `--sandbox workspace --apply`: applying the changes stopped part-way, on a failure or on a change made on the host during the application itself; the project holds those reported as applied. |
 | `130` | Interrupted. |
 
-In one-shot mode, `Ctrl+C` aborts the task, terminates every process it started and exits with
-code 130; a second `Ctrl+C` exits immediately.
+In one-shot mode, `Ctrl+C` aborts the task, terminates the process group of every command it
+started and exits with code 130; a second `Ctrl+C` exits immediately. A process that a command moves
+to a group or session of its own, as `setsid` does, keeps running unless the command ran in a
+sandbox.
 
 ## Interactive session
 
@@ -535,7 +542,7 @@ with the code `usage`.
 
 ## Sessions
 
-Nothing outlives the process unless you name a session file:
+The conversation is kept only in memory unless you name a session file:
 
 ```bash
 nullrivet --session work.json                # interactive; continues work.json if it exists

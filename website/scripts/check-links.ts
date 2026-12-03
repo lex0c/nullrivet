@@ -72,8 +72,11 @@ export const extractIds = (html: string): Set<string> => {
 };
 
 // The anchors GitHub gives the headings of a Markdown file: the heading's text in lower case,
-// without punctuation other than hyphens and underscores, spaces turned into hyphens, and a
-// counter appended to repeated ones. Headings inside fenced code blocks are not headings.
+// without punctuation other than hyphens and underscores, spaces turned into hyphens. A repeated
+// anchor gets the next counter that no other heading holds, so a third "Foo" after "Foo" and
+// "Foo 1" is foo-2. Headings inside fenced code blocks are not headings. Markup GitHub renders
+// before taking the text, such as emoji shortcodes and HTML entities, is not rendered here: a link
+// to such a heading can be reported as missing although GitHub has it.
 export const githubSlugs = (markdown: string): Set<string> => {
   const slugs = new Set<string>();
   const seen = new Map<string, number>();
@@ -93,13 +96,17 @@ export const githubSlugs = (markdown: string): Set<string> => {
       .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
       .replace(/<[^>]+>/g, '')
       .replace(/[`*]/g, '');
-    const slug = text
+    const base = text
       .toLowerCase()
       .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '')
       .replace(/ /g, '-');
-    const count = seen.get(slug) ?? 0;
-    seen.set(slug, count + 1);
-    slugs.add(count === 0 ? slug : `${slug}-${count}`);
+    let slug = base;
+    while (slugs.has(slug)) {
+      const count = (seen.get(base) ?? 0) + 1;
+      seen.set(base, count);
+      slug = `${base}-${count}`;
+    }
+    slugs.add(slug);
   }
   return slugs;
 };

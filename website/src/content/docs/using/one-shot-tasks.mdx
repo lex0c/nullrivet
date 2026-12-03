@@ -19,10 +19,17 @@ Text piped on stdin is attached to the prompt as data, or becomes the prompt whe
 given:
 
 ```bash
-git diff | nullrivet "Review this change for bugs"
-journalctl -u app --since today | nullrivet "Why does the service restart?"
+git diff | nullrivet --permission readonly "Review this change for bugs"
+journalctl -u app --since today |
+  nullrivet --permission readonly "Why does the service restart?"
 echo "Explain the build in this repository" | nullrivet
 ```
+
+Piped text is data, but it can carry instructions meant to mislead the agent: a diff someone else
+wrote, log lines a client can cause. For a task that only reads, `--permission readonly` offers only
+the read tools, so the agent cannot run commands or write files. On Linux, `--sandbox inspect` lets
+it run commands on a read-only view of the project, without network and with an environment that
+starts empty.
 
 Large input is reduced to its first and last lines. When stdin is not a terminal, nullrivet reads
 it until end of file, so a program that starts nullrivet without piping anything should pass
@@ -79,13 +86,15 @@ the provider guarantees, and a request can be counted above its estimate.
 | `4`, `5` | With `--sandbox workspace --apply`: some changes were not applied, or applying them stopped part-way. |
 | `130` | Interrupted. |
 
-`Ctrl+C` aborts the task, terminates every process it started and exits with 130; a second
-`Ctrl+C` exits immediately.
+`Ctrl+C` aborts the task and exits with 130; a second `Ctrl+C` exits immediately. Each command the
+task started runs in a process group of its own, which is terminated with it. A process that a
+command moves to a group or session of its own, as `setsid` does, is not reached and keeps running,
+unless the command ran in a sandbox, which ends with every process in it.
 
 ## Sessions
 
-Nothing outlives the process unless you name a session file. With one, a task continues the
-conversation the file holds:
+The conversation is kept only in memory unless you name a session file. With one, a task continues
+the conversation the file holds:
 
 ```bash
 nullrivet --session ci.json "Run the tests and list the failures"

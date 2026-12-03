@@ -70,6 +70,15 @@ describe('githubSlugs', () => {
     ]);
   });
 
+  test('skips a counter another heading already holds', () => {
+    expect([...githubSlugs('## Foo\n## Foo 1\n## Foo\n## Foo 1')]).toEqual([
+      'foo',
+      'foo-1',
+      'foo-2',
+      'foo-1-1',
+    ]);
+  });
+
   test('ignores lines inside fenced code blocks', () => {
     const slugs = githubSlugs('## Before\n```sh\n# a comment\n````\n~~~\n# another\n~~~\n## After');
     expect([...slugs]).toEqual(['before', 'after']);
