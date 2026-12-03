@@ -102,6 +102,26 @@ describe('extractLinks', () => {
       'https://example.github.io/project/og.png',
     ]);
   });
+
+  test('reads every candidate of an srcset, with or without descriptors', () => {
+    const html = [
+      '<source srcset="/project/still.png" media="(prefers-reduced-motion: reduce)"/>',
+      '<img src="/project/a.png" srcset="/project/a.png 1x, /project/a@2x.png 2x">',
+      "<img srcset='/project/b-480.png 480w,/project/b-960.png 960w'>",
+      '<img srcset="/project/c.png?x=1&amp;y=2,">',
+      '<img srcset="data:image/png;base64,AAAA 1x">',
+    ].join('');
+    expect(extractLinks(html)).toEqual([
+      '/project/still.png',
+      '/project/a.png',
+      '/project/a.png',
+      '/project/a@2x.png',
+      '/project/b-480.png',
+      '/project/b-960.png',
+      '/project/c.png?x=1&y=2',
+      'data:image/png;base64,AAAA',
+    ]);
+  });
 });
 
 describe('checkLinks', () => {
@@ -140,6 +160,21 @@ describe('checkLinks', () => {
       '/project/guide/#nowhere: no element with id "nowhere" on that page',
       '/project/guide: a page link must end with a slash',
       '/elsewhere/: not under the base path /project/',
+    ]);
+  });
+
+  test('reports a missing image that only an srcset names', () => {
+    const options = fixture({
+      'index.html': [
+        '<picture>',
+        '<source srcset="/project/demo/still.png" media="(prefers-reduced-motion: reduce)"/>',
+        '<img src="/project/demo/anim.gif" alt="">',
+        '</picture>',
+      ].join(''),
+      'demo/anim.gif': 'GIF89a',
+    });
+    expect(reasons(options)).toEqual([
+      '/project/demo/still.png: no such page or file in the build',
     ]);
   });
 

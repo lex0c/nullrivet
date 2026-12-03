@@ -43,8 +43,28 @@ const ENTITIES: Record<string, string> = {
 const decodeEntities = (value: string): string =>
   value.replace(/&(?:amp|quot|#39|#x27|lt|gt);/g, (entity) => ENTITIES[entity] ?? entity);
 
+// The URLs of an srcset attribute: candidates separated by commas, each a URL without spaces and an
+// optional descriptor such as 2x or 480w. A URL keeps the commas inside it, as a data: URL has, and
+// loses those that end it.
+const srcsetUrls = (srcset: string): string[] => {
+  const urls: string[] = [];
+  let rest = srcset;
+  for (;;) {
+    rest = rest.replace(/^[\s,]+/, '');
+    const url = /^\S+/.exec(rest)?.[0];
+    if (url === undefined) return urls;
+    rest = rest.slice(url.length);
+    const trimmed = url.replace(/,+$/, '');
+    urls.push(trimmed);
+    if (trimmed !== url) continue;
+    const comma = rest.indexOf(',');
+    if (comma === -1) return urls;
+    rest = rest.slice(comma + 1);
+  }
+};
+
 // The targets of the links and resources of a page: href and src of the elements that load or
-// navigate, and the images meta tags name for previews. A page's canonical URL and og:url name
+// navigate, every candidate of their srcset, and the images meta tags name for previews. A page's canonical URL and og:url name
 // the page itself, so they are left out: the 404 page names a /404/ that does not exist, since
 // the server answers every missing path with it.
 export const extractLinks = (html: string): string[] => {
@@ -53,6 +73,10 @@ export const extractLinks = (html: string): string[] => {
     if (/\srel\s*=\s*["']?canonical\b/i.test(tag)) continue;
     const target = /\s(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(tag);
     if (target !== null) links.push(decodeEntities(target[1] ?? target[2] ?? target[3] ?? ''));
+    const srcset = /\ssrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(tag);
+    if (srcset !== null) {
+      links.push(...srcsetUrls(decodeEntities(srcset[1] ?? srcset[2] ?? srcset[3] ?? '')));
+    }
   }
   for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
     if (!/\s(?:property|name)\s*=\s*["']?(?:og:image|twitter:image)["'\s/>]/i.test(tag)) continue;
