@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { bashTool, buildChildEnv } from '../../src/tools/bash.ts';
+import { excludeFromChildEnv } from '../../src/tools/env.ts';
 import { MAX_FILE_BYTES } from '../../src/tools/file-io.ts';
 import { grepTool } from '../../src/tools/grep.ts';
 import { removeOutputFiles } from '../../src/tools/output-files.ts';
@@ -98,13 +99,27 @@ describe('bash tool', () => {
 
   test('agent credentials are removed from the child environment', () => {
     const env = buildChildEnv(
-      { PATH: '/usr/bin', OPENROUTER_API_KEY: 'secret', NULLRIVET_MODEL: 'x', HOME: '/home/u' },
+      {
+        PATH: '/usr/bin',
+        OPENROUTER_API_KEY: 'secret',
+        ANTHROPIC_AUTH_TOKEN: 'token',
+        NULLRIVET_MODEL: 'x',
+        HOME: '/home/u',
+      },
       'true',
     );
     expect(env.OPENROUTER_API_KEY).toBeUndefined();
+    expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
     expect(env.NULLRIVET_MODEL).toBeUndefined();
     expect(env.PATH).toBe('/usr/bin');
     expect(env.HOME).toBe('/home/u');
+  });
+
+  test('the credentials named for MCP servers are removed too', () => {
+    excludeFromChildEnv(['BASH_TEST_MCP_TOKEN']);
+    const env = buildChildEnv({ PATH: '/usr/bin', BASH_TEST_MCP_TOKEN: 'secret' }, 'true');
+    expect(env.BASH_TEST_MCP_TOKEN).toBeUndefined();
+    expect(env.PATH).toBe('/usr/bin');
   });
 
   test('background jobs are terminated when the command finishes', async () => {
@@ -146,6 +161,24 @@ describe('bash tool', () => {
     expect(result.meta?.termination).toBe('aborted');
     const pid = Number((await readFile(pidFile, 'utf8')).trim());
     expect(await waitUntil(() => !isAlive(pid))).toBe(true);
+  });
+
+  test('a timeout says it reached the process group alone, and leaves a process of a group of its own', async () => {
+    const pidFile = join(dir, 'own-group.pid');
+    // Job control puts the background sleep in a process group of its own.
+    const result = await bashTool.execute(
+      { command: `set -m; sleep 30 & echo $! > ${pidFile}; set +m; sleep 30`, timeout_ms: 300 },
+      ctx(),
+    );
+    const pid = Number((await readFile(pidFile, 'utf8')).trim());
+    try {
+      expect(result.content).toContain(
+        '[timed out after 300ms; the command and its process group were terminated, not processes it started in a group or session of their own]',
+      );
+      expect(isAlive(pid)).toBe(true);
+    } finally {
+      process.kill(pid, 'SIGKILL');
+    }
   });
 
   test('large output keeps the first and last lines', async () => {

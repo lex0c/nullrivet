@@ -1,13 +1,15 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { type EvalRun, snapshot, TASKS } from './tasks.ts';
+import { OPS_TASKS } from './ops.ts';
+import { type EvalRun, type EvalTask, snapshot, TASKS } from './tasks.ts';
 
 // Runs the evaluation tasks against a real model and prints one line per task. Each task runs the
 // CLI from the sources in a fresh temporary directory; credentials come from the environment.
 //
-//   bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--keep]
+//   bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>]
+//                    [--keep]
 
 const MAIN = join(import.meta.dir, '../src/main.ts');
 const TASK_TIME_LIMIT = '10m';
@@ -17,22 +19,39 @@ const { values } = parseArgs({
     model: { type: 'string' },
     effort: { type: 'string' },
     task: { type: 'string', multiple: true },
+    repeat: { type: 'string' },
     keep: { type: 'boolean' },
   },
 });
 if (values.model === undefined) {
   console.error(
-    'usage: bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--keep]',
+    'usage: bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>] [--keep]',
   );
+  process.exit(2);
+}
+// A bound against a mistyped count: each run takes minutes and spends the model's tokens.
+const MAX_REPEAT = 100;
+const repeat = Number(values.repeat ?? '1');
+if (!Number.isSafeInteger(repeat) || repeat < 1 || repeat > MAX_REPEAT) {
+  console.error(`--repeat needs an integer from 1 to ${MAX_REPEAT}, got '${values.repeat}'`);
   process.exit(2);
 }
 const model = values.model;
 const effort = values.effort === undefined ? [] : ['--effort', values.effort];
-const selected = TASKS.filter(
+const tasks = [...TASKS, ...OPS_TASKS];
+// A --task that selects nothing is a mistake, which an empty run that passes would hide.
+const unmatched = (values.task ?? []).filter(
+  (name) => !tasks.some((task) => task.name.startsWith(name)),
+);
+if (unmatched.length > 0) {
+  console.error(`--task matches no task: ${unmatched.join(', ')}`);
+  process.exit(2);
+}
+const selected = tasks.filter(
   (task) => values.task === undefined || values.task.some((name) => task.name.startsWith(name)),
 );
 
-const runTask = async (task: (typeof TASKS)[number]): Promise<EvalRun & { ms: number }> => {
+const runTask = async (task: EvalTask): Promise<EvalRun & { ms: number }> => {
   const dir = mkdtempSync(join(tmpdir(), 'nullrivet-eval-'));
   task.setup(dir);
   const before = snapshot(dir);
@@ -49,7 +68,13 @@ const runTask = async (task: (typeof TASKS)[number]): Promise<EvalRun & { ms: nu
       ...task.args,
       task.prompt,
     ],
-    { cwd: dir, env: process.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+    {
+      cwd: dir,
+      env: process.env,
+      stdin: task.input === undefined ? 'ignore' : Buffer.from(task.input),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    },
   );
   const [stdout, , code] = await Promise.all([
     new Response(child.stdout).text(),
@@ -94,21 +119,68 @@ const tokensOf = (run: EvalRun): number =>
 console.log(
   `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s)\n`,
 );
-let failed = 0;
-for (const task of selected) {
-  const run = await runTask(task);
-  const failures = task.check(run);
-  if (failures.length > 0) failed++;
-  const stats = [
-    `${run.steps} steps`,
-    `${Math.round(tokensOf(run) / 1_000)}k tokens`,
-    `${run.compactions} compactions`,
-    `${Math.round(run.ms / 1_000)}s`,
-  ].join(', ');
-  console.log(`${failures.length === 0 ? 'PASS' : 'FAIL'}  ${task.name}  (${stats})`);
-  for (const failure of failures) console.log(`      ${failure}`);
-  if (values.keep === true || failures.length > 0) console.log(`      kept in ${run.dir}`);
-  else rmSync(run.dir, { recursive: true, force: true });
+// The lower median: a value one of the runs had.
+const median = (numbers: number[]): number =>
+  [...numbers].sort((a, b) => a - b)[Math.floor((numbers.length - 1) / 2)] ?? 0;
+
+// What the report needs of a run. Its events are written to its directory or released once it is
+// checked, so repeated runs do not accumulate them.
+interface RunSummary {
+  steps: number;
+  tokens: number;
+  compactions: number;
+  ms: number;
+  failures: string[];
+  kept: string | undefined;
 }
-console.log(`\n${selected.length - failed}/${selected.length} passed`);
-process.exit(failed === 0 ? 0 : 1);
+
+const summarize = (task: EvalTask, run: EvalRun & { ms: number }): RunSummary => {
+  const failures = task.check(run);
+  const keep = values.keep === true || failures.length > 0;
+  if (keep) {
+    writeFileSync(
+      join(run.dir, 'events.jsonl'),
+      run.events.map((event) => `${JSON.stringify(event)}\n`).join(''),
+    );
+  } else {
+    rmSync(run.dir, { recursive: true, force: true });
+  }
+  return {
+    steps: run.steps,
+    tokens: tokensOf(run),
+    compactions: run.compactions,
+    ms: run.ms,
+    failures,
+    kept: keep ? run.dir : undefined,
+  };
+};
+
+// A model's answers vary from run to run, so a task run more than once reports how many of its
+// runs passed, the median of their statistics, and each reason with the number of runs that gave it.
+let failedRuns = 0;
+for (const task of selected) {
+  const runs: RunSummary[] = [];
+  for (let i = 0; i < repeat; i++) runs.push(summarize(task, await runTask(task)));
+  const failed = runs.filter((run) => run.failures.length > 0);
+  failedRuns += failed.length;
+  const stats = [
+    `${median(runs.map((run) => run.steps))} steps`,
+    `${Math.round(median(runs.map((run) => run.tokens)) / 1_000)}k tokens`,
+    `${median(runs.map((run) => run.compactions))} compactions`,
+    `${Math.round(median(runs.map((run) => run.ms)) / 1_000)}s`,
+  ].join(', ');
+  const tally = repeat === 1 ? '' : `  ${runs.length - failed.length}/${repeat}`;
+  const label = repeat === 1 ? '' : 'median ';
+  console.log(`${failed.length === 0 ? 'PASS' : 'FAIL'}  ${task.name}${tally}  (${label}${stats})`);
+  const reasons = new Map<string, number>();
+  for (const run of failed) {
+    for (const failure of run.failures) reasons.set(failure, (reasons.get(failure) ?? 0) + 1);
+  }
+  for (const [reason, count] of reasons) {
+    console.log(`      ${repeat === 1 ? '' : `${count}x `}${reason}`);
+  }
+  for (const run of runs) if (run.kept !== undefined) console.log(`      kept in ${run.kept}`);
+}
+const total = selected.length * repeat;
+console.log(`\n${total - failedRuns}/${total} ${repeat === 1 ? 'passed' : 'runs passed'}`);
+process.exit(failedRuns === 0 ? 0 : 1);

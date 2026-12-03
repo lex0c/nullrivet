@@ -1,0 +1,709 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { createHmac } from 'node:crypto';
+import { sendNotification } from '../../src/daemon/channels.ts';
+import type { DaemonChannel, DaemonRoute, DaemonRule } from '../../src/daemon/config.ts';
+import type { Batch } from '../../src/daemon/events.ts';
+import type { Notification } from '../../src/daemon/notifications.ts';
+import { MAX_QUEUED, Notifier, testChannels } from '../../src/daemon/notifier.ts';
+import type { OutputRecord } from '../../src/daemon/supervisor.ts';
+
+interface Received {
+  path: string;
+  headers: Headers;
+  body: string;
+}
+
+const servers: { stop: (force?: boolean) => unknown }[] = [];
+afterEach(() => {
+  for (const server of servers.splice(0)) server.stop(true);
+});
+
+// A receiver on this host that answers each request as `answer` says.
+const receiver = (
+  answer: (index: number) => Response | Promise<Response> = () => new Response('ok'),
+) => {
+  const received: Received[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch: async (request) => {
+      const body = await request.text();
+      received.push({ path: new URL(request.url).pathname, headers: request.headers, body });
+      return answer(received.length - 1);
+    },
+  });
+  servers.push(server);
+  return { url: `http://127.0.0.1:${server.port}/`, received };
+};
+
+// A port nothing listens on.
+const closedUrl = (): string => {
+  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('') });
+  const url = `http://127.0.0.1:${server.port}/`;
+  server.stop(true);
+  return url;
+};
+
+const until = async (done: () => boolean, ms = 5_000): Promise<void> => {
+  const end = Date.now() + ms;
+  while (!done()) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await Bun.sleep(5);
+  }
+};
+
+const KEY = 'k'.repeat(32);
+const TOKEN = '123456:telegram-bot-token';
+
+const webhook = (url: string, extra: Partial<DaemonChannel> = {}): DaemonChannel => ({
+  id: 'siem',
+  type: 'webhook',
+  url,
+  secret: KEY,
+  perMinute: 600,
+  ...extra,
+});
+
+const notification = (extra: Partial<Notification> = {}): Notification => ({
+  id: 'd'.repeat(24),
+  type: 'finding',
+  severity: 'high',
+  routeSeverity: 'high',
+  rule: 'ssh',
+  preset: 'defensive',
+  source: 'wazuh',
+  session: 'a1b2c3d4e5f6',
+  reason: 'done',
+  title: 'Repeated SSH failures',
+  at: '2026-12-01T12:00:00.000Z',
+  ...extra,
+});
+
+const signal = () => AbortSignal.timeout(2_000);
+
+describe('sendNotification', () => {
+  test('signs a webhook body with the time it was made, and names the delivery', async () => {
+    const { url, received } = receiver();
+    const sent = await sendNotification(webhook(url), notification(), '/r.jsonl', signal(), {
+      now: () => 1_765_000_000_000,
+    });
+    expect(sent).toEqual({ ok: true });
+    const [request] = received;
+    const body = JSON.parse(request?.body ?? '{}');
+    expect(body).toMatchObject({ v: 1, id: 'd'.repeat(24), type: 'finding', record: '/r.jsonl' });
+    expect(request?.headers.get('x-nullrivet-delivery')).toBe('d'.repeat(24));
+    expect(request?.headers.get('x-nullrivet-timestamp')).toBe('1765000000');
+    const expected = createHmac('sha256', KEY).update(`1765000000.${request?.body}`).digest('hex');
+    expect(request?.headers.get('x-nullrivet-signature')).toBe(`sha256=${expected}`);
+  });
+
+  test('publishes to ntfy as JSON, with no text of the model in a header', async () => {
+    const { url, received } = receiver();
+    const channel: DaemonChannel = {
+      id: 'phone',
+      type: 'ntfy',
+      url,
+      topic: 'sec',
+      secret: 'tk_token',
+      perMinute: 10,
+    };
+    const title = 'Header-Injection: yes';
+    await sendNotification(
+      channel,
+      notification({ title, routeSeverity: 'critical' }),
+      'stdout',
+      signal(),
+    );
+    const [request] = received;
+    expect(request?.path).toBe('/');
+    expect(request?.headers.get('authorization')).toBe('Bearer tk_token');
+    expect(
+      [...(request?.headers.values() ?? [])].some((value) => value.includes('Injection')),
+    ).toBe(false);
+    expect(JSON.parse(request?.body ?? '{}')).toMatchObject({
+      topic: 'sec',
+      title: 'HIGH finding · ssh',
+      priority: 5,
+      message: expect.stringContaining(title),
+    });
+  });
+
+  test('sends to Telegram as plain text, without a link preview', async () => {
+    const { url, received } = receiver();
+    const channel: DaemonChannel = {
+      id: 'tg',
+      type: 'telegram',
+      url,
+      secret: TOKEN,
+      chat: '-100123',
+      perMinute: 10,
+    };
+    await sendNotification(channel, notification(), 'stdout', signal());
+    const [request] = received;
+    expect(request?.path).toBe(`/bot${TOKEN}/sendMessage`);
+    const body = JSON.parse(request?.body ?? '{}');
+    expect(body).toEqual({
+      chat_id: '-100123',
+      text: expect.stringContaining('Repeated SSH failures'),
+      link_preview_options: { is_disabled: true },
+    });
+    expect(body.parse_mode).toBeUndefined();
+  });
+
+  test('tells what may be tried again, and when the server asks for it', async () => {
+    const answers = [
+      new Response('', { status: 500 }),
+      new Response('', { status: 429, headers: { 'retry-after': '2' } }),
+      new Response(JSON.stringify({ ok: false, parameters: { retry_after: 3 } }), { status: 429 }),
+      new Response('', { status: 401 }),
+    ];
+    const { url } = receiver((index) => answers[index] as Response);
+    const tg: DaemonChannel = {
+      id: 'tg',
+      type: 'telegram',
+      url,
+      secret: TOKEN,
+      chat: '1',
+      perMinute: 10,
+    };
+    expect(await sendNotification(webhook(url), notification(), 'stdout', signal())).toEqual({
+      ok: false,
+      retry: true,
+      error: 'the server answered HTTP 500',
+    });
+    expect(await sendNotification(webhook(url), notification(), 'stdout', signal())).toMatchObject({
+      retry: true,
+      retryAfterMs: 2_000,
+    });
+    expect(await sendNotification(tg, notification(), 'stdout', signal())).toMatchObject({
+      retry: true,
+      retryAfterMs: 3_000,
+    });
+    expect(await sendNotification(webhook(url), notification(), 'stdout', signal())).toEqual({
+      ok: false,
+      retry: false,
+      error: 'the server answered HTTP 401',
+    });
+  });
+
+  test('says why a request failed without its URL, which holds the bot token', async () => {
+    const tg: DaemonChannel = {
+      id: 'tg',
+      type: 'telegram',
+      url: closedUrl(),
+      secret: TOKEN,
+      chat: '1',
+      perMinute: 10,
+    };
+    const sent = await sendNotification(tg, notification(), 'stdout', signal(), {
+      secrets: [{ value: TOKEN, what: 'credential of the channel tg' }],
+    });
+    expect(sent).toMatchObject({ ok: false, retry: true });
+    expect(JSON.stringify(sent)).not.toContain('telegram-bot-token');
+    expect(JSON.stringify(sent)).not.toContain('127.0.0.1');
+  });
+});
+
+const rule = (extra: Partial<DaemonRule> = {}): DaemonRule => ({
+  id: 'ssh',
+  source: 'wazuh',
+  preset: 'defensive',
+  cwd: '/srv/app',
+  model: 'ollama/qwen3-coder',
+  objective: 'Investigate.',
+  batch: { events: 10, seconds: 60, bytes: 65_536 },
+  dedupSeconds: 0,
+  timeoutMs: 60_000,
+  maxTokens: 100_000,
+  vm: false,
+  ...extra,
+});
+
+const findingRecord = (
+  severity: string,
+  category = 'authentication',
+  title = 'A finding',
+): OutputRecord =>
+  ({
+    v: 1,
+    type: 'session',
+    id: 'a1b2c3d4e5f6',
+    rule: 'ssh',
+    preset: 'defensive',
+    exit: 0,
+    reason: 'done',
+    codes: [],
+    findings: [{ title, category, severity, modelSeverity: severity }],
+    evidence: null,
+  }) as unknown as OutputRecord;
+
+const keyed = (key: string): Batch => ({
+  rule: rule(),
+  events: [{ source: 'wazuh', key, line: '{}' }],
+});
+
+const TIMING = { attemptMs: 1_000, backoffMs: [10, 10, 10], maxRetryAfterMs: 50 };
+
+const notifierOf = (
+  channels: DaemonChannel[],
+  routes: DaemonRoute[],
+  extra: { now?: () => number; rules?: DaemonRule[] } = {},
+) => {
+  const failed: OutputRecord[] = [];
+  const notifier = new Notifier({
+    config: { rules: extra.rules ?? [rule()], notifications: { channels, routes } },
+    write: (record) => failed.push(record),
+    secrets: [{ value: TOKEN, what: 'credential of the channel tg' }],
+    timing: TIMING,
+    ...(extra.now === undefined ? {} : { now: extra.now }),
+  });
+  return { notifier, failed };
+};
+
+describe('Notifier', () => {
+  test('sends a notification to the channels its routes name, each once, from its severity', async () => {
+    const a = receiver();
+    const b = receiver();
+    const { notifier } = notifierOf(
+      [webhook(a.url, { id: 'a' }), webhook(b.url, { id: 'b' })],
+      [
+        { events: ['finding'], minSeverity: 'high', channels: ['a', 'b'] },
+        { events: ['finding', 'session.failed'], channels: ['a'] },
+      ],
+    );
+    notifier.observe(findingRecord('high'));
+    notifier.observe(findingRecord('medium', 'other'));
+    notifier.observe({ type: 'input.closed' });
+    await notifier.drain(5_000);
+    expect(a.received.map((request) => JSON.parse(request.body).severity)).toEqual([
+      'high',
+      'medium',
+    ]);
+    expect(b.received.map((request) => JSON.parse(request.body).severity)).toEqual(['high']);
+    expect(notifier.stats().channels).toEqual({
+      a: { sent: 2, failed: 0, dropped: 0, limited: 0, suppressed: 0 },
+      b: { sent: 1, failed: 0, dropped: 0, limited: 0, suppressed: 0 },
+    });
+  });
+
+  test("routes a finding by its rule's maxSeverity", async () => {
+    const { url, received } = receiver();
+    const { notifier } = notifierOf(
+      [webhook(url)],
+      [{ events: ['finding'], minSeverity: 'high', channels: ['siem'] }],
+      { rules: [rule({ maxSeverity: 'medium' })] },
+    );
+    notifier.observe(findingRecord('critical'));
+    await notifier.drain(5_000);
+    expect(received).toEqual([]);
+  });
+
+  test('sends a repeat within ten minutes only when it routes higher', async () => {
+    let now = 0;
+    const { url, received } = receiver();
+    const { notifier } = notifierOf([webhook(url)], [{ events: ['finding'], channels: ['siem'] }], {
+      now: () => now,
+    });
+    notifier.observe(findingRecord('medium'), keyed('10.0.0.7'));
+    notifier.observe(findingRecord('medium'), keyed('10.0.0.7'));
+    notifier.observe(findingRecord('high'), keyed('10.0.0.7'));
+    notifier.observe(findingRecord('high'), keyed('10.0.0.7'));
+    // The hold runs from the delivery.
+    await until(() => received.length === 2);
+    now = 10 * 60_000;
+    notifier.tick();
+    notifier.observe(findingRecord('medium'), keyed('10.0.0.7'));
+    // Without keys, nothing tells a repeat.
+    notifier.observe(findingRecord('low'));
+    notifier.observe(findingRecord('low'));
+    await notifier.drain(5_000);
+    expect(received.map((request) => JSON.parse(request.body).severity)).toEqual([
+      'medium',
+      'high',
+      'medium',
+      'low',
+      'low',
+    ]);
+    expect(notifier.stats().channels.siem?.suppressed).toBe(2);
+  });
+
+  test('tries again after a failure, with the same delivery id, and tells one given up', async () => {
+    const flaky = receiver((index) => new Response('', { status: index < 2 ? 503 : 200 }));
+    const down = receiver(() => new Response('', { status: 500 }));
+    const refusing = receiver(() => new Response('', { status: 403 }));
+    const { notifier, failed } = notifierOf(
+      [
+        webhook(flaky.url, { id: 'flaky' }),
+        webhook(down.url, { id: 'down' }),
+        webhook(refusing.url, { id: 'refusing' }),
+      ],
+      [{ events: ['finding'], channels: ['flaky', 'down', 'refusing'] }],
+    );
+    notifier.observe(findingRecord('high'));
+    await notifier.drain(5_000);
+    expect(flaky.received).toHaveLength(3);
+    expect(
+      new Set(flaky.received.map((request) => request.headers.get('x-nullrivet-delivery'))).size,
+    ).toBe(1);
+    expect(down.received).toHaveLength(4);
+    expect(refusing.received).toHaveLength(1);
+    expect(failed).toEqual([
+      expect.objectContaining({
+        type: 'notification.failed',
+        channel: 'refusing',
+        attempts: 1,
+        error: 'the server answered HTTP 403',
+        kind: 'finding',
+        rule: 'ssh',
+      }),
+      expect.objectContaining({
+        type: 'notification.failed',
+        channel: 'down',
+        attempts: 4,
+        error: 'the server answered HTTP 500',
+      }),
+    ]);
+    expect(notifier.stats().channels.flaky).toMatchObject({ sent: 1, failed: 0 });
+  });
+
+  test("tells what a minute held back past a channel's limit as one message at its end", async () => {
+    let now = 0;
+    const { url, received } = receiver();
+    const { notifier } = notifierOf(
+      [webhook(url, { perMinute: 2 })],
+      [{ events: ['finding'], channels: ['siem'] }],
+      {
+        now: () => now,
+      },
+    );
+    for (const severity of ['low', 'low', 'medium', 'high', 'low'])
+      notifier.observe(findingRecord(severity));
+    await until(() => received.length === 2);
+    now = 60_000;
+    notifier.tick();
+    await until(() => received.length === 3);
+    expect(JSON.parse(received[2]?.body ?? '{}')).toMatchObject({
+      type: 'notifications.limited',
+      severity: 'high',
+      title: '+3 notifications from the rule ssh',
+    });
+    expect(notifier.stats().channels.siem?.limited).toBe(3);
+    await notifier.drain(5_000);
+  });
+
+  test('drops the least severe of a full queue, never a critical one for less', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { url, received } = receiver(async () => {
+      await held;
+      return new Response('ok');
+    });
+    const { notifier } = notifierOf([webhook(url)], [{ events: ['finding'], channels: ['siem'] }]);
+    // The first is under way; the queue fills behind it.
+    notifier.observe(findingRecord('critical', 'c', 'first'));
+    await until(() => received.length === 1);
+    for (let index = 0; index < MAX_QUEUED - 1; index += 1)
+      notifier.observe(findingRecord('low', 'c', `low ${index}`));
+    notifier.observe(findingRecord('critical', 'c', 'kept'));
+    // Full of low ones and a critical one: a medium one takes a low one's place.
+    notifier.observe(findingRecord('medium', 'c', 'medium'));
+    // Nothing is less severe than a low one or a critical one.
+    notifier.observe(findingRecord('low', 'c', 'too late'));
+    expect(notifier.stats().channels.siem?.dropped).toBe(2);
+    release();
+    await notifier.drain(10_000);
+    const titles = received.map((request) => JSON.parse(request.body).title);
+    expect(titles).toContain('kept');
+    expect(titles).toContain('medium');
+    expect(titles).not.toContain('low 0');
+    expect(titles).not.toContain('too late');
+  }, 20_000);
+
+  test('a channel that does not answer holds back neither another nor the end past its time', async () => {
+    const stuck = receiver(() => new Promise<Response>(() => {}));
+    const quick = receiver();
+    const { notifier, failed } = notifierOf(
+      [webhook(stuck.url, { id: 'stuck' }), webhook(quick.url, { id: 'quick' })],
+      [{ events: ['finding'], channels: ['stuck', 'quick'] }],
+    );
+    notifier.observe(findingRecord('high', 'a'));
+    notifier.observe(findingRecord('high', 'b'));
+    await until(() => quick.received.length === 2);
+    const started = Date.now();
+    await notifier.drain(200);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    // The one under way and the one waiting, each told as not sent.
+    expect(notifier.stats().channels.stuck).toMatchObject({ sent: 0, failed: 2, dropped: 0 });
+    expect(failed.map((record) => [record.channel, record.attempts, record.error])).toEqual([
+      ['stuck', 0, 'the daemon stopped before it was sent'],
+      ['stuck', 0, 'the daemon stopped before it was sent'],
+    ]);
+    notifier.observe(findingRecord('high', 'c'));
+    expect(quick.received).toHaveLength(2);
+  });
+});
+
+describe('testChannels', () => {
+  test('sends one test notification to each channel and says what became of it', async () => {
+    const { url, received } = receiver();
+    const results = await testChannels(
+      {
+        rules: [rule()],
+        notifications: {
+          channels: [webhook(url, { id: 'up' }), webhook(closedUrl(), { id: 'gone' })],
+          routes: [],
+        },
+      },
+      [],
+    );
+    expect(results.map(({ channel, error }) => [channel.id, error === null])).toEqual([
+      ['up', true],
+      ['gone', false],
+    ]);
+    expect(JSON.parse(received[0]?.body ?? '{}')).toMatchObject({ type: 'test', severity: 'info' });
+  });
+});
+
+describe('Notifier at its end', () => {
+  test('tells a notification still being tried when the daemon stops, with its last error', async () => {
+    const down = receiver(() => new Response('', { status: 502 }));
+    const failed: OutputRecord[] = [];
+    const notifier = new Notifier({
+      config: {
+        rules: [rule()],
+        notifications: {
+          channels: [webhook(down.url)],
+          routes: [{ events: ['finding'], channels: ['siem'] }],
+        },
+      },
+      write: (record) => failed.push(record),
+      secrets: [],
+      timing: { attemptMs: 1_000, backoffMs: [60_000], maxRetryAfterMs: 60_000 },
+    });
+    notifier.observe(findingRecord('high'));
+    await until(() => down.received.length === 1);
+    await notifier.drain(100);
+    expect(failed).toEqual([
+      expect.objectContaining({
+        channel: 'siem',
+        attempts: 1,
+        error:
+          'the daemon stopped before it was sent; its last attempt: the server answered HTTP 502',
+      }),
+    ]);
+  });
+});
+
+describe('Notifier, at the edges', () => {
+  test('takes a redirect as a final answer, and does not follow it', async () => {
+    const { url, received } = receiver(
+      () => new Response('', { status: 301, headers: { location: '/elsewhere' } }),
+    );
+    expect(await sendNotification(webhook(url), notification(), 'stdout', signal())).toEqual({
+      ok: false,
+      retry: false,
+      error: 'the server answered HTTP 301',
+    });
+    expect(received.map((request) => request.path)).toEqual(['/']);
+  });
+
+  test("tells a minute held back past the limit in one message, whatever the rules' count", async () => {
+    let now = 0;
+    const { url, received } = receiver();
+    const { notifier } = notifierOf(
+      [webhook(url, { perMinute: 1 })],
+      [{ events: ['finding', 'input.closed'], channels: ['siem'] }],
+      { now: () => now, rules: [rule(), rule({ id: 'web' })] },
+    );
+    notifier.observe(findingRecord('low'));
+    notifier.observe(findingRecord('low'));
+    notifier.observe(findingRecord('low'));
+    notifier.observe({ ...findingRecord('high'), rule: 'web' } as OutputRecord);
+    notifier.observe({ type: 'input.closed' });
+    now = 60_000;
+    notifier.tick();
+    await notifier.drain(5_000);
+    expect(received).toHaveLength(2);
+    expect(JSON.parse(received[1]?.body ?? '{}')).toMatchObject({
+      type: 'notifications.limited',
+      severity: 'high',
+      title: '+4 notifications: 2 from the rule ssh, 1 from the rule web, 1 from the daemon',
+    });
+  });
+
+  test('holds back no repeat of a notification no channel was given', async () => {
+    let now = 0;
+    const { url, received } = receiver();
+    const { notifier } = notifierOf(
+      [webhook(url, { perMinute: 2 })],
+      [{ events: ['finding'], channels: ['siem'] }],
+      { now: () => now },
+    );
+    notifier.observe(findingRecord('low', 'first'), keyed('a'));
+    notifier.observe(findingRecord('low', 'unkeyed'));
+    // Past the limit: only counted.
+    notifier.observe(findingRecord('low', 'second'), keyed('a'));
+    now = 2 * 60_000;
+    // The summary takes the new minute's first place, the finding its second.
+    notifier.observe(findingRecord('low', 'second'), keyed('a'));
+    await notifier.drain(5_000);
+    expect(received.map((request) => JSON.parse(request.body).type)).toEqual([
+      'finding',
+      'finding',
+      'notifications.limited',
+      'finding',
+    ]);
+    expect(notifier.stats().channels.siem?.suppressed).toBe(0);
+  });
+
+  test('ends a minute and a hold that a clock set back would keep', async () => {
+    let now = 3_600_000;
+    const { url, received } = receiver();
+    const { notifier } = notifierOf(
+      [webhook(url, { perMinute: 2 })],
+      [{ events: ['finding'], channels: ['siem'] }],
+      { now: () => now },
+    );
+    notifier.observe(findingRecord('low'), keyed('a'));
+    notifier.observe(findingRecord('low', 'unkeyed'));
+    notifier.observe(findingRecord('low', 'limited'));
+    // Delivered an hour ahead of the clock as it is set back.
+    await until(() => received.length === 2);
+    now = 0;
+    notifier.tick();
+    // The hold made an hour ahead is over, and so is the minute.
+    notifier.observe(findingRecord('low'), keyed('a'));
+    await notifier.drain(5_000);
+    expect(received.map((request) => JSON.parse(request.body).type)).toEqual([
+      'finding',
+      'finding',
+      'notifications.limited',
+      'finding',
+    ]);
+  });
+
+  test('ends past its time even when an attempt does not return on its signal', async () => {
+    const failed: OutputRecord[] = [];
+    const notifier = new Notifier({
+      config: {
+        rules: [rule()],
+        notifications: {
+          channels: [webhook('http://127.0.0.1:9/')],
+          routes: [{ events: ['finding'], channels: ['siem'] }],
+        },
+      },
+      write: (record) => failed.push(record),
+      secrets: [],
+      fetch: (() => new Promise<Response>(() => {})) as unknown as typeof fetch,
+      timing: TIMING,
+    });
+    notifier.observe(findingRecord('high'));
+    const started = Date.now();
+    await notifier.drain(50);
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+});
+
+describe('Notifier, repeats by channel', () => {
+  test('gives a channel that failed a notification its repeat, and holds it back from one that delivered it', async () => {
+    const ok = receiver();
+    const refusing = receiver(() => new Response('', { status: 403 }));
+    const { notifier } = notifierOf(
+      [webhook(ok.url, { id: 'ok' }), webhook(refusing.url, { id: 'refusing' })],
+      [{ events: ['finding'], channels: ['ok', 'refusing'] }],
+    );
+    notifier.observe(findingRecord('high'), keyed('a'));
+    await until(() => ok.received.length === 1 && refusing.received.length === 1);
+    await until(() => notifier.stats().channels.refusing?.failed === 1);
+    notifier.observe(findingRecord('high'), keyed('a'));
+    await notifier.drain(5_000);
+    expect(ok.received).toHaveLength(1);
+    expect(refusing.received).toHaveLength(2);
+    expect(notifier.stats().channels).toMatchObject({
+      ok: { sent: 1, suppressed: 1 },
+      refusing: { failed: 2, suppressed: 0 },
+    });
+  });
+
+  test('holds a repeat back while the first is still to be sent, and no longer once it is dropped', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { url, received } = receiver(async () => {
+      await held;
+      return new Response('ok');
+    });
+    const { notifier } = notifierOf([webhook(url)], [{ events: ['finding'], channels: ['siem'] }]);
+    notifier.observe(findingRecord('high', 'c', 'under way'));
+    await until(() => received.length === 1);
+    // The first of the queue, and the first a fuller queue drops.
+    notifier.observe(findingRecord('low', 'c', 'keyed'), keyed('k'));
+    notifier.observe(findingRecord('low', 'c', 'keyed'), keyed('k'));
+    expect(notifier.stats().channels.siem?.suppressed).toBe(1);
+    for (let index = 0; index < MAX_QUEUED - 1; index += 1) {
+      notifier.observe(findingRecord('low', 'c', `low ${index}`));
+    }
+    notifier.observe(findingRecord('medium', 'c', 'medium'));
+    // The dropped one holds nothing back: its repeat is weighed again, and dropped as a low one.
+    notifier.observe(findingRecord('low', 'c', 'keyed'), keyed('k'));
+    expect(notifier.stats().channels.siem).toMatchObject({ suppressed: 1, dropped: 2 });
+    release();
+    await notifier.drain(10_000);
+  }, 20_000);
+
+  test("keeps a share of each minute's places for critical notifications", async () => {
+    const { url, received } = receiver();
+    const { notifier } = notifierOf(
+      [webhook(url, { perMinute: 5 })],
+      [{ events: ['finding'], channels: ['siem'] }],
+      { now: () => 0 },
+    );
+    for (let index = 0; index < 6; index += 1)
+      notifier.observe(findingRecord('high', 'c', `high ${index}`));
+    notifier.observe(findingRecord('critical', 'c', 'critical'));
+    notifier.observe(findingRecord('critical', 'c', 'too many'));
+    await until(() => received.length === 5);
+    const titles = received.map((request) => JSON.parse(request.body).title);
+    // Four of five places for the others; the last for the critical one, within the limit.
+    expect(titles).toEqual(['high 0', 'high 1', 'high 2', 'high 3', 'critical']);
+    expect(notifier.stats().channels.siem?.limited).toBe(3);
+    await notifier.drain(5_000);
+  });
+});
+
+describe("a channel kept from the model's text", () => {
+  test("gets a finding without its title, and the runtime's own notifications whole", async () => {
+    const hook = receiver();
+    const phone = receiver();
+    const { notifier } = notifierOf(
+      [
+        webhook(hook.url, { id: 'hook', modelText: false }),
+        {
+          id: 'phone',
+          type: 'ntfy',
+          url: phone.url,
+          topic: 'sec',
+          perMinute: 10,
+          modelText: false,
+        },
+      ],
+      [{ events: ['finding', 'input.closed'], channels: ['hook', 'phone'] }],
+    );
+    notifier.observe(findingRecord('high', 'c', 'Token sk-project-secret found in config.py'));
+    notifier.observe({ type: 'input.closed', input: 'stdin' });
+    await notifier.drain(5_000);
+    const bodies = [...hook.received, ...phone.received].map((request) => request.body);
+    expect(bodies.join('\n')).not.toContain('sk-project-secret');
+    expect(JSON.parse(hook.received[0]?.body ?? '{}')).toMatchObject({
+      type: 'finding',
+      title: 'a high finding; its title, written by the model, is in the record and not sent here',
+    });
+    expect(JSON.parse(hook.received[0]?.body ?? '{}').titleFromModel).toBeUndefined();
+    expect(JSON.parse(hook.received[1]?.body ?? '{}').title).toBe(
+      "the daemon's input stdin closed",
+    );
+  });
+});

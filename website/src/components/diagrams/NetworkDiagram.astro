@@ -1,0 +1,68 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#network-arrow)';
+---
+
+<Diagram
+  id="network"
+  title="What reaches the network, with and without a sandbox"
+  description="Three cases. Without a sandbox, commands and the nullrivet process both use the host network and reach any destination it reaches. In the inspect and workspace sandboxes, commands have no network, only a loopback interface, while the nullrivet process, outside the sandbox, still reaches the model providers and the read tools of the HTTP MCP servers the file opts in. In the security sandbox, commands reach only the targets of the engagement scope, through a kernel ruleset that holds the scope, the window and the rate; the nullrivet process reaches the providers, and MCP servers are refused. Host names marked via proxy go through a proxy on the host, which checks each connection by name."
+  width={480}
+  height={490}
+>
+  <rect class="d-zone" x="10" y="10" width="460" height="124" rx="8"></rect>
+  <text class="d-label" x="24" y="32">No sandbox</text>
+  <rect class="d-box" x="24" y="42" width="150" height="36" rx="6"></rect>
+  <text x="99" y="65" text-anchor="middle">Commands</text>
+  <path class="d-line" d="M174 60 H304" marker-end={arrow}></path>
+  <text class="d-small" x="240" y="53" text-anchor="middle">any destination</text>
+  <rect class="d-box" x="306" y="42" width="150" height="36" rx="6"></rect>
+  <text x="381" y="65" text-anchor="middle">Host network</text>
+  <rect class="d-box" x="24" y="86" width="150" height="36" rx="6"></rect>
+  <text x="99" y="109" text-anchor="middle">nullrivet process</text>
+  <path class="d-line" d="M174 104 H304" marker-end={arrow}></path>
+  <text class="d-small" x="240" y="97" text-anchor="middle">providers, MCP</text>
+  <rect class="d-box" x="306" y="86" width="150" height="36" rx="6"></rect>
+  <text x="381" y="109" text-anchor="middle">Host network</text>
+
+  <rect class="d-zone" x="10" y="146" width="460" height="124" rx="8"></rect>
+  <text class="d-label" x="24" y="168">inspect and workspace</text>
+  <rect class="d-sandbox" x="24" y="178" width="150" height="36" rx="6"></rect>
+  <text x="99" y="201" text-anchor="middle">Commands</text>
+  <path class="d-blocked" d="M174 196 H288"></path>
+  <path class="d-line" d="M290 189 L304 203 M304 189 L290 203"></path>
+  <text class="d-small" x="232" y="189" text-anchor="middle">no network</text>
+  <rect class="d-box" x="306" y="178" width="150" height="36" rx="6"></rect>
+  <text x="381" y="201" text-anchor="middle">Loopback only</text>
+  <rect class="d-box" x="24" y="222" width="150" height="36" rx="6"></rect>
+  <text x="99" y="245" text-anchor="middle">nullrivet process</text>
+  <path class="d-line" d="M174 240 H304" marker-end={arrow}></path>
+  <text class="d-small" x="240" y="233" text-anchor="middle">providers, MCP</text>
+  <rect class="d-box" x="306" y="222" width="150" height="36" rx="6"></rect>
+  <text x="381" y="245" text-anchor="middle">Host network</text>
+
+  <rect class="d-zone" x="10" y="282" width="460" height="168" rx="8"></rect>
+  <text class="d-label" x="24" y="304">security</text>
+  <rect class="d-sandbox" x="24" y="314" width="128" height="50" rx="6"></rect>
+  <text x="88" y="335" text-anchor="middle">Commands</text>
+  <text class="d-small" x="88" y="354" text-anchor="middle">in the sandbox</text>
+  <path class="d-line" d="M152 339 H174" marker-end={arrow}></path>
+  <rect class="d-box" x="176" y="314" width="128" height="50" rx="6"></rect>
+  <text x="240" y="335" text-anchor="middle">Ruleset</text>
+  <text class="d-small" x="240" y="354" text-anchor="middle">scope, window</text>
+  <path class="d-line" d="M304 339 H326" marker-end={arrow}></path>
+  <rect class="d-box" x="328" y="314" width="128" height="50" rx="6"></rect>
+  <text x="392" y="335" text-anchor="middle">Targets</text>
+  <text class="d-small" x="392" y="354" text-anchor="middle">in scope only</text>
+  <rect class="d-box" x="24" y="376" width="150" height="36" rx="6"></rect>
+  <text x="99" y="399" text-anchor="middle">nullrivet process</text>
+  <path class="d-line" d="M174 394 H304" marker-end={arrow}></path>
+  <text class="d-small" x="240" y="387" text-anchor="middle">providers, no MCP</text>
+  <rect class="d-box" x="306" y="376" width="150" height="36" rx="6"></rect>
+  <text x="381" y="399" text-anchor="middle">Host network</text>
+  <text class="d-small" x="24" y="436">Names marked via proxy go through a proxy on the host.</text>
+
+  <rect class="d-sandbox" x="10" y="466" width="28" height="16" rx="3"></rect>
+  <text class="d-small" x="46" y="479">Inside the sandbox</text>
+</Diagram>

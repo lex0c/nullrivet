@@ -1,0 +1,15 @@
+# Tells that the nullrivet daemon failed, which the daemon cannot tell itself: started by the
+# OnFailure= of nullrivet-daemon.service.
+#
+# %h/.config/nullrivet/failed.curl, mode 0600, holds where to send it, so that no credential is
+# part of a command line, which every user of the host can read:
+#
+#   url = "https://ntfy.example/nullrivet-alerts"
+#   header = "Authorization: Bearer <token>"
+
+[Unit]
+Description=Tell that the nullrivet daemon failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/curl --fail --silent --show-error --max-time 10 --config %h/.config/nullrivet/failed.curl --data "The nullrivet daemon on %H failed; see journalctl --user -u nullrivet-daemon."

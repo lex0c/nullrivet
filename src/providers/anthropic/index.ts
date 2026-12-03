@@ -12,6 +12,7 @@ import {
   ProviderRequestError,
   StaleReasoningError,
 } from '../errors.ts';
+import { providerFetch } from '../http-stream.ts';
 import type {
   GenerateRequest,
   Provider,
@@ -71,7 +72,7 @@ const buildClient = (options: CreateAnthropicProviderOptions): Anthropic => {
     // The SDK logs to the console, which would write into the terminal interface.
     logLevel: 'off',
   };
-  if (options.fetch !== undefined) sdkOptions.fetch = options.fetch;
+  sdkOptions.fetch = providerFetch(options.fetch);
   return new Anthropic(sdkOptions);
 };
 

@@ -21,6 +21,9 @@ export const OLLAMA_LOCAL_CAPS: Record<string, ProviderCapabilities> = {
   'qwen2.5-coder:14b': { context_window: K32, output_max_tokens: 8_192 },
   'qwen3:8b': { context_window: K40, output_max_tokens: 16_384, supports_reasoning: true },
   'qwen3:14b': { context_window: K40, output_max_tokens: 16_384, supports_reasoning: true },
+  // A coding model without a thinking mode: no reasoning toggle. 30B total, 3.3B active per token,
+  // so it runs where a dense 30B would not; its native window is 256K, served smaller locally.
+  'qwen3-coder:30b': { context_window: K256, output_max_tokens: 16_384 },
   'llama3.1:8b': { context_window: K128, output_max_tokens: 8_192 },
   'mistral-nemo:12b': { context_window: K128, output_max_tokens: 8_192 },
 };
@@ -35,6 +38,8 @@ export const OLLAMA_CLOUD_CAPS: Record<string, ProviderCapabilities> = {
     output_max_tokens: 32_768,
     supports_reasoning: true,
   },
+  // 480B total, 35B active; a coding model without a thinking mode, so no reasoning toggle.
+  'qwen3-coder:480b-cloud': { context_window: K256, output_max_tokens: 32_768 },
   'glm-5.3': { context_window: K256, output_max_tokens: 32_768, supports_reasoning: true },
   'glm-5.2': { context_window: K256, output_max_tokens: 32_768, supports_reasoning: true },
   'deepseek-v4.1-flash': {

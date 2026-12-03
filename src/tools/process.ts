@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import { BoundedCapture } from '../context/bounded-capture.ts';
 
-const KILL_GRACE_MS = 2_000;
+export const KILL_GRACE_MS = 2_000;
 // Timers fire at once when the delay does not fit in a signed 32-bit integer (about 24.8 days).
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 // Memory bound per stream while the process runs. The head and the tail are kept because the
@@ -53,7 +53,7 @@ export const captureInterruption = (run: ProcessRunResult): string | undefined =
 // Process groups still running, so they can be killed when the agent exits.
 const liveGroups = new Set<number>();
 
-const signalGroup = (pgid: number, signal: NodeJS.Signals): void => {
+export const signalGroup = (pgid: number, signal: NodeJS.Signals): void => {
   try {
     process.kill(-pgid, signal);
   } catch {
@@ -70,6 +70,15 @@ const EXIT_KILL_INTERVAL_MS = 10;
 
 const pause = (ms: number): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+
+// A process group started without runProcess, such as the sandbox, so that killAllProcessGroups
+// kills it too. Returns the function that stops tracking it once it has exited.
+export const trackProcessGroup = (pgid: number): (() => void) => {
+  liveGroups.add(pgid);
+  return () => {
+    liveGroups.delete(pgid);
+  };
 };
 
 export const killAllProcessGroups = (): void => {
@@ -132,7 +141,7 @@ const groupAlive = (pgid: number): boolean => {
 };
 
 // Resolves true once the group has no process left, or false when `ms` runs out first.
-const waitForGroupExit = async (pgid: number, ms: number): Promise<boolean> => {
+export const waitForGroupExit = async (pgid: number, ms: number): Promise<boolean> => {
   const deadline = Date.now() + ms;
   while (groupAlive(pgid)) {
     if (Date.now() >= deadline) return false;

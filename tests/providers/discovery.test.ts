@@ -171,6 +171,26 @@ describe('discoverOpenRouterModel', () => {
     expect(!result.ok && result.error).toContain('HTTP 503');
   });
 
+  // The base URL can name any server.
+  test('a listing larger than the limit is unavailable, and not read past it', async () => {
+    let pulled = 0;
+    const chunk = new TextEncoder().encode(' '.repeat(1024 * 1024));
+    const endless: FetchLike = async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulled += chunk.length;
+            controller.enqueue(chunk);
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    const result = await discover('vendor/model', endless);
+    expect(result).toMatchObject({ ok: false, kind: 'unavailable' });
+    expect(!result.ok && result.error).toContain('returned more than 16777216 bytes');
+    expect(pulled).toBeLessThan(24 * 1024 * 1024);
+  });
+
   test('a network failure is unavailable', async () => {
     const result = await discover('vendor/model', async () => {
       throw new TypeError('fetch failed');

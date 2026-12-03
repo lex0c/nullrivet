@@ -72,6 +72,13 @@ export const OPENROUTER_CAPS: Record<string, ProviderCapabilities> = {
     supports_reasoning: true,
     cache_explicit_breakpoints: true,
   },
+  'qwen/qwen3-coder': {
+    // A coding model without a thinking mode, so no reasoning flag. The default-routed provider
+    // serves 262K of the model's larger maximum.
+    context_window: 262_144,
+    output_max_tokens: 32_768,
+    cache_explicit_breakpoints: true,
+  },
   'x-ai/grok-4.7': {
     context_window: 500_000,
     output_max_tokens: 32_768,

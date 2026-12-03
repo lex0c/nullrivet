@@ -1,6 +1,7 @@
 import { INVALID_TOOL_CALL } from '../errors.ts';
 import type { StopReason, StreamEvent, UsageInfo } from '../types.ts';
 import { parseToolArguments } from '../types.ts';
+import { tokenCount } from '../usage.ts';
 import { openAIStreamErrorEvent, type RawOpenAIError } from './stream.ts';
 
 // Normalizer for the Responses API stream:
@@ -54,10 +55,10 @@ const synthesizeMessageId = (): string => `openai_${crypto.randomUUID()}`;
 // `input_tokens` includes cached tokens, so `input` subtracts them to avoid counting them twice.
 // The Responses API reports no cache writes.
 const toUsage = (u: RawResponsesUsage): UsageInfo => {
-  const cached = u.input_tokens_details?.cached_tokens ?? 0;
+  const cached = tokenCount(u.input_tokens_details?.cached_tokens);
   return {
-    input: Math.max(0, (u.input_tokens ?? 0) - cached),
-    output: u.output_tokens ?? 0,
+    input: Math.max(0, tokenCount(u.input_tokens) - cached),
+    output: tokenCount(u.output_tokens),
     cache_read: cached,
     cache_creation: 0,
   };
@@ -175,13 +176,28 @@ export async function* normalizeResponsesStream(
         stopReason = sawToolCall ? 'tool_use' : 'end_turn';
         break;
 
-      case 'response.incomplete':
+      case 'response.incomplete': {
         yield* emitUsage(ev.response?.usage);
-        stopReason =
-          ev.response?.incomplete_details?.reason === 'max_output_tokens'
-            ? 'max_tokens'
-            : 'end_turn';
-        break;
+        const reason = ev.response?.incomplete_details?.reason;
+        if (reason === 'max_output_tokens') {
+          stopReason = 'max_tokens';
+          break;
+        }
+        if (reason === 'content_filter') {
+          stopReason = 'refusal';
+          break;
+        }
+        // A response left incomplete for a reason not known here did not finish, and must not
+        // pass for a complete answer.
+        yield* start(ev.response?.id);
+        yield {
+          kind: 'error',
+          code: 'openai.incomplete',
+          message: `the response is incomplete: ${typeof reason === 'string' ? reason.slice(0, 100) : 'no reason given'}`,
+          retryable: false,
+        };
+        return;
+      }
 
       case 'response.failed':
         yield* start(ev.response?.id);

@@ -30,23 +30,27 @@ import {
 } from './abortable.ts';
 import { buildAssistantContent } from './assistant-content.ts';
 import {
+  answered,
   type CollectedError,
   type CollectedStep,
   type CollectedToolUse,
   CollectStepError,
   collectStep,
+  estimatedUsage,
+  type UsageEvent,
+  usageEvent,
 } from './collect.ts';
-import { compactConversation } from './compactor.ts';
+import { compactConversation, compactedEstimate } from './compactor.ts';
 import {
   agentNote,
   type Conversation,
   interruptedResult,
   type PromptShape,
 } from './conversation.ts';
-import type { AgentEndReason, AgentEventListener, CompactReason } from './events.ts';
+import type { AgentEndReason, AgentEventListener, CompactReason, TurnLimit } from './events.ts';
 import { generateWithRetry } from './retry.ts';
 import { DISCOVERED_INSTRUCTIONS_HEADER } from './system-prompt.ts';
-import { executeToolCall } from './tool-executor.ts';
+import { type EngagementWindow, executeToolCall, type ToolBackend } from './tool-broker.ts';
 
 export interface LoopLimits {
   maxSteps: number;
@@ -63,14 +67,41 @@ export interface LoopLimits {
   // final step note and the turn ends after it. It leaves room for an answer before a hard time
   // limit that would abort the turn.
   finalStepAt?: number;
+  // A turn whose last step was set by maxSteps or finalStepAt ends at that limit even when the
+  // model answers in it: the task was cut short, whatever the answer says. Without it, an answer
+  // in the last step ends the turn as done, as for a subagent, whose parent reads its report.
+  lastStepEndsAtLimit?: boolean;
+  // The tools of the last step: only these are offered then, and the broker refuses a call to any
+  // other, so the step finishes the task instead of going on with it. All tools when unset.
+  lastStepTools?: readonly string[];
+  // Tokens the turn may spend: what the provider reports of every request, prompt, cache and
+  // answer, summaries and requests that failed part-way included. No request starts unless its
+  // estimate fits. A step's answer is given the room that leaves a last request after it, down to
+  // STEP_OUTPUT_FLOOR_TOKENS; below that the step becomes the last, its answer taking what
+  // remains, and when not even that fits the turn ends at the limit without another request.
+  maxTokens?: number;
 }
+
+// The report a last request is planned to hold: the room a step keeps for one after it.
+export const REPORT_OUTPUT_TOKENS = 4_096;
+
+// The least answer a step that is not the last gets under a token limit, when the limit leaves it
+// less than the output limit. Models that reason spend part of the answer's room before they
+// answer, so a smaller one would end most steps cut at their output limit.
+export const STEP_OUTPUT_FLOOR_TOKENS = 8_192;
 
 export interface TurnDependencies {
   provider: Provider;
   conversation: Conversation;
   tools: ReadonlyMap<string, Tool>;
+  // Where the tool calls run once authorized. Required, so no caller runs tools outside the
+  // backend the session chose.
+  toolBackend: ToolBackend;
   // Read before every request and every tool call, so a mode change takes effect immediately.
   mode: () => ExecutionMode;
+  engagement?: EngagementWindow;
+  // Which agent this is, for the evidence log: main, or a subagent's id.
+  agent?: string;
   cwd: string;
   systemPrompt: () => string;
   // Text sent at the start of the first user message of every request, such as the project
@@ -97,16 +128,17 @@ export interface RuntimeNotice {
   data?: string;
   // Shown to the user in place of `text`, when the note as written is meant for the model only.
   display?: string;
+  // The user was told already, when it happened: the note goes to the model alone.
+  shown?: boolean;
 }
-
-// Which limit ended a turn with `budget`.
-export type TurnLimit = 'steps' | 'time' | 'context' | 'output';
 
 export interface TurnResult {
   reason: AgentEndReason;
   message?: string;
   // Set when the reason is `budget`.
   limit?: TurnLimit;
+  // Set when the turn ended with `error` because its tool backend was lost.
+  backendLost?: true;
   usage: UsageInfo;
   steps: number;
 }
@@ -172,12 +204,17 @@ const OVERFLOW_TAIL_FACTOR = 0.5;
 export const modeChangeNote = (from: ExecutionMode, to: ExecutionMode): string =>
   `The user switched the execution mode from ${from} to ${to}. It applies from now on: what earlier messages say about working in ${from} mode no longer holds, and the system prompt describes ${to} mode.`;
 
+// `only`, when given, keeps the tools of that set: the prompt of a step that offers fewer, whose
+// key differs, so a measurement of it never stands for the prompt with every tool.
 export const promptShape = (
   deps: Pick<TurnDependencies, 'provider' | 'mode' | 'tools' | 'systemPrompt' | 'projectContext'>,
+  only?: ReadonlySet<string>,
 ): PromptShape => {
   const system = deps.systemPrompt();
   const context = deps.projectContext();
-  const tools = toolsForMode(deps.mode(), [...deps.tools.values()]).map(toToolDefinition);
+  const tools = toolsForMode(deps.mode(), [...deps.tools.values()])
+    .filter((tool) => only === undefined || only.has(tool.name))
+    .map(toToolDefinition);
   return {
     key: `${deps.provider.id}\0${system}\0${context}\0${tools.map((t) => t.name).join(',')}`,
     system,
@@ -237,6 +274,7 @@ const runProviderStep = async (
         deps.signal,
       ),
       forwardStreamEvent(deps.emit),
+      request.max_tokens,
     );
   } finally {
     deps.signal.removeEventListener('abort', forwardAbort);
@@ -248,6 +286,7 @@ const executeToolCalls = async (
   calls: readonly CollectedToolUse[],
   deps: TurnDependencies,
   step: number,
+  onlyTools: ReadonlySet<string> | undefined,
 ): Promise<ProviderToolResultBlock[]> => {
   const { emit, signal } = deps;
   const results: ProviderToolResultBlock[] = [];
@@ -279,7 +318,11 @@ const executeToolCalls = async (
       mode: deps.mode(),
       cwd: deps.cwd,
       signal,
+      backend: deps.toolBackend,
       newInstructions: unseenBeforeWrite,
+      ...(deps.engagement === undefined ? {} : { engagement: deps.engagement }),
+      ...(deps.agent === undefined ? {} : { agent: deps.agent }),
+      ...(onlyTools === undefined ? {} : { onlyTools }),
     });
     let content = result.content;
     const attached = await discover(result.touchedPaths ?? []);
@@ -324,27 +367,68 @@ export const runTurn = async (
 ): Promise<TurnResult> => {
   const { conversation, emit, signal, limits } = deps;
   let usage = emptyUsage();
+  // The turn's spending against limits.maxTokens. Every usage event the turn emits, of its own
+  // requests and of its summaries, reported or estimated, is counted here and only here, so what
+  // the limit holds is what a reader of the events adds up.
+  let spent = 0;
+  const account = (event: UsageEvent): void => {
+    spent += event.input + event.output + event.cacheRead + event.cacheWrite;
+    emit(event);
+  };
+  const reportUsage = (reported: UsageInfo): void => {
+    usage = addUsage(usage, reported);
+    account(usageEvent(reported));
+  };
+  // A request the provider answered without reporting its usage. Under a token limit it is
+  // counted at its estimated prompt and the whole room of its answer, so the limit holds on the
+  // side of spending less; the event says it is an estimate. Without a limit nothing is counted.
+  let unreportedWarned = false;
+  const estimateUsage = (prompt: number, output: number): void => {
+    if (limits.maxTokens === undefined) return;
+    account(usageEvent(estimatedUsage(prompt, output), { estimated: true }));
+    if (unreportedWarned) return;
+    unreportedWarned = true;
+    emit({
+      type: 'warning',
+      message:
+        'the provider reported no token usage: the token limit counts each request at its estimate and its output limit',
+    });
+  };
+  // The usage of a response cut before its end, by an abort, a stall, a dropped stream or an error
+  // in it. Its usage so far may leave out output it was billed for, which a provider can report at
+  // the end only, as Anthropic does: under a token limit, the rest of the room of its answer is
+  // counted too, as an estimate.
+  const reportCutUsage = (reported: UsageInfo, room: number): void => {
+    reportUsage(reported);
+    const rest = room - reported.output;
+    if (limits.maxTokens !== undefined && rest > 0) {
+      account(usageEvent(estimatedUsage(0, rest), { estimated: true }));
+    }
+  };
   let steps = 0;
   let streamRetries = 0;
   const end = (
     endReason: AgentEndReason,
     endMessage?: string,
     endLimit?: TurnLimit,
+    backendLost?: true,
   ): TurnResult => {
     // A task stopped by its time limit ends at a limit, like the step limit, not as an interrupt.
     const timedOut = endReason === 'aborted' && signal.reason instanceof TimeLimitReached;
     const reason = timedOut ? 'budget' : endReason;
     const message = timedOut ? (signal.reason as TimeLimitReached).message : endMessage;
     const limit = timedOut ? 'time' : endLimit;
-    emit(
-      message === undefined
-        ? { type: 'agent:end', reason }
-        : { type: 'agent:end', reason, message },
-    );
+    emit({
+      type: 'agent:end',
+      reason,
+      ...(message === undefined ? {} : { message }),
+      ...(limit === undefined ? {} : { limit }),
+    });
     return {
       reason,
       ...(message === undefined ? {} : { message }),
       ...(limit === undefined ? {} : { limit }),
+      ...(backendLost === undefined || reason !== 'error' ? {} : { backendLost }),
       usage,
       steps,
     };
@@ -360,6 +444,7 @@ export const runTurn = async (
     tailFactor?: number,
   ): Promise<'done' | 'skipped' | 'aborted'> => {
     try {
+      const limit = limits.maxTokens;
       const outcome = await compactConversation({
         provider: deps.provider,
         conversation,
@@ -367,7 +452,20 @@ export const runTurn = async (
         reason,
         ...(tailFactor === undefined ? {} : { tailFactor }),
         stallMs: limits.stallMs,
-        emit,
+        // A summary request is made only while it leaves room for a last request on the compacted
+        // conversation; otherwise the summary falls back to what the code keeps, without a request.
+        ...(limit === undefined
+          ? {}
+          : {
+              mayRequest: (cost: number) =>
+                spent +
+                  cost +
+                  compactedEstimate(shape, contextBudget(deps.provider.capabilities)) +
+                  Math.min(REPORT_OUTPUT_TOKENS, limits.maxOutputTokens) <=
+                limit,
+            }),
+        ...(limit === undefined ? {} : { estimateUnreported: true }),
+        emit: (event) => (event.type === 'usage' ? account(event) : emit(event)),
         signal,
       });
       if (outcome === null) return 'skipped';
@@ -418,7 +516,7 @@ export const runTurn = async (
     const notices = deps.notices?.() ?? [];
     for (const notice of notices) {
       conversation.appendUser(agentNote(notice.text), notice.data);
-      emit({ type: 'notice', text: notice.display ?? notice.text });
+      if (notice.shown !== true) emit({ type: 'notice', text: notice.display ?? notice.text });
     }
     if (notices.length > 0) batchPending = true;
     return notices.length;
@@ -435,13 +533,43 @@ export const runTurn = async (
   // Lowered to the step in progress once finalStepAt has passed, so that step is the last one with
   // the same rules as at maxSteps: a repeated step stays the last, and none follows it.
   let maxSteps = limits.maxSteps;
+  // Which limit lowered maxSteps, the first one that did; null while it is the step limit.
+  let lastStepSetBy: 'time' | 'tokens' | null = null;
+  // The step whose note was added: a step repeated after a transient error, a rejected reasoning
+  // or an overflow already has it in the conversation.
+  let finalNoteStep: number | null = null;
+  const addFinalStepNote = (): boolean => {
+    if (limits.finalStepNote === undefined || finalNoteStep === steps) return false;
+    conversation.appendUser(agentNote(limits.finalStepNote));
+    finalNoteStep = steps;
+    return true;
+  };
+  const atLastStep = (): TurnResult => {
+    switch (lastStepSetBy) {
+      case 'time':
+        return end('budget', 'stopped at the time set for its last step', 'time');
+      case 'tokens':
+        return end(
+          'budget',
+          `stopped at the last step its token limit of ${limits.maxTokens} left room for`,
+          'tokens',
+        );
+      default:
+        return end(
+          'budget',
+          `stopped after reaching the limit of ${limits.maxSteps} steps`,
+          'steps',
+        );
+    }
+  };
   while (steps < maxSteps) {
     if (signal.aborted) return end('aborted');
     steps += 1;
-    if (limits.finalStepAt !== undefined && Date.now() >= limits.finalStepAt) maxSteps = steps;
-    if (steps === maxSteps && limits.finalStepNote !== undefined) {
-      conversation.appendUser(agentNote(limits.finalStepNote));
+    if (limits.finalStepAt !== undefined && Date.now() >= limits.finalStepAt) {
+      if (steps < maxSteps) lastStepSetBy ??= 'time';
+      maxSteps = steps;
     }
+    if (steps === maxSteps) addFinalStepNote();
     // The system prompt states the current mode, but answers given under the previous one stay
     // in the history, and models tend to follow what they said before. A switch is therefore also
     // announced where the model reads it last.
@@ -478,13 +606,67 @@ export const runTurn = async (
       );
       if (maxTokens < minOutput) return end('budget', CONTEXT_FULL, 'context');
     }
-    // Again after any compaction of this step, which changes the earlier messages.
-    conversation.dropStaleReasoning(prefix, bound);
+    // What a last step sends: fewer tools when lastStepTools is set, so a smaller prompt, measured
+    // apart from the others.
+    const lastShape =
+      limits.lastStepTools === undefined ? shape : promptShape(deps, new Set(limits.lastStepTools));
+    // Set when the token limit gave this step's answer less than the output limit.
+    let answerHeldByTokens = false;
+    if (limits.maxTokens !== undefined) {
+      const remaining = limits.maxTokens - spent;
+      const report = Math.min(REPORT_OUTPUT_TOKENS, maxTokens);
+      if (steps < maxSteps) {
+        // This request, then a last one on the conversation it leaves: its prompt, which grows
+        // by this answer, and the report. The answer gets the most that leaves room for both,
+        // not the whole output limit, so a limit the output limit would fill twice still allows
+        // steps that work. Tool results are not known yet; the next step counts them.
+        const room = Math.floor(
+          (remaining -
+            conversation.estimateTokens(shape) -
+            conversation.estimateTokens(lastShape) -
+            report) /
+            2,
+        );
+        if (room >= Math.min(STEP_OUTPUT_FLOOR_TOKENS, maxTokens)) {
+          if (room < maxTokens) {
+            maxTokens = room;
+            answerHeldByTokens = true;
+          }
+        } else {
+          maxSteps = steps;
+          lastStepSetBy ??= 'tokens';
+          addFinalStepNote();
+        }
+      }
+      // The last step's answer takes what remains, up to the output limit: a model that reasons
+      // spends part of it before the report.
+      if (steps === maxSteps) {
+        maxTokens = Math.min(maxTokens, remaining - conversation.estimateTokens(lastShape));
+        if (maxTokens < minOutput) {
+          return end(
+            'budget',
+            `the token limit of ${limits.maxTokens} leaves no room for another request`,
+            'tokens',
+          );
+        }
+      }
+    }
+    const onlyTools =
+      steps === maxSteps && limits.lastStepTools !== undefined
+        ? new Set(limits.lastStepTools)
+        : undefined;
+    // The last step may offer fewer tools, which changes what the request sends before the
+    // history: reasoning bound to the earlier prefix goes, as for any other change of it. Again
+    // after any compaction of this step, which changes the earlier messages.
+    const sent = onlyTools === undefined ? shape : lastShape;
+    const sentPrefix = requestPrefix(sent);
+    conversation.dropStaleReasoning(sentPrefix, bound);
+    const requestInput = conversation.estimateTokens(sent);
     const request: GenerateRequest = {
       model: deps.provider.id,
       system: shape.system,
       messages: withProjectContext(conversation.messages(), shape.context),
-      tools: [...shape.tools],
+      tools: [...sent.tools],
       max_tokens: maxTokens,
       ...(deps.effort === undefined ? {} : { effort: deps.effort }),
     };
@@ -495,7 +677,10 @@ export const runTurn = async (
     } catch (error) {
       const partial = error instanceof CollectStepError ? error.partial : undefined;
       const cause = error instanceof CollectStepError ? error.cause : error;
-      if (partial?.usageSeen === true) usage = addUsage(usage, partial.usage);
+      if (partial?.usageSeen === true) reportCutUsage(partial.usage, request.max_tokens);
+      else if (partial !== undefined && answered(partial)) {
+        estimateUsage(requestInput, request.max_tokens);
+      }
       if (signal.aborted || cause instanceof AbortError) {
         // Text already shown to the user stays in the history so the next prompt has context.
         // Tool calls of an unfinished response are dropped because their arguments may be partial.
@@ -507,7 +692,7 @@ export const runTurn = async (
       // The provider rejected the reasoning sent back, after a change to the history the prefix
       // does not cover. The request is sent again without any; holding none, it cannot be
       // rejected this way twice.
-      if (cause instanceof StaleReasoningError && conversation.dropReasoning(prefix)) {
+      if (cause instanceof StaleReasoningError && conversation.dropReasoning(sentPrefix)) {
         emit({
           type: 'warning',
           message:
@@ -532,16 +717,12 @@ export const runTurn = async (
       return end('error', message);
     }
 
-    if (collected.usageSeen) {
-      usage = addUsage(usage, collected.usage);
-      emit({
-        type: 'usage',
-        input: collected.usage.input,
-        output: collected.usage.output,
-        cacheRead: collected.usage.cache_read,
-        cacheWrite: collected.usage.cache_creation,
-      });
-    }
+    // A step with an error other than an invalid tool call did not end as the provider ends a
+    // response.
+    if (!collected.usageSeen) estimateUsage(requestInput, request.max_tokens);
+    else if (collected.errors.some((error) => error.code !== INVALID_TOOL_CALL)) {
+      reportCutUsage(collected.usage, request.max_tokens);
+    } else reportUsage(collected.usage);
 
     if (isOverflowFailure(collected)) {
       const recovery = await recoverFromOverflow(shape);
@@ -577,7 +758,7 @@ export const runTurn = async (
 
     if (collected.usageSeen) {
       const u = collected.usage;
-      conversation.recordPromptUsage(u.input + u.cache_read + u.cache_creation, shape);
+      conversation.recordPromptUsage(u.input + u.cache_read + u.cache_creation, sent);
     }
     conversation.appendAssistant(buildAssistantContent(collected));
     batchPending = false;
@@ -612,22 +793,42 @@ export const runTurn = async (
 
     if (collected.tool_uses.length === 0 && invalidCalls.length === 0) {
       if (collected.stop_reason === 'max_tokens') {
+        // The answer of a last step set by the token limit is cut by that limit's room.
+        if (steps === maxSteps && lastStepSetBy === 'tokens') return atLastStep();
+        // An answer the token limit gave less than the output limit is cut by the token limit:
+        // raising the output limit would not have helped.
+        if (answerHeldByTokens) {
+          return end(
+            'budget',
+            `the response reached the room the token limit of ${limits.maxTokens} left it`,
+            'tokens',
+          );
+        }
         return end('budget', 'the response reached the output token limit', 'output');
       }
+      if (steps === maxSteps && limits.lastStepEndsAtLimit === true) return atLastStep();
       return end('done');
     }
 
-    conversation.appendToolResults(await executeToolCalls(collected.tool_uses, deps, steps));
+    conversation.appendToolResults(
+      await executeToolCalls(collected.tool_uses, deps, steps, onlyTools),
+    );
     if (invalidCalls.length > 0) {
       emit({ type: 'warning', message: `invalid tool call: ${describeErrors(invalidCalls)}` });
       conversation.appendUser(invalidToolCallFeedback(invalidCalls));
     }
     await deps.checkpoint?.();
     if (signal.aborted) return end('aborted');
+    // A lost backend refuses every later call, so the turn ends instead of spending its remaining
+    // steps on refusals.
+    const lost = deps.toolBackend.failure?.() ?? null;
+    if (lost !== null) {
+      const message = `the tool sandbox stopped: ${lost}`;
+      emit({ type: 'error', message, code: 'sandbox.lost' });
+      return end('error', message, undefined, true);
+    }
     overflowRecovered = false;
   }
 
-  return maxSteps === limits.maxSteps
-    ? end('budget', `stopped after reaching the limit of ${limits.maxSteps} steps`, 'steps')
-    : end('budget', 'stopped at the time set for its last step', 'time');
+  return atLastStep();
 };

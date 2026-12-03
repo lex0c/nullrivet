@@ -1,0 +1,68 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#daemon-arrow)';
+---
+
+<Diagram
+  id="daemon"
+  title="From an event to a notification in the daemon"
+  description="A shim writes events on the daemon's stdin or Unix socket. The daemon routes each event by its source to every rule that takes it; an invalid line, or an event no rule takes, is dropped and counted. Each rule leaves out the repeats of a key within dedupSeconds, and gathers the other events into a batch that closes at a count, a size or a time; an event that arrives after the rule's engagement window ended, or that the memory limit has no room for, is dropped and counted. Closed batches, and one batch without events per interval for each periodic rule, wait in a queue held in memory, the batch with the gravest severity floor first. When the queue is full the least grave batch is dropped, and when the daemon stops every waiting batch is. A batch starts when the concurrency, the hourly budget and its engagement window allow. Its session is a separate process, nullrivet --json --unattended with the rule's preset and that preset's sandbox, with the batch on stdin. The daemon then writes a record of the session, with its findings, and notifies the channels whose routes take them."
+  width={480}
+  height={546}
+>
+  <text class="d-label" x="10" y="40">Left out, counted</text>
+
+  <rect class="d-box" x="150" y="10" width="140" height="50" rx="6"></rect>
+  <text x="220" y="31" text-anchor="middle">Shim</text>
+  <text class="d-small" x="220" y="50" text-anchor="middle">stdin or socket</text>
+
+  <rect class="d-box" x="310" y="10" width="140" height="50" rx="6"></rect>
+  <text x="380" y="31" text-anchor="middle">Periodic rule</text>
+  <text class="d-small" x="380" y="50" text-anchor="middle">once per interval</text>
+  <path class="d-line" d="M450 35 H466 V263 H452" marker-end={arrow}></path>
+
+  <path class="d-line" d="M220 60 V84" marker-end={arrow}></path>
+  <rect class="d-box" x="150" y="86" width="300" height="50" rx="6"></rect>
+  <text x="300" y="107" text-anchor="middle">Route</text>
+  <text class="d-small" x="300" y="126" text-anchor="middle">by source, to each rule that takes it</text>
+  <text class="d-small" x="10" y="106">invalid line</text>
+  <text class="d-small" x="10" y="124">no matching rule</text>
+
+  <path class="d-line" d="M300 136 V160" marker-end={arrow}></path>
+  <rect class="d-box" x="150" y="162" width="300" height="50" rx="6"></rect>
+  <text x="300" y="183" text-anchor="middle">Deduplicate and batch</text>
+  <text class="d-small" x="300" y="202" text-anchor="middle">per rule, closed by count, size or time</text>
+  <text class="d-small" x="10" y="176">repeat of a key</text>
+  <text class="d-small" x="10" y="192">window ended</text>
+  <text class="d-small" x="10" y="208">memory limit</text>
+
+  <path class="d-line" d="M300 212 V236" marker-end={arrow}></path>
+  <rect class="d-box" x="150" y="238" width="300" height="50" rx="6"></rect>
+  <text x="300" y="259" text-anchor="middle">Queue</text>
+  <text class="d-small" x="300" y="278" text-anchor="middle">in memory, gravest floor first</text>
+  <text class="d-small" x="10" y="252">full: the least</text>
+  <text class="d-small" x="10" y="268">grave batch</text>
+  <text class="d-small" x="10" y="284">stopping: all</text>
+
+  <path class="d-line" d="M300 288 V312" marker-end={arrow}></path>
+  <rect class="d-box" x="150" y="314" width="300" height="50" rx="6"></rect>
+  <text x="300" y="335" text-anchor="middle">Start</text>
+  <text class="d-small" x="300" y="354" text-anchor="middle">concurrency, hourly budget, window</text>
+
+  <path class="d-line" d="M300 364 V388" marker-end={arrow}></path>
+  <rect class="d-sandbox" x="150" y="390" width="300" height="70" rx="8"></rect>
+  <text x="300" y="412" text-anchor="middle">Session process</text>
+  <text class="d-small" x="300" y="432" text-anchor="middle">nullrivet --json --unattended &lt;preset&gt;</text>
+  <text class="d-small" x="300" y="450" text-anchor="middle">the batch on stdin, the preset's sandbox</text>
+
+  <path class="d-line" d="M222 460 V484" marker-end={arrow}></path>
+  <rect class="d-box" x="150" y="486" width="145" height="50" rx="6"></rect>
+  <text x="222" y="507" text-anchor="middle">Record</text>
+  <text class="d-small" x="222" y="526" text-anchor="middle">findings, failures</text>
+
+  <path class="d-line" d="M295 511 H313" marker-end={arrow}></path>
+  <rect class="d-box" x="315" y="486" width="135" height="50" rx="6"></rect>
+  <text x="382" y="507" text-anchor="middle">Channels</text>
+  <text class="d-small" x="382" y="526" text-anchor="middle">by route, severity</text>
+</Diagram>

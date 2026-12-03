@@ -1,0 +1,111 @@
+---
+title: Context management
+description: How nullrivet measures the conversation, compacts it before it fills the context window, and keeps prompts cacheable.
+---
+
+import RequestDiagram from '../../../components/diagrams/RequestDiagram.astro';
+
+The conversation lives in memory, and nothing is kept from which nullrivet could restore a dropped
+part. So it is reduced conservatively, by rules you can predict, and never replaced with
+pointers to data that no longer exists.
+
+## Measuring
+
+The size of the next request is the usage the provider reported for the previous one, plus an
+estimate of what was added since, at about four characters per token. When there is no reported
+usage to start from, as on the first request or after a compaction, a model switch or a mode
+change, the whole request is estimated.
+
+## Budget
+
+| Value | Rule |
+|---|---|
+| Output limit | The smaller of the model's limit and a quarter of the window, reduced per request so the prompt and the answer fit. |
+| Reserve | The output limit plus 4,096 tokens. |
+| Trigger | The smaller of 70% of the window and the window minus the reserve. |
+| Kept tail | The smaller of 20,000 tokens and a quarter of the window, and no more than the target leaves after the system prompt, the tools, the project instructions and the summary. |
+| Target | 60% of the trigger. |
+
+The proportions keep a large window from filling with old context, which costs more and helps the
+model less; the reserve keeps room for an answer in a small one.
+
+## Compaction
+
+When the estimate is over the trigger before a request, or when you run `/compact`, the
+conversation is compacted:
+
+1. **Cut.** The most recent part, up to the kept tail, stays word for word. It starts at a prompt or
+   at an answer, never at tool results that would lose the calls they answer, and the latest
+   exchange always stays.
+2. **Summary.** The older part is sent to the current model, with the previous summary, to be
+   summarized in fixed sections: goal, constraints, next steps, progress, errors, decisions, anchors
+   such as files, symbols and commands, and approaches already rejected. Each compaction updates the
+   previous summary instead of replacing it.
+3. **Sections kept by code.** Your requests, quoted, and the files read and changed through the file
+   tools are collected by nullrivet itself and carried across compactions, so a poor summary cannot
+   lose or invent them. The lists keep the most recent requests, about 8,000 characters of them,
+   and the 100 most recent files of each kind. Files touched only through `bash` are not listed.
+4. **Assembly.** The summary opens the conversation, followed by the kept tail. If the result is
+   still over the target, the tool results of the tail are shortened, except errors and the latest
+   results, which are shortened only when they alone keep it over the trigger.
+
+A summary request that fails, or returns a summary that cannot be used, drops the older part and
+keeps the previous summary and the sections kept by code; the `context:compact` event reports it
+with the strategy `fallback`, which the interactive session shows as a warning. An interrupt during a compaction leaves the conversation as it
+was. Compactions are reported in `context:compact` events.
+
+## When the provider still refuses
+
+Estimates are approximate, so a provider can still reject a request as too long. nullrivet then
+compacts with half the usual tail and repeats the step. An answer cut by the context window keeps
+what was already shown, marks its tool calls as interrupted, compacts and continues. A second
+overflow in the same step, or one that a compaction cannot reduce, ends the turn with the reason
+`budget`.
+
+## Tool output
+
+A large result of `bash`, `git`, `delegate` or an MCP tool keeps its first and last lines, with a
+marker that says how much was left out, and its complete output is also saved, up to 64 MiB, to
+private temporary files that the result names, so the model reads the part it needs with the read
+tools, in either execution mode, instead of running the command again. The files are removed when
+nullrivet exits. See [Tools](/nullrivet/using/tools/#large-output).
+
+## Prompt caching
+
+Each request repeats the previous one and adds to its end, so providers that cache the start of a
+prompt can read most of each request from their cache, at a lower price and latency.
+
+<RequestDiagram />
+
+What nullrivet does for the cache depends on the provider:
+
+| Provider | What nullrivet sends |
+|---|---|
+| Anthropic | Cache markers on the tool definitions, the system prompt, the project instructions and the latest message, four at most. The cache lasts five minutes; `NULLRIVET_ANTHROPIC_CACHE_TTL=1h` selects one hour. |
+| OpenAI | On the official endpoint, a `prompt_cache_key` derived from the system prompt and the tools, which keeps a session's requests on the same cache; OpenAI caches the prefix itself. Models that allow it get the 24-hour retention, which `NULLRIVET_OPENAI_PROMPT_CACHE_RETENTION=in_memory` turns off where the model accepts it. |
+| OpenRouter | Explicit markers on the system prompt, the project instructions and the latest message, four at most, only for the models served behind such a marker, as the Qwen models are. Other models are sent no markers and are cached as their provider does on its own, if at all. |
+| xAI | On the official endpoint, an `x-grok-conv-id` header derived from the system prompt and the tools, which routes the session's requests to the same server. |
+| Google | Nothing; the usage reports the tokens Gemini read from its own cache. |
+| Ollama | Nothing. |
+
+The cached start of a request stays the same as long as its parts do:
+
+- **A compaction** changes the request from the summary on. The tool definitions, the system prompt
+  and the project instructions come before it and stay the same, so a provider can still read them
+  from its cache, within its retention.
+- **A mode switch** changes the tools offered and the section of the system prompt that states the
+  mode, so the next request starts a new prefix. So does a model switch, and the change of date the
+  system prompt holds.
+- **What stays stable by design:** tool arguments are stored with sorted keys, the random value that
+  fences data in the prompt is fixed for the process, and the project instructions are added in the
+  same place of every request.
+
+The `usage` events report the tokens read from and written to the cache, as `cacheRead` and
+`cacheWrite`, when the provider reports them.
+
+## Where to read more
+
+[ARCHITECTURE.md](https://github.com/lex0c/nullrivet/blob/main/docs/ARCHITECTURE.md#context-management)
+details measuring and compaction, and
+[MODELS.md](https://github.com/lex0c/nullrivet/blob/main/docs/MODELS.md#anthropic) each provider's
+settings.

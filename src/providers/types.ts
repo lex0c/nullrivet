@@ -170,6 +170,26 @@ export const contentBlocks = (content: string | ProviderContentBlock[]): Provide
 // merged after an interrupted turn, or text split around tool calls) do not run together.
 export const TEXT_BLOCK_SEPARATOR = '\n\n';
 
+// The deepest a tool call's arguments may nest, the arguments object being the first level; the
+// built-in tools' go four deep. A response can nest them thousands of levels deep, which exhausts
+// the stack of whatever walks them by recursion, as the sorting of their keys does.
+export const MAX_TOOL_ARGUMENT_DEPTH = 64;
+
+// Whether `value` nests objects and arrays deeper than `max` levels, itself the first. Walked
+// without recursion.
+export const nestsDeeperThan = (value: unknown, max: number): boolean => {
+  const pending: [unknown, number][] = [[value, 1]];
+  while (pending.length > 0) {
+    const [item, depth] = pending.pop() as [unknown, number];
+    if (typeof item !== 'object' || item === null) continue;
+    if (depth > max) return true;
+    for (const inner of Array.isArray(item) ? item : Object.values(item)) {
+      pending.push([inner, depth + 1]);
+    }
+  }
+  return false;
+};
+
 // Tool arguments streamed by a provider, which must form a JSON object. Throws with a message the
 // stream normalizers report as an invalid tool call.
 export const parseToolArguments = (text: string): Record<string, unknown> => {

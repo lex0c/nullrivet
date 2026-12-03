@@ -1,0 +1,77 @@
+---
+title: Overview
+description: Ephemeral AI agent for the terminal, designed for software engineering, infrastructure operations, and authorized security work.
+---
+
+import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<p class="lead">
+  Ephemeral AI agent for the terminal, designed for software engineering, infrastructure
+  operations, and authorized security work.
+</p>
+
+```console title="Terminal"
+$ nullrivet --help
+Usage: nullrivet [options] [prompt...]
+```
+
+nullrivet reads and edits files, runs commands and inspects git repositories, driven by a model of
+your choice: Anthropic, OpenAI, Google, xAI, OpenRouter or Ollama. It runs as an
+[interactive session](/nullrivet/using/interactive-mode/) in the terminal, or as a
+[single task](/nullrivet/using/one-shot-tasks/) that prints its answer and exits, so it fits in
+pipes and scripts.
+
+The conversation lives in memory and is saved only to a session file you name. nullrivet keeps no
+database, history, cache or configuration of its own, and writes a file only where you ask for one,
+such as a session file, the evidence log of an engagement or the file the daemon appends its
+records to. While it runs, the complete output of tool results shortened for the model is kept in
+private temporary files, and the `workspace` and `security` sandboxes keep their files in
+`$XDG_RUNTIME_DIR`. They are removed when nullrivet exits; a process killed with `SIGKILL` can leave
+them behind. The files the agent writes, and what its commands do, persist as any other change.
+
+## What you can do
+
+<CardGrid>
+  <Card title="Software engineering" icon="laptop">
+    Read and change code, run builds and tests, review diffs and history.
+    [Quickstart](/nullrivet/getting-started/quickstart/)
+  </Card>
+  <Card title="Infrastructure operations" icon="server">
+    Find the cause of an operational problem from its symptoms and from observations of the host
+    and its dependencies.
+    [Infrastructure troubleshooting](/nullrivet/use-cases/infrastructure-troubleshooting/)
+  </Card>
+  <Card title="Security assessment" icon="padlock">
+    Test laboratory hosts within an authorized engagement, in a sandbox that reaches only its
+    scope and can keep an evidence log. Linux only.
+    [Security assessment](/nullrivet/use-cases/security-assessment/)
+  </Card>
+  <Card title="Autonomous investigation" icon="magnifier">
+    Run tasks without a user, from events or on an interval, and record their findings. Linux
+    only. [Unattended tasks](/nullrivet/automation/unattended-tasks/)
+  </Card>
+</CardGrid>
+
+## Guarantees and limits
+
+<Aside type="caution" title="The default mode is not a sandbox">
+  In the default `auto` mode, commands run with your privileges and tools can reach any path the
+  operating system allows; the working directory is a starting point, not a boundary. Anything the
+  agent reads, files and command output included, can carry instructions meant to mislead it.
+</Aside>
+
+- **`readonly`** offers only the read tools, and the tool broker refuses the others even if the
+  model calls them. It prevents changes made through nullrivet's tools, not the reading of
+  sensitive files.
+- **Sandboxes** are opt-in and Linux only: `--sandbox inspect`, `workspace` or `security` run the
+  tools in Bubblewrap. A sandbox that cannot start stops the session; nullrivet never falls back to
+  running the tools without it.
+- **The model provider** receives the conversation, tool results included, and may keep its own
+  records.
+
+## Next steps
+
+<CardGrid>
+  <LinkCard title="Installation" href="/nullrivet/getting-started/installation/" description="Download a release or run from source." />
+  <LinkCard title="Quickstart" href="/nullrivet/getting-started/quickstart/" description="Choose a model and run the first tasks." />
+</CardGrid>

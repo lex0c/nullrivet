@@ -59,6 +59,29 @@ describe('composeLive', () => {
     expect(medium).not.toContain('↑12k');
   });
 
+  test('the footer and the banner name the sandbox next to the mode', () => {
+    const sandboxed = { ...base(), status: { ...base().status, sandbox: 'inspect' as const } };
+    expect(footer(sandboxed, 140)).toContain(
+      'auto mode on · inspect sandbox (shift+tab to change)',
+    );
+    expect(footer(base(), 140)).not.toContain('sandbox');
+    const banner = formatPermanent(
+      {
+        kind: 'banner',
+        version: '1.0.0',
+        model: 'ollama/m',
+        mode: 'readonly',
+        sandbox: 'inspect',
+        effort: undefined,
+        cwd: '/work',
+        home: '/home/u',
+        instructions: 0,
+      },
+      caps(80),
+    ).map(stripAnsi);
+    expect(banner).toContain('  ollama/m · readonly · inspect sandbox');
+  });
+
   test('the footer names the mode and, while a task runs, how to interrupt it', () => {
     const readonly = { ...base(), status: { ...base().status, mode: 'readonly' as const } };
     expect(footer(readonly, 140)).toContain('readonly mode on (shift+tab to change)');
@@ -170,6 +193,25 @@ describe('formatPermanent', () => {
     for (const row of rows) expect(stripAnsi(row)).toHaveLength(20);
   });
 
+  // The name of a tool the runtime does not know is the model's or the provider's text.
+  test('an unknown tool name is cleaned for the terminal', () => {
+    const lines = formatPermanent(
+      {
+        kind: 'tool',
+        name: 'x\x1b]52;c;cm0gLXJmIH4K\x07\x1b]0;owned\x07',
+        args: {},
+        isError: true,
+        content: "error [tool.unknown]: unknown tool 'x'",
+        meta: undefined,
+        durationMs: 1,
+      },
+      caps(80),
+    );
+    expect(lines.join('\n')).not.toContain('\x1b');
+    expect(lines.join('\n')).not.toContain('\x07');
+    expect(lines.join('\n')).toContain('Called x');
+  });
+
   test('a failed tool shows its error under the head', () => {
     const lines = formatPermanent(
       {
@@ -185,6 +227,81 @@ describe('formatPermanent', () => {
     );
     expect(lines.join('\n')).toContain('● Ran make');
     expect(lines.join('\n')).toContain('└─ could not start bash');
+  });
+
+  // A stopped command's result starts with its output; the reason comes last.
+  test('a command that was stopped shows why, not the first line of its output', () => {
+    const stopped = (termination: string) =>
+      formatPermanent(
+        {
+          kind: 'tool',
+          name: 'bash',
+          args: { command: 'ls -la && sleep 9' },
+          isError: true,
+          content: 'total 4\n[aborted; the command and its process group were terminated]',
+          meta: { exitCode: null, termination },
+          durationMs: 1300,
+        },
+        caps(80),
+      ).join('\n');
+    expect(stopped('aborted')).toContain('└─ stopped');
+    expect(stopped('timeout')).toContain('└─ timed out');
+    expect(stopped('aborted')).not.toContain('total 4');
+    // Any other value falls back to the first line, whatever the meta holds.
+    expect(stopped('constructor')).toContain('└─ total 4');
+  });
+
+  test('a command killed by a signal names it in the head, as a failed exit code is', () => {
+    const head = (meta: Record<string, unknown>) =>
+      formatPermanent(
+        {
+          kind: 'tool',
+          name: 'bash',
+          args: { command: 'make test' },
+          isError: false,
+          content: '[no output]',
+          meta,
+          durationMs: 40,
+        },
+        caps(80),
+      ).join('\n');
+    expect(head({ exitCode: 2, signal: null, termination: 'exited' })).toContain(
+      'make test  exit 2',
+    );
+    expect(head({ exitCode: null, signal: 'SIGKILL', termination: 'exited' })).toContain(
+      'make test  terminated by SIGKILL',
+    );
+    expect(head({ exitCode: 0, signal: null, termination: 'exited' })).not.toContain('exit');
+    const forged = head({ exitCode: null, signal: '\x1b]0;owned\x07', termination: 'exited' });
+    expect(forged).not.toContain('terminated');
+    expect(forged).not.toContain('\x1b');
+    // A name shaped like a signal's that the platform does not give one, of any length.
+    const long = head({ exitCode: null, signal: `SIG${'A'.repeat(4096)}`, termination: 'exited' });
+    expect(long).not.toContain('terminated');
+  });
+
+  test('the head of a command fits the terminal with its exit and its duration', () => {
+    for (const meta of [
+      { exitCode: 2, signal: null, termination: 'exited' },
+      { exitCode: null, signal: 'SIGVTALRM', termination: 'exited' },
+    ]) {
+      const lines = formatPermanent(
+        {
+          kind: 'tool',
+          name: 'bash',
+          args: { command: `make ${'target '.repeat(40)}` },
+          isError: false,
+          content: '[no output]',
+          meta,
+          durationMs: 61_000,
+        },
+        caps(80),
+      );
+      const head = lines.map(stripAnsi).find((line) => line.startsWith('● Ran make'));
+      expect(head).toBeDefined();
+      expect(head?.length ?? 0).toBeLessThanOrEqual(80);
+      expect(head).toEndWith(']');
+    }
   });
 });
 

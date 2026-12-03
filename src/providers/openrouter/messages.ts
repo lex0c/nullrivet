@@ -16,8 +16,8 @@ export interface ORToolCall {
   function: { name: string; arguments: string };
 }
 
-// Structured content is used only to place prompt-cache markers: on the system prompt, and on a
-// user text block whose prefix is flagged as stable.
+// Structured content is used only to place prompt-cache markers: on the system prompt, on a
+// user text block whose prefix is flagged as stable, and on the last message.
 export interface ORTextBlock {
   type: 'text';
   text: string;
@@ -63,6 +63,68 @@ const buildSystemMessage = (
     };
   }
   return { role: 'system', content: sys };
+};
+
+// Alibaba, which serves the models with explicit caching, caches a prefix only up to a marker and
+// accepts at most 4 markers in a request. A marker on the last message, which moves forward with
+// every request, lets each step read the steps before it from the cache instead of paying for the
+// whole history again; the provider looks for the earlier marker up to 20 blocks back. It goes on
+// a user or tool message, as one text block whose bytes are those of the plain string, and is left
+// out when the request already holds 4 markers or the message is empty.
+const MAX_CACHE_MARKERS = 4;
+
+const markersIn = (messages: readonly ORMessage[]): number =>
+  messages.reduce(
+    (count, message) =>
+      count +
+      (Array.isArray(message.content)
+        ? message.content.filter((block) => block.cache_control !== undefined).length
+        : 0),
+    0,
+  );
+
+// Markers on message blocks are an optimization, so they are dropped first when the request would
+// hold more than the provider accepts. The system segments' markers are the caller's choice: a
+// request they alone take past the limit is refused here, before it is sent.
+const withinMarkerLimit = (messages: ORMessage[]): ORMessage[] => {
+  if (markersIn(messages) <= MAX_CACHE_MARKERS) return messages;
+  const unmarked = messages.map((message) =>
+    message.role === 'system' || !Array.isArray(message.content)
+      ? message
+      : {
+          ...message,
+          content: message.content.map(
+            (block): ORTextBlock => ({ type: 'text', text: block.text }),
+          ),
+        },
+  );
+  const markers = markersIn(unmarked);
+  if (markers > MAX_CACHE_MARKERS) {
+    throw new Error(
+      `OpenRouter request has ${markers} cache markers; the provider accepts at most ${MAX_CACHE_MARKERS} (reduce the system segments flagged as cache breakpoints)`,
+    );
+  }
+  return unmarked;
+};
+
+const withTailCacheMarker = (messages: ORMessage[]): ORMessage[] => {
+  const last = messages.at(-1);
+  if (last === undefined || (last.role !== 'user' && last.role !== 'tool')) return messages;
+  if (markersIn(messages) >= MAX_CACHE_MARKERS) return messages;
+  const content = last.content;
+  let blocks: ORTextBlock[];
+  if (typeof content === 'string' && content.length > 0) {
+    blocks = [{ type: 'text', text: content, cache_control: { type: 'ephemeral' } }];
+  } else if (Array.isArray(content) && content.length > 0) {
+    const end = content.length - 1;
+    if (content[end]?.cache_control !== undefined) return messages;
+    blocks = content.map((block, i) =>
+      i === end ? { ...block, cache_control: { type: 'ephemeral' } } : block,
+    );
+  } else {
+    return messages;
+  }
+  return [...messages.slice(0, -1), { ...last, content: blocks }];
 };
 
 // The system prompt comes from the request, not from a message role. Each `tool_result` block
@@ -165,7 +227,7 @@ export const toOpenRouterMessages = (
     }
   }
 
-  return out;
+  return explicitCache ? withTailCacheMarker(withinMarkerLimit(out)) : out;
 };
 
 export interface ORReasoningParam {

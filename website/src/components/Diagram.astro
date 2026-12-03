@@ -1,0 +1,40 @@
+---
+// A figure drawn in SVG with the theme's colours, so one drawing serves the dark and the light
+// theme. The title and description are its text alternative; the page around it states the same
+// facts in prose. The arrowhead marker is named after the figure, which appears once per page.
+interface Props {
+  id: string;
+  title: string;
+  description: string;
+  width: number;
+  height: number;
+}
+
+const { id, title, description, width, height } = Astro.props;
+---
+
+<figure class="diagram">
+  <svg
+    viewBox={`0 0 ${width} ${height}`}
+    style={`max-width: ${width}px`}
+    role="img"
+    aria-labelledby={`${id}-title ${id}-desc`}
+  >
+    <title id={`${id}-title`}>{title}</title>
+    <desc id={`${id}-desc`}>{description}</desc>
+    <defs>
+      <marker
+        id={`${id}-arrow`}
+        viewBox="0 0 10 10"
+        refX="9"
+        refY="5"
+        markerWidth="7"
+        markerHeight="7"
+        orient="auto-start-reverse"
+      >
+        <path d="M 0 0 L 10 5 L 0 10 z" class="d-head"></path>
+      </marker>
+    </defs>
+    <slot />
+  </svg>
+</figure>

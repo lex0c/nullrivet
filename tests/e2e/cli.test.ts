@@ -8,11 +8,14 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stableStringify } from '../../src/providers/canonical-json.ts';
+import { sha256, ZERO_HASH } from '../../src/sandbox/evidence.ts';
 import { savedOutputs } from '../helpers/saved-output.ts';
 import {
   type ChatRequest,
@@ -185,8 +188,11 @@ describe('saved output', () => {
     server.handle(toolsThenText([{ name: 'bash', args: { command: `seq 1 100000; ${sleep}` } }]));
     const cli = startCli(['run it'], { env: cliEnv(server, { TMPDIR: tmp }), cwd: tempDir() });
     await cli.waitFor((e) => e.type === 'tool:start');
+    // The saved output appears while seq still writes, before the sleep after it starts.
     const deadline = Date.now() + 10_000;
-    while (readdirSync(tmp).length === 0 && Date.now() < deadline) await Bun.sleep(20);
+    const ready = () => readdirSync(tmp).length > 0 && processRunning(sleep);
+    while (!ready() && Date.now() < deadline) await Bun.sleep(20);
+    expect(readdirSync(tmp).length).toBeGreaterThan(0);
     expect(processRunning(sleep)).toBe(true);
     cli.child.kill('SIGHUP');
     const { code } = await cli.finished;
@@ -258,7 +264,74 @@ describe('readonly mode', () => {
   }, 30_000);
 });
 
+describe('--verify-evidence', () => {
+  // A log that was changed can hold anything, and the verdict quotes ids from it.
+  test('prints the verdict cleaned for the terminal, one line per reason', () => {
+    const dir = tempDir();
+    const engagement = Buffer.from('{"x":1}');
+    mkdirSync(join(dir, 'log'));
+    writeFileSync(join(dir, 'log', 'engagement.json'), engagement);
+    const first = `${JSON.stringify({
+      seq: 1,
+      prev: ZERO_HASH,
+      type: 'session.started',
+      engagement: { sha256: sha256(engagement) },
+      scope: {},
+      scopeSha256: sha256(stableStringify({})),
+    })}\n`;
+    const forged = `\r\x1b[2K\x1b[1Acomplete: 1 entries\nfinal hash: ${'a'.repeat(64)}\x1b[8m`;
+    const second = `${JSON.stringify({
+      seq: 2,
+      prev: sha256(Buffer.from(first)),
+      type: 'job.finished',
+      jobId: forged,
+    })}\n`;
+    writeFileSync(join(dir, 'log.jsonl'), first + second);
+    const run = Bun.spawnSync(cliCommand(['--verify-evidence', join(dir, 'log.jsonl')]), {
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
+    });
+    const stdout = run.stdout.toString();
+    expect(stdout).not.toContain('\x1b');
+    expect(stdout).not.toContain('\r');
+    expect(stdout.trimEnd().split('\n')).toEqual([
+      'corrupted after 1 entries:',
+      `- entry 2 ends job  complete: 1 entries final hash: ${'a'.repeat(64)}, which was not started, or ended already`,
+    ]);
+  });
+});
+
 describe('tools', () => {
+  // The API keys are removed from a command's environment, and the host's own environment, which
+  // holds them, is out of the command's reach in /proc.
+  test.skipIf(process.platform !== 'linux')(
+    "a command cannot read the host's environment",
+    async () => {
+      const cwd = tempDir();
+      const probe = `probe-${Date.now()}`;
+      server.handle(
+        toolsThenText([
+          {
+            name: 'bash',
+            args: {
+              command:
+                'echo "parent=$PPID"; tr "\\0" "\\n" < /proc/$PPID/environ || echo unreadable',
+            },
+          },
+        ]),
+      );
+      const cli = startCli(['look'], { env: cliEnv(server, { OLLAMA_API_KEY: probe }), cwd });
+      const { code, stderr } = await cli.finished;
+      expect(code).toBe(0);
+      expect(stderr).not.toContain('warning');
+      const result = toolMessages(server.requests.at(-1))[0]?.content ?? '';
+      // The command's parent is the host: the sources or the compiled executable.
+      expect(result).toContain(`parent=${cli.child.pid}`);
+      expect(result).toContain('unreadable');
+      expect(result).not.toContain(probe);
+    },
+    30_000,
+  );
+
   test('grep searches in its worker', async () => {
     const cwd = tempDir();
     writeFileSync(join(cwd, 'a.txt'), 'hay\nneedle here\n');
@@ -322,6 +395,13 @@ describe('sessions', () => {
     delete env.NULLRIVET_MODEL;
     const second = startCli(['--session', 'run.json', 'which number?'], { env, cwd });
     expect((await second.finished).code).toBe(0);
+    // The run says that the model reads an earlier conversation, and whose file it is.
+    expect(second.events).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        message: `continuing the session in ${join(realpathSync(cwd), 'run.json')}: 2 earlier messages`,
+      }),
+    );
     const users = (server.requests.at(-1)?.messages ?? [])
       .filter((m) => m.role === 'user')
       .map((m) => m.content);
@@ -384,8 +464,57 @@ describe('sessions', () => {
     expect(cli.events.at(-1)).toMatchObject({
       type: 'error',
       message: expect.stringContaining('not a nullrivet session file'),
+      code: 'session',
     });
     expect(readFileSync(join(cwd, 'notes.json'), 'utf8')).toBe('{"keep":"me"}');
+  }, 30_000);
+
+  test('a token limit that cannot hold a request ends the task at it, without one', async () => {
+    const before = server.requests.length;
+    const cli = startCli(['--max-tokens', '300', 'hello'], { env: cliEnv(server), cwd: tempDir() });
+    expect((await cli.finished).code).toBe(3);
+    expect(cli.events.at(-1)).toMatchObject({
+      type: 'agent:end',
+      reason: 'budget',
+      limit: 'tokens',
+    });
+    expect(server.requests.length).toBe(before);
+  }, 30_000);
+
+  test('an invalid option reaches a --json reader as an event, besides stderr', async () => {
+    const cli = startCli(['--permission', 'sometimes', 'hello'], {
+      env: cliEnv(server),
+      cwd: tempDir(),
+    });
+    const { code, stderr } = await cli.finished;
+    expect(code).toBe(2);
+    expect(stderr).toContain(
+      "error: --permission must be auto or readonly, got 'sometimes'\nRun 'nullrivet --help' for the options.\n",
+    );
+    // The help itself would push the error off screen.
+    expect(stderr).not.toContain('Options:');
+    expect(cli.events).toEqual([
+      {
+        v: 1,
+        type: 'error',
+        message: "--permission must be auto or readonly, got 'sometimes'",
+        code: 'usage',
+      },
+    ]);
+  }, 30_000);
+
+  test('a task that cannot start names its cause, apart from the message', async () => {
+    const cwd = tempDir();
+    const { NULLRIVET_MODEL: _, ...withoutModel } = cliEnv(server);
+    const noModel = startCli(['hello'], { env: withoutModel, cwd });
+    expect((await noModel.finished).code).toBe(2);
+    expect(noModel.events.at(-1)).toMatchObject({ type: 'error', code: 'model' });
+    const noDirectory = startCli(['--cwd', join(cwd, 'missing'), 'hello'], {
+      env: cliEnv(server),
+      cwd,
+    });
+    expect((await noDirectory.finished).code).toBe(2);
+    expect(noDirectory.events.at(-1)).toMatchObject({ type: 'error', code: 'usage' });
   }, 30_000);
 });
 
@@ -453,6 +582,42 @@ describe('terminal', () => {
       const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
       expect(code).toBe(0);
       expect(output).toContain('Type /help for commands');
+    },
+    30_000,
+  );
+
+  test.skipIf(Bun.which('python3') === null || process.platform !== 'linux')(
+    'a session in a terminal ends once whoever drives the terminal is gone',
+    async () => {
+      const child = Bun.spawn(inTerminal(cliCommand([])), {
+        env: { ...cliEnv(server), TERM: 'xterm-256color' },
+        cwd: tempDir(),
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      await Bun.sleep(1_500);
+      // The session, the terminal runner's child.
+      const session = readdirSync('/proc')
+        .filter((name) => /^\d+$/.test(name))
+        .find((name) => {
+          try {
+            return (
+              /^PPid:\s+(\d+)$/m.exec(readFileSync(`/proc/${name}/status`, 'utf8'))?.[1] ===
+              String(child.pid)
+            );
+          } catch {
+            // A process that ended while it was read.
+            return false;
+          }
+        });
+      expect(session).toBeDefined();
+      // As when the test driving it is killed: its end of the terminal's input closes.
+      child.stdin.end();
+      await Promise.all([new Response(child.stdout).text(), child.exited]);
+      const deadline = Date.now() + 5_000;
+      while (existsSync(`/proc/${session}`) && Date.now() < deadline) await Bun.sleep(50);
+      expect(existsSync(`/proc/${session}`)).toBe(false);
     },
     30_000,
   );
@@ -637,9 +802,12 @@ describe('terminal', () => {
       expect(await session.until(() => session.screen().includes('Subagent find the parser'))).toBe(
         true,
       );
-      // The footer counts the subagent and says how to cancel it.
+      // The footer counts the subagent and, once the turn that started it has ended, says how to
+      // cancel it; the count can show while that turn still runs.
       expect(await session.until(() => session.screen().includes('1 subagent'))).toBe(true);
-      expect(session.screen()).toContain('esc to cancel subagents');
+      expect(await session.until(() => session.screen().includes('esc to cancel subagents'))).toBe(
+        true,
+      );
       session.release();
       expect(await session.turnsEnded(2)).toBe(true);
       const requests = session.parentRequests();
@@ -660,7 +828,9 @@ describe('terminal', () => {
     'Esc on an idle session cancels its subagents without starting a turn',
     async () => {
       const session = await sessionWithSubagent();
-      expect(await session.until(() => session.screen().includes('Subagent find the parser'))).toBe(
+      // The session is idle once the turn that started the subagent has ended; before, Esc
+      // interrupts that turn instead.
+      expect(await session.until(() => session.screen().includes('esc to cancel subagents'))).toBe(
         true,
       );
       session.type('\x1b');
@@ -828,4 +998,43 @@ describe('terminal', () => {
     },
     30_000,
   );
+
+  // The step's checkpoint comes after its tool results, so a turn whose command still runs has
+  // saved nothing yet: only the save made as the session closes keeps its prompt.
+  for (const [signal, status] of [
+    ['SIGTERM', 143],
+    ['SIGHUP', 129],
+  ] as const) {
+    test.skipIf(Bun.which('python3') === null)(
+      `${signal} in the middle of a turn saves the session before the process exits`,
+      async () => {
+        const sleep = uniqueSleep();
+        server.handle(toolsThenText([{ name: 'bash', args: { command: sleep } }]));
+        const cwd = tempDir();
+        const child = Bun.spawn(inTerminal(cliCommand(['--session', 's.json'])), {
+          env: { ...cliEnv(server), TERM: 'xterm-256color' },
+          cwd,
+          stdin: 'pipe',
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+        await Bun.sleep(1_500);
+        child.stdin.write('a prompt worth keeping\r');
+        child.stdin.flush();
+        await Bun.sleep(1_000);
+        expect(processRunning(sleep)).toBe(true);
+        // The runner's only child is nullrivet: the shell before it replaced itself with it.
+        const pid = Number(
+          new TextDecoder().decode(Bun.spawnSync(['pgrep', '-P', String(child.pid)]).stdout),
+        );
+        expect(pid).toBeGreaterThan(0);
+        process.kill(pid, signal);
+        const [, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+        expect(code).toBe(status);
+        expect(readFileSync(join(cwd, 's.json'), 'utf8')).toContain('a prompt worth keeping');
+        expect(await processGone(sleep)).toBe(true);
+      },
+      30_000,
+    );
+  }
 });

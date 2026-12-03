@@ -1,0 +1,83 @@
+---
+title: Network isolation
+description: What the commands of each sandbox can reach on the network, and what nullrivet's own process reaches outside it.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import NetworkDiagram from '../../../components/diagrams/NetworkDiagram.astro';
+
+Two parts of nullrivet use the network, and a sandbox limits only one of them. The **commands** the
+agent runs, with `bash` and the background job tools, are what a sandbox isolates. The **nullrivet
+process** itself, outside any sandbox, calls the model provider and the MCP servers.
+
+<NetworkDiagram />
+
+## Without a sandbox
+
+Commands use your network and reach any destination you can. The proxy variables of your
+environment apply to them as to nullrivet.
+
+## inspect and workspace
+
+The sandbox has a network namespace of its own with only a loopback interface, so a connection from
+a command fails at once with "Network is unreachable". There is no exception for commands.
+
+The nullrivet process is not inside the sandbox. It still calls the model provider, and, with
+`--mcp`, the `read` tools of the HTTP servers the MCP file opts in to the profile. Those calls act
+with the server's own access, and their arguments reach the server; commands in the sandbox reach
+neither the server nor its token. Tools of other effects are not offered, since they would act
+outside the sandbox and beyond the changes held for review. An MCP file that names a stdio server, a
+program that would run on your machine, or an HTTP server not opted in to the profile, stops the
+session.
+
+## security
+
+The commands reach only the destinations of the
+[engagement file](/nullrivet/security/engagement-scope/), within its window when the file sets one.
+
+- **The ruleset** is installed in the kernel, in the sandbox's network namespace, before the worker
+  starts. It drops everything by default, matches every packet, not only the first of a connection,
+  against the authorized destinations with their TCP and UDP ports, allows ICMP echo to the
+  authorized networks, and rejects what is out of scope at once, so a tool reports the refusal instead of waiting. IPv4 and IPv6 share the same
+  policy.
+- **The window,** when the file sets one, is part of the ruleset: outside it, the kernel refuses every packet that leaves the
+  sandbox, and at its end
+  the network closes for good and the running commands stop.
+- **The rate,** when the file sets one, limits new connections per destination address.
+- **Names** in the scope are resolved by the host when the session starts. The sandbox gets an
+  `/etc/hosts` with them and no resolver, so DNS cannot carry data out. `/scope refresh` resolves
+  them again; a destination no longer authorized is refused at its next packet.
+- **Names reached through the proxy.** A host entry marked `"via": "proxy"` authorizes the name, not
+  its addresses. Only HTTP and HTTPS clients that use the proxy variables reach it. For each
+  connection, a proxy on the host checks that the `CONNECT` request and the TLS handshake, or the
+  plain HTTP request, name it, and that the name still resolves to public addresses that the scope
+  does not authorize directly. The proxy cannot see the requests inside TLS. It runs apart from the
+  nullrivet process, in a sandbox of its own, and accepts only a credential given to the sandbox's
+  commands.
+- **The way out** is passt's `pasta`, which carries the namespace's connections to the host network
+  once the rules are in place, and forwards nothing in.
+
+The nullrivet process still calls the model provider. MCP servers are refused in `security`: the
+engagement limits what the sandbox reaches, not what a server would do.
+
+<Aside type="caution" title="An address is not a host name">
+  The ruleset matches addresses. A name that resolves to a shared address, such as a CDN's,
+  authorizes every site served from that address; the session shows at start the addresses each
+  name authorized. When the distinction matters, mark the name `"via": "proxy"`.
+</Aside>
+
+## What the network does not offer
+
+- **Raw packets.** User-mode networking translates connections instead of forwarding packets, so
+  SYN scans and packet capture do not behave as on a real interface, with or without `--vm`.
+- **The host's local services, unless authorized.** pasta can reach every address of the host but
+  the one it copies into the namespace, through `docker0`, a VPN or a second address. A scope that
+  authorizes such an address, as a laboratory on the same machine does, reaches the services there,
+  and the session says so at start.
+
+## Where to read more
+
+[SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#network-scope) describes
+the setup, the ruleset, the window and the proxy, and
+[MCP.md](https://github.com/lex0c/nullrivet/blob/main/docs/MCP.md#sandboxes) how MCP servers are
+admitted in a sandbox.

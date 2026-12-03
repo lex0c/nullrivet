@@ -114,6 +114,26 @@ describe('reduce', () => {
     });
   });
 
+  test('an estimated usage changes neither the context size nor the totals', () => {
+    const reported = run([
+      ev({ type: 'usage', input: 100, output: 20, cacheRead: 0, cacheWrite: 0 }),
+    ]);
+    const { state } = run(
+      [
+        ev({
+          type: 'usage',
+          input: 9_000,
+          output: 4_000,
+          cacheRead: 0,
+          cacheWrite: 0,
+          estimated: true,
+        }),
+      ],
+      reported.state,
+    );
+    expect(state.status).toEqual(reported.state.status);
+  });
+
   test('warnings, errors and notices go to the scrollback', () => {
     const { permanent } = run([
       ev({ type: 'warning', message: 'w' }),
@@ -131,7 +151,7 @@ describe('reduce', () => {
   });
 
   test('typing disarms a pending exit', () => {
-    const armed = run([{ type: 'exit-arm', now: 10 }]).state;
+    const armed = run([{ type: 'exit-arm', discards: 0, now: 10 }]).state;
     expect(armed.exitArmedAt).toBe(10);
     expect(
       run([{ type: 'input', input: { value: 'x', cursor: 1 } }], armed).state.exitArmedAt,

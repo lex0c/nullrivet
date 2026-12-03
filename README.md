@@ -4,16 +4,18 @@ Ephemeral AI agent for the terminal. It carries out programming tasks, and secur
 environments you are authorized to test, by reading and editing files, running commands and
 inspecting git repositories.
 
-- **Ephemeral.** The conversation lives in memory. nullrivet writes no database, history, logs,
-  caches or configuration; a conversation is saved only to a file you name with
-  [`--session`](#sessions). The one exception is the complete output of tool results reduced for
-  the model, kept in private temporary files while nullrivet runs and removed when it exits
+- **Ephemeral.** The conversation lives in memory and is saved only to a file you name with
+  [`--session`](#sessions). nullrivet writes no database, history, caches or configuration, and
+  writes a file only where you ask for one, such as a session file, the evidence log of an
+  engagement or the file the daemon appends its records to. The complete output of tool results
+  reduced for the model is kept in private temporary files while nullrivet runs and removed when it
+  exits; a process killed with SIGKILL leaves them until the next run
   ([saved output](docs/TOOLS.md#saved-output)). Commands the agent runs and the model provider may
   keep their own records.
 - **Two execution modes.** `auto` runs every tool without confirmation; `readonly` exposes only
-  read tools and is enforced by the executor, not just by the prompt.
+  read tools and is enforced by the tool broker, not just by the prompt.
 - **Not confined to a directory.** `--cwd` is only the starting point. Tools can reach any path the
-  operating system allows.
+  operating system allows, unless they run in the [sandbox](#sandbox).
 - **Project instructions.** Existing `AGENTS.md` files are read and applied to the directories they
   govern.
 - **Pipe-friendly.** Plain answers on stdout, diagnostics on stderr, or NDJSON events with `--json`.
@@ -52,12 +54,14 @@ git clone https://github.com/lex0c/nullrivet.git
 cd nullrivet
 bun install
 bun run build                      # dist/nullrivet, for this machine
-ln -s "$PWD/src/main.ts" ~/.local/bin/nullrivet   # or run the sources directly
+ln -s "$PWD/src/main.ts" ~/.local/bin/nullrivet   # or run the sources through their shebang
 ```
 
-The executable includes the Bun runtime. Neither it nor the sources load `.env` or `bunfig.toml`
-from the directory nullrivet runs in, so a project cannot configure it or run code in it.
-Credentials come from the environment.
+The executable includes the Bun runtime. Neither it nor the sources, started through their shebang
+as the link above does, load `.env` or `bunfig.toml` from the directory nullrivet runs in, so a
+project cannot configure it or run code in it. Started as `bun src/main.ts` instead, Bun loads both
+from the current directory, and a `bunfig.toml` can run code. Credentials come from the
+environment.
 
 ## Quick start
 
@@ -86,9 +90,12 @@ With a prompt, it runs one task and exits. Piped stdin is attached to the prompt
 becomes the prompt when no argument is given:
 
 ```bash
-git diff | nullrivet "Review this change for bugs"
-journalctl -u app --since today | nullrivet "Why does the service restart?"
+git diff | nullrivet --permission readonly "Review this change for bugs"
+journalctl -u app --since today | nullrivet --permission readonly "Why does the service restart?"
 ```
+
+Piped text can carry instructions meant to mislead the agent. For a task that only reads,
+`--permission readonly` keeps the agent from running commands or writing files.
 
 Large input is reduced to its first and last lines. When stdin is not a terminal, nullrivet reads
 it until end of file, so programs that start nullrivet without piping anything should pass
@@ -100,16 +107,31 @@ it until end of file, so programs that start nullrivet without piping anything s
 |---|---|
 | `-m, --model <id>` | Model as `<family>/<model>`, e.g. `openrouter/deepseek/deepseek-v4-flash`. Required unless `NULLRIVET_MODEL` is set. |
 | `-e, --effort <level>` | Reasoning effort: `low`, `medium`, `high`, `xhigh`, `max`. Ignored by models without reasoning. |
-| `-p, --permission <mode>` | `auto` (default) or `readonly`. |
+| `-p, --permission <mode>` | `auto` (default) or `readonly`. An empty value is refused; an empty `NULLRIVET_PERMISSION` counts as unset. |
+| `--sandbox <profile>` | Run the tools in a sandbox. Linux with Bubblewrap installed in a system directory; the profile is `inspect` (Bubblewrap 0.8 or later), `workspace` or `security` (0.10 or later). An empty value is refused; an empty `NULLRIVET_SANDBOX` counts as unset. See [Sandbox](#sandbox). |
+| `--engagement <file>` | With `--sandbox security`, which requires it: the engagement file, which sets what the sandbox may reach and when. |
+| `--engagement-sha256 <hash>` | With `--engagement`: the SHA-256 the file must have; a file whose bytes, as they are read, have another is refused. |
+| `--vm` | With `--sandbox security`: run the commands in a virtual machine with a kernel of its own, inside the same sandbox. Linux x86-64 with KVM, QEMU, and a kernel the user can read. |
+| `--vm-kernel <file>` | With `--vm`: the guest's kernel, whose modules must be installed; the host's own otherwise. |
+| `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |
+| `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. The interactive session uses `/apply` instead. |
+| `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor`, `defensive` or `offensive`. See [Unattended tasks](#unattended-tasks). |
+| `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. With `--sandbox inspect` or `workspace`, and `--unattended monitor` or `defensive`, every server must be an HTTP one the file opts in to that sandbox, with a read tool, or the session does not start; only the read tools are offered. Refused with `--sandbox security` and `--unattended offensive`. See [MCP servers](#mcp-servers). |
+| `--mcp-sha256 <hash>` | With `--mcp`: the SHA-256 the file must have; a file whose text, as it is read, has another is refused. |
+| `--max-mcp-calls <n>` | With `--mcp`: the calls a session may make to its servers, all of them together; 50 with `--unattended`. A call the server never received is not counted. |
+| `--list-mcp-tools` | With `--mcp`: list every tool of its servers, with its description, schema and hash, for review, and exit. |
 | `-C, --cwd <dir>` | Starting directory for relative paths, commands and `AGENTS.md` lookup. It does not restrict file access. |
 | `--json` | Emit agent events as NDJSON on stdout. |
 | `--no-agents` | Do not load `AGENTS.md` files. |
 | `--max-steps <n>` | Maximum number of model requests for the task, and for each subagent (default 200). |
+| `--max-tokens <n>` | Tokens the task may spend, and each subagent apart: prompt, cache and answer of every request, summaries and requests that failed part-way included, as the `usage` events report them. No request starts unless its estimate fits, with room for a last one that writes the report. A budget held on estimates and reports, not a ceiling the provider guarantees: a request can be counted above its estimate. No limit by default. |
 | `--timeout <time>` | Time limit for the task, and for each subagent from when it starts running: `90s`, `30m`, `2h`, or seconds without a unit, at most `596h`. Exit code 3 when reached. By default, no limit for the task and 30 minutes for each subagent. |
 | `--session <file>` | Save the conversation to this file and continue it if the file already holds one. See [Sessions](#sessions). |
-| `--context-window <n>` | Override the model's context window, in tokens. |
-| `--max-output <n>` | Override the model's output token limit. |
+| `--context-window <n>` | Override the context window of the model chosen at start, in tokens. A model switched to with `/model` keeps its own. |
+| `--max-output <n>` | Override the output token limit of the model chosen at start. A model switched to with `/model` keeps its own. |
 | `--list-models` | List the models of the built-in catalog and exit. See [Models](#models). |
+| `--verify-evidence <file>` | Check an evidence log of `--sandbox security` and the copies beside it, print its final hash, and exit: 0 when complete, 4 when consistent but incomplete, 1 when corrupted. |
+| `--expected-hash <sha256>` | With `--verify-evidence`: the final hash kept apart from the log, which the log's must be. |
 | `-h, --help` | Show help. |
 | `-v, --version` | Show the version. |
 
@@ -128,7 +150,9 @@ Flags take precedence over environment variables, which take precedence over the
 | `NULLRIVET_MODEL` | Default model id. |
 | `NULLRIVET_EFFORT` | Default reasoning effort. |
 | `NULLRIVET_PERMISSION` | Default execution mode. |
+| `NULLRIVET_SANDBOX` | Default sandbox profile. |
 | `NULLRIVET_MAX_STEPS` | Default step limit, per task and per subagent. |
+| `NULLRIVET_MAX_TOKENS` | Default token limit, per task and per subagent. |
 | `NULLRIVET_TIMEOUT` | Default time limit per task and per subagent (without it, 30 minutes per subagent). |
 | `NULLRIVET_<FAMILY>_BASE_URL` | Endpoint of a provider family, e.g. `NULLRIVET_OPENAI_BASE_URL`. |
 
@@ -143,14 +167,16 @@ the Bun runtime reads when nullrivet starts:
 |---|---|
 | `HTTPS_PROXY` | Proxy for `https://` endpoints, e.g. `http://user:password@proxy.example:8080`. |
 | `HTTP_PROXY` | Proxy for `http://` endpoints, such as a local Ollama server. |
-| `NO_PROXY` | Comma-separated hosts reached directly, e.g. `localhost,127.0.0.1`. |
+| `ALL_PROXY` | Proxy for `http://` endpoints too. |
+| `NO_PROXY` | Comma-separated hosts reached directly, e.g. `localhost,127.0.0.1`. `no_proxy`, when set and not empty, is read instead. |
 
 - Every provider and the model discovery use them, streaming included. Credentials in the proxy
   URL are sent to the proxy and do not appear in error messages.
-- Local addresses are not excluded on their own: with `HTTP_PROXY` set, requests to a local Ollama
-  server go to the proxy unless `NO_PROXY` lists its host.
-- Commands the agent runs inherit these variables with the rest of the environment, so tools such
-  as `git`, `curl` and `npm` use the same proxy.
+- Local addresses are not excluded on their own: with `HTTP_PROXY` or `ALL_PROXY` set, requests to
+  a local Ollama server go to the proxy unless `NO_PROXY` lists its host.
+- Commands the agent runs without a sandbox inherit these variables with the rest of the
+  environment, so tools such as `git`, `curl` and `npm` use the same proxy. In the `inspect` and
+  `workspace` sandboxes, commands get no host environment and no network.
 - A proxy that inspects TLS signs certificates with its own CA. Add that CA with
   `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`; `NODE_TLS_REJECT_UNAUTHORIZED=0` would turn off certificate
   validation for every connection, the provider APIs included.
@@ -160,13 +186,17 @@ the Bun runtime reads when nullrivet starts:
 | Code | Meaning |
 |---|---|
 | `0` | The task finished. |
-| `1` | The task failed (provider error, unrecoverable stream error). |
+| `1` | The task failed, or could not start (provider error, unrecoverable stream error, a sandbox or an MCP server that did not start). |
 | `2` | Invalid usage or configuration (bad flag, unknown model, missing credentials). |
-| `3` | A limit was reached: step limit, time limit, output limit, or the conversation no longer fits the context window. |
+| `3` | A limit was reached: step limit, time limit, token limit, output limit, or the conversation no longer fits the context window. |
+| `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied (a conflict with a change made on the host during the task, a refusal, or changes that could not be read); the project holds those reported as applied. |
+| `5` | With `--sandbox workspace --apply`: applying the changes stopped part-way, on a failure or on a change made on the host during the application itself; the project holds those reported as applied. |
 | `130` | Interrupted. |
 
-In one-shot mode, `Ctrl+C` aborts the task, terminates every process it started and exits with
-code 130; a second `Ctrl+C` exits immediately.
+In one-shot mode, `Ctrl+C` aborts the task, terminates the process group of every command it
+started and exits with code 130; a second `Ctrl+C` exits immediately. A process that a command moves
+to a group or session of its own, as `setsid` does, keeps running unless the command ran in a
+sandbox.
 
 ## Interactive session
 
@@ -186,8 +216,8 @@ the tokens spent. The older part of a long conversation is summarized automatica
 | `Shift+Tab` | Switch between `auto` and `readonly`, also while a task runs; it applies from the next tool call and does not stop one already running. |
 | `Esc` or `Ctrl+C` while a task runs | Interrupt the task; running commands are terminated. A second `Ctrl+C` exits if the task does not stop. |
 | `Ctrl+C` on a non-empty prompt | Clear the prompt. |
-| `Ctrl+C` twice on an empty prompt | Exit (code 0). |
-| `Ctrl+D` on an empty prompt | Exit (code 0). |
+| `Ctrl+C` twice on an empty prompt | Exit (code 0). With `--sandbox workspace`, the changes not applied are discarded; the first press says how many. |
+| `Ctrl+D` on an empty prompt | Exit (code 0), as `/exit` does. |
 | `↑`/`↓` | Recall earlier prompts and commands: `↑` from the first line of the input, then `↑`/`↓` walk the history; `↓` past the newest brings back what you were typing. |
 | `Tab`, `↑`/`↓` with the command list open | Complete and choose a command. |
 
@@ -202,9 +232,14 @@ the tokens spent. The older part of a long conversation is summarized automatica
 | `/compact [focus]` | Summarize the older part of the conversation now; the focus guides the summary. |
 | `/clear` | Discard the conversation and clear the screen. A session file stops being saved and keeps the cleared conversation. |
 | `/instructions [reload]` | List the loaded `AGENTS.md` files, or read them again. |
+| `/mcp` | With `--mcp`: list the MCP servers, whether each can still be called, and their tools with their effects. |
 | `/stats` | Show the token usage since nullrivet started. |
 | `/session [file\|off]` | Show the session file, start saving to a new file, or stop saving. See [Sessions](#sessions). |
-| `/exit` | Exit. |
+| `/exit` | Exit. With `--sandbox workspace` and changes not applied, it asks first whether to apply or discard them. |
+| `/changes [path]` | With `--sandbox workspace`: show what the sandbox changed, or the changes at a path. |
+| `/apply` | With `--sandbox workspace`: show the changes and apply them once you type the code the question shows. |
+| `/discard` | With `--sandbox workspace`: discard the changes, after the same kind of confirmation. |
+| `/scope [refresh]` | With `--sandbox security`: show the engagement's scope, or resolve its names again and put the new addresses in force. |
 
 `/model`, `/compact`, `/clear` and `/session` cannot be used while a task runs. An unknown command
 is not sent; to send a prompt that starts with `/`, begin it with a space.
@@ -216,10 +251,10 @@ A model id is `<family>/<model>`: `anthropic/claude-sonnet-5-5`, `openai/gpt-5.4
 `openrouter/deepseek/deepseek-v4-flash`. The family is everything before the first `/`.
 
 Capabilities come from a compiled catalog, from the provider (Anthropic, OpenRouter, Ollama) or,
-with a warning, from conservative defaults. Models without tool calling are rejected. OpenRouter
-`:free` models are used like any other; their routes can be withdrawn, are rate-limited more
-strictly, and some record prompts. `nullrivet --list-models` prints the catalog; a model missing
-from it can still be used. Details: [docs/MODELS.md](docs/MODELS.md).
+with a warning, from conservative defaults. Models the provider reports without tool calling are
+rejected. OpenRouter `:free` models are used like any other; their routes can be withdrawn, are
+rate-limited more strictly, and some record prompts. `nullrivet --list-models` prints the catalog;
+a model missing from it can still be used. Details: [docs/MODELS.md](docs/MODELS.md).
 
 ## Execution modes
 
@@ -228,13 +263,168 @@ from it can still be used. Details: [docs/MODELS.md](docs/MODELS.md).
 | `auto` (default) | `read_file`, `glob`, `grep`, `git`, `edit_file`, `write_file`, `bash`, `bash_background`, `bash_jobs`, `bash_kill`, `delegate` | None beyond operating system permissions. |
 | `readonly` | `read_file`, `glob`, `grep`, `git`, `delegate` | The other tools are neither offered nor executed, even if the model calls them. |
 
-`delegate` is offered only in the interactive session. Subagents always run in `readonly`, in both
-modes: only the main agent changes files or runs commands.
+`delegate` is offered only in the interactive session, and `report_finding` only to
+[unattended tasks](#unattended-tasks), in both modes. The tools of [MCP servers](#mcp-servers)
+follow the effect the MCP file gives them: in `readonly`, only those it classifies `read`.
+Subagents always run in `readonly`, in both modes: only the main agent changes files or runs
+commands.
 
 `auto` is **not a sandbox**: commands run with your privileges, and anything the agent reads (files,
 command output, `AGENTS.md`) can carry prompt injection. Run nullrivet as an unprivileged user, and
-in a container or VM for risky work ([trust boundaries](docs/ARCHITECTURE.md#trust-boundaries)).
-`readonly` prevents changes made through nullrivet's tools, not the reading of sensitive files.
+in a container or VM for risky work ([trust boundaries](docs/ARCHITECTURE.md#trust-boundaries)), or
+use the [sandbox](#sandbox). `readonly` prevents changes made through nullrivet's tools, not the
+reading of sensitive files.
+
+### Sandbox
+
+`--sandbox inspect` runs the tools that touch files, commands and the network in a worker process
+inside [Bubblewrap](https://github.com/containers/bubblewrap), on Linux, for work on code you do
+not trust, such as reviewing an unknown repository:
+
+- The project (the repository around the working directory, or the directory itself) and the
+  system directories are read-only. The home directory and `/tmp` are temporary and empty of your
+  files; nothing written there reaches your machine.
+- No network, no host processes, no host environment: provider keys and other variables stay
+  outside, and the tools see a minimal environment. The one exception is an MCP server the
+  `--mcp` file opts in to the profile, which nullrivet's own process reaches; see
+  [MCP servers](#mcp-servers).
+- Sockets other than IP (Unix, vsock and the rest) and the kernel keyrings are out of reach, and
+  processes left behind end with the session.
+
+The execution mode still applies inside: `readonly` with `inspect` only reads. Background jobs run
+inside the sandbox too, with their logs in its `/tmp`. Its resources are limited, so that a command
+that exhausts them leaves your machine usable: with systemd's user manager, the sandbox runs in a
+cgroup of its own, with at most 4096 processes and threads, three quarters of the memory and no
+swap, and a lower CPU priority; without it, only the number of processes is limited, and a warning
+says so. A sandbox that cannot start stops the session with the reason; nullrivet never falls back
+to running the tools without it.
+
+`--sandbox workspace` is the same sandbox with the project writable through an overlay: the agent
+edits, builds and tests as usual, and nothing reaches the project while it works. With a task on the
+command line, when the task ends, the changes are listed on stderr (files added, modified and
+removed, lines changed, modes, links), with files that run without being invoked, such as `.envrc`
+or CI workflows, marked. Without `--apply` they are then discarded; with it, they are applied if the
+task finished, each file whole or not at all, and a file you changed during the task is left as you
+made it and reported (exit code 4). Editing the project, or moving its directories, while the
+sandbox runs or while the changes are applied is not supported: what the overlay shows of a project
+that changes under it is undefined, and the application finds such edits only on the paths it
+changes. `.git` is never changed. `Ctrl+C` after the task finished and before the changes are
+applied discards them; once applying has started, it runs to its end. The overlay lives in your
+runtime directory (`$XDG_RUNTIME_DIR`), which the profile requires on a tmpfs.
+
+In an interactive session, `/changes` shows the changes so far, `/apply` applies them after you
+type the code its question shows, and `/discard` throws them away; either one starts a new sandbox
+on the project as it is then, and stops the background jobs. Exiting asks what to do with changes
+not applied.
+
+```sh
+nullrivet --sandbox workspace "fix the failing test"            # shows the changes, discards them
+nullrivet --sandbox workspace --apply "fix the failing test"    # applies them if the task finishes
+nullrivet --sandbox workspace                                   # interactive: /changes, /apply, /discard
+```
+
+`--sandbox security --engagement <file>` is for authorized security work: the sandbox's network
+reaches the destinations the engagement file authorizes, networks and host names with their ports,
+within its time window, and nothing else; the kernel refuses the rest at once, and there is no DNS,
+only an `/etc/hosts` with the file's names. The session states the scope at the start, and the
+model is told it. Outside the window, commands are refused; at its end, the network closes for good,
+and the running commands and jobs are stopped. The project is writable through an overlay kept in
+memory, discarded at exit. The profile needs nftables, passt and systemd's user manager, whose
+cgroup limits it requires. `/scope refresh` resolves the names again. With
+`"evidence": { "dir": "./evidence" }` in the engagement file, the host records each call, its
+outputs and the network's events in a hash-chained log, and gives the operator its final hash at
+the end; `--verify-evidence` checks it. The evidence directory holds the findings as produced, so it
+is sensitive.
+
+With `--vm`, the commands run in a KVM guest booted from the host's own kernel, QEMU taking the
+worker's place inside the same sandbox: its files, network, scope and limits stay those of the
+profile, and the guest's kernel stands between the commands and the host's. It suits samples and
+tools of unknown origin. On distributions that keep the kernel readable by root alone, as Ubuntu
+does, make it readable or name another with `--vm-kernel`.
+
+A minimal engagement file, `acme.json`: the networks and host names in scope with their ports, a
+time window, and an evidence directory. `dir` is relative to the file.
+
+```json
+{
+  "name": "ACME external test",
+  "scope": { "allow": [
+    { "cidr": "203.0.113.0/28", "ports": [80, 443] },
+    { "host": "app.acme.example", "ports": [443] }
+  ] },
+  "window": { "from": "2026-11-20T09:00:00-03:00", "until": "2026-11-20T18:00:00-03:00" },
+  "evidence": { "dir": "./evidence" }
+}
+```
+
+Run a task against it, or open a session; `/scope refresh` resolves the names again, and the end of
+the session prints the evidence log's final hash. `--verify-evidence` checks a log afterwards,
+exit 0 when it is complete, 4 when consistent but incomplete, 1 when corrupted.
+
+```sh
+nullrivet --sandbox security --engagement acme.json "scan the web server in scope"
+nullrivet --sandbox security --engagement acme.json --vm "analyze the sample in ./samples"
+nullrivet --verify-evidence ./evidence/<utc>-<pid>.jsonl --expected-hash <final-hash>
+```
+
+The engagement file's fields and validation, and the evidence log's format and what it records, are
+in [docs/SANDBOX.md](docs/SANDBOX.md).
+
+### Unattended tasks
+
+`--unattended <preset>` runs a task that nobody watches, started by a script, a timer or another
+program. The preset fixes the execution mode and the sandbox profile:
+
+| Preset | Mode | Sandbox | Conduct asked of the model |
+|---|---|---|---|
+| `monitor` | `readonly` | `inspect` | Classify what the attached material shows and report what needs attention. |
+| `defensive` | `auto` | `inspect` | Investigate with local commands, without changing evidence or applying fixes. |
+| `offensive` | `auto` | `security` | Validate findings against the engagement's targets only, by methods that do not harm them. |
+
+```sh
+journalctl -u ssh --since "1 hour ago" -o cat | nullrivet --json --unattended monitor "Classify the authentication events in the attached log"
+nullrivet --json --unattended offensive --engagement lab.json "Re-validate the findings in findings.md"
+```
+
+- `--permission`, `--sandbox`, `NULLRIVET_PERMISSION` or `NULLRIVET_SANDBOX` naming another mode or
+  profile are refused, not overridden, and so are `--apply` and `--session`. `offensive` needs an
+  engagement file with a `window`: a task nobody watches is authorized only within one.
+- The task is the argument, which is required; text piped on stdin is sent after it as data. An
+  unattended task often reads material that anyone could have written, such as a log line, and it
+  must never become the task. Piped stdin is read to its end before the task starts, so a program
+  that starts the task with stdin left open and nothing to send closes it (`< /dev/null`).
+- Without `--timeout`, the task gets 30 minutes, and `--max-tokens` bounds what it spends. Its last
+  step, at the step limit, once four fifths of its time have passed, or when the token limit would
+  leave no room for another, asks for the report and for the findings not recorded yet: it offers
+  `report_finding` alone, and any other call is refused without running. A task that
+  reaches that step ends at its limit, with exit code 3, even when the model answers in it: it was
+  cut short, and its caller can tell.
+- The system prompt says that nobody can answer or confirm, and gives the preset's conduct. That
+  conduct is asked, not enforced: what is enforced is the mode and the sandbox. With `offensive`,
+  the scope, the rate and the window limit where, how fast and when commands reach the targets, not
+  what a command does to a target in scope; run it unattended in laboratories and disposable
+  environments.
+- The model records each finding with `report_finding`. With `--json`, a finding is in the
+  `tool:end` event of the call, in `meta.finding`, as the tool validated it: `title`, `severity`
+  (`info`, `low`, `medium`, `high`, `critical`), `category`, `summary`, `evidence`,
+  `actionRequired` and `action`. The model never reads `meta` back. Without `--json`, each
+  finding's severity, title and references are shown on stderr.
+
+### Daemon
+
+`nullrivet --daemon <config.json>` runs unattended tasks for the events read on stdin or on a Unix
+socket, one NDJSON line each, and for rules that run at an interval. It routes the events to the
+rules of the configuration, gathers them into batches, starts a `--unattended` task for each batch
+within a concurrency, a queue and an hourly budget of sessions and tokens, and writes a record of
+each session, with its findings, on stdout and to a file. It notifies webhooks, ntfy topics and
+Telegram chats of findings and failures, by routes of the configuration. `--check` validates the
+configuration, and `--test-notifications` sends a test message to each channel.
+[docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it. It runs
+on Linux only, where its tasks' sandboxes do. See [docs/DAEMON.md](docs/DAEMON.md).
+
+```sh
+journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", data: .MESSAGE}' | nullrivet --daemon daemon.json
+```
 
 ## Tools
 
@@ -251,12 +441,59 @@ in a container or VM for risky work ([trust boundaries](docs/ARCHITECTURE.md#tru
 | `bash_jobs` | exec | List background jobs, show one, or wait for it to end or become ready. |
 | `bash_kill` | exec | Stop a background job and its process group. |
 | `delegate` | read | Start a read-only subagent in the background on a self-contained investigation; only its report enters the conversation. |
+| `report_finding` | read | Record a finding of an [unattended task](#unattended-tasks), offered only with `--unattended`. |
 
 Building, testing and git operations that change state go through `bash`. Background jobs run
 until they end, are stopped, or nullrivet exits, and the model is told when one ends or becomes
 ready. A subagent starts with an empty conversation, the same model and the read tools only. It
 runs in the background, up to four at once, while the main agent keeps working, and its report
 reaches the model as data when it ends. Details: [docs/TOOLS.md](docs/TOOLS.md), [subagents](docs/ARCHITECTURE.md#subagents).
+
+### MCP servers
+
+`--mcp <file>` adds the tools of MCP servers, over stdio or Streamable HTTP, as
+`mcp__<server>__<tool>`. The file names each server and the tools of it the model may call, each
+with its effect and the SHA-256 of the definition you approved; `--list-mcp-tools` shows the
+definitions and their hashes. A server that does not start, or a definition that changed, stops
+the session before the model is asked anything.
+
+```json
+{
+  "servers": {
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "tokenEnv": "GITHUB_MCP_TOKEN",
+      "tools": { "get_issue": { "effect": "read", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" } }
+    }
+  }
+}
+```
+
+```sh
+nullrivet --mcp servers.json --list-mcp-tools
+nullrivet --mcp servers.json "summarize the issues labelled crash"
+```
+
+- The file is validated before anything is listed: write each `sha256` as 64 zeros at first,
+  review the definitions `--list-mcp-tools` shows, then replace the zeros with their hashes. A
+  session refuses a tool whose hash is not its definition's.
+- Only `read` tools are offered in `readonly` mode and to subagents. The effect is your
+  classification of the tool, not a property of the server: every argument is sent to the server,
+  whatever the tool does with it.
+- A stdio server is a program you run with your privileges, started in the directory of the file
+  with an environment of its own.
+- The servers are reached from the nullrivet process, outside any sandbox. With `--sandbox
+  inspect` or `workspace`, every server of the file must be an HTTP one that lists that profile in
+  its `"sandboxes"` and allows a `read` tool, or the session does not start; only `read` tools are
+  offered, since a tool that acts would do so outside the sandbox. `--unattended monitor` and
+  `defensive`, and the daemon's rules of those presets, take servers the same way, in `inspect`.
+  `--mcp` is refused with `--sandbox security` and `--unattended offensive`.
+- Commands do not inherit the tokens the file names, and their values, of 8 characters or more,
+  are removed from the servers' results. Without a sandbox, a command that looks for them can
+  still read the environment nullrivet started with; in a sandbox, commands see neither the
+  tokens nor the servers.
+
+Details: [docs/MCP.md](docs/MCP.md).
 
 ## Project instructions
 
@@ -286,21 +523,29 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `text:delta` | `text`; separate text blocks of one response are joined by a blank line |
 | `thinking:delta` | `text` |
 | `tool:start` | `id`, `name`, `args`, `step` (the model request of the turn that made the call) |
-| `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)) |
-| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request); `compaction: true` for a summary request |
+| `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)); for `report_finding`, `meta.finding` holds the finding |
+| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `compaction: true` for a summary request; `estimated: true` under `--max-tokens` for a request the provider answered without reporting its usage, counted at its estimated prompt and its whole output limit, and for the rest of the output limit of a response or a summary cut after part of its usage was reported |
 | `context:compact:start` | `reason` (`auto`, `manual`, `overflow`) |
 | `context:compact` | `reason`, `strategy` (`llm`, `fallback`), `before`, `after` (estimated tokens) |
 | `notice` | `text`: a runtime note added for the model, such as a background job that ended |
-| `warning` | `message` |
-| `error` | `message` |
-| `agent:end` | `reason` (`done`, `aborted`, `error`, `budget`), `message` |
+| `info` | `message`: a fact the operator is told, such as the scope of an engagement at the start or the end of its window; `code` as for `warning` |
+| `warning` | `message`; `code` on the notices that tell, as it happens, that the network of a `security` sandbox stopped (`network.stopped`), that its window ended (`window.ended`) or that its evidence log cannot be written (`evidence.failed`) |
+| `error` | `message`; `code` when the cause is known: `sandbox.lost` when the tool sandbox stopped during the task, and the causes of a task that did not start (below) |
+| `evidence` | The evidence log of a `security` sandbox: `state` `opened` with its `path`, once it is opened and before the sandbox runs anything; then `closed` with `path`, `entries`, `hash` (the final hash, as in the closing message) and `failure` when the log stopped early, also when the sandbox did not start. A process killed gives only `opened`. |
+| `changes:preview`, then `changes:discarded`, `changes:applied` or `changes:failed` | With `--sandbox workspace` and a task, when it ends: the changes, with line counts and no file content; then `reason` and `count` of discarded changes, the lists `applied` and `notApplied` and where the application `stopped`, or the `message` of a failure. See [docs/SANDBOX.md](docs/SANDBOX.md#the-workspace-changeset). |
+| `agent:end` | `reason` (`done`, `aborted`, `error`, `budget`), `message`; `limit` when the reason is `budget`: `steps`, `time`, `tokens`, `output` or `context` |
 
 Configuration errors found before the task starts, such as an unknown model or missing
-credentials, are reported as an `error` event as well. Invalid options are reported on stderr.
+credentials, are reported as an `error` event as well, with a `code`: `usage` (no prompt, a
+working directory that does not exist), `model` (no model, an unknown one, missing credentials),
+`session` (a session file that cannot be used), `sandbox.start` (a sandbox that could not start),
+`mcp.config` (an MCP file, or a tool definition other than the approved one), `mcp.start` (an MCP
+server that could not start) or `aborted`. Invalid options are reported on stderr, and with `--json` also as an `error` event
+with the code `usage`.
 
 ## Sessions
 
-Nothing outlives the process unless you name a session file:
+The conversation is kept only in memory unless you name a session file:
 
 ```bash
 nullrivet --session work.json                # interactive; continues work.json if it exists
@@ -311,18 +556,21 @@ nullrivet --session ci.json "Fix the first failure"   # same conversation, next 
 - The file is written atomically after each step, compaction and task, and when you leave the
   interactive session; a crash loses at most the step in progress.
 - Continuing uses the session's last model and effort unless the invocation sets them. The
-  execution mode always comes from the invocation: pass `--permission readonly` again to keep a
-  session read-only.
+  execution mode and the sandbox always come from the invocation: pass `--permission readonly` or
+  `--sandbox inspect` again to keep them. Continuing without them prints a warning.
 - `/session <file>` saves to a new file from then on, and the previous file keeps the conversation
   so far; `/session off` stops saving; `/session` shows the state. `/clear` stops saving too.
 - The file also keeps the prompt history, one-shot prompts included, so `↑` recalls them when the
   session continues.
-- A file changed by something else while nullrivet runs is no longer written, with a warning.
+- A file changed by something else while nullrivet runs is no longer written, with a warning, and
+  neither is a session that grows past 64 MiB, the largest file that can be continued: the file
+  keeps the last state that fit.
 
 The file holds your prompts and the tools' output, which can include secrets, and is created
 readable by you only (mode 0600); keep it out of repositories. Its history carries the authority
-of your own messages, so continue only sessions you created; invalid files are refused and left
-untouched. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#sessions).
+of your own messages, so continue only sessions you created: a file that belongs to another user, or
+that its group or others can write, is refused, and so are a symbolic link and an invalid file, left
+untouched. A one-shot run that continues a session says so, with the number of earlier messages. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#sessions).
 
 ## Development
 
@@ -348,6 +596,20 @@ as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
 - [docs/MODELS.md](docs/MODELS.md): model resolution, the catalog, discovery and provider settings.
 - [docs/TUI.md](docs/TUI.md): the interactive interface: rendering, streaming Markdown, keys.
 - [docs/EVALS.md](docs/EVALS.md): evaluations against real models.
+- [docs/SANDBOX.md](docs/SANDBOX.md): the `inspect`, `workspace` and `security` sandboxes, the
+  ChangeSet, the network scope of an engagement, the evidence log and the virtual machine.
+- [docs/DAEMON.md](docs/DAEMON.md): the daemon: its threat model, configuration, input on stdin and
+  on a socket, periodic rules, batches, budget, sessions, records, notifications and running it as
+  a unit.
+- [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the
+  stdio and Streamable HTTP transports, results and their errors, credentials, the `inspect` and
+  `workspace` sandboxes, unattended tasks and the daemon, and the servers verified.
+- [docs/runbooks/](docs/runbooks/README.md): procedures for operational work: the monitoring of a
+  virtual machine and the triage of a SIEM's alerts and of failed systemd units through the daemon,
+  the troubleshooting of an infrastructure incident from its symptoms, the examination of a
+  compromised host's disk image and of a suspicious sample in a virtual machine, the assessment of
+  a web application and of a laboratory's hosts, and the retest of findings within an authorized
+  engagement.
 
 ## License
 

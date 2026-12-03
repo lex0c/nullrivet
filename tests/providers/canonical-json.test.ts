@@ -26,6 +26,12 @@ describe('stableStringify', () => {
     expect(stableStringify([{ b: 1, a: 2 }])).toBe('[{"a":2,"b":1}]');
   });
 
+  test('keeps a "__proto__" key as a key, as JSON.parse does', () => {
+    const value = JSON.parse('{"b":1,"__proto__":{"x":1}}');
+    expect(stableStringify(value)).toBe('{"__proto__":{"x":1},"b":1}');
+    expect(Object.getPrototypeOf(sortKeysDeep(value))).toBe(Object.prototype);
+  });
+
   test('passes through primitives and null', () => {
     expect(stableStringify(42)).toBe('42');
     expect(stableStringify('x')).toBe('"x"');

@@ -2,13 +2,21 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type Agent, createAgent } from '../../src/agent/agent.ts';
+import {
+  type Agent,
+  type AgentOptions,
+  createAgent,
+  UNATTENDED_FINAL_STEP_NOTE,
+} from '../../src/agent/agent.ts';
 import { Conversation } from '../../src/agent/conversation.ts';
 import type { AgentEvent } from '../../src/agent/events.ts';
+import { IN_PROCESS_BACKEND } from '../../src/agent/tool-broker.ts';
 import { InstructionsLoader } from '../../src/instructions/agents-loader.ts';
 import type { GenerateRequest } from '../../src/providers/types.ts';
+import { JobProjection } from '../../src/sandbox/job-projection.ts';
 import { FENCE } from '../../src/sanitize/fence.ts';
 import { removeOutputFiles } from '../../src/tools/output-files.ts';
+import type { Tool } from '../../src/tools/types.ts';
 import {
   createMockProvider,
   type MockProvider,
@@ -29,6 +37,7 @@ const silentProvider = () => {
 describe('time limit', () => {
   test('a task that runs past its time limit ends at a limit, not as an interrupt', async () => {
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider: silentProvider(),
       tools: [],
       mode: 'auto',
@@ -45,11 +54,13 @@ describe('time limit', () => {
       type: 'agent:end',
       reason: 'budget',
       message: 'time limit of 1s reached',
+      limit: 'time',
     });
   });
 
   test('an interrupt before the limit is still an interrupt', async () => {
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider: silentProvider(),
       tools: [],
       mode: 'auto',
@@ -65,6 +76,7 @@ describe('time limit', () => {
 
   test('a limit too large for a timer does not stop the task at once', async () => {
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider: createMockProvider([textTurn('one')]),
       tools: [],
       mode: 'auto',
@@ -77,6 +89,7 @@ describe('time limit', () => {
 
   test('the limit applies to each task separately', async () => {
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider: createMockProvider([textTurn('one'), textTurn('two')]),
       tools: [],
       mode: 'auto',
@@ -94,6 +107,7 @@ describe('piped input', () => {
   test('is sent as a fenced block after the prompt', async () => {
     const provider = createMockProvider([textTurn('ok')]);
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [],
       mode: 'auto',
@@ -117,6 +131,7 @@ describe('project instructions of the working directory', () => {
       await writeFile(join(project, 'AGENTS.md'), 'use tabs');
       const provider = createMockProvider([textTurn('ok')]);
       const agent = await createAgent({
+        toolBackend: IN_PROCESS_BACKEND,
         provider,
         tools: [],
         mode: 'auto',
@@ -145,6 +160,7 @@ describe('checkpoint', () => {
       textTurn('done'),
     ]);
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [
         {
@@ -170,6 +186,7 @@ describe('checkpoint', () => {
 
   test('is called after a manual compaction', async () => {
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider: createMockProvider([]),
       tools: [],
       mode: 'auto',
@@ -186,6 +203,7 @@ describe('checkpoint', () => {
 
   test('is called when a turn is interrupted, with the conversation still consistent', async () => {
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider: silentProvider(),
       tools: [],
       mode: 'auto',
@@ -215,6 +233,7 @@ describe('mode switch', () => {
   test('a switch between prompts is announced once, with the next prompt', async () => {
     const provider = createMockProvider([textTurn('one'), textTurn('two'), textTurn('three')]);
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [],
       mode: 'readonly',
@@ -237,6 +256,7 @@ describe('mode switch', () => {
     ]);
     let agent: Agent | undefined;
     agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [
         {
@@ -263,6 +283,7 @@ describe('mode switch', () => {
   test('a cleared conversation starts without a note', async () => {
     const provider = createMockProvider([textTurn('one'), textTurn('two')]);
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [],
       mode: 'readonly',
@@ -283,6 +304,7 @@ describe('mode switch', () => {
     earlier.setRequestMode('readonly');
     const provider = createMockProvider([textTurn('done')]);
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [],
       mode: 'auto',
@@ -306,6 +328,7 @@ describe('background jobs', () => {
   test('the job tools are offered in auto mode only', async () => {
     const provider = createMockProvider([textTurn('done'), textTurn('fine')]);
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [],
       mode: 'auto',
@@ -328,6 +351,7 @@ describe('background jobs', () => {
       ...Array.from({ length: 50 }, () => textTurn('noted')),
     ]);
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [],
       mode: 'auto',
@@ -352,6 +376,7 @@ describe('background jobs', () => {
   test('a turn on job events starts nothing when none are pending', async () => {
     const provider = createMockProvider([]);
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [],
       mode: 'auto',
@@ -371,6 +396,7 @@ describe('background jobs', () => {
       textTurn('noted'),
     ]);
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [],
       mode: 'auto',
@@ -401,6 +427,7 @@ describe('background jobs', () => {
       textTurn('started'),
     ]);
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [],
       mode: 'auto',
@@ -432,6 +459,7 @@ describe('background jobs', () => {
   const readyPatternDescription = async (): Promise<string> => {
     const provider = createMockProvider([textTurn('ok')]);
     const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
       provider,
       tools: [],
       mode: 'auto',
@@ -451,6 +479,7 @@ describe('background jobs', () => {
     const description = async (session: 'interactive' | 'one-shot'): Promise<string> => {
       const provider = createMockProvider([textTurn('ok')]);
       const agent = await createAgent({
+        toolBackend: IN_PROCESS_BACKEND,
         provider,
         tools: [],
         mode: 'auto',
@@ -475,5 +504,217 @@ describe('background jobs', () => {
     const oneShot = await description('one-shot');
     expect(oneShot).toContain('nullrivet exits when you finish, which stops running jobs');
     expect(oneShot).not.toContain('end your turn');
+  });
+});
+
+describe('tool backend', () => {
+  test('background jobs are refused with a backend that does not run them', async () => {
+    const backend = { execute: IN_PROCESS_BACKEND.execute };
+    await expect(
+      createAgent({
+        provider: createMockProvider([]),
+        tools: [],
+        toolBackend: backend,
+        mode: 'auto',
+        cwd: '/tmp',
+        instructions: null,
+        backgroundJobs: 'interactive',
+      }),
+    ).rejects.toThrow('background jobs need a tool backend that runs them');
+    const agent = await createAgent({
+      provider: createMockProvider([]),
+      tools: [],
+      toolBackend: backend,
+      mode: 'auto',
+      cwd: '/tmp',
+      instructions: null,
+    });
+    expect(agent.backgroundWork()).toEqual({ jobs: 0, subagents: 0, queuedSubagents: 0 });
+  });
+
+  test('with a backend that runs the jobs, the agent offers their tools and reports their events', async () => {
+    const jobs = new JobProjection();
+    const received: string[] = [];
+    const backend = {
+      execute: async (tool: { name: string }) => {
+        received.push(tool.name);
+        return { content: 'started in the backend', isError: false };
+      },
+      jobs,
+    };
+    const provider = createMockProvider([
+      toolTurn([{ id: 'b1', name: 'bash_background', args: { command: 'sleep 1' } }]),
+      textTurn('started'),
+      textTurn('noted'),
+    ]);
+    const agent = await createAgent({
+      provider,
+      tools: [],
+      toolBackend: backend,
+      mode: 'auto',
+      cwd: '/tmp',
+      instructions: null,
+      backgroundJobs: 'one-shot',
+    });
+    await agent.run('start it');
+    expect(provider.calls[0]?.req.tools?.map((t) => t.name)).toContain('bash_background');
+    expect(received).toEqual(['bash_background']);
+    const id = '0123456789abcdef-1';
+    const log = { parts: [], savedBytes: 0, receivedBytes: 0 };
+    expect(jobs.receive({ type: 'job.started', jobId: id, callId: '1' })).toBeNull();
+    expect(agent.backgroundWork().jobs).toBe(1);
+    const event = {
+      type: 'job.finished' as const,
+      jobId: id,
+      at: Date.now(),
+      durationMs: 1000,
+      status: 'completed' as const,
+      exitCode: 0,
+      signal: null,
+      log,
+    };
+    expect(jobs.receive({ type: 'job.event', seq: 1, event })).toBeNull();
+    expect(agent.hasBackgroundEvents()).toBe(true);
+    expect(agent.backgroundWork().jobs).toBe(0);
+    await agent.runOnBackgroundEvents();
+    const last = provider.calls.at(-1)?.req.messages.at(-1)?.content;
+    expect(JSON.stringify(last)).toContain(`Background job ${id} completed with exit code 0`);
+    expect(agent.hasBackgroundEvents()).toBe(false);
+  });
+});
+
+describe('an unattended task', () => {
+  const readTool = (name: string, run: () => Promise<void> = async () => undefined): Tool => ({
+    name,
+    description: name,
+    inputSchema: { type: 'object' },
+    effect: 'read',
+    execute: async () => {
+      await run();
+      return { content: `${name} ok`, isError: false };
+    },
+  });
+  // An unattended task of the monitor preset, or the same agent attended.
+  const start = (provider: MockProvider, options: Partial<AgentOptions> = {}, attended = false) =>
+    createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: [readTool('read_file')],
+      mode: 'readonly',
+      cwd: '/tmp',
+      instructions: null,
+      ...(attended ? {} : { unattended: 'monitor' as const }),
+      ...options,
+    });
+  const lastMessage = (provider: MockProvider, call: number): string =>
+    JSON.stringify(provider.calls[call]?.req.messages.at(-1));
+  const finding = {
+    title: 'Repeated SSH authentication failures',
+    severity: 'high',
+    category: 'authentication',
+    summary: '40 failures for root within a minute.',
+  };
+
+  test('is offered report_finding after every other tool, in readonly too, and only then', async () => {
+    const provider = createMockProvider([textTurn('done')]);
+    await (await start(provider)).run('classify the input');
+    expect(provider.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual([
+      'read_file',
+      'report_finding',
+    ]);
+    const attended = createMockProvider([textTurn('done')]);
+    await (await start(attended, {}, true)).run('go');
+    expect(attended.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual(['read_file']);
+  });
+
+  test('is asked for its report at the last step of its step limit, and ends at that limit', async () => {
+    const provider = createMockProvider([textTurn('report')]);
+    const result = await (await start(provider, { maxSteps: 1 })).run('go');
+    expect(lastMessage(provider, 0)).toContain(UNATTENDED_FINAL_STEP_NOTE);
+    // The last step finishes the task: it can only record findings.
+    expect(provider.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual(['report_finding']);
+    // The answer is the report of a task cut short, which its caller must be able to tell.
+    expect(result).toMatchObject({ reason: 'budget', limit: 'steps' });
+    const attended = createMockProvider([textTurn('answer')]);
+    const answered = await (await start(attended, { maxSteps: 1 }, true)).run('go');
+    expect(lastMessage(attended, 0)).not.toContain(UNATTENDED_FINAL_STEP_NOTE);
+    expect(answered.reason).toBe('done');
+  });
+
+  test('is asked for its report at the step after four fifths of its time limit', async () => {
+    const timeLimitMs = 600_000;
+    let now = 1_000;
+    const realNow = Date.now;
+    Date.now = () => now;
+    try {
+      const provider = createMockProvider([
+        toolTurn([{ id: 't1', name: 'slow', args: {} }]),
+        toolTurn([{ id: 'f1', name: 'report_finding', args: finding }]),
+        textTurn('never requested'),
+      ]);
+      const agent = await start(provider, {
+        tools: [
+          readTool('slow', async () => {
+            now += timeLimitMs * 0.85;
+          }),
+        ],
+        timeLimitMs,
+      });
+      const events: AgentEvent[] = [];
+      const result = await agent.run('go', { onEvent: (event) => events.push(event) });
+      expect(lastMessage(provider, 0)).not.toContain(UNATTENDED_FINAL_STEP_NOTE);
+      expect(lastMessage(provider, 1)).toContain(UNATTENDED_FINAL_STEP_NOTE);
+      // The last step may still record a finding, and no step follows it.
+      expect(provider.calls).toHaveLength(2);
+      expect(
+        events.some((event) => event.type === 'tool:end' && event.name === 'report_finding'),
+      ).toBe(true);
+      expect(result).toMatchObject({ reason: 'budget', limit: 'time' });
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('counts the findings of each task apart', async () => {
+    const calls = Array.from({ length: 20 }, (_, i) => ({
+      id: `f${i}`,
+      name: 'report_finding',
+      args: finding,
+    }));
+    const provider = createMockProvider([
+      toolTurn(calls),
+      textTurn('first report'),
+      toolTurn([{ id: 'g1', name: 'report_finding', args: finding }]),
+      textTurn('second report'),
+    ]);
+    const agent = await start(provider);
+    await agent.run('first batch');
+    const events: AgentEvent[] = [];
+    await agent.run('second batch', { onEvent: (event) => events.push(event) });
+    expect(events.find((event) => event.type === 'tool:end')).toMatchObject({
+      isError: false,
+      content: 'Finding 1 recorded.',
+    });
+  });
+
+  test('records a finding in this process, whatever backend runs its other tools', async () => {
+    const provider = createMockProvider([
+      toolTurn([{ id: 'f1', name: 'report_finding', args: finding }]),
+      textTurn('done'),
+    ]);
+    const agent = await start(provider, {
+      toolBackend: {
+        execute: async () => {
+          throw new Error('the backend ran the call');
+        },
+      },
+    });
+    const events: AgentEvent[] = [];
+    await agent.run('go', { onEvent: (event) => events.push(event) });
+    expect(events.find((event) => event.type === 'tool:end')).toMatchObject({
+      name: 'report_finding',
+      isError: false,
+      meta: { finding: { ...finding, evidence: [], actionRequired: false } },
+    });
   });
 });

@@ -1,0 +1,50 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#turn-arrow)';
+---
+
+<Diagram
+  id="turn"
+  title="The loop of a turn"
+  description="A turn starts from a prompt or from background events. The request is built, with a compaction first when the conversation is over its trigger, runtime notes and the project instructions. The model's answer is streamed. If it has no tool calls, the turn ends with the reason done. Otherwise each call runs in order, authorized by the tool broker, the results and any AGENTS.md files that now apply are appended, and the loop builds the next request. An interrupt, a limit or a provider error can end the turn at any step."
+  width={480}
+  height={470}
+>
+  <rect class="d-box" x="40" y="10" width="320" height="40" rx="20"></rect>
+  <text x="200" y="35" text-anchor="middle">Prompt, or background events</text>
+  <path class="d-line" d="M200 50 V68" marker-end={arrow}></path>
+
+  <rect class="d-box" x="40" y="70" width="320" height="50" rx="6"></rect>
+  <text x="200" y="91" text-anchor="middle">Build the request</text>
+  <text class="d-small" x="200" y="110" text-anchor="middle">compaction, runtime notes, AGENTS.md</text>
+  <path class="d-line" d="M200 120 V138" marker-end={arrow}></path>
+
+  <rect class="d-box" x="40" y="140" width="320" height="50" rx="6"></rect>
+  <text x="200" y="161" text-anchor="middle">Stream the model's answer</text>
+  <text class="d-small" x="200" y="180" text-anchor="middle">retried before the first event</text>
+  <path class="d-line" d="M200 190 V208" marker-end={arrow}></path>
+
+  <polygon class="d-box" points="200,210 290,236 200,262 110,236"></polygon>
+  <text x="200" y="241" text-anchor="middle">Tool calls?</text>
+  <path class="d-line" d="M290 236 H338" marker-end={arrow}></path>
+  <text class="d-small" x="304" y="228">no</text>
+  <rect class="d-box" x="340" y="211" width="130" height="50" rx="6"></rect>
+  <text x="405" y="232" text-anchor="middle">Turn ends</text>
+  <text class="d-small" x="405" y="251" text-anchor="middle">reason: done</text>
+  <path class="d-line" d="M200 262 V290" marker-end={arrow}></path>
+  <text class="d-small" x="208" y="281">yes</text>
+
+  <rect class="d-box" x="40" y="292" width="320" height="50" rx="6"></rect>
+  <text x="200" y="313" text-anchor="middle">Run each call in order</text>
+  <text class="d-small" x="200" y="332" text-anchor="middle">the broker authorizes each one</text>
+  <path class="d-line" d="M200 342 V360" marker-end={arrow}></path>
+
+  <rect class="d-box" x="40" y="362" width="320" height="50" rx="6"></rect>
+  <text x="200" y="383" text-anchor="middle">Append the results</text>
+  <text class="d-small" x="200" y="402" text-anchor="middle">and AGENTS.md files that now apply</text>
+  <path class="d-line" d="M40 387 H20 V95 H38" marker-end={arrow}></path>
+
+  <text class="d-small" x="20" y="442">Any step can end the turn instead: an interrupt (aborted),</text>
+  <text class="d-small" x="20" y="460">a limit (budget) or a provider error (error).</text>
+</Diagram>

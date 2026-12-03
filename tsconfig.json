@@ -23,6 +23,6 @@
     "resolveJsonModule": true,
     "noEmit": true
   },
-  "include": ["src/**/*", "tests/**/*", "evals/**/*"],
+  "include": ["src/**/*", "tests/**/*", "evals/**/*", "scripts/**/*", "website/scripts/**/*"],
   "exclude": ["node_modules", "dist"]
 }

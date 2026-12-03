@@ -1,0 +1,91 @@
+---
+title: Tool execution
+description: How a tool call is authorized, where it runs, and what happens to its output.
+---
+
+import ToolCallDiagram from '../../../components/diagrams/ToolCallDiagram.astro';
+
+The model asks for tools; it never runs them. Every call goes through the tool broker, which
+decides whether it runs and where, and turns any failure into a result the model can read.
+
+<ToolCallDiagram />
+
+## Authorization
+
+Each tool declares its effect: `read`, `write` or `exec`. Before a call runs, the broker checks:
+
+- **The tool.** The tools of a session are fixed when it starts, so the model cannot add one: a
+  call to any other name is refused as `tool.unknown`.
+- **The execution mode.** In `readonly`, only `read` tools are offered, and a call to any other is
+  refused even if the model makes it.
+- **The project instructions.** `edit_file` and `write_file` name their target before they run. If
+  an `AGENTS.md` file governs it that the model has not seen, the call is refused with
+  `instructions.new` and the file attached, and the model repeats it once it has read them. `bash`
+  cannot be checked this way, since the paths a command touches are not known in advance.
+- **The engagement window,** in the `security` sandbox: outside it, `bash` and `bash_background` are
+  refused, while reading, searching and editing files stay available. Commands still running when
+  the window ends are stopped.
+
+Each tool then checks its own arguments before it acts, and invalid ones return an `input.invalid`
+error. A refusal, an error of the tool or an exception inside it becomes an error result: nothing a tool
+does can end the session. The calls of one answer run one after another, in the order the model
+wrote them.
+
+## Where a call runs
+
+| Tool | Without a sandbox | With `--sandbox` |
+|---|---|---|
+| `read_file`, `glob`, `grep`, `edit_file`, `write_file` | In the nullrivet process | In the sandbox's worker |
+| `git`, `bash`, `bash_background`, `bash_jobs`, `bash_kill` | In the nullrivet process | In the sandbox's worker |
+| `delegate`, `report_finding`, MCP tools | In the nullrivet process | In the nullrivet process |
+
+The file tools run in the sandbox too, since a sandbox around `bash` alone would leave the other
+tools reading the host. `delegate` and `report_finding` act on the agent itself, and MCP tools call
+their server from the nullrivet process; see
+[Network isolation](/nullrivet/security/network-isolation/) for what that means in a sandbox.
+
+## Commands
+
+- `bash` runs a command without a terminal and with stdin closed, so a command that waits for input
+  sees its end at once. It has a timeout, 120 seconds by default and 600 at most.
+- The command runs in a process group of its own. A timeout or an interrupt sends `SIGTERM` to the
+  whole group, then `SIGKILL` two seconds later; processes the command left in the background in
+  that group are terminated when it ends.
+- A process that the command moves to a group or session of its own, as `setsid` does, is not
+  reached. In a sandbox, it ends with the sandbox.
+- Without a sandbox, commands inherit your environment without the provider keys, the credentials
+  of MCP servers and the `NULLRIVET_` variables. On Linux, the nullrivet process is also made
+  non-dumpable, so commands cannot read it through `/proc`. A key stored elsewhere, in a file or a
+  shell profile, stays within reach of such a command. In a sandbox, commands get a minimal
+  environment built from nothing.
+- `git` runs `status`, `diff`, `log`, `show` and `blame` with the programs a repository can
+  configure turned off: hooks, the file system monitor, pagers, external diff and text conversion
+  programs, signature verification and fetches through a transport.
+
+## Background jobs
+
+`bash_background` starts a command that keeps running, such as a development server, with its
+output in a log file. `bash_jobs` lists the jobs or waits for one, and `bash_kill` stops one with its
+process group. At most eight run at once. Jobs are not tied to a turn, are announced to the model
+when they become ready or end, and are stopped when nullrivet exits. They are `exec` tools, so they
+are not offered in `readonly`.
+
+## Output
+
+- Terminal escape sequences and control characters are removed from every result.
+- Output is captured in bounded memory and reduced for the model, keeping its first and last lines,
+  with a marker of what was left out: each stream of a `bash` command to 16 KiB, and the output of
+  `git` and of MCP tools to 32 KiB. `read_file` returns a range of lines instead, with the offset to
+  continue from, and `glob` the first 500 matches.
+- When a result is reduced, its complete output is saved to private temporary files that the result
+  names, readable with `read_file` and `grep`. They are removed when nullrivet exits; in a sandbox,
+  they are in the sandbox's own `/tmp` and end with it.
+- After each call, the paths it touched are checked for `AGENTS.md` files the model has not seen,
+  which are attached to the result.
+
+## Where to read more
+
+[TOOLS.md](https://github.com/lex0c/nullrivet/blob/main/docs/TOOLS.md) documents each tool, its
+arguments and its limits, and
+[ARCHITECTURE.md](https://github.com/lex0c/nullrivet/blob/main/docs/ARCHITECTURE.md#tools-and-the-execution-policy)
+the policy behind them.

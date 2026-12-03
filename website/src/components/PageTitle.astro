@@ -1,0 +1,25 @@
+---
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+
+type Entry = (typeof Astro.locals.starlightRoute.sidebar)[number];
+
+const holdsCurrent = (entries: Entry[]): boolean =>
+  entries.some((entry) => (entry.type === 'link' ? entry.isCurrent : holdsCurrent(entry.entries)));
+
+// The label of the top-level sidebar group that holds the current page, shown above its title.
+const group = Astro.locals.starlightRoute.sidebar.find(
+  (entry) => entry.type === 'group' && holdsCurrent(entry.entries),
+);
+---
+
+{group && <p class="group-label">{group.label}</p>}
+<Default />
+
+<style>
+  .group-label {
+    margin: 1rem 0 -0.5rem;
+    color: var(--sl-color-text-accent);
+    font-size: var(--sl-text-sm);
+    font-weight: 500;
+  }
+</style>

@@ -132,6 +132,19 @@ describe('renderMarkdown sanitizing', () => {
     ]);
   });
 
+  // The parser decodes a character reference after the source was cleaned.
+  test('bidirectional controls written as character references are removed too', () => {
+    expect(renderMarkdown('open &#x202E;fdp.exe&#x2066; now [l](http://x/&#8238;)', caps)).toEqual([
+      'open fdp.exe now l (http://x/)',
+    ]);
+  });
+
+  test('control characters written as character references do not reach the terminal', () => {
+    const shown = renderMarkdown('x &#27;[31mred&#x9B;0m y', caps).join('\n');
+    expect(shown).not.toContain('\x1b');
+    expect(shown).not.toContain('\x9b');
+  });
+
   test('escape sequences in the source are stripped, not passed to the terminal', () => {
     expect(renderMarkdown('safe \x1b[2Jtext \x1b]0;title\x07end', caps)).toEqual(['safe text end']);
   });

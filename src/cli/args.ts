@@ -1,8 +1,19 @@
-import { parseArgs } from 'node:util';
+import { type ParseArgsOptionsConfig, parseArgs } from 'node:util';
 import { MAX_TIME_LIMIT_MS } from '../agent/agent.ts';
+import { DAEMON_USAGE } from '../daemon/usage.ts';
 import { errorMessage } from '../errors.ts';
 import type { ProviderEffort } from '../providers/types.ts';
-import { type ExecutionMode, isExecutionMode } from '../tools/policy.ts';
+import { ADVISORY_ID } from '../sandbox/vm/advisories.ts';
+import {
+  type ExecutionMode,
+  isExecutionMode,
+  isSandboxProfile,
+  isUnattendedPreset,
+  SANDBOX_PROFILE_NAMES,
+  type SandboxProfile,
+  UNATTENDED_PRESETS,
+  type UnattendedPreset,
+} from '../tools/policy.ts';
 
 export const EFFORT_LEVELS: readonly ProviderEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -10,10 +21,32 @@ export interface CliConfig {
   model: string | undefined;
   effort: ProviderEffort | undefined;
   mode: ExecutionMode;
+  sandbox: SandboxProfile | undefined;
+  // The engagement file of the security profile, as given.
+  engagement: string | undefined;
+  // The SHA-256 the engagement file must have, given by a caller that checked it.
+  engagementSha256: string | undefined;
+  // The security profile's commands run in a virtual machine, with the host's kernel or this one.
+  vm: boolean;
+  vmKernel: string | undefined;
+  // Flaws of QEMU the operator says its build holds the fix of, which its release does not show.
+  vmQemuFixed: string[];
+  apply: boolean;
+  // The task runs without a user, with the mode and the profile of this preset.
+  unattended: UnattendedPreset | undefined;
+  // The MCP file, as given: the servers the session reaches and the tools it may call.
+  mcp: string | undefined;
+  // The MCP calls a session may make, every server's together; no limit when undefined.
+  maxMcpCalls: number | undefined;
+  // The SHA-256 the MCP file must have as it is read, as a caller that checked it gives it.
+  mcpSha256: string | undefined;
+  // List the tools of the MCP file's servers instead of running.
+  listMcpTools: boolean;
   cwd: string;
   json: boolean;
   agentsMd: boolean;
   maxSteps: number | undefined;
+  maxTokens: number | undefined;
   timeLimitMs: number | undefined;
   session: string | undefined;
   contextWindow: number | undefined;
@@ -22,6 +55,9 @@ export interface CliConfig {
   help: boolean;
   version: boolean;
   listModels: boolean;
+  // An evidence log to check instead of running, with the final hash kept elsewhere when given.
+  verifyEvidence: string | undefined;
+  expectedHash: string | undefined;
 }
 
 export class UsageError extends Error {
@@ -31,33 +67,174 @@ export class UsageError extends Error {
   }
 }
 
-export const USAGE = `Usage: nullrivet [options] [prompt...]
+// Printed after a usage error instead of the whole help, which would push the error off screen.
+export const USAGE_HINT = "Run 'nullrivet --help' for the options.";
 
-Runs one task and exits. Text piped on stdin is appended to the prompt.
+const OPTIONS = {
+  model: { type: 'string', short: 'm' },
+  effort: { type: 'string', short: 'e' },
+  permission: { type: 'string', short: 'p' },
+  sandbox: { type: 'string' },
+  engagement: { type: 'string' },
+  'engagement-sha256': { type: 'string' },
+  vm: { type: 'boolean' },
+  'vm-kernel': { type: 'string' },
+  'vm-qemu-fixed': { type: 'string' },
+  apply: { type: 'boolean' },
+  unattended: { type: 'string' },
+  mcp: { type: 'string' },
+  'list-mcp-tools': { type: 'boolean' },
+  'max-mcp-calls': { type: 'string' },
+  'mcp-sha256': { type: 'string' },
+  cwd: { type: 'string', short: 'C' },
+  json: { type: 'boolean' },
+  'no-agents': { type: 'boolean' },
+  'max-steps': { type: 'string' },
+  'max-tokens': { type: 'string' },
+  timeout: { type: 'string' },
+  session: { type: 'string' },
+  'context-window': { type: 'string' },
+  'max-output': { type: 'string' },
+  'list-models': { type: 'boolean' },
+  'verify-evidence': { type: 'string' },
+  'expected-hash': { type: 'string' },
+  help: { type: 'boolean', short: 'h' },
+  version: { type: 'boolean', short: 'v' },
+} as const satisfies ParseArgsOptionsConfig;
+
+// The long name of a known option, given by its short one. Its value can always be given as
+// --name=<value>; a short one followed by `=` would take the `=` as part of its value.
+const longName = (option: string): string => {
+  const short = /^-(\w)$/.exec(option)?.[1];
+  const name = Object.entries(OPTIONS).find(
+    ([, config]) => 'short' in config && config.short === short,
+  )?.[0];
+  return name === undefined ? option : `--${name}`;
+};
+
+// parseArgs gives a code but not the option, so the option is read from its message. An unknown
+// option is quoted whole, up to the sentence after it, since it can hold any character; Bun names
+// a short option of a group without its dash.
+const unknownOption = (message: string): string | null => {
+  const quoted = /'([\s\S]*?)'\. To specify/.exec(message)?.[1];
+  if (quoted === undefined || quoted === '') return null;
+  return quoted.startsWith('-') ? quoted : `-${quoted}`;
+};
+
+// A known option, which an invalid value names by its long name, its short one, or both.
+const knownOption = (message: string): string | null => {
+  const quoted = /'([^']+)'/.exec(message)?.[1];
+  if (quoted === undefined) return null;
+  return /--[\w-]+/.exec(quoted)?.[0] ?? longName(quoted);
+};
+
+// The errors of parseArgs in the wording of the other usage errors. An error it words in a way
+// not recognized here keeps its own message, on one line.
+const parseArgsMessage = (error: unknown, argv: readonly string[]): string => {
+  const message = errorMessage(error);
+  const code = (error as { code?: unknown }).code;
+  if (code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+    const unknown = unknownOption(message);
+    // The entry point starts the daemon only when its first argument is exactly --daemon.
+    if (unknown === '--daemon') {
+      return argv[0]?.startsWith('--daemon=')
+        ? `--daemon takes its file as the next argument: ${DAEMON_USAGE}`
+        : `--daemon must be the first argument: ${DAEMON_USAGE}`;
+    }
+    if (unknown !== null) {
+      return `unknown option ${unknown}; a prompt that starts with '-' goes after --`;
+    }
+  }
+  const option = knownOption(message);
+  if (option !== null && code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') {
+    if (message.includes('does not take an argument')) return `${option} takes no value`;
+    if (message.includes('argument missing')) return `${option} needs a value`;
+    if (message.includes('ambiguous')) {
+      return `${option} needs a value; one that starts with '-' is given as ${option}=<value>`;
+    }
+  }
+  return message.replace(/\s+/g, ' ').trim();
+};
+
+export const USAGE = `Usage: nullrivet [options] [prompt...]
+       ${DAEMON_USAGE}
+
+With a prompt, runs the task and exits. Without one, in a terminal and without --json, starts
+an interactive session. Text piped on stdin is appended to the prompt, or is the prompt when
+none is given. --daemon runs unattended tasks for the events it reads on stdin or on a socket,
+and for rules that run at an interval.
 
 Options:
   -m, --model <id>            Model as <family>/<model>, e.g. anthropic/claude-sonnet-5-5
   -e, --effort <level>        Reasoning effort: ${EFFORT_LEVELS.join(', ')}
   -p, --permission <mode>     auto (default) or readonly
+      --sandbox <profile>     Run the tools in a sandbox (Linux, Bubblewrap): inspect;
+                              workspace, where changes to the project stay in the sandbox;
+                              or security, with the network of an engagement's scope
+      --engagement <file>     With --sandbox security: the engagement file, which sets the
+                              destinations the sandbox may reach, and when
+      --engagement-sha256 <hash>
+                              With --engagement: the SHA-256 the file must have, checked on
+                              what is read; a file with another is refused
+      --vm                    With --sandbox security: run the commands in a virtual machine
+                              with a kernel of its own (Linux x86-64, KVM and QEMU)
+      --vm-kernel <file>      With --vm: the guest's kernel, the host's own otherwise
+      --vm-qemu-fixed <ids>   With --vm: flaws of QEMU or of the libslirp it runs, as CVE
+                              identifiers separated by commas, whose fix the distribution's
+                              build holds though its version predates it
+      --apply                 With --sandbox workspace: apply the task's changes to the
+                              project if it finishes; without it they are shown and discarded
+      --unattended <preset>   Run the task without a user, with the mode and sandbox of the
+                              preset: monitor (readonly, inspect), defensive (auto, inspect)
+                              or offensive (auto, security, with an engagement that has a
+                              window); findings are recorded with report_finding
+      --mcp <file>            Offer the tools of the MCP servers this file allows, each with
+                              the definition it approves; in the inspect or workspace sandbox,
+                              --unattended monitor and defensive included, only the read tools
+                              of HTTP servers the file opts in to it (not with --sandbox
+                              security or --unattended offensive)
+      --mcp-sha256 <hash>     With --mcp: the SHA-256 the file must have, checked on what is
+                              read; a file with another is refused
+      --max-mcp-calls <n>     With --mcp: the calls a session may make to its servers, all of
+                              them together; 50 with --unattended
+      --list-mcp-tools        With --mcp: list every tool of its servers with the hash of its
+                              definition, for review, and exit
   -C, --cwd <dir>             Starting directory (does not restrict file access)
       --json                  Emit agent events as NDJSON on stdout
       --no-agents             Do not load AGENTS.md project instructions
       --max-steps <n>         Maximum model requests per task and per subagent
+      --max-tokens <n>        Tokens a task may spend, and each subagent apart: prompt, cache
+                              and answer of every request, summaries included
       --timeout <time>        Time limit per task and per subagent: 90s, 30m, 2h (seconds
                               without a unit)
       --session <file>        Save the conversation to this file, continuing it if it exists
       --context-window <n>    Override the model context window
       --max-output <n>        Override the model output token limit
       --list-models           List the models of the built-in catalog
+      --verify-evidence <file>
+                              Check an evidence log and the copies beside it, and print its
+                              final hash: exit 0 when complete, 4 when consistent but
+                              incomplete, 1 when corrupted
+      --expected-hash <sha256>
+                              With --verify-evidence: the final hash kept apart from the log,
+                              which the log's must be
   -h, --help                  Show this help
   -v, --version               Show the version
 
 Environment:
-  NULLRIVET_MODEL, NULLRIVET_EFFORT, NULLRIVET_PERMISSION, NULLRIVET_MAX_STEPS,
-  NULLRIVET_TIMEOUT
+  NULLRIVET_MODEL, NULLRIVET_EFFORT, NULLRIVET_PERMISSION, NULLRIVET_SANDBOX,
+  NULLRIVET_MAX_STEPS, NULLRIVET_MAX_TOKENS, NULLRIVET_TIMEOUT
   ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, OLLAMA_API_KEY,
   GEMINI_API_KEY, XAI_API_KEY
                               Credentials of each provider family`;
+
+// The time limit of an unattended task without --timeout: nobody watches it, and a task without a
+// limit could hold what started it without end.
+export const UNATTENDED_DEFAULT_TIME_LIMIT_MS = 30 * 60_000;
+
+// The MCP calls of an unattended task without --max-mcp-calls: each sends its arguments to a
+// server, and nobody watches a task an injected instruction could keep calling.
+export const UNATTENDED_DEFAULT_MCP_CALLS = 50;
 
 const DURATION_UNITS: Record<string, number> = { s: 1_000, m: 60_000, h: 3_600_000 };
 
@@ -93,11 +270,55 @@ const parseEffort = (value: string | undefined, name: string): ProviderEffort | 
   return value as ProviderEffort;
 };
 
+// An empty variable counts as unset, as shells leave them. An empty flag does not: a script that
+// passes `--sandbox "$PROFILE"` with the variable unset would otherwise run without a sandbox, or
+// in auto mode, without a word.
+const refuseEmptyFlag = (value: string | undefined, name: string): void => {
+  if (value === '' && name.startsWith('--')) throw new UsageError(`${name} needs a value`);
+};
+
+const parseSandbox = (value: string | undefined, name: string): SandboxProfile | undefined => {
+  refuseEmptyFlag(value, name);
+  if (value === undefined || value === '') return undefined;
+  if (!isSandboxProfile(value)) {
+    throw new UsageError(`${name} must be ${SANDBOX_PROFILE_NAMES}, got '${value}'`);
+  }
+  return value;
+};
+
 const parseMode = (value: string | undefined, name: string): ExecutionMode | undefined => {
+  refuseEmptyFlag(value, name);
   if (value === undefined || value === '') return undefined;
   if (!isExecutionMode(value))
     throw new UsageError(`${name} must be auto or readonly, got '${value}'`);
   return value;
+};
+
+const parseUnattended = (value: string | undefined): UnattendedPreset | undefined => {
+  if (value === undefined) return undefined;
+  if (!isUnattendedPreset(value)) {
+    throw new UsageError(`--unattended must be monitor, defensive or offensive, got '${value}'`);
+  }
+  return value;
+};
+
+// A setting the preset of an unattended task fixes. A flag or an environment variable that names
+// another value is refused rather than overridden, so nothing given elsewhere changes what the
+// preset allows, and the operator learns that it was not applied.
+const fixedByPreset = <T extends string>(
+  preset: UnattendedPreset,
+  what: string,
+  fixed: T,
+  given: readonly { label: string; value: T | undefined }[],
+): T => {
+  for (const { label, value } of given) {
+    if (value !== undefined && value !== fixed) {
+      throw new UsageError(
+        `--unattended ${preset} runs with the ${what} ${fixed}; ${label}${value} is refused`,
+      );
+    }
+  }
+  return fixed;
 };
 
 // Precedence: command-line flag, then environment variable, then built-in default.
@@ -112,25 +333,10 @@ export const parseCli = (
       args: [...argv],
       allowPositionals: true,
       strict: true,
-      options: {
-        model: { type: 'string', short: 'm' },
-        effort: { type: 'string', short: 'e' },
-        permission: { type: 'string', short: 'p' },
-        cwd: { type: 'string', short: 'C' },
-        json: { type: 'boolean' },
-        'no-agents': { type: 'boolean' },
-        'max-steps': { type: 'string' },
-        timeout: { type: 'string' },
-        session: { type: 'string' },
-        'context-window': { type: 'string' },
-        'max-output': { type: 'string' },
-        'list-models': { type: 'boolean' },
-        help: { type: 'boolean', short: 'h' },
-        version: { type: 'boolean', short: 'v' },
-      },
+      options: OPTIONS,
     });
   } catch (error) {
-    throw new UsageError(errorMessage(error));
+    throw new UsageError(parseArgsMessage(error, argv));
   }
   const values = parsed.values as Record<string, string | boolean | undefined>;
   const str = (key: string): string | undefined => {
@@ -138,30 +344,196 @@ export const parseCli = (
     return typeof value === 'string' ? value : undefined;
   };
 
+  const unattended = parseUnattended(str('unattended'));
+  const verifyEvidence = str('verify-evidence');
+  // A run of a task: not one that only prints help, the version or the models, or checks an
+  // evidence log. NULLRIVET_SANDBOX can name the profile for every run, and the engagement file
+  // comes with each, so their checks apply to a run only, as the preset's do.
+  const listMcpTools = values['list-mcp-tools'] === true;
+  const runs =
+    values.help !== true &&
+    values.version !== true &&
+    values['list-models'] !== true &&
+    !listMcpTools &&
+    verifyEvidence === undefined;
+  const sandbox =
+    unattended === undefined
+      ? (parseSandbox(str('sandbox'), '--sandbox') ??
+        parseSandbox(env.NULLRIVET_SANDBOX, 'NULLRIVET_SANDBOX'))
+      : fixedByPreset(
+          unattended,
+          'sandbox',
+          UNATTENDED_PRESETS[unattended].sandbox,
+          runs
+            ? [
+                { label: '--sandbox ', value: parseSandbox(str('sandbox'), '--sandbox') },
+                {
+                  label: 'NULLRIVET_SANDBOX=',
+                  value: parseSandbox(env.NULLRIVET_SANDBOX, 'NULLRIVET_SANDBOX'),
+                },
+              ]
+            : [],
+        );
+  const mode =
+    unattended === undefined
+      ? (parseMode(str('permission'), '--permission') ??
+        parseMode(env.NULLRIVET_PERMISSION, 'NULLRIVET_PERMISSION') ??
+        'auto')
+      : fixedByPreset(
+          unattended,
+          'permission',
+          UNATTENDED_PRESETS[unattended].mode,
+          runs
+            ? [
+                { label: '--permission ', value: parseMode(str('permission'), '--permission') },
+                {
+                  label: 'NULLRIVET_PERMISSION=',
+                  value: parseMode(env.NULLRIVET_PERMISSION, 'NULLRIVET_PERMISSION'),
+                },
+              ]
+            : [],
+        );
+  // An unattended task keeps nothing and changes nothing outside its sandbox.
+  if (runs && unattended !== undefined && values.apply === true) {
+    throw new UsageError('--apply is refused with --unattended: its changes are never applied');
+  }
+  if (runs && unattended !== undefined && str('session') !== undefined) {
+    throw new UsageError('--session is refused with --unattended, which keeps no conversation');
+  }
+  // Applying is the operator's decision for each run, so it has no environment variable.
+  const apply = values.apply === true;
+  if (apply && sandbox !== 'workspace') {
+    throw new UsageError('--apply needs --sandbox workspace, whose changes it applies');
+  }
+  // The scope of a network is the operator's decision for each run, so it has no environment
+  // variable either.
+  const engagement = str('engagement');
+  const expectedHash = str('expected-hash');
+  if (expectedHash !== undefined && verifyEvidence === undefined) {
+    throw new UsageError('--expected-hash needs --verify-evidence, whose log it anchors');
+  }
+  if (expectedHash !== undefined && !/^[0-9a-f]{64}$/.test(expectedHash)) {
+    throw new UsageError('--expected-hash must be a SHA-256 in lower-case hex, 64 characters');
+  }
+  // Without a prompt, text piped on stdin would become the task, with the authority of the operator,
+  // while an unattended task is given material that anyone may have written.
+  if (runs && unattended !== undefined && parsed.positionals.join(' ').trim().length === 0) {
+    throw new UsageError(
+      '--unattended needs the task as an argument; text piped on stdin is sent as data',
+    );
+  }
+  if (runs && sandbox === 'security' && engagement === undefined) {
+    throw new UsageError('--sandbox security needs --engagement <file>, which sets its scope');
+  }
+  if (engagement !== undefined && sandbox !== 'security') {
+    throw new UsageError('--engagement needs --sandbox security, whose network it scopes');
+  }
+  const engagementSha256 = str('engagement-sha256');
+  if (engagementSha256 !== undefined && engagement === undefined) {
+    throw new UsageError('--engagement-sha256 needs --engagement <file>, whose hash it gives');
+  }
+  if (engagementSha256 !== undefined && !/^[0-9a-f]{64}$/.test(engagementSha256)) {
+    throw new UsageError('--engagement-sha256 must be 64 lower-case hexadecimal characters');
+  }
+  // Like the scope, the operator's decision for each run.
+  const vm = values.vm === true;
+  const vmKernel = str('vm-kernel');
+  if (vm && sandbox !== 'security') {
+    throw new UsageError(
+      '--vm needs --sandbox security, whose commands it runs in a virtual machine',
+    );
+  }
+  // The servers a session reaches are the operator's decision for each run, so the file has no
+  // environment variable either. Their tools run in this process, outside any sandbox: the file
+  // opts a server in to the inspect and workspace profiles, which run checks once it is read, and
+  // an unattended task takes them in its preset's sandbox. The security profile limits the
+  // sandbox's network to an engagement, which a server is outside of.
+  const mcp = str('mcp');
+  if (listMcpTools && mcp === undefined) {
+    throw new UsageError('--list-mcp-tools needs --mcp <file>, whose servers it lists');
+  }
+  if (runs && mcp !== undefined && sandbox === 'security') {
+    const given =
+      unattended !== undefined
+        ? `--unattended ${unattended}, whose sandbox is security`
+        : str('sandbox') === undefined
+          ? `NULLRIVET_SANDBOX=${sandbox}`
+          : `--sandbox ${sandbox}`;
+    throw new UsageError(
+      `--mcp is refused with ${given}: the engagement limits the sandbox's network, not what a server does on the agent's behalf`,
+    );
+  }
+  const givenMcpCalls = positiveInteger(str('max-mcp-calls'), '--max-mcp-calls');
+  if (givenMcpCalls !== undefined && mcp === undefined) {
+    throw new UsageError('--max-mcp-calls needs --mcp <file>, whose calls it limits');
+  }
+  if (givenMcpCalls !== undefined && listMcpTools) {
+    throw new UsageError(
+      '--max-mcp-calls limits the calls of a session; --list-mcp-tools makes none',
+    );
+  }
+  const mcpSha256 = str('mcp-sha256');
+  if (mcpSha256 !== undefined && mcp === undefined) {
+    throw new UsageError('--mcp-sha256 needs --mcp <file>, whose hash it gives');
+  }
+  if (mcpSha256 !== undefined && !/^[0-9a-f]{64}$/.test(mcpSha256)) {
+    throw new UsageError('--mcp-sha256 must be 64 lower-case hexadecimal characters');
+  }
+  const maxMcpCalls =
+    givenMcpCalls ??
+    (mcp !== undefined && unattended !== undefined ? UNATTENDED_DEFAULT_MCP_CALLS : undefined);
+  if (vmKernel !== undefined && !vm) {
+    throw new UsageError('--vm-kernel needs --vm, whose guest it boots');
+  }
+  const vmQemuFixed = (str('vm-qemu-fixed') ?? '').split(',').filter((id) => id !== '');
+  if (str('vm-qemu-fixed') !== undefined && !vm) {
+    throw new UsageError('--vm-qemu-fixed needs --vm, whose QEMU it speaks of');
+  }
+  for (const id of vmQemuFixed) {
+    if (!ADVISORY_ID.test(id)) {
+      throw new UsageError(`--vm-qemu-fixed takes CVE identifiers, as CVE-2026-93834, not ${id}`);
+    }
+  }
+
   return {
     model: str('model') ?? (env.NULLRIVET_MODEL || undefined),
     effort:
       parseEffort(str('effort'), '--effort') ??
       parseEffort(env.NULLRIVET_EFFORT, 'NULLRIVET_EFFORT'),
-    mode:
-      parseMode(str('permission'), '--permission') ??
-      parseMode(env.NULLRIVET_PERMISSION, 'NULLRIVET_PERMISSION') ??
-      'auto',
+    mode,
+    sandbox,
+    engagement,
+    engagementSha256,
+    vm,
+    vmKernel,
+    vmQemuFixed,
+    apply,
+    unattended,
+    mcp,
+    maxMcpCalls,
+    mcpSha256,
+    listMcpTools,
     cwd: str('cwd') ?? defaultCwd,
     json: values.json === true,
     agentsMd: values['no-agents'] !== true,
     maxSteps:
       positiveInteger(str('max-steps'), '--max-steps') ??
       positiveInteger(env.NULLRIVET_MAX_STEPS, 'NULLRIVET_MAX_STEPS'),
+    maxTokens:
+      positiveInteger(str('max-tokens'), '--max-tokens') ??
+      positiveInteger(env.NULLRIVET_MAX_TOKENS, 'NULLRIVET_MAX_TOKENS'),
     session: str('session'),
     timeLimitMs:
       parseDuration(str('timeout'), '--timeout') ??
-      parseDuration(env.NULLRIVET_TIMEOUT, 'NULLRIVET_TIMEOUT'),
+      parseDuration(env.NULLRIVET_TIMEOUT, 'NULLRIVET_TIMEOUT') ??
+      (unattended === undefined ? undefined : UNATTENDED_DEFAULT_TIME_LIMIT_MS),
     contextWindow: positiveInteger(str('context-window'), '--context-window'),
     maxOutput: positiveInteger(str('max-output'), '--max-output'),
     prompt: parsed.positionals.join(' ').trim(),
     help: values.help === true,
     version: values.version === true,
     listModels: values['list-models'] === true,
+    verifyEvidence,
+    expectedHash,
   };
 };

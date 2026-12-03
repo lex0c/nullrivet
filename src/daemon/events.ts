@@ -1,0 +1,214 @@
+import { headTailSummary } from '../context/output-reduction.ts';
+import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
+import { type DaemonRule, SOURCE } from './config.ts';
+
+// One event from the daemon's input: a line of NDJSON written by the operator's shim.
+// `source`, `key` and `severity` route, deduplicate and set a floor of severity; they come from the
+// shim and never reach the model's instructions. Its `data` is the material, which may have been
+// written by anyone, and reaches the model only as data attached to the task: it is kept only in
+// the line, not as an object besides it.
+export interface Envelope {
+  source: string;
+  key?: string;
+  severity?: FindingSeverity;
+  // The line a session is given, written again from the fields read.
+  line: string;
+}
+
+export const MAX_EVENT_LINE_BYTES = 256 * 1024;
+const MAX_KEY_CHARS = 256;
+
+export const severityRank = (severity: FindingSeverity): number =>
+  FINDING_SEVERITIES.indexOf(severity);
+
+export const parseEnvelope = (
+  line: string,
+): { ok: true; value: Envelope } | { ok: false; error: string } => {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return { ok: false, error: 'not JSON' };
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { ok: false, error: 'not an object' };
+  }
+  const fields = value as Record<string, unknown>;
+  const unknown = Object.keys(fields).find(
+    (key) => !['source', 'key', 'severity', 'data'].includes(key),
+  );
+  if (unknown !== undefined) return { ok: false, error: `unknown field "${unknown}"` };
+  if (typeof fields.source !== 'string' || !SOURCE.test(fields.source)) {
+    return {
+      ok: false,
+      error: 'source must be 1 to 64 lower-case letters, digits, dots, underscores or hyphens',
+    };
+  }
+  if (
+    fields.key !== undefined &&
+    (typeof fields.key !== 'string' || fields.key.length === 0 || fields.key.length > MAX_KEY_CHARS)
+  ) {
+    return { ok: false, error: `key must be a text of 1 to ${MAX_KEY_CHARS} characters` };
+  }
+  if (
+    fields.severity !== undefined &&
+    !(FINDING_SEVERITIES as readonly unknown[]).includes(fields.severity)
+  ) {
+    return { ok: false, error: `severity must be one of ${FINDING_SEVERITIES.join(', ')}` };
+  }
+  if (!('data' in fields)) return { ok: false, error: 'data is required' };
+  const envelope = {
+    source: fields.source,
+    ...(fields.key === undefined ? {} : { key: fields.key as string }),
+    ...(fields.severity === undefined ? {} : { severity: fields.severity as FindingSeverity }),
+    data: fields.data,
+  };
+  // JSON.parse takes nesting deeper than JSON.stringify can write back, which throws.
+  let written: string;
+  try {
+    written = JSON.stringify(envelope);
+  } catch {
+    return { ok: false, error: 'nested too deeply' };
+  }
+  const { data: _, ...fieldsKept } = envelope;
+  return { ok: true, value: { ...fieldsKept, line: written } };
+};
+
+// The events of one session of a rule.
+export interface Batch {
+  rule: DaemonRule;
+  events: Envelope[];
+  // The highest severity the events' shims gave, the floor of the findings' severity.
+  floor?: FindingSeverity;
+}
+
+// The bytes an event holds while it waits, and a batch with it.
+export const eventBytes = (event: Envelope): number => Buffer.byteLength(event.line) + 1;
+
+export const batchBytes = (batch: Batch): number =>
+  batch.events.reduce((sum, event) => sum + eventBytes(event), 0);
+
+// The material a session is given on stdin: one line per event, reduced to the rule's bytes with
+// its first and last lines kept and a marker of what was left out.
+export const batchInput = (batch: Batch): { text: string; reduced: boolean } => {
+  const summary = headTailSummary(batch.events.map((event) => event.line).join('\n'), {
+    maxBytes: batch.rule.batch.bytes,
+    headLines: 200,
+    tailLines: 200,
+  });
+  return { text: summary.text, reduced: summary.reduced };
+};
+
+// Keys the daemon holds for deduplication, all its rules together, each holding its share. Keys
+// come from events, which an attacker can multiply, so past a rule's share its oldest go first: a
+// repeat of one of them is then taken again, which the hourly budget bounds.
+export const MAX_HELD_KEYS = 100_000;
+
+// Gathers the events of one rule into batches, and drops the repeated ones.
+export class RuleBatcher {
+  private open: { events: Envelope[]; bytes: number; since: number } | null = null;
+  // Per source and key, in the order they were last taken: the highest severity seen and until
+  // when it holds repeats back. Every key is held dedupSeconds from when it was taken, so the
+  // order is also the order they expire in.
+  private readonly seen = new Map<string, { rank: number; until: number }>();
+  // The entry each taken event set. A key is forgotten for an event only while that entry still
+  // holds it: a graver repeat, or a repeat taken after the time had passed, has set another since,
+  // whose own session decides it.
+  private readonly setBy = new WeakMap<Envelope, { rank: number; until: number }>();
+
+  constructor(
+    readonly rule: DaemonRule,
+    private readonly maxKeys = MAX_HELD_KEYS,
+  ) {}
+
+  private idOf(event: Envelope): string | null {
+    return this.rule.dedupSeconds === 0 || event.key === undefined
+      ? null
+      : `${event.source}\0${event.key}`;
+  }
+
+  private rankOf(event: Envelope): number {
+    return event.severity === undefined ? -1 : severityRank(event.severity);
+  }
+
+  // Whether the event repeats one taken within dedupSeconds, with the same source and key and no
+  // higher severity. It changes nothing: an event is remembered once it is taken, not before, so
+  // one dropped for another reason holds no repeat back.
+  isRepeat(event: Envelope, now: number): boolean {
+    const id = this.idOf(event);
+    if (id === null) return false;
+    const held = this.seen.get(id);
+    return held !== undefined && now < held.until && this.rankOf(event) <= held.rank;
+  }
+
+  // Holds the event's key back from now on, at the highest severity seen of it.
+  remember(event: Envelope, now: number): void {
+    const id = this.idOf(event);
+    if (id === null) return;
+    const held = this.seen.get(id);
+    const rank =
+      held !== undefined && now < held.until
+        ? Math.max(this.rankOf(event), held.rank)
+        : this.rankOf(event);
+    // Deleted first, so the key moves to the end of the order the oldest leave by.
+    this.seen.delete(id);
+    const entry = { rank, until: now + this.rule.dedupSeconds * 1000 };
+    this.seen.set(id, entry);
+    this.setBy.set(event, entry);
+    if (this.seen.size > this.maxKeys) {
+      const oldest = this.seen.keys().next().value;
+      if (oldest !== undefined) this.seen.delete(oldest);
+    }
+  }
+
+  // Removes the keys whose time has passed, the oldest first, and stops at the first that still
+  // holds: the work is the keys removed, not the keys held.
+  sweep(now: number): void {
+    for (const [key, entry] of this.seen) {
+      if (entry.until > now) return;
+      this.seen.delete(key);
+    }
+  }
+
+  // Forgets the keys of events that never reached a session, as a batch dropped from a full
+  // queue, or whose session failed: their repeats must not be held back by events that were not
+  // seen through.
+  forget(events: readonly Envelope[]): void {
+    for (const event of events) {
+      const id = this.idOf(event);
+      const entry = this.setBy.get(event);
+      if (id !== null && entry !== undefined && this.seen.get(id) === entry) this.seen.delete(id);
+    }
+  }
+
+  // Adds an event, and returns the batch it closed when it reached the rule's count or bytes.
+  add(event: Envelope, now: number): Batch | null {
+    if (this.open === null) this.open = { events: [], bytes: 0, since: now };
+    this.open.events.push(event);
+    this.open.bytes += eventBytes(event);
+    const { events, bytes } = this.rule.batch;
+    if (this.open.events.length >= events || this.open.bytes >= bytes) return this.flush();
+    return null;
+  }
+
+  // When the open batch is due, the time its first event came plus the rule's seconds.
+  dueAt(): number | null {
+    return this.open === null ? null : this.open.since + this.rule.batch.seconds * 1000;
+  }
+
+  // Closes the open batch, if any.
+  flush(): Batch | null {
+    const open = this.open;
+    this.open = null;
+    if (open === null) return null;
+    const ranks = open.events.flatMap((event) =>
+      event.severity === undefined ? [] : [severityRank(event.severity)],
+    );
+    const floor = ranks.length === 0 ? undefined : FINDING_SEVERITIES[Math.max(...ranks)];
+    return { rule: this.rule, events: open.events, ...(floor === undefined ? {} : { floor }) };
+  }
+
+  pending(): number {
+    return this.open?.events.length ?? 0;
+  }
+}

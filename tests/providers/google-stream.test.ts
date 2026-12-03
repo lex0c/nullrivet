@@ -167,6 +167,33 @@ describe('normalizeGoogleStream', () => {
     }
   });
 
+  test('a function call whose arguments nest too deep is an invalid tool call, not a throw', async () => {
+    let deep: unknown = [];
+    for (let i = 0; i < 1_000_000; i++) deep = [deep];
+    const ev = await collectNonUsage(
+      normalizeGoogleStream(
+        from([
+          {
+            candidates: [
+              {
+                content: {
+                  parts: [{ functionCall: { id: 'fc-1', name: 't', args: { x: deep } } }],
+                },
+              },
+            ],
+          },
+        ]),
+      ),
+    );
+    expect(ev.find((e) => e.kind === 'error')).toEqual({
+      kind: 'error',
+      code: INVALID_TOOL_CALL,
+      message: 'the arguments of function call t (fc-1) nest deeper than 64 levels',
+      retryable: false,
+    });
+    expect(ev.some((e) => e.kind === 'tool_use_start')).toBe(false);
+  });
+
   test('a malformed function call reported as the finish reason is an invalid tool call', async () => {
     const ev = await collectNonUsage(
       normalizeGoogleStream(

@@ -1,5 +1,6 @@
 import { errorMessage } from '../errors.ts';
 import { AbortError, certificateErrorCode, certificateRejection } from './errors.ts';
+import { PROVIDER_REDIRECT, readBodyUpTo, redirectRefusal } from './http-stream.ts';
 import type { ProviderCapabilities } from './types.ts';
 
 export const DISCOVERY_TIMEOUT_MS = 5_000;
@@ -72,6 +73,9 @@ interface JsonRequest {
   body?: string;
 }
 
+// The largest answer read: the base URL can name any server, and a body is otherwise read whole.
+const MAX_DISCOVERY_BYTES = 16 * 1024 * 1024;
+
 const fetchJson = async (
   request: JsonRequest,
   fetchImpl: FetchLike,
@@ -83,6 +87,7 @@ const fetchJson = async (
   const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
   const init: RequestInit = {
     method: request.method,
+    redirect: PROVIDER_REDIRECT,
     signal: combined,
     headers: { accept: 'application/json', ...request.headers },
   };
@@ -91,9 +96,22 @@ const fetchJson = async (
     const res = await fetchImpl(request.url, init);
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
-      return { ok: false, status: res.status, error: `${shown} returned HTTP ${res.status}` };
+      const refusal = redirectRefusal(res, request.url);
+      return {
+        ok: false,
+        status: res.status,
+        error: refusal ?? `${shown} returned HTTP ${res.status}`,
+      };
     }
-    return { ok: true, payload: await res.json() };
+    const bytes = await readBodyUpTo(res, MAX_DISCOVERY_BYTES);
+    if (bytes === null) {
+      return {
+        ok: false,
+        status: undefined,
+        error: `${shown} returned more than ${MAX_DISCOVERY_BYTES} bytes`,
+      };
+    }
+    return { ok: true, payload: JSON.parse(new TextDecoder().decode(bytes)) };
   } catch (e) {
     if (signal?.aborted === true) throw new AbortError();
     if (timeout.aborted) {

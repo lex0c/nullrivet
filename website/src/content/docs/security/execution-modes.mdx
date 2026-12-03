@@ -1,0 +1,82 @@
+---
+title: Execution modes
+description: What auto and readonly allow, how they are enforced, and how they combine with a sandbox.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The execution mode decides which tools the agent may use. It is set by you, never by the model, a
+file it reads or a session it continues.
+
+| Mode | Tools | Use |
+|---|---|---|
+| `auto` (default) | Every tool, without confirmation | Work you would let the agent do on its own |
+| `readonly` | Read tools only: `read_file`, `glob`, `grep`, `git`, `delegate`, MCP tools declared `read`, and `report_finding` in an unattended task | Reviews, questions, investigations |
+
+## Choosing a mode
+
+- `-p readonly` or `--permission readonly` on the command line, or `NULLRIVET_PERMISSION` in the
+  environment.
+- In the interactive session, `Shift+Tab` or `/permission`. The switch applies from the next tool
+  call, a task in progress included, and the conversation records it so the model knows.
+- The presets of `--unattended` set the mode with the sandbox; see below.
+
+## How it is enforced
+
+In `readonly`, the model is offered only the read tools, and the tool broker refuses any other call
+before it runs, whether the model was offered the tool or not. The mode also appears in the system
+prompt, but nothing depends on the model reading it.
+
+The mode is checked before each call, not while one runs: a switch to `readonly` refuses new calls
+and stops nothing `auto` already started. A command in progress runs to its end, and background jobs
+keep running, their notices still arriving; checking or stopping them needs `auto` again, and they
+end when nullrivet exits.
+
+<Aside type="caution" title="readonly is not a sandbox">
+  It prevents changes made through nullrivet's tools. It does not stop the agent from reading any
+  file your user can read, `~/.ssh` included, and what it reads is sent to the model provider. An MCP
+  tool is `read` because the MCP file declares it so, not because its server guarantees it has no
+  effect, and its arguments reach the server.
+</Aside>
+
+## Modes and sandboxes
+
+The mode and the sandbox profile are independent, and the result is what both allow: a profile
+never grants what the mode withholds, and the mode never lifts a restriction of the profile.
+
+| Mode | Profile | Result |
+|---|---|---|
+| `readonly` | `inspect` | Reading only, on a read-only project, without network |
+| `auto` | `inspect` | Reading and commands, on a read-only project, without network |
+| `auto` | `workspace` | Changes held aside, reviewed before they reach the project |
+| `readonly` | `security` | Local investigation of the project, without commands |
+| `auto` | `security` | Every built-in tool and no MCP; commands only within the window, if the engagement sets one, with the network limited to the scope |
+
+In `inspect` and `workspace`, "without network" applies to commands; the nullrivet process still
+calls the model provider and the read tools of the HTTP MCP servers the MCP file opts in. See
+[Network isolation](/nullrivet/security/network-isolation/).
+
+## Unattended presets
+
+A task run without a user takes its mode and sandbox from a preset, on Linux only:
+
+| Preset | Mode | Sandbox |
+|---|---|---|
+| `monitor` | `readonly` | `inspect` |
+| `defensive` | `auto` | `inspect` |
+| `offensive` | `auto` | `security`, with an engagement file that has a window |
+
+## Permissions never come from files
+
+- **A session file** records the mode and the sandbox it ran with, but continuing it uses those of
+  the command line; continuing in `auto` after `readonly`, or without the sandbox, prints a
+  warning.
+- **`AGENTS.md` files** are project data: they can say how to build and test, not change the mode.
+- **The MCP file** decides which of a server's tools are offered and with which effect; the mode then
+  applies to them like to any other tool.
+
+## Where to read more
+
+[ARCHITECTURE.md](https://github.com/lex0c/nullrivet/blob/main/docs/ARCHITECTURE.md#tools-and-the-execution-policy)
+and [SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#profiles) describe
+the policy and its combinations.

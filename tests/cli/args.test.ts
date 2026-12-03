@@ -34,3 +34,427 @@ describe('--timeout', () => {
     expect(parseCli(['go'], {}, '/tmp').timeLimitMs).toBeUndefined();
   });
 });
+
+describe('--max-tokens', () => {
+  test('takes a positive integer, from the flag before the environment', () => {
+    expect(parseCli(['--max-tokens', '50000', 'go'], {}, '/tmp').maxTokens).toBe(50_000);
+    expect(parseCli(['go'], { NULLRIVET_MAX_TOKENS: '9000' }, '/tmp').maxTokens).toBe(9_000);
+    expect(
+      parseCli(['--max-tokens', '100', 'go'], { NULLRIVET_MAX_TOKENS: '9000' }, '/tmp').maxTokens,
+    ).toBe(100);
+    expect(parseCli(['go'], {}, '/tmp').maxTokens).toBeUndefined();
+    for (const value of ['0', '-5', '1.5', 'many']) {
+      expect(() => parseCli(['--max-tokens', value, 'go'], {}, '/tmp')).toThrow(UsageError);
+    }
+  });
+});
+
+describe('--sandbox', () => {
+  test('takes a known profile, from the flag before the environment', () => {
+    expect(parseCli(['--sandbox', 'inspect', 'go'], {}, '/tmp').sandbox).toBe('inspect');
+    expect(parseCli(['go'], { NULLRIVET_SANDBOX: 'inspect' }, '/tmp').sandbox).toBe('inspect');
+    expect(parseCli(['go'], {}, '/tmp').sandbox).toBeUndefined();
+  });
+
+  test('refuses any other profile, naming the source', () => {
+    expect(() => parseCli(['--sandbox', 'lab', 'go'], {}, '/tmp')).toThrow(
+      "--sandbox must be inspect, workspace or security, got 'lab'",
+    );
+    expect(() => parseCli(['go'], { NULLRIVET_SANDBOX: 'none' }, '/tmp')).toThrow(
+      "NULLRIVET_SANDBOX must be inspect, workspace or security, got 'none'",
+    );
+  });
+
+  // A script that passes an unset variable would otherwise run without a sandbox, or in auto mode.
+  test('an empty flag is refused, and an empty variable counts as unset', () => {
+    expect(() => parseCli(['--sandbox', '', 'go'], {}, '/tmp')).toThrow('--sandbox needs a value');
+    expect(() => parseCli(['--permission', '', 'go'], {}, '/tmp')).toThrow(
+      '--permission needs a value',
+    );
+    const unset = parseCli(['go'], { NULLRIVET_SANDBOX: '', NULLRIVET_PERMISSION: '' }, '/tmp');
+    expect(unset.sandbox).toBeUndefined();
+    expect(unset.mode).toBe('auto');
+  });
+});
+
+describe('--engagement', () => {
+  test('goes with the security profile, which needs it', () => {
+    const config = parseCli(
+      ['--sandbox', 'security', '--engagement', 'scope.json', 'go'],
+      {},
+      '/tmp',
+    );
+    expect(config.sandbox).toBe('security');
+    expect(config.engagement).toBe('scope.json');
+    expect(parseCli(['go'], {}, '/tmp').engagement).toBeUndefined();
+  });
+
+  test('is required by the security profile, and refused by any other', () => {
+    expect(() => parseCli(['--sandbox', 'security', 'go'], {}, '/tmp')).toThrow(
+      '--sandbox security needs --engagement <file>, which sets its scope',
+    );
+    expect(() => parseCli(['go'], { NULLRIVET_SANDBOX: 'security' }, '/tmp')).toThrow(
+      '--sandbox security needs --engagement <file>',
+    );
+    // Printing help, the version or the models needs no engagement, whatever the environment names.
+    for (const argv of [['--help'], ['--version'], ['--list-models']]) {
+      expect(() => parseCli(argv, { NULLRIVET_SANDBOX: 'security' }, '/tmp')).not.toThrow();
+    }
+    for (const argv of [
+      ['--engagement', 'scope.json', 'go'],
+      ['--sandbox', 'inspect', '--engagement', 'scope.json', 'go'],
+    ]) {
+      expect(() => parseCli(argv, {}, '/tmp')).toThrow(
+        '--engagement needs --sandbox security, whose network it scopes',
+      );
+    }
+  });
+});
+
+describe('--vm', () => {
+  test("runs the security profile in a virtual machine, with the host's kernel or the one named", () => {
+    const base = ['--sandbox', 'security', '--engagement', 'scope.json'];
+    expect(parseCli([...base, 'go'], {}, '/tmp')).toMatchObject({ vm: false, vmKernel: undefined });
+    expect(parseCli([...base, '--vm', 'go'], {}, '/tmp')).toMatchObject({
+      vm: true,
+      vmKernel: undefined,
+    });
+    expect(parseCli([...base, '--vm', '--vm-kernel', 'vmlinuz', 'go'], {}, '/tmp')).toMatchObject({
+      vm: true,
+      vmKernel: 'vmlinuz',
+    });
+  });
+
+  test('takes the flaws of QEMU the operator says are fixed, by their identifiers', () => {
+    const base = ['--sandbox', 'security', '--engagement', 'scope.json', '--vm'];
+    expect(parseCli([...base, 'go'], {}, '/tmp').vmQemuFixed).toEqual([]);
+    expect(
+      parseCli([...base, '--vm-qemu-fixed', 'CVE-2026-93834,CVE-2026-48004', 'go'], {}, '/tmp')
+        .vmQemuFixed,
+    ).toEqual(['CVE-2026-93834', 'CVE-2026-48004']);
+    expect(() => parseCli([...base, '--vm-qemu-fixed', 'all', 'go'], {}, '/tmp')).toThrow(
+      '--vm-qemu-fixed takes CVE identifiers, as CVE-2026-93834, not all',
+    );
+    expect(() =>
+      parseCli(
+        [
+          '--sandbox',
+          'security',
+          '--engagement',
+          'scope.json',
+          '--vm-qemu-fixed',
+          'CVE-2026-93834',
+          'go',
+        ],
+        {},
+        '/tmp',
+      ),
+    ).toThrow('--vm-qemu-fixed needs --vm, whose QEMU it speaks of');
+  });
+
+  test('is refused by any other profile, and --vm-kernel without it', () => {
+    for (const argv of [
+      ['--vm', 'go'],
+      ['--sandbox', 'inspect', '--vm', 'go'],
+    ]) {
+      expect(() => parseCli(argv, {}, '/tmp')).toThrow(
+        '--vm needs --sandbox security, whose commands it runs in a virtual machine',
+      );
+    }
+    expect(() =>
+      parseCli(
+        ['--sandbox', 'security', '--engagement', 'scope.json', '--vm-kernel', 'k', 'go'],
+        {},
+        '/tmp',
+      ),
+    ).toThrow('--vm-kernel needs --vm, whose guest it boots');
+  });
+});
+
+describe('--apply', () => {
+  test('is off unless given, and works with the workspace profile from the flag or the environment', () => {
+    expect(parseCli(['--sandbox', 'workspace', 'go'], {}, '/tmp').apply).toBe(false);
+    expect(parseCli(['--sandbox', 'workspace', '--apply', 'go'], {}, '/tmp').apply).toBe(true);
+    expect(parseCli(['--apply', 'go'], { NULLRIVET_SANDBOX: 'workspace' }, '/tmp').apply).toBe(
+      true,
+    );
+  });
+
+  test('is refused without the workspace profile', () => {
+    for (const argv of [
+      ['--apply', 'go'],
+      ['--sandbox', 'inspect', '--apply', 'go'],
+    ]) {
+      expect(() => parseCli(argv, {}, '/tmp')).toThrow('--apply needs --sandbox workspace');
+    }
+  });
+});
+
+describe('--unattended', () => {
+  test('takes the mode and the profile of its preset', () => {
+    const run = (argv: string[]) => parseCli(argv, {}, '/tmp');
+    expect(run(['--unattended', 'monitor', 'go'])).toMatchObject({
+      unattended: 'monitor',
+      mode: 'readonly',
+      sandbox: 'inspect',
+    });
+    expect(run(['--unattended', 'defensive', 'go'])).toMatchObject({
+      mode: 'auto',
+      sandbox: 'inspect',
+    });
+    expect(run(['--unattended', 'offensive', '--engagement', 'e.json', 'go'])).toMatchObject({
+      mode: 'auto',
+      sandbox: 'security',
+      engagement: 'e.json',
+    });
+    expect(run(['go']).unattended).toBeUndefined();
+  });
+
+  test('refuses a flag or a variable that names another mode or profile, naming it', () => {
+    const refused = (argv: string[], env: Record<string, string> = {}) => {
+      try {
+        parseCli(argv, env, '/tmp');
+      } catch (error) {
+        if (error instanceof UsageError) return error.message;
+        throw error;
+      }
+      return 'accepted';
+    };
+    expect(refused(['--unattended', 'monitor', '--permission', 'auto', 'go'])).toBe(
+      '--unattended monitor runs with the permission readonly; --permission auto is refused',
+    );
+    expect(refused(['--unattended', 'defensive', 'go'], { NULLRIVET_SANDBOX: 'workspace' })).toBe(
+      '--unattended defensive runs with the sandbox inspect; NULLRIVET_SANDBOX=workspace is refused',
+    );
+    expect(refused(['--unattended', 'monitor', 'go'], { NULLRIVET_PERMISSION: 'auto' })).toContain(
+      'NULLRIVET_PERMISSION=auto is refused',
+    );
+    // The same values are what the preset sets.
+    expect(
+      refused([
+        '--unattended',
+        'monitor',
+        '--permission',
+        'readonly',
+        '--sandbox',
+        'inspect',
+        'go',
+      ]),
+    ).toBe('accepted');
+    expect(refused(['--unattended', 'maintenance', 'go'])).toBe(
+      "--unattended must be monitor, defensive or offensive, got 'maintenance'",
+    );
+  });
+
+  test('refuses what an unattended task must not do or keep', () => {
+    const run = (argv: string[]) => () => parseCli(argv, {}, '/tmp');
+    expect(run(['--unattended', 'defensive', '--apply', 'go'])).toThrow(
+      '--apply is refused with --unattended',
+    );
+    expect(run(['--unattended', 'monitor', '--session', 's.json', 'go'])).toThrow(
+      '--session is refused with --unattended',
+    );
+    expect(run(['--unattended', 'monitor', '--engagement', 'e.json', 'go'])).toThrow(
+      '--engagement needs --sandbox security',
+    );
+    expect(run(['--unattended', 'defensive', '--vm', 'go'])).toThrow(
+      '--vm needs --sandbox security',
+    );
+    expect(run(['--unattended', 'offensive', 'go'])).toThrow(
+      '--sandbox security needs --engagement',
+    );
+  });
+
+  test('needs the task as an argument, so that text piped on stdin is never the task', () => {
+    expect(() => parseCli(['--unattended', 'monitor'], {}, '/tmp')).toThrow(
+      '--unattended needs the task as an argument',
+    );
+    expect(() => parseCli(['--unattended', 'monitor', '  '], {}, '/tmp')).toThrow(UsageError);
+    expect(parseCli(['--unattended', 'monitor', '--help'], {}, '/tmp').help).toBe(true);
+  });
+
+  test('checks its preset only for a run, not for --help, --version or --list-models', () => {
+    const env = { NULLRIVET_PERMISSION: 'auto', NULLRIVET_SANDBOX: 'workspace' };
+    expect(parseCli(['--unattended', 'monitor', '--help'], env, '/tmp').help).toBe(true);
+    expect(parseCli(['--unattended', 'monitor', '--version'], env, '/tmp').version).toBe(true);
+    expect(() => parseCli(['--unattended', 'monitor', 'go'], env, '/tmp')).toThrow(UsageError);
+  });
+
+  test('has a time limit of 30 minutes unless one is given', () => {
+    expect(parseCli(['--unattended', 'monitor', 'go'], {}, '/tmp').timeLimitMs).toBe(1_800_000);
+    expect(
+      parseCli(['--unattended', 'monitor', '--timeout', '5m', 'go'], {}, '/tmp').timeLimitMs,
+    ).toBe(300_000);
+    expect(
+      parseCli(['--unattended', 'monitor', 'go'], { NULLRIVET_TIMEOUT: '2h' }, '/tmp').timeLimitMs,
+    ).toBe(7_200_000);
+  });
+});
+
+describe('--mcp', () => {
+  const run = (argv: string[], env: Record<string, string> = {}) => parseCli(argv, env, '/tmp');
+
+  test('names the file, which no environment variable gives', () => {
+    expect(run(['--mcp', 'servers.json', 'go'])).toMatchObject({
+      mcp: 'servers.json',
+      listMcpTools: false,
+    });
+    expect(run(['go']).mcp).toBeUndefined();
+    expect(run(['--mcp', 'servers.json', '--list-mcp-tools'])).toMatchObject({
+      mcp: 'servers.json',
+      listMcpTools: true,
+    });
+  });
+
+  test('is taken with the inspect and workspace sandboxes, whose checks need the file', () => {
+    expect(run(['--mcp', 's.json', '--sandbox', 'inspect', 'go'])).toMatchObject({
+      mcp: 's.json',
+      sandbox: 'inspect',
+    });
+    expect(run(['--mcp', 's.json', 'go'], { NULLRIVET_SANDBOX: 'workspace' })).toMatchObject({
+      mcp: 's.json',
+      sandbox: 'workspace',
+    });
+  });
+
+  test("is refused with the security sandbox, whether given or a preset's", () => {
+    expect(() =>
+      run(['--mcp', 's.json', '--sandbox', 'security', '--engagement', 'e.json', 'go']),
+    ).toThrow(
+      "--mcp is refused with --sandbox security: the engagement limits the sandbox's network, not what a server does on the agent's behalf",
+    );
+    expect(() =>
+      run(['--mcp', 's.json', '--engagement', 'e.json', 'go'], { NULLRIVET_SANDBOX: 'security' }),
+    ).toThrow('--mcp is refused with NULLRIVET_SANDBOX=security');
+    expect(() =>
+      run(['--mcp', 's.json', '--unattended', 'offensive', '--engagement', 'e.json', 'go']),
+    ).toThrow('--mcp is refused with --unattended offensive, whose sandbox is security');
+  });
+
+  test('is taken with the unattended presets of the inspect sandbox', () => {
+    for (const preset of ['monitor', 'defensive']) {
+      expect(run(['--mcp', 's.json', '--unattended', preset, 'go'])).toMatchObject({
+        mcp: 's.json',
+        unattended: preset,
+        sandbox: 'inspect',
+      });
+    }
+  });
+
+  test('limits the calls of a session with --max-mcp-calls, which needs the file', () => {
+    expect(run(['--mcp', 's.json', '--max-mcp-calls', '20', 'go']).maxMcpCalls).toBe(20);
+    expect(run(['--mcp', 's.json', 'go']).maxMcpCalls).toBeUndefined();
+    expect(() => run(['--max-mcp-calls', '20', 'go'])).toThrow(
+      '--max-mcp-calls needs --mcp <file>, whose calls it limits',
+    );
+    expect(() => run(['--mcp', 's.json', '--max-mcp-calls', '0', 'go'])).toThrow(
+      "--max-mcp-calls must be a positive integer, got '0'",
+    );
+    expect(() => run(['--mcp', 's.json', '--list-mcp-tools', '--max-mcp-calls', '5'])).toThrow(
+      '--max-mcp-calls limits the calls of a session; --list-mcp-tools makes none',
+    );
+  });
+
+  test('takes the hash the MCP file must have, which needs the file', () => {
+    const hash = 'a'.repeat(64);
+    expect(run(['--mcp', 's.json', '--mcp-sha256', hash, 'go']).mcpSha256).toBe(hash);
+    expect(() => run(['--mcp-sha256', hash, 'go'])).toThrow(
+      '--mcp-sha256 needs --mcp <file>, whose hash it gives',
+    );
+    expect(() => run(['--mcp', 's.json', '--mcp-sha256', 'ABC', 'go'])).toThrow(
+      '--mcp-sha256 must be 64 lower-case hexadecimal characters',
+    );
+  });
+
+  test('takes the hash the engagement file must have, which needs the file', () => {
+    const hash = 'a'.repeat(64);
+    const given = ['--sandbox', 'security', '--engagement', 'e.json'];
+    expect(run([...given, '--engagement-sha256', hash, 'go']).engagementSha256).toBe(hash);
+    expect(() => run(['--engagement-sha256', hash, 'go'])).toThrow(
+      '--engagement-sha256 needs --engagement <file>, whose hash it gives',
+    );
+    expect(() => run([...given, '--engagement-sha256', 'ABC', 'go'])).toThrow(
+      '--engagement-sha256 must be 64 lower-case hexadecimal characters',
+    );
+  });
+
+  test('limits an unattended task to 50 calls unless told otherwise', () => {
+    expect(run(['--mcp', 's.json', '--unattended', 'monitor', 'go']).maxMcpCalls).toBe(50);
+    expect(
+      run(['--mcp', 's.json', '--unattended', 'monitor', '--max-mcp-calls', '7', 'go']).maxMcpCalls,
+    ).toBe(7);
+    expect(run(['--unattended', 'monitor', 'go']).maxMcpCalls).toBeUndefined();
+  });
+
+  test('listing the tools runs nothing, so a sandbox in the environment does not stop it', () => {
+    expect(
+      run(['--mcp', 's.json', '--list-mcp-tools'], { NULLRIVET_SANDBOX: 'inspect' }).listMcpTools,
+    ).toBe(true);
+    expect(() => run(['--list-mcp-tools'])).toThrow(
+      '--list-mcp-tools needs --mcp <file>, whose servers it lists',
+    );
+  });
+});
+
+describe('usage errors', () => {
+  const message = (argv: string[]): string => {
+    try {
+      parseCli(argv, {}, '/tmp');
+    } catch (error) {
+      if (error instanceof UsageError) return error.message;
+      throw error;
+    }
+    throw new Error(`${argv.join(' ')} was accepted`);
+  };
+
+  test('name the option that parseArgs refused, in the wording of the other usage errors', () => {
+    expect(message(['--sanbox', 'inspect', 'go'])).toBe(
+      "unknown option --sanbox; a prompt that starts with '-' goes after --",
+    );
+    expect(message(['-x', 'go'])).toBe(
+      "unknown option -x; a prompt that starts with '-' goes after --",
+    );
+    expect(message(['--model'])).toBe('--model needs a value');
+    expect(message(['-m'])).toBe('--model needs a value');
+    expect(message(['--json=1', 'go'])).toBe('--json takes no value');
+    expect(message(['--session', '--json', 'go'])).toBe(
+      "--session needs a value; one that starts with '-' is given as --session=<value>",
+    );
+  });
+
+  test('name an unknown option whole, whatever characters it holds', () => {
+    for (const option of ['--model.x', '--sandbox:inspect', '--jsön', "--it's"]) {
+      expect(message([option, 'go'])).toBe(
+        `unknown option ${option}; a prompt that starts with '-' goes after --`,
+      );
+    }
+  });
+
+  test('name an unknown short option of a group with its dash', () => {
+    expect(message(['-jm', 'x/y', 'go'])).toStartWith('unknown option -j;');
+  });
+
+  // A short option followed by `=` takes the `=` as part of its value.
+  test('give the value of a short option that starts with a dash by the long name', () => {
+    expect(message(['-C', '-build', 'go'])).toBe(
+      "--cwd needs a value; one that starts with '-' is given as --cwd=<value>",
+    );
+    expect(parseCli(['--cwd=-build', 'go'], {}, '/tmp').cwd).toBe('-build');
+  });
+
+  test('say that --daemon is the first argument, followed by its file', () => {
+    const usage = 'nullrivet --daemon <config.json> [--check | --test-notifications]';
+    expect(message(['--json', '--daemon', 'd.json'])).toBe(
+      `--daemon must be the first argument: ${usage}`,
+    );
+    expect(message(['--daemon=d.json'])).toBe(
+      `--daemon takes its file as the next argument: ${usage}`,
+    );
+    // Not when --daemon is the value an option is missing, or a word of the prompt.
+    expect(message(['--session', '--daemon'])).toStartWith('--session needs a value');
+    expect(parseCli(['--', '--daemon'], {}, '/tmp').prompt).toBe('--daemon');
+    expect(parseCli(['explain the --daemon flag'], {}, '/tmp').prompt).toBe(
+      'explain the --daemon flag',
+    );
+  });
+});

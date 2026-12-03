@@ -1,0 +1,704 @@
+import { afterAll, describe, expect, test } from 'bun:test';
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  daemonSecrets,
+  engagementChanged,
+  loadConfig,
+  mcpChanged,
+} from '../../src/daemon/config.ts';
+import { inertText } from '../../src/daemon/notifications.ts';
+import { sandboxHost } from '../../src/sandbox/bwrap.ts';
+import { sandboxTestsRun } from '../helpers/sandbox.ts';
+
+const CONFIG_MODULE = join(import.meta.dir, '../../src/daemon/config.ts');
+
+const base = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-daemon-config-')));
+afterAll(() => rmSync(base, { recursive: true, force: true }));
+let made = 0;
+
+// A directory with a project and a configuration file beside it, outside the project.
+const setUp = (config: unknown, raw?: string) => {
+  made += 1;
+  const dir = join(base, `case-${made}`);
+  const project = join(dir, 'project');
+  mkdirSync(project, { recursive: true });
+  const path = join(dir, 'daemon.json');
+  writeFileSync(path, raw ?? JSON.stringify(config), { mode: 0o600 });
+  return { dir, project, path };
+};
+
+const rule = (extra: Record<string, unknown> = {}) => ({
+  id: 'ssh-alerts',
+  source: 'wazuh',
+  preset: 'monitor',
+  cwd: './project',
+  model: 'ollama/qwen3-coder',
+  objective: 'Classify the alerts in the input.',
+  maxTokens: 100_000,
+  ...extra,
+});
+
+const valid = (rules: unknown[] = [rule()], extra: Record<string, unknown> = {}) => ({
+  budget: { sessionsPerHour: 30, tokensPerHour: 2_000_000 },
+  rules,
+  ...extra,
+});
+
+const refusal = async (config: unknown, raw?: string): Promise<string> => {
+  const { path } = setUp(config, raw);
+  const loaded = await loadConfig(path);
+  return loaded.ok ? 'accepted' : loaded.error.slice(loaded.error.indexOf(': ') + 2);
+};
+
+// The daemon runs on Linux only: its configuration is checked against what a sandbox would
+// expose, which reads the mount table.
+describe.if(process.platform === 'linux')('loadConfig', () => {
+  test('reads a configuration, with the defaults of what it leaves out', async () => {
+    const { path, project } = setUp(valid([rule()], { output: './results.jsonl' }));
+    const loaded = await loadConfig(path);
+    expect(loaded.ok).toBe(true);
+    if (!loaded.ok) return;
+    expect(loaded.value).toMatchObject({
+      path,
+      concurrency: 1,
+      queue: 256,
+      output: join(path, '..', 'results.jsonl'),
+    });
+    expect(loaded.value.rules[0]).toEqual({
+      id: 'ssh-alerts',
+      source: 'wazuh',
+      preset: 'monitor',
+      cwd: project,
+      model: 'ollama/qwen3-coder',
+      objective: 'Classify the alerts in the input.',
+      batch: { events: 1, seconds: 60, bytes: 65_536 },
+      dedupSeconds: 0,
+      timeoutMs: 1_800_000,
+      maxTokens: 100_000,
+      vm: false,
+    });
+  });
+
+  test('refuses what it does not know or cannot use, naming the item', async () => {
+    const cases: [unknown, string][] = [
+      [{ rules: [rule()] }, 'budget: is required'],
+      [valid([]), 'rules: must list 1 to 100 rules'],
+      [
+        valid([rule({ preset: 'auditor' })]),
+        'rules[0].preset: must be monitor, defensive or offensive',
+      ],
+      [
+        valid([rule({ model: 'acme/model' })]),
+        'rules[0].model: must be <family>/<model>, of a known family',
+      ],
+      [valid([rule({ effort: 'extreme' })]), 'rules[0].effort: must be one of'],
+      [valid([rule({ objective: ' ' })]), 'rules[0].objective: must be a non-empty text'],
+      [valid([rule({ objective: 'ok\u001b[2J' })]), 'rules[0].objective: must not hold control'],
+      [
+        valid([rule({ batch: { seconds: 0 } })]),
+        'rules[0].batch.seconds: must be an integer from 1 to 3600',
+      ],
+      [valid([rule({ timeout: 'soon' })]), 'rules[0].timeout: must be a duration'],
+      [
+        valid([rule({ maxTokens: 3_000_000 })]),
+        'rules[0].maxTokens: is more than budget.tokensPerHour',
+      ],
+      [valid([rule({ source: 'Wazuh' })]), 'rules[0].source: must be 1 to 64 lower-case'],
+      [valid([rule(), rule()]), 'rules[1].id: repeats ssh-alerts'],
+      [
+        valid([rule({ engagement: './e.json' })]),
+        'rules[0].engagement: is given only with the offensive preset',
+      ],
+      [valid([rule({ preset: 'offensive' })]), 'rules[0].environment: must be "lab"'],
+      [
+        valid([rule({ preset: 'offensive', environment: 'lab' })]),
+        'rules[0].engagement: is required by the offensive preset',
+      ],
+      [valid([rule({ cwd: './missing' })]), 'rules[0].cwd: cannot be resolved'],
+      [
+        valid([rule()], { output: './project/results.jsonl' }),
+        'rules[0].cwd: the directory its sandbox exposes',
+      ],
+      [valid([rule()], { output: '/usr/results.jsonl' }), 'output: is under /usr'],
+    ];
+    for (const [config, expected] of cases) {
+      expect(await refusal(config)).toContain(expected);
+    }
+    expect(
+      await refusal(null, '{"budget":{"sessionsPerHour":1,"sessionsPerHour":2},"rules":[]}'),
+    ).toContain('the field "sessionsPerHour" appears twice in one object');
+  });
+
+  test('takes an offensive rule only with an engagement that has a window', async () => {
+    const { dir, path } = setUp(null, '{}');
+    writeFileSync(join(dir, 'open.json'), JSON.stringify({ scope: {} }), { mode: 0o600 });
+    writeFileSync(
+      join(dir, 'bounded.json'),
+      JSON.stringify({
+        scope: {},
+        window: { from: '2026-01-01T00:00:00Z', until: '2026-01-02T00:00:00Z' },
+      }),
+      { mode: 0o600 },
+    );
+    const offensive = (engagement: string) =>
+      valid([rule({ preset: 'offensive', environment: 'lab', engagement })]);
+    writeFileSync(path, JSON.stringify(offensive('./open.json')), { mode: 0o600 });
+    const open = await loadConfig(path);
+    expect(open.ok ? 'accepted' : open.error).toContain('must have a window');
+    writeFileSync(path, JSON.stringify(offensive('./bounded.json')), { mode: 0o600 });
+    const bounded = await loadConfig(path);
+    expect(bounded.ok && bounded.value.rules[0]?.engagement?.until.toISOString()).toBe(
+      '2026-01-02T00:00:00.000Z',
+    );
+    // A session runs only with the engagement as it was validated.
+    const lab = bounded.ok ? bounded.value.rules[0] : undefined;
+    if (lab === undefined) throw new Error('no rule');
+    expect(await engagementChanged(lab)).toBeNull();
+    writeFileSync(
+      join(dir, 'bounded.json'),
+      JSON.stringify({
+        scope: {},
+        window: { from: '2026-01-01T00:00:00Z', until: '2027-01-02T00:00:00Z' },
+      }),
+    );
+    expect(await engagementChanged(lab)).toContain('changed since the daemon read it');
+  });
+
+  // An unattended offensive task goes where its engagement says: the file is held as the MCP file
+  // is, when the configuration is read and before each session.
+  test('refuses an engagement file another user could have written, or reached by a link', async () => {
+    const { dir, path } = setUp(null, '{}');
+    const engagement = join(dir, 'lab.json');
+    const window = { from: '2026-01-01T00:00:00Z', until: '2026-01-02T00:00:00Z' };
+    writeFileSync(engagement, JSON.stringify({ scope: {}, window }), { mode: 0o600 });
+    const lab = (file: string) =>
+      valid([rule({ preset: 'offensive', environment: 'lab', engagement: file })]);
+    writeFileSync(path, JSON.stringify(lab('./lab.json')), { mode: 0o600 });
+    const loaded = await loadConfig(path);
+    if (!loaded.ok) throw new Error(loaded.error);
+    const rule0 = loaded.value.rules[0];
+    if (rule0 === undefined) throw new Error('no rule');
+    chmodSync(engagement, 0o620);
+    const writable = await loadConfig(path);
+    expect(writable.ok ? 'accepted' : writable.error).toContain(
+      `rules[0].engagement: the engagement file ${engagement} can be written by its group or by others`,
+    );
+    expect(await engagementChanged(rule0)).toBe(
+      `the engagement file ${engagement} can be written by its group or by others`,
+    );
+    chmodSync(engagement, 0o600);
+    linkSync(engagement, join(dir, 'second.json'));
+    expect(await engagementChanged(rule0)).toBe(
+      `the engagement file ${engagement} has more than one link`,
+    );
+    rmSync(join(dir, 'second.json'));
+    symlinkSync(engagement, join(dir, 'linked.json'));
+    writeFileSync(path, JSON.stringify(lab('./linked.json')), { mode: 0o600 });
+    const linked = await loadConfig(path);
+    expect(linked.ok ? 'accepted' : linked.error).toContain('cannot read the engagement file');
+  });
+
+  test("refuses an offensive rule whose evidence another rule's sandbox would show", async () => {
+    const { dir, path } = setUp(null, '{}');
+    writeFileSync(
+      join(dir, 'lab.json'),
+      JSON.stringify({
+        scope: {},
+        window: { from: '2026-01-01T00:00:00Z', until: '2026-01-02T00:00:00Z' },
+        evidence: { dir: './project/evidence' },
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      path,
+      JSON.stringify(
+        valid([
+          rule({ id: 'lab', preset: 'offensive', environment: 'lab', engagement: './lab.json' }),
+          rule({ id: 'mon', cwd: './project' }),
+        ]),
+      ),
+      { mode: 0o600 },
+    );
+    const loaded = await loadConfig(path);
+    expect(loaded.ok ? 'accepted' : loaded.error).toContain(
+      'holds the evidence directory of the rule lab',
+    );
+  });
+
+  test('refuses, as a run would, a records file its group or others can read', async () => {
+    const { dir, path } = setUp(valid([rule()], { output: './records.jsonl' }));
+    writeFileSync(join(dir, 'records.jsonl'), '', { mode: 0o644 });
+    chmodSync(join(dir, 'records.jsonl'), 0o644);
+    const loaded = await loadConfig(path);
+    expect(loaded.ok ? 'accepted' : loaded.error).toContain(
+      'can be read or written by its group or by others',
+    );
+  });
+
+  test('refuses a configuration file others can change, a link to one, or one with two names', async () => {
+    const writable = setUp(valid());
+    chmodSync(writable.path, 0o620);
+    expect((await loadConfig(writable.path)).ok).toBe(false);
+    const target = setUp(valid());
+    const linked = join(target.dir, 'link.json');
+    symlinkSync(target.path, linked);
+    expect((await loadConfig(linked)).ok).toBe(false);
+    const named = setUp(valid());
+    linkSync(named.path, join(named.dir, 'second.json'));
+    const twice = await loadConfig(named.path);
+    expect(twice.ok ? 'accepted' : twice.error).toContain('has more than one link');
+  });
+
+  // The configuration read in a mount namespace of its own, with `mounts` made in it: what loading
+  // it says.
+  const loadWithMounts = (path: string, mounts: string[]): string => {
+    const bwrap = sandboxHost();
+    if (typeof bwrap === 'string') throw new Error(bwrap);
+    const read = Bun.spawnSync(
+      [
+        bwrap.bwrap,
+        '--unshare-user',
+        '--dev-bind',
+        '/',
+        '/',
+        ...mounts,
+        process.execPath,
+        '-e',
+        `const { loadConfig } = await import(${JSON.stringify(CONFIG_MODULE)});
+         const loaded = await loadConfig(process.env.CONFIG_PATH);
+         console.log(loaded.ok ? 'accepted' : loaded.error);`,
+      ],
+      { env: { ...process.env, CONFIG_PATH: path }, stderr: 'pipe' },
+    );
+    expect(read.stderr.toString()).toBe('');
+    return read.stdout.toString();
+  };
+
+  // A tmpfs mounted below the project: no directory a sandbox may expose has a mount below it on
+  // every system.
+  test.if(sandboxTestsRun)(
+    'refuses a working directory whose exposed directory has a mount point below it',
+    () => {
+      const { project, path } = setUp(valid());
+      const mounted = join(project, 'mounted');
+      mkdirSync(mounted);
+      expect(loadWithMounts(path, ['--tmpfs', mounted])).toContain(
+        `the directory its sandbox exposes, ${project}, has a mount point below it, ${mounted}`,
+      );
+    },
+  );
+
+  // A bind mount shows the configuration's directory at a second path, which names alone do not
+  // tell from another directory.
+  test.if(sandboxTestsRun)(
+    "refuses a working directory that is the configuration's directory under another path",
+    () => {
+      const { dir, path } = setUp(null, '{}');
+      const alias = `${dir}-alias`;
+      mkdirSync(alias);
+      writeFileSync(path, JSON.stringify(valid([rule({ cwd: alias })])), { mode: 0o600 });
+      expect(loadWithMounts(path, ['--bind', dir, alias])).toContain(
+        `rules[0].cwd: the directory its sandbox exposes, ${alias}, holds the configuration`,
+      );
+    },
+  );
+
+  test('checks the directory its sandbox exposes, the repository around the working directory', async () => {
+    // The rule works in src/ of a repository whose root holds the configuration and the records:
+    // the sandbox shows the whole repository.
+    const { dir, path } = setUp(null, '{}');
+    mkdirSync(join(dir, '.git'));
+    mkdirSync(join(dir, 'src'));
+    writeFileSync(path, JSON.stringify(valid([rule({ cwd: './src' })])), { mode: 0o600 });
+    const loaded = await loadConfig(path);
+    expect(loaded.ok ? 'accepted' : loaded.error).toContain(
+      `rules[0].cwd: the directory its sandbox exposes, ${dir}, holds the configuration`,
+    );
+  });
+
+  test('refuses a configuration inside the working directory of a rule', async () => {
+    const { project } = setUp(valid());
+    const inside = join(project, 'daemon.json');
+    writeFileSync(inside, JSON.stringify(valid([rule({ cwd: '.' })])), { mode: 0o600 });
+    const loaded = await loadConfig(inside);
+    expect(loaded.ok ? 'accepted' : loaded.error).toContain('holds the configuration');
+  });
+});
+
+describe.if(process.platform === 'linux')('loadConfig notifications', () => {
+  const env = {
+    SIEM_HMAC: 'k'.repeat(32),
+    NTFY_TOKEN: 'tk_phone_token',
+    TELEGRAM_BOT_TOKEN: '123456:telegram-bot-token',
+  };
+  const channels = [
+    { id: 'siem', type: 'webhook', url: 'https://siem.example/in', secretEnv: 'SIEM_HMAC' },
+    { id: 'phone', type: 'ntfy', url: 'https://ntfy.example/base/sec', tokenEnv: 'NTFY_TOKEN' },
+    { id: 'tg', type: 'telegram', tokenEnv: 'TELEGRAM_BOT_TOKEN', chat: '-100123' },
+  ];
+  const routes = [
+    { events: ['finding'], minSeverity: 'high', channels: ['siem', 'phone', 'tg'] },
+  ] as const;
+  const load = async (
+    notifications: unknown,
+    rules: unknown[] = [rule()],
+    given: Record<string, string> = env,
+  ) => loadConfig(setUp(valid(rules, { notifications })).path, given);
+  const refused = async (notifications: unknown, given: Record<string, string> = env) => {
+    const loaded = await load(notifications, [rule()], given);
+    return loaded.ok ? 'accepted' : loaded.error.slice(loaded.error.indexOf(': ') + 2);
+  };
+
+  test('reads channels and routes, with the credentials their variables hold', async () => {
+    const loaded = await load({ channels, routes }, [rule({ maxSeverity: 'medium' })]);
+    expect(loaded.ok ? 'accepted' : loaded.error).toBe('accepted');
+    if (!loaded.ok) return;
+    expect(loaded.value.rules[0]?.maxSeverity).toBe('medium');
+    expect(loaded.value.notifications).toEqual({
+      channels: [
+        {
+          id: 'siem',
+          type: 'webhook',
+          url: 'https://siem.example/in',
+          secret: env.SIEM_HMAC,
+          perMinute: 10,
+        },
+        // The topic is posted in the body, to the server.
+        {
+          id: 'phone',
+          type: 'ntfy',
+          url: 'https://ntfy.example/base/',
+          topic: 'sec',
+          secret: env.NTFY_TOKEN,
+          perMinute: 10,
+        },
+        {
+          id: 'tg',
+          type: 'telegram',
+          url: 'https://api.telegram.org/',
+          secret: env.TELEGRAM_BOT_TOKEN,
+          chat: '-100123',
+          perMinute: 10,
+        },
+      ],
+      routes: [{ events: ['finding'], minSeverity: 'high', channels: ['siem', 'phone', 'tg'] }],
+    });
+  });
+
+  test('refuses a channel it cannot reach safely or without its credential, naming the item', async () => {
+    const cases: [unknown, string][] = [
+      [
+        [{ ...channels[0], url: 'http://siem.example/in' }],
+        'notifications.channels[0].url: must be an https:// URL, or an http:// one of this host',
+      ],
+      [
+        [{ ...channels[0], url: 'https://user:pass@siem.example/in' }],
+        'notifications.channels[0].url: must not hold a user or a password',
+      ],
+      [
+        [{ ...channels[0], secretEnv: undefined }],
+        'notifications.channels[0].secretEnv: is required',
+      ],
+      [
+        [{ ...channels[0], secretEnv: 'UNSET_VARIABLE' }],
+        'notifications.channels[0].secretEnv: the variable UNSET_VARIABLE is not set',
+      ],
+      [
+        [{ ...channels[0], secretEnv: 'NTFY_TOKEN' }],
+        'notifications.channels[0].secretEnv: must name a key of at least 16 characters',
+      ],
+      // A variable the daemon gives its tasks would take the credential to them.
+      [
+        [{ ...channels[1], tokenEnv: 'NULLRIVET_OLLAMA_TOKEN' }],
+        'notifications.channels[0].tokenEnv: names NULLRIVET_OLLAMA_TOKEN, which the daemon gives its tasks',
+      ],
+      [[{ ...channels[1], tokenEnv: 'ANTHROPIC_API_KEY' }], 'which the daemon gives its tasks'],
+      [
+        [{ ...channels[1], url: 'https://ntfy.example/' }],
+        'notifications.channels[0].url: must end with its topic',
+      ],
+      [
+        [{ ...channels[1], chat: '-1' }],
+        'notifications.channels[0].chat: is not a field of a ntfy channel',
+      ],
+      [[{ ...channels[2], chat: 'everyone' }], 'notifications.channels[0].chat: must be a chat id'],
+      [
+        [{ ...channels[2], tokenEnv: 'NTFY_TOKEN' }],
+        'notifications.channels[0].tokenEnv: must name a bot token',
+      ],
+      [
+        [{ ...channels[2], type: 'slack' }],
+        'notifications.channels[0].type: must be webhook, ntfy or telegram',
+      ],
+      [[channels[0], channels[0]], 'notifications.channels[1].id: repeats siem'],
+      [
+        [{ ...channels[0], modelText: 'no' }],
+        'notifications.channels[0].modelText: must be true or false',
+      ],
+    ];
+    for (const [given, expected] of cases) {
+      const routed = { channels: given, routes: [{ events: ['finding'], channels: ['siem'] }] };
+      expect(await refused(routed)).toContain(expected);
+    }
+    // The value of a variable is never part of an error.
+    const short = await refused(
+      { channels: [{ ...channels[0], secretEnv: 'NTFY_TOKEN' }], routes },
+      env,
+    );
+    expect(short).not.toContain(env.NTFY_TOKEN);
+  });
+
+  test('takes HTTP to this host, for a receiver beside the daemon', async () => {
+    const local = [{ ...channels[0], url: 'http://127.0.0.1:8080/in' }];
+    expect(
+      await refused({ channels: local, routes: [{ events: ['finding'], channels: ['siem'] }] }),
+    ).toBe('accepted');
+  });
+
+  test('refuses an HTTP channel of this host a proxy would take, unless NO_PROXY names it', async () => {
+    const local = {
+      channels: [{ ...channels[0], url: 'http://127.0.0.1:8080/in' }],
+      routes: [{ events: ['finding'], channels: ['siem'] }],
+    };
+    const proxied = { ...env, HTTP_PROXY: 'http://proxy.example:3128' };
+    expect(await refused(local, proxied)).toContain(
+      'notifications.channels[0].url: goes through the proxy of HTTP_PROXY in clear; add 127.0.0.1 to NO_PROXY',
+    );
+    expect(await refused(local, { ...proxied, NO_PROXY: 'localhost, 127.0.0.1' })).toBe('accepted');
+    expect(await refused(local, { ...env, ALL_PROXY: 'http://proxy.example:3128' })).toContain(
+      'goes through the proxy of ALL_PROXY in clear',
+    );
+    // HTTPS goes through the proxy as a tunnel, its content unread.
+    expect(await refused({ channels, routes }, proxied)).toBe('accepted');
+  });
+
+  test('refuses a route to a channel it does not have, or of a failed notification', async () => {
+    expect(
+      await refused({ channels, routes: [{ events: ['finding'], channels: ['pager'] }] }),
+    ).toContain('notifications.routes[0].channels[0]: must be the id of a channel');
+    expect(
+      await refused({ channels, routes: [{ events: ['notification.failed'], channels: ['tg'] }] }),
+    ).toContain('notifications.routes[0].events[0]: is never routed');
+    expect(
+      await refused({
+        channels,
+        routes: [{ events: ['finding'], minSeverity: 'urgent', channels: ['tg'] }],
+      }),
+    ).toContain(
+      'notifications.routes[0].minSeverity: must be one of info, low, medium, high, critical',
+    );
+    expect(await refused({ channels, routes: [] })).toContain(
+      'notifications.routes: must list 1 to 64 routes',
+    );
+  });
+});
+
+describe.if(process.platform === 'linux')('loadConfig inputs', () => {
+  test('reads a socket and a periodic rule', async () => {
+    const { dir, path } = setUp(null, '{}');
+    writeFileSync(
+      path,
+      JSON.stringify(
+        valid([rule(), rule({ id: 'recheck', source: undefined, every: '24h' })], {
+          socket: './run/daemon.sock',
+        }),
+      ),
+      { mode: 0o600 },
+    );
+    const loaded = await loadConfig(path);
+    expect(loaded.ok ? 'accepted' : loaded.error).toBe('accepted');
+    if (!loaded.ok) return;
+    expect(loaded.value.socket).toBe(join(dir, 'run', 'daemon.sock'));
+    expect(loaded.value.rules[1]).toMatchObject({ id: 'recheck', everyMs: 86_400_000 });
+    expect(loaded.value.rules[1]?.source).toBeUndefined();
+  });
+
+  test('refuses a rule with both or neither of source and every, or with what only a source takes', async () => {
+    const cases: [unknown, string][] = [
+      [valid([rule({ every: '1h' })]), 'rules[0]: must have either a source'],
+      [valid([rule({ source: undefined })]), 'rules[0]: must have either a source'],
+      [
+        valid([rule({ source: undefined, every: '1h', batch: { events: 2 } })]),
+        'rules[0].batch: is given only with a source',
+      ],
+      [valid([rule({ source: undefined, every: '30s' })]), 'rules[0].every: must be at least 1m'],
+      [valid([rule({ source: undefined, every: 'daily' })]), 'rules[0].every: must be a duration'],
+      [valid([rule({ agentsMd: 'yes' })]), 'rules[0].agentsMd: must be true or false'],
+      // An empty duration is no duration: the default is had by leaving the field out.
+      [valid([rule({ timeout: '' })]), 'rules[0].timeout: must be a duration'],
+    ];
+    for (const [config, expected] of cases) expect(await refusal(config)).toContain(expected);
+  });
+
+  test('refuses a socket a sandbox would show, in a directory others can enter, or with too long a path', async () => {
+    // In the rule's project, a task could give the daemon events.
+    const inProject = setUp(valid([rule()], { socket: './project/daemon.sock' }));
+    chmodSync(inProject.project, 0o700);
+    const exposed = await loadConfig(inProject.path);
+    expect(exposed.ok ? 'accepted' : exposed.error).toContain("holds the socket's directory");
+    const { dir, path } = setUp(valid([rule()], { socket: './shared/daemon.sock' }));
+    mkdirSync(join(dir, 'shared'), { mode: 0o755 });
+    chmodSync(join(dir, 'shared'), 0o755);
+    const shared = await loadConfig(path);
+    expect(shared.ok ? 'accepted' : shared.error).toContain("socket: the socket's directory");
+    expect(shared.ok ? '' : shared.error).toContain('give it mode 0700');
+    expect(await refusal(valid([rule()], { socket: `/tmp/${'s'.repeat(120)}.sock` }))).toContain(
+      'socket: must be at most 107 bytes',
+    );
+    // The socket is made at a longer name of its directory first.
+    expect(await refusal(valid([rule()], { socket: `/tmp/${'d'.repeat(95)}/s` }))).toContain(
+      'in a directory of at most 94',
+    );
+  });
+});
+
+describe.if(process.platform === 'linux')('loadConfig MCP', () => {
+  const env = { RECORDS_TOKEN: 'records-token-1', NTFY_TOKEN: 'tk_phone_token' };
+  const records = {
+    url: 'https://records.example.com/mcp',
+    tokenEnv: 'RECORDS_TOKEN',
+    sandboxes: ['inspect'],
+    tools: { lookup: { effect: 'read', sha256: 'a'.repeat(64) } },
+  };
+  // A configuration whose rule names an MCP file beside it, or `where` in its directory.
+  const withMcp = (
+    servers: Record<string, unknown> = { records },
+    extra: Record<string, unknown> = {},
+    where = 'mcp.json',
+  ) => {
+    const made = setUp(valid([rule({ mcp: { file: `./${where}`, ...extra } })]));
+    const file = join(made.dir, where);
+    writeFileSync(file, JSON.stringify({ servers }), { mode: 0o600 });
+    return { ...made, file };
+  };
+  const refused = async (made: { path: string }) => {
+    const loaded = await loadConfig(made.path, env);
+    return loaded.ok ? 'accepted' : loaded.error.slice(loaded.error.indexOf(': ') + 2);
+  };
+
+  test('reads the file of a rule, the credentials it names and the calls a session may make', async () => {
+    const made = withMcp();
+    const loaded = await loadConfig(made.path, env);
+    if (!loaded.ok) throw new Error(loaded.error);
+    expect(loaded.value.rules[0]?.mcp).toEqual({
+      path: made.file,
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      variables: ['RECORDS_TOKEN'],
+      maxCalls: 50,
+    });
+    const limited = await loadConfig(withMcp({ records }, { maxCalls: 5 }).path, env);
+    expect(limited.ok && limited.value.rules[0]?.mcp?.maxCalls).toBe(5);
+  });
+
+  test('refuses a file the preset cannot take or the daemon would not read, naming the item', async () => {
+    const offensive = setUp(valid([rule({ preset: 'offensive', mcp: { file: './mcp.json' } })]));
+    expect(await refused(offensive)).toStartWith(
+      "rules[0].mcp: is refused with the offensive preset: its engagement limits the sandbox's network",
+    );
+    expect(await refused(withMcp({ records: { ...records, sandboxes: undefined } }))).toContain(
+      'rules[0].mcp.file: servers.records: is not opted in to the inspect sandbox',
+    );
+    expect(
+      await refused(withMcp({ local: { command: [process.execPath], tools: records.tools } })),
+    ).toContain('rules[0].mcp.file: servers.local: a stdio server runs on this machine');
+    expect(await refused(withMcp({ records }, { maxCalls: 0 }))).toBe(
+      'rules[0].mcp.maxCalls: must be an integer from 1 to 10000',
+    );
+    expect(await refused(withMcp({ records }, { calls: 5 }))).toBe(
+      'rules[0].mcp: unknown field "calls"',
+    );
+    const linked = withMcp();
+    linkSync(linked.file, join(linked.dir, 'second-name.json'));
+    expect(await refused(linked)).toContain('rules[0].mcp.file: the MCP file');
+    expect(await refused(linked)).toContain('has more than one link');
+  });
+
+  test('takes an hourly budget of MCP calls, which must hold a session of each rule', async () => {
+    const budgeted = (calls: number, maxCalls: number | null = 20) => {
+      const made = setUp({
+        ...valid([
+          rule({ mcp: { file: './mcp.json', ...(maxCalls === null ? {} : { maxCalls }) } }),
+        ]),
+        budget: { sessionsPerHour: 30, tokensPerHour: 2_000_000, mcpCallsPerHour: calls },
+      });
+      writeFileSync(join(made.dir, 'mcp.json'), JSON.stringify({ servers: { records } }), {
+        mode: 0o600,
+      });
+      return made;
+    };
+    const loaded = await loadConfig(budgeted(100).path, env);
+    expect(loaded.ok && loaded.value.budget.mcpCallsPerHour).toBe(100);
+    expect(await refused(budgeted(10))).toBe(
+      'rules[0].mcp.maxCalls: is more than budget.mcpCallsPerHour, which could never hold a session',
+    );
+    // A rule that leaves maxCalls out is given no more than the budget holds.
+    const defaulted = await loadConfig(budgeted(10, null).path, env);
+    expect(defaulted.ok && defaulted.value.rules[0]?.mcp?.maxCalls).toBe(10);
+  });
+
+  test("refuses a file the rule's sandbox would show", async () => {
+    const inside = withMcp({ records }, {}, 'project/mcp.json');
+    expect(await refused(inside)).toContain('holds the MCP file of the rule ssh-alerts');
+  });
+
+  test('refuses a channel credential that a rule gives its tasks', async () => {
+    const made = setUp(
+      valid([rule({ mcp: { file: './mcp.json' } })], {
+        notifications: {
+          channels: [
+            {
+              id: 'phone',
+              type: 'ntfy',
+              url: 'https://ntfy.example/sec',
+              tokenEnv: 'RECORDS_TOKEN',
+            },
+          ],
+          routes: [{ events: ['finding'], channels: ['phone'] }],
+        },
+      }),
+    );
+    writeFileSync(join(made.dir, 'mcp.json'), JSON.stringify({ servers: { records } }), {
+      mode: 0o600,
+    });
+    expect(await refused(made)).toBe(
+      'notifications.channels[0].tokenEnv: names RECORDS_TOKEN, which the MCP file of a rule gives its tasks; name a variable of its own',
+    );
+  });
+
+  test('counts the credentials of the file among the secrets kept out of notifications', async () => {
+    const loaded = await loadConfig(withMcp().path, env);
+    if (!loaded.ok) throw new Error(loaded.error);
+    const secrets = daemonSecrets(loaded.value, env);
+    expect(secrets).toContainEqual({
+      value: 'records-token-1',
+      what: 'credential of the MCP file of the rule ssh-alerts',
+    });
+    expect(inertText('Token records-token-1 found in config.yml', secrets)).not.toContain(
+      'records-token-1',
+    );
+  });
+
+  test('tells a file changed since it was read', async () => {
+    const made = withMcp();
+    const loaded = await loadConfig(made.path, env);
+    if (!loaded.ok) throw new Error(loaded.error);
+    const [read] = loaded.value.rules;
+    if (read === undefined) throw new Error('no rule');
+    expect(await mcpChanged(read, env)).toBeNull();
+    writeFileSync(made.file, JSON.stringify({ servers: { records, other: records } }));
+    expect(await mcpChanged(read, env)).toBe(
+      `the MCP file ${made.file} changed since the daemon read it; restart the daemon to take the new one`,
+    );
+  });
+});

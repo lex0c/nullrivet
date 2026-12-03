@@ -2,22 +2,30 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import {
   closeSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   unlinkSync,
+  utimesSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
+import { processStart } from '../../src/processes.ts';
 import {
   describeSavedOutput,
+  MAX_OUTPUT_PARTS,
+  maxOutputParts,
   type OutputFileSystem,
   OutputFiles,
   type OutputFilesOptions,
   type OutputSpool,
+  removeLeftDirectories,
   type SavedOutput,
 } from '../../src/tools/output-files.ts';
 import { readParts } from '../helpers/saved-output.ts';
@@ -63,6 +71,35 @@ const save = (files: OutputFiles, input: Buffer, threshold = 0): SavedOutput => 
 
 const lines = (count: number): string =>
   Array.from({ length: count }, (_, i) => `line ${i} ${'x'.repeat(i % 37)}`).join('\n');
+
+describe('the number of parts', () => {
+  // The worst cases, at a small scale: a part ends early when the next line does not fit in it.
+  test('stays within maxOutputParts however lines fall across parts', () => {
+    const partBytes = 1_000;
+    const limit = 6_400;
+    const line = (n: number) => Buffer.concat([Buffer.alloc(n - 1, 120), Buffer.from('\n')]);
+    const patterns: Buffer[][] = [
+      Array.from({ length: 14 }, () => line(partBytes / 2 + 2)),
+      Array.from({ length: 11 }, () => line(600)),
+      Array.from({ length: 14 }, (_, i) => (i % 2 === 1 ? line(partBytes) : Buffer.from('a\n'))),
+      Array.from({ length: 14 }, (_, i) =>
+        i % 2 === 1 ? Buffer.alloc(partBytes - 10, 121) : Buffer.from('a\n'),
+      ),
+    ];
+    const most = maxOutputParts(limit, partBytes);
+    const { files } = store({ partBytes, outputLimitBytes: limit, lineBufferBytes: 64 });
+    const counts = patterns.map((chunks) => {
+      const spool = files.spool('job', 0);
+      spool.start();
+      for (const chunk of chunks) spool.push(chunk);
+      return spool.finish({ keep: true })?.parts.length ?? 0;
+    });
+    for (const count of counts) expect(count).toBeLessThanOrEqual(most);
+    // The bound is reached closely: one pattern takes more than twice the parts a full split would.
+    expect(Math.max(...counts)).toBeGreaterThan(2 * Math.ceil(limit / partBytes) - 1);
+    expect(MAX_OUTPUT_PARTS).toBe(15);
+  });
+});
 
 describe('output files', () => {
   test('an output under the threshold is not written unless the caller keeps it', () => {
@@ -357,5 +394,54 @@ describe('output files', () => {
     expect(describeSavedOutput({ ...base, parts: [], stopReason: 'disk full' }, 'stderr')).toBe(
       '[stderr not saved: disk full]',
     );
+  });
+});
+
+describe('directories left by a process that was killed', () => {
+  // The start time the directory is named by: where there is no /proc, 0, and the id alone decides.
+  const ownStart = processStart(process.pid) ?? '0';
+  // A process id that ran and is gone.
+  const gonePid = (): number => {
+    const child = Bun.spawnSync(['true']);
+    return child.pid;
+  };
+  const old = (path: string): void => {
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    utimesSync(path, hourAgo, hourAgo);
+  };
+
+  test('names its directory by its process, its id and its start time', () => {
+    const { files } = store();
+    expect(files.directory().split('/').at(-1)).toMatch(
+      new RegExp(`^nullrivet-${process.pid}-${ownStart}-[A-Za-z0-9]{6}$`),
+    );
+  });
+
+  test('removes the directory of a process that is gone, and nothing else', () => {
+    const root = temp.create('left');
+    const gone = join(root, `nullrivet-${gonePid()}-1234-AbCd12`);
+    const recent = join(root, `nullrivet-${gonePid()}-1234-XyZ789`);
+    const live = join(root, `nullrivet-${process.pid}-${ownStart}-Live00`);
+    // Made before directories were named by their process: whose it is cannot be told.
+    const legacy = join(root, 'nullrivet-Ab12Cd');
+    for (const path of [gone, recent, live, legacy]) mkdirSync(path);
+    writeFileSync(join(gone, '1-bash-stdout.001.txt'), 'what a command printed');
+    const link = join(root, `nullrivet-${gonePid()}-1234-Link00`);
+    symlinkSync(legacy, link);
+    const file = join(root, `nullrivet-${gonePid()}-1234-File00`);
+    writeFileSync(file, '');
+    for (const path of [gone, live, legacy, file]) old(path);
+    removeLeftDirectories(root);
+    expect(existsSync(gone)).toBe(false);
+    for (const path of [recent, live, legacy, link, file]) expect(existsSync(path)).toBe(true);
+  });
+
+  test('removes them as it makes its own', () => {
+    const { files, root } = store();
+    const gone = join(root, `nullrivet-${gonePid()}-1234-AbCd12`);
+    mkdirSync(gone);
+    old(gone);
+    files.directory();
+    expect(existsSync(gone)).toBe(false);
   });
 });

@@ -8,7 +8,14 @@ export const sortKeysDeep = (value: unknown): unknown => {
     const src = value as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(src).sort()) {
-      out[key] = sortKeysDeep(src[key]);
+      // Defined, not assigned: assigning "__proto__", a key JSON.parse keeps as its own, would set
+      // the copy's prototype and leave the key out of the text, and of any hash of it.
+      Object.defineProperty(out, key, {
+        value: sortKeysDeep(src[key]),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
   }

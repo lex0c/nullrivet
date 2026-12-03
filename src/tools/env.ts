@@ -1,6 +1,6 @@
 // Credentials used by the agent itself. Removing them from child process environments keeps a
 // command produced by prompt injection from reading and exfiltrating them.
-const AGENT_SECRET_ENV_KEYS = new Set([
+export const AGENT_SECRET_ENV_KEYS: ReadonlySet<string> = new Set([
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
   'OPENROUTER_API_KEY',
@@ -8,7 +8,19 @@ const AGENT_SECRET_ENV_KEYS = new Set([
   'GEMINI_API_KEY',
   'XAI_API_KEY',
   'OLLAMA_API_KEY',
+  // Never read by nullrivet, but a credential of the same account.
+  'ANTHROPIC_AUTH_TOKEN',
 ]);
+
+// Variables whose values are credentials the session gave its MCP servers, named when their file
+// is read. Removed from child environments like the keys above. The environment this process
+// started with stays out of a command's reach in /proc because the process is not dumpable, which
+// it sets at start on Linux.
+const sessionSecretKeys = new Set<string>();
+
+export const excludeFromChildEnv = (names: Iterable<string>): void => {
+  for (const name of names) sessionSecretKeys.add(name);
+};
 
 export const scrubAgentEnv = (
   base: Record<string, string | undefined>,
@@ -18,7 +30,8 @@ export const scrubAgentEnv = (
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined || excluded.has(key)) continue;
-    if (AGENT_SECRET_ENV_KEYS.has(key) || key.startsWith('NULLRIVET_')) continue;
+    if (AGENT_SECRET_ENV_KEYS.has(key) || sessionSecretKeys.has(key)) continue;
+    if (key.startsWith('NULLRIVET_')) continue;
     env[key] = value;
   }
   return env;

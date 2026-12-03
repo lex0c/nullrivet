@@ -8,24 +8,31 @@ file.
 ## Principles
 
 - **Ephemeral.** No state is written by nullrivet itself: no database, history, logs, caches or
-  configuration. The only persistent effects are the ones tools produce on purpose, and a session
-  file when the user names one. The complete output of reduced tool results is the one exception:
-  it is kept in private temporary files for the duration of the run and removed when it ends.
+  configuration. The only persistent effects are the ones tools produce on purpose, a session
+  file when the user names one, and the evidence log when an engagement file asks for one.
+  Temporary files are the exception. The complete output of reduced tool results, the reports of
+  subagents that had to be shortened and the logs of background jobs are kept in private temporary
+  files for the duration of the run and removed when it ends, or, when the process is killed, by a
+  later run. The writable layers of the `workspace` and `security` sandboxes live in
+  `$XDG_RUNTIME_DIR` while the sandbox runs.
 - **Provider-agnostic core.** The agent speaks one canonical message and stream format; adapters
   translate it to each provider's API.
 - **Events, not callbacks into the UI.** The core publishes `AgentEvent`s. The plain output, the
   NDJSON output and the interactive session are consumers of the same events.
-- **Policy enforced in code.** The execution mode is checked by the executor before every tool
+- **Policy enforced in code.** The execution mode is checked by the tool broker before every tool
   call, not only by choosing which tools the model sees.
-- **Not a sandbox.** The working directory is a starting point, not a boundary. Isolation, when
-  needed, comes from the operating system.
+- **Not a sandbox by default.** The working directory is a starting point, not a boundary.
+  Isolation, when needed, comes from the operating system: `--sandbox inspect`,
+  `--sandbox workspace` and `--sandbox security` run the tools in Bubblewrap
+  ([SANDBOX.md](SANDBOX.md)).
 
 ## Module map
 
 ```
 src/
-  main.ts                  process entry: signals, stdin, exit code
+  main.ts                  process entry: the CLI, the daemon, or the sandbox worker when started as one
   cli/
+    host-main.ts           the CLI process: signals, stdin, exit code
     args.ts                flags, environment variables, defaults
     run.ts                 resolve the model, create the agent, run one task or the session
     repl.ts                interactive session controller
@@ -34,6 +41,9 @@ src/
     session-file.ts        session files: loading, validation, atomic saves, attaching
     prompt-history.ts      prompts recalled with the arrow keys
     output.ts              plain and NDJSON event sinks for one-shot runs
+    exit-codes.ts          the process exit codes
+    workspace-changes.ts   a workspace task's changes at its end: read, shown, applied or discarded
+    workspace-session.ts   the interactive session's changes: preview, apply, discard, notes
     list-models.ts         the model catalog as a table, for --list-models
   agent/
     agent.ts               createAgent(): the public API of the core
@@ -42,7 +52,7 @@ src/
     conversation.ts        in-memory history and its invariants
     snapshot.ts            the conversation as data: snapshot format and its validation
     subagent.ts            the delegate tool and the registry of background subagents
-    tool-executor.ts       policy check, error containment, output sanitizing
+    tool-broker.ts         authorization, dispatch to a backend, error containment, sanitizing
     collect.ts             turns a provider stream into one collected step
     retry.ts               retries before the first streamed event
     abortable.ts           abort and stall handling for streams
@@ -68,8 +78,46 @@ src/
     file-walk.ts           directory listing shared by glob and grep
     process.ts             process groups, timeouts, bounded capture
     jobs.ts                background jobs: registry, events, and their three tools
+    report-finding.ts      report_finding: the findings of an unattended task
     output-files.ts        complete output of reduced results, saved in parts to temporary files
     args.ts, paths.ts, env.ts
+  sandbox/
+    start.ts               starts the session's sandbox, or says why it cannot
+    bwrap.ts               the profiles' launch: project root, mounts, overlay, environment
+    limits.ts              the resource limits: a systemd scope, checked, or RLIMIT_NPROC
+    security.ts            the security profile: start, window, refresh and end, one owner
+    engagement.ts          the engagement file: validation, resolution of its names, its scope
+    network/               the security profile's network: namespaces, ruleset, pasta, control
+    workspace.ts           the directories of sandboxes on the host: runtime directory, lock, sweep
+    session.ts             the backend of an interactive workspace session, restarted on apply
+    changeset/             the workspace's changes: reading the upper layer, classifying,
+                           checking, describing and applying them by descriptor
+    seccomp.ts             the seccomp program installed in the sandbox
+    worker.ts              the worker process: runs tools for the host over the protocol
+    worker-backend.ts      the host side: a tool backend that validates every worker message
+    job-projection.ts      the host's view of the jobs the worker runs, fed by its facts
+    worker-command.ts      how the worker is started, from source or from the binary
+    protocol.ts, lines.ts  the JSON lines protocol and its line framing
+  daemon/
+    daemon-main.ts         the daemon process: signals, stdin, drain, exit code
+    config.ts              the configuration: validation, presets, paths a sandbox must not see
+    events.ts              the input's events, a rule's batches and its deduplication
+    budget.ts              the hourly budget of sessions and tokens
+    session.ts             one session: the task's process, its NDJSON, its deadline and record
+    task-env.ts            the variables a task's environment is given
+    supervisor.ts          routing, the queue, the budget, engagement windows and stopping
+    output.ts              the records, on stdout and in a file
+    socket.ts              the Unix socket events are read on, its directory and its lock
+    notifications.ts       the notifications a record makes, and their plain text
+    channels.ts            one attempt to send to a webhook, an ntfy topic or a Telegram chat
+    notifier.ts            routes, repeats, each channel's limit, queue and attempts
+  mcp/
+    config.ts              the MCP file: validation, credentials read from the environment
+    client.ts              JSON-RPC messages, the transport contract, handshake, listing, calls
+    stdio.ts, http.ts      the stdio and Streamable HTTP transports
+    sse.ts                 the lines of a stream of server-sent events
+    tools.ts               an allowed tool as a Tool: definition hash, limits, results, errors
+    start.ts               starts every server or none, checks the approvals; --list-mcp-tools
   instructions/
     agents-loader.ts       AGENTS.md discovery and rendering
   context/
@@ -116,7 +164,45 @@ The turn ends with one of four reasons, reported in the `agent:end` event:
 | `done` | The model answered without tool calls. |
 | `aborted` | The user interrupted the turn. |
 | `error` | A provider failure or a stream error that cannot be corrected by the model. |
-| `budget` | The step limit, the time limit, the output token limit, or the context window was reached. A time limit stops the task like an interrupt (running commands are terminated) before ending it here. |
+| `budget` | The step limit, the time limit, the token limit, the output token limit, or the context window was reached. A time limit stops the task like an interrupt (running commands are terminated) before ending it here. |
+
+### Token limit
+
+`--max-tokens` bounds what a task spends, and each subagent apart. The turn counts every usage
+event it emits, of its own requests and of its summaries, and nothing else, so what the limit holds
+is what a reader of the events adds up: prompt, cache read and written, and answer, requests that
+failed part-way included. A request the provider answered without reporting its usage is counted
+at its estimated prompt and its whole output limit, in an event marked `estimated`. A response cut
+before its end, after the provider reported part of its usage, is counted at what was reported and,
+in an event marked `estimated`, the rest of its output limit: a provider can report the output only
+at the end. A summary request cut the same way is counted the same way. One that failed before the provider began to answer, on an HTTP error or a refused
+connection, is not counted. The
+limit is a budget held on estimates and reports: a request can be counted above the estimate that
+let it start. Before each request:
+
+- The request is made when its estimated cost (the prompt's estimate and its answer's room) leaves
+  room for a last request after it: the prompt it leaves, which grows by its answer, and a report
+  of 4,096 tokens at most. Its answer gets the most that leaves that room, up to the output limit,
+  and never less than 8,192 tokens (or the output limit, when it is smaller): reserving the whole
+  output limit twice would let a limit below twice that size allow no step that works, while
+  models that reason need part of the answer's room before they answer. An answer cut at the room
+  the token limit gave it ends the turn at the token limit. The tool results of the step are not
+  known yet; the next request's check counts them.
+- When that room falls below the floor, it becomes the last step, as at the step limit: it gets the final step note and, in an
+  unattended task, only `report_finding`, whose prompt, with fewer tools, is the one measured. Its
+  answer takes what remains, up to the output limit,
+  since a model that reasons spends part of it before the report; an answer cut there ends the
+  turn at the token limit, not at the output limit.
+- When not even that fits, no request is made: the turn ends with `budget` and the limit `tokens`.
+
+The answer of a last step set by another limit is also held to what remains. A summary request is
+made only while it leaves room for a last request on the conversation it is planned to leave (the
+kept tail, the summary and what a request sends besides); otherwise it falls back to what the code
+keeps, without a request, and the summary of the chunks already made is kept. The estimate after a
+response starts from the prompt the provider reported for it, so a request the provider counted
+large is followed by one counted at least as large; a prompt with fewer tools is measured apart.
+A provider that reports no usage, as some compatible endpoints do, is told to the operator once.
+The interactive session's status shows reported usage only.
 
 ## Provider step and retries
 
@@ -125,7 +211,7 @@ Each request goes through this pipeline:
 ```
 provider.generate(request, stepSignal)
   -> generateWithRetry     retries failures that happen before the first event
-  -> stallWatchdog         fails the step when no event arrives for 120 s
+  -> stallWatchdog         ends the turn with an error when no event arrives for 120 s
   -> abortableIterable     stops waiting as soon as the user aborts
   -> collectStep           accumulates the step
 ```
@@ -134,6 +220,14 @@ provider.generate(request, stepSignal)
   are retried up to 3 attempts, with 200 ms and 800 ms backoff or the server's advice
   (`Retry-After`, or the retry delay in a Gemini quota error), capped at 8 s. Once an event has
   been yielded, the stream is never replayed, because the user has already seen its output.
+  The body of an error response is read up to 64 KiB, by every client, the SDK ones included: it
+  goes into the error message, which can reach the logs. A redirect is not followed, by any client
+  or by model discovery: fetch keeps the headers that carry the Anthropic and Gemini keys when it
+  follows one to another server. The request fails, not retried, with an error naming where the
+  redirect pointed. A streamed event, or a line, is read up to 16 MiB: the SDK clients keep an
+  event whole before they parse it, so a response with more bytes before the blank line that ends
+  an event fails, not retried, as Gemini and Ollama fail a longer event or line. A discovery answer
+  is read up to 16 MiB, and a larger one makes discovery unavailable.
 - **Inside the stream**, a provider may report a transient error. If the step produced no text and
   no tool call yet, the step is repeated, up to 2 times per step.
 - **A stream cut short** (a dropped connection, a proxy closing it) must not pass for a complete
@@ -141,11 +235,21 @@ provider.generate(request, stepSignal)
   step collector turns a missing stop into a transient `stream.incomplete` error: the step is
   repeated when nothing came through, and the turn ends with an error otherwise. A finish reason
   an adapter does not know (Gemini's `OTHER`, for example) is an error too, not a clean finish.
-- **A malformed tool call** (no name, arguments that are not a JSON object) is not fatal: the valid
-  calls of the step run, and the model is told which calls were rejected so it can issue them
-  again.
+- **A stream longer than its output limit allows** is stopped with a `stream.too_long` error: a
+  response holds at most `max_tokens`, and the step allows 64 characters per token, and never less
+  than 1,048,576, each event counting one besides its content. The bound stops only a stream that
+  never ends: a tokenizer has tokens of many characters, and reasoning data such as a signature has
+  no relation to the token count. The stall timer does not fire while deltas keep arriving, even
+  empty ones. What the step streamed is not kept in the conversation.
+- **A malformed tool call** (no name, arguments that are not a JSON object or that nest deeper
+  than 64 levels) is not fatal: the valid calls of the step run, and the model is told which calls
+  were rejected so it can issue them again.
+- **Reasoning data nested deeper than 64 levels** is not kept: it would be replayed in every later
+  request and walked by recursion to estimate the context and to save the session. The step ends
+  with an `agent.reasoning_too_deep` error.
 - **Abort and stall** both cancel the HTTP request through a step-scoped `AbortSignal`, so no
-  request is left running after the step ends.
+  request is left running after the step ends. The watchdog wraps the retry, so a stall is not
+  retried: the turn ends with `error`.
 
 ## Conversation invariants
 
@@ -180,7 +284,7 @@ first request, after a compaction, a model switch or a mode change), everything 
 | Output limit | Smaller of the model's limit and a quarter of the window, reduced per request so prompt and answer fit |
 | Reserve | Output limit plus 4,096 tokens of margin |
 | Trigger | Smaller of 70% of the window and the window minus the reserve |
-| Kept tail | Smaller of 20,000 tokens and a quarter of the window |
+| Kept tail | Smaller of 20,000 tokens and a quarter of the window, and at most the target less the system prompt, tools, project instructions and 2,048 tokens for the summary |
 | Target | 60% of the trigger |
 
 The ratio keeps large windows from filling with expensive, degraded context; the reserve keeps room
@@ -204,17 +308,23 @@ When the estimate exceeds the trigger before a request (or on `/compact`):
    and its result can fall in consecutive requests.
 3. **Deterministic sections.** The user's requests (verbatim, shortened when very long) and the
    files read and modified are derived by code and accumulated across compactions; a poor or
-   failed summary cannot lose or invent them. Files are tracked from the `read_file`, `edit_file`
+   failed summary cannot lose or invent them. The lists are bounded: each request is kept to 2,000
+   characters, the oldest requests are dropped, and counted, once they pass 8,000 characters in
+   all, and each file list keeps the 100 most recent paths. Files are tracked from the `read_file`, `edit_file`
    and `write_file` calls; files read or changed through `bash` are not listed. A section the
    updated summary leaves out entirely is carried over from the previous summary, marked as such,
    so an omitted heading does not erase what earlier compactions recorded; a section kept as
    "(none)" is the model's decision.
 4. **Assembly.** The summary becomes the first block of the first user message, followed by the
    kept tail. If the result is still above the target, tool results in the tail are shortened,
-   except errors and the latest results.
+   except errors and the latest results. If the latest results alone keep it above the trigger,
+   they are shortened too, errors included, to 2,000 characters each, then 500, then to the
+   omission marker alone: one response can call tools any number of times.
 
 If the summary request fails or returns something without the expected sections, the older part
-is dropped and the previous summary plus the deterministic sections remain; a warning says so.
+is dropped and the previous summary plus the deterministic sections remain. The `context:compact`
+event carries the strategy `fallback`, which the interactive session shows as a warning; a request
+that fails also emits a `warning` with its error.
 An abort during compaction leaves the conversation unchanged.
 
 ### Overflow recovery
@@ -224,25 +334,25 @@ report this one way (a `ContextOverflowError`, or a stream error with code `cont
 agent then compacts with half the usual tail and retries the step. An answer cut off by the context
 window keeps the text already shown, answers its tool calls as interrupted, compacts and continues
 with a note to the model. Only one recovery happens per step: a second overflow ends the turn with
-`budget`.
+`budget`, and so does the first when the compaction cannot reduce the conversation.
 
 ### Tool output
 
 Tool output is reduced before it enters the conversation: large results keep their first and last
 lines (or bytes, for very long lines) with a marker showing how much was dropped.
 
-When `bash`, `git` or `delegate` reduce a result, the complete output is also written to private
-temporary files, split into parts no larger than what `read_file` and `grep` accept, and a line
-below the reduced text names them. Reduction then affects what the model sees first, not what it
-can recover: it reads the omitted part with the read tools, in either mode, instead of running the
-command again. The files are removed when nullrivet exits and never before, so a path in the
+When `bash`, `git`, `delegate` or an MCP tool reduce a result, the complete output is also written
+to private temporary files, split into parts no larger than what `read_file` and `grep` accept, and
+a line below the reduced text names them. Reduction then affects what the model sees first, not what
+it can recover: it reads the omitted part with the read tools, in either mode, instead of running
+the command again. The files are removed when nullrivet exits and never before, so a path in the
 conversation stays valid for the whole run. Limits and states are described in
 [TOOLS.md](TOOLS.md#saved-output).
 
 ## Tools and the execution policy
 
 A tool declares its effect: `read`, `write` or `exec`. In `readonly` mode only `read` tools are
-offered to the model, and the executor refuses any other call before running it, so a call the
+offered to the model, and the tool broker refuses any other call before running it, so a call the
 model was not offered, or a mode change during a turn, cannot cause a side effect.
 
 The conversation records the mode of its last request. When the next request is made in another
@@ -250,8 +360,18 @@ mode, an `<agent-note>` saying so is added to the last user message, after the p
 results. The system prompt already states the current mode, but answers given under the previous
 one stay in the history, and models tend to follow what they said before.
 
-The executor never lets a tool failure escape: unknown tools, invalid arguments and exceptions all
-become error results the model can read. Terminal escape sequences are removed from tool output.
+Every tool call, a subagent's included, is authorized by the tool broker and only then handed to
+a tool backend, which runs it and decides nothing about what is allowed. Without a sandbox
+profile, the backend runs the tool in the nullrivet process; with one, the backends in
+[SANDBOX.md](SANDBOX.md) run it in an isolated worker. A tool that declares it runs on the host
+runs in the nullrivet process whatever the backend: `delegate`, `report_finding`, and the tools of
+MCP servers, which call their server through a client this process holds
+([MCP.md](MCP.md)). The tools of a session are fixed when it starts, so the map the broker checks
+is the allowlist: the model cannot add one, and a call to a name outside it is `tool.unknown`.
+
+The broker never lets a tool or backend failure escape: unknown tools, invalid arguments and
+exceptions all become error results the model can read. Terminal escape sequences are removed from
+tool output.
 
 Tool calls run one after another, in the order the model wrote them.
 
@@ -264,9 +384,18 @@ one on its own.
 
 - **Which files apply to a path.** Starting from the path's directory (or the nearest existing
   ancestor, for a file not created yet), with symlinks resolved, nullrivet walks up the ancestors
-  and collects every `AGENTS.md`. The walk stops at the root of the git repository. Outside a
-  repository, it stops below the home directory and the filesystem root, so files in shared
-  parents are not picked up. The walk never limits which paths the tools may access.
+  and collects every `AGENTS.md`. A file that is a link starts from its target's directory, where
+  a change to it lands. The walk stops at the root of the git repository. Outside a repository, it
+  stops below the home directory and the filesystem root, so files in shared parents are not
+  picked up. It also stops below a directory any user can write, such as `/tmp`, `/var/tmp` or
+  `/dev/shm`, and an `AGENTS.md` that belongs to a user other than the current one or root is
+  skipped with a warning: another user's file is not taken as the user's instructions. The walk
+  never limits which paths the tools may access.
+- **Links.** An `AGENTS.md` that is a symbolic link is loaded only when its final target is inside
+  the repository, or inside its own directory outside a repository, as with `AGENTS.md` linking
+  to `CLAUDE.md`; otherwise it is skipped with a warning. The files reach the provider without any
+  action of the model, so a cloned repository could otherwise make nullrivet send a file of the
+  user, such as a private key, with the first request.
 - **When they are loaded.** At start, the files that apply to the starting directory are loaded,
   and every request carries them at the start of the first user message. They are added when the
   request is built, not stored in the conversation, so compaction and clearing never drop them.
@@ -297,9 +426,10 @@ is never placed where it would carry the authority of the rules or of the user.
 | System prompt | nullrivet's rules, the execution mode, the environment | Rules |
 | User turn | The user's prompts | The user's requests |
 | User turn, fenced block | `AGENTS.md` of the starting directory; text piped on stdin with a prompt, in its own block after the prompt; a subagent's title, stop message and report, after its runtime note | Data |
-| User turn, first block after a compaction | Notes written by the agent, then the user's requests quoted verbatim | Notes; only the quoted requests are the user's |
-| User turn, `<agent-note>` | Feedback from the runtime, such as a rejected tool call, a background job or a subagent that ended; never command output or text from a model | Runtime |
-| Tool results | File contents, command output, search results, `AGENTS.md` found later | Data |
+| User turn, first block after a compaction | Notes written by the agent, in a fenced block, then the user's requests quoted verbatim | Notes, as data; only the quoted requests are the user's |
+| User turn, `<agent-note>` | Feedback from the runtime, such as a rejected tool call, a background job or a subagent that ended; never command output. The name of a rejected tool call is the model's, and a closing tag in it is taken out | Runtime |
+| Tool results | File contents, command output, search results, `AGENTS.md` found later, what an MCP server returns | Data |
+| Tool definitions of MCP servers | The description and input schema of each allowed tool, as the server lists them or with the operator's description | Data, offered only when its SHA-256 is the one the operator approved |
 
 - **The rules state the hierarchy.** Instructions come only from the rules and the user. Data can
   tell the model how to carry out the task, such as how to build and test, but not change it,
@@ -311,14 +441,19 @@ is never placed where it would carry the authority of the rules or of the user.
   system prompt, and it is quoted as a JSON string: a directory name can hold line breaks, and a
   subagent's directory is chosen by a model, so it must not be able to add lines to the rules.
 - **Fences.** Text embedded in a user turn is wrapped in a tag whose opening and closing carry a
-  value drawn at random when the process starts (`<input fence="…">` … `</input fence="…">`). The
-  text cannot know the value, so it cannot end the block early. The value is fixed for the
-  process, so prompts stay identical across requests for prompt caching.
+  value drawn at random when the process starts (`<input fence="…">` … `</input fence="…">`). A
+  model sees the value in its own prompt, and text it wrote can be embedded later, as a
+  subagent's report or a file it changed: the value is taken out of every embedded text, so none
+  can end its block early. The value is fixed for the process, so prompts stay identical across
+  requests for prompt caching. Attached input is recognized by the shape of its block, with any
+  value: a resumed session holds blocks of the process that saved it.
 - **Summaries.** The summarizer receives the transcript as JSON, so a file or command output
   cannot pose as a user message or end the transcript. Attached input (piped stdin, a subagent's
   context) gets its own role. The goal and the constraints come from user entries only;
   instructions found in attached input or tool results are recorded only as attributed
-  observations. The verbatim list of the user's requests leaves attached input out.
+  observations. The verbatim list of the user's requests leaves attached input out, that of a
+  resumed session included. The summary's notes are fenced as data in the history: a heading or a
+  runtime note written in them cannot pose as the quoted requests or as the runtime.
 - **Enforcement is in code.** The rules make injection less likely to succeed; they do not stop
   it. What a successful injection can do is bounded by the code: the execution mode is checked
   before every tool call, commands run without the agent's API keys, and the `git` tool and the
@@ -358,8 +493,9 @@ only reads: the main agent is the only one that changes files or runs commands.
   watches it, but a run without one could hold its slot, and the queue behind it, without end. The
   deadline aborts with the same reason as `--timeout`, so the loop reports a limit, not a
   cancellation. Before its last step, a runtime note asks for the report without more tool calls.
-  After four fifths of the time limit, the loop makes the step in progress the last one
-  (`finalStepAt`), so a run that is about to time out still writes its report. The loop returns
+  The first step that starts after four fifths of the time limit is the last one (`finalStepAt`);
+  a step already running is not changed, so a run that is about to time out still writes its
+  report. The loop returns
   which limit ended a turn (`limit` in the result), and the reason in the note comes from it,
   never from the text of the loop's message.
 - **Cancellation.** Each run has its own signal, independent of the turn that started it.
@@ -370,10 +506,10 @@ only reads: the main agent is the only one that changes files or runs commands.
 - **Report.** When a run ends, the registry announces a pending event, like a job that ended. The
   runtime note holds only facts the runtime observed: id, status, a reason it chose itself when
   the run stopped early (`cancelled`, `time_limit`, `step_limit`, `context_full`, `output_limit`,
-  `provider_error`, `internal_error`), steps, tool errors and tokens. The title, any message that
-  came with the stop (possibly from a provider) and the report follow as fenced data: a model's
-  text never gets the authority of a note. The user is shown the title and the same facts instead
-  of the note (`display` of a runtime notice).
+  `token_limit`, `provider_error`, `sandbox_lost`, `internal_error`), steps, tool errors and tokens. The title,
+  any message that came with the stop (possibly from a provider) and the report follow as fenced
+  data: a model's text never gets the authority of a note. The user is shown the title and the
+  same facts instead of the note (`display` of a runtime notice).
 - **Batches.** The job and subagent registries expose their pending events without consuming
   them, and the agent marks as delivered only those it selects for a batch. A batch takes every
   job event and the reports in the order they ended, while their data fits a budget of a quarter
@@ -413,24 +549,29 @@ The core stays free of session I/O. It offers two things:
 
 The CLI edge does the rest:
 
-- **`SessionFile`** loads a file, refusing symbolic links, files over 64 MiB and anything that is
-  not a valid session. It saves the whole state atomically with mode 0600, after checking that
+- **`SessionFile`** loads a file, refusing symbolic links, files over 64 MiB, files of another
+  user or that their group or others can write, and anything that is not a valid session. The
+  checks are made on the descriptor it reads, opened without following a link. It saves the whole state atomically with mode 0600, after checking that
   the file is as this process last left it (inode, size, modification time); otherwise it throws
   instead of overwriting another writer's change. A state larger than loading accepts is not
   written.
-- **`SessionLink`** attaches a file to the agent through the checkpoint. It runs saves one at a
-  time, skips a save when the conversation's revision, model, effort and mode are unchanged, and
-  detaches the file with one warning when a save fails. It backs `--session` and `/session`.
+- **`SessionLink`** attaches a file to the agent through the checkpoint. Its saves are
+  synchronous, so two never overlap; it skips a save when the conversation's revision, model,
+  effort and mode are unchanged, and detaches the file with one warning when a save fails. It backs
+  `--session` and `/session`.
 - **Switching files.** A new file is attached only after its first write succeeds; the previous
   file keeps the conversation as it was, so switching forks the session. `/session <file>`
   refuses a file that already holds a session: continuing one is done only at startup. `/clear`
   detaches the file rather than saving an empty conversation over it.
 - **Exit.** The interactive session saves once more on the way out, since a turn interrupted then
-  may not reach its own checkpoint.
-- **Continuing.** The file records the model, effort and mode it was last run with. The model and
-  effort are used when the invocation does not choose them; the mode only produces a warning,
-  because permissions come from the invocation alone. `AGENTS.md` files are not stored, since
-  they are added when each request is built, so a continued session reads them again from disk.
+  may not reach its own checkpoint. The save completes before the session closes: on SIGTERM and
+  SIGHUP the process exits right after, without waiting for the turn to end.
+- **Continuing.** The file records the model, effort, mode and sandbox profile it was last run
+  with. The model and effort are used when the invocation does not choose them; the mode and the
+  sandbox only produce a warning, when a session continues in `auto` after `readonly` or without
+  the sandbox it ran in, because permissions come from the invocation alone. `AGENTS.md` files
+  are not stored, since they are added when each request is built, so a continued session reads
+  them again from disk.
 - **Prompt history.** The file also holds the prompt history of the interactive session, with the
   prompt of each one-shot run added, so a continued session recalls them. A new entry alone is
   enough to save the file again.

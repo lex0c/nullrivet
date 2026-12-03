@@ -1,0 +1,143 @@
+---
+title: Host monitoring
+description: Explain failed units, logins, sudo use and changes to an approved baseline on a Linux server, with the daemon running on it.
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+Some events on a server need interpretation, not only measurement: a service that failed and why, a
+login nobody expected, an account or a key that appeared. In these runbooks, collectors installed by
+root decide what is an event and send it to the [daemon](/nullrivet/automation/daemon/) on the same
+machine. A task explains each event against the operator's description of the host, and the daemon
+routes the findings. Nothing changes the host: restarting a service, containing an access and
+approving a change are the operator's. Metrics over time, such as CPU, latency or disk growth,
+belong to a monitoring system.
+
+| Setting | Value |
+|---|---|
+| Preset | `monitor`, for every rule |
+| Execution mode | `readonly`: the read tools and `report_finding`; no commands |
+| Sandbox | `inspect`: the rule's working directory read-only, no network for commands |
+| Started by | The daemon, as a unit of the service manager of a user without privileges, with lingering enabled |
+| Platform | Linux with systemd and Bubblewrap 0.8 or later; root to install the collectors |
+
+The collectors are scripts and units the runbooks give, not part of nullrivet:
+
+| Collector | Signal | Severity it gives |
+|---|---|---|
+| `unit-triage`, started by `OnFailure=` | A watched unit entered the failed state | `medium`; `high` for a unit listed as critical |
+| `auth-shim`, following the journal | An SSH login accepted, a `sudo` command, a failed `sudo` authentication | `low` for a `sudo` line that names a command, its wrong-password line included; `medium` for logins and PAM authentication failures |
+| `vm-drift`, every hour | A change from the approved baseline, or a health problem | `high` when accounts, privileged groups, `sudoers`, SSH keys, set-user-ID files or `/etc/ld.so.preload` changed; `medium` otherwise |
+
+## Failed units
+
+<Steps>
+
+1. A drop-in on each watched unit names the collector. When the unit fails, systemd starts the
+   collector as the daemon's user, with the `systemd-journal` group, which the daemon's user itself
+   does not have.
+2. The collector sends one event: the unit's properties, its journal of the current boot cut to
+   24 KiB, the kernel's recent messages about memory, storage and crashes, and the disk and memory
+   usage. It leaves out the unit's command line, environment and processes.
+3. The daemon gathers the failures of 30 seconds, in the runbook's configuration, into one batch, so
+   that a shared cause such as a full disk is found once. `dedupSeconds` holds back a unit that fails
+   in a loop.
+4. The objective asks the task for one finding per failure, or per common cause: the cause the
+   material supports, the lines that show it, and the action to take.
+
+</Steps>
+
+```ini
+# /etc/systemd/system/nginx.service.d/triage.conf; nginx is an example
+[Unit]
+OnFailure=unit-triage@%n.service
+```
+
+## Logins, changes and health
+
+- **Logins and `sudo`.** The shim follows the system journal and sends accepted SSH logins, `sudo`
+  commands and failed `sudo` authentications. Failed SSH logins are not sent: on a machine reachable
+  from the internet they never stop.
+- **The baseline.** Every hour, `vm-drift` records the host's security-relevant state: listening
+  sockets, accounts, privileged groups, `sudoers` rules, `authorized_keys` files by hash and key
+  fingerprint, unit and cron files by hash, enabled units, set-user-ID and set-group-ID files,
+  `/etc/ld.so.preload` and kernel modules. It sends the lines added and removed since the baseline.
+- **Health.** The same run reports file systems and inodes at 85% or more, failed units, the
+  kernel's out-of-memory kills of the last hour, and listed certificates that expire within 14 days.
+- **The operator's files.** `expected-access.txt` says who logs in, from where, with which key, and
+  what they run with `sudo`; `notes.txt` says what the host runs and how it changes. The tasks read
+  them in their working directories. Whoever can write them can make an access or a change look
+  expected, so they belong to the daemon's user, with mode 0600.
+
+Every baseline is a state the operator reviewed:
+
+```sh
+sudo vm-drift show | less              # the changes, with the state's SHA-256 on the last line
+sudo vm-drift approve <that SHA-256>   # refused if a run replaced the state since the review
+```
+
+## What reaches the model provider
+
+User names, source addresses, key fingerprints and `sudo` command lines, which can hold a password
+typed as an argument; account names, listening addresses with process names, `sudoers` rules, file
+paths and hashes, module names and the package manager's latest log lines; the journals of failed
+units and the kernel's messages; and the operator's two files. Use a provider whose data handling
+the organization accepts for this material.
+
+The provider's key is on the server, in the daemon's environment file. A key made for this use, with
+a spending limit at the provider, bounds what its theft costs.
+
+## Reviewing the result
+
+The daemon's records hold, by rule, the findings of each session, with the model's severity, the
+collector's and the higher of the two. `systemctl --failed` lists a collector that could not send
+its event, most often because the daemon was not running; its journal says why. The runbooks give a
+test for each path: a unit that fails on purpose, and an account added and removed.
+
+Escalate to a person when:
+
+- **A login or `sudo` use that `expected-access.txt` does not account for, or a privileged change
+  that nothing explains.** It goes to the incident process; the operator confirms it on the server
+  before containing anything. [Incident response](/nullrivet/use-cases/incident-response/) examines
+  the disk from outside the host.
+- **A finding names a changed binary or configuration,** or activity of an attacker.
+- **`alert.unconfirmed` arrives:** a critical unit failed, or `vm-drift` reported a privileged change,
+  and the task recorded no finding.
+- **No notification arrives for a day** on a host that normally has some: the monitoring itself is
+  in question.
+
+A change the operator made is reviewed with `vm-drift show` and then approved. A health problem goes
+to whoever runs the server, with the finding's action.
+
+## Limits
+
+What the runtime enforces: the `readonly` mode and the `inspect` sandbox. The tasks run no commands,
+and their tools see `/usr` and their working directory, not the host's processes, journal, `/run` or
+units: what a task knows is what the collector sent. The severity floor and `alert.unconfirmed` are
+worked out by the daemon from the collector's severity.
+
+What is only asked of the model: to explain each event, and to report a change that nothing explains
+as unexplained, not as routine. An event's content, such as a `sudo` command line or a key's comment,
+can lead it to a wrong reading. The floor keeps a privileged change on the channel; it does not make
+the explanation correct.
+
+Outside this use case:
+
+- **Root on the host.** A root compromise can stop the daemon, change the collectors and approve its
+  own changes. Keep a check of the host from outside it, and its logs shipped elsewhere.
+- **An hour between runs.** A change made and undone between two runs of `vm-drift` is not seen; the
+  `sudo` command that made it, if any, is.
+- **Coverage.** Keys outside `authorized_keys` files, programs changed without a set-user-ID bit, and
+  containers are outside the state. A unit restarted with `RestartMode=direct`, or that ends without
+  failing, starts no collector.
+- **One batch per session.** A login and the change it made reach two rules and two sessions; the
+  times in the findings let the operator put them together.
+
+## Where to read more
+
+[Monitoring a virtual machine](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/vm-monitoring.md)
+gives the [collectors of changes and health](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/vm-monitoring.md#changes-and-health),
+the shim of logins and the configuration of the three rules.
+[Failed systemd unit](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/unit-failure-triage.md)
+gives the [collector](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/unit-failure-triage.md#collector)
+of failures and a unit that fails on purpose.

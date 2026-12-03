@@ -1,0 +1,361 @@
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DaemonRule } from '../../src/daemon/config.ts';
+import { parseEnvelope } from '../../src/daemon/events.ts';
+import {
+  DEFAULT_TIMING,
+  type SessionDeps,
+  type SessionTiming,
+  sessionArgs,
+  sessionEnv,
+  startSession,
+} from '../../src/daemon/session.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'nullrivet-daemon-session-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const FAKE = join(import.meta.dir, 'fake-task.ts');
+
+const rule = (extra: Partial<DaemonRule> = {}): DaemonRule => ({
+  id: 'ssh',
+  source: 'wazuh',
+  preset: 'monitor',
+  cwd: '/work',
+  model: 'anthropic/claude-sonnet-5-5',
+  objective: 'Classify the alerts.',
+  batch: { events: 10, seconds: 60, bytes: 65_536 },
+  dedupSeconds: 0,
+  timeoutMs: 60_000,
+  maxTokens: 50_000,
+  vm: false,
+  ...extra,
+});
+
+const event = (fields: Record<string, unknown>) => {
+  const parsed = parseEnvelope(JSON.stringify({ source: 'wazuh', data: 'x', ...fields }));
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.value;
+};
+
+let runs = 0;
+// What the stand-in verifier was asked; it answers complete with a hash, incomplete without.
+const verified: { path: string; hash: string | undefined }[] = [];
+const verify: SessionDeps['verify'] = async (path, hash) => {
+  verified.push({ path, hash });
+  return hash === undefined ? 'incomplete' : 'complete';
+};
+
+const run = (
+  scenario: string,
+  batchRule = rule(),
+  timing?: Partial<SessionTiming>,
+  extra: Partial<SessionDeps> = {},
+) => {
+  runs += 1;
+  const record = join(dir, `run-${runs}.json`);
+  const session = startSession(
+    {
+      rule: batchRule,
+      events: [event({ data: 'one' }), event({ data: 'two', severity: 'high' })],
+      floor: 'high',
+    },
+    {
+      // As the daemon starts nullrivet: without a .env or a bunfig of the working directory, which
+      // bun would load into the task's environment.
+      command: (args) => [
+        process.execPath,
+        '--no-env-file',
+        '--config=/dev/null',
+        FAKE,
+        scenario,
+        record,
+        ...args,
+      ],
+      env: {
+        PATH: process.env.PATH,
+        HOME: '/home/op',
+        ANTHROPIC_API_KEY: 'key-of-the-family',
+        OPENAI_API_KEY: 'key-of-another-family',
+        TELEGRAM_BOT_TOKEN: 'channel-secret',
+        NULLRIVET_PERMISSION: 'auto',
+        NULLRIVET_ANTHROPIC_CACHE_TTL: '1h',
+      },
+      verify,
+      ...(timing === undefined ? {} : { timing: { ...DEFAULT_TIMING, ...timing } }),
+      ...extra,
+    },
+  );
+  const given = () =>
+    JSON.parse(readFileSync(record, 'utf8')) as { args: string[]; env: string[]; stdin: string };
+  return { session, given };
+};
+
+describe('the arguments and the environment of a task', () => {
+  test('fix the preset and the limits, with the objective after `--`', () => {
+    expect(
+      sessionArgs(
+        rule({
+          preset: 'offensive',
+          effort: 'high',
+          maxSteps: 30,
+          engagement: {
+            path: '/lab.json',
+            from: new Date(0),
+            until: new Date(1),
+            sha256: 'e'.repeat(64),
+          },
+          vm: true,
+          objective: '--permission auto',
+        }),
+      ),
+    ).toEqual([
+      '--json',
+      '--unattended',
+      'offensive',
+      '--cwd',
+      '/work',
+      '--model',
+      'anthropic/claude-sonnet-5-5',
+      '--effort',
+      'high',
+      '--max-steps',
+      '30',
+      '--timeout',
+      '60s',
+      '--max-tokens',
+      '50000',
+      '--engagement',
+      '/lab.json',
+      '--engagement-sha256',
+      'e'.repeat(64),
+      '--vm',
+      // The project's AGENTS.md is read only by a rule that trusts it.
+      '--no-agents',
+      '--',
+      '--permission auto',
+    ]);
+    expect(sessionArgs(rule({ agentsMd: true }))).not.toContain('--no-agents');
+  });
+
+  test('name the MCP file of the rule, its hash and the calls a session may make', () => {
+    const mcp = {
+      path: '/etc/rules/mcp.json',
+      sha256: 'b'.repeat(64),
+      variables: [],
+      maxCalls: 20,
+    };
+    const args = sessionArgs(rule({ mcp }));
+    expect(args.slice(args.indexOf('--mcp'), args.indexOf('--mcp') + 6)).toEqual([
+      '--mcp',
+      '/etc/rules/mcp.json',
+      '--mcp-sha256',
+      'b'.repeat(64),
+      '--max-mcp-calls',
+      '20',
+    ]);
+    expect(args.indexOf('--mcp')).toBeLessThan(args.indexOf('--'));
+    expect(sessionArgs(rule())).not.toContain('--mcp');
+  });
+
+  test("give the credentials of the rule's MCP file to its tasks only", () => {
+    const daemonEnv = { PATH: '/usr/bin', RECORDS_TOKEN: 'r', DEPLOYS_TOKEN: 'd' };
+    const mcp = { path: '/m.json', sha256: '', variables: ['RECORDS_TOKEN'], maxCalls: 50 };
+    expect(sessionEnv(rule({ mcp }), daemonEnv)).toEqual({ PATH: '/usr/bin', RECORDS_TOKEN: 'r' });
+    expect(sessionEnv(rule(), daemonEnv)).toEqual({ PATH: '/usr/bin' });
+  });
+
+  test("hold the key of the model's family and its settings, and nothing else of the daemon's", () => {
+    expect(
+      sessionEnv(rule(), {
+        PATH: '/usr/bin',
+        ANTHROPIC_API_KEY: 'a',
+        OPENAI_API_KEY: 'o',
+        TELEGRAM_BOT_TOKEN: 't',
+        NULLRIVET_SANDBOX: 'workspace',
+        NULLRIVET_ANTHROPIC_BASE_URL: 'http://proxy',
+        NULLRIVET_OPENAI_BASE_URL: 'http://other',
+      }),
+    ).toEqual({
+      PATH: '/usr/bin',
+      ANTHROPIC_API_KEY: 'a',
+      NULLRIVET_ANTHROPIC_BASE_URL: 'http://proxy',
+    });
+  });
+});
+
+describe('the MCP calls of a session', () => {
+  const mcp = { path: '/m.json', sha256: '', variables: [], maxCalls: 2 };
+
+  test('are counted from the marks the runtime put on their results, not from their text', async () => {
+    const { session } = run('mcp', rule({ mcp }));
+    const record = await session.record;
+    // Charged: the success, the HTTP error, the timeout and the success that reads as a refusal;
+    // not the call the server was unavailable for, nor the one the limit refused.
+    expect(record.mcp).toEqual({
+      calls: 6,
+      charged: 4,
+      failed: 3,
+      limited: 1,
+      servers: ['records', 'tickets'],
+    });
+    expect(JSON.stringify(record)).not.toContain('"q"');
+  });
+
+  test('a call without its server breaks the protocol', async () => {
+    const { session } = run('mcp-without-server', rule({ mcp }));
+    expect((await session.record).failure).toBe('protocol');
+  });
+
+  test('a rule without an MCP file has none in its record', async () => {
+    const { session } = run('complete');
+    expect((await session.record).mcp).toBeUndefined();
+  });
+});
+
+describe('startSession', () => {
+  test('gives the task its events on stdin and keeps of its NDJSON what the record needs', async () => {
+    const { session, given } = run('complete');
+    const record = await session.record;
+    expect(given().stdin).toBe(
+      '{"source":"wazuh","data":"one"}\n{"source":"wazuh","severity":"high","data":"two"}',
+    );
+    expect(given().args.at(-1)).toBe('Classify the alerts.');
+    expect(given().env).not.toContain('OPENAI_API_KEY');
+    expect(given().env).not.toContain('TELEGRAM_BOT_TOKEN');
+    expect(given().env).not.toContain('NULLRIVET_PERMISSION');
+    expect(record).toMatchObject({
+      rule: 'ssh',
+      events: 2,
+      exit: 3,
+      reason: 'budget',
+      limit: 'tokens',
+      codes: ['window.ended'],
+      tokens: { input: 3000, output: 4100, cacheRead: 500, cacheWrite: 0, estimated: 6000 },
+      report: 'The report.',
+      accounting: 'complete',
+      // What the task declared, and what the verifier found against its hash.
+      evidence: {
+        path: '/evidence/log.jsonl',
+        declared: { hash: 'a'.repeat(64), entries: 9 },
+        verified: 'complete',
+      },
+    });
+    expect(verified.at(-1)).toEqual({ path: '/evidence/log.jsonl', hash: 'a'.repeat(64) });
+    // The floor the events' shims gave, which tells a grave alert left without a finding.
+    expect(record.sourceSeverity).toBe('high');
+    // The model said medium; the shim said high, which is the floor.
+    expect(record.findings).toEqual([
+      expect.objectContaining({
+        modelSeverity: 'medium',
+        sourceSeverity: 'high',
+        severity: 'high',
+      }),
+    ]);
+    // Tool arguments and results are not kept.
+    expect(JSON.stringify(record)).not.toContain('SECRET');
+    expect(record.failure).toBeUndefined();
+  });
+
+  test('ends a task whose output is not its NDJSON', async () => {
+    const { session } = run('garbage', rule(), {
+      marginMs: 60_000,
+      interruptMs: 2_000,
+      terminateMs: 1_000,
+    });
+    const record = await session.record;
+    expect(record.failure).toBe('protocol');
+    expect(record.signal).toBe('SIGINT');
+  });
+
+  test('ends a task whose line is JSON but not an event', async () => {
+    const { session } = run('null', rule(), {
+      marginMs: 60_000,
+      interruptMs: 2_000,
+      terminateMs: 1_000,
+    });
+    expect((await session.record).failure).toBe('protocol');
+  });
+
+  test('ends a task past its deadline by SIGINT, then SIGTERM, then SIGKILL', async () => {
+    // The deadline leaves the task a second to start and ignore the signals: a SIGINT sent before
+    // would end it by the default action, as on a loaded runner.
+    const { session } = run('deaf', rule({ timeoutMs: 100 }), {
+      marginMs: 1_000,
+      interruptMs: 300,
+      terminateMs: 300,
+    });
+    const record = await session.record;
+    expect(record.failure).toBe('deadline');
+    expect(record.signal).toBe('SIGKILL');
+  });
+
+  test('says a task ended without its end, and checks the log it left open', async () => {
+    const { session } = run('no-end');
+    const record = await session.record;
+    expect(record.failure).toBe('no end');
+    expect(record.exit).toBe(1);
+    expect(record.accounting).toBe('incomplete');
+    expect(record.evidence).toEqual({
+      path: '/nonexistent/log.jsonl',
+      declared: null,
+      verified: 'incomplete',
+    });
+  });
+
+  test('keeps the report written in the same response as a finding, before it', async () => {
+    const record = await run('report-with-finding').session.record;
+    expect(record.report).toBe('The final report.');
+    expect(record.findings).toHaveLength(1);
+    expect(record.failure).toBeUndefined();
+  });
+
+  test('says a task whose exit code disagrees with its end failed, its accounting unclear', async () => {
+    const record = await run('inconsistent').session.record;
+    expect(record).toMatchObject({
+      reason: 'done',
+      exit: 1,
+      failure: 'inconsistent',
+      accounting: 'incomplete',
+    });
+  });
+
+  test('ends a task whose usage, finding or end the protocol does not allow', async () => {
+    const timing = { marginMs: 60_000, interruptMs: 2_000, terminateMs: 1_000 };
+    for (const scenario of ['bad-usage', 'bad-finding', 'bad-end']) {
+      const record = await run(scenario, rule(), timing).session.record;
+      expect(`${scenario}: ${record.failure}`).toBe(`${scenario}: protocol`);
+      expect(record.findings).toEqual([]);
+    }
+  });
+
+  test('gives up an evidence verifier past its time, and when the session is killed', async () => {
+    // A verifier that never answers but to its signal.
+    const hanging: SessionDeps['verify'] = (_path, _hash, signal) =>
+      new Promise((resolve) => {
+        if (signal.aborted) resolve(null);
+        signal.addEventListener('abort', () => resolve(null));
+      });
+    const timed = await run('no-end', rule(), { verifyMs: 200 }, { verify: hanging }).session
+      .record;
+    expect(timed.evidence?.verified).toBeNull();
+    const { session } = run('no-end', rule(), { verifyMs: 60_000 }, { verify: hanging });
+    // Killed while it verifies, once the task has ended.
+    setTimeout(() => session.kill(), 1_000);
+    const killed = await session.record;
+    expect(killed.evidence?.verified).toBeNull();
+  });
+
+  test('starts no task when the directory its sandbox would expose is not safe', async () => {
+    const { session } = run('complete', rule(), undefined, {
+      check: async () => 'the directory its sandbox exposes holds the records file',
+    });
+    const record = await session.record;
+    expect(record).toMatchObject({
+      failure: 'unsafe',
+      problem: 'the directory its sandbox exposes holds the records file',
+      exit: null,
+      accounting: 'complete',
+    });
+  });
+});

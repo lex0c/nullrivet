@@ -8,7 +8,13 @@ import {
   isContextOverflowMessage,
   ProviderRequestError,
 } from '../errors.ts';
-import { displayOrigin, readLines } from '../http-stream.ts';
+import {
+  displayOrigin,
+  PROVIDER_REDIRECT,
+  readErrorBody,
+  readLines,
+  redirectRefusal,
+} from '../http-stream.ts';
 import type { RawGoogleChunk } from './stream.ts';
 
 // Client for `models/{model}:streamGenerateContent`, read as server-sent events with fetch, so
@@ -122,6 +128,7 @@ export const createGoogleHttp = (options: GoogleHttpOptions) => {
     try {
       res = await doFetch(url, {
         method: 'POST',
+        redirect: PROVIDER_REDIRECT,
         headers,
         body: JSON.stringify(body),
         signal: signal ?? null,
@@ -144,7 +151,12 @@ export const createGoogleHttp = (options: GoogleHttpOptions) => {
       );
     }
     if (res.ok) return res;
-    const raw = await res.text().catch(() => '');
+    const refusal = redirectRefusal(res, url);
+    if (refusal !== null) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new ProviderRequestError(refusal, { retryable: false });
+    }
+    const raw = await readErrorBody(res);
     // An abort while the error body is read is a cancellation, not the server's failure.
     if (signal?.aborted === true) throw new AbortError();
     const details = errorDetails(raw.trim());

@@ -1,4 +1,5 @@
 import { errorMessage } from '../errors.ts';
+import { isLoopback } from '../http-proxy.ts';
 import {
   FAMILY_ADAPTERS,
   type FamilyAdapter,
@@ -197,6 +198,14 @@ export const resolveModel = async (
   if (!resolved.ok) return resolved;
 
   const warnings = [...resolved.warnings];
+  // A compatible server on the local network is often reached over plain HTTP, so this is not
+  // refused; the operator is told that the key travels unencrypted.
+  const endpoint = new URL(baseURL);
+  if (apiKey !== undefined && endpoint.protocol === 'http:' && !isLoopback(endpoint.hostname)) {
+    warnings.push(
+      `${adapter.apiKeyEnv} is sent unencrypted to ${endpoint.origin}, which ${adapter.baseUrlEnv} names over http; use https unless the network to it is trusted`,
+    );
+  }
   const factoryOptions: ProviderFactoryOptions = {
     baseURL,
     capabilities: applyOverrides(resolved.capabilities, overrides),

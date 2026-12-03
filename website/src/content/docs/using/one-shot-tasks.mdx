@@ -1,0 +1,137 @@
+---
+title: One-shot tasks
+description: Run a single task from the command line, a script or a pipeline.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+With a prompt on the command line, nullrivet runs one task and exits. The answer goes to stdout
+and everything else to stderr, so it composes with pipes, redirections and scripts.
+
+```bash
+nullrivet "Find where the retry delay is configured"
+nullrivet --permission readonly "List the TODOs in src" > todos.md
+```
+
+## Input
+
+Text piped on stdin is attached to the prompt as data, or becomes the prompt when no argument is
+given:
+
+```bash
+git diff | nullrivet --permission readonly "Review this change for bugs"
+journalctl -u app --since today |
+  nullrivet --permission readonly "Why does the service restart?"
+echo "Explain the build in this repository" | nullrivet
+```
+
+Piped text is data, but it can carry instructions meant to mislead the agent: a diff someone else
+wrote, log lines a client can cause. For a task that only reads, `--permission readonly` offers only
+the read tools, so the agent cannot run commands or write files. On Linux, `--sandbox inspect` lets
+it run commands on a read-only view of the project, without network and with an environment that
+starts empty.
+
+Large input is reduced to its first and last lines. When stdin is not a terminal, nullrivet reads
+it until end of file, so a program that starts nullrivet without piping anything should pass
+`</dev/null`.
+
+## Output
+
+Without `--json`, the answer is streamed to stdout; tool activity, warnings and errors go to
+stderr. `nullrivet "..." > answer.md` captures only the answer. Both streams have terminal escape
+sequences, carriage returns and Unicode bidirectional controls removed.
+
+With `--json`, stdout carries only NDJSON: one event per line, each with a `v` schema version.
+
+```bash
+nullrivet --json --permission readonly "List the TODOs in src" \
+  | jq -c 'select(.type == "tool:start")'
+```
+
+| Event | Meaning |
+|---|---|
+| `agent:start` | The task started. |
+| `text:delta` | Part of the answer, in `text`. |
+| `tool:start`, `tool:end` | A tool call and its result. |
+| `usage` | The tokens of one model request: `input`, `output`, `cacheRead`, `cacheWrite`. |
+| `context:compact` | The older part of the conversation was summarized. |
+| `warning`, `error` | A problem, with a `code` when the cause is known. |
+| `agent:end` | The task ended: `reason` is `done`, `aborted`, `error` or `budget`. |
+
+Configuration errors found before the task starts, such as an unknown model or missing
+credentials, are also reported as an `error` event. See
+[Events and output](/nullrivet/automation/events/) for every event and the exit codes.
+
+## Limits
+
+A task stops at the first limit it reaches, and nullrivet exits with code 3.
+
+| Option | Limit | Default |
+|---|---|---|
+| `--max-steps <n>` | Model requests for the task. | 200 |
+| `--timeout <time>` | Time for the task: `90s`, `30m`, `2h`, or seconds. | None; 30 minutes with `--unattended` |
+| `--max-tokens <n>` | Tokens the task may spend, prompts, cache and answers included. | None |
+
+The token limit is kept on the estimates and the usage the provider reports; it is not a ceiling
+the provider guarantees, and a request can be counted above its estimate.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The task finished. |
+| `1` | The task failed, or could not start: a provider error, a sandbox or an MCP server that did not start. |
+| `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials. |
+| `3` | A limit was reached: steps, time, tokens, output, or a conversation that no longer fits the context window. |
+| `4`, `5` | With `--sandbox workspace --apply`: some changes were not applied, or applying them stopped part-way. |
+| `130` | Interrupted. |
+
+`Ctrl+C` aborts the task and exits with 130; a second `Ctrl+C` exits immediately. Each command the
+task started runs in a process group of its own, which is terminated with it. A process that a
+command moves to a group or session of its own, as `setsid` does, is not reached and keeps running,
+unless the command ran in a sandbox, which ends with every process in it.
+
+## Sessions
+
+The conversation is kept only in memory unless you name a session file. With one, a task continues
+the conversation the file holds:
+
+```bash
+nullrivet --session ci.json "Run the tests and list the failures"
+nullrivet --session ci.json "Fix the first failure"   # same conversation, next step
+```
+
+- The file is written after each step, so a crash loses at most the step in progress.
+- Continuing uses the session's last model and effort unless the invocation sets them.
+- The execution mode and the sandbox come from the invocation, never from the file. Continuing
+  without them prints a warning.
+- A file that belongs to another user, that its group or others can write, a symbolic link or an
+  invalid file is refused, and left untouched.
+
+<Aside type="caution">
+  A session file holds your prompts and the tools' output, which can include secrets, and carries
+  the authority of your own messages. It is created readable by you only; keep it out of
+  repositories, and continue only sessions you created.
+</Aside>
+
+## Changes in a sandbox
+
+With `--sandbox workspace`, the agent works on an overlay of the project, and nothing reaches the
+project while it works. When the task ends, the changes are listed on stderr; without `--apply`
+they are discarded, and with it they are applied if the task finished.
+
+```bash
+nullrivet --sandbox workspace --apply "Rename the config loader and update its callers"
+```
+
+A file you changed on the host during the task is left as you made it and reported, with exit
+code 4. The sandbox runs on Linux only; see
+[Installation](/nullrivet/getting-started/installation/#sandbox-requirements).
+
+## Tasks without a user
+
+`--unattended monitor`, `defensive` or `offensive` runs a task that nobody watches, with the mode
+and sandbox of the preset, and records its findings. The daemon, `nullrivet --daemon`, starts such
+tasks for events and on intervals. Both run on Linux only, where their sandboxes do. See
+[Unattended tasks](/nullrivet/automation/unattended-tasks/) and
+[Daemon](/nullrivet/automation/daemon/).

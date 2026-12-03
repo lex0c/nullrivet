@@ -1,0 +1,377 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { VerdictStatus } from '../sandbox/evidence-verify.ts';
+import { redactText, type Secret } from '../sandbox/redaction.ts';
+import type { FindingSeverity } from '../tools/report-finding.ts';
+import type { DaemonConfig, NotificationType } from './config.ts';
+import { type Batch, severityRank } from './events.ts';
+import { type SessionRecord, sessionFailed } from './session.ts';
+import type { OutputRecord } from './supervisor.ts';
+
+// What the daemon tells its channels. Every field but the title is a fact of the runtime; the
+// title of a finding is the model's, which read events anyone may have written, so it is the only
+// text of the model sent, made plain. The full record stays in the daemon's records.
+export interface Notification {
+  // Random, the same in every attempt, so that a receiver can tell a repeat.
+  id: string;
+  type: NotificationType | 'notifications.limited' | 'test';
+  severity: FindingSeverity;
+  // The severity routes go by: a finding's, at most its rule's maxSeverity.
+  routeSeverity: FindingSeverity;
+  rule?: string;
+  preset?: string;
+  source?: string;
+  session?: string;
+  reason?: string;
+  // The session's evidence log: the hash the task declared it ends with, null for one it never
+  // closed, and what the daemon's verifier found of it, null when it could not run.
+  evidence?: { hash: string | null; verified: VerdictStatus | null };
+  title: string;
+  // The title is the model's: a finding's. A channel may be kept from it.
+  titleFromModel?: true;
+  at: string;
+}
+
+// A notification and what identifies its repeats, or null when nothing does.
+export interface Derived {
+  notification: Notification;
+  fingerprint: string | null;
+}
+
+const lower = (a: FindingSeverity, b: FindingSeverity): FindingSeverity =>
+  severityRank(a) <= severityRank(b) ? a : b;
+
+const higher = (a: FindingSeverity, b: FindingSeverity): FindingSeverity =>
+  severityRank(a) >= severityRank(b) ? a : b;
+
+const SEVERITY: Record<Exclude<NotificationType, 'finding'>, FindingSeverity> = {
+  'session.failed': 'medium',
+  'sandbox.failed': 'high',
+  'evidence.corrupted': 'high',
+  // Routed at the severity the shim gave, as the table of types says, not this one.
+  'alert.unconfirmed': 'high',
+  'budget.exceeded': 'medium',
+  'scope.expired': 'info',
+  'events.dropped': 'medium',
+  'input.closed': 'low',
+  'daemon.started': 'info',
+  'daemon.stopping': 'info',
+};
+
+// The codes of a task's errors and notices that say its sandbox failed: it did not start, it was
+// lost, or a security sandbox's network stopped before its window ended, which only a failure does.
+const SANDBOX_CODES = ['sandbox.start', 'sandbox.lost', 'network.stopped'];
+
+const FAILURES: Record<NonNullable<SessionRecord['failure']>, string> = {
+  unsafe: 'was not started: the directory its sandbox would expose is not safe',
+  spawn: 'could not be started',
+  protocol: 'broke the output protocol',
+  deadline: 'ran past its deadline',
+  cancelled: 'was cancelled',
+  'no end': 'ended without its end',
+  inconsistent: 'ended with an exit code that disagrees with its end',
+};
+
+// Characters that would rewrite a display, add a line or hide text.
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const MAX_TITLE_CHARS = 200;
+
+// `text` within `max` characters, an ellipsis ending one that was cut.
+export const truncated = (text: string, max: number): string => {
+  const characters = [...text];
+  return characters.length > max ? `${characters.slice(0, max - 1).join('')}…` : text;
+};
+
+// `text` as one line a chat or a phone shows as it is: the daemon's secrets taken out, and
+// invisible characters and line breaks made spaces.
+export const plainText = (text: string, secrets: readonly Secret[]): string =>
+  truncated(
+    redactText(text, secrets).replace(INVISIBLE, ' ').replace(/\s+/g, ' ').trim(),
+    MAX_TITLE_CHARS,
+  );
+
+// Text of the model as plainText makes it, with nothing in it a chat or a phone acts on: links
+// disabled, mentions broken. Chats make links of host names without a scheme too, so every dot
+// between letters or digits is written [.], as a domain or an address is defanged in alerts.
+export const inertText = (text: string, secrets: readonly Secret[]): string =>
+  plainText(
+    redactText(text, secrets)
+      .replace(INVISIBLE, ' ')
+      .replace(/\b(h)tt(ps?):\/\//gi, '$1xx$2://')
+      .replace(/\b([a-z][a-z0-9+.-]*):\/\//gi, (match, scheme: string) =>
+        /^hxxps?$/i.test(scheme) ? match : `${scheme}[:]//`,
+      )
+      .replace(/(?<=[\p{L}\p{N}])\.(?=[\p{L}\p{N}])/gu, '[.]')
+      // Look-alikes no chat reads as a mention or as markup: a fullwidth at sign and angle quotes.
+      .replaceAll('@', '\uff20')
+      .replaceAll('<', '\u2039')
+      .replaceAll('>', '\u203a'),
+    [],
+  );
+
+export const notificationId = (): string => randomBytes(12).toString('hex');
+
+// A title as repeats compare it: its letters and digits, in lower case, the rest made one space.
+const titleKey = (title: string): string =>
+  title
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+// The parts as a JSON array: an event's key may hold any character, so a separator could not tell
+// where one part ends.
+const digest = (parts: readonly string[]): string =>
+  createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+
+const counts = (record: OutputRecord): string =>
+  Object.entries(record)
+    .filter(([key, value]) => key !== 'type' && typeof value === 'number' && value > 0)
+    .map(([key, value]) => `${key} ${value}`)
+    .join(', ');
+
+// The runtime's words of an operational record, or null for one no notification is made of.
+const operationalTitle = (record: OutputRecord): string | null => {
+  switch (record.type) {
+    case 'budget.exceeded': {
+      const limits = record.limits as {
+        sessionsPerHour: number;
+        tokensPerHour: number;
+        mcpCallsPerHour?: number;
+      };
+      // The MCP calls too, when the budget limits them: they may be what holds sessions back.
+      const calls =
+        limits.mcpCallsPerHour === undefined || typeof record.mcpCalls !== 'number'
+          ? ''
+          : `, ${record.mcpCalls} of ${limits.mcpCallsPerHour} MCP calls`;
+      return `the hourly budget holds sessions back: ${record.sessions} of ${limits.sessionsPerHour} sessions, ${record.tokens} of ${limits.tokensPerHour} tokens${calls}`;
+    }
+    case 'scope.expired':
+      return `the engagement window of the rule ${record.rule} ended at ${record.until}`;
+    case 'events.dropped':
+      return `events were dropped: ${counts(record)}`;
+    case 'input.closed':
+      return `the daemon's input ${record.input} closed`;
+    case 'daemon.started':
+      return `the daemon ${record.version} started with ${(record.rules as unknown[]).length} rule(s)`;
+    case 'daemon.stopping':
+      return `the daemon is stopping: ${record.reason}`;
+    default:
+      return null;
+  }
+};
+
+// The notifications a record makes: a session's findings and failures, and the daemon's own
+// events. Records of no type that can be routed, as the statistics, make none.
+export const notificationsOf = (
+  record: OutputRecord,
+  batch: Batch | undefined,
+  config: Pick<DaemonConfig, 'rules'>,
+  secrets: readonly Secret[],
+  now: number,
+): Derived[] => {
+  const at = new Date(now).toISOString();
+  if (record.type !== 'session') {
+    const title = operationalTitle(record);
+    if (title === null) return [];
+    const type = record.type as Exclude<NotificationType, 'finding'>;
+    const rule =
+      typeof record.rule === 'string'
+        ? config.rules.find((candidate) => candidate.id === record.rule)
+        : undefined;
+    return [
+      {
+        notification: {
+          id: notificationId(),
+          type,
+          severity: SEVERITY[type],
+          routeSeverity: SEVERITY[type],
+          ...(rule === undefined ? {} : { rule: rule.id, preset: rule.preset }),
+          title: plainText(title, secrets),
+          at,
+        },
+        // Each input closes once: the close of one is no repeat of another's.
+        fingerprint: digest([
+          type,
+          rule?.id ?? '',
+          typeof record.input === 'string' ? record.input : '',
+        ]),
+      },
+    ];
+  }
+  const session = record as unknown as SessionRecord;
+  const rule = config.rules.find((candidate) => candidate.id === session.rule);
+  const facts = {
+    rule: session.rule,
+    preset: session.preset,
+    ...(rule?.source === undefined ? {} : { source: rule.source }),
+    session: session.id,
+    ...(session.reason === undefined ? {} : { reason: session.reason }),
+    ...(session.evidence === null
+      ? {}
+      : {
+          evidence: {
+            hash: session.evidence.declared?.hash ?? null,
+            verified: session.evidence.verified,
+          },
+        }),
+  };
+  const derived: Derived[] = [];
+  // Repeats of a finding are findings of the same category and title, from events of the same
+  // keys; a batch of events without keys has nothing that tells a repeat. The title tells apart
+  // two findings of one category, at the cost of a repeat the model words otherwise being sent:
+  // one sent twice costs less than one held back.
+  const keys = [
+    ...new Set(
+      (batch?.events ?? []).flatMap((event) => (event.key === undefined ? [] : [event.key])),
+    ),
+  ].sort();
+  for (const finding of session.findings) {
+    derived.push({
+      notification: {
+        id: notificationId(),
+        type: 'finding',
+        severity: finding.severity,
+        // The ceiling bounds the model's severity only: the floor the operator's shim gave is
+        // never routed lower.
+        routeSeverity:
+          rule?.maxSeverity === undefined
+            ? finding.severity
+            : higher(
+                lower(finding.modelSeverity, rule.maxSeverity),
+                finding.sourceSeverity ?? 'info',
+              ),
+        ...facts,
+        title: inertText(finding.title, secrets),
+        titleFromModel: true,
+        at,
+      },
+      // A periodic rule's sessions have no events: their findings repeat by rule, category and
+      // title alone.
+      fingerprint:
+        keys.length === 0 && rule?.everyMs === undefined
+          ? null
+          : digest(['finding', session.rule, finding.category, titleKey(finding.title), ...keys]),
+    });
+  }
+  if (sessionFailed(session)) {
+    const how = session.failure === undefined ? 'ended with an error' : FAILURES[session.failure];
+    const ended =
+      session.exit !== null
+        ? `, exit ${session.exit}`
+        : session.signal === undefined
+          ? ''
+          : `, signal ${session.signal}`;
+    derived.push({
+      notification: {
+        id: notificationId(),
+        type: 'session.failed',
+        severity: SEVERITY['session.failed'],
+        routeSeverity: SEVERITY['session.failed'],
+        ...facts,
+        title: plainText(`the session ${session.id} ${how}${ended}`, secrets),
+        at,
+      },
+      fingerprint: digest(['session.failed', session.rule]),
+    });
+  }
+  const sandbox = session.codes.filter((code) => SANDBOX_CODES.includes(code));
+  if (sandbox.length > 0) {
+    derived.push({
+      notification: {
+        id: notificationId(),
+        type: 'sandbox.failed',
+        severity: SEVERITY['sandbox.failed'],
+        routeSeverity: SEVERITY['sandbox.failed'],
+        ...facts,
+        title: plainText(
+          `the sandbox of the session ${session.id} failed: ${[...new Set(sandbox)].join(', ')}`,
+          secrets,
+        ),
+        at,
+      },
+      fingerprint: digest(['sandbox.failed', session.rule]),
+    });
+  }
+  // Events the shim marked high or critical that the task ended on without a finding. The shim is
+  // the trusted signal, and a model can be told by an event to find nothing: its silence on a
+  // grave alert is told, at the severity the shim gave, which no ceiling lowers. A session that
+  // failed is told too: the model can make its own fail, by ending its sandbox or its task, and a
+  // failure told at its own severity, held back by rule, would stand in for the alert. Only a
+  // session the daemon cancelled, at a drain, is not.
+  const floor = session.sourceSeverity;
+  if (
+    floor !== undefined &&
+    severityRank(floor) >= severityRank('high') &&
+    session.findings.length === 0 &&
+    session.failure !== 'cancelled'
+  ) {
+    derived.push({
+      notification: {
+        id: notificationId(),
+        type: 'alert.unconfirmed',
+        severity: floor,
+        routeSeverity: floor,
+        ...facts,
+        title: plainText(
+          `the session ${session.id} ${sessionFailed(session) ? 'failed and recorded' : 'recorded'} no finding for events its source marked ${floor}`,
+          secrets,
+        ),
+        at,
+      },
+      fingerprint: keys.length === 0 ? null : digest(['alert.unconfirmed', session.rule, ...keys]),
+    });
+  }
+  // A log whose chain is broken, or that does not end with the hash the task declared. Each one is
+  // told: a repeat of another session's is no repeat.
+  if (session.evidence?.verified === 'corrupted') {
+    derived.push({
+      notification: {
+        id: notificationId(),
+        type: 'evidence.corrupted',
+        severity: SEVERITY['evidence.corrupted'],
+        routeSeverity: SEVERITY['evidence.corrupted'],
+        ...facts,
+        title: plainText(`the evidence log of the session ${session.id} is corrupted`, secrets),
+        at,
+      },
+      fingerprint: null,
+    });
+  }
+  return derived;
+};
+
+// The notification as text for a chat or a phone: a headline, and lines of the runtime's facts
+// under its title. `record` says where the full record is.
+export const notificationText = (
+  notification: Notification,
+  record: string,
+): { headline: string; lines: string[] } => ({
+  headline: `${notification.severity.toUpperCase()} ${notification.type}${notification.rule === undefined ? '' : ` · ${notification.rule}`}`,
+  lines: [
+    notification.title,
+    ...(notification.routeSeverity === notification.severity
+      ? []
+      : [`routed as ${notification.routeSeverity}`]),
+    ...(notification.preset === undefined && notification.source === undefined
+      ? []
+      : [
+          [
+            notification.preset === undefined ? null : `preset ${notification.preset}`,
+            notification.source === undefined ? null : `source ${notification.source}`,
+          ]
+            .filter((part) => part !== null)
+            .join(' · '),
+        ]),
+    ...(notification.session === undefined
+      ? []
+      : [
+          `session ${notification.session}${notification.reason === undefined ? '' : ` · reason ${notification.reason}`}`,
+        ]),
+    ...(notification.evidence === undefined
+      ? []
+      : [
+          `evidence ${notification.evidence.hash ?? 'not closed'} · verified ${notification.evidence.verified ?? 'not run'}`,
+        ]),
+    `record: ${record}`,
+  ],
+});

@@ -1,0 +1,123 @@
+---
+title: Sandbox profiles
+description: The inspect, workspace and security sandboxes, what each one shows the tools, and how the changes of a workspace are applied.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+On Linux, `--sandbox <profile>`, or `NULLRIVET_SANDBOX`, runs the tools in a Bubblewrap sandbox. The
+sandbox starts with the session, before any request reaches the model provider, and a sandbox that
+cannot start stops the session with the reason. nullrivet never falls back to running the tools
+without it.
+
+| Profile | Files | Network of the commands | Use |
+|---|---|---|---|
+| none (default) | Your files, with your access | Your network | Coding on your own project |
+| `inspect` | The project read-only | None | Code review, analysis of untrusted repositories |
+| `workspace` | The project through an overlay; changes held until you apply them | None | Changes reviewed before they reach the project |
+| `security` | The project through an overlay discarded at the end | Only the engagement's scope, within its window if it sets one | Authorized testing, laboratories |
+
+The requirements of each profile are listed under
+[Installation](/nullrivet/getting-started/installation/#sandbox-requirements). On macOS, the
+profiles are not available.
+
+## What the tools see
+
+- **System directories** read-only: `/usr` and the root links to it.
+- **The project** at its real path, so paths are the same inside and outside: read-only in
+  `inspect`, an overlay in `workspace` and `security`.
+- **A private `/tmp` of 1 GiB and a home of 256 MiB**, both in memory.
+- **Generated files** for `/etc/passwd`, `/etc/group` and `/etc/hosts`, with only what the sandbox
+  needs, a new `/proc` and a minimal `/dev`. `/sys` is not there.
+- **Never:** the rest of your home directory, with `~/.ssh`, `~/.aws` and other credential
+  directories, the Docker socket, the SSH agent, `/run`, and the saved output of other sessions.
+
+<Aside type="caution" title="The project is visible whole">
+  A sandbox hides what it does not mount; it does not look for secrets in what it does. A `.env`
+  file, a `credentials.json` or a private key inside the project can be read by the tools, in every
+  profile, and what they read is sent to the model provider. Keep secrets out of a project you open
+  with an agent.
+</Aside>
+
+The project is the nearest directory above the working directory that holds a `.git`, or the
+working directory itself. It is refused when it is `/`, your home directory or a directory above it,
+or when it holds `/tmp`, the runtime directory or a socket such as the Docker one. A `.git` that is a
+file, as in a git worktree or a submodule, is not followed, so git inside the sandbox does not find
+that repository.
+
+The environment of the commands is built from nothing: a fixed `PATH` of system directories, then
+`HOME`, `TMPDIR`, `USER`, `LOGNAME`, `LANG`, `TZ` and `LC_*`. Nothing else of yours, the provider
+keys and proxy variables included, reaches them. In `security`, when the scope has names reached
+through the proxy, nullrivet adds `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in both cases, naming
+its own proxy with a credential for it.
+
+## What the kernel refuses
+
+A seccomp filter, inherited by every command, refuses system calls the tools do not need and that
+would weaken the boundary:
+
+- the kernel keyrings, which are shared with the host and can hold credentials;
+- sockets other than IPv4, IPv6 and the routing netlink, since a Unix socket could reach a host
+  service and other families the hypervisor;
+- `io_uring`, which would create sockets past these rules;
+- `userfaultfd`, `perf_event_open` and `bpf`, which kernel exploits rely on, and `syslog`, which
+  reads the kernel's log;
+- the calls that make the kernel load a module for an unused protocol or terminal discipline.
+
+## The worker and the boundary
+
+The tools run in a worker process inside the sandbox, which holds no provider key and decides
+nothing. The host validates every message the worker sends: a malformed or oversized one, or a
+result for a call it did not make, stops the sandbox. A sandbox that stops, for that or any other
+reason, is lost for the rest of the session: every later tool call is refused with `sandbox.lost`,
+never run outside.
+
+## Resources
+
+With your user's systemd service manager, the sandbox runs in a scope of its own, with at most
+4,096 processes and threads, three quarters of the host's memory, no swap, and a low CPU weight that
+slows it down only when the host needs the processors. When the sandbox passes its memory limit,
+the kernel kills its largest process, usually the command that took the memory, and the host's
+other processes are not touched; a service manager older than systemd 253 ends the whole sandbox
+instead. Without the service manager, as over SSH without lingering, only the number of processes
+is limited, through `prlimit`, and without `prlimit` nothing is; the session says so. `security`
+does not start without the service manager's limits.
+
+## Workspace changes
+
+In `workspace`, the agent works on an overlay of the project, kept in memory in `$XDG_RUNTIME_DIR`,
+and nothing reaches the project until you apply it.
+
+- **A one-shot task** decides before it starts: without `--apply`, the changes are shown on stderr
+  and discarded; with it, they are applied if the task finishes with `done`. With `--apply`, the
+  exit code is 4 when some changes were not applied, and 5 when applying them stopped part-way.
+- **The interactive session** reviews them while it goes on: `/changes` shows them, `/apply` and
+  `/discard` ask for a confirmation code first. Leaving with changes to apply asks whether to apply
+  or discard them. Each application or discard starts a new sandbox over the project as it is then.
+- **The summary** lists every path with what changes, and marks the files that can run or steer an
+  agent without being invoked, such as `AGENTS.md`, `.envrc`, CI workflows, editor tasks and git
+  hooks, so you see them before they reach the project.
+- **What is applied** is exactly what was shown, checked by the hash of each file. An entry changed
+  on the host since the sandbox started is a conflict, shown and not applied. `.git` is never
+  changed; a link is applied only when it leads inside the project or under `/usr`; set-user-ID bits
+  are never added; devices, FIFOs and sockets are not created.
+- **Each entry is applied atomically,** not the project as a whole: a failure stops the application
+  and the report says what was and was not applied.
+
+<Aside type="caution">
+  Editing the project on the host while a `workspace` sandbox runs is not supported: the kernel does
+  not define what the overlay shows when the files under it change. Conflicts are found only on the
+  paths the sandbox changed.
+</Aside>
+
+## Lifecycle
+
+A sandbox lives for the session. When its main process ends, every process inside it ends too,
+those started with `setsid` or that ignore `SIGTERM` included. It also ends when nullrivet is
+killed. `/clear` keeps it, as it keeps background jobs, and exiting destroys it with its writable
+layers.
+
+## Where to read more
+
+[SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#profiles) describes each
+mount, the seccomp program, the worker's protocol and the ChangeSet in full.

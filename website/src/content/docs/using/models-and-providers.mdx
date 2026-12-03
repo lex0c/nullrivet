@@ -1,0 +1,107 @@
+---
+title: Models and providers
+description: Select a model, give its provider credentials, and set the reasoning effort.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+nullrivet is not tied to one provider. A model is selected as `<family>/<model>` with `--model` or
+`NULLRIVET_MODEL`; the family is the text before the first `/`, and the rest is the name sent to
+the provider.
+
+```bash
+nullrivet --model anthropic/claude-sonnet-5-5 "..."
+export NULLRIVET_MODEL=openrouter/deepseek/deepseek-v4-flash
+```
+
+## Families
+
+| Family | Provider | Credentials |
+|---|---|---|
+| `anthropic` | Anthropic Messages API | `ANTHROPIC_API_KEY` |
+| `openai` | OpenAI Chat Completions and Responses APIs | `OPENAI_API_KEY` |
+| `google` | Gemini API (Google AI Studio) | `GEMINI_API_KEY` |
+| `xai` | xAI API (Grok) | `XAI_API_KEY` |
+| `ollama` | Ollama, local or Ollama Cloud | `OLLAMA_API_KEY`, for Ollama Cloud only |
+| `openrouter` | OpenRouter | `OPENROUTER_API_KEY` |
+
+Credentials come from the environment only. Commands the agent runs do not inherit them, which
+keeps a command from reading a key by accident; without a sandbox, a command that looks for them
+can still find them, for example in the environment of the process that started nullrivet.
+
+## Which models work
+
+`nullrivet --list-models` prints the built-in catalog, with each model's context window, output
+limit and reasoning support. It needs no credentials or network access.
+
+A model missing from the catalog can still be used:
+
+1. **Catalog.** A model in the catalog uses its entry as is.
+2. **Discovery.** Otherwise, nullrivet asks the provider about the model: Anthropic, OpenRouter
+   and Ollama answer.
+3. **Defaults.** When that is not available, the model is accepted with a warning and
+   conservative limits: a 32,768-token window and 8,192 output tokens.
+
+A model the provider reports without tool calling is rejected, since the agent depends on it; a
+model resolved from defaults is not checked. A model the provider says it does not have is an
+error, so a typo fails early. `--context-window` and `--max-output` override the limits of the
+model chosen at start, from any of the three sources; a model switched to with `/model` keeps its
+own.
+
+## Reasoning effort
+
+`--effort` (`low`, `medium`, `high`, `xhigh`, `max`), or `NULLRIVET_EFFORT`, sets how much a
+reasoning model thinks. Each provider has its own parameter for it: a level above what the model
+accepts is lowered to the highest one it does, and a model that reasons without levels has its
+reasoning switched on. Models without reasoning ignore it. Without `--effort`, the provider's
+default applies. In an interactive session, `/effort` changes it.
+
+## Local models with Ollama
+
+```bash
+nullrivet --model ollama/qwen3-coder:30b "..."
+```
+
+Catalog models marked as cloud models, such as `ollama/glm-5.3`, are served from
+`https://ollama.com` and need `OLLAMA_API_KEY`; every other model is served from
+`http://localhost:11434` and needs no key. A
+local server is asked for at most 32,768 tokens of context unless `NULLRIVET_OLLAMA_NUM_CTX` sets
+another value, to protect the machine's memory.
+
+## Other endpoints
+
+`NULLRIVET_<FAMILY>_BASE_URL` sends a family's requests elsewhere: a compatible server, a gateway,
+or another Ollama host.
+
+```bash
+export NULLRIVET_OPENAI_BASE_URL=https://llm-gateway.example/v1
+export NULLRIVET_OLLAMA_BASE_URL=http://gpu-box:11434
+```
+
+An endpoint over plain `http`, on a host other than the loopback, for a model that needs an API
+key, is accepted with a warning: the key travels unencrypted.
+
+Requests to the providers also go through the HTTP proxy named by `HTTPS_PROXY`, `HTTP_PROXY` and
+`ALL_PROXY`; see the [CLI reference](/nullrivet/using/cli-reference/#proxy).
+
+## Free models
+
+OpenRouter's `:free` routes are selected and used like any other model. Their practical
+differences:
+
+- OpenRouter can withdraw a free route at any time, so a route that answered yesterday may return
+  404 today;
+- free routes have stricter rate limits; nullrivet retries a `429` response up to three attempts
+  in all, waiting for its `Retry-After` up to 8 seconds, so a longer limit can still fail the request;
+- some free endpoints may record prompts; each model's page on OpenRouter states its data policy.
+
+## Usage and cost
+
+Each model request reports its tokens, as the provider counts them: input, output, and cache reads
+and writes. `/stats` shows the total of a session, and `--json` emits a `usage` event per request.
+nullrivet does not compute cost: prices change without the model id changing.
+
+<Aside>
+  The settings of each provider, such as prompt-cache retention and the replay of reasoning, are in
+  [MODELS.md](https://github.com/lex0c/nullrivet/blob/main/docs/MODELS.md).
+</Aside>

@@ -1,7 +1,9 @@
 # Tools
 
 nullrivet exposes eleven tools to the model. Each declares an effect, which decides whether it is
-available in `readonly` mode. `delegate` is offered only in the interactive session.
+available in `readonly` mode. `delegate` is offered only in the interactive session. With `--mcp`,
+the tools of MCP servers are added, with the effect the MCP file gives each; in a sandbox, only
+those it gives `read` ([MCP.md](MCP.md)).
 
 | Tool | Effect | `auto` | `readonly` |
 |---|---|---|---|
@@ -21,14 +23,34 @@ Common behavior:
 
 - **Paths** are absolute or relative to the starting directory; `~` is expanded. Paths outside
   the starting directory, `..` and symlinks are allowed on purpose. Access is limited only by
-  operating system permissions.
+  operating system permissions, or, with a sandbox, by what it exposes: with `--sandbox inspect`,
+  the project read-only, a temporary home and `/tmp`, no network; with `--sandbox workspace`, the
+  same with the project writable through an overlay, whose changes reach the project only when
+  the user applies them; with `--sandbox security`, the project writable in memory and discarded
+  at exit, and the network of an engagement's scope ([SANDBOX.md](SANDBOX.md)). Background jobs
+  then run in the sandbox, with their logs in its `/tmp`.
+- **Engagement window.** With `--sandbox security`, outside the engagement's window the tool broker
+  refuses the tools that start commands, `bash` and `bash_background`, with
+  `engagement.window`, before they reach the sandbox; at its end, the calls of these tools still
+  running are cancelled and the background jobs stopped. The others, `git`, `glob` and `grep`
+  included, which run fixed programs, stay available; so do `bash_jobs` and `bash_kill`.
+- **Names through the proxy.** When the engagement file marks names `"via": "proxy"`, the commands
+  of `bash` and `bash_background` get `HTTP_PROXY`, `HTTPS_PROXY` and their lower-case forms, which
+  name the proxy with the session's credential, and `NO_PROXY` with what is reached directly. Those
+  names reach the sandbox through the proxy alone ([SANDBOX.md](SANDBOX.md)).
+- **Sandbox restarts.** In an interactive session with `--sandbox workspace`, applying or
+  discarding the changes stops the sandbox and starts a new one on the project as it is then. A
+  call running at that moment ends with `sandbox.restarted`; calls made meanwhile wait for the new
+  sandbox, and one interrupted while it waits ends with `tool.cancelled` without running.
+  Background jobs end with the old sandbox and are reported as lost. A sandbox that stops on its
+  own, or a new one that does not start, ends every later call with `sandbox.lost`.
 - **Arguments** come from the model and are validated by each tool. Invalid arguments come back as
   an `input.invalid` error result.
 - **Errors** come back to the model as text of the form `error [<code>]: <message>`, followed by a
   `hint:` line when there is one. They never end the task.
 - **Output** has terminal escape sequences and control bytes removed before it enters the
-  conversation. When `bash`, `git` or `delegate` reduce a result, the complete output is saved to
-  files named in the result (see [Saved output](#saved-output)).
+  conversation. When `bash`, `git`, `delegate` or an MCP tool reduce a result, the complete output
+  is saved to files named in the result (see [Saved output](#saved-output)).
 
 ## read_file
 
@@ -47,6 +69,9 @@ Reads a UTF-8 text file.
   the lines shown and the `offset` to continue from.
 - Refused: directories, binary files (a NUL byte in the first 8000 bytes), files over 10 MiB,
   FIFOs, devices and sockets.
+- The 10 MiB limit holds for what a file yields, not for the size it states: the read stops past
+  it. A file of `/proc` states 0 bytes and can yield gigabytes; a file that grows while it is read
+  is refused the same way. `grep` and the diff of `write_file` read files with the same bound.
 
 ## glob
 
@@ -85,6 +110,10 @@ Searches file contents line by line with a regular expression.
   thread, because the pattern comes from the model and a regular expression with catastrophic
   backtracking never yields: an interrupt or the time limit terminates the worker, and a search
   that takes longer than 60 seconds is stopped with a `grep.timeout` error.
+- The regular expression engine of Bun (JavaScriptCore) gives up on a line once matching it takes
+  more backtracking than an internal limit, and reports no match there, without an error. A
+  pattern with nested or overlapping repetitions, such as `(a|a)*b`, can therefore miss lines that
+  match; a literal search or a pattern without such repetitions is not affected.
 
 ### Which files are searched
 
@@ -145,6 +174,10 @@ Applies text replacements to an existing file.
   candidate and suggests likely causes, such as over-escaped quotes.
 - **Encoding.** A leading UTF-8 byte order mark is preserved. Files that are binary, not valid
   UTF-8 or over 10 MiB are refused rather than rewritten.
+- **Size.** The 10 MiB limit applies to the result of each edit as well: an edit that would grow
+  the content past it fails before the text is built, and the batch is not applied.
+- **Search time.** The fallbacks search in time linear in the lines of the file and of
+  `old_string`, so a file of repeated lines does not hold the process.
 - `$` sequences in `new_string` are written literally.
 - **Diff for display.** As with `write_file`, the result's `meta.diff` holds the lines the edits
   changed, for the interface only.
@@ -178,19 +211,26 @@ Runs a command with `bash -c`.
   instead of waiting forever.
 - **Process group.** The command runs in its own process group. On timeout or abort, the whole
   group receives SIGTERM, then SIGKILL after 2 s. When the command finishes, processes it left in
-  the background are terminated the same way, including one that ignores SIGTERM and no longer
-  writes to the output, so nothing outlives the call.
+  the background in that group are terminated the same way, including one that ignores SIGTERM and
+  no longer writes to the output. A process the command puts in a group or session of its own, as
+  `setsid` and `timeout` do, is not reached and outlives the call; in a sandbox, it ends with the
+  sandbox.
 - **Output.** stdout and stderr are captured separately in bounded memory (the first and last
   2 MiB of each). Each stream is then reduced to 16 KiB for the model, keeping the first and last
   80 lines. A reduced stream is also saved whole, beyond the memory bound, to its own files (see
   [Saved output](#saved-output)). The result ends with the exit code, or with a note that the
   command timed out or was aborted, followed by a line naming the files of each saved stream.
 - **Exit status.** A non-zero exit code is reported but is not a tool error: a failing test run is
-  information the model needs. A timeout or abort is a tool error.
+  information the model needs. A timeout or abort is a tool error. A command killed by a real-time
+  signal (34 to 64) is reported with exit code 0: the process API of Bun 1.4.4 reports it so, and
+  only signals 1 to 31 are named.
 - **Credentials.** The API keys nullrivet uses (`OPENROUTER_API_KEY` and the keys of the other
   supported providers) and every `NULLRIVET_*` variable are removed from the command's
   environment, so a command produced by prompt injection cannot read them. Everything else in the
-  environment is inherited.
+  environment is inherited. On Linux, nullrivet makes its own process not dumpable at start
+  (`prctl(PR_SET_DUMPABLE, 0)`): its entries in `/proc`, its environment among them, then belong to
+  root, so a command of the same user cannot read the keys there either. If that fails, a warning
+  says so at start.
 - **Command visibility.** The command text reaches bash through an environment variable that is
   removed before the command runs, instead of through argv, which any local user can read in the
   process list.
@@ -278,11 +318,11 @@ subagent's report reaches the model later, as data.
   request, as for [background jobs](#background-jobs). The note holds only what the runtime
   observed: the id, the status (`completed`, `failed`, `cancelled` or `budget`), the reason when it
   stopped early (`cancelled`, `time_limit`, `step_limit`, `context_full`, `output_limit`,
-  `provider_error`, `internal_error`), the steps, tool errors and tokens. The title, any message
-  that came with the stop and the report follow as data, fenced like piped stdin: they are text
-  from models and services, not from the runtime. The session shows a line with the subagent's
-  title and the same facts. While the session is idle, a report starts a turn of its own. Files
-  may have changed since the subagent read them.
+  `token_limit`, `provider_error`, `sandbox_lost`, `internal_error`), the steps, tool errors and tokens. The
+  title, any message that came with the stop and the report follow as data, fenced like piped
+  stdin: they are text from models and services, not from the runtime. The session shows a line
+  with the subagent's title and the same facts. While the session is idle, a report starts a turn
+  of its own. Files may have changed since the subagent read them.
 - **Batches.** Each request carries new report data up to a quarter of the context window
   (at least 2 KiB) and at most 32 KiB, and always at least one report; the others wait for the
   next step or turn. The data of one report stays within that budget with everything it holds: the
@@ -306,6 +346,47 @@ subagent's report reaches the model later, as data.
   prompt. `/clear` cancels them and drops their reports. Exiting cancels them. A turn that ends on
   its own, at a limit or `--timeout` included, leaves them running.
 - **Depth.** A subagent cannot delegate, and it has no background jobs.
+
+## report_finding
+
+Records a finding of an unattended task (`--unattended`): a fact the model confirmed that the
+people who started the task need to know. It is offered only to such a task, after every other
+tool, so the request prefix of other sessions stays the same.
+
+| Parameter | Description |
+|---|---|
+| `title` | One line, 1 to 200 characters. |
+| `severity` | `info`, `low`, `medium`, `high` or `critical`: the model's assessment. |
+| `category` | One line, 1 to 64 characters, such as `authentication` or `injection`. |
+| `summary` | What was found, where and why it matters; up to 4,096 characters. |
+| `evidence` | Up to 20 references of one line and up to 512 characters each: `file:line`, commands and what they showed, events of the input. |
+| `actionRequired` | Whether a person needs to act (default `false`). |
+| `action` | What a person needs to do, up to 1,024 characters; required when `actionRequired` is `true`, and refused otherwise, where an empty one counts as none. |
+
+- **Text.** Fields are trimmed, and a blank one is refused. A finding is read by programs that
+  print it in terminals and chats, and the model wrote it after reading material an attacker may
+  have written: control characters, invisible format characters (bidirectional overrides among
+  them) and line separators are refused, in the one-line fields entirely and in `summary` and
+  `action` but for tabs and line breaks (`\r\n` is kept as `\n`).
+
+- **Result.** `Finding <n> recorded.` The finding, as validated, goes in the result's `meta`, which
+  the model never reads back; with `--json` it is in the call's `tool:end` event. A call with an
+  invalid field is refused with `input.invalid`, naming the field, and records nothing, so the
+  model can repeat it.
+- **Limit.** 20 findings per task, counted anew for each task of an agent; past that, the call is
+  refused with `finding.limit`.
+- **The last step.** An unattended task's last step offers `report_finding` alone, and the
+  broker refuses a call to any other tool with `step.last`, recording the refusal in the evidence
+  log like any other. Its note asks for the findings not recorded yet, in the same response as the
+  report, since no step follows.
+- **References.** The references are the model's: nothing checks them, and an empty list means it
+  gave none. They are not required, since a model made to give one would write one it does not
+  have, which would read as checked.
+- **Where it runs.** On the host, whatever the sandbox: a finding is the task's output, as the
+  final reply is. Its effect is `read`, since it changes no file and runs no command, so `monitor`,
+  which runs in `readonly`, has it too. The tool knows no channel, recipient or credential: what
+  becomes of a finding is decided by the program that reads the output. With an evidence log, the
+  call is recorded like any other.
 
 ## Background jobs
 
@@ -356,7 +437,8 @@ that had already ended is left as it was.
   earlier run, still in a resumed session, does not name a job of this one; it is reported as
   `job.unknown`.
 - **States.** `running`, then `completed` (exit code 0), `failed` (another exit code, or a signal
-  nobody asked for), `stopped` (`bash_kill`) or `timed_out` (`max_runtime_ms`). The first ending is
+  nobody asked for; a real-time signal is reported as exit code 0, as for `bash`), `stopped`
+  (`bash_kill`) or `timed_out` (`max_runtime_ms`). The first ending is
   final: a stop or a time limit that arrives after the job ended on its own does not change it.
 - **Log.** stdout and stderr go to one file, in the order they were written, saved like
   [saved output](#saved-output) in parts of up to 10 MiB. The limits are 64 MiB per job and 256 MiB
@@ -396,15 +478,15 @@ that had already ended is left as it was.
 
 ## Saved output
 
-When `bash`, `git` or `delegate` reduce a result, the complete output is also written to files,
-and a line at the end of the result names them. It comes last because compaction keeps the start
-and the end of older results, so the line survives it. The model reads the omitted part with
+When `bash`, `git`, `delegate` or an MCP tool reduce a result, the complete output is also written
+to files, and a line at the end of the result names them. It comes last because compaction keeps
+the start and the end of older results, so the line survives it. The model reads the omitted part with
 `read_file` or searches it with `grep` instead of running the command again. Both are `read`
 tools, so this works in `readonly` mode too.
 
 ```
-[complete stdout (2.3MB) saved to `/tmp/nullrivet-Ab12Cd/3-bash-stdout.001.txt`; read it with read_file or search it with grep]
-[complete output (23.4MB) saved in 3 parts, `/tmp/nullrivet-Ab12Cd/4-git.001.txt` to `/tmp/nullrivet-Ab12Cd/4-git.003.txt`; read each part with read_file, or search all of them with grep (path `/tmp/nullrivet-Ab12Cd`, glob `4-git.*.txt`)]
+[complete stdout (2.3MB) saved to `/tmp/nullrivet-4113-90210-Ab12Cd/3-bash-stdout.001.txt`; read it with read_file or search it with grep]
+[complete output (23.4MB) saved in 3 parts, `/tmp/nullrivet-4113-90210-Ab12Cd/4-git.001.txt` to `/tmp/nullrivet-4113-90210-Ab12Cd/4-git.003.txt`; read each part with read_file, or search all of them with grep (path `/tmp/nullrivet-4113-90210-Ab12Cd`, glob `4-git.*.txt`)]
 ```
 
 Paths are quoted with backticks, so punctuation after them is not read as part of the path. The
@@ -417,6 +499,11 @@ the message of a failed `git` command, `report` for `delegate`.
   when nullrivet exits, including on SIGINT, SIGTERM and SIGHUP. File names hold a counter and a
   fixed label (`bash-stdout`, `bash-stderr`, `git`, `git-stderr`, `delegate`), never text from
   the model or a command.
+- **A process that is killed.** SIGKILL leaves no time to remove the directory, so it is named by
+  its process, `nullrivet-<pid>-<start>-<random>`, the process's id and start time. The next
+  nullrivet that makes its own removes, in the same temporary directory, the user's directories of
+  processes that are gone and that were left alone for a minute; the minute leaves the directory
+  of a process of another PID namespace, whose id means nothing here, to the process.
 - **Only reduced output is kept.** Output under the reduction limit is never written. Output over
   it is written while the command runs, because whether it will be reduced is known only at the
   end; when it is not (a failing `git` command, whose output is not shown, for example), its files

@@ -4,14 +4,16 @@ import { contextBudget } from '../context/budget.ts';
 import type { InstructionFile, InstructionsLoader } from '../instructions/agents-loader.ts';
 import type { Provider, ProviderEffort } from '../providers/types.ts';
 import {
+  type BackgroundJobs,
   createJobTools,
   describeJobEvent,
   type JobEvent,
   JobRegistry,
   type JobSession,
 } from '../tools/jobs.ts';
-import type { ExecutionMode } from '../tools/policy.ts';
+import type { ExecutionMode, SandboxScope, UnattendedPreset } from '../tools/policy.ts';
 import { MAX_TIMER_DELAY_MS } from '../tools/process.ts';
+import { createReportFindingTool } from '../tools/report-finding.ts';
 import type { Tool } from '../tools/types.ts';
 import { type CompactionOutcome, compactConversation } from './compactor.ts';
 import { Conversation } from './conversation.ts';
@@ -27,26 +29,50 @@ import {
 import {
   createDelegateTool,
   describeSubagentEvent,
+  FINAL_STEP_TIME_SHARE,
   REPORT_MAX_BYTES,
   type SubagentEvent,
   SubagentRegistry,
   subagentDataBytes,
 } from './subagent.ts';
-import { buildSystemPrompt, localDate, renderProjectContext } from './system-prompt.ts';
+import {
+  buildSystemPrompt,
+  localDate,
+  type McpServerFacts,
+  renderProjectContext,
+} from './system-prompt.ts';
+import { type AgentEngagement, IN_PROCESS_BACKEND, type ToolBackend } from './tool-broker.ts';
 
 export const DEFAULT_MAX_STEPS = 200;
 export const DEFAULT_STALL_MS = 120_000;
 export const MAX_TIME_LIMIT_MS = MAX_TIMER_DELAY_MS;
 
+// The last step of an unattended task. Findings are recorded only through report_finding, so the
+// note lets the model call it, in the same response as the report, since no step follows.
+export const UNATTENDED_FINAL_STEP_NOTE =
+  'This is your last step. Do not run commands or read anything more. In this response, record with report_finding each confirmed finding you have not recorded yet, and write your report from what you have found, listing what remains undone.';
+
 export interface AgentOptions {
   provider: Provider;
   tools: readonly Tool[];
+  // Where the tool calls of this agent and of its subagents run. Required, so that a session with
+  // a sandbox profile cannot run its tools in this process by omission.
+  toolBackend: ToolBackend;
+  // Set when toolBackend is a sandbox: the system prompts state its limits, and delegate refuses
+  // to start a subagent outside its project.
+  sandbox?: SandboxScope;
+  // Set in a sandbox of the security profile: the engagement's scope, stated in the system
+  // prompts, and its window, which the broker holds the tools that start commands to.
+  engagement?: AgentEngagement;
   mode: ExecutionMode;
   cwd: string;
   // Null disables AGENTS.md loading.
   instructions: InstructionsLoader | null;
   effort?: ProviderEffort;
   maxSteps?: number;
+  // Tokens each task may spend, and each subagent apart; no limit when unset. See
+  // LoopLimits.maxTokens.
+  maxTokens?: number;
   // Offers the delegate tool, which starts subagents in the background. Off unless set to true:
   // their reports reach the model only through runOnBackgroundEvents or a later turn, so only a
   // caller that keeps the agent for more turns, such as the interactive session, should set it.
@@ -58,6 +84,13 @@ export interface AgentOptions {
   // Wall-clock limit of each task; when it passes, the task is stopped like an interrupt and ends
   // at a limit.
   timeLimitMs?: number;
+  // The task runs without a user, with this preset's conduct. The system prompt says so, the
+  // report_finding tool is offered, and the last step, at the step limit or near the time limit,
+  // asks for the report, since nobody can ask for it after; a task that reaches it ends at that
+  // limit, so the caller tells a task cut short from a finished one.
+  unattended?: UnattendedPreset;
+  // The MCP servers whose tools are among `tools`, which the system prompts name.
+  mcp?: readonly McpServerFacts[];
   stallMs?: number;
 }
 
@@ -97,8 +130,16 @@ export interface Agent {
   backgroundStarts(): number;
   // What runs in the background now: jobs, and subagents running or waiting for a slot.
   backgroundWork(): BackgroundWork;
+  // Queues a note from the runtime for the model, such as a change the user made to the session
+  // between turns. It goes with the next request and starts no turn of its own; clearing the
+  // conversation drops it.
+  notify(notice: RuntimeNotice): void;
   readonly conversation: Conversation;
   readonly bootWarnings: readonly string[];
+  // The sandbox the tools run in, fixed for the agent's life; undefined when they run in process.
+  readonly sandbox: SandboxScope | undefined;
+  // The MCP servers whose tools the agent has, fixed for its life.
+  readonly mcp: readonly McpServerFacts[];
   mode: ExecutionMode;
   effort: ProviderEffort | undefined;
   provider: Provider;
@@ -199,6 +240,16 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
     options.timeLimitMs === undefined
       ? undefined
       : Math.min(options.timeLimitMs, MAX_TIME_LIMIT_MS);
+  const toolBackend = options.toolBackend;
+  // Jobs run where the tools do: in a registry of this process with the in-process backend, or in
+  // the backend itself, which reports them. Any other backend would leave their commands outside it.
+  if (
+    options.backgroundJobs !== undefined &&
+    toolBackend !== IN_PROCESS_BACKEND &&
+    toolBackend.jobs === undefined
+  ) {
+    throw new Error('background jobs need a tool backend that runs them');
+  }
   const subagents =
     options.delegation !== true
       ? null
@@ -207,21 +258,34 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           effort: () => agent.effort,
           cwd: options.cwd,
           tools: options.tools,
+          toolBackend,
+          ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
+          ...(options.engagement === undefined ? {} : { engagement: options.engagement }),
           instructions: options.instructions,
           stallMs: options.stallMs ?? DEFAULT_STALL_MS,
           maxSteps,
           timeLimitMs,
+          ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
+          ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
           isGitRepo: isInsideGitRepo,
         });
   const delegate = subagents === null ? [] : [createDelegateTool(subagents)];
-  let jobs: JobRegistry | null = null;
+  let jobs: BackgroundJobs | null = null;
   const jobTools: Tool[] = [];
   if (options.backgroundJobs !== undefined) {
-    jobs = new JobRegistry();
-    jobTools.push(...createJobTools(jobs, options.backgroundJobs));
+    if (toolBackend.jobs !== undefined) {
+      jobs = toolBackend.jobs;
+      jobTools.push(...createJobTools(null, options.backgroundJobs));
+    } else {
+      const registry = new JobRegistry();
+      jobs = registry;
+      jobTools.push(...createJobTools(registry, options.backgroundJobs));
+    }
   }
+  // Last, after the tools every session offers, so the request prefix of the others stays the same.
+  const findings = options.unattended === undefined ? [] : [createReportFindingTool()];
   const tools = new Map(
-    [...options.tools, ...delegate, ...jobTools].map((tool) => [tool.name, tool]),
+    [...options.tools, ...delegate, ...jobTools, ...findings].map((tool) => [tool.name, tool]),
   );
   const bootWarnings: string[] = [];
   let bootInstructions: InstructionFile[] = [];
@@ -232,6 +296,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
   }
   const isGitRepo = await isInsideGitRepo(options.cwd);
   let running = false;
+  const notes: RuntimeNotice[] = [];
 
   const systemPrompt = (): string =>
     buildSystemPrompt({
@@ -241,6 +306,10 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
       date: localDate(),
       isGitRepo,
       ...(subagents === null ? {} : { delegation: { maxRunning: subagents.maxRunning } }),
+      ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
+      ...(options.engagement === undefined ? {} : { engagement: options.engagement.scope() }),
+      ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
+      ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
     });
   // Rendered when the instructions are loaded, not for every request.
   let projectContextText = renderProjectContext(bootInstructions);
@@ -257,11 +326,28 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
         ? undefined
         : setTimeout(() => deadline.abort(new TimeLimitReached(timeLimitMs ?? 0)), timeLimitMs);
     const signal = deadline === null ? external : AbortSignal.any([external, deadline.signal]);
+    // Each task records its own findings, up to the tool's limit. The new tool's definition is the
+    // same, and so is the request prefix.
+    if (options.unattended !== undefined) {
+      const tool = createReportFindingTool();
+      tools.set(tool.name, tool);
+    }
     try {
       const limits: LoopLimits = {
         maxSteps,
         maxOutputTokens: contextBudget(agent.provider.capabilities).maxOutput,
         stallMs: options.stallMs ?? DEFAULT_STALL_MS,
+        ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
+        ...(options.unattended === undefined
+          ? {}
+          : {
+              finalStepNote: UNATTENDED_FINAL_STEP_NOTE,
+              lastStepEndsAtLimit: true,
+              lastStepTools: ['report_finding'],
+              ...(timeLimitMs === undefined
+                ? {}
+                : { finalStepAt: Date.now() + timeLimitMs * FINAL_STEP_TIME_SHARE }),
+            }),
       };
       return await runTurn(
         prompt,
@@ -269,7 +355,9 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           provider: agent.provider,
           conversation,
           tools,
+          toolBackend,
           mode: () => agent.mode,
+          ...(options.engagement === undefined ? {} : { engagement: options.engagement.window }),
           cwd: options.cwd,
           systemPrompt,
           projectContext,
@@ -279,16 +367,16 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           instructions: options.instructions,
           limits,
           ...(agent.effort === undefined ? {} : { effort: agent.effort }),
-          ...(jobs === null && subagents === null
-            ? {}
-            : {
-                notices: () =>
-                  nextNotices(
-                    jobs,
-                    subagents,
-                    reportDataBudget(agent.provider.capabilities.context_window),
-                  ),
-              }),
+          notices: () => [
+            ...notes.splice(0),
+            ...(jobs === null && subagents === null
+              ? []
+              : nextNotices(
+                  jobs,
+                  subagents,
+                  reportDataBudget(agent.provider.capabilities.context_window),
+                )),
+          ],
           emit: runOptions.onEvent ?? (() => undefined),
           signal,
         },
@@ -306,6 +394,8 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
   const agent: Agent = {
     conversation,
     bootWarnings,
+    sandbox: options.sandbox,
+    mcp: options.mcp ?? [],
     mode: options.mode,
     effort: options.effort,
     provider: options.provider,
@@ -330,6 +420,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
 
     clear(): void {
       conversation.clear();
+      notes.length = 0;
       // Boot instructions are sent with every request; the ones attached to tool results of the
       // discarded conversation must be attached again when needed.
       options.instructions?.retainOnly(new Set(bootInstructions.map((file) => file.path)));
@@ -406,6 +497,10 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
 
     backgroundStarts(): number {
       return (jobs?.startedCount ?? 0) + (subagents?.startedCount ?? 0);
+    },
+
+    notify(notice: RuntimeNotice): void {
+      notes.push(notice);
     },
 
     backgroundWork(): BackgroundWork {

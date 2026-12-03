@@ -1,0 +1,82 @@
+---
+title: Virtual machine
+description: What --vm adds to the security sandbox, what it leaves exposed, and what it requires.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import VmDiagram from '../../../components/diagrams/VmDiagram.astro';
+
+Bubblewrap shares the host's kernel: a command that exploits the kernel escapes the sandbox. With
+`--vm`, the commands of the `security` sandbox run in a KVM virtual machine with a kernel of its own,
+and the sandbox around it stays as it is: its files, its limits, its seccomp filter and its network
+rules.
+
+```bash
+nullrivet --sandbox security --engagement engagement.json --vm
+```
+
+<VmDiagram />
+
+## What it adds, and what remains
+
+- **A kernel of its own.** A command that exploits the kernel holds the guest's, not the host's.
+- **Devices confined twice.** QEMU emulates the guest's devices from inside the sandbox, under the
+  profile's seccomp filter and its own; exploiting a device takes that process, with those limits.
+- **KVM remains a surface of the host's kernel.** A flaw in it need not pass through the other
+  layers. The guest has no virtualization extensions of its own.
+- **File sharing works with QEMU's rights.** A compromised guest kernel can send any request to
+  QEMU's file server, which reaches what the sandbox shows QEMU, no more.
+- **The guest reports on itself.** A compromised guest controls what its worker reports: results,
+  the hashes of outputs, the events of jobs. The host treats them as untrusted, and the evidence log
+  keeps the host's own records intact; it does not attest that the guest told the truth.
+
+## The guest
+
+- **Its kernel** is the host's own, of the release the host runs, or the one `--vm-kernel` names,
+  whose modules must be installed. It is copied for the session and recorded by its SHA-256. Ubuntu
+  keeps its kernels readable by root alone; the start says to make it readable or to name another.
+- **Its init** is a small static program that mounts the shared directories, configures the network
+  and starts the worker with your user's ids, without capabilities and with the seccomp filter.
+- **Hardened by default:** no user namespaces, no module loading once its own are loaded, no access
+  to the kernel's log, and never root: `--vm` refuses to run as uid or gid 0.
+- **A minimal machine,** with the devices QEMU would add on its own turned off: no USB, SATA, PS/2
+  or System Management Mode.
+
+## Files and network
+
+The directories the sandbox shows are shared with the guest at the same paths: system directories
+read-only, and `/tmp`, the home and the project's overlay writable and discarded at the end. The
+host's `/`, `/dev`, `/proc` and `/sys` are never shared.
+
+QEMU's user networking turns the guest's connections into connections of the sandbox's namespace,
+which the same ruleset filters: the scope, the window, the rate and revocation hold for the guest
+too. The guest reaches the proxy for names marked `"via": "proxy"`. QEMU's own DNS answers nothing.
+
+## Memory and processors
+
+The guest gets the sandbox's memory limit less what QEMU and the sandbox's storage take, at most
+4 GiB, with up to four processors. On a host with 16 GiB, the guest has 4 GiB; on one with 8 GiB,
+about 2.4 GiB. A limit that would leave it less than 256 MiB stops the start.
+
+## QEMU and libslirp releases
+
+The flaws a guest can reach, in the devices QEMU gives it and in the libslirp its networking runs,
+are listed with the releases that fixed them. The start refuses a release that predates a fix,
+naming the flaws. Distributions often carry a fix in a release whose number predates it; once you
+have checked the distribution's advisory, say so with `--vm-qemu-fixed <id>,...`. The start states
+it, and the evidence log records it with both releases.
+
+The evidence log names what ran: QEMU's release and SHA-256, libslirp's, the firmware, the kernel,
+its modules and the generated initramfs.
+
+<Aside type="note" title="Requirements">
+  Linux on x86-64; `/dev/kvm` readable and writable by your user, who is not root;
+  `qemu-system-x86_64` in a system directory, owned by root and writable by no one else, of a
+  release that holds the listed fixes; a libslirp under `/usr` that does too; and a readable kernel
+  with its modules. Each missing requirement stops the start with what to do.
+</Aside>
+
+## Where to read more
+
+[SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#virtual-machine)
+describes the guest, its devices, its network and the review of advisories in full.

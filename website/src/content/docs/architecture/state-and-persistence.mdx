@@ -1,0 +1,68 @@
+---
+title: State and persistence
+description: What nullrivet keeps in memory, what it writes to disk, and when a session file is saved.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+nullrivet keeps the state of a session in memory: the conversation and its summary, the prompt
+history, the background jobs and subagents, and the `AGENTS.md` files already read. All of it ends
+with the process, unless you name a session file.
+
+## What is written, and where
+
+| What | Where | When | Removed |
+|---|---|---|---|
+| Session file | The path you name with `--session` or `/session` | After each step, compaction and turn, and when the session closes | Never by nullrivet |
+| Complete output of shortened results, subagent reports and background job logs | Private files in the system's temporary directory; in a sandbox, the output of commands is in the sandbox's own `/tmp` | While nullrivet runs | When nullrivet exits, or with the sandbox; after a `SIGKILL`, by a later run that saves output |
+| Writable layers of the `workspace` and `security` sandboxes | `$XDG_RUNTIME_DIR`, a tmpfs | While the sandbox runs | When the sandbox ends; a `SIGKILL` can leave them until your login session ends or the machine restarts |
+| Evidence log | The directory the engagement file names | During a `security` session that enables it | Never by nullrivet |
+| Daemon records | Standard output, and the file the daemon's configuration names | While the daemon runs | Never by nullrivet |
+
+Besides these, what the agent does with its tools persists like any change you make: the files it
+writes, and the effects of its commands. The model provider receives the conversation and may keep
+its own records.
+
+## Session files
+
+A session file holds one conversation so it can be continued after nullrivet exits: the messages and
+the compaction summary, the model and effort, the execution mode and sandbox it ran with, the MCP
+servers it used, the starting directory and the prompt history.
+
+- **When it is saved.** After the tool results of each step, after a compaction, at the end of each
+  turn, interrupted ones included, and once more when the interactive session closes, also on
+  `SIGTERM` and `SIGHUP`. Each save replaces the file atomically, so a crash leaves the last state
+  saved and loses at most the step in progress. A session that grows past 64 MiB stops being saved,
+  with a warning, and the file keeps the last state that fit.
+- **What it protects.** It is created readable by you alone. A file that belongs to another user,
+  that its group or others can write, a symbolic link, a file over 64 MiB or one that is not a valid
+  session is refused and left untouched. If something else changes the file during the session,
+  nullrivet stops saving to it, with a warning, rather than overwrite that change.
+- **Continuing it.** The model and effort it recorded are used unless the command line chooses
+  others. The execution mode and the sandbox always come from the command line: continuing in
+  `auto` a session that ran in `readonly`, or without the sandbox it ran in, prints a warning. The
+  `AGENTS.md` files are read again from disk.
+- **Switching files.** `/session <file>` saves to a new file from then on, and the previous one
+  keeps the conversation as it was. A file that already holds a session is refused there: a session
+  is continued only at start. `/clear` detaches the file instead of saving an empty conversation
+  over it.
+
+<Aside type="caution">
+  A session file holds your prompts and the output of every tool, which can include secrets read
+  from files. Load only session files you wrote: their history carries the authority of your own
+  messages.
+</Aside>
+
+With the `workspace` or `security` sandbox, a session file inside the project is refused, since
+saving it would change the project under the sandbox's overlay.
+
+## Changes held by a sandbox
+
+In the `workspace` sandbox, the agent's changes stay in an overlay until you apply or discard them;
+in `security`, they are discarded when the session ends. See
+[Sandbox profiles](/nullrivet/security/sandbox-profiles/#workspace-changes).
+
+## Where to read more
+
+[ARCHITECTURE.md](https://github.com/lex0c/nullrivet/blob/main/docs/ARCHITECTURE.md#sessions)
+describes snapshots, checkpoints and how a session file is checked.

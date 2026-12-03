@@ -1,15 +1,17 @@
 import { randomBytes } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { contextBudget } from '../context/budget.ts';
 import { headTailSummary } from '../context/output-reduction.ts';
 import { errorMessage } from '../errors.ts';
 import { formatTokens } from '../format.ts';
 import type { InstructionsLoader } from '../instructions/agents-loader.ts';
+import { mcpServerOf } from '../mcp/config.ts';
 import type { Provider, ProviderEffort } from '../providers/types.ts';
 import { optionalString, requireNonEmptyString } from '../tools/args.ts';
 import { fileSystemError } from '../tools/file-io.ts';
 import { finishOutput, outputFiles } from '../tools/output-files.ts';
-import { resolvePath } from '../tools/paths.ts';
+import { isWithinDirectory, resolvePath } from '../tools/paths.ts';
+import { isToolAllowed, type SandboxScope } from '../tools/policy.ts';
 import { type Tool, type ToolResult, toolError } from '../tools/types.ts';
 import { Conversation } from './conversation.ts';
 import type {
@@ -17,16 +19,22 @@ import type {
   AgentEventListener,
   PendingEventSource,
   SubagentStatus,
+  TurnLimit,
 } from './events.ts';
 import {
   formatDuration,
   type RuntimeNotice,
   runTurn,
   TimeLimitReached,
-  type TurnLimit,
   type TurnResult,
 } from './loop.ts';
-import { buildSystemPrompt, localDate, renderProjectContext } from './system-prompt.ts';
+import {
+  buildSystemPrompt,
+  localDate,
+  type McpServerFacts,
+  renderProjectContext,
+} from './system-prompt.ts';
+import type { AgentEngagement, ToolBackend } from './tool-broker.ts';
 
 export const MAX_RUNNING_SUBAGENTS = 4;
 // Subagents waiting for a slot. Past this, delegate is refused, so the subagents waiting to run,
@@ -34,7 +42,7 @@ export const MAX_RUNNING_SUBAGENTS = 4;
 export const MAX_QUEUED_SUBAGENTS = 16;
 // Share of the time limit after which the next step is the last, so a subagent that runs out of
 // time still writes its report before the run is aborted.
-const FINAL_STEP_TIME_SHARE = 0.8;
+export const FINAL_STEP_TIME_SHARE = 0.8;
 // The time limit of a subagent when the session has none, so a run cannot hold its slot, and the
 // queue behind it, without end. The main agent keeps no limit by default.
 export const SUBAGENT_DEFAULT_TIME_LIMIT_MS = 30 * 60_000;
@@ -60,14 +68,24 @@ export interface SubagentRuntime {
   // The tools a subagent may use. It runs in readonly mode, so only the read ones are offered and
   // executed; it never changes files or runs commands.
   tools: readonly Tool[];
+  // The parent's backend, so a subagent's calls run where the parent's do.
+  toolBackend: ToolBackend;
+  // Set when the backend is a sandbox. A subagent cannot start outside its project, where the
+  // host-side checks of its directory would read files the sandbox hides.
+  sandbox?: SandboxScope;
+  // The parent's engagement: a subagent's commands are held to the same window.
+  engagement?: AgentEngagement;
   // Null when AGENTS.md loading is disabled.
   instructions: InstructionsLoader | null;
   stallMs: number;
-  // The session's limits for a task, which apply to each subagent too: model requests, and time
-  // counted from when it starts running. Without a session time limit, a subagent gets
-  // SUBAGENT_DEFAULT_TIME_LIMIT_MS.
+  // The session's limits for a task, which apply to each subagent too: model requests, time
+  // counted from when it starts running, and tokens counted apart from the parent's. Without a
+  // session time limit, a subagent gets SUBAGENT_DEFAULT_TIME_LIMIT_MS.
   maxSteps: number;
   timeLimitMs: number | undefined;
+  maxTokens?: number;
+  // The MCP servers of the session, whose read tools are among `tools`.
+  mcp?: readonly McpServerFacts[];
   isGitRepo: (cwd: string) => Promise<boolean>;
 }
 
@@ -117,7 +135,9 @@ export type SubagentStopReason =
   | 'step_limit'
   | 'context_full'
   | 'output_limit'
+  | 'token_limit'
   | 'provider_error'
+  | 'sandbox_lost'
   | 'internal_error';
 
 const LIMIT_REASONS: Record<TurnLimit, SubagentStopReason> = {
@@ -125,6 +145,7 @@ const LIMIT_REASONS: Record<TurnLimit, SubagentStopReason> = {
   steps: 'step_limit',
   context: 'context_full',
   output: 'output_limit',
+  tokens: 'token_limit',
 };
 
 export interface SubagentEvent {
@@ -313,12 +334,26 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
     return this.runtime.cwd;
   }
 
+  get sandboxRoot(): string | undefined {
+    return this.runtime.sandbox?.root;
+  }
+
   get maxSteps(): number {
     return this.runtime.maxSteps;
   }
 
   get timeLimitMs(): number {
     return this.runtime.timeLimitMs ?? SUBAGENT_DEFAULT_TIME_LIMIT_MS;
+  }
+
+  // The MCP servers a subagent can call: those with a tool it is offered, a read one.
+  get mcpServers(): readonly McpServerFacts[] {
+    const reached = new Set(
+      this.runtime.tools
+        .filter((tool) => isToolAllowed('readonly', tool))
+        .flatMap((tool) => mcpServerOf(tool.name) ?? []),
+    );
+    return (this.runtime.mcp ?? []).filter((server) => reached.has(server.name));
   }
 
   // How many subagents this registry has accepted; a turn that leaves it unchanged delegated nothing.
@@ -560,7 +595,10 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
           provider,
           conversation,
           tools: new Map(runtime.tools.map((tool) => [tool.name, tool])),
+          toolBackend: runtime.toolBackend,
           mode: () => 'readonly',
+          ...(runtime.engagement === undefined ? {} : { engagement: runtime.engagement.window }),
+          agent: task.id,
           cwd: spec.cwd,
           systemPrompt: () =>
             buildSystemPrompt({
@@ -570,6 +608,11 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
               date: localDate(),
               isGitRepo,
               role: 'subagent',
+              ...(runtime.sandbox === undefined ? {} : { sandbox: runtime.sandbox }),
+              ...(runtime.engagement === undefined
+                ? {}
+                : { engagement: runtime.engagement.scope() }),
+              ...(this.mcpServers.length === 0 ? {} : { mcp: this.mcpServers }),
             }),
           projectContext: () => projectContext,
           instructions,
@@ -579,6 +622,7 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
             stallMs: runtime.stallMs,
             finalStepNote: FINAL_STEP_NOTE,
             finalStepAt: startedAt + timeLimitMs * FINAL_STEP_TIME_SHARE,
+            ...(runtime.maxTokens === undefined ? {} : { maxTokens: runtime.maxTokens }),
           },
           ...(effort === undefined ? {} : { effort }),
           emit: onEvent,
@@ -588,6 +632,8 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
       );
       return {
         ...classify(result),
+        // A turn that ended on a lost backend reports it as such, not as a provider failure.
+        ...(result.backendLost === true ? { reason: 'sandbox_lost' as const } : {}),
         steps: result.steps,
         report: finalAnswer(conversation),
       };
@@ -597,12 +643,32 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
   }
 }
 
+// The check of a subagent's directory under a sandbox. The host reads files the sandbox hides,
+// so a path outside the project is refused before anything is read, a path inside it is resolved
+// before it is examined, and every refusal is the same: a link in the project to a path outside
+// it must not tell whether that path exists or what it is.
+const isDirectoryInside = async (root: string, path: string): Promise<boolean> => {
+  if (!isWithinDirectory(root, path)) return false;
+  try {
+    const real = await realpath(path);
+    return isWithinDirectory(root, real) && (await stat(real)).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
 export const createDelegateTool = (registry: SubagentRegistry): Tool => ({
   name: 'delegate',
   description: [
     'Start a subagent in the background on a self-contained investigation, and return at once with its id: continue with other work meanwhile.',
     'The subagent starts with an empty conversation: it sees only `objective` and `context`, never this conversation, so include every path, constraint and decision it needs. Requirements go in `objective`; `context` reaches the subagent as data.',
     'It only reads: it reads and searches files and inspects git history, but never changes files or runs commands.',
+    // The model decides what to pass a subagent from this text, so it says where that can go.
+    ...(registry.mcpServers.length === 0
+      ? []
+      : [
+          'It can also call the read tools of the MCP servers of this session, which send their arguments to those servers: give it only the context the investigation needs.',
+        ]),
     'Its report reaches you as a runtime note with the report attached as data: at your next step, or by a new turn of your own once you have finished. To wait for it, end your turn: no tool waits for a subagent, so do not sleep or poll. Files may have changed since it read them.',
     `Up to ${registry.maxRunning} subagents run at once and up to ${MAX_QUEUED_SUBAGENTS} more wait for a slot. A subagent has at most ${registry.maxSteps} steps and ${formatDuration(registry.timeLimitMs)}, and cannot delegate further.`,
   ].join(' '),
@@ -629,18 +695,31 @@ export const createDelegateTool = (registry: SubagentRegistry): Tool => ({
   },
   // The subagent only reads, so delegating is allowed in readonly mode.
   effect: 'read',
+  // The registry lives in this process; the subagent's own tool calls go to the session backend.
+  runsOnHost: true,
   async execute(input, ctx): Promise<ToolResult> {
     const title = requireNonEmptyString(input, 'title').slice(0, TITLE_MAX_CHARS);
     const objective = requireNonEmptyString(input, 'objective');
     const context = optionalString(input, 'context');
     const cwdArg = optionalString(input, 'cwd');
     const cwd = cwdArg === undefined ? registry.defaultCwd : resolvePath(cwdArg, ctx.cwd);
-    try {
-      if (!(await stat(cwd)).isDirectory()) {
-        return toolError('fs.not_directory', `cwd is not a directory: ${cwd}`);
+    const root = registry.sandboxRoot;
+    if (root !== undefined) {
+      if (!(await isDirectoryInside(root, cwd))) {
+        return toolError(
+          'sandbox.outside',
+          `cwd is not a directory inside the project the sandbox exposes: ${cwd}`,
+          `Use a directory inside ${root}.`,
+        );
       }
-    } catch (error) {
-      return fileSystemError(error, 'read', cwd);
+    } else {
+      try {
+        if (!(await stat(cwd)).isDirectory()) {
+          return toolError('fs.not_directory', `cwd is not a directory: ${cwd}`);
+        }
+      } catch (error) {
+        return fileSystemError(error, 'read', cwd);
+      }
     }
     // An interrupt while the directory was checked has already cancelled the subagents; one
     // registered now would escape it.

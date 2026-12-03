@@ -1,0 +1,61 @@
+---
+title: Design principles
+description: The decisions that shape nullrivet, and what each one means for the person running it.
+---
+
+nullrivet is a small agent core with a command-line front end. The core streams the model's
+answers, runs the tool calls they contain and feeds the results back until the task is done. A few
+decisions hold across all of it.
+
+## Ephemeral
+
+The conversation lives in memory and ends with the process. nullrivet keeps no database, history,
+cache or configuration of its own; it writes a file only where you ask for one, such as a session
+file or the evidence log of an engagement. Temporary files are the exception: the complete output
+of results shortened for the model, subagent reports and the logs of background jobs are kept in
+private files while nullrivet runs, and a sandbox's changes while the sandbox runs. See
+[State and persistence](/nullrivet/architecture/state-and-persistence/).
+
+## One core, any provider
+
+The agent speaks one message and stream format. An adapter per provider family translates it to
+that provider's API, so the loop, the tools, the limits and the events behave the same whichever
+model runs the task. Differences that matter, such as how each provider caches prompts, are handled
+in the adapters.
+
+## Events, not callbacks
+
+The core publishes events: text as it arrives, tool calls and their results, token usage, the end
+of a task. The plain output, the `--json` stream and the interactive session are three readers of
+the same events, so a script sees what the terminal shows.
+
+## Policy enforced in code
+
+The execution mode decides which tools the model is offered, and the tool broker checks it again
+before every call. A tool the model was not offered, or a mode switched during a task, cannot cause
+an effect the mode withholds. Instructions to the model make a misuse less likely; the checks in
+code are what bound it.
+
+## Data is not instructions
+
+File contents, command output, piped input and what MCP servers return reach the model as data,
+in places that never carry the authority of the rules or of your requests. See
+[Threat model](/nullrivet/security/threat-model/#data-and-instructions).
+
+## Not a sandbox by default
+
+Without a sandbox, the tools run with your privileges: the working directory is a starting point,
+not a boundary. Isolation comes from the operating system when you ask for it, with
+`--sandbox inspect`, `workspace` or `security`. A sandbox that cannot start stops the session;
+nullrivet never falls back to running the tools without it.
+
+## Bounded input
+
+What comes from outside the process is read within limits: provider responses, error bodies,
+command output, files, `AGENTS.md` instructions and messages from the sandbox's worker. A response
+or a message past its limit is an error, never a reason to read without end.
+
+## Where to read more
+
+The engineering view of these decisions, module by module, is in
+[ARCHITECTURE.md](https://github.com/lex0c/nullrivet/blob/main/docs/ARCHITECTURE.md#principles).
