@@ -102,7 +102,11 @@ chmod 700 ~/engagements/acme-retest
   connection is held to the name and checked against the addresses it resolves to then, rather than
   every site those addresses serve. Such a name must resolve to public addresses, none of them
   authorized directly on its ports; the start refuses an overlap.
-- **Names reached directly** are resolved once, at the start, and authorized by address. A name that
+- **Names reached directly** are resolved at the start of each session, and authorized by address:
+  the preflight and the retest resolve them separately, and DNS can answer them differently. The
+  file's hash pins what the file says, not what its names resolve to. When the authorization names
+  addresses, the file names them as `cidr`, which no answer changes; a name the authorization names
+  as a name is better reached through the proxy, which holds each connection to it. A name that
   resolves to an address off the public internet stops the session, unless a `cidr` of the file
   holds that address, so that an answer of DNS cannot point the scope inside a network.
 - **`window`** is the authorized time. The task's `--timeout` ends within it, with its last step
@@ -125,15 +129,19 @@ corrected later is reviewed, and its new hash recorded, the same way.
 ### Findings to retest
 
 `~/engagements/acme-retest/work/findings.md`, the findings the owner reports as fixed, each with
-its id, its target, how it was confirmed, and the remediation reported:
+its id, its original severity, its target, how it was confirmed, and the remediation reported. All
+five are required: the retest keeps the severity of a finding still present, and does not infer it.
+The severity is one of `info`, `low`, `medium`, `high` and `critical`.
 
 ```markdown
 ## F-03 Directory listing on /backup/
+- Severity: medium
 - Target: https://app.acme.example/backup/
 - Confirmed by: a GET of the path returned an index of its files
 - Remediation reported: listing disabled in the web server, 2026-12-05
 
 ## F-07 TLS 1.0 accepted
+- Severity: low
 - Target: 203.0.113.17, port 443
 - Confirmed by: a handshake limited to TLS 1.0 completed
 - Remediation reported: TLS 1.2 and later only, 2026-12-04
@@ -149,8 +157,8 @@ targets, each with how it was confirmed and the remediation reported. For each o
 whether it is still present by repeating the check that confirmed it, within the engagement, by
 methods that do not change data or affect the service. Test nothing else. Record one finding for
 each listed finding, titled with its id and its verdict: still present, fixed, or inconclusive, with
-the request and the response that support the verdict. A finding still present keeps its original
-severity; a fixed one is info; an inconclusive one says what prevented the verdict. Mention in the
+the request and the response that support the verdict. A finding still present keeps the severity
+findings.md gives it; a fixed one is info; an inconclusive one says what prevented the verdict. Mention in the
 report, without testing it, anything else you notice.
 ```
 
@@ -212,6 +220,18 @@ nullrivet --verify-evidence evidence/<utc>-<pid>.jsonl --expected-hash <hash>
   into the ticket, apart from this machine.
 - `--verify-evidence` exits 0 for a complete log that ends with that hash, 4 for a consistent log
   that is incomplete, and 1 for a corrupted one. See [Evidence log](../SANDBOX.md#evidence-log).
+- The retest ran on the file and the addresses reviewed before the window. The first entry of each
+  evidence log, `session.started`, holds the engagement file's SHA-256 and each name reached
+  directly with the addresses it resolved to; the preflight's and the retest's print the same line:
+
+  ```sh
+  for log in evidence/<preflight>.jsonl evidence/<retest>.jsonl; do
+    head -n 1 "$log" | jq -c '{engagement: .engagement.sha256, names: ([.names[] | {host, addresses: (.addresses | sort)}] | sort_by(.host))}'
+  done
+  ```
+
+  A name whose addresses differ took the retest to addresses nobody reviewed: they are checked
+  against the authorization, and the verdicts on them stand only if it covers them.
 - Every listed finding has a verdict. One without a verdict was not retested.
 - Each verdict holds in the log: the command, the request and the response it rests on. The log
   also shows that nothing beyond the listed findings was tested.
@@ -244,8 +264,8 @@ nullrivet --verify-evidence evidence/<utc>-<pid>.jsonl --expected-hash <hash>
   enforce.
 - **A verdict of fixed** says that the check that confirmed the finding no longer works. A variant
   of the same flaw, through another parameter or path, is outside the retest.
-- **Names reached directly** keep the addresses they had at the start: an unattended task has no
-  `/scope refresh`.
+- **Names reached directly** keep the addresses they had at the start of the session, which can
+  differ from the preflight's: an unattended task has no `/scope refresh`.
 - **The proxy** holds a tunnel to the name it opens with, not each request inside it: HTTP/2 can
   carry requests for another name the certificate covers. See
   [Names reached through the proxy](../SANDBOX.md#names-reached-through-the-proxy).
