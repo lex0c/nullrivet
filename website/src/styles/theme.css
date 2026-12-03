@@ -98,7 +98,7 @@
   white-space: nowrap;
 }
 
-/* The terminal recording on the Overview; a visitor who asks for reduced motion gets its last frame. */
+/* A terminal recording; a visitor who asks for reduced motion gets its last frame. */
 .demo {
   margin-block: 1.5rem;
 }
