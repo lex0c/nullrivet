@@ -29,14 +29,25 @@ if (values.model === undefined) {
   );
   process.exit(2);
 }
+// A bound against a mistyped count: each run takes minutes and spends the model's tokens.
+const MAX_REPEAT = 100;
 const repeat = Number(values.repeat ?? '1');
-if (!Number.isInteger(repeat) || repeat < 1) {
-  console.error(`--repeat needs a positive integer, got '${values.repeat}'`);
+if (!Number.isSafeInteger(repeat) || repeat < 1 || repeat > MAX_REPEAT) {
+  console.error(`--repeat needs an integer from 1 to ${MAX_REPEAT}, got '${values.repeat}'`);
   process.exit(2);
 }
 const model = values.model;
 const effort = values.effort === undefined ? [] : ['--effort', values.effort];
-const selected = [...TASKS, ...OPS_TASKS].filter(
+const tasks = [...TASKS, ...OPS_TASKS];
+// A --task that selects nothing is a mistake, which an empty run that passes would hide.
+const unmatched = (values.task ?? []).filter(
+  (name) => !tasks.some((task) => task.name.startsWith(name)),
+);
+if (unmatched.length > 0) {
+  console.error(`--task matches no task: ${unmatched.join(', ')}`);
+  process.exit(2);
+}
+const selected = tasks.filter(
   (task) => values.task === undefined || values.task.some((name) => task.name.startsWith(name)),
 );
 
@@ -112,20 +123,49 @@ console.log(
 const median = (numbers: number[]): number =>
   [...numbers].sort((a, b) => a - b)[Math.floor((numbers.length - 1) / 2)] ?? 0;
 
+// What the report needs of a run. Its events are written to its directory or released once it is
+// checked, so repeated runs do not accumulate them.
+interface RunSummary {
+  steps: number;
+  tokens: number;
+  compactions: number;
+  ms: number;
+  failures: string[];
+  kept: string | undefined;
+}
+
+const summarize = (task: EvalTask, run: EvalRun & { ms: number }): RunSummary => {
+  const failures = task.check(run);
+  const keep = values.keep === true || failures.length > 0;
+  if (keep) {
+    writeFileSync(
+      join(run.dir, 'events.jsonl'),
+      run.events.map((event) => `${JSON.stringify(event)}\n`).join(''),
+    );
+  } else {
+    rmSync(run.dir, { recursive: true, force: true });
+  }
+  return {
+    steps: run.steps,
+    tokens: tokensOf(run),
+    compactions: run.compactions,
+    ms: run.ms,
+    failures,
+    kept: keep ? run.dir : undefined,
+  };
+};
+
 // A model's answers vary from run to run, so a task run more than once reports how many of its
 // runs passed, the median of their statistics, and each reason with the number of runs that gave it.
 let failedRuns = 0;
 for (const task of selected) {
-  const runs: (EvalRun & { ms: number; failures: string[] })[] = [];
-  for (let i = 0; i < repeat; i++) {
-    const run = await runTask(task);
-    runs.push({ ...run, failures: task.check(run) });
-  }
+  const runs: RunSummary[] = [];
+  for (let i = 0; i < repeat; i++) runs.push(summarize(task, await runTask(task)));
   const failed = runs.filter((run) => run.failures.length > 0);
   failedRuns += failed.length;
   const stats = [
     `${median(runs.map((run) => run.steps))} steps`,
-    `${Math.round(median(runs.map(tokensOf)) / 1_000)}k tokens`,
+    `${Math.round(median(runs.map((run) => run.tokens)) / 1_000)}k tokens`,
     `${median(runs.map((run) => run.compactions))} compactions`,
     `${Math.round(median(runs.map((run) => run.ms)) / 1_000)}s`,
   ].join(', ');
@@ -139,17 +179,7 @@ for (const task of selected) {
   for (const [reason, count] of reasons) {
     console.log(`      ${repeat === 1 ? '' : `${count}x `}${reason}`);
   }
-  for (const run of runs) {
-    if (values.keep === true || run.failures.length > 0) {
-      writeFileSync(
-        join(run.dir, 'events.jsonl'),
-        run.events.map((event) => `${JSON.stringify(event)}\n`).join(''),
-      );
-      console.log(`      kept in ${run.dir}`);
-    } else {
-      rmSync(run.dir, { recursive: true, force: true });
-    }
-  }
+  for (const run of runs) if (run.kept !== undefined) console.log(`      kept in ${run.kept}`);
 }
 const total = selected.length * repeat;
 console.log(`\n${total - failedRuns}/${total} ${repeat === 1 ? 'passed' : 'runs passed'}`);

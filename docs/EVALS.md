@@ -14,8 +14,8 @@ bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --task ops/ --repea
 |---|---|
 | `--model <id>` | Model to evaluate (required). |
 | `--effort <level>` | Reasoning effort passed to the CLI. |
-| `--task <name>` | Run only the tasks whose name starts with this; repeatable. |
-| `--repeat <n>` | Run each task `n` times, and report how many runs passed. |
+| `--task <name>` | Run only the tasks whose name starts with this; repeatable. A name that matches no task is an error. |
+| `--repeat <n>` | Run each task `n` times, from 1 to 100, and report how many runs passed. |
 | `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
