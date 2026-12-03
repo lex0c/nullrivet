@@ -546,15 +546,17 @@ The CLI edge does the rest:
   the file is as this process last left it (inode, size, modification time); otherwise it throws
   instead of overwriting another writer's change. A state larger than loading accepts is not
   written.
-- **`SessionLink`** attaches a file to the agent through the checkpoint. It runs saves one at a
-  time, skips a save when the conversation's revision, model, effort and mode are unchanged, and
-  detaches the file with one warning when a save fails. It backs `--session` and `/session`.
+- **`SessionLink`** attaches a file to the agent through the checkpoint. Its saves are
+  synchronous, so two never overlap; it skips a save when the conversation's revision, model,
+  effort and mode are unchanged, and detaches the file with one warning when a save fails. It backs
+  `--session` and `/session`.
 - **Switching files.** A new file is attached only after its first write succeeds; the previous
   file keeps the conversation as it was, so switching forks the session. `/session <file>`
   refuses a file that already holds a session: continuing one is done only at startup. `/clear`
   detaches the file rather than saving an empty conversation over it.
 - **Exit.** The interactive session saves once more on the way out, since a turn interrupted then
-  may not reach its own checkpoint.
+  may not reach its own checkpoint. The save completes before the session closes: on SIGTERM and
+  SIGHUP the process exits right after, without waiting for the turn to end.
 - **Continuing.** The file records the model, effort, mode and sandbox profile it was last run
   with. The model and effort are used when the invocation does not choose them; the mode and the
   sandbox only produce a warning, when a session continues in `auto` after `readonly` or without

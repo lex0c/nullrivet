@@ -61,7 +61,7 @@ describe('SessionFile', () => {
     const path = join(tempDir(), 's.json');
     const opened = await openOk(path);
     expect(opened.data).toBeNull();
-    await opened.file.save(state());
+    opened.file.save(state());
     expect(statSync(path).mode & 0o777).toBe(0o600);
     const reopened = await openOk(path);
     expect(reopened.data).toMatchObject({
@@ -96,9 +96,9 @@ describe('SessionFile', () => {
     );
     const path = join(tempDir(), 's.json');
     const { file } = await openOk(path);
-    await file.save(state());
+    file.save(state());
     expect(readFileSync(path, 'utf8')).not.toContain('"sandbox"');
-    await file.save({ ...state(), sandbox: 'inspect' });
+    file.save({ ...state(), sandbox: 'inspect' });
     expect(JSON.parse(readFileSync(path, 'utf8')).sandbox).toBe('inspect');
   });
 
@@ -131,9 +131,9 @@ describe('SessionFile', () => {
     }
     const path = join(tempDir(), 's.json');
     const { file } = await openOk(path);
-    await file.save(state());
+    file.save(state());
     expect(readFileSync(path, 'utf8')).not.toContain('"mcp"');
-    await file.save({ ...state(), mcp: ['records'] });
+    file.save({ ...state(), mcp: ['records'] });
     expect(JSON.parse(readFileSync(path, 'utf8')).mcp).toEqual(['records']);
   });
 
@@ -163,9 +163,9 @@ describe('SessionFile', () => {
   test('later saves replace the content and keep the creation time', async () => {
     const path = join(tempDir(), 's.json');
     const { file } = await openOk(path);
-    await file.save(state('first'));
+    file.save(state('first'));
     const created = JSON.parse(readFileSync(path, 'utf8')).createdAt;
-    await file.save(state('second'));
+    file.save(state('second'));
     const saved = JSON.parse(readFileSync(path, 'utf8'));
     expect(saved.createdAt).toBe(created);
     expect(JSON.stringify(saved.conversation)).toContain('second');
@@ -174,9 +174,9 @@ describe('SessionFile', () => {
   test('a file changed by something else is not overwritten', async () => {
     const path = join(tempDir(), 's.json');
     const { file } = await openOk(path);
-    await file.save(state());
+    file.save(state());
     writeFileSync(path, 'edited by hand');
-    await expect(file.save(state('again'))).rejects.toThrow('changed by something else');
+    expect(() => file.save(state('again'))).toThrow('changed by something else');
     expect(readFileSync(path, 'utf8')).toBe('edited by hand');
   });
 
@@ -184,7 +184,7 @@ describe('SessionFile', () => {
     const path = join(tempDir(), 's.json');
     const { file } = await openOk(path);
     writeFileSync(path, 'another process');
-    await expect(file.save(state())).rejects.toThrow('changed by something else');
+    expect(() => file.save(state())).toThrow('changed by something else');
   });
 
   test('files that are not session files are refused and left untouched', async () => {
@@ -230,7 +230,7 @@ describe('SessionFile', () => {
   test('a file its group or others can write is refused, and accepted once it is not', async () => {
     const path = join(tempDir(), 's.json');
     const { file } = await openOk(path);
-    await file.save(state('mine'));
+    file.save(state('mine'));
     for (const mode of [0o620, 0o602]) {
       chmodSync(path, mode);
       const opened = await SessionFile.open(path);
@@ -323,12 +323,12 @@ describe('SessionLink', () => {
       new PromptHistory(),
     );
     link.attach((await openOk(path)).file);
-    await link.save();
+    link.save();
     writeFileSync(path, 'replaced');
     agent.conversation.appendUser('more');
-    await link.save();
+    link.save();
     agent.conversation.appendAssistant([{ type: 'text', text: 'again' }]);
-    await link.save();
+    link.save();
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('no longer saved');
     expect(link.path).toBeNull();
@@ -341,9 +341,9 @@ describe('SessionLink', () => {
     const history = new PromptHistory();
     const link = new SessionLink(agent, '/tmp', () => undefined, history);
     link.attach((await openOk(path)).file);
-    await link.save();
+    link.save();
     history.add('/stats');
-    await link.save();
+    link.save();
     expect(JSON.parse(readFileSync(path, 'utf8')).history).toEqual(['/stats']);
   });
 
@@ -353,12 +353,12 @@ describe('SessionLink', () => {
     const link = new SessionLink(agent, '/tmp', () => undefined, new PromptHistory());
     link.attach((await openOk(path)).file);
     agent.conversation.appendUser('once');
-    await link.save();
+    link.save();
     const first = statSync(path).ino;
-    await link.save();
+    link.save();
     expect(statSync(path).ino).toBe(first);
     agent.effort = 'high';
-    await link.save();
+    link.save();
     expect(statSync(path).ino).not.toBe(first);
   });
 
@@ -376,10 +376,10 @@ describe('SessionLink', () => {
     if (!opened.ok) throw new Error(opened.error);
     link.attach(opened.file);
     agent.conversation.appendUser('small');
-    await link.save();
+    link.save();
     const saved = readFileSync(path, 'utf8');
     agent.conversation.appendAssistant([{ type: 'text', text: 'x'.repeat(5_000) }]);
-    await link.save();
+    link.save();
     expect(warnings[0]).toContain('grown past');
     expect(link.path).toBeNull();
     expect(readFileSync(path, 'utf8')).toBe(saved);
@@ -391,7 +391,7 @@ describe('SessionLink', () => {
     const link = new SessionLink(agent, '/tmp', () => undefined, new PromptHistory());
     link.attach((await openOk(join(dir, 'a.json'))).file);
     agent.conversation.appendUser('first');
-    await link.save();
+    link.save();
     // A file that appears between opening and the first write stands in for a write that fails.
     const target = await openOk(join(dir, 'b.json'));
     writeFileSync(join(dir, 'b.json'), 'someone else');

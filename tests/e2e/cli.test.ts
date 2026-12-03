@@ -998,4 +998,43 @@ describe('terminal', () => {
     },
     30_000,
   );
+
+  // The step's checkpoint comes after its tool results, so a turn whose command still runs has
+  // saved nothing yet: only the save made as the session closes keeps its prompt.
+  for (const [signal, status] of [
+    ['SIGTERM', 143],
+    ['SIGHUP', 129],
+  ] as const) {
+    test.skipIf(Bun.which('python3') === null)(
+      `${signal} in the middle of a turn saves the session before the process exits`,
+      async () => {
+        const sleep = uniqueSleep();
+        server.handle(toolsThenText([{ name: 'bash', args: { command: sleep } }]));
+        const cwd = tempDir();
+        const child = Bun.spawn(inTerminal(cliCommand(['--session', 's.json'])), {
+          env: { ...cliEnv(server), TERM: 'xterm-256color' },
+          cwd,
+          stdin: 'pipe',
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+        await Bun.sleep(1_500);
+        child.stdin.write('a prompt worth keeping\r');
+        child.stdin.flush();
+        await Bun.sleep(1_000);
+        expect(processRunning(sleep)).toBe(true);
+        // The runner's only child is nullrivet: the shell before it replaced itself with it.
+        const pid = Number(
+          new TextDecoder().decode(Bun.spawnSync(['pgrep', '-P', String(child.pid)]).stdout),
+        );
+        expect(pid).toBeGreaterThan(0);
+        process.kill(pid, signal);
+        const [, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+        expect(code).toBe(status);
+        expect(readFileSync(join(cwd, 's.json'), 'utf8')).toContain('a prompt worth keeping');
+        expect(await processGone(sleep)).toBe(true);
+      },
+      30_000,
+    );
+  }
 });

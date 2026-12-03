@@ -1,4 +1,4 @@
-import { constants, type Stats } from 'node:fs';
+import { constants, lstatSync, type Stats } from 'node:fs';
 import { lstat, open, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Agent } from '../agent/agent.ts';
@@ -243,7 +243,7 @@ export class SessionFile {
   // Throws when the file was changed by something else since this process last touched it
   // (overwriting it would discard that change), and when the state has grown past what loading
   // accepts (the file keeps the last state that can be continued).
-  async save(state: SessionState): Promise<void> {
+  save(state: SessionState): void {
     const text = `${JSON.stringify({
       format: SESSION_FORMAT,
       version: SESSION_VERSION,
@@ -265,7 +265,7 @@ export class SessionFile {
     }
     let current: Stats | null;
     try {
-      current = await lstat(this.path);
+      current = lstatSync(this.path);
     } catch (error) {
       if (!isNotFoundError(error)) throw error;
       current = null;
@@ -286,7 +286,7 @@ export class SessionFile {
       }
     }
     atomicWrite(this.path, text, { mode: SESSION_FILE_MODE });
-    this.stamp = stampOf(await lstat(this.path));
+    this.stamp = stampOf(lstatSync(this.path));
   }
 }
 
@@ -328,9 +328,6 @@ export class SessionLink {
   private savedAt: Date | null = null;
   // What the file holds, to skip writing it again when nothing changed.
   private savedKey: string | null = null;
-  // Saves run one after another: two overlapping saves would each see the other's write as a
-  // change made by something else.
-  private queue: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly agent: Agent,
@@ -347,7 +344,7 @@ export class SessionLink {
     this.file = file;
     this.savedAt = null;
     this.savedKey = null;
-    this.agent.checkpoint = () => this.save();
+    this.agent.checkpoint = async () => this.save();
   }
 
   detach(): void {
@@ -357,25 +354,35 @@ export class SessionLink {
 
   // Starts saving to a new file, which takes over only once it holds the current state: when the
   // first write fails, the file already in use stays attached. Returns the reason on failure.
-  switchTo(file: SessionFile): Promise<string | null> {
-    const run = this.queue.then(async () => {
-      try {
-        await file.save(this.state());
-      } catch (error) {
-        return `cannot save the session to ${file.path}: ${errorMessage(error)}`;
-      }
-      this.attach(file);
-      this.savedAt = new Date();
-      this.savedKey = this.key();
-      return null;
-    });
-    this.queue = run.then(() => undefined);
-    return run;
+  switchTo(file: SessionFile): string | null {
+    try {
+      file.save(this.state());
+    } catch (error) {
+      return `cannot save the session to ${file.path}: ${errorMessage(error)}`;
+    }
+    this.attach(file);
+    this.savedAt = new Date();
+    this.savedKey = this.key();
+    return null;
   }
 
-  save(): Promise<void> {
-    this.queue = this.queue.then(() => this.saveNow());
-    return this.queue;
+  // Synchronous: the last save is made as the interactive session closes, and on SIGTERM and
+  // SIGHUP the process exits as soon as that returns, so a save deferred to a later tick is lost.
+  // It also means two saves never overlap, which would make each see the other's write as a change
+  // made by something else.
+  save(): void {
+    const file = this.file;
+    if (file === null) return;
+    const key = this.key();
+    if (key === this.savedKey) return;
+    try {
+      file.save(this.state());
+      this.savedAt = new Date();
+      this.savedKey = key;
+    } catch (error) {
+      this.detach();
+      this.warn(`the session is no longer saved to ${file.path}: ${errorMessage(error)}`);
+    }
   }
 
   private key(): string {
@@ -399,21 +406,6 @@ export class SessionLink {
       },
       history: [...this.history.entries()],
     };
-  }
-
-  private async saveNow(): Promise<void> {
-    const file = this.file;
-    if (file === null) return;
-    const key = this.key();
-    if (key === this.savedKey) return;
-    try {
-      await file.save(this.state());
-      this.savedAt = new Date();
-      this.savedKey = key;
-    } catch (error) {
-      if (this.file === file) this.detach();
-      this.warn(`the session is no longer saved to ${file.path}: ${errorMessage(error)}`);
-    }
   }
 
   status(): string {
