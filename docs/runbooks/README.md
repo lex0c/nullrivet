@@ -8,6 +8,7 @@ ships.
 |---|---|---|---|
 | [SIEM alert triage](siem-alert-triage.md) | `monitor` | `inspect` | Classify the alerts of a SIEM, Wazuh in the example, as they arrive, through the daemon. |
 | [Compromised Linux host](compromised-linux-host.md) | `defensive` | `inspect` | Examine a disk image of a host suspected of compromise, on a trusted workstation. |
+| [Cloud compromise investigation](cloud-compromise-investigation.md) | `defensive` | `inspect` | Trace an unauthorized Google Cloud operation across identities, VMs and Kubernetes workloads, from the operator's reviewed exports. |
 | [Web application in a laboratory](web-lab-assessment.md) | `offensive` | `security` | Assess a deliberately vulnerable application in a laboratory, within an engagement. |
 | [Authorized ethical hacking assessment](ethical-hacking-assessment.md) | `offensive` | `security`, `--vm` | Assess the services of explicitly authorized laboratory hosts, without a prior list of findings, within an engagement. |
 | [Authorized engagement and finding retest](engagement-retest.md) | `offensive` | `security` | Turn an authorization into a pinned engagement, retest the findings reported fixed, and close it with a verified record. |
