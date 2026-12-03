@@ -68,7 +68,8 @@ The shim turns each Wazuh alert into an event of the daemon. Save the filter as
 `~/.config/nullrivet/wazuh.jq`:
 
 ```jq
-# An event past the limit has its data sent as text, marked and cut from its end until it fits.
+# An event past the limit has its data sent as text, marked and cut from its end until it fits. The
+# limit leaves a byte for the line break, which the daemon counts in a batch.
 def fit($limit):
   if (tojson | utf8bytelength) <= $limit then .
   elif (.data | type) != "string" then .data |= "(cut to fit the event's limit) " + tojson | fit($limit)
@@ -82,7 +83,7 @@ select(.rule.level >= 7)
     severity: (if .rule.level >= 12 then "high" else "medium" end),
     data: .
   }
-| fit(65536)
+| fit(65535)
 ```
 
 - Alerts below level 7 stay in the SIEM: a task is started for what needs interpretation, not for
@@ -91,9 +92,9 @@ select(.rule.level >= 7)
 - `key` groups repeats of one rule, agent and source address, which the rule's `dedupSeconds` drops
   unless a repeat is graver.
 - `severity` is the floor of the findings, and the signal of `alert.unconfirmed`.
-- An alert whose event would pass 64 KiB is sent with its data as text, marked and cut from its
-  end, so that no line reaches the daemon's limit of 256 KiB and a batch holds at least two. The
-  whole alert remains in the SIEM.
+- An alert whose event, with its line break, would pass 64 KiB is sent with its data as text,
+  marked and cut from its end, so that no line reaches the daemon's limit of 256 KiB and a batch of
+  128 KiB holds at least two. The whole alert remains in the SIEM.
 
 The shim runs as a unit of the same user, `~/.config/systemd/user/wazuh-shim.service`:
 

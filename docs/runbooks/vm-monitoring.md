@@ -10,7 +10,7 @@ findings reach the operator's channels.
 | Preset | `monitor`: `readonly` mode, `inspect` sandbox, for every rule |
 | Runs as | The daemon, `nullrivet --daemon`, as a unit of the user's service manager on the VM |
 | Network | None for the tasks; the daemon reaches the model's provider and the notification channels |
-| Requires | Linux with systemd, Bubblewrap 0.8 or later, `jq` 1.6 or later, `socat`, `flock`, `openssl` for certificates, root to install the collectors |
+| Requires | Linux with systemd, Bubblewrap 0.8 or later, `jq` 1.6 or later, `socat`, `bash`, `flock` and `setpriv` of util-linux, `openssl` for certificates, root to install the collectors |
 
 ## Objective
 
@@ -125,7 +125,8 @@ Install the collector, its unit and a drop-in for each watched unit as
 The filter, `/usr/local/lib/vm-monitor/auth.jq`, owned by root:
 
 ```jq
-# An event past the limit has its data sent as text, marked and cut from its end until it fits.
+# An event past the limit has its data sent as text, marked and cut from its end until it fits. The
+# limit leaves a byte for the line break, which the daemon counts in a batch.
 def fit($limit):
   if (tojson | utf8bytelength) <= $limit then .
   elif (.data | type) != "string" then .data |= "(cut to fit the event's limit) " + tojson | fit($limit)
@@ -148,7 +149,7 @@ def fit($limit):
     severity: (if ($message | test("COMMAND=")) then "low" else "medium" end),
     data: {host: ._HOSTNAME, time: .__REALTIME_TIMESTAMP, program: $program, message: $message}
   }
-| fit(16384)
+| fit(16383)
 ```
 
 - SSH logins that succeed, and `sudo` commands and failed authentications, are sent. Failed SSH
@@ -157,8 +158,8 @@ def fit($limit):
 - `key` holds back a repeat of one user's login from one address, and of one `sudo` command line,
   for the rule's `dedupSeconds`.
 - A journal message that is not text, which the journal gives as bytes, is left out. An event that
-  would pass 16 KiB, as a long `sudo` command line makes, is sent with its data as text, marked and
-  cut from its end.
+  would pass 16 KiB with its line break, as a long `sudo` command line makes, is sent with its data
+  as text, marked and cut from its end.
 
 `/etc/systemd/system/auth-shim.service`:
 
@@ -189,12 +190,16 @@ WantedBy=multi-user.target
 `/usr/local/sbin/vm-drift`, owned by root, mode 0755:
 
 ```sh
-#!/bin/sh
+#!/bin/bash
 # Compares the host's security-relevant state with the baseline the operator approved, checks its
 # health, and sends what needs attention to the nullrivet daemon. Run every hour by vm-drift.timer,
 # as root. "vm-drift show" prints the state the last run recorded, against the baseline, with its
 # SHA-256; "vm-drift approve <sha256>" makes that state the baseline.
-set -eu
+
+# A state collected in part would be compared, and could be approved, as if it were whole. With
+# pipefail, a command that fails anywhere in a pipeline stops the run, and the last state stays.
+set -Eeuo pipefail
+trap 'echo "vm-drift: the command at line $LINENO failed" >&2' ERR
 umask 077
 export LC_ALL=C
 
@@ -204,63 +209,121 @@ socket=/run/user/1001/nullrivet/daemon.sock
 
 prefix() { awk -v section="$1" '{print section ": " $0}'; }
 
+existing() {
+  local path
+  for path in "$@"; do
+    if [[ -e $path ]]; then printf '%s\n' "$path"; fi
+  done
+}
+
+# An authorized_keys file lies in a directory its account controls, which can make it a link, a
+# FIFO or a large file. It is read once, as that account, without following a link at its end and
+# without waiting on a FIFO, 1 MiB at most. What cannot be read that way is recorded as such: it is
+# the account's state, not a failure of the collection.
+authorized_keys() {
+  local uid=$1 gid=$2 file=$3 copy=$state/keys.tmp
+  if [[ -L $file ]]; then
+    echo "$file symbolic link to $(readlink -- "$file")"
+    return
+  fi
+  if [[ ! -e $file ]]; then return; fi
+  if [[ ! -f $file ]]; then
+    echo "$file not a regular file"
+    return
+  fi
+  if ! setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs -- \
+    dd if="$file" iflag=fullblock,nofollow,nonblock bs=1048577 count=1 status=none \
+    > "$copy" 2> "$copy.err"; then
+    echo "$file unreadable: $(tr '\n' ' ' < "$copy.err")"
+    return
+  fi
+  if (( $(stat -c %s "$copy") > 1048576 )); then
+    echo "$file larger than 1 MiB"
+    return
+  fi
+  # The file's hash shows a change of a key's options, which keeps its fingerprint.
+  echo "$file $(sha256sum < "$copy" | cut -c1-64)"
+  # A file without keys makes ssh-keygen fail: its message is part of the state.
+  { ssh-keygen -lf "$copy" 2>&1 || true; } | awk -v file="$file" '{print file, $0}'
+}
+
 snapshot() {
+  local files uid gid home
   ss -Hltnup | awk '{print $1, $5, $7}' | sed -E 's/,pid=[0-9]+,fd=[0-9]+//g' | prefix listening
   getent passwd | awk -F: '{print $1, $3, $4, $6, $7}' | prefix accounts
   getent group | awk -F: '$1 ~ /^(root|sudo|wheel|adm)$/' | prefix groups
-  grep -H -v -E '^[[:space:]]*($|#([^i]|$))' /etc/sudoers /etc/sudoers.d/* 2>&1 | prefix sudoers
-  getent passwd | cut -d: -f6 | sort -u | while read -r home; do
-    for file in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do
-      if [ -f "$file" ]; then
-        # The file's hash shows a change of a key's options, which keeps its fingerprint.
-        sha256sum "$file"
-        ssh-keygen -lf "$file" 2>&1 | awk -v file="$file" '{print file, $0}'
-      fi
-    done
-  done | prefix keys
-  find /etc/systemd/system /etc/systemd/user /usr/local/lib/systemd -type f -exec sha256sum {} + 2>&1 \
-    | prefix units
+  mapfile -t files < <(existing /etc/sudoers /etc/sudoers.d)
+  if (( ${#files[@]} )); then
+    find "${files[@]}" -maxdepth 1 -type f \
+      -exec awk '!/^[[:space:]]*($|#([^i]|$))/ {print FILENAME ": " $0}' {} + | prefix sudoers
+  fi
+  getent passwd | awk -F: '!seen[$6]++ {print $3, $4, $6}' > "$state/homes.tmp"
+  while read -r uid gid home; do
+    authorized_keys "$uid" "$gid" "$home/.ssh/authorized_keys"
+    authorized_keys "$uid" "$gid" "$home/.ssh/authorized_keys2"
+  done < "$state/homes.tmp" | prefix keys
+  mapfile -t files < <(existing /etc/systemd/system /etc/systemd/user /usr/local/lib/systemd)
+  if (( ${#files[@]} )); then
+    find "${files[@]}" -type f -exec sha256sum {} + | prefix units
+  fi
   systemctl list-unit-files --state=enabled --no-legend --no-pager | awk '{print $1}' | prefix enabled
-  find /etc/crontab /etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly \
-    /var/spool/cron -type f -exec sha256sum {} + 2>&1 | prefix cron
-  find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec sha256sum {} + 2>&1 | prefix setuid
-  if [ -e /etc/ld.so.preload ]; then prefix preload < /etc/ld.so.preload; fi
+  mapfile -t files < <(existing /etc/crontab /etc/cron.d /etc/cron.hourly /etc/cron.daily \
+    /etc/cron.weekly /etc/cron.monthly /var/spool/cron)
+  if (( ${#files[@]} )); then
+    find "${files[@]}" -type f -exec sha256sum {} + | prefix cron
+  fi
+  find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec sha256sum {} + | prefix setuid
+  if [[ -e /etc/ld.so.preload ]]; then prefix preload < /etc/ld.so.preload; fi
   cut -d' ' -f1 /proc/modules | prefix modules
 }
 
+# A check that fails is a health problem to report, not a reason to stop the run.
 health() {
-  df -P -x tmpfs -x devtmpfs -x overlay -x squashfs | awk 'NR > 1 && $5 + 0 >= 85 {print "disk", $6, $5}'
-  df -iP -x tmpfs -x devtmpfs -x overlay -x squashfs | awk 'NR > 1 && $5 + 0 >= 85 {print "inodes", $6, $5}'
-  systemctl --failed --no-legend --plain | awk '{print "failed", $1}'
-  journalctl -k --since -1h --no-pager -o cat | grep -i -E 'out of memory|killed process' \
-    | tail -n 5 | prefix oom
-  if [ -f "$config/certificates" ]; then
+  df -P -x tmpfs -x devtmpfs -x overlay -x squashfs \
+    | awk 'NR > 1 && $5 + 0 >= 85 {print "disk", $6, $5}' || echo "check disk failed"
+  df -iP -x tmpfs -x devtmpfs -x overlay -x squashfs \
+    | awk 'NR > 1 && $5 + 0 >= 85 {print "inodes", $6, $5}' || echo "check inodes failed"
+  systemctl --failed --no-legend --plain | awk '{print "failed", $1}' || echo "check units failed"
+  journalctl -k --since -1h --no-pager -o cat \
+    | awk 'tolower($0) ~ /out of memory|killed process/' | tail -n 5 | prefix oom \
+    || echo "check oom failed"
+  if [[ -f $config/certificates ]]; then
+    local cert
     while read -r cert; do
-      if [ -n "$cert" ] && ! openssl x509 -noout -checkend 1209600 -in "$cert" > /dev/null 2>&1; then
-        echo "certificate $cert $(openssl x509 -noout -enddate -in "$cert" 2>&1)"
+      if [[ -n $cert ]] && ! openssl x509 -noout -checkend 1209600 -in "$cert" > /dev/null 2>&1; then
+        echo "certificate $cert $(openssl x509 -noout -enddate -in "$cert" 2>&1 || true)"
       fi
     done < "$config/certificates"
   fi
 }
 
 packages() {
+  local log
   for log in /var/log/dpkg.log /var/log/dnf.rpm.log /var/log/pacman.log; do
-    if [ -f "$log" ]; then tail -n 30 "$log"; fi
+    if [[ -f $log ]]; then tail -n 30 "$log"; fi
   done
 }
 
+# A missing program would otherwise show in the state as the accounts' files being unreadable.
+for program in setpriv flock ssh-keygen ss jq socat; do
+  if ! command -v "$program" > /dev/null; then
+    echo "vm-drift: $program is not installed" >&2
+    exit 1
+  fi
+done
+
 mkdir -p "$state"
-# Runs and approvals hold the lock, so that none of them reads a state the other is replacing.
+# Runs and approvals hold the lock, so that none of them reads a state another is replacing.
 exec 9> "$state/lock"
 flock 9
 
 case "${1:-}" in
   show)
-    if [ ! -f "$state/current" ]; then
+    if [[ ! -f $state/current ]]; then
       echo "no state recorded: run vm-drift first" >&2
       exit 1
     fi
-    if [ -f "$state/baseline" ]; then
+    if [[ -f $state/baseline ]]; then
       comm -23 "$state/baseline" "$state/current" | sed 's/^/- /'
       comm -13 "$state/baseline" "$state/current" | sed 's/^/+ /'
     else
@@ -271,18 +334,18 @@ case "${1:-}" in
     ;;
   approve)
     reviewed=${2:-}
-    if ! printf '%s\n' "$reviewed" | grep -qxE '[0-9a-f]{64}'; then
+    if [[ ! $reviewed =~ ^[0-9a-f]{64}$ ]]; then
       echo "usage: vm-drift approve <the SHA-256 that vm-drift show printed>" >&2
       exit 2
     fi
-    if [ ! -f "$state/current" ]; then
+    if [[ ! -f $state/current ]]; then
       echo "no state recorded: run vm-drift first" >&2
       exit 1
     fi
     # The copy is the file hashed and installed, so the baseline is the state reviewed or nothing.
     cp "$state/current" "$state/baseline.tmp"
     approved=$(sha256sum < "$state/baseline.tmp" | cut -c1-64)
-    if [ "$approved" != "$reviewed" ]; then
+    if [[ $approved != "$reviewed" ]]; then
       rm -f "$state/baseline.tmp"
       echo "the state recorded is not the one reviewed: run vm-drift show again" >&2
       exit 1
@@ -300,35 +363,34 @@ esac
 
 snapshot | sort > "$state/current.tmp"
 mv "$state/current.tmp" "$state/current"
-if [ ! -f "$state/baseline" ]; then
+if [[ ! -f $state/baseline ]]; then
   echo "no baseline: review the state with vm-drift show, then approve it" >&2
   exit 1
 fi
 
 added=$(comm -13 "$state/baseline" "$state/current")
 removed=$(comm -23 "$state/baseline" "$state/current")
-problems=$(health | head -c 16384)
-if [ -z "$added$removed$problems" ]; then
+problems=$(health)
+problems=${problems:0:16384}
+if [[ -z $added$removed$problems ]]; then
   exit 0
 fi
 
 # A change to who can log in or gain privileges, or to what every program loads, is sent as high:
 # the daemon routes its finding at that severity at least, and tells the operator when it has none.
 severity=medium
-if printf '%s\n%s\n' "$added" "$removed" \
-  | grep -q -E '^(accounts|groups|sudoers|keys|setuid|preload): '; then
+if grep -q -E '^(accounts|groups|sudoers|keys|setuid|preload): ' <<< "$added"$'\n'"$removed"; then
   severity=high
 fi
 # The same changes and problems keep the same key, which the rule's dedupSeconds holds back until
 # they change or are approved; a disk's usage is left out of it, as it changes every hour.
-key=$(printf '%s\n%s\n%s\n' "$added" "$removed" "$(printf '%s\n' "$problems" | awk '{print $1, $2}')" \
+key=$(printf '%s\n%s\n%s\n' "$added" "$removed" "$(awk '{print $1, $2}' <<< "$problems")" \
   | sha256sum | cut -c1-64)
 
 # A line past the rule's batch of 128 KiB would be cut on its way to the task: the collector fails
 # instead, and its unit shows it.
 event=$(jq -cn --arg host "$(uname -n)" --arg key "drift/$key" --arg severity "$severity" \
-  --arg added "$(printf '%s\n' "$added" | head -c 40000)" \
-  --arg removed "$(printf '%s\n' "$removed" | head -c 40000)" \
+  --arg added "${added:0:40000}" --arg removed "${removed:0:40000}" \
   --arg health "$problems" --arg packages "$(packages | tail -c 8192)" '
   def fit: if (tojson | utf8bytelength) > 120000 and (.data.added + .data.removed | length) > 0
     then .data.added |= .[:(length / 2 | floor)] | .data.removed |= .[:(length / 2 | floor)] | fit
@@ -348,13 +410,20 @@ printf '%s\n' "$event" | socat -u - "UNIX-CONNECT:$socket"
   each of its keys' fingerprint, a unit or cron file's SHA-256, an enabled unit, a set-user-ID or
   set-group-ID file's SHA-256 on the root file system, a line of `/etc/ld.so.preload`, a kernel
   module. Lines added and removed are the changes.
+- **A collection that fails** stops the run: with `pipefail`, a command that fails anywhere in a
+  pipeline does, and the line it was on is in the unit's journal. The last state stays as it was,
+  nothing is sent, and the unit fails, so a state collected in part is never compared or approved.
+  A missing program stops the run before anything is collected.
 - **Health.** File systems and inodes at 85% or more, failed units, the kernel's out-of-memory kills
   of the last hour, and the certificates listed in `/etc/vm-drift/certificates`, one path per line,
   that expire within 14 days. Read-only images, such as snap's squashfs, are always full, and left
-  out.
+  out. A check that fails is reported as a problem, and the run goes on.
 - **SSH keys.** A key's options, such as `from=` or `command=`, restrict it without changing its
   fingerprint: the file's SHA-256 shows that they changed, and the fingerprints which key the file
-  holds, without sending the keys.
+  holds, without sending the keys. The file lies in a directory its account controls, so it is
+  read once, as that account (`setpriv`), without following a link at its end and without waiting
+  on a FIFO, 1 MiB at most. A link, a file of another type, a larger file or one its account cannot
+  read is recorded as such, as the account's state.
 - **The key.** The same changes and problems give the same key, so the rule's `dedupSeconds` of a
   day sends them once a day until they are approved or solved; a new change gives a new key at once.
 - **Approval.** `vm-drift show` prints the changes of the last run, or its whole state before the
