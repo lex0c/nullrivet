@@ -42,12 +42,13 @@ unprivileged user.
 nullrivet --daemon daemon.json --check                 # validate the configuration and exit
 nullrivet --daemon daemon.json --test-notifications    # send one test message to each channel
 journalctl -u ssh -f -o json \
-  | jq -c --unbuffered '{source: "sshd", key: ._PID, data: .MESSAGE}' \
+  | jq -c --unbuffered '{source: "sshd", data: .MESSAGE}' \
   | nullrivet --daemon daemon.json
 ```
 
-`--daemon` must be the first argument. A program between the source and the daemon must not hold
-its output back: `jq` without `--unbuffered` writes to a pipe in blocks, and a few events an hour
+`--daemon` must be the first argument. This pipeline sends every line of the journal, without a
+`key` or a `severity`; a real source goes through a shim that selects and classifies its events
+first. A program between the source and the daemon must not hold its output back: `jq` without `--unbuffered` writes to a pipe in blocks, and a few events an hour
 would wait in its buffer.
 
 | Code | Meaning |
@@ -70,7 +71,9 @@ would wait in its buffer.
 | `data` | Required. Any JSON value: the material, given to the task as data. |
 
 `source`, `key` and `severity` come from the shim and are trusted for routing, deduplication and
-the severity floor; they never become instructions. `data` may have been written by anyone,
+the severity floor; they never become instructions. A `key` names what repeats, such as an alert's
+rule and source address: a process id or a timestamp would merge unrelated events, or none. Events
+without a `severity` have no floor, and their sessions never raise `alert.unconfirmed`. `data` may have been written by anyone,
 including whoever caused the event. An event holds at most 256 KiB; a line that is not a valid
 event is dropped and counted. Integrations with Wazuh, Suricata, the journal or a repository are
 shims that write these lines, outside the daemon.
@@ -100,7 +103,6 @@ the file's directory.
       "model": "anthropic/claude-sonnet-5-5",
       "objective": "Classify the authentication events in the input and record what needs attention.",
       "batch": { "events": 50, "seconds": 60 },
-      "dedupSeconds": 600,
       "timeout": "10m",
       "maxTokens": 200000,
       "maxSeverity": "high"
@@ -111,7 +113,7 @@ the file's directory.
       "preset": "monitor",
       "cwd": "/srv/app",
       "model": "anthropic/claude-sonnet-5-5",
-      "objective": "Check the project's dependencies against the advisories in its lock files and record what needs an update.",
+      "objective": "Read reports/audit.json, the report the dependency scanner writes each night, and record the vulnerable dependencies that need an update.",
       "maxTokens": 200000
     }
   ]
@@ -119,6 +121,8 @@ the file's directory.
 ```
 
 The paths, the model and the user id in the socket's path are examples; replace them with your own.
+A `monitor` task has no network for its commands, so the periodic rule reads a report that a scanner,
+run on a schedule of its own, wrote in the project beforehand.
 
 | Field | Meaning |
 |---|---|
@@ -186,6 +190,13 @@ The full list of fields and their ranges is in
   and counted.
 - **Engagement windows.** A batch of an `offensive` rule waits for its window to open; once it has
   ended, no session of the rule starts, and a `scope.expired` record says so.
+
+<Aside type="caution" title="No durable queue">
+  Open and queued batches live in memory. A restart or a crash loses them, and a stop drops them,
+  counted. A line written to the socket or to stdin is not an acknowledgement that a session will
+  read it. Keep the source's own alerting active: the daemon adds a reading of the events, not a
+  delivery guarantee.
+</Aside>
 
 ## Records
 

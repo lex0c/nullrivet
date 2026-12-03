@@ -22,13 +22,13 @@ do its prompts or resources.
       "url": "https://api.githubcopilot.com/mcp/",
       "tokenEnv": "GITHUB_MCP_TOKEN",
       "tools": {
-        "get_issue": { "effect": "read", "sha256": "<from --list-mcp-tools>" }
+        "get_issue": { "effect": "read", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }
       }
     },
     "pg": {
       "command": ["/usr/local/bin/postgres-mcp", "--readonly"],
       "env": { "DATABASE_URL": "PG_READONLY_URL" },
-      "tools": { "query": { "effect": "read", "sha256": "<from --list-mcp-tools>" } }
+      "tools": { "query": { "effect": "read", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" } }
     }
   }
 }
@@ -60,8 +60,11 @@ nullrivet --mcp servers.json --list-mcp-tools
 nullrivet --mcp servers.json "Summarize the issues labelled crash"
 ```
 
-Review a definition before you copy its hash: its description and schema reach the model, and could
-carry instructions. A tool without a hash is refused, and there is no mode that trusts a first
+The file is validated before anything is listed, so each `sha256` must already be 64 lower-case
+hexadecimal characters. Write 64 zeros at first, as in the example: `--list-mcp-tools` then shows
+each definition with its real hash and marks the zeros as not approved, and a session refuses the
+tool until you replace them. Review a definition before you copy its hash: its description and
+schema reach the model, and could carry instructions. There is no mode that trusts a first
 definition.
 
 When a session starts, a server that cannot start, a tool it does not offer, or a definition other

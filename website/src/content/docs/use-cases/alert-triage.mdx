@@ -40,7 +40,8 @@ the operator's decision.
 
 </Steps>
 
-The rule, as an excerpt of the daemon's configuration. The path and the values are examples:
+The rule, as the runbook gives it; the rest of the daemon's configuration, the budget, the socket
+and the notifications, is left out. The path, the model and the values are examples:
 
 ```json
 {
@@ -48,9 +49,12 @@ The rule, as an excerpt of the daemon's configuration. The path and the values a
   "source": "wazuh",
   "preset": "monitor",
   "cwd": "/home/secops/triage/wazuh",
+  "model": "anthropic/claude-sonnet-5-5",
   "objective": "Classify the Wazuh alerts in the input, one per line. Record a finding for each activity that needs an operator: an attack in progress, a likely compromise, or a control that failed. Record nothing for routine activity.",
   "batch": { "events": 50, "seconds": 120, "bytes": 131072 },
   "dedupSeconds": 900,
+  "timeout": "10m",
+  "maxTokens": 150000,
   "maxSeverity": "high"
 }
 ```

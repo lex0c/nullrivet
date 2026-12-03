@@ -463,7 +463,7 @@ the session before the model is asked anything.
     "github": {
       "url": "https://api.githubcopilot.com/mcp/",
       "tokenEnv": "GITHUB_MCP_TOKEN",
-      "tools": { "get_issue": { "effect": "read", "sha256": "<from --list-mcp-tools>" } }
+      "tools": { "get_issue": { "effect": "read", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" } }
     }
   }
 }
@@ -474,6 +474,9 @@ nullrivet --mcp servers.json --list-mcp-tools
 nullrivet --mcp servers.json "summarize the issues labelled crash"
 ```
 
+- The file is validated before anything is listed: write each `sha256` as 64 zeros at first,
+  review the definitions `--list-mcp-tools` shows, then replace the zeros with their hashes. A
+  session refuses a tool whose hash is not its definition's.
 - Only `read` tools are offered in `readonly` mode and to subagents. The effect is your
   classification of the tool, not a property of the server: every argument is sent to the server,
   whatever the tool does with it.
