@@ -1,0 +1,47 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#vm-arrow)';
+---
+
+<Diagram
+  id="vm"
+  title="Isolation layers with --vm"
+  description="The nullrivet process, outside every layer, talks to the worker through the worker protocol. The Bubblewrap sandbox of the security profile holds QEMU, with the same files, cgroup, seccomp program, network namespace and ruleset as without --vm. QEMU emulates the guest's devices, serves its files over 9p and carries its network, under a seccomp filter of its own as well. The guest runs a kernel of its own, without virtualization extensions, with the worker, which runs the tools, and the commands it starts. QEMU reaches the host's kernel through /dev/kvm: KVM remains a direct surface of the host's kernel."
+  width={480}
+  height={492}
+>
+  <rect class="d-box" x="90" y="10" width="300" height="50" rx="6"></rect>
+  <text x="240" y="31" text-anchor="middle">nullrivet process</text>
+  <text class="d-small" x="240" y="50" text-anchor="middle">agent loop, broker, evidence log</text>
+  <path class="d-line" d="M240 60 V108" marker-end={arrow}></path>
+  <text class="d-small" x="250" y="89">worker protocol</text>
+
+  <rect class="d-sandbox" x="10" y="110" width="460" height="282" rx="8"></rect>
+  <text class="d-label" x="24" y="131">Bubblewrap sandbox</text>
+  <text class="d-small" x="24" y="149">files, cgroup, seccomp, network namespace, ruleset</text>
+
+  <rect class="d-box" x="30" y="162" width="420" height="214" rx="6"></rect>
+  <text x="44" y="184">QEMU</text>
+  <text class="d-small" x="44" y="203">devices, 9p file server, networking, its own seccomp</text>
+
+  <rect class="d-zone" x="50" y="218" width="380" height="142" rx="6"></rect>
+  <text class="d-label" x="64" y="238">Guest</text>
+  <text class="d-small" x="64" y="256">a kernel of its own, no VMX or SVM</text>
+
+  <rect class="d-box" x="70" y="272" width="150" height="70" rx="6"></rect>
+  <text x="145" y="301" text-anchor="middle">Worker</text>
+  <text class="d-small" x="145" y="321" text-anchor="middle">runs the tools</text>
+  <path class="d-line" d="M220 307 H258" marker-end={arrow}></path>
+
+  <rect class="d-box" x="260" y="272" width="150" height="70" rx="6"></rect>
+  <text x="335" y="301" text-anchor="middle">Commands</text>
+  <text class="d-small" x="335" y="321" text-anchor="middle">bash, git, jobs</text>
+
+  <path class="d-line" d="M240 376 V430" marker-end={arrow}></path>
+  <text class="d-small" x="250" y="413">/dev/kvm</text>
+
+  <rect class="d-box" x="90" y="432" width="300" height="50" rx="6"></rect>
+  <text x="240" y="453" text-anchor="middle">Host kernel</text>
+  <text class="d-small" x="240" y="472" text-anchor="middle">KVM stays a direct surface</text>
+</Diagram>

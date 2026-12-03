@@ -33,17 +33,17 @@ session.
 ## security
 
 The commands reach only the destinations of the
-[engagement file](/nullrivet/security/engagement-scope/), within its window.
+[engagement file](/nullrivet/security/engagement-scope/), within its window when the file sets one.
 
 - **The ruleset** is installed in the kernel, in the sandbox's network namespace, before the worker
   starts. It drops everything by default, matches every packet, not only the first of a connection,
   against the authorized destinations with their ports and protocols, and rejects what is out of
   scope at once, so a tool reports the refusal instead of waiting. IPv4 and IPv6 share the same
   policy.
-- **The window** is part of the ruleset: outside it, the kernel refuses every packet that leaves the
+- **The window,** when the file sets one, is part of the ruleset: outside it, the kernel refuses every packet that leaves the
   sandbox, and at its end
   the network closes for good and the running commands stop.
-- **The rate** limits new connections per destination address.
+- **The rate,** when the file sets one, limits new connections per destination address.
 - **Names** in the scope are resolved by the host when the session starts. The sandbox gets an
   `/etc/hosts` with them and no resolver, so DNS cannot carry data out. `/scope refresh` resolves
   them again; a destination no longer authorized is refused at its next packet.

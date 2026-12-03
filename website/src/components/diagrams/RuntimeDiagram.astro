@@ -7,14 +7,14 @@ const arrow = 'url(#runtime-arrow)';
 <Diagram
   id="runtime"
   title="Runtime architecture"
-  description="The nullrivet process holds the agent loop, which sends requests to the model provider APIs over HTTPS with the provider key, and the tool broker, which authorizes every tool call. An authorized call runs in the tool backend: in the process itself, or, with --sandbox, in a worker inside the sandbox. The MCP tools, delegate and report_finding always run in the process, which calls the MCP servers outside any sandbox."
+  description="The nullrivet process holds the agent loop, which sends requests to the model provider APIs over HTTPS, or HTTP for an endpoint configured so, such as a local Ollama server, with the provider's key when it requires one, and the tool broker, which authorizes every tool call. An authorized call runs in the tool backend: in the process itself, or, with --sandbox, in a worker inside the sandbox. The MCP tools, delegate and report_finding always run in the process, which calls the MCP servers outside any sandbox."
   width={480}
   height={452}
 >
   <rect class="d-box" x="90" y="10" width="300" height="40" rx="6"></rect>
   <text x="240" y="35" text-anchor="middle">Model provider APIs</text>
   <path class="d-line" d="M240 132 V52" marker-end={arrow}></path>
-  <text class="d-small" x="250" y="82">HTTPS, with the provider key</text>
+  <text class="d-small" x="250" y="82">HTTP(S), key if required</text>
 
   <rect class="d-zone" x="10" y="100" width="460" height="240" rx="8"></rect>
   <text class="d-label" x="24" y="120">nullrivet process</text>

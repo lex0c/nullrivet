@@ -28,8 +28,10 @@ allowed.
 
 ## What crosses a boundary
 
-- **To the model provider:** HTTPS requests with the provider key, from the main process. A
-  sandbox never changes this connection.
+- **To the model provider:** requests from the main process, with the provider key when the
+  provider requires one. They use HTTPS, or HTTP for an endpoint configured with `http://`, such as
+  a local Ollama server; nullrivet warns when a key would travel unencrypted to a host other than
+  your own machine. A sandbox never changes this connection.
 - **To the sandbox's worker:** one JSON object per line over a pipe. The worker runs the commands
   the model chose, so the host validates every message it sends; a malformed or oversized message
   stops the sandbox, and the session refuses every later tool call instead of running it outside.

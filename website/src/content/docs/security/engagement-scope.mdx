@@ -6,8 +6,8 @@ description: The engagement file of the security sandbox, how it is validated, a
 import { Aside } from '@astrojs/starlight/components';
 
 `--sandbox security` requires an engagement file, given with `--engagement`. It states what the
-sandbox's commands may reach, when, and at what rate, and whether the session keeps an evidence
-log. The host validates it, resolves it and installs it in the kernel; the model only reads it.
+sandbox's commands may reach and, when you set them, during which window and at what rate, and
+whether the session keeps an evidence log. The host validates it, resolves it and installs it in the kernel; the model only reads it.
 
 ```json title="engagement.json"
 {
@@ -30,6 +30,8 @@ nullrivet --sandbox security --engagement engagement.json \
   --engagement-sha256 "$(sha256sum engagement.json | cut -d' ' -f1)"
 ```
 
+The destinations and dates above are an example: replace them with those of your own
+authorization. A window that has already ended, as this one has, stops the session at start.
 `--engagement-sha256` makes the session refuse a file whose content is not the one you checked.
 
 ## Fields
@@ -39,8 +41,8 @@ nullrivet --sandbox security --engagement engagement.json \
 | `name` | A label for the engagement. |
 | `scope.allow` | The destinations: a `cidr`, a network or an address, or a `host` name, each with its `ports`, or every port when they are left out. |
 | `scope.deny` | Networks never reached. A denial wins over any `allow`. |
-| `window` | `from` and `until`, with their offset. Outside the window, nothing leaves the sandbox. |
-| `rate` | `newConnectionsPerSecond`, per destination address. |
+| `window` | Optional. `from` and `until`, with their offset. Outside the window, nothing leaves the sandbox. Without it, the scope holds for as long as the session runs. |
+| `rate` | Optional. `newConnectionsPerSecond`, per destination address. Without it, new connections are not limited. |
 | `evidence` | `dir`, the directory of the [evidence log](/nullrivet/security/evidence-log/), relative to the engagement file. Without it, no log is kept. |
 
 A file without `allow` entries leaves the sandbox without network. A host entry can add
@@ -87,6 +89,10 @@ one step, and a destination no longer authorized is refused at its next packet. 
 new scope is installed closes the network for the rest of the session.
 
 ## The window
+
+The window is optional in a session you run: without one, the scope has no time limit, and the
+session reaches it until you end it. An unattended task with the `offensive` preset requires a
+window.
 
 Before the window, the scope is installed but the kernel refuses everything, and commands are
 refused. At its end, the network closes for good, the running commands are cancelled and the

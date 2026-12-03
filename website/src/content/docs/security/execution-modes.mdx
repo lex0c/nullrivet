@@ -24,13 +24,19 @@ file it reads or a session it continues.
 ## How it is enforced
 
 In `readonly`, the model is offered only the read tools, and the tool broker refuses any other call
-before it runs. A call the model was not offered, or a mode switched during a turn, cannot cause a
-change. The mode also appears in the system prompt, but nothing depends on the model reading it.
+before it runs, whether the model was offered the tool or not. The mode also appears in the system
+prompt, but nothing depends on the model reading it.
+
+The mode is checked before each call, not while one runs: a switch to `readonly` refuses new calls
+and stops nothing `auto` already started. A command in progress runs to its end, and background jobs
+keep running, their notices still arriving; checking or stopping them needs `auto` again, and they
+end when nullrivet exits.
 
 <Aside type="caution" title="readonly is not a sandbox">
   It prevents changes made through nullrivet's tools. It does not stop the agent from reading any
-  file your user can read, `~/.ssh` included, and what it reads is sent to the model provider. The
-  arguments of MCP `read` tools reach their servers too.
+  file your user can read, `~/.ssh` included, and what it reads is sent to the model provider. An MCP
+  tool is `read` because the MCP file declares it so, not because its server guarantees it has no
+  effect, and its arguments reach the server.
 </Aside>
 
 ## Modes and sandboxes
@@ -44,7 +50,7 @@ never grants what the mode withholds, and the mode never lifts a restriction of 
 | `auto` | `inspect` | Reading and commands, on a read-only project, without network |
 | `auto` | `workspace` | Changes held aside, reviewed before they reach the project |
 | `readonly` | `security` | Local investigation of the project, without commands |
-| `auto` | `security` | Every built-in tool and no MCP; commands only within the window, with the network limited to the scope |
+| `auto` | `security` | Every built-in tool and no MCP; commands only within the window, if the engagement sets one, with the network limited to the scope |
 
 In `inspect` and `workspace`, "without network" applies to commands; the nullrivet process still
 calls the model provider and the read tools of the HTTP MCP servers the MCP file opts in. See

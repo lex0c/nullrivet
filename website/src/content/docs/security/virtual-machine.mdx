@@ -4,6 +4,7 @@ description: What --vm adds to the security sandbox, what it leaves exposed, and
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import VmDiagram from '../../../components/diagrams/VmDiagram.astro';
 
 Bubblewrap shares the host's kernel: a command that exploits the kernel escapes the sandbox. With
 `--vm`, the commands of the `security` sandbox run in a KVM virtual machine with a kernel of its own,
@@ -13,6 +14,8 @@ rules.
 ```bash
 nullrivet --sandbox security --engagement engagement.json --vm
 ```
+
+<VmDiagram />
 
 ## What it adds, and what remains
 
