@@ -559,7 +559,9 @@ nullrivet --session ci.json "Fix the first failure"   # same conversation, next 
   so far; `/session off` stops saving; `/session` shows the state. `/clear` stops saving too.
 - The file also keeps the prompt history, one-shot prompts included, so `↑` recalls them when the
   session continues.
-- A file changed by something else while nullrivet runs is no longer written, with a warning.
+- A file changed by something else while nullrivet runs is no longer written, with a warning, and
+  neither is a session that grows past 64 MiB, the largest file that can be continued: the file
+  keeps the last state that fit.
 
 The file holds your prompts and the tools' output, which can include secrets, and is created
 readable by you only (mode 0600); keep it out of repositories. Its history carries the authority
