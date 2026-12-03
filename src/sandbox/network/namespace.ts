@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { closeSync, fstatSync, lstatSync, openSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { trustedExecutable } from '../bwrap.ts';
@@ -177,15 +177,24 @@ export const holdsNetwork = (namespaces: Namespaces): boolean => {
   }
 };
 
-const pinned = (fd: number): string => `/proc/${process.pid}/fd/${fd}`;
+// A helper is given the pinned namespaces as its descriptors 3 and 4, and enters them through its
+// own /proc entry. The host is not dumpable, so the kernel gives its /proc/<pid>/fd to root, and a
+// helper cannot open the host's descriptors there. The helper's program keeps them open; it runs
+// in those namespaces already.
+const USER_FD = 3;
+const NET_FD = 4;
+
+// The descriptors to give a helper started with enterArgs, after its three standard streams.
+export const enterFds = (namespaces: Namespaces, net = true): number[] =>
+  net ? [namespaces.user, namespaces.net] : [namespaces.user];
 
 // The arguments that enter the namespaces with their capabilities. The user's credentials are
 // kept, since setting groups is refused in a user namespace; they are its root, which keeps every
 // capability of the namespace across the helper's exec.
-export const enterArgs = (tools: NetworkTools, namespaces: Namespaces, net = true): string[] => [
+export const enterArgs = (tools: NetworkTools, net = true): string[] => [
   tools.nsenter,
-  `--user=${pinned(namespaces.user)}`,
-  ...(net ? [`--net=${pinned(namespaces.net)}`] : []),
+  `--user=/proc/self/fd/${USER_FD}`,
+  ...(net ? [`--net=/proc/self/fd/${NET_FD}`] : []),
   '--preserve-credentials',
   '--',
 ];
@@ -229,12 +238,13 @@ export const runInNamespaces = (
       reject(new Error(GIVEN_UP));
       return;
     }
-    const [file, ...args] = [...enterArgs(tools, namespaces), ...argv];
+    const [file, ...args] = [...enterArgs(tools), ...argv];
+    // The standard streams are pipes; the descriptors after them make the typings drop that.
     const child = spawn(file as string, args, {
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe', ...enterFds(namespaces)],
       env: HELPER_ENV,
       detached: true,
-    });
+    }) as ChildProcessWithoutNullStreams;
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => {

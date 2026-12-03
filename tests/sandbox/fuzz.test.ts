@@ -212,12 +212,24 @@ describe("the worker's messages, as the host reads them", () => {
       reason: 'the result meta holds a number too large for JSON',
     });
     expect(result('{"a":[{"b":1e308}]}').ok).toBe(true);
-    // As deep as its limit allows, which a walk by recursion might not reach the end of.
-    const deep = (number: string) => `${'{"a":['.repeat(5_000)}${number}${']}'.repeat(5_000)}`;
-    expect(result(deep('1e309'))).toMatchObject({
+  });
+
+  test('refuses meta nested deeper than its bound, however deep, without throwing', () => {
+    const result = (meta: string) =>
+      parseWorkerMessage(
+        `{"type":"tool.result","id":"c1","result":{"content":"","isError":false,"meta":${meta}}}`,
+      );
+    // Each pair is an object and an array: 16 pairs reach the bound of 32 levels.
+    const deep = (pairs: number, inner: string) =>
+      `${'{"a":['.repeat(pairs)}${inner}${']}'.repeat(pairs)}`;
+    expect(result(deep(16, '1e308')).ok).toBe(true);
+    expect(result(deep(16, '1e309'))).toMatchObject({
       reason: 'the result meta holds a number too large for JSON',
     });
-    expect(result(deep('1e308')).ok).toBe(true);
+    const tooDeep = { ok: false as const, reason: 'the result meta nests deeper than 32 levels' };
+    expect(result(deep(16, '{}'))).toEqual(tooDeep);
+    // A million levels in 4 MB, under the line's limit: JSON.stringify would exhaust the stack.
+    expect(result(deep(500_000, '1'))).toEqual(tooDeep);
   });
 
   test('keeps a field named __proto__ in what it passes on as data, changing no prototype', () => {

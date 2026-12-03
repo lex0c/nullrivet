@@ -30,7 +30,7 @@ const fed = () => {
   let seq = 0;
   return {
     jobs,
-    start: (n: number) => jobs.receive({ type: 'job.started', jobId: id(n) }),
+    start: (n: number) => jobs.receive({ type: 'job.started', jobId: id(n), callId: String(n) }),
     event: (event: JobEvent) => {
       seq += 1;
       return jobs.receive({ type: 'job.event', seq, event });
@@ -161,7 +161,7 @@ describe('JobProjection', () => {
     expect(twice.event(ready(1))).toContain('after it ended');
 
     const gap = new JobProjection();
-    gap.receive({ type: 'job.started', jobId: id(1) });
+    gap.receive({ type: 'job.started', jobId: id(1), callId: '1' });
     expect(gap.receive({ type: 'job.event', seq: 2, event: ready(1) })).toContain('came after 0');
     expect(gap.receive({ type: 'job.event', seq: 1, event: ready(1) })).toBeNull();
     expect(gap.receive({ type: 'job.event', seq: 1, event: finished(1) })).toContain(
@@ -170,9 +170,9 @@ describe('JobProjection', () => {
 
     const foreign = fed();
     foreign.start(1);
-    expect(foreign.jobs.receive({ type: 'job.started', jobId: 'ffffffffffffffff-2' })).toContain(
-      "not of this worker's registry",
-    );
+    expect(
+      foreign.jobs.receive({ type: 'job.started', jobId: 'ffffffffffffffff-2', callId: '2' }),
+    ).toContain("not of this worker's registry");
 
     const crowded = fed();
     for (let n = 1; n <= MAX_RUNNING_JOBS; n++) expect(crowded.start(n)).toBeNull();
@@ -256,7 +256,9 @@ describe('job messages from the worker', () => {
       finishedMessage({ type: 'job.lost' }),
       JSON.stringify({ type: 'job.event', seq: 0, event: finished(1) }),
       JSON.stringify({ type: 'job.event', seq: 2 ** 60, event: finished(1) }),
-      JSON.stringify({ type: 'job.started', jobId: 'not-an-id' }),
+      JSON.stringify({ type: 'job.started', jobId: 'not-an-id', callId: '1' }),
+      JSON.stringify({ type: 'job.started', jobId: id(1) }),
+      JSON.stringify({ type: 'job.shown', jobId: id(1), callId: '1' }),
       JSON.stringify({ type: 'job.shown', jobId: id(1), extra: 1 }),
     ];
     for (const line of refused) expect(parsed(line).ok).toBe(false);

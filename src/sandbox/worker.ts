@@ -1,8 +1,8 @@
-import { dlopen, FFIType } from 'bun:ffi';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { thrownToolError } from '../agent/tool-broker.ts';
 import { errorMessage } from '../errors.ts';
+import { makeNotDumpable } from '../not-dumpable.ts';
 import { BUILTIN_TOOLS } from '../tools/index.ts';
 import { createJobTools, JobRegistry } from '../tools/jobs.ts';
 import { jobLogs, outputFiles, removeOutputFiles } from '../tools/output-files.ts';
@@ -14,50 +14,20 @@ import {
   HOST_TO_WORKER_FD,
   isTouchedPath,
   MAX_LINE_BYTES,
-  MAX_META_BYTES,
   MAX_TOUCHED_PATHS,
+  metaProblem,
   PROTOCOL_VERSION,
   parseHostMessage,
   WORKER_TO_HOST_FD,
   type WorkerToHost,
 } from './protocol.ts';
 
-const PR_SET_DUMPABLE = 4;
-
-// The commands the worker starts run as the same user in the same namespaces. While the worker is
-// dumpable they can open its /proc entries: read its environment and descriptors, and write to the
-// protocol pipe. A process that is not dumpable has those entries owned by root, out of their
-// reach. Returns why that could not be done, or null.
-const makeNotDumpable = (): string | null => {
-  if (process.platform !== 'linux') return 'the sandbox worker runs on Linux only';
-  try {
-    const libc = dlopen('libc.so.6', {
-      prctl: {
-        args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],
-        returns: FFIType.i32,
-      },
-    });
-    try {
-      return libc.symbols.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) === 0
-        ? null
-        : 'prctl(PR_SET_DUMPABLE, 0) failed';
-    } finally {
-      libc.close();
-    }
-  } catch (error) {
-    return `prctl could not be called: ${errorMessage(error)}`;
-  }
-};
-
 // The host stops the sandbox on a result over the protocol's bounds, so a legitimate result is
-// held to them: meta that is too large is left out, and only the first valid touched paths are
+// held to them: meta the host would refuse is left out, and only the first valid touched paths are
 // kept, which leaves the AGENTS.md files of the others undiscovered.
 const resultMessage = (id: string, result: ToolResult): string => {
   const meta =
-    result.meta === undefined ||
-    Buffer.byteLength(JSON.stringify(result.meta), 'utf8') > MAX_META_BYTES
-      ? undefined
-      : result.meta;
+    result.meta === undefined || metaProblem(result.meta) !== null ? undefined : result.meta;
   const touchedPaths = result.touchedPaths?.filter(isTouchedPath).slice(0, MAX_TOUCHED_PATHS);
   const line = encodeMessage({
     type: 'tool.result',
@@ -118,6 +88,8 @@ export const runWorker = (argv: readonly string[]): void => {
     process.on(signal, () => undefined);
   }
 
+  // The commands the worker starts run as the same user in the same namespaces: a dumpable worker
+  // would let them read its environment and descriptors, and write to the protocol pipe.
   const dumpable = makeNotDumpable();
   if (dumpable !== null) {
     fail(dumpable);
@@ -158,9 +130,16 @@ export const runWorker = (argv: readonly string[]): void => {
     // descriptor as the results: a job's start before the result of the call that started it,
     // and its events before whatever they let resume.
     let seq = 0;
+    // Every call the host sends has an id, which reaches the tool that starts the job: the host
+    // refuses a start that does not name the call under way that made it.
     registry = new JobRegistry(jobLogs, {
-      started: (jobId, callId) =>
-        send({ type: 'job.started', jobId, ...(callId === undefined ? {} : { callId }) }),
+      started: (jobId, callId) => {
+        if (callId === undefined) {
+          fail(`job ${jobId} started outside a call`);
+          return;
+        }
+        send({ type: 'job.started', jobId, callId });
+      },
       occurred: (event) => {
         seq += 1;
         send({ type: 'job.event', seq, event });

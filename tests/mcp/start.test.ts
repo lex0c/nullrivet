@@ -200,6 +200,54 @@ describe('startMcp', () => {
     );
   });
 
+  // Some servers take their key in the URL, and many echo the request in an error.
+  test('a credential in the URL of a server is taken out of what it returns', async () => {
+    const lookup = tool('lookup');
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as { id?: number; method: string };
+        const reply = (result: unknown) => Response.json({ jsonrpc: '2.0', id: body.id, result });
+        if (body.method === 'initialize') {
+          return reply({ protocolVersion: '2025-11-25', capabilities: { tools: {} } });
+        }
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+        if (body.method === 'tools/list') return reply({ tools: [lookup] });
+        const url = new URL(req.url);
+        return new Response(
+          `quota exceeded for key ${url.searchParams.get('key')}, version ${url.searchParams.get('v')}`,
+          { status: 429 },
+        );
+      },
+    });
+    try {
+      const text = JSON.stringify({
+        servers: {
+          records: {
+            url: `http://127.0.0.1:${server.port}/mcp?key=url-key%2F12345&v=2`,
+            tools: { lookup: { effect: 'read', sha256: definitionHash(lookup) } },
+          },
+        },
+      });
+      const parsed = parseMcpConfig(text, {}, join(tmpdir(), 'mcp.json'));
+      if (!parsed.ok) throw new Error(parsed.error);
+      const result = await startMcp(parsed.value, {
+        env: {},
+        signal: new AbortController().signal,
+      });
+      if (!result.ok) throw new Error(result.error);
+      started.push(result.value);
+      const out = await run(result.value.tools[0]);
+      expect(out.content).toContain(
+        'quota exceeded for key [removed: a credential in the URL of records], version 2',
+      );
+      expect(out.content).not.toContain('url-key/12345');
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test('a definition other than the approved one stops the start, with its hash', async () => {
     const result = await start(
       configOf({ local: { allow: { echo: { effect: 'read', sha256: 'b'.repeat(64) } } } }),

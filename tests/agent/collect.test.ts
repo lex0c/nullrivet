@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { collectStep } from '../../src/agent/collect.ts';
+import { INVALID_TOOL_CALL } from '../../src/providers/errors.ts';
 import type { StreamEvent } from '../../src/providers/types.ts';
 
 const fromEvents = (events: StreamEvent[]): AsyncIterable<StreamEvent> =>
@@ -92,6 +93,115 @@ describe('collectStep', () => {
     );
     expect(out.tool_uses).toEqual([{ id: 't1', name: 'read_file', input: { path: '/x' } }]);
     expect(out.stop_reason).toBe('tool_use');
+  });
+
+  test('refuses arguments nested deeper than the bound as an invalid call, however deep', async () => {
+    // The arguments object, then `levels` arrays inside it.
+    const nested = (levels: number): Record<string, unknown> => {
+      let value: unknown = 1;
+      for (let i = 0; i < levels; i++) value = [value];
+      return { x: value };
+    };
+    const step = (args: Record<string, unknown>) =>
+      collectStep(
+        fromEvents([
+          { kind: 'start', message_id: 'm' },
+          { kind: 'tool_use_start', id: 't1', name: 'read_file' },
+          { kind: 'tool_use_stop', id: 't1', final_args: args },
+          { kind: 'stop', reason: 'tool_use' },
+        ]),
+      );
+    const within = await step(nested(63));
+    expect(within.tool_uses).toHaveLength(1);
+    expect(within.errors).toEqual([]);
+    for (const levels of [64, 1_000_000]) {
+      const past = await step(nested(levels));
+      expect(past.tool_uses).toEqual([]);
+      expect(past.errors).toEqual([
+        {
+          code: INVALID_TOOL_CALL,
+          message: 'the arguments of tool call read_file (t1) nest deeper than 64 levels',
+          retryable: false,
+        },
+      ]);
+    }
+  });
+
+  // The size estimate and the session snapshot walk stored reasoning data by recursion.
+  test('reasoning data nested past the limit is not kept, and the step fails', async () => {
+    let deep: unknown = 1;
+    for (let i = 0; i < 100_000; i++) deep = [deep];
+    const out = await collectStep(
+      fromEvents([
+        { kind: 'start', message_id: 'm' },
+        { kind: 'reasoning', provider: 'openrouter', data: { reasoning_details: deep } },
+        {
+          kind: 'reasoning',
+          provider: 'openrouter',
+          data: { reasoning_details: [{ text: 'ok' }] },
+        },
+        { kind: 'text_delta', text: 'answer' },
+        { kind: 'stop', reason: 'end_turn' },
+      ]),
+    );
+    expect(out.reasoning).toEqual([
+      { type: 'reasoning', provider: 'openrouter', data: { reasoning_details: [{ text: 'ok' }] } },
+    ]);
+    expect(out.order.filter((b) => b.kind === 'reasoning')).toHaveLength(1);
+    expect(out.errors).toEqual([
+      {
+        code: 'agent.reasoning_too_deep',
+        message: 'the reasoning data of the response nests deeper than 64 levels',
+        retryable: false,
+      },
+    ]);
+  });
+
+  describe('with an output limit', () => {
+    const endless = (text: string): AsyncIterable<StreamEvent> =>
+      (async function* () {
+        yield { kind: 'start', message_id: 'm' } as const;
+        for (;;) yield { kind: 'text_delta', text } as const;
+      })();
+
+    test('a stream past what the limit can hold is stopped, and what it streamed is not kept', async () => {
+      const shown: StreamEvent[] = [];
+      const out = await collectStep(endless('x'.repeat(1_000)), (e) => shown.push(e), 100_000);
+      expect(out.text).toBe('');
+      expect(out.order).toEqual([]);
+      expect(out.errors).toEqual([
+        {
+          code: 'stream.too_long',
+          message:
+            'the response went past 6400000 characters, more than its limit of 100000 output tokens can hold',
+          retryable: false,
+        },
+      ]);
+      expect(shown.length).toBeLessThan(6_400 + 2);
+    });
+
+    // An empty delta keeps the stall timer from firing without adding to the response.
+    test('a stream of empty deltas is stopped too', async () => {
+      const out = await collectStep(endless(''), undefined, 100);
+      expect(out.errors.map((e) => e.code)).toEqual(['stream.too_long']);
+    });
+
+    // A tokenizer has tokens of many characters, such as a run of spaces or dashes, and a small
+    // limit still leaves room for reasoning data, which has no relation to the token count.
+    test('a response within the limit is kept whole, also with a small limit', async () => {
+      const text = 'y'.repeat(200_000);
+      const out = await collectStep(
+        fromEvents([
+          { kind: 'start', message_id: 'm' },
+          { kind: 'text_delta', text },
+          { kind: 'stop', reason: 'end_turn' },
+        ]),
+        undefined,
+        100,
+      );
+      expect(out.errors).toEqual([]);
+      expect(out.text).toBe(text);
+    });
   });
 
   test('parallel tool_uses are tracked independently by id', async () => {

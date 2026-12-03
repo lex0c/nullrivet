@@ -254,6 +254,17 @@ describe('the tool', () => {
     expect((await run(answering({}))).content).toBe('[no content]');
   });
 
+  // A bare number in the list is two bytes of the message and a note of forty characters.
+  test('the text of the blocks stops at the size of the largest message', async () => {
+    const result = await run(answering({ content: Array(200_000).fill(1) }));
+    const omitted = /\[(\d+) more content blocks omitted\]\n/.exec(result.content);
+    expect(omitted).not.toBeNull();
+    const shown = 200_000 - Number(omitted?.[1]);
+    expect(shown * '[content block that is not an object]'.length).toBeLessThan(
+      4 * 1024 * 1024 + 64,
+    );
+  });
+
   test('a failure the server reports, and an error of the protocol, are errors', async () => {
     const failed = await run(
       answering({ isError: true, content: [{ type: 'text', text: 'denied' }] }),

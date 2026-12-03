@@ -1,5 +1,14 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -143,6 +152,26 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun)('--sandbox sec
     expect(cli.events.find((e) => e.type === 'error')?.code).toBe('sandbox.start');
     expect(server.requests.length).toBe(before);
   }, 30_000);
+
+  test('does not start with an engagement whose hash is not the one given', async () => {
+    const { home, project, file } = setUp({ scope: {} });
+    const actual = createHash('sha256').update(readFileSync(file)).digest('hex');
+    server.handle(() => ({ text: 'done' }));
+    const before = server.requests.length;
+    const run = (hash: string) =>
+      startCli(
+        ['--sandbox', 'security', '--engagement', file, '--engagement-sha256', hash, 'look'],
+        { env: cliEnv(server, { HOME: home, ...bus() }), cwd: project },
+      );
+    const refused = run('f'.repeat(64));
+    expect((await refused.finished).code).toBe(1);
+    expect(refused.events.find((event) => event.type === 'error')).toMatchObject({
+      code: 'sandbox.start',
+      message: `the engagement file ${file} has sha256 ${actual}, not the expected ${'f'.repeat(64)}`,
+    });
+    expect(server.requests.length).toBe(before);
+    expect((await run(actual).finished).code).toBe(0);
+  }, 60_000);
 
   test('an unattended task starts only with an engagement that has a window', async () => {
     const scope = { allow: [{ cidr: '198.51.100.0/24', ports: [443] }] };

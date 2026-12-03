@@ -69,6 +69,9 @@ Reads a UTF-8 text file.
   the lines shown and the `offset` to continue from.
 - Refused: directories, binary files (a NUL byte in the first 8000 bytes), files over 10 MiB,
   FIFOs, devices and sockets.
+- The 10 MiB limit holds for what a file yields, not for the size it states: the read stops past
+  it. A file of `/proc` states 0 bytes and can yield gigabytes; a file that grows while it is read
+  is refused the same way. `grep` and the diff of `write_file` read files with the same bound.
 
 ## glob
 
@@ -107,6 +110,10 @@ Searches file contents line by line with a regular expression.
   thread, because the pattern comes from the model and a regular expression with catastrophic
   backtracking never yields: an interrupt or the time limit terminates the worker, and a search
   that takes longer than 60 seconds is stopped with a `grep.timeout` error.
+- The regular expression engine of Bun (JavaScriptCore) gives up on a line once matching it takes
+  more backtracking than an internal limit, and reports no match there, without an error. A
+  pattern with nested or overlapping repetitions, such as `(a|a)*b`, can therefore miss lines that
+  match; a literal search or a pattern without such repetitions is not affected.
 
 ### Which files are searched
 
@@ -167,6 +174,10 @@ Applies text replacements to an existing file.
   candidate and suggests likely causes, such as over-escaped quotes.
 - **Encoding.** A leading UTF-8 byte order mark is preserved. Files that are binary, not valid
   UTF-8 or over 10 MiB are refused rather than rewritten.
+- **Size.** The 10 MiB limit applies to the result of each edit as well: an edit that would grow
+  the content past it fails before the text is built, and the batch is not applied.
+- **Search time.** The fallbacks search in time linear in the lines of the file and of
+  `old_string`, so a file of repeated lines does not hold the process.
 - `$` sequences in `new_string` are written literally.
 - **Diff for display.** As with `write_file`, the result's `meta.diff` holds the lines the edits
   changed, for the interface only.
@@ -216,7 +227,10 @@ Runs a command with `bash -c`.
 - **Credentials.** The API keys nullrivet uses (`OPENROUTER_API_KEY` and the keys of the other
   supported providers) and every `NULLRIVET_*` variable are removed from the command's
   environment, so a command produced by prompt injection cannot read them. Everything else in the
-  environment is inherited.
+  environment is inherited. On Linux, nullrivet makes its own process not dumpable at start
+  (`prctl(PR_SET_DUMPABLE, 0)`): its entries in `/proc`, its environment among them, then belong to
+  root, so a command of the same user cannot read the keys there either. If that fails, a warning
+  says so at start.
 - **Command visibility.** The command text reaches bash through an environment variable that is
   removed before the command runs, instead of through argv, which any local user can read in the
   process list.

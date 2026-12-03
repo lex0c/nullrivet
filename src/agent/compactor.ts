@@ -48,6 +48,9 @@ export const compactedEstimate = (shape: PromptShape, budget: ContextBudget): nu
   estimatePromptTokens([], requestOverhead(shape)) + SUMMARY_ESTIMATE_TOKENS + budget.keepRecent;
 // Chars per token used to size transcript chunks; conservative so a chunk always fits.
 const CHARS_PER_TOKEN = 3;
+// The characters each tool result keeps in the last resort, tried in this order; 0 leaves only
+// the omission marker.
+const LAST_RESORT_RESULT_CHARS = [2_000, 500, 0];
 
 const SUMMARIZER_SYSTEM = `You maintain the working summary of a session between a user and an autonomous coding agent. Produce the updated summary from the input.
 
@@ -155,6 +158,16 @@ const summarize = async (
         }),
       );
     };
+    // The usage of a summary cut before its end, by an error, a stall or a dropped stream. What was
+    // reported may leave out output it was billed for, which a provider can report at the end only,
+    // as Anthropic does: under a limit, the rest of its room is counted too, as an estimate.
+    const cutUsage = (reported: UsageInfo): void => {
+      options.emit(usageEvent(reported, { compaction: true }));
+      const rest = request.max_tokens - reported.output;
+      if (options.estimateUnreported === true && rest > 0) {
+        options.emit(usageEvent(estimatedUsage(0, rest), { compaction: true, estimated: true }));
+      }
+    };
     if (options.mayRequest !== undefined && !options.mayRequest(cost)) {
       options.emit({
         type: 'warning',
@@ -181,10 +194,12 @@ const summarize = async (
           ),
           options.signal,
         ),
+        undefined,
+        request.max_tokens,
       );
     } catch (error) {
       if (error instanceof CollectStepError && error.partial.usageSeen) {
-        options.emit(usageEvent(error.partial.usage, { compaction: true }));
+        cutUsage(error.partial.usage);
       } else if (error instanceof CollectStepError && answered(error.partial)) {
         unreported();
       }
@@ -195,7 +210,9 @@ const summarize = async (
     }
     if (step.usageSeen) {
       usage = addUsage(usage, step.usage);
-      options.emit(usageEvent(step.usage, { compaction: true }));
+      // A step with an error did not end as the provider ends a response.
+      if (step.errors.length > 0) cutUsage(step.usage);
+      else options.emit(usageEvent(step.usage, { compaction: true }));
     } else unreported();
     if (step.errors.length > 0 || !isUsableSummary(step.text)) return { text: null, usage };
     summary = withOmittedSections(step.text.trim(), summary);
@@ -265,9 +282,11 @@ export const compactConversation = async (
     estimatePromptTokens(messages, requestOverhead(shape));
   if (estimate(history) > budget.target) history = assembleHistory(state, reduceTail(tail));
   // Last resort: the latest results alone keep the conversation above the trigger, which would
-  // make every following request compact again or overflow.
-  if (estimate(history) > budget.trigger) {
-    history = assembleHistory(state, reduceTail(tail, { keepLatest: false }));
+  // make every following request compact again or overflow. Each result's share shrinks, down to
+  // the omission marker alone, because the number of results in one exchange has no bound.
+  for (const resultChars of LAST_RESORT_RESULT_CHARS) {
+    if (estimate(history) <= budget.trigger) break;
+    history = assembleHistory(state, reduceTail(tail, { keepLatest: false, resultChars }));
   }
   conversation.replaceAfterCompaction(history, state);
 

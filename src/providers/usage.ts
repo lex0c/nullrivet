@@ -7,6 +7,12 @@ export const emptyUsage = (): UsageInfo => ({
   cache_creation: 0,
 });
 
+// A token count as a provider reported it. A negative count would lower the session's total and
+// let requests through a token limit, so only a positive number counts; one past what a number
+// holds exactly is kept at the largest exact value, which still reaches any limit.
+export const tokenCount = (value: unknown): number =>
+  typeof value === 'number' && value > 0 ? Math.min(Math.ceil(value), Number.MAX_SAFE_INTEGER) : 0;
+
 export const addUsage = (a: UsageInfo, b: UsageInfo): UsageInfo => ({
   input: a.input + b.input,
   output: a.output + b.output,

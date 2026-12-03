@@ -35,7 +35,8 @@ export const LINK_TOO_COSTLY = 'the links take too many steps to resolve';
 // The reason a removal is not applied when the entry the sandbox put in its place is not.
 export const REPLACEMENT_LEFT_OUT = 'the entry that replaces it is not applied';
 
-const split = (path: Buffer): Buffer[] => {
+// The parts of a path, without empty ones.
+export const split = (path: Buffer): Buffer[] => {
   const parts: Buffer[] = [];
   let start = 0;
   for (let i = 0; i <= path.length; i++) {
@@ -163,6 +164,10 @@ const leadsInside = (
   let hops = 0;
   while (queue.length > 0) {
     const part = queue.shift() as Buffer;
+    // Every part counts, `.` and `..` too, which look nothing up: a target can hold two thousand
+    // of them, and each link it passes through takes them again.
+    budget.lookups -= 1;
+    if (budget.lookups < 0) return null;
     if (part.equals(DOT)) continue;
     if (part.equals(DOTDOT)) {
       if (resolved.length === 0) return false;
@@ -170,8 +175,6 @@ const leadsInside = (
       continue;
     }
     const candidate = [...resolved, part];
-    budget.lookups -= 1;
-    if (budget.lookups < 0) return null;
     const found = lookup(candidate);
     if (budget.lookups < 0) return null;
     if (found.kind === 'unknown') return false;
@@ -186,6 +189,9 @@ const leadsInside = (
     hops += 1;
     if (hops > MAX_HOPS) return false;
     const rest = queue;
+    // What is left of the path is carried past the link: it counts at each link it passes too.
+    budget.lookups -= rest.length;
+    if (budget.lookups < 0) return null;
     if (isAbsolute(found.target.toString('latin1'))) {
       if (!insideRoot(found.target)) {
         const system = underSystem(found.target, budget);

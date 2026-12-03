@@ -919,3 +919,45 @@ describe.if(overlayTestsRun)('the workspace ChangeSet', () => {
     }
   });
 });
+
+describe.if(process.platform === 'linux')('the budget of the link check', () => {
+  // An upper layer of links alone, as the sandbox can leave: `chain` links c0 to c39 leading one
+  // to the next, and `links` links to c0.
+  const upperOf = (chain: (next: string) => string, links: string, count: number): UpperNode => {
+    const children = new Map<string, { name: Buffer; node: UpperNode }>();
+    const add = (name: string, node: UpperNode) => {
+      const key = Buffer.from(name);
+      children.set(key.toString('hex'), { name: key, node });
+    };
+    for (let i = 0; i < 40; i++) {
+      add(`c${i}`, { kind: 'symlink', target: Buffer.from(chain(i < 39 ? `c${i + 1}` : 'end')) });
+    }
+    add('end', { kind: 'dir', mode: 0o755, opaque: false, children: new Map() });
+    for (let i = 0; i < count; i++) add(`l${i}`, { kind: 'symlink', target: Buffer.from(links) });
+    return { kind: 'dir', mode: 0o755, opaque: false, children };
+  };
+  const costly = (upper: UpperNode): number => {
+    const project = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-budget-')));
+    dirs.push(project);
+    const root = openDirectory(project);
+    try {
+      return symlinkTargetsInside(classify(upper, root), upper, root, project).filter(
+        (change) =>
+          change.op === 'refuse' && change.reason === 'the links take too many steps to resolve',
+      ).length;
+    } finally {
+      close(root);
+    }
+  };
+  const dots = './'.repeat(2040);
+
+  test('counts the . parts of each target, which a chain of links takes again at each link', () => {
+    // Each link to c0 passes forty targets of two thousand `.` parts.
+    expect(costly(upperOf((next) => `${dots}${next}`, 'c0', 300))).toBeGreaterThan(250);
+  });
+
+  test('counts what is left of a path at each link it is carried past', () => {
+    // Each link carries two thousand parts past forty links before taking them.
+    expect(costly(upperOf((next) => next, `c0/${dots}`, 300))).toBeGreaterThan(250);
+  });
+});

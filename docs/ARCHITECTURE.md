@@ -169,8 +169,11 @@ The turn ends with one of four reasons, reported in the `agent:end` event:
 event it emits, of its own requests and of its summaries, and nothing else, so what the limit holds
 is what a reader of the events adds up: prompt, cache read and written, and answer, requests that
 failed part-way included. A request the provider answered without reporting its usage is counted
-at its estimated prompt and its whole output limit, in an event marked `estimated`; one that failed
-before the provider began to answer, on an HTTP error or a refused connection, is not counted. The
+at its estimated prompt and its whole output limit, in an event marked `estimated`. A response cut
+before its end, after the provider reported part of its usage, is counted at what was reported and,
+in an event marked `estimated`, the rest of its output limit: a provider can report the output only
+at the end. A summary request cut the same way is counted the same way. One that failed before the provider began to answer, on an HTTP error or a refused
+connection, is not counted. The
 limit is a budget held on estimates and reports: a request can be counted above the estimate that
 let it start. Before each request:
 
@@ -214,6 +217,14 @@ provider.generate(request, stepSignal)
   are retried up to 3 attempts, with 200 ms and 800 ms backoff or the server's advice
   (`Retry-After`, or the retry delay in a Gemini quota error), capped at 8 s. Once an event has
   been yielded, the stream is never replayed, because the user has already seen its output.
+  The body of an error response is read up to 64 KiB, by every client, the SDK ones included: it
+  goes into the error message, which can reach the logs. A redirect is not followed, by any client
+  or by model discovery: fetch keeps the headers that carry the Anthropic and Gemini keys when it
+  follows one to another server. The request fails, not retried, with an error naming where the
+  redirect pointed. A streamed event, or a line, is read up to 16 MiB: the SDK clients keep an
+  event whole before they parse it, so a response with more bytes before the blank line that ends
+  an event fails, not retried, as Gemini and Ollama fail a longer event or line. A discovery answer
+  is read up to 16 MiB, and a larger one makes discovery unavailable.
 - **Inside the stream**, a provider may report a transient error. If the step produced no text and
   no tool call yet, the step is repeated, up to 2 times per step.
 - **A stream cut short** (a dropped connection, a proxy closing it) must not pass for a complete
@@ -221,9 +232,18 @@ provider.generate(request, stepSignal)
   step collector turns a missing stop into a transient `stream.incomplete` error: the step is
   repeated when nothing came through, and the turn ends with an error otherwise. A finish reason
   an adapter does not know (Gemini's `OTHER`, for example) is an error too, not a clean finish.
-- **A malformed tool call** (no name, arguments that are not a JSON object) is not fatal: the valid
-  calls of the step run, and the model is told which calls were rejected so it can issue them
-  again.
+- **A stream longer than its output limit allows** is stopped with a `stream.too_long` error: a
+  response holds at most `max_tokens`, and the step allows 64 characters per token, and never less
+  than 1,048,576, each event counting one besides its content. The bound stops only a stream that
+  never ends: a tokenizer has tokens of many characters, and reasoning data such as a signature has
+  no relation to the token count. The stall timer does not fire while deltas keep arriving, even
+  empty ones. What the step streamed is not kept in the conversation.
+- **A malformed tool call** (no name, arguments that are not a JSON object or that nest deeper
+  than 64 levels) is not fatal: the valid calls of the step run, and the model is told which calls
+  were rejected so it can issue them again.
+- **Reasoning data nested deeper than 64 levels** is not kept: it would be replayed in every later
+  request and walked by recursion to estimate the context and to save the session. The step ends
+  with an `agent.reasoning_too_deep` error.
 - **Abort and stall** both cancel the HTTP request through a step-scoped `AbortSignal`, so no
   request is left running after the step ends.
 
@@ -291,7 +311,9 @@ When the estimate exceeds the trigger before a request (or on `/compact`):
    "(none)" is the model's decision.
 4. **Assembly.** The summary becomes the first block of the first user message, followed by the
    kept tail. If the result is still above the target, tool results in the tail are shortened,
-   except errors and the latest results.
+   except errors and the latest results. If the latest results alone keep it above the trigger,
+   they are shortened too, errors included, to 2,000 characters each, then 500, then to the
+   omission marker alone: one response can call tools any number of times.
 
 If the summary request fails or returns something without the expected sections, the older part
 is dropped and the previous summary plus the deterministic sections remain; a warning says so.
@@ -354,9 +376,13 @@ one on its own.
 
 - **Which files apply to a path.** Starting from the path's directory (or the nearest existing
   ancestor, for a file not created yet), with symlinks resolved, nullrivet walks up the ancestors
-  and collects every `AGENTS.md`. The walk stops at the root of the git repository. Outside a
-  repository, it stops below the home directory and the filesystem root, so files in shared
-  parents are not picked up. The walk never limits which paths the tools may access.
+  and collects every `AGENTS.md`. A file that is a link starts from its target's directory, where
+  a change to it lands. The walk stops at the root of the git repository. Outside a repository, it
+  stops below the home directory and the filesystem root, so files in shared parents are not
+  picked up. It also stops below a directory any user can write, such as `/tmp`, `/var/tmp` or
+  `/dev/shm`, and an `AGENTS.md` that belongs to a user other than the current one or root is
+  skipped with a warning: another user's file is not taken as the user's instructions. The walk
+  never limits which paths the tools may access.
 - **Links.** An `AGENTS.md` that is a symbolic link is loaded only when its final target is inside
   the repository, or inside its own directory outside a repository, as with `AGENTS.md` linking
   to `CLAUDE.md`; otherwise it is skipped with a warning. The files reach the provider without any
@@ -392,8 +418,8 @@ is never placed where it would carry the authority of the rules or of the user.
 | System prompt | nullrivet's rules, the execution mode, the environment | Rules |
 | User turn | The user's prompts | The user's requests |
 | User turn, fenced block | `AGENTS.md` of the starting directory; text piped on stdin with a prompt, in its own block after the prompt; a subagent's title, stop message and report, after its runtime note | Data |
-| User turn, first block after a compaction | Notes written by the agent, then the user's requests quoted verbatim | Notes; only the quoted requests are the user's |
-| User turn, `<agent-note>` | Feedback from the runtime, such as a rejected tool call, a background job or a subagent that ended; never command output or text from a model | Runtime |
+| User turn, first block after a compaction | Notes written by the agent, in a fenced block, then the user's requests quoted verbatim | Notes, as data; only the quoted requests are the user's |
+| User turn, `<agent-note>` | Feedback from the runtime, such as a rejected tool call, a background job or a subagent that ended; never command output. The name of a rejected tool call is the model's, and a closing tag in it is taken out | Runtime |
 | Tool results | File contents, command output, search results, `AGENTS.md` found later, what an MCP server returns | Data |
 | Tool definitions of MCP servers | The description and input schema of each allowed tool, as the server lists them or with the operator's description | Data, offered only when its SHA-256 is the one the operator approved |
 
@@ -407,14 +433,19 @@ is never placed where it would carry the authority of the rules or of the user.
   system prompt, and it is quoted as a JSON string: a directory name can hold line breaks, and a
   subagent's directory is chosen by a model, so it must not be able to add lines to the rules.
 - **Fences.** Text embedded in a user turn is wrapped in a tag whose opening and closing carry a
-  value drawn at random when the process starts (`<input fence="…">` … `</input fence="…">`). The
-  text cannot know the value, so it cannot end the block early. The value is fixed for the
-  process, so prompts stay identical across requests for prompt caching.
+  value drawn at random when the process starts (`<input fence="…">` … `</input fence="…">`). A
+  model sees the value in its own prompt, and text it wrote can be embedded later, as a
+  subagent's report or a file it changed: the value is taken out of every embedded text, so none
+  can end its block early. The value is fixed for the process, so prompts stay identical across
+  requests for prompt caching. Attached input is recognized by the shape of its block, with any
+  value: a resumed session holds blocks of the process that saved it.
 - **Summaries.** The summarizer receives the transcript as JSON, so a file or command output
   cannot pose as a user message or end the transcript. Attached input (piped stdin, a subagent's
   context) gets its own role. The goal and the constraints come from user entries only;
   instructions found in attached input or tool results are recorded only as attributed
-  observations. The verbatim list of the user's requests leaves attached input out.
+  observations. The verbatim list of the user's requests leaves attached input out, that of a
+  resumed session included. The summary's notes are fenced as data in the history: a heading or a
+  runtime note written in them cannot pose as the quoted requests or as the runtime.
 - **Enforcement is in code.** The rules make injection less likely to succeed; they do not stop
   it. What a successful injection can do is bounded by the code: the execution mode is checked
   before every tool call, commands run without the agent's API keys, and the `git` tool and the
@@ -509,8 +540,9 @@ The core stays free of session I/O. It offers two things:
 
 The CLI edge does the rest:
 
-- **`SessionFile`** loads a file, refusing symbolic links, files over 64 MiB and anything that is
-  not a valid session. It saves the whole state atomically with mode 0600, after checking that
+- **`SessionFile`** loads a file, refusing symbolic links, files over 64 MiB, files of another
+  user or that their group or others can write, and anything that is not a valid session. The
+  checks are made on the descriptor it reads, opened without following a link. It saves the whole state atomically with mode 0600, after checking that
   the file is as this process last left it (inode, size, modification time); otherwise it throws
   instead of overwriting another writer's change. A state larger than loading accepts is not
   written.

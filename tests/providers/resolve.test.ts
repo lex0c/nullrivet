@@ -222,6 +222,19 @@ describe('resolveModel', () => {
     }
   });
 
+  test('a key sent over plain HTTP off the loopback is named in a warning', async () => {
+    const warned = (url: string) =>
+      resolve(CATALOG_ID, { env: { ...ENV, NULLRIVET_OPENROUTER_BASE_URL: url } }).then(
+        (r) => expectOk(r).warnings,
+      );
+    expect(await warned('http://gpu-box.lan:8000/v1')).toEqual([
+      'OPENROUTER_API_KEY is sent unencrypted to http://gpu-box.lan:8000, which NULLRIVET_OPENROUTER_BASE_URL names over http; use https unless the network to it is trusted',
+    ]);
+    expect(await warned('http://127.0.0.1:8000/v1')).toEqual([]);
+    expect(await warned('http://localhost:8000/v1')).toEqual([]);
+    expect(await warned('https://proxy.test/v1')).toEqual([]);
+  });
+
   test('an unknown family is an error listing the supported families', async () => {
     const error = expectError(await resolve('foo/bar'));
     expect(error).toContain('unknown provider family "foo"');

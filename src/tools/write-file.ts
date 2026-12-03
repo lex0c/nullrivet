@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { formatBytes } from '../context/output-reduction.ts';
 import { requireNonEmptyString, requireString } from './args.ts';
 import { atomicWrite } from './atomic-write.ts';
@@ -9,6 +9,7 @@ import {
   isNotFoundError,
   MAX_FILE_BYTES,
   notRegularFileError,
+  readRegularFile,
 } from './file-io.ts';
 import { type FileDiff, lineDiff } from './line-diff.ts';
 import { pathArgument, resolvePath } from './paths.ts';
@@ -19,8 +20,9 @@ import { type Tool, type ToolResult, toolError } from './types.ts';
 // reading, so a file that can be written but not read is still written, without a diff.
 const previousText = async (abs: string): Promise<string | null> => {
   try {
-    const bytes = await readFile(abs);
-    return binaryOffset(bytes) === -1 ? new TextDecoder().decode(bytes) : null;
+    const read = await readRegularFile(abs, MAX_FILE_BYTES);
+    if (read.kind !== 'ok') return null;
+    return binaryOffset(read.bytes) === -1 ? new TextDecoder().decode(read.bytes) : null;
   } catch {
     return null;
   }

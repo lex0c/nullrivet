@@ -1,6 +1,6 @@
 import { CONTEXT_OVERFLOW, INVALID_TOOL_CALL, isContextOverflowMessage } from '../errors.ts';
 import type { StopReason, StreamEvent } from '../types.ts';
-import { parseToolArguments } from '../types.ts';
+import { MAX_TOOL_ARGUMENT_DEPTH, nestsDeeperThan, parseToolArguments } from '../types.ts';
 
 // The subset of a `streamGenerateContent` event the normalizer reads. Function calls arrive
 // complete in a single part. `thoughtSignature` is opaque reasoning state attached to the part it
@@ -185,6 +185,16 @@ export async function* normalizeGoogleStream(
               kind: 'error',
               code: INVALID_TOOL_CALL,
               message: `function call ${id} has no name`,
+              retryable: false,
+            };
+            continue;
+          }
+          // JSON.stringify walks the arguments by recursion.
+          if (nestsDeeperThan(call.args ?? {}, MAX_TOOL_ARGUMENT_DEPTH)) {
+            yield {
+              kind: 'error',
+              code: INVALID_TOOL_CALL,
+              message: `the arguments of function call ${call.name} (${id}) nest deeper than ${MAX_TOOL_ARGUMENT_DEPTH} levels`,
               retryable: false,
             };
             continue;

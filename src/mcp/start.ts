@@ -53,8 +53,21 @@ export type McpStartResult =
   | { ok: true; value: StartedMcp }
   | { ok: false; error: string; cause: 'config' | 'start' };
 
-const secretsOf = (config: McpConfig): Secret[] =>
-  mcpSecrets(config).map(({ variable, value }) => ({ value, what: `the value of ${variable}` }));
+// Some servers take their key in the query of their URL; the file refuses one as a user or a
+// password. A server can echo the request in an error, which reaches the model as the result, so
+// the values of the query are credentials too. Short values are not taken out of results.
+const urlCredentials = (server: McpServerConfig): Secret[] =>
+  server.transport.kind === 'http'
+    ? [...new Set(server.transport.url.searchParams.values())].map((value) => ({
+        value,
+        what: `a credential in the URL of ${server.name}`,
+      }))
+    : [];
+
+const secretsOf = (config: McpConfig): Secret[] => [
+  ...mcpSecrets(config).map(({ variable, value }) => ({ value, what: `the value of ${variable}` })),
+  ...config.servers.flatMap(urlCredentials),
+];
 
 export const serverLocation = (server: McpServerConfig): string =>
   server.transport.kind === 'http' ? displayOrigin(server.transport.url.href) : 'a local process';

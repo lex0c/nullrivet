@@ -42,14 +42,24 @@ export interface Discarded {
   warnings: string[];
 }
 
-// Why the session cannot be saved to `path`, an existing directory's entry, while the workspace
-// sandbox of the project at `root` runs, or null. A session file saved into the project would
-// change the overlay's lower layer while it is mounted, and conflict with the sandbox's changes
-// beside it.
-export const sessionFileError = async (path: string, root: string): Promise<string | null> => {
+// The project of a sandbox that mounts it as the lower layer of an overlay: the workspace and the
+// security profiles.
+export interface ProjectOverlay {
+  root: string;
+  profile: 'workspace' | 'security';
+}
+
+// Why the session cannot be saved to `path`, an existing directory's entry, while the sandbox
+// holds the project under its overlay, or null. A session file saved into the project would change
+// the overlay's lower layer while it is mounted, whose behavior the kernel leaves undefined, and
+// conflict with the sandbox's changes beside it.
+export const sessionFileError = async (
+  path: string,
+  overlay: ProjectOverlay,
+): Promise<string | null> => {
   const real = join(await realpath(dirname(path)), basename(path));
-  return isWithinDirectory(root, real)
-    ? `the session file ${real} is in the project, which the workspace sandbox does not change while it runs; save it outside the project`
+  return isWithinDirectory(overlay.root, real)
+    ? `the session file ${real} is in the project, which the ${overlay.profile} sandbox does not change while it runs; save it outside the project`
     : null;
 };
 

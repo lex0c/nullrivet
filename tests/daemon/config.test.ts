@@ -18,6 +18,10 @@ import {
   mcpChanged,
 } from '../../src/daemon/config.ts';
 import { inertText } from '../../src/daemon/notifications.ts';
+import { sandboxHost } from '../../src/sandbox/bwrap.ts';
+import { sandboxTestsRun } from '../helpers/sandbox.ts';
+
+const CONFIG_MODULE = join(import.meta.dir, '../../src/daemon/config.ts');
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-daemon-config-')));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -138,13 +142,14 @@ describe.if(process.platform === 'linux')('loadConfig', () => {
 
   test('takes an offensive rule only with an engagement that has a window', async () => {
     const { dir, path } = setUp(null, '{}');
-    writeFileSync(join(dir, 'open.json'), JSON.stringify({ scope: {} }));
+    writeFileSync(join(dir, 'open.json'), JSON.stringify({ scope: {} }), { mode: 0o600 });
     writeFileSync(
       join(dir, 'bounded.json'),
       JSON.stringify({
         scope: {},
         window: { from: '2026-01-01T00:00:00Z', until: '2026-01-02T00:00:00Z' },
       }),
+      { mode: 0o600 },
     );
     const offensive = (engagement: string) =>
       valid([rule({ preset: 'offensive', environment: 'lab', engagement })]);
@@ -170,6 +175,40 @@ describe.if(process.platform === 'linux')('loadConfig', () => {
     expect(await engagementChanged(lab)).toContain('changed since the daemon read it');
   });
 
+  // An unattended offensive task goes where its engagement says: the file is held as the MCP file
+  // is, when the configuration is read and before each session.
+  test('refuses an engagement file another user could have written, or reached by a link', async () => {
+    const { dir, path } = setUp(null, '{}');
+    const engagement = join(dir, 'lab.json');
+    const window = { from: '2026-01-01T00:00:00Z', until: '2026-01-02T00:00:00Z' };
+    writeFileSync(engagement, JSON.stringify({ scope: {}, window }), { mode: 0o600 });
+    const lab = (file: string) =>
+      valid([rule({ preset: 'offensive', environment: 'lab', engagement: file })]);
+    writeFileSync(path, JSON.stringify(lab('./lab.json')), { mode: 0o600 });
+    const loaded = await loadConfig(path);
+    if (!loaded.ok) throw new Error(loaded.error);
+    const rule0 = loaded.value.rules[0];
+    if (rule0 === undefined) throw new Error('no rule');
+    chmodSync(engagement, 0o620);
+    const writable = await loadConfig(path);
+    expect(writable.ok ? 'accepted' : writable.error).toContain(
+      `rules[0].engagement: the engagement file ${engagement} can be written by its group or by others`,
+    );
+    expect(await engagementChanged(rule0)).toBe(
+      `the engagement file ${engagement} can be written by its group or by others`,
+    );
+    chmodSync(engagement, 0o600);
+    linkSync(engagement, join(dir, 'second.json'));
+    expect(await engagementChanged(rule0)).toBe(
+      `the engagement file ${engagement} has more than one link`,
+    );
+    rmSync(join(dir, 'second.json'));
+    symlinkSync(engagement, join(dir, 'linked.json'));
+    writeFileSync(path, JSON.stringify(lab('./linked.json')), { mode: 0o600 });
+    const linked = await loadConfig(path);
+    expect(linked.ok ? 'accepted' : linked.error).toContain('cannot read the engagement file');
+  });
+
   test("refuses an offensive rule whose evidence another rule's sandbox would show", async () => {
     const { dir, path } = setUp(null, '{}');
     writeFileSync(
@@ -179,6 +218,7 @@ describe.if(process.platform === 'linux')('loadConfig', () => {
         window: { from: '2026-01-01T00:00:00Z', until: '2026-01-02T00:00:00Z' },
         evidence: { dir: './project/evidence' },
       }),
+      { mode: 0o600 },
     );
     writeFileSync(
       path,
@@ -220,11 +260,59 @@ describe.if(process.platform === 'linux')('loadConfig', () => {
     expect(twice.ok ? 'accepted' : twice.error).toContain('has more than one link');
   });
 
-  test('refuses a working directory whose exposed directory has a mount point below it', async () => {
-    // /dev holds /dev/pts, a mount point of every Linux system.
-    const loaded = await loadConfig(setUp(valid([rule({ cwd: '/dev' })])).path);
-    expect(loaded.ok ? 'accepted' : loaded.error).toContain('has a mount point below it');
-  });
+  // The configuration read in a mount namespace of its own, with `mounts` made in it: what loading
+  // it says.
+  const loadWithMounts = (path: string, mounts: string[]): string => {
+    const bwrap = sandboxHost();
+    if (typeof bwrap === 'string') throw new Error(bwrap);
+    const read = Bun.spawnSync(
+      [
+        bwrap.bwrap,
+        '--unshare-user',
+        '--dev-bind',
+        '/',
+        '/',
+        ...mounts,
+        process.execPath,
+        '-e',
+        `const { loadConfig } = await import(${JSON.stringify(CONFIG_MODULE)});
+         const loaded = await loadConfig(process.env.CONFIG_PATH);
+         console.log(loaded.ok ? 'accepted' : loaded.error);`,
+      ],
+      { env: { ...process.env, CONFIG_PATH: path }, stderr: 'pipe' },
+    );
+    expect(read.stderr.toString()).toBe('');
+    return read.stdout.toString();
+  };
+
+  // A tmpfs mounted below the project: no directory a sandbox may expose has a mount below it on
+  // every system.
+  test.if(sandboxTestsRun)(
+    'refuses a working directory whose exposed directory has a mount point below it',
+    () => {
+      const { project, path } = setUp(valid());
+      const mounted = join(project, 'mounted');
+      mkdirSync(mounted);
+      expect(loadWithMounts(path, ['--tmpfs', mounted])).toContain(
+        `the directory its sandbox exposes, ${project}, has a mount point below it, ${mounted}`,
+      );
+    },
+  );
+
+  // A bind mount shows the configuration's directory at a second path, which names alone do not
+  // tell from another directory.
+  test.if(sandboxTestsRun)(
+    "refuses a working directory that is the configuration's directory under another path",
+    () => {
+      const { dir, path } = setUp(null, '{}');
+      const alias = `${dir}-alias`;
+      mkdirSync(alias);
+      writeFileSync(path, JSON.stringify(valid([rule({ cwd: alias })])), { mode: 0o600 });
+      expect(loadWithMounts(path, ['--bind', dir, alias])).toContain(
+        `rules[0].cwd: the directory its sandbox exposes, ${alias}, holds the configuration`,
+      );
+    },
+  );
 
   test('checks the directory its sandbox exposes, the repository around the working directory', async () => {
     // The rule works in src/ of a repository whose root holds the configuration and the records:

@@ -30,6 +30,16 @@ const write = (input: Record<string, unknown>, cwd = dir) =>
   writeFileTool.execute(input, toolContext(cwd));
 
 describe('writeFileTool', () => {
+  // The text the file had is read only for the diff, and a file of /proc can hold gigabytes
+  // while it states 0 bytes.
+  test.skipIf(!existsSync('/proc/self/pagemap'))(
+    'over a file that holds more than it states, the previous text is not read whole',
+    async () => {
+      const out = await write({ path: '/proc/self/pagemap', content: 'x' });
+      expect(out.isError).toBe(true);
+    },
+  );
+
   test('is a write tool with an object schema', () => {
     expect(writeFileTool.effect).toBe('write');
     expect(writeFileTool.inputSchema.type).toBe('object');

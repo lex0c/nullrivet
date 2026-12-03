@@ -270,7 +270,12 @@ describe.if(linux)('WorkerBackend with a worker that breaks the protocol', () =>
     ['unknown-type', 'the worker broke the protocol: a message of an unknown type'],
     ['relative-path', 'touchedPaths holds a path that is not absolute and normalized'],
     ['large-meta', 'the result meta is too large'],
+    ['deep-meta', 'the worker broke the protocol: the result meta nests deeper than 32 levels'],
     ['extra-field', 'the worker broke the protocol: the result has unknown or missing fields'],
+    [
+      'host-mark',
+      'the worker broke the protocol: the result meta holds mcp, which only the host sets',
+    ],
   ];
   for (const [scenario, reason] of violations) {
     test(`${scenario}: the backend is lost and the call fails`, async () => {
@@ -298,6 +303,46 @@ describe.if(linux)('WorkerBackend with a worker that breaks the protocol', () =>
     await Bun.sleep(100);
     expect(backend.failure()).toContain('a result for an unknown call id');
   });
+
+  // The worker of a session with jobs, offering bash_background beside read_file.
+  const jobWorker = (scenario: string) =>
+    fakeWorker(scenario, {
+      launch: {
+        command: [process.execPath, '--no-env-file', '--config=/dev/null', FAKE_WORKER],
+        env: env({ FAKE_SCENARIO: scenario, FAKE_TOOLS: 'read_file,bash_background' }),
+      },
+      tools: ['read_file', 'bash_background'],
+      jobs: true,
+    });
+  const background = createJobTools(null, 'one-shot').find(
+    (t) => t.name === 'bash_background',
+  ) as Tool;
+
+  const forgedStarts: [string, string, string][] = [
+    ['job-started-without-call', 'read_file', 'a malformed job.started message'],
+    [
+      'job-started-by-no-call',
+      'read_file',
+      'job 0123456789abcdef-1 was started by call c999, which is not under way',
+    ],
+    [
+      'job-started',
+      'read_file',
+      'job 0123456789abcdef-1 was started by call 1, of read_file, which starts no job',
+    ],
+    ['job-started-twice', 'bash_background', 'call 1 started a second job, 0123456789abcdef-2'],
+  ];
+  for (const [scenario, name, reason] of forgedStarts) {
+    test(`${scenario}: a job not started by a call of bash_background under way loses the backend`, async () => {
+      const backend = track(await jobWorker(scenario));
+      const called = name === 'bash_background' ? background : tool(name);
+      await expect(backend.execute(called, { command: 'true' }, context())).rejects.toThrow(
+        BackendLostError,
+      );
+      expect(backend.failure()).toContain(reason);
+      expect(backend.jobs?.startedCount ?? 0).toBeLessThanOrEqual(1);
+    });
+  }
 
   test('worker.ready twice is a violation', async () => {
     const backend = track(await fakeWorker('ready-twice'));

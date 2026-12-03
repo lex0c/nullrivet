@@ -8,7 +8,13 @@ import {
   isContextOverflowMessage,
   ProviderRequestError,
 } from '../errors.ts';
-import { displayOrigin, readLines } from '../http-stream.ts';
+import {
+  displayOrigin,
+  PROVIDER_REDIRECT,
+  readErrorBody,
+  readLines,
+  redirectRefusal,
+} from '../http-stream.ts';
 
 // Client for the native `POST /api/chat` endpoint, read as an NDJSON stream with fetch so the
 // request can be cancelled through its signal and parsing stays under local control.
@@ -115,6 +121,7 @@ export const createOllamaHttp = (options: OllamaHttpOptions) => {
     try {
       res = await doFetch(`${baseUrl}/api/chat`, {
         method: 'POST',
+        redirect: PROVIDER_REDIRECT,
         headers,
         body: JSON.stringify({ ...req, stream: true }),
         signal: signal ?? null,
@@ -137,7 +144,12 @@ export const createOllamaHttp = (options: OllamaHttpOptions) => {
       );
     }
     if (res.ok) return res;
-    const raw = await res.text().catch(() => '');
+    const refusal = redirectRefusal(res, `${baseUrl}/api/chat`);
+    if (refusal !== null) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new ProviderRequestError(refusal, { retryable: false });
+    }
+    const raw = await readErrorBody(res);
     // An abort while the error body is read is a cancellation, not the server's failure.
     if (signal?.aborted === true) throw new AbortError();
     const body = errorText(raw.trim());

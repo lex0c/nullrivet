@@ -1,5 +1,6 @@
 import { CONTEXT_OVERFLOW, INVALID_TOOL_CALL, isContextOverflowMessage } from '../errors.ts';
 import type { StopReason, StreamEvent } from '../types.ts';
+import { tokenCount } from '../usage.ts';
 import type { OllamaChatChunk } from './http.ts';
 
 interface PendingToolCall {
@@ -100,8 +101,8 @@ export async function* normalizeOllamaStream(
   yield {
     kind: 'usage',
     usage: {
-      input: final.prompt_eval_count ?? 0,
-      output: final.eval_count ?? 0,
+      input: tokenCount(final.prompt_eval_count),
+      output: tokenCount(final.eval_count),
       cache_read: 0,
       cache_creation: 0,
     },

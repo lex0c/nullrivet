@@ -193,6 +193,20 @@ export const preserveOutput = async (
   // Whether everything the capture received was saved. A process cut short, as by a timeout or the
   // end of the session, is told apart by `interrupted`: what came before it was saved all the same.
   const complete = output.receivedBytes === output.savedBytes && output.stopReason === undefined;
+  // The worker of a session with an evidence log hashes every output it receives and saves. One
+  // reported without those hashes is recorded as not preserved, with why: a record held whole or
+  // copied must carry them, and the verification refuses one that does not.
+  if (
+    output.receivedSha256 === undefined ||
+    (output.parts.length > 0 && output.savedSha256 === undefined)
+  ) {
+    const why = 'the worker did not report its hashes';
+    return {
+      record: { ...base, preservation: 'omitted', omitted: why, complete, matchesSaved: null },
+      problem: `an output was not preserved: ${why}`,
+      fatal: null,
+    };
+  }
   if (output.parts.length === 0) {
     // A call's output the result holds whole; or, saving having stopped, nothing to copy.
     return output.stopReason === undefined && output.stream !== 'log'

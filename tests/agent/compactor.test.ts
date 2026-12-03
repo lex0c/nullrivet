@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { compactConversation } from '../../src/agent/compactor.ts';
 import { Conversation, type PromptShape } from '../../src/agent/conversation.ts';
 import type { AgentEvent } from '../../src/agent/events.ts';
+import { contextBudget } from '../../src/context/budget.ts';
 import { SUMMARY_OPEN } from '../../src/context/compaction.ts';
 import type { ProviderMessage } from '../../src/providers/types.ts';
 import { createMockProvider, type ScriptedTurn, textTurn } from '../helpers/mock-provider.ts';
@@ -251,6 +252,43 @@ describe('compactConversation', () => {
     });
   });
 
+  // A provider can report the output it billed at the end only, as Anthropic does.
+  test('under a limit, counts the rest of the room of a cut summary as an estimate', async () => {
+    for (const ending of ['thrown', 'error event'] as const) {
+      const conversation = filled();
+      const provider = createMockProvider([], { context_window: 16_000, output_max_tokens: 4_000 });
+      provider.generate = async function* () {
+        yield { kind: 'start', message_id: 'm' };
+        yield { kind: 'usage', usage: { input: 700, output: 9, cache_read: 0, cache_creation: 0 } };
+        if (ending === 'thrown') throw new Error('connection reset');
+        yield { kind: 'error', code: 'overloaded', message: 'overloaded', retryable: false };
+      };
+      const events: AgentEvent[] = [];
+      await compactConversation({
+        provider,
+        conversation,
+        shape,
+        reason: 'manual',
+        emit: (e) => events.push(e),
+        signal: new AbortController().signal,
+        estimateUnreported: true,
+      });
+      // The summary's room is the provider's output limit, 4,000 tokens, below the summary's own.
+      expect(events.filter((e) => e.type === 'usage')).toEqual([
+        { type: 'usage', input: 700, output: 9, cacheRead: 0, cacheWrite: 0, compaction: true },
+        {
+          type: 'usage',
+          input: 0,
+          output: 3_991,
+          cacheRead: 0,
+          cacheWrite: 0,
+          compaction: true,
+          estimated: true,
+        },
+      ]);
+    }
+  });
+
   test('an abort leaves the conversation unchanged', async () => {
     const conversation = filled();
     const snapshot = [...conversation.messages()];
@@ -261,6 +299,38 @@ describe('compactConversation', () => {
     ).rejects.toThrow();
     expect(conversation.messages()).toEqual(snapshot);
     expect(conversation.summary()).toBeNull();
+  });
+
+  // A model can call tools any number of times in one response; their errors are never shortened
+  // outside the last resort.
+  test('the latest results, errors included, are shortened until the conversation fits', async () => {
+    const conversation = filled();
+    const calls = Array.from({ length: 60 }, (_, i) => ({
+      type: 'tool_use' as const,
+      id: `e${i}`,
+      name: 'bash',
+      input: { i },
+    }));
+    conversation.appendUser('investigate');
+    conversation.appendAssistant(calls);
+    conversation.appendToolResults(
+      calls.map((c) => ({
+        type: 'tool_result' as const,
+        tool_use_id: c.id,
+        content: `error [bash.failed]: ${'E'.repeat(4_000)}`,
+        is_error: true,
+      })),
+    );
+    const { outcome, provider } = await run(conversation, summaries());
+    expect(outcome?.before).toBeGreaterThan(provider.capabilities.context_window);
+    expect(outcome?.after).toBeLessThanOrEqual(contextBudget(provider.capabilities).trigger);
+    const last = conversation.messages().at(-1);
+    const results = Array.isArray(last?.content) ? last.content : [];
+    expect(results).toHaveLength(60);
+    for (const block of results) {
+      expect(block).toMatchObject({ type: 'tool_result', is_error: true });
+      if (block.type === 'tool_result') expect(block.content).toContain('characters omitted');
+    }
   });
 
   test('returns null when there is nothing to compact', async () => {

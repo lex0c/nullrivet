@@ -112,6 +112,25 @@ describe('RuleBatcher', () => {
     expect(admit(batcher, event({ key: 'k', severity: 'low' }), 61_002)).toBe(true);
   });
 
+  test('forgets a key for an event only while the key is held from that event', () => {
+    const batcher = new RuleBatcher(rule({ dedupSeconds: 60 }));
+    const low = event({ key: 'k', severity: 'low' });
+    const critical = event({ key: 'k', severity: 'critical' });
+    expect(admit(batcher, low, 0)).toBe(true);
+    expect(admit(batcher, critical, 1_000)).toBe(true);
+    // The low event's session failed: the key is held from the critical one, which still holds.
+    batcher.forget([low]);
+    expect(admit(batcher, event({ key: 'k', severity: 'critical' }), 2_000)).toBe(false);
+    batcher.forget([critical]);
+    expect(admit(batcher, event({ key: 'k', severity: 'critical' }), 3_000)).toBe(true);
+    // A repeat taken once the time had passed holds the key from itself.
+    const first = event({ key: 'later', severity: 'low' });
+    expect(admit(batcher, first, 0)).toBe(true);
+    expect(admit(batcher, event({ key: 'later', severity: 'low' }), 61_000)).toBe(true);
+    batcher.forget([first]);
+    expect(admit(batcher, event({ key: 'later', severity: 'low' }), 62_000)).toBe(false);
+  });
+
   test('holds a bounded number of keys, the oldest leaving first', () => {
     const batcher = new RuleBatcher(rule({ dedupSeconds: 3_600 }), 3);
     for (let i = 0; i < 4; i += 1) admit(batcher, event({ key: `k${i}` }), 0);

@@ -64,6 +64,17 @@ describe('--sandbox', () => {
       "NULLRIVET_SANDBOX must be inspect, workspace or security, got 'none'",
     );
   });
+
+  // A script that passes an unset variable would otherwise run without a sandbox, or in auto mode.
+  test('an empty flag is refused, and an empty variable counts as unset', () => {
+    expect(() => parseCli(['--sandbox', '', 'go'], {}, '/tmp')).toThrow('--sandbox needs a value');
+    expect(() => parseCli(['--permission', '', 'go'], {}, '/tmp')).toThrow(
+      '--permission needs a value',
+    );
+    const unset = parseCli(['go'], { NULLRIVET_SANDBOX: '', NULLRIVET_PERMISSION: '' }, '/tmp');
+    expect(unset.sandbox).toBeUndefined();
+    expect(unset.mode).toBe('auto');
+  });
 });
 
 describe('--engagement', () => {
@@ -352,6 +363,18 @@ describe('--mcp', () => {
     );
     expect(() => run(['--mcp', 's.json', '--mcp-sha256', 'ABC', 'go'])).toThrow(
       '--mcp-sha256 must be 64 lower-case hexadecimal characters',
+    );
+  });
+
+  test('takes the hash the engagement file must have, which needs the file', () => {
+    const hash = 'a'.repeat(64);
+    const given = ['--sandbox', 'security', '--engagement', 'e.json'];
+    expect(run([...given, '--engagement-sha256', hash, 'go']).engagementSha256).toBe(hash);
+    expect(() => run(['--engagement-sha256', hash, 'go'])).toThrow(
+      '--engagement-sha256 needs --engagement <file>, whose hash it gives',
+    );
+    expect(() => run([...given, '--engagement-sha256', 'ABC', 'go'])).toThrow(
+      '--engagement-sha256 must be 64 lower-case hexadecimal characters',
     );
   });
 

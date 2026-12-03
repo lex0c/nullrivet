@@ -274,6 +274,7 @@ const runProviderStep = async (
         deps.signal,
       ),
       forwardStreamEvent(deps.emit),
+      request.max_tokens,
     );
   } finally {
     deps.signal.removeEventListener('abort', forwardAbort);
@@ -392,6 +393,17 @@ export const runTurn = async (
       message:
         'the provider reported no token usage: the token limit counts each request at its estimate and its output limit',
     });
+  };
+  // The usage of a response cut before its end, by an abort, a stall, a dropped stream or an error
+  // in it. Its usage so far may leave out output it was billed for, which a provider can report at
+  // the end only, as Anthropic does: under a token limit, the rest of the room of its answer is
+  // counted too, as an estimate.
+  const reportCutUsage = (reported: UsageInfo, room: number): void => {
+    reportUsage(reported);
+    const rest = room - reported.output;
+    if (limits.maxTokens !== undefined && rest > 0) {
+      account(usageEvent(estimatedUsage(0, rest), { estimated: true }));
+    }
   };
   let steps = 0;
   let streamRetries = 0;
@@ -665,7 +677,7 @@ export const runTurn = async (
     } catch (error) {
       const partial = error instanceof CollectStepError ? error.partial : undefined;
       const cause = error instanceof CollectStepError ? error.cause : error;
-      if (partial?.usageSeen === true) reportUsage(partial.usage);
+      if (partial?.usageSeen === true) reportCutUsage(partial.usage, request.max_tokens);
       else if (partial !== undefined && answered(partial)) {
         estimateUsage(requestInput, request.max_tokens);
       }
@@ -705,8 +717,12 @@ export const runTurn = async (
       return end('error', message);
     }
 
-    if (collected.usageSeen) reportUsage(collected.usage);
-    else estimateUsage(requestInput, request.max_tokens);
+    // A step with an error other than an invalid tool call did not end as the provider ends a
+    // response.
+    if (!collected.usageSeen) estimateUsage(requestInput, request.max_tokens);
+    else if (collected.errors.some((error) => error.code !== INVALID_TOOL_CALL)) {
+      reportCutUsage(collected.usage, request.max_tokens);
+    } else reportUsage(collected.usage);
 
     if (isOverflowFailure(collected)) {
       const recovery = await recoverFromOverflow(shape);

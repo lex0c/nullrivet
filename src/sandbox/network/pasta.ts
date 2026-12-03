@@ -4,6 +4,7 @@ import { errorMessage } from '../../errors.ts';
 import type { Limits } from '../limits.ts';
 import {
   enterArgs,
+  enterFds,
   GIVEN_UP,
   HELPER_ENV,
   holdsNetwork,
@@ -162,7 +163,7 @@ export class Pasta {
     }
     const [file, ...args] = [
       ...(scope?.prefix ?? []),
-      ...enterArgs(tools, namespaces, false),
+      ...enterArgs(tools, false),
       tools.pasta,
       '--foreground',
       '--quiet',
@@ -186,7 +187,7 @@ export class Pasta {
       '--netns-only',
     ];
     const child = spawn(file as string, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', ...enterFds(namespaces, false)],
       env: { ...HELPER_ENV, ...(scope?.env ?? {}) },
       // Out of the terminal's process group: an interrupt there is the host's to handle.
       detached: true,

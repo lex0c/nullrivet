@@ -1,5 +1,4 @@
-import { readFile, stat } from 'node:fs/promises';
-import { binaryOffset, isNotFoundError, MAX_FILE_BYTES } from './file-io.ts';
+import { binaryOffset, isNotFoundError, MAX_FILE_BYTES, readRegularFile } from './file-io.ts';
 
 export const MAX_MATCHES = 200;
 // Minified bundles and generated files have very long lines; the start of the line is enough to
@@ -30,12 +29,11 @@ type Loaded = { text: string } | { skipped: boolean };
 
 const load = async (abs: string, decoder: TextDecoder): Promise<Loaded> => {
   try {
-    const info = await stat(abs);
-    if (!info.isFile()) return { skipped: false };
-    if (info.size > MAX_FILE_BYTES) return { skipped: true };
-    const bytes = await readFile(abs);
-    if (binaryOffset(bytes) >= 0) return { skipped: false };
-    return { text: decoder.decode(bytes) };
+    const read = await readRegularFile(abs, MAX_FILE_BYTES);
+    if (read.kind === 'not_regular') return { skipped: false };
+    if (read.kind === 'too_large') return { skipped: true };
+    if (binaryOffset(read.bytes) >= 0) return { skipped: false };
+    return { text: decoder.decode(read.bytes) };
   } catch (error) {
     return { skipped: !isNotFoundError(error) };
   }

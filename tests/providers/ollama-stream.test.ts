@@ -51,6 +51,25 @@ describe('normalizeOllamaStream', () => {
     expect(ev[0]).toEqual({ kind: 'start', message_id: '2026-01-01T00:00:00Z' });
   });
 
+  // A negative count would lower the session's total and let requests through a token limit.
+  test('counts that are not positive numbers count as zero', async () => {
+    const ev = await collect(
+      normalizeOllamaStream(
+        streamOf(
+          res({
+            done_reason: 'stop',
+            prompt_eval_count: -1_000_000_000,
+            eval_count: '50' as unknown as number,
+          }),
+        ),
+      ),
+    );
+    expect(ev.find((e) => e.kind === 'usage')).toEqual({
+      kind: 'usage',
+      usage: { input: 0, output: 0, cache_read: 0, cache_creation: 0 },
+    });
+  });
+
   test('accumulates text deltas across chunks (one start/usage/stop)', async () => {
     const ev = await collect(
       normalizeOllamaStream(

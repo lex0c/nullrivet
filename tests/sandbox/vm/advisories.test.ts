@@ -38,6 +38,29 @@ describe("QEMU's advisories", () => {
     expect(fixed([7, 2, 22])).toBe(false);
   });
 
+  test('take a development build or a release candidate as the release it follows', () => {
+    const fixed = (version: [number, number, number]) => holdsFix(version, cve);
+    // 11.1.50 is the development tree after 11.1.0, 11.1.90 the first candidate of 11.2.0: neither
+    // holds the fix released in 11.1.2. The tree after 11.2.0 holds what 11.2.0 does.
+    expect([
+      fixed([11, 1, 50]),
+      fixed([11, 1, 90]),
+      fixed([11, 2, 50]),
+      fixed([10, 0, 90]),
+    ]).toEqual([false, false, true, false]);
+    const inRelease = ADVISORIES.find((advisory) => advisory.id === 'CVE-2026-63318');
+    if (inRelease === undefined) throw new Error('no advisory for CVE-2026-63318');
+    // A fix released in 11.1.0 itself is in what follows it.
+    expect(holdsFix([11, 1, 50], inRelease)).toBe(true);
+    expect(holdsFix([11, 0, 90], inRelease)).toBe(false);
+    const others = ADVISORIES.filter(
+      (advisory) => advisory.program === 'QEMU' && advisory.id !== 'CVE-2026-93834',
+    ).map((advisory) => advisory.id);
+    expect(advisoryProblem('QEMU', { version: [11, 1, 50] }, others)).toStartWith(
+      'QEMU 11.1.50, a development build or a release candidate taken as 11.1.0, predates the fix of CVE-2026-93834,',
+    );
+  });
+
   test('refuse a QEMU released before a fix, unless the operator says its build holds it', () => {
     // Every other flaw of QEMU said fixed, the message names the one left.
     const others = ADVISORIES.filter(

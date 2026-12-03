@@ -43,7 +43,7 @@ import {
   type SlashContext,
   suggestCommands,
 } from './slash.ts';
-import type { WorkspaceSession } from './workspace-session.ts';
+import type { ProjectOverlay, WorkspaceSession } from './workspace-session.ts';
 
 // A lone ESC byte is ambiguous until no continuation arrives: it is either the Escape key or the
 // start of an escape sequence split across reads.
@@ -73,6 +73,8 @@ export interface ReplOptions {
   workspace?: WorkspaceSession;
   // Set for the security sandbox: its scope, which /scope shows and refreshes.
   security?: SecurityCommands;
+  // Set when the sandbox holds the project under an overlay, where no session file may be saved.
+  overlay?: ProjectOverlay;
   // Set when the session has MCP servers: their state, which /mcp shows.
   mcp?: () => readonly McpServerStatus[];
   // Facts the operator is told at the start, such as the scope of an engagement.
@@ -292,6 +294,7 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
       cwd: options.cwd,
       ...(workspace === undefined ? {} : { workspace }),
       ...(options.security === undefined ? {} : { security: options.security }),
+      ...(options.overlay === undefined ? {} : { overlay: options.overlay }),
       ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
       reloadInstructionsWhenIdle: () => {
         instructionsStale = true;

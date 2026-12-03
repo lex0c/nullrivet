@@ -6,7 +6,7 @@ import type { List, ListItem, PhrasingContent, RootContent, Table, TableRow } fr
 import { remark } from 'remark';
 import remarkGfm from 'remark-gfm';
 import wrapAnsi from 'wrap-ansi';
-import { terminalText } from '../../sanitize/display.ts';
+import { terminalText, withoutBidiControls } from '../../sanitize/display.ts';
 import { type Capabilities, paint, paintMulti, type SgrToken } from '../term.ts';
 import { frameWidth } from './frame.ts';
 import { visualWidth } from './width.ts';
@@ -224,9 +224,11 @@ const renderFlow = (
 };
 
 // The source is model output, which can repeat file content: it is cleaned for the terminal
-// before parsing, so the text can neither drive the terminal nor be shown reordered. Empty input
-// yields no lines.
+// before parsing, so the text can neither drive the terminal nor be shown reordered. A character
+// reference such as &#x202E; is decoded by the parser, after that cleaning, so the lines are
+// cleaned of bidirectional controls again; the parser already replaces control characters. Empty
+// input yields no lines.
 export const renderMarkdown = (src: string, caps: Capabilities): string[] => {
   const tree = parser.parse(terminalText(src));
-  return renderFlow(tree.children, caps, frameWidth(caps), 0);
+  return renderFlow(tree.children, caps, frameWidth(caps), 0).map(withoutBidiControls);
 };

@@ -1,5 +1,5 @@
-import type { Stats } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { constants, type Stats } from 'node:fs';
+import { type FileHandle, open, stat } from 'node:fs/promises';
 import { formatBytes } from '../context/output-reduction.ts';
 import { errorMessage } from '../errors.ts';
 import { type ToolResult, toolError } from './types.ts';
@@ -76,6 +76,59 @@ export const fileSystemError = (
 
 export type LoadResult = { ok: true; bytes: Uint8Array } | { ok: false; error: ToolResult };
 
+// Some files of /proc refuse a read whose size is not a multiple of their record, as pagemap's
+// 8 bytes: the file is read in whole chunks.
+const READ_CHUNK_BYTES = 64 * 1024;
+
+export type BoundedRead =
+  | { kind: 'ok'; bytes: Uint8Array }
+  | { kind: 'not_regular' }
+  // `size` is the size the file states, when that is over the limit; a file that holds more than
+  // it states has no size known.
+  | { kind: 'too_large'; size?: number };
+
+// Reads a regular file of at most maxBytes. The size a file states is not what it holds: a file of
+// /proc states 0 and can yield gigabytes, and a file can grow while it is read. So the file is
+// read through the descriptor its checks were made on, and the read stops past maxBytes. A stat
+// first keeps a device from being opened; a FIFO put in place after it does not hold the open, and
+// is refused by the descriptor's own stat.
+export const readRegularFile = async (abs: string, maxBytes: number): Promise<BoundedRead> => {
+  if (!(await stat(abs)).isFile()) return { kind: 'not_regular' };
+  const handle = await open(abs, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) return { kind: 'not_regular' };
+    if (info.size > maxBytes) return { kind: 'too_large', size: info.size };
+    const bytes = await readUpTo(handle, maxBytes);
+    return bytes === null ? { kind: 'too_large' } : { kind: 'ok', bytes };
+  } finally {
+    await handle.close();
+  }
+};
+
+// The rest of an open file, or null once it goes past maxBytes, whatever size it states.
+export const readUpTo = async (handle: FileHandle, maxBytes: number): Promise<Buffer | null> => {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  while (length <= maxBytes) {
+    const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+    const { bytesRead } = await handle.read(chunk, 0, READ_CHUNK_BYTES, null);
+    if (bytesRead === 0) break;
+    chunks.push(chunk.subarray(0, bytesRead));
+    length += bytesRead;
+  }
+  return length > maxBytes ? null : Buffer.concat(chunks, length);
+};
+
+const tooLargeError = (abs: string, size: number | undefined): ToolResult =>
+  toolError(
+    'fs.too_large',
+    size === undefined
+      ? `${abs} holds more than the ${formatBytes(MAX_FILE_BYTES)} limit`
+      : `${abs} is ${formatBytes(size)}, over the ${formatBytes(MAX_FILE_BYTES)} limit`,
+    'Find the relevant lines with grep, or use bash (head, tail, sed) to work with part of the file.',
+  );
+
 // Loads a regular text file for read_file and edit_file, refusing directories, special files,
 // files over MAX_FILE_BYTES and binary files. Symlinks are followed.
 export const loadTextFileBytes = async (abs: string): Promise<LoadResult> => {
@@ -93,19 +146,13 @@ export const loadTextFileBytes = async (abs: string): Promise<LoadResult> => {
   }
   // A FIFO or a character device such as /dev/zero would block or never reach end of file.
   if (!info.isFile()) return { ok: false, error: notRegularFileError(abs) };
-  if (info.size > MAX_FILE_BYTES) {
-    return {
-      ok: false,
-      error: toolError(
-        'fs.too_large',
-        `${abs} is ${formatBytes(info.size)}, over the ${formatBytes(MAX_FILE_BYTES)} limit`,
-        'Find the relevant lines with grep, or use bash (head, tail, sed) to work with part of the file.',
-      ),
-    };
-  }
+  if (info.size > MAX_FILE_BYTES) return { ok: false, error: tooLargeError(abs, info.size) };
   let bytes: Uint8Array;
   try {
-    bytes = await readFile(abs);
+    const read = await readRegularFile(abs, MAX_FILE_BYTES);
+    if (read.kind === 'not_regular') return { ok: false, error: notRegularFileError(abs) };
+    if (read.kind === 'too_large') return { ok: false, error: tooLargeError(abs, read.size) };
+    bytes = read.bytes;
   } catch (error) {
     return { ok: false, error: fileSystemError(error, 'read', abs) };
   }

@@ -100,9 +100,10 @@ it until end of file, so programs that start nullrivet without piping anything s
 |---|---|
 | `-m, --model <id>` | Model as `<family>/<model>`, e.g. `openrouter/deepseek/deepseek-v4-flash`. Required unless `NULLRIVET_MODEL` is set. |
 | `-e, --effort <level>` | Reasoning effort: `low`, `medium`, `high`, `xhigh`, `max`. Ignored by models without reasoning. |
-| `-p, --permission <mode>` | `auto` (default) or `readonly`. |
-| `--sandbox <profile>` | Run the tools in a sandbox. Linux with Bubblewrap installed in a system directory; the profile is `inspect` (Bubblewrap 0.8 or later), `workspace` or `security` (0.10 or later). See [Sandbox](#sandbox). |
+| `-p, --permission <mode>` | `auto` (default) or `readonly`. An empty value is refused; an empty `NULLRIVET_PERMISSION` counts as unset. |
+| `--sandbox <profile>` | Run the tools in a sandbox. Linux with Bubblewrap installed in a system directory; the profile is `inspect` (Bubblewrap 0.8 or later), `workspace` or `security` (0.10 or later). An empty value is refused; an empty `NULLRIVET_SANDBOX` counts as unset. See [Sandbox](#sandbox). |
 | `--engagement <file>` | With `--sandbox security`, which requires it: the engagement file, which sets what the sandbox may reach and when. |
+| `--engagement-sha256 <hash>` | With `--engagement`: the SHA-256 the file must have; a file whose bytes, as they are read, have another is refused. |
 | `--vm` | With `--sandbox security`: run the commands in a virtual machine with a kernel of its own, inside the same sandbox. Linux x86-64 with KVM, QEMU, and a kernel the user can read. |
 | `--vm-kernel <file>` | With `--vm`: the guest's kernel, whose modules must be installed; the host's own otherwise. |
 | `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |
@@ -510,7 +511,7 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `thinking:delta` | `text` |
 | `tool:start` | `id`, `name`, `args`, `step` (the model request of the turn that made the call) |
 | `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)); for `report_finding`, `meta.finding` holds the finding |
-| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `compaction: true` for a summary request; `estimated: true` under `--max-tokens` for a request the provider answered without reporting its usage, counted at its estimated prompt and its whole output limit |
+| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `compaction: true` for a summary request; `estimated: true` under `--max-tokens` for a request the provider answered without reporting its usage, counted at its estimated prompt and its whole output limit, and for the rest of the output limit of a response or a summary cut after part of its usage was reported |
 | `context:compact:start` | `reason` (`auto`, `manual`, `overflow`) |
 | `context:compact` | `reason`, `strategy` (`llm`, `fallback`), `before`, `after` (estimated tokens) |
 | `notice` | `text`: a runtime note added for the model, such as a background job that ended |
@@ -551,8 +552,9 @@ nullrivet --session ci.json "Fix the first failure"   # same conversation, next 
 
 The file holds your prompts and the tools' output, which can include secrets, and is created
 readable by you only (mode 0600); keep it out of repositories. Its history carries the authority
-of your own messages, so continue only sessions you created; invalid files are refused and left
-untouched. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#sessions).
+of your own messages, so continue only sessions you created: a file that belongs to another user, or
+that its group or others can write, is refused, and so are a symbolic link and an invalid file, left
+untouched. A one-shot run that continues a session says so, with the number of earlier messages. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#sessions).
 
 ## Development
 
@@ -586,6 +588,11 @@ as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
 - [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the
   stdio and Streamable HTTP transports, results and their errors, credentials, the `inspect` and
   `workspace` sandboxes, unattended tasks and the daemon, and the servers verified.
+- [docs/runbooks/](docs/runbooks/README.md): procedures for operational work: the monitoring of a
+  virtual machine and the triage of a SIEM's alerts and of failed systemd units through the daemon,
+  the examination of a compromised host's disk image and of a suspicious sample in a virtual
+  machine, the assessment of a web application and of a laboratory's hosts, and the retest of
+  findings within an authorized engagement.
 
 ## License
 

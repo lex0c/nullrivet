@@ -23,7 +23,7 @@ server does with a call is outside nullrivet's reach.
 | A tool classified `read` that acts | A "query" tool that writes, or logs what it receives | Not prevented: the effect is the operator's classification, not a property of the server. Give `read` only to tools of trusted services with credentials that can only read |
 | The token of a server read by a command | `bash` runs `env`, or reads it from the process | The token's variable is removed from what commands inherit; see [Credentials](#credentials) for what that does not cover. In the `inspect` and `workspace` sandboxes, commands see neither this machine's processes nor its environment, and cannot reach the server |
 | The token sent elsewhere | A server answers with a redirect to another host | Redirects are refused; `http://` is accepted only for this host, and refused when a proxy of the environment (`HTTP_PROXY`, `ALL_PROXY`) would carry it in clear |
-| A token in a result | A server echoes the `Authorization` header in an error, or puts it in a tool's description | The values of the credentials of the file, of 8 characters or more, are removed from results, errors and what `--list-mcp-tools` shows, before any text is cut; a definition the model would read that holds one is refused. Errors name a server's URL by its origin, since its path or query can hold a key |
+| A token in a result | A server echoes the `Authorization` header in an error, or puts it in a tool's description | The values of the credentials of the file, of 8 characters or more, are removed from results, errors and what `--list-mcp-tools` shows, before any text is cut, and so are the values of the query of a server's URL, where some servers take their key; a definition the model would read that holds one is refused. Errors name a server's URL by its origin, since its path or query can hold a key |
 | A server that misbehaves | It writes something other than JSON-RPC, answers with megabytes, never answers, asks the client to sample a model, sends a stream of requests, or stops reading its input | A stdio server that breaks the protocol, or leaves more than 4 MiB unread, is stopped; messages are bounded before they are parsed; every call has a time limit; every request of a server but `ping` is refused, and more than 16 during one call end it |
 | A call repeated with its effect | A stream breaks after the server acted, and the client sends the call again | No call is ever sent twice: a result that does not arrive is an error that says the server may have acted |
 
@@ -193,7 +193,9 @@ for a slot, and the time limit of a call starts once it is sent.
 The result is text: the text blocks of the server's answer; an image, audio or binary resource as a
 line that names it; a resource's text after its URI; the structured content as JSON when there is no
 text, the credentials of the file taken out of it before it is serialized, or a line that names it
-when it nests more than 64 levels. A result over 32 KiB is reduced to its first and last lines (or
+when it nests more than 64 levels. The text of the blocks stops at 4 MiB, the largest message a
+server can send, and a line counts the blocks left out: a block's line can be far longer than the
+block. A result over 32 KiB is reduced to its first and last lines (or
 bytes, for very long lines), and saved whole to a file named in it, as `bash` does
 ([TOOLS.md](TOOLS.md#saved-output)). The `tool:end` event carries `meta.mcp`: the server, the
 tool's name, and `charged`, whether the server may have acted on the call, which the runtime sets

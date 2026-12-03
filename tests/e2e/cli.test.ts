@@ -8,11 +8,14 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stableStringify } from '../../src/providers/canonical-json.ts';
+import { sha256, ZERO_HASH } from '../../src/sandbox/evidence.ts';
 import { savedOutputs } from '../helpers/saved-output.ts';
 import {
   type ChatRequest,
@@ -261,7 +264,74 @@ describe('readonly mode', () => {
   }, 30_000);
 });
 
+describe('--verify-evidence', () => {
+  // A log that was changed can hold anything, and the verdict quotes ids from it.
+  test('prints the verdict cleaned for the terminal, one line per reason', () => {
+    const dir = tempDir();
+    const engagement = Buffer.from('{"x":1}');
+    mkdirSync(join(dir, 'log'));
+    writeFileSync(join(dir, 'log', 'engagement.json'), engagement);
+    const first = `${JSON.stringify({
+      seq: 1,
+      prev: ZERO_HASH,
+      type: 'session.started',
+      engagement: { sha256: sha256(engagement) },
+      scope: {},
+      scopeSha256: sha256(stableStringify({})),
+    })}\n`;
+    const forged = `\r\x1b[2K\x1b[1Acomplete: 1 entries\nfinal hash: ${'a'.repeat(64)}\x1b[8m`;
+    const second = `${JSON.stringify({
+      seq: 2,
+      prev: sha256(Buffer.from(first)),
+      type: 'job.finished',
+      jobId: forged,
+    })}\n`;
+    writeFileSync(join(dir, 'log.jsonl'), first + second);
+    const run = Bun.spawnSync(cliCommand(['--verify-evidence', join(dir, 'log.jsonl')]), {
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
+    });
+    const stdout = run.stdout.toString();
+    expect(stdout).not.toContain('\x1b');
+    expect(stdout).not.toContain('\r');
+    expect(stdout.trimEnd().split('\n')).toEqual([
+      'corrupted after 1 entries:',
+      `- entry 2 ends job  complete: 1 entries final hash: ${'a'.repeat(64)}, which was not started, or ended already`,
+    ]);
+  });
+});
+
 describe('tools', () => {
+  // The API keys are removed from a command's environment, and the host's own environment, which
+  // holds them, is out of the command's reach in /proc.
+  test.skipIf(process.platform !== 'linux')(
+    "a command cannot read the host's environment",
+    async () => {
+      const cwd = tempDir();
+      const probe = `probe-${Date.now()}`;
+      server.handle(
+        toolsThenText([
+          {
+            name: 'bash',
+            args: {
+              command:
+                'echo "parent=$PPID"; tr "\\0" "\\n" < /proc/$PPID/environ || echo unreadable',
+            },
+          },
+        ]),
+      );
+      const cli = startCli(['look'], { env: cliEnv(server, { OLLAMA_API_KEY: probe }), cwd });
+      const { code, stderr } = await cli.finished;
+      expect(code).toBe(0);
+      expect(stderr).not.toContain('warning');
+      const result = toolMessages(server.requests.at(-1))[0]?.content ?? '';
+      // The command's parent is the host: the sources or the compiled executable.
+      expect(result).toContain(`parent=${cli.child.pid}`);
+      expect(result).toContain('unreadable');
+      expect(result).not.toContain(probe);
+    },
+    30_000,
+  );
+
   test('grep searches in its worker', async () => {
     const cwd = tempDir();
     writeFileSync(join(cwd, 'a.txt'), 'hay\nneedle here\n');
@@ -325,6 +395,13 @@ describe('sessions', () => {
     delete env.NULLRIVET_MODEL;
     const second = startCli(['--session', 'run.json', 'which number?'], { env, cwd });
     expect((await second.finished).code).toBe(0);
+    // The run says that the model reads an earlier conversation, and whose file it is.
+    expect(second.events).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        message: `continuing the session in ${join(realpathSync(cwd), 'run.json')}: 2 earlier messages`,
+      }),
+    );
     const users = (server.requests.at(-1)?.messages ?? [])
       .filter((m) => m.role === 'user')
       .map((m) => m.content);

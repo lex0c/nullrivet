@@ -23,6 +23,8 @@ export interface CliConfig {
   sandbox: SandboxProfile | undefined;
   // The engagement file of the security profile, as given.
   engagement: string | undefined;
+  // The SHA-256 the engagement file must have, given by a caller that checked it.
+  engagementSha256: string | undefined;
   // The security profile's commands run in a virtual machine, with the host's kernel or this one.
   vm: boolean;
   vmKernel: string | undefined;
@@ -77,6 +79,9 @@ Options:
                               or security, with the network of an engagement's scope
       --engagement <file>     With --sandbox security: the engagement file, which sets the
                               destinations the sandbox may reach, and when
+      --engagement-sha256 <hash>
+                              With --engagement: the SHA-256 the file must have, checked on
+                              what is read; a file with another is refused
       --vm                    With --sandbox security: run the commands in a virtual machine
                               with a kernel of its own (Linux x86-64, KVM and QEMU)
       --vm-kernel <file>      With --vm: the guest's kernel, the host's own otherwise
@@ -171,7 +176,15 @@ const parseEffort = (value: string | undefined, name: string): ProviderEffort | 
   return value as ProviderEffort;
 };
 
+// An empty variable counts as unset, as shells leave them. An empty flag does not: a script that
+// passes `--sandbox "$PROFILE"` with the variable unset would otherwise run without a sandbox, or
+// in auto mode, without a word.
+const refuseEmptyFlag = (value: string | undefined, name: string): void => {
+  if (value === '' && name.startsWith('--')) throw new UsageError(`${name} needs a value`);
+};
+
 const parseSandbox = (value: string | undefined, name: string): SandboxProfile | undefined => {
+  refuseEmptyFlag(value, name);
   if (value === undefined || value === '') return undefined;
   if (!isSandboxProfile(value)) {
     throw new UsageError(`${name} must be ${SANDBOX_PROFILE_NAMES}, got '${value}'`);
@@ -180,6 +193,7 @@ const parseSandbox = (value: string | undefined, name: string): SandboxProfile |
 };
 
 const parseMode = (value: string | undefined, name: string): ExecutionMode | undefined => {
+  refuseEmptyFlag(value, name);
   if (value === undefined || value === '') return undefined;
   if (!isExecutionMode(value))
     throw new UsageError(`${name} must be auto or readonly, got '${value}'`);
@@ -231,6 +245,7 @@ export const parseCli = (
         permission: { type: 'string', short: 'p' },
         sandbox: { type: 'string' },
         engagement: { type: 'string' },
+        'engagement-sha256': { type: 'string' },
         vm: { type: 'boolean' },
         'vm-kernel': { type: 'string' },
         'vm-qemu-fixed': { type: 'string' },
@@ -349,6 +364,13 @@ export const parseCli = (
   if (engagement !== undefined && sandbox !== 'security') {
     throw new UsageError('--engagement needs --sandbox security, whose network it scopes');
   }
+  const engagementSha256 = str('engagement-sha256');
+  if (engagementSha256 !== undefined && engagement === undefined) {
+    throw new UsageError('--engagement-sha256 needs --engagement <file>, whose hash it gives');
+  }
+  if (engagementSha256 !== undefined && !/^[0-9a-f]{64}$/.test(engagementSha256)) {
+    throw new UsageError('--engagement-sha256 must be 64 lower-case hexadecimal characters');
+  }
   // Like the scope, the operator's decision for each run.
   const vm = values.vm === true;
   const vmKernel = str('vm-kernel');
@@ -417,6 +439,7 @@ export const parseCli = (
     mode,
     sandbox,
     engagement,
+    engagementSha256,
     vm,
     vmKernel,
     vmQemuFixed,

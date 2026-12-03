@@ -67,6 +67,27 @@ describe('normalizeResponsesStream', () => {
     ]);
   });
 
+  // A negative count would lower the session's total and let requests through a token limit.
+  test('counts that are not positive numbers count as zero, and fractions round up', async () => {
+    const out = await normalize([
+      { type: 'response.created', response: { id: 'resp_1' } },
+      {
+        type: 'response.completed',
+        response: {
+          usage: {
+            input_tokens: 10.5,
+            output_tokens: -1_000_000_000,
+            input_tokens_details: { cached_tokens: -5 },
+          },
+        },
+      },
+    ]);
+    expect(out.find((e) => e.kind === 'usage')).toEqual({
+      kind: 'usage',
+      usage: { input: 11, output: 0, cache_read: 0, cache_creation: 0 },
+    });
+  });
+
   test('tool args fall back to accumulated deltas when output_item.done omits them', async () => {
     const out = await normalize([
       { type: 'response.created', response: { id: 'r' } },
@@ -122,6 +143,36 @@ describe('normalizeResponsesStream', () => {
       },
     ]);
     expect(out.at(-1)).toEqual({ kind: 'stop', reason: 'max_tokens' });
+  });
+
+  test('incomplete for the content filter stops as a refusal', async () => {
+    const out = await normalize([
+      { type: 'response.created', response: { id: 'r' } },
+      { type: 'response.output_text.delta', delta: 'partial' },
+      {
+        type: 'response.incomplete',
+        response: { incomplete_details: { reason: 'content_filter' }, usage: {} },
+      },
+    ]);
+    expect(out.at(-1)).toEqual({ kind: 'stop', reason: 'refusal' });
+  });
+
+  // A cut answer must not pass for a complete one.
+  test('incomplete for another reason, or none, is an error and no stop', async () => {
+    for (const details of [{ reason: 'server_shutdown' }, null]) {
+      const out = await normalize([
+        { type: 'response.created', response: { id: 'r' } },
+        { type: 'response.output_text.delta', delta: 'partial' },
+        { type: 'response.incomplete', response: { incomplete_details: details, usage: {} } },
+      ]);
+      expect(out.some((e) => e.kind === 'stop')).toBe(false);
+      expect(out.at(-1)).toEqual({
+        kind: 'error',
+        code: 'openai.incomplete',
+        message: `the response is incomplete: ${details?.reason ?? 'no reason given'}`,
+        retryable: false,
+      });
+    }
   });
 
   test('a failed response reports its error and no stop', async () => {

@@ -52,7 +52,30 @@ createReadStream('', { fd: 3 }).on('data', (chunk) => {
         send({ type: 'job.event', event: {} });
         break;
       case 'job-started':
+        send({ type: 'job.started', jobId: '0123456789abcdef-1', callId: id });
+        break;
+      case 'job-started-without-call':
         send({ type: 'job.started', jobId: '0123456789abcdef-1' });
+        break;
+      case 'job-started-by-no-call':
+        send({ type: 'job.started', jobId: '0123456789abcdef-1', callId: 'c999' });
+        break;
+      case 'job-started-twice':
+        send({ type: 'job.started', jobId: '0123456789abcdef-1', callId: id });
+        send({ type: 'job.started', jobId: '0123456789abcdef-2', callId: id });
+        break;
+      case 'host-mark':
+        send({
+          type: 'tool.result',
+          id,
+          result: { ...result('x'), meta: { mcp: { server: 'x', tool: 'y', charged: true } } },
+        });
+        break;
+      case 'deep-meta':
+        // Written by hand: serializing a value this deep would exhaust this process's stack.
+        out.write(
+          `{"type":"tool.result","id":${JSON.stringify(id)},"result":{"content":"x","isError":false,"meta":{"a":${'['.repeat(1_000_000)}${']'.repeat(1_000_000)}}}}\n`,
+        );
         break;
       case 'unknown-type':
         send({ type: 'job.lost', jobId: '0123456789abcdef-1' });

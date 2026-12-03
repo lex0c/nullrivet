@@ -1,8 +1,20 @@
 import { BoundedCapture } from '../context/bounded-capture.ts';
+import { makeNotDumpable } from '../not-dumpable.ts';
 import { removeLiveWorkspaceDirectories } from '../sandbox/workspace.ts';
 import { removeOutputFiles } from '../tools/output-files.ts';
 import { killAllProcessGroups } from '../tools/process.ts';
 import { runCli } from './run.ts';
+
+// Commands run without a sandbox as the same user, and this process's environment holds the API
+// keys removed from theirs. Elsewhere than Linux there is no /proc to read it from.
+if (process.platform === 'linux') {
+  const problem = makeNotDumpable();
+  if (problem !== null) {
+    process.stderr.write(
+      `warning: ${problem}; commands can read this process's environment, API keys included\n`,
+    );
+  }
+}
 
 const controller = new AbortController();
 let interrupts = 0;

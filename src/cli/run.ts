@@ -24,6 +24,7 @@ import type { SecurityNotice } from '../sandbox/security.ts';
 import { SandboxSession } from '../sandbox/session.ts';
 import { type StartedSandbox, type StartedWorkspace, startSandbox } from '../sandbox/start.ts';
 import { isLiveWorkspaceDirectory, removeWorkspaceDirectory } from '../sandbox/workspace.ts';
+import { terminalText } from '../sanitize/display.ts';
 import { excludeFromChildEnv } from '../tools/env.ts';
 import { BUILTIN_TOOLS } from '../tools/index.ts';
 import type { JobSession } from '../tools/jobs.ts';
@@ -103,7 +104,8 @@ export const runCli = async (io: CliIO): Promise<number> => {
   if (config.verifyEvidence !== undefined) {
     // Against where nullrivet was started, as the other paths of the command line.
     const verdict = verifyEvidence(resolve(io.cwd, config.verifyEvidence), config.expectedHash);
-    io.stdout(`${formatVerdict(verdict)}\n`);
+    // The verdict quotes the log, which the sandbox's commands wrote in part.
+    io.stdout(`${terminalText(formatVerdict(verdict))}\n`);
     return EVIDENCE_EXIT_CODES[verdict.status];
   }
   // The MCP file as read, refused when its hash is not the one a caller that checked it gave: it
@@ -204,11 +206,16 @@ export const runCli = async (io: CliIO): Promise<number> => {
   // What the security sandbox says of its window and its network: to the operator, and to the
   // model once the agent runs.
   let tellSecurity: SecurityNotice = (level, text, code) => sink.notice(level, text, code);
-  if (config.sandbox === 'workspace' && session !== null) {
+  if ((config.sandbox === 'workspace' || config.sandbox === 'security') && session !== null) {
     // Checked before anything starts.
     const project = await sandboxProject(cwd, io.env);
     const refused =
-      'error' in project ? null : await sessionFileError(session.file.path, project.root);
+      'error' in project
+        ? null
+        : await sessionFileError(session.file.path, {
+            root: project.root,
+            profile: config.sandbox,
+          });
     if (refused !== null) return fail(refused, 'session');
   }
   if (config.sandbox !== undefined) {
@@ -234,6 +241,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
             // Relative to where nullrivet was started, like any other path given on the command
             // line.
             path: resolve(io.cwd, config.engagement),
+            ...(config.engagementSha256 === undefined ? {} : { sha256: config.engagementSha256 }),
             ...(config.unattended === undefined ? {} : { requireWindow: true }),
             notice: (level, text, code) => tellSecurity(level, text, code),
             onEvidence: (fact) => sink.evidence(fact),
@@ -429,6 +437,9 @@ export const runCli = async (io: CliIO): Promise<number> => {
               ),
             }),
         ...(sandbox?.security === undefined ? {} : { security: sandbox.security }),
+        ...(sandbox !== null && (config.sandbox === 'workspace' || config.sandbox === 'security')
+          ? { overlay: { root: sandbox.scope.root, profile: config.sandbox } }
+          : {}),
         ...(mcp === null ? {} : { mcp: mcp.status }),
         resolveModel: (id) => resolveWith(id, {}),
         warnings,
@@ -448,6 +459,13 @@ export const runCli = async (io: CliIO): Promise<number> => {
 
     for (const warning of warnings) sink.notice('warning', warning);
     for (const note of notes) sink.notice('info', note);
+    // The model reads the conversation of the file as what was said before this prompt.
+    if (session !== null && resumed !== null) {
+      sink.notice(
+        'info',
+        `continuing the session in ${session.file.path}: ${resumed.conversation.messages.length} earlier messages`,
+      );
+    }
     if (session !== null) {
       // The prompt of a one-shot run joins the history, so it can be recalled when the session is
       // continued interactively.

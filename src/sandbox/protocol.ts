@@ -29,6 +29,10 @@ export const MAX_META_BYTES = 64 * 1024;
 export const MAX_TOUCHED_PATHS = 64;
 const MAX_PATH_CHARS = 4096;
 const MAX_ERROR_CHARS = 4096;
+// Marks that only tools running on the host put in a result's meta, and that later layers count
+// and show as the runtime's: the server and charge of an MCP call, a finding report_finding
+// recorded. No tool of the sandbox sets them.
+const HOST_MARKS = ['mcp', 'finding'];
 
 export type HostToWorker =
   | {
@@ -70,13 +74,14 @@ export const environmentProblem = (variables: Record<string, unknown>): string |
   return null;
 };
 
-// Background jobs run in the worker, which sends each fact as it happens: a job started, became
-// ready or ended (with a sequence number), or was shown to the model by a tool.
+// Background jobs run in the worker, which sends each fact as it happens: a job started, with the
+// id of the call that started it, became ready or ended (with a sequence number), or was shown to
+// the model by a tool.
 export type WorkerToHost =
   | { type: 'worker.ready'; protocol: number; tools: string[] }
   | { type: 'tool.result'; id: string; result: ToolResult }
   | { type: 'worker.error'; message: string }
-  | { type: 'job.started'; jobId: string; callId?: string }
+  | { type: 'job.started'; jobId: string; callId: string }
   | { type: 'job.event'; seq: number; event: JobEvent }
   | { type: 'job.shown'; jobId: string }
   // How many jobs still run after a jobs.stop: none, unless one did not end in the time allowed.
@@ -123,21 +128,45 @@ export const isTouchedPath = (path: unknown): path is string =>
   isAbsolute(path) &&
   resolve(path) === path;
 
-// Whether every number in `value` is finite. JSON reads a number too large, such as 1e309, as
+// The deepest a result's meta may nest, the meta itself being the first level; the tools' own go
+// four deep. A line can nest a value millions of levels deep, which exhausts the stack of whatever
+// walks it by recursion, JSON.stringify first.
+export const MAX_META_DEPTH = 32;
+
+// Why `value` cannot be a result's meta by its shape, or null: nested deeper than MAX_META_DEPTH,
+// or holding a number JSON cannot write back. JSON reads a number too large, such as 1e309, as
 // Infinity, which it writes back as null: the worker's own JSON never holds one, and what the host
-// took would not be what it records. Walked without recursion, for a value nested as deep as its
-// size allows.
-const allFinite = (value: unknown): boolean => {
-  const pending: unknown[] = [value];
+// took would not be what it records. Walked without recursion, before anything walks it by
+// recursion.
+const shapeProblem = (value: unknown): string | null => {
+  const pending: [unknown, number][] = [[value, 1]];
   while (pending.length > 0) {
-    const item = pending.pop();
+    const [item, depth] = pending.pop() as [unknown, number];
     if (typeof item === 'number') {
-      if (!Number.isFinite(item)) return false;
+      if (!Number.isFinite(item)) return 'the result meta holds a number too large for JSON';
     } else if (typeof item === 'object' && item !== null) {
-      for (const inner of Array.isArray(item) ? item : Object.values(item)) pending.push(inner);
+      if (depth > MAX_META_DEPTH) {
+        return `the result meta nests deeper than ${MAX_META_DEPTH} levels`;
+      }
+      for (const inner of Array.isArray(item) ? item : Object.values(item)) {
+        pending.push([inner, depth + 1]);
+      }
     }
   }
-  return true;
+  return null;
+};
+
+// Why `meta` cannot be a result's meta, or null. The worker holds the results of its tools to the
+// same rule, so that a legitimate result never stops the sandbox.
+export const metaProblem = (meta: unknown): string | null => {
+  if (!isPlainObject(meta)) return 'the result meta is not an object';
+  const shape = shapeProblem(meta);
+  if (shape !== null) return shape;
+  if (Buffer.byteLength(JSON.stringify(meta), 'utf8') > MAX_META_BYTES) {
+    return 'the result meta is too large';
+  }
+  const mark = HOST_MARKS.find((key) => Object.hasOwn(meta, key));
+  return mark === undefined ? null : `the result meta holds ${mark}, which only the host sets`;
 };
 
 const readResult = (value: unknown): ToolResult | string => {
@@ -149,11 +178,8 @@ const readResult = (value: unknown): ToolResult | string => {
   if (typeof content !== 'string') return 'the result content is not a string';
   if (typeof isError !== 'boolean') return 'the result isError is not a boolean';
   if (meta !== undefined) {
-    if (!isPlainObject(meta)) return 'the result meta is not an object';
-    if (Buffer.byteLength(JSON.stringify(meta), 'utf8') > MAX_META_BYTES) {
-      return 'the result meta is too large';
-    }
-    if (!allFinite(meta)) return 'the result meta holds a number too large for JSON';
+    const problem = metaProblem(meta);
+    if (problem !== null) return problem;
   }
   if (touchedPaths !== undefined) {
     if (!Array.isArray(touchedPaths) || touchedPaths.length > MAX_TOUCHED_PATHS) {
@@ -447,17 +473,18 @@ export const parseWorkerMessage = (line: string): Parsed<WorkerToHost> => {
     case 'job.started':
     case 'job.shown': {
       const { jobId, callId } = value;
+      const started = value.type === 'job.started';
       if (
-        !hasExactKeys(value, ['type', 'jobId'], value.type === 'job.started' ? ['callId'] : []) ||
+        !hasExactKeys(value, started ? ['type', 'jobId', 'callId'] : ['type', 'jobId']) ||
         typeof jobId !== 'string' ||
         !JOB_ID_PATTERN.test(jobId) ||
-        (callId !== undefined && (typeof callId !== 'string' || !CALL_ID_PATTERN.test(callId)))
+        (started && (typeof callId !== 'string' || !CALL_ID_PATTERN.test(callId)))
       ) {
         return { ok: false, reason: `a malformed ${value.type} message` };
       }
-      return value.type === 'job.started' && callId !== undefined
+      return started
         ? { ok: true, message: { type: 'job.started', jobId, callId: callId as string } }
-        : { ok: true, message: { type: value.type, jobId } };
+        : { ok: true, message: { type: 'job.shown', jobId } };
     }
     case 'jobs.stopped': {
       const { running } = value;

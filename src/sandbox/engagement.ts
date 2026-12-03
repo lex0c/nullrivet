@@ -273,6 +273,10 @@ const ports = (value: unknown, at: string): number[] | undefined => {
   );
 };
 
+// IPv4 addresses written as IPv6 ones. A connection to one leaves as IPv4, which no rule of IPv6
+// holds: a network of them, allowed or denied, would be held to nothing.
+const IPV4_MAPPED = parseNetwork('::ffff:0:0/96') as Network;
+
 // A network, written as an address with an optional prefix length, whose address is the network's
 // first: one with host bits set past the prefix is a mistake, never widened in silence.
 const network = (value: unknown, at: string): Network => {
@@ -282,6 +286,14 @@ const network = (value: unknown, at: string): Network => {
   const given = parseNetwork(value.split('/')[0] as string);
   if (given?.address !== parsed.address) {
     fail(at, `"${value}" has bits set past its prefix; the network is ${shown(parsed)}`);
+  }
+  if (parsed.family === 6 && parsed.prefix >= 96 && holds(IPV4_MAPPED, parsed)) {
+    const v4 = bits(parsed) & 0xffffffffn;
+    const dotted = [24n, 16n, 8n, 0n].map((shift) => (v4 >> shift) & 0xffn).join('.');
+    fail(
+      at,
+      `"${value}" is an IPv4 network written as IPv6, which no rule of IPv6 holds; write it as ${dotted}/${parsed.prefix - 96}`,
+    );
   }
   return parsed;
 };
@@ -522,15 +534,36 @@ export const parseEngagement = (text: string): Result<Engagement> => {
 };
 
 // Reads and validates the engagement file at `path`.
-export const readEngagement = async (path: string): Promise<Result<Engagement>> => {
+// `guarded`: the file is held as the daemon holds the files it reads, since an unattended offensive
+// task goes where it says: opened without following a link, it must be a regular file of this user
+// that neither its group nor others can write, with one link, as a second could be inside a
+// directory a sandbox shows.
+export const readEngagement = async (
+  path: string,
+  options: { guarded?: boolean } = {},
+): Promise<Result<Engagement>> => {
+  const guarded = options.guarded === true;
   let bytes: Buffer;
   try {
     // Without blocking: a FIFO would hold the open until something writes to it.
-    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const handle = await open(
+      path,
+      constants.O_RDONLY | constants.O_NONBLOCK | (guarded ? constants.O_NOFOLLOW : 0),
+    );
     try {
       const info = await handle.stat();
       if (!info.isFile())
         return { ok: false, error: `the engagement file is not a regular file: ${path}` };
+      const refused = !guarded
+        ? null
+        : info.uid !== process.getuid?.()
+          ? 'belongs to another user'
+          : (info.mode & 0o022) !== 0
+            ? 'can be written by its group or by others'
+            : info.nlink !== 1
+              ? 'has more than one link'
+              : null;
+      if (refused !== null) return { ok: false, error: `the engagement file ${path} ${refused}` };
       const tooLarge = {
         ok: false,
         error: `the engagement file is larger than 4 MiB: ${path}`,
