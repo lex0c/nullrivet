@@ -103,8 +103,9 @@ disk=$(df -hP -x tmpfs -x devtmpfs 2>&1 | head -n 40)
 memory=$(free -m 2>&1)
 
 # An event of the daemon is one line; this one is kept under 30,000 bytes, so that a batch of four
-# failures fits the rule's batch, by halving the journal from its start.
-jq -cn --arg unit "$unit" --arg host "$host" --arg severity "$severity" \
+# failures fits the rule's batch, by halving the journal from its start. A line past the batch's
+# 128 KiB would be cut on its way to the task: the collector fails instead, and its unit shows it.
+event=$(jq -cn --arg unit "$unit" --arg host "$host" --arg severity "$severity" \
   --arg properties "$properties" --arg journal "$journal" --arg kernel "$kernel" \
   --arg disk "$disk" --arg memory "$memory" '
   def fit: if (tojson | utf8bytelength) > 30000 and (.data.journal | length) > 0
@@ -115,15 +116,17 @@ jq -cn --arg unit "$unit" --arg host "$host" --arg severity "$severity" \
     severity: $severity,
     data: {host: $host, unit: $unit, properties: $properties, journal: $journal,
            kernel: $kernel, disk: $disk, memory: $memory}
-  } | fit' \
-  | socat -u - "UNIX-CONNECT:$socket"
+  } | fit
+  | if (tojson | utf8bytelength) > 131071 then error("the event exceeds 131,071 bytes") else . end')
+printf '%s\n' "$event" | socat -u - "UNIX-CONNECT:$socket"
 ```
 
 - The errors of each command go into the event, so that a journal the collector cannot read shows
   as such to the task and to the operator.
 - The journal is cut to its last 24 KiB, and halved again while the event is past 30,000 bytes, as
   escaped control characters can make it. A rule's batch holds 128 KiB at most, and the failures of
-  one cause, such as a full disk, arrive together.
+  one cause, such as a full disk, arrive together. An event that would still pass the batch's
+  128 KiB is not sent: the collector fails, and says so in its unit's journal.
 - When the daemon is not running, `socat` fails, and with it the collector's unit, which
   `systemctl --failed` then lists.
 
@@ -220,13 +223,19 @@ NTFY_TOKEN=...
 
 ```sh
 cp docs/systemd/nullrivet-daemon.service docs/systemd/nullrivet-daemon-failed.service ~/.config/systemd/user/
-nullrivet --daemon ~/.config/nullrivet/daemon.json --check
-(set -a; . ~/.config/nullrivet/daemon.env; nullrivet --daemon ~/.config/nullrivet/daemon.json --test-notifications)
+(
+  set -a
+  . ~/.config/nullrivet/daemon.env
+  nullrivet --daemon ~/.config/nullrivet/daemon.json --check
+  nullrivet --daemon ~/.config/nullrivet/daemon.json --test-notifications
+)
 systemctl --user daemon-reload
 systemctl --user enable --now nullrivet-daemon
 ```
 
-The failure unit needs `~/.config/nullrivet/failed.curl`; see [As a unit](../DAEMON.md#as-a-unit).
+Both commands read the credentials the configuration names from the environment, which `daemon.env`
+gives them as it gives the unit: `--check` refuses a channel whose variable is not set. The failure
+unit needs `~/.config/nullrivet/failed.curl`; see [As a unit](../DAEMON.md#as-a-unit).
 
 A unit that fails on purpose shows the whole path:
 

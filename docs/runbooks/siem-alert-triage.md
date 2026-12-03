@@ -9,7 +9,7 @@ its own.
 | Preset | `monitor`: `readonly` mode, `inspect` sandbox |
 | Runs as | The daemon, `nullrivet --daemon`, as a unit of the user's service manager |
 | Network | None for the tasks; the daemon reaches the model's provider and the notification channels |
-| Requires | Linux, Bubblewrap 0.8 or later, `jq`, `socat`, read access to the SIEM's alerts |
+| Requires | Linux, Bubblewrap 0.8 or later, `jq` 1.6 or later, `socat`, read access to the SIEM's alerts |
 
 ## Objective
 
@@ -68,6 +68,13 @@ The shim turns each Wazuh alert into an event of the daemon. Save the filter as
 `~/.config/nullrivet/wazuh.jq`:
 
 ```jq
+# An event past the limit has its data sent as text, marked and cut from its end until it fits.
+def fit($limit):
+  if (tojson | utf8bytelength) <= $limit then .
+  elif (.data | type) != "string" then .data |= "(cut to fit the event's limit) " + tojson | fit($limit)
+  elif (.data | length) > 0 then .data |= .[:(length / 2 | floor)] | fit($limit)
+  else . end;
+
 select(.rule.level >= 7)
 | {
     source: "wazuh",
@@ -75,6 +82,7 @@ select(.rule.level >= 7)
     severity: (if .rule.level >= 12 then "high" else "medium" end),
     data: .
   }
+| fit(65536)
 ```
 
 - Alerts below level 7 stay in the SIEM: a task is started for what needs interpretation, not for
@@ -83,6 +91,9 @@ select(.rule.level >= 7)
 - `key` groups repeats of one rule, agent and source address, which the rule's `dedupSeconds` drops
   unless a repeat is graver.
 - `severity` is the floor of the findings, and the signal of `alert.unconfirmed`.
+- An alert whose event would pass 64 KiB is sent with its data as text, marked and cut from its
+  end, so that no line reaches the daemon's limit of 256 KiB and a batch holds at least two. The
+  whole alert remains in the SIEM.
 
 The shim runs as a unit of the same user, `~/.config/systemd/user/wazuh-shim.service`:
 
@@ -163,16 +174,21 @@ NTFY_TOKEN=...
 
 ```sh
 cp docs/systemd/nullrivet-daemon.service docs/systemd/nullrivet-daemon-failed.service ~/.config/systemd/user/
-nullrivet --daemon ~/.config/nullrivet/daemon.json --check
-(set -a; . ~/.config/nullrivet/daemon.env; nullrivet --daemon ~/.config/nullrivet/daemon.json --test-notifications)
+(
+  set -a
+  . ~/.config/nullrivet/daemon.env
+  nullrivet --daemon ~/.config/nullrivet/daemon.json --check
+  nullrivet --daemon ~/.config/nullrivet/daemon.json --test-notifications
+)
 systemctl --user daemon-reload
 systemctl --user enable --now nullrivet-daemon wazuh-shim
 ```
 
-`--check` validates the configuration, the paths and what each rule's sandbox exposes.
-`--test-notifications` sends one message to each channel, with the credentials of `daemon.env`, as
-the unit is given them. The failure unit needs `~/.config/nullrivet/failed.curl`; see
-[As a unit](../DAEMON.md#as-a-unit).
+`--check` validates the configuration, the paths and what each rule's sandbox exposes, and
+`--test-notifications` sends one message to each channel. Both commands read the credentials the
+configuration names from the environment, which `daemon.env` gives them as it gives the unit:
+`--check` refuses a channel whose variable is not set. The failure unit needs
+`~/.config/nullrivet/failed.curl`; see [As a unit](../DAEMON.md#as-a-unit).
 
 A test alert, written to the socket, shows the whole path before real alerts arrive:
 

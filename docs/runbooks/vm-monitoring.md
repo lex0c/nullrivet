@@ -10,7 +10,7 @@ findings reach the operator's channels.
 | Preset | `monitor`: `readonly` mode, `inspect` sandbox, for every rule |
 | Runs as | The daemon, `nullrivet --daemon`, as a unit of the user's service manager on the VM |
 | Network | None for the tasks; the daemon reaches the model's provider and the notification channels |
-| Requires | Linux with systemd, Bubblewrap 0.8 or later, `jq` 1.6 or later, `socat`, `openssl` for certificates, root to install the collectors |
+| Requires | Linux with systemd, Bubblewrap 0.8 or later, `jq` 1.6 or later, `socat`, `flock`, `openssl` for certificates, root to install the collectors |
 
 ## Objective
 
@@ -125,6 +125,13 @@ Install the collector, its unit and a drop-in for each watched unit as
 The filter, `/usr/local/lib/vm-monitor/auth.jq`, owned by root:
 
 ```jq
+# An event past the limit has its data sent as text, marked and cut from its end until it fits.
+def fit($limit):
+  if (tojson | utf8bytelength) <= $limit then .
+  elif (.data | type) != "string" then .data |= "(cut to fit the event's limit) " + tojson | fit($limit)
+  elif (.data | length) > 0 then .data |= .[:(length / 2 | floor)] | fit($limit)
+  else . end;
+
 (.MESSAGE | if type == "string" then . else "" end) as $message
 | (.SYSLOG_IDENTIFIER // "") as $program
 | select(
@@ -141,6 +148,7 @@ The filter, `/usr/local/lib/vm-monitor/auth.jq`, owned by root:
     severity: (if ($message | test("COMMAND=")) then "low" else "medium" end),
     data: {host: ._HOSTNAME, time: .__REALTIME_TIMESTAMP, program: $program, message: $message}
   }
+| fit(16384)
 ```
 
 - SSH logins that succeed, and `sudo` commands and failed authentications, are sent. Failed SSH
@@ -148,7 +156,9 @@ The filter, `/usr/local/lib/vm-monitor/auth.jq`, owned by root:
   succeeds.
 - `key` holds back a repeat of one user's login from one address, and of one `sudo` command line,
   for the rule's `dedupSeconds`.
-- A journal message that is not text, which the journal gives as bytes, is left out.
+- A journal message that is not text, which the journal gives as bytes, is left out. An event that
+  would pass 16 KiB, as a long `sudo` command line makes, is sent with its data as text, marked and
+  cut from its end.
 
 `/etc/systemd/system/auth-shim.service`:
 
@@ -182,7 +192,8 @@ WantedBy=multi-user.target
 #!/bin/sh
 # Compares the host's security-relevant state with the baseline the operator approved, checks its
 # health, and sends what needs attention to the nullrivet daemon. Run every hour by vm-drift.timer,
-# as root. "vm-drift approve" makes the state the last run recorded the baseline.
+# as root. "vm-drift show" prints the state the last run recorded, against the baseline, with its
+# SHA-256; "vm-drift approve <sha256>" makes that state the baseline.
 set -eu
 umask 077
 export LC_ALL=C
@@ -201,6 +212,8 @@ snapshot() {
   getent passwd | cut -d: -f6 | sort -u | while read -r home; do
     for file in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do
       if [ -f "$file" ]; then
+        # The file's hash shows a change of a key's options, which keeps its fingerprint.
+        sha256sum "$file"
         ssh-keygen -lf "$file" 2>&1 | awk -v file="$file" '{print file, $0}'
       fi
     done
@@ -237,31 +250,64 @@ packages() {
 }
 
 mkdir -p "$state"
+# Runs and approvals hold the lock, so that none of them reads a state the other is replacing.
+exec 9> "$state/lock"
+flock 9
 
-if [ "${1:-}" = approve ]; then
-  if [ ! -f "$state/current" ]; then
-    echo "no state recorded: run vm-drift first" >&2
-    exit 1
-  fi
-  if [ -f "$state/baseline" ]; then
-    comm -23 "$state/baseline" "$state/current" | sed 's/^/- /'
-    comm -13 "$state/baseline" "$state/current" | sed 's/^/+ /'
-  fi
-  cp "$state/current" "$state/baseline"
-  echo "baseline approved"
-  exit 0
-fi
+case "${1:-}" in
+  show)
+    if [ ! -f "$state/current" ]; then
+      echo "no state recorded: run vm-drift first" >&2
+      exit 1
+    fi
+    if [ -f "$state/baseline" ]; then
+      comm -23 "$state/baseline" "$state/current" | sed 's/^/- /'
+      comm -13 "$state/baseline" "$state/current" | sed 's/^/+ /'
+    else
+      cat "$state/current"
+    fi
+    echo "state $(sha256sum < "$state/current" | cut -c1-64)"
+    exit 0
+    ;;
+  approve)
+    reviewed=${2:-}
+    if ! printf '%s\n' "$reviewed" | grep -qxE '[0-9a-f]{64}'; then
+      echo "usage: vm-drift approve <the SHA-256 that vm-drift show printed>" >&2
+      exit 2
+    fi
+    if [ ! -f "$state/current" ]; then
+      echo "no state recorded: run vm-drift first" >&2
+      exit 1
+    fi
+    # The copy is the file hashed and installed, so the baseline is the state reviewed or nothing.
+    cp "$state/current" "$state/baseline.tmp"
+    approved=$(sha256sum < "$state/baseline.tmp" | cut -c1-64)
+    if [ "$approved" != "$reviewed" ]; then
+      rm -f "$state/baseline.tmp"
+      echo "the state recorded is not the one reviewed: run vm-drift show again" >&2
+      exit 1
+    fi
+    mv "$state/baseline.tmp" "$state/baseline"
+    echo "baseline approved: $approved"
+    exit 0
+    ;;
+  '') ;;
+  *)
+    echo "usage: vm-drift [show | approve <sha256>]" >&2
+    exit 2
+    ;;
+esac
 
 snapshot | sort > "$state/current.tmp"
 mv "$state/current.tmp" "$state/current"
 if [ ! -f "$state/baseline" ]; then
-  echo "no baseline: review $state/current, then run vm-drift approve" >&2
+  echo "no baseline: review the state with vm-drift show, then approve it" >&2
   exit 1
 fi
 
 added=$(comm -13 "$state/baseline" "$state/current")
 removed=$(comm -23 "$state/baseline" "$state/current")
-problems=$(health)
+problems=$(health | head -c 16384)
 if [ -z "$added$removed$problems" ]; then
   exit 0
 fi
@@ -278,7 +324,9 @@ fi
 key=$(printf '%s\n%s\n%s\n' "$added" "$removed" "$(printf '%s\n' "$problems" | awk '{print $1, $2}')" \
   | sha256sum | cut -c1-64)
 
-jq -cn --arg host "$(uname -n)" --arg key "drift/$key" --arg severity "$severity" \
+# A line past the rule's batch of 128 KiB would be cut on its way to the task: the collector fails
+# instead, and its unit shows it.
+event=$(jq -cn --arg host "$(uname -n)" --arg key "drift/$key" --arg severity "$severity" \
   --arg added "$(printf '%s\n' "$added" | head -c 40000)" \
   --arg removed "$(printf '%s\n' "$removed" | head -c 40000)" \
   --arg health "$problems" --arg packages "$(packages | tail -c 8192)" '
@@ -290,23 +338,33 @@ jq -cn --arg host "$(uname -n)" --arg key "drift/$key" --arg severity "$severity
     key: $key,
     severity: $severity,
     data: {host: $host, added: $added, removed: $removed, health: $health, packages: $packages}
-  } | fit' \
-  | socat -u - "UNIX-CONNECT:$socket"
+  } | fit
+  | if (tojson | utf8bytelength) > 131071 then error("the event exceeds 131,071 bytes") else . end')
+printf '%s\n' "$event" | socat -u - "UNIX-CONNECT:$socket"
 ```
 
 - **The state.** Each line holds its section and a fact: a listening socket with its process, an
-  account, a member of a privileged group, a `sudoers` rule, an SSH key's fingerprint, a unit or cron
-  file's SHA-256, an enabled unit, a set-user-ID or set-group-ID file's SHA-256 on the root file
-  system, a line of `/etc/ld.so.preload`, a kernel module. Lines added and removed are the changes.
+  account, a member of a privileged group, a `sudoers` rule, an `authorized_keys` file's SHA-256 and
+  each of its keys' fingerprint, a unit or cron file's SHA-256, an enabled unit, a set-user-ID or
+  set-group-ID file's SHA-256 on the root file system, a line of `/etc/ld.so.preload`, a kernel
+  module. Lines added and removed are the changes.
 - **Health.** File systems and inodes at 85% or more, failed units, the kernel's out-of-memory kills
   of the last hour, and the certificates listed in `/etc/vm-drift/certificates`, one path per line,
   that expire within 14 days. Read-only images, such as snap's squashfs, are always full, and left
   out.
+- **SSH keys.** A key's options, such as `from=` or `command=`, restrict it without changing its
+  fingerprint: the file's SHA-256 shows that they changed, and the fingerprints which key the file
+  holds, without sending the keys.
 - **The key.** The same changes and problems give the same key, so the rule's `dedupSeconds` of a
   day sends them once a day until they are approved or solved; a new change gives a new key at once.
-- **Approval.** `vm-drift approve` makes the state of the last run the baseline, and prints the
-  changes it approves. It approves what the last run saw, not the VM as it is when the command runs,
-  so a change made after the review is still reported.
+- **Approval.** `vm-drift show` prints the changes of the last run, or its whole state before the
+  first baseline, with the state's SHA-256. `vm-drift approve <sha256>` makes that state the
+  baseline only while it is still the last run's: when the timer ran between the review and the
+  approval, the state differs, and the approval is refused until the new one is reviewed. The
+  approval installs the copy it hashed, at once, and runs and approvals hold a lock, so none of
+  them reads a state another is replacing.
+- **Size.** The changes are cut to 40,000 bytes each and halved while the event passes 120,000
+  bytes; an event that would still pass the batch's 128 KiB is not sent, and the run fails.
 
 `/etc/systemd/system/vm-drift.service` and `/etc/systemd/system/vm-drift.timer`:
 
@@ -339,8 +397,8 @@ The first baseline is the state the operator reviewed:
 
 ```sh
 sudo vm-drift
-sudo less /var/lib/vm-drift/current
-sudo vm-drift approve
+sudo vm-drift show | less
+sudo vm-drift approve <the SHA-256 on the last line of show>
 ```
 
 The first command records the state and says there is no baseline. Review it as it is: an account,
@@ -434,14 +492,20 @@ As `secops`:
 
 ```sh
 cp docs/systemd/nullrivet-daemon.service docs/systemd/nullrivet-daemon-failed.service ~/.config/systemd/user/
-nullrivet --daemon ~/.config/nullrivet/daemon.json --check
-(set -a; . ~/.config/nullrivet/daemon.env; nullrivet --daemon ~/.config/nullrivet/daemon.json --test-notifications)
+(
+  set -a
+  . ~/.config/nullrivet/daemon.env
+  nullrivet --daemon ~/.config/nullrivet/daemon.json --check
+  nullrivet --daemon ~/.config/nullrivet/daemon.json --test-notifications
+)
 systemctl --user daemon-reload
 systemctl --user enable --now nullrivet-daemon
 ```
 
-The failure unit needs `~/.config/nullrivet/failed.curl`; see [As a unit](../DAEMON.md#as-a-unit).
-Then, as root:
+Both commands read the credentials the configuration names from the environment, which `daemon.env`
+gives them as it gives the unit: `--check` refuses a channel whose variable is not set. The failure
+unit needs `~/.config/nullrivet/failed.curl`; see [As a unit](../DAEMON.md#as-a-unit). Then, as
+root:
 
 ```sh
 systemctl daemon-reload
@@ -494,11 +558,12 @@ The monitoring runs continuously. It is in place when:
   privileged section that nothing explains**: the incident process. The operator confirms it on the
   VM before containing anything; [Compromised Linux host](compromised-linux-host.md) examines the
   VM's disk from outside it.
-- **A change the operator made or expected:** `sudo vm-drift approve`, once its output is read.
+- **A change the operator made or expected:** `sudo vm-drift show`, and once its output is read,
+  `sudo vm-drift approve` with the SHA-256 it printed.
   `expected-access.txt` and `notes.txt` are brought up to date when the access or the host changed.
 - **A health problem:** whoever runs the VM, with the finding's action.
-- **`alert.unconfirmed`:** a privileged change received no finding. The operator reviews it in
-  `/var/lib/vm-drift/current`.
+- **`alert.unconfirmed`:** a privileged change received no finding. The operator reviews it with
+  `sudo vm-drift show`.
 - **No notification at all for a day** on a VM that normally has some, or the external check
   failing: the monitoring itself is in question, from the VM's console or from outside.
 
