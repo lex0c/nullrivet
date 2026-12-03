@@ -210,9 +210,11 @@ jq -c 'select(.type == "session") | {id, rule, events, reason, failure, findings
   ~/.local/state/nullrivet/records.jsonl
 ```
 
-- A `session` record holds the findings, each with `modelSeverity`, `sourceSeverity` and the
-  `severity` routed; the tokens spent; and `report`, the model's last text, which is not a fact of
-  the runtime.
+- A `session` record holds the findings, each with `modelSeverity`, `sourceSeverity` and
+  `severity`, the higher of the two; the tokens spent; and `report`, the model's last text, which is
+  not a fact of the runtime. A finding is routed at `severity` capped at the rule's `maxSeverity`,
+  never below `sourceSeverity`, so a finding recorded as `critical` can reach the channels as
+  `high`.
 - `failure` and `problem` say why a session failed. `stats`, every 15 minutes, counts the events
   received, deduplicated and dropped, and the sessions.
 - See [Records](../DAEMON.md#records) for every field.
