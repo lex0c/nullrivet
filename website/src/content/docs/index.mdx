@@ -1,0 +1,74 @@
+---
+title: Overview
+description: Ephemeral AI agent for the terminal, designed for software engineering, infrastructure operations, and authorized security work.
+---
+
+import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<p class="lead">
+  Ephemeral AI agent for the terminal, designed for software engineering, infrastructure
+  operations, and authorized security work.
+</p>
+
+```console title="Terminal"
+$ nullrivet --help
+Usage: nullrivet [options] [prompt...]
+```
+
+nullrivet reads and edits files, runs commands and inspects git repositories, driven by a model of
+your choice: Anthropic, OpenAI, Google, xAI, OpenRouter or Ollama. It runs as an interactive session
+in the terminal, or as a single task that prints its answer and exits, so it fits in pipes and
+scripts.
+
+The conversation lives in memory. nullrivet writes no database, history, logs or configuration of
+its own, and saves a conversation only to a file you name. The one exception is the complete
+output of tool results shortened for the model, kept in private temporary files while nullrivet
+runs and removed when it exits. The `workspace` and `security` sandboxes also keep their files in
+`$XDG_RUNTIME_DIR` while they run.
+
+## What you can do
+
+<CardGrid>
+  <Card title="Software engineering" icon="laptop">
+    Read and change code, run builds and tests, review diffs and history.
+    [Quickstart](/nullrivet/getting-started/quickstart/)
+  </Card>
+  <Card title="Infrastructure operations" icon="server">
+    Find the cause of an operational problem from its symptoms and from observations of the host
+    and its dependencies.
+    [Runbook](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/infrastructure-troubleshooting.md)
+  </Card>
+  <Card title="Security assessment" icon="padlock">
+    Test laboratory hosts within an authorized engagement, in a sandbox that reaches only its
+    scope and can keep an evidence log. Linux only.
+    [Runbooks](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/README.md)
+  </Card>
+  <Card title="Autonomous investigation" icon="magnifier">
+    Run tasks without a user, from events or on an interval, and record their findings. Linux
+    only. [Unattended tasks](https://github.com/lex0c/nullrivet/blob/main/README.md#unattended-tasks)
+  </Card>
+</CardGrid>
+
+## Guarantees and limits
+
+<Aside type="caution" title="The default mode is not a sandbox">
+  In the default `auto` mode, commands run with your privileges and tools can reach any path the
+  operating system allows; the working directory is a starting point, not a boundary. Anything the
+  agent reads, files and command output included, can carry instructions meant to mislead it.
+</Aside>
+
+- **`readonly`** offers only the read tools, and the tool broker refuses the others even if the
+  model calls them. It prevents changes made through nullrivet's tools, not the reading of
+  sensitive files.
+- **Sandboxes** are opt-in and Linux only: `--sandbox inspect`, `workspace` or `security` run the
+  tools in Bubblewrap. A sandbox that cannot start stops the session; nullrivet never falls back to
+  running the tools without it.
+- **The model provider** receives the conversation, tool results included, and may keep its own
+  records.
+
+## Next steps
+
+<CardGrid>
+  <LinkCard title="Installation" href="/nullrivet/getting-started/installation/" description="Download a release or run from source." />
+  <LinkCard title="Quickstart" href="/nullrivet/getting-started/quickstart/" description="Choose a model and run the first tasks." />
+</CardGrid>

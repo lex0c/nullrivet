@@ -1,0 +1,99 @@
+/*
+ * Colours of the nullrivet identity: near-black, graphite, white and the green of the mark.
+ * Text colours keep a contrast of at least 4.5:1 with the background they sit on (WCAG AA):
+ * #24d74d reaches 10:1 on the dark background but only 1.9:1 on white, so the light theme uses a
+ * darker green for text and the brand green only where it is not text.
+ */
+:root {
+  --nr-green: #24d74d;
+
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e8ebe9;
+  --sl-color-gray-2: #c5cac7;
+  --sl-color-gray-3: #9aa19d;
+  --sl-color-gray-4: #5c6460;
+  --sl-color-gray-5: #2a302d;
+  --sl-color-gray-6: #171a19;
+  --sl-color-black: #0c0e0d;
+
+  --sl-color-accent-low: #0f2a18;
+  --sl-color-accent: #24d74d;
+  --sl-color-accent-high: #24d74d;
+
+  --sl-color-bg-nav: var(--sl-color-black);
+  --sl-color-bg-sidebar: var(--sl-color-black);
+  --sl-color-hairline: var(--sl-color-gray-5);
+}
+
+:root[data-theme="light"] {
+  --sl-color-white: #0c0e0d;
+  --sl-color-gray-1: #171a19;
+  --sl-color-gray-2: #2a302d;
+  --sl-color-gray-3: #4a514d;
+  --sl-color-gray-4: #5c6460;
+  --sl-color-gray-5: #c9cecb;
+  --sl-color-gray-6: #eceeed;
+  --sl-color-gray-7: #f6f7f6;
+  --sl-color-black: #ffffff;
+
+  --sl-color-accent-low: #dcf5e2;
+  --sl-color-accent: #13772e;
+  --sl-color-accent-high: #0b4f1e;
+
+  --sl-color-bg-nav: var(--sl-color-black);
+  --sl-color-hairline: var(--sl-color-gray-5);
+}
+
+/* The current page in the sidebar: green text on a dark green ground, as in the mockup. */
+.sidebar-content a[aria-current="page"],
+.sidebar-content a[aria-current="page"]:hover,
+.sidebar-content a[aria-current="page"]:focus {
+  background-color: var(--sl-color-accent-low);
+  color: var(--sl-color-text-accent);
+}
+
+/* Links that leave the site carry an arrow; the alternative text after the slash keeps it silent. */
+.sidebar-content a[href^="https://"]::after {
+  content: "↗" / "";
+  margin-inline-start: 0.35em;
+  color: var(--sl-color-gray-3);
+}
+
+.lead {
+  font-size: var(--sl-text-lg);
+  color: var(--sl-color-gray-2);
+}
+
+.site-title {
+  color: var(--sl-color-white);
+}
+
+/* Cards as in the mockup: one neutral style, a green icon above a compact title. */
+.card {
+  --sl-card-border: transparent;
+  --sl-card-bg: transparent;
+  border-radius: 0.5rem;
+  padding: 1rem 1.25rem;
+  gap: 0.5rem;
+}
+
+.card .title {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: var(--sl-text-base);
+}
+
+.card .icon {
+  padding: 0;
+  color: var(--sl-color-text-accent);
+}
+
+.card .body {
+  font-size: var(--sl-text-sm);
+}
+
+/* An option or a file name in a table stays on one line; a narrow table scrolls instead. */
+.sl-markdown-content td code {
+  white-space: nowrap;
+}

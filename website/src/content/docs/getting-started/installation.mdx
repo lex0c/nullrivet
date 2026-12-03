@@ -1,0 +1,100 @@
+---
+title: Installation
+description: Download the nullrivet executable for your platform, or run it from source.
+---
+
+import { Aside, TabItem, Tabs } from '@astrojs/starlight/components';
+
+## Requirements
+
+- Linux or macOS.
+- `bash` and `git` on `PATH`.
+- An API key for a [supported provider](/nullrivet/using/models-and-providers/), or a local
+  [Ollama](https://ollama.com) server.
+- [Bun](https://bun.sh) 1.4.4 or newer, only to run from source.
+
+The sandboxes have requirements of their own, listed [below](#sandbox-requirements).
+
+## Download a release
+
+Each release publishes one executable per platform and a `SHA256SUMS` file. The executable
+includes the Bun runtime; Bun needs to be installed only to run from source.
+
+| Platform | File |
+|---|---|
+| Linux x64 | `nullrivet-linux-x64` |
+| Linux arm64 | `nullrivet-linux-arm64` |
+| macOS, Apple silicon | `nullrivet-darwin-arm64` |
+| macOS, Intel | `nullrivet-darwin-x64` |
+
+Download the file for your platform and check it against `SHA256SUMS`. Only a file that passes
+the check is installed, in `~/.local/bin`, which must be on your `PATH`:
+
+<Tabs syncKey="os">
+  <TabItem label="Linux">
+    ```bash
+    target=linux-x64   # or linux-arm64
+    curl -fsSLO "https://github.com/lex0c/nullrivet/releases/latest/download/nullrivet-$target"
+    curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/SHA256SUMS
+    grep " nullrivet-$target\$" SHA256SUMS | sha256sum --check &&
+      chmod +x "nullrivet-$target" &&
+      mkdir -p ~/.local/bin &&
+      mv "nullrivet-$target" ~/.local/bin/nullrivet
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    ```bash
+    target=darwin-arm64   # or darwin-x64
+    curl -fsSLO "https://github.com/lex0c/nullrivet/releases/latest/download/nullrivet-$target"
+    curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/SHA256SUMS
+    grep " nullrivet-$target\$" SHA256SUMS | shasum -a 256 --check &&
+      chmod +x "nullrivet-$target" &&
+      mkdir -p ~/.local/bin &&
+      mv "nullrivet-$target" ~/.local/bin/nullrivet
+    ```
+  </TabItem>
+</Tabs>
+
+Check that it runs:
+
+```bash
+nullrivet --version   # prints the version
+```
+
+<Aside>
+  The executable does not load `.env` or `bunfig.toml` from the directory nullrivet runs in, so a
+  project cannot configure nullrivet or run code in it. Credentials come from the environment.
+</Aside>
+
+## Run from source
+
+```bash
+git clone https://github.com/lex0c/nullrivet.git
+cd nullrivet
+bun install
+bun run build                                    # dist/nullrivet, for this machine
+ln -s "$PWD/src/main.ts" ~/.local/bin/nullrivet   # or run the sources through their shebang
+```
+
+The sources load neither `.env` nor `bunfig.toml` when they start through their shebang, as the
+link above does. Started as `bun src/main.ts` instead, Bun loads both from the current directory,
+and a `bunfig.toml` can run code.
+
+## Sandbox requirements
+
+The sandboxes run on Linux only; on macOS, the sandbox profiles are not available.
+
+| Feature | Requires |
+|---|---|
+| Every profile | Unprivileged user namespaces enabled. |
+| `--sandbox inspect` | Bubblewrap 0.8.0 or later. |
+| `--sandbox workspace` | Bubblewrap 0.10.0 or later, for its overlays; `$XDG_RUNTIME_DIR` on a tmpfs, owned by the user; Linux 6.6 or later, whose tmpfs holds the overlay's extended attributes. |
+| `--sandbox security` | Bubblewrap 0.10.0 or later; `$XDG_RUNTIME_DIR` on a tmpfs, owned by the user; nftables and passt; `mount` and `mkdir` in a system directory; a kernel with nftables `meta time`; the user's service manager (systemd). |
+| `--vm`, with `--sandbox security` | Linux x86-64 with KVM and QEMU, and a kernel the user can read. |
+
+Bubblewrap is taken only from a system directory owned by root (`/usr/bin`, `/usr/local/bin`,
+`/bin`, or `/run/current-system/sw/bin` on NixOS), never looked up on `PATH`. Some distributions
+restrict unprivileged user namespaces through AppArmor. The login session sets `$XDG_RUNTIME_DIR`
+(systemd uses `/run/user/<uid>`); without it, as under cron, the `workspace` and `security`
+sandboxes do not start. When a requirement is missing, the check at start names it. The complete list is in
+[SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#platforms).

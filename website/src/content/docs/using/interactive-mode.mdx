@@ -1,0 +1,113 @@
+---
+title: Interactive mode
+description: Work with nullrivet in a conversation that continues between prompts.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Without a prompt, in a terminal and without `--json`, `nullrivet` starts an interactive session.
+It keeps one conversation between prompts until `/clear` or exit.
+
+```bash
+nullrivet                         # in the current directory
+nullrivet --cwd ~/projects/app    # starting somewhere else
+```
+
+## The screen
+
+The session renders inline, in the terminal's normal screen. Finished output stays in the
+scrollback, where it can be scrolled, searched and copied like any other output. Only the bottom of
+the screen is redrawn: the task in progress, the input box and the status line. The status line
+shows the execution mode, the model, the share of the context window in use and the tokens spent.
+
+When a long conversation approaches the model's context window, its older part is summarized
+automatically, and the recent part stays as it was. `/compact` does it on demand.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `Enter` | Send the prompt, or run the selected command. |
+| `Shift+Enter`, `Alt+Enter`, `\` then `Enter` | Insert a newline (`Shift+Enter` only in terminals that report it). |
+| `Shift+Tab` | Switch between `auto` and `readonly`, also while a task runs. It applies from the next tool call. |
+| `Esc` or `Ctrl+C` while a task runs | Interrupt the task; running commands are terminated, and the background subagents cancelled. |
+| `Esc` with no task running | Cancel the background subagents. |
+| `Ctrl+C` on a non-empty prompt | Clear the prompt. |
+| `Ctrl+C` twice on an empty prompt | Exit. With `--sandbox workspace`, the changes not applied are discarded without asking; the first press says how many. |
+| `Ctrl+D` on an empty prompt | Exit, as `/exit` does. |
+| `↑` / `↓` | Recall earlier prompts and commands. |
+| `Tab`, `↑` / `↓` with the command list open | Complete and choose a command. |
+
+## Commands
+
+| Command | Action |
+|---|---|
+| `/help` | List the commands and keys. |
+| `/model [family/model]` | Show the model, or switch to another one for the next prompts. |
+| `/effort [low\|medium\|high\|xhigh\|max\|off]` | Show or set the reasoning effort. |
+| `/permission [auto\|readonly]` | Show or change the execution mode; it applies from the next tool call. |
+| `/compact [focus]` | Summarize the older part of the conversation now; the focus guides the summary. |
+| `/clear` | Discard the conversation and clear the screen. Saving to a session file stops. |
+| `/instructions [reload]` | List the loaded `AGENTS.md` files, or read them again. |
+| `/mcp` | With `--mcp`: list the MCP servers and their tools. |
+| `/stats` | Show the token usage since nullrivet started. |
+| `/session [file\|off]` | Show the session file, start saving to a new file, or stop saving. |
+| `/exit` | Exit. |
+
+`/model`, `/compact`, `/clear` and `/session` cannot be used while a task runs. An unknown command
+is not sent to the model; to send a prompt that starts with `/`, begin it with a space.
+
+### With a sandbox
+
+| Command | Action |
+|---|---|
+| `/changes [path]` | With `--sandbox workspace`: show what the sandbox changed, or the changes at a path. |
+| `/apply` | With `--sandbox workspace`: show the changes and apply them once you type the code the question shows. |
+| `/discard` | With `--sandbox workspace`: discard the changes, after the same confirmation. |
+| `/scope [refresh]` | With `--sandbox security`: show the engagement's scope, or resolve its names again. |
+
+With `--sandbox workspace`, exiting discards the changes not applied. `/exit` and `Ctrl+D` show
+them first and ask whether to apply or discard them.
+
+## Background work
+
+The agent can start commands that keep running, such as a dev server or a long test run, and
+subagents that investigate a question on their own, in the background. See
+[Tools](/nullrivet/using/tools/).
+
+When a background job ends or becomes ready, or a subagent ends, while the session is idle, the
+session starts a turn on its own and says so: "Continuing on background events." While you type,
+it waits, and a prompt you send takes the pending events with it. At most five automatic turns in a
+row may start more background work; then continuation pauses until your next prompt.
+Interrupting a task also pauses it.
+
+## Keeping a conversation
+
+The conversation lives in memory and ends with the process. To continue it later, save it to a
+file:
+
+```bash
+nullrivet --session work.json   # continues work.json if it exists
+```
+
+`/session <file>` starts saving during a session. The execution mode and the sandbox always come
+from the invocation, not from the file: pass `--permission readonly` or `--sandbox` again to keep
+them. See [One-shot tasks](/nullrivet/using/one-shot-tasks/#sessions) for the details that apply to
+both modes.
+
+<Aside type="caution" title="Session files hold your data">
+  A session file holds your prompts and the tools' output, which can include secrets. It is created
+  readable by you only (mode 0600); keep it out of repositories, and continue only sessions you
+  created.
+</Aside>
+
+## Limits
+
+- **Exit codes.** Leaving normally exits with 0, and leaving while a task is still stopping with
+  130. A signal from outside exits with 130 for `SIGINT`, 143 for `SIGTERM` and 129 for `SIGHUP`.
+- **Subagents** exist only in the interactive session: a one-shot run ends with its task, so
+  nobody would receive a report that arrives later.
+- **One conversation at a time.** `/clear` discards it and cancels the subagents; background jobs
+  started before it keep running, but their events no longer reach the model.
+
+Details of the interface: [TUI.md](https://github.com/lex0c/nullrivet/blob/main/docs/TUI.md).

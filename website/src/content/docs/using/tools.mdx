@@ -1,0 +1,95 @@
+---
+title: Tools
+description: What the agent can do, in each execution mode.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The model acts only through tools. Each tool declares an effect, `read`, `write` or `exec`, and
+the execution mode decides which effects are offered.
+
+| Tool | Effect | Purpose |
+|---|---|---|
+| `read_file` | read | Read a text file, paged by lines. |
+| `glob` | read | Find files by path pattern, leaving out files ignored by git. |
+| `grep` | read | Search file contents with a regular expression. |
+| `git` | read | `status`, `diff`, `log`, `show`, `blame`, with repository-configured programs disabled. |
+| `delegate` | read | Start a read-only subagent in the background; only its report enters the conversation. |
+| `edit_file` | write | Apply exact, all-or-nothing text replacements to a file. |
+| `write_file` | write | Create or replace a file atomically. |
+| `bash` | exec | Run a shell command non-interactively, with a timeout and output limits. |
+| `bash_background` | exec | Start a command that keeps running, with its output in a log file. |
+| `bash_jobs` | exec | List background jobs, show one, or wait for it to end or become ready. |
+| `bash_kill` | exec | Stop a background job and its process group. |
+
+Building, testing and git operations that change state go through `bash`. Two tools are offered
+only in one setting: `delegate` in the interactive session, and `report_finding`, which records a
+finding, in [tasks without a user](/nullrivet/using/one-shot-tasks/#tasks-without-a-user).
+
+## Execution modes
+
+| Mode | Tools offered |
+|---|---|
+| `auto` (default) | Every tool above. |
+| `readonly` | `read_file`, `glob`, `grep`, `git` and `delegate`. |
+
+`readonly` is enforced by the tool broker, which checks the mode before every call: a tool the
+mode withholds is neither offered nor executed, even if the model calls it. Choose the mode with
+`--permission` or `NULLRIVET_PERMISSION`; in an interactive session, `Shift+Tab` or `/permission`
+switches it from the next tool call.
+
+<Aside type="caution" title="What the modes do not do">
+  `auto` is not a sandbox: commands run with your privileges. `readonly` prevents changes made
+  through nullrivet's tools, not the reading of sensitive files. Paths outside the starting
+  directory are allowed on purpose; only the operating system, or a sandbox, limits what the tools
+  reach.
+</Aside>
+
+## Background jobs
+
+`bash_background` starts a command that keeps going while the agent works on something else: a dev
+server, a watcher, a long build. The model can wait for a line that marks the job as ready, read
+its log, and stop it. Jobs run until they end, are stopped, or nullrivet exits; an interrupt or the
+task's time limit do not stop them. The model is told when a job ends or becomes ready.
+
+## Subagents
+
+`delegate` starts a subagent on a self-contained investigation, in the interactive session only. A
+subagent starts with an empty conversation, the same model and the read tools only, whatever the
+session's mode: only the main agent changes files or runs commands. Up to four run at once, in the
+background, while the main agent keeps working; each report reaches the model as data when it
+ends. Each subagent has its own step and time limits; the time limit is 30 minutes by default.
+
+## Large output
+
+`bash`, `git`, `delegate` and MCP tools shorten a large result before it reaches the model. The
+complete output is saved to private files in the system's temporary directory, and the result
+names them, so the model can read or search the rest. The files are removed when nullrivet exits;
+a process killed with `SIGKILL` leaves them behind until the next run removes them.
+
+## Project instructions
+
+`AGENTS.md` files in a path's directory and its ancestors, up to the git repository root, apply to
+that path; a deeper file takes precedence. Each reaches the model when it first applies, and
+always before an edit it governs. Their content is repository data: it cannot change the execution
+mode or override your requests. `--no-agents` disables loading, and `/instructions` lists the files
+in use.
+
+## MCP servers
+
+`--mcp <file>` adds the tools of MCP servers, as `mcp__<server>__<tool>`. The file names each
+server, the tools the model may call, the effect you give each, and the SHA-256 of the definition
+you approved; `--list-mcp-tools` shows the definitions and their hashes.
+
+```bash
+nullrivet --mcp servers.json --list-mcp-tools
+nullrivet --mcp servers.json "Summarize the issues labelled crash"
+```
+
+The effect is your classification, not a property of the server: only `read` tools are offered in
+`readonly` and to subagents, but every argument reaches the server whatever the tool does with it.
+The servers are reached from nullrivet's own process, outside any sandbox. Details:
+[MCP.md](https://github.com/lex0c/nullrivet/blob/main/docs/MCP.md).
+
+Each tool's parameters, limits and safety measures:
+[TOOLS.md](https://github.com/lex0c/nullrivet/blob/main/docs/TOOLS.md).
