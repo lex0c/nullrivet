@@ -97,3 +97,71 @@
 .sl-markdown-content td code {
   white-space: nowrap;
 }
+
+/*
+ * Diagrams: inline SVG drawn with the theme's variables, so each follows the dark and the light
+ * theme. Text uses the same colours as the page's text, on the page's or a box's background, and
+ * lines and borders keep a contrast of at least 3:1.
+ */
+.diagram {
+  margin-block: 1.5rem;
+}
+
+.diagram svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  font-family: var(--sl-font);
+}
+
+.diagram text {
+  fill: var(--sl-color-white);
+  font-size: 15px;
+}
+
+.diagram .d-small {
+  fill: var(--sl-color-gray-2);
+  font-size: 13px;
+}
+
+.diagram .d-label {
+  fill: var(--sl-color-text-accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.diagram .d-box {
+  fill: var(--sl-color-gray-6);
+  stroke: var(--sl-color-gray-3);
+  stroke-width: 1;
+}
+
+.diagram .d-sandbox {
+  fill: var(--sl-color-accent-low);
+  stroke: var(--sl-color-accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.diagram .d-zone {
+  fill: none;
+  stroke: var(--sl-color-gray-3);
+  stroke-width: 1;
+}
+
+.diagram .d-line {
+  fill: none;
+  stroke: var(--sl-color-gray-3);
+  stroke-width: 1.5;
+}
+
+.diagram .d-blocked {
+  fill: none;
+  stroke: var(--sl-color-gray-3);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 4;
+}
+
+.diagram .d-head {
+  fill: var(--sl-color-gray-3);
+}

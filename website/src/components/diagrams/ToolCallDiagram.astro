@@ -1,0 +1,55 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#tool-call-arrow)';
+---
+
+<Diagram
+  id="tool-call"
+  title="The path of a tool call"
+  description="A tool call from the model reaches the tool broker, which checks that the tool is known, that the execution mode allows it, that the AGENTS.md files governing a write were read, and, in the security profile, that the engagement window is open. A refused call becomes an error result. An authorized call runs in the nullrivet process without a sandbox, in the sandbox's worker with --sandbox, or, for MCP tools, delegate and report_finding, in the process whatever the sandbox. Its result is reduced, saved whole when it was reduced, cleaned of terminal escape sequences and appended to the conversation."
+  width={480}
+  height={452}
+>
+  <rect class="d-box" x="40" y="10" width="400" height="40" rx="6"></rect>
+  <text x="240" y="35" text-anchor="middle">Tool call from the model</text>
+  <path class="d-line" d="M190 50 V68" marker-end={arrow}></path>
+
+  <rect class="d-box" x="40" y="70" width="300" height="118" rx="6"></rect>
+  <text x="190" y="94" text-anchor="middle">Tool broker</text>
+  <text class="d-small" x="58" y="118">known tool</text>
+  <text class="d-small" x="58" y="138">allowed in the execution mode</text>
+  <text class="d-small" x="58" y="158">AGENTS.md read before a write</text>
+  <text class="d-small" x="58" y="178">within the engagement window</text>
+
+  <path class="d-line" d="M340 129 H358" marker-end={arrow}></path>
+  <rect class="d-box" x="360" y="104" width="110" height="50" rx="6"></rect>
+  <text x="415" y="125" text-anchor="middle">Refused</text>
+  <text class="d-small" x="415" y="144" text-anchor="middle">error result</text>
+
+  <path class="d-line" d="M190 188 V206 H90 V228" marker-end={arrow}></path>
+  <path class="d-line" d="M190 206 H240 V228" marker-end={arrow}></path>
+  <path class="d-line" d="M190 206 H390 V228" marker-end={arrow}></path>
+
+  <rect class="d-box" x="20" y="230" width="140" height="56" rx="6"></rect>
+  <text x="90" y="253" text-anchor="middle">In process</text>
+  <text class="d-small" x="90" y="273" text-anchor="middle">no sandbox</text>
+  <rect class="d-sandbox" x="170" y="230" width="140" height="56" rx="6"></rect>
+  <text x="240" y="253" text-anchor="middle">Sandbox worker</text>
+  <text class="d-small" x="240" y="273" text-anchor="middle">with --sandbox</text>
+  <rect class="d-box" x="320" y="230" width="140" height="56" rx="6"></rect>
+  <text x="390" y="253" text-anchor="middle">Host tools</text>
+  <text class="d-small" x="390" y="273" text-anchor="middle">MCP, delegate</text>
+
+  <path class="d-line" d="M90 286 V306 H240"></path>
+  <path class="d-line" d="M390 286 V306 H240"></path>
+  <path class="d-line" d="M240 286 V324" marker-end={arrow}></path>
+
+  <rect class="d-box" x="40" y="326" width="400" height="56" rx="6"></rect>
+  <text x="240" y="349" text-anchor="middle">Result</text>
+  <text class="d-small" x="240" y="369" text-anchor="middle">reduced, saved whole, escapes removed</text>
+  <path class="d-line" d="M240 382 V400" marker-end={arrow}></path>
+
+  <rect class="d-box" x="40" y="402" width="400" height="40" rx="6"></rect>
+  <text x="240" y="427" text-anchor="middle">Appended to the conversation</text>
+</Diagram>

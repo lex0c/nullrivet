@@ -1,0 +1,55 @@
+---
+title: Subagents
+description: How the interactive session delegates reading to background agents, and what comes back from them.
+---
+
+A subagent is a second agent that reads on behalf of the main one. The main agent starts it with
+the `delegate` tool, keeps working, and receives only its report, so a search through dozens of
+files does not fill the main conversation.
+
+## What a subagent is
+
+- **A new conversation.** It starts with nothing of the main one: its first message is the objective
+  the main agent wrote, followed by the context the main agent passed, fenced as data, since it may
+  have been copied from files. It reads the `AGENTS.md` files of its own starting directory.
+- **The same model, reading only.** It runs on the main agent's current model and effort, in
+  `readonly`: it gets the read tools of the session and never `delegate` or the background job
+  tools. Delegation is one level deep, and only the main agent changes files or runs commands.
+- **The same checks.** Its tool calls go through the same tool broker and, in a sandbox, the same
+  worker. In the `security` sandbox, the engagement window applies to it too.
+- **Interactive session only.** A report arrives after the call that started it, and a one-shot run
+  ends with its task, so `delegate` is offered only in the interactive session.
+
+## How many, and for how long
+
+Four subagents make progress at once; up to sixteen more wait for a slot, in order, and beyond that
+`delegate` is refused. Each one has the session's `--max-steps` and `--timeout`, its time counted
+from when it starts running; without a `--timeout`, it gets 30 minutes. Before its last step, a
+runtime note asks it for its report without more tool calls, and the first step that starts after
+four fifths of its time is its last, so a subagent about to time out still reports.
+
+Interrupting a turn, `Esc` on an idle session and leaving the session cancel every subagent,
+running or waiting. `/clear` discards them: a discarded subagent reports nothing to the model.
+
+## The report
+
+When a subagent ends, the main agent receives a runtime note with what nullrivet itself observed:
+its id, its status, why it stopped early if it did, its steps, tool errors and tokens. Its title, any
+message that came with its end and its report follow as fenced data, so the text a model wrote never
+carries the authority of a runtime note. A report that has to be shortened is saved whole to a
+private temporary file, named in the data, until nullrivet exits.
+
+Reports reach the model in the next request, in batches that hold at most a quarter of the context
+window and 32 KiB. You see each subagent's title and the same facts in the session.
+
+## Events and usage
+
+The interface shows when each subagent starts, its progress (its step and current tool) and its
+end. Its token usage counts in the session's totals, tagged with its id, while the context gauge
+shows the main conversation alone. Once its report is delivered, nothing of a subagent is kept but
+that file, if its report needed one.
+
+## Where to read more
+
+[ARCHITECTURE.md](https://github.com/lex0c/nullrivet/blob/main/docs/ARCHITECTURE.md#subagents)
+describes the registry, the batches and the cancellation rules in full.

@@ -51,6 +51,30 @@ export default defineConfig({
           ],
         },
         {
+          label: 'Architecture',
+          items: [
+            'architecture/design-principles',
+            'architecture/runtime',
+            'architecture/agent-lifecycle',
+            'architecture/context-management',
+            'architecture/tool-execution',
+            'architecture/subagents',
+            'architecture/state-and-persistence',
+          ],
+        },
+        {
+          label: 'Security',
+          items: [
+            'security/threat-model',
+            'security/execution-modes',
+            'security/sandbox-profiles',
+            'security/network-isolation',
+            'security/engagement-scope',
+            'security/virtual-machine',
+            'security/evidence-log',
+          ],
+        },
+        {
           label: 'Resources',
           // Repository links name main, the branch the site is deployed from.
           items: [
