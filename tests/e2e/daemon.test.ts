@@ -774,6 +774,81 @@ describe.if(process.platform === 'linux')('--daemon heartbeat', () => {
   }, 30_000);
 });
 
+describe.if(process.platform === 'linux')('--daemon canaries', () => {
+  const KEY = 'canary-hmac-key-of-the-test';
+
+  test('passes a canary in time on to its check, refuses an old one, and opens no session for either', async () => {
+    const check = receiver();
+    const { config, home } = setUp(
+      {},
+      {
+        canaries: [
+          {
+            source: 'canary.tetragon',
+            key: 'vm-prod-01',
+            urlEnv: 'TETRAGON_CHECK_URL',
+            secretEnv: 'CANARY_HMAC',
+          },
+          { source: 'canary.fim', key: 'vm-prod-01', urlEnv: 'FIM_CHECK_URL' },
+        ],
+      },
+    );
+    const { child, finished } = startDaemon([config], home, undefined, {
+      TETRAGON_CHECK_URL: `${check.url}ping/tetragon`,
+      FIM_CHECK_URL: `${check.url}ping/fim`,
+      CANARY_HMAC: KEY,
+    });
+    const now = Date.now();
+    const at = (ageMs: number) => ({ at: new Date(now - ageMs).toISOString() });
+    const stdin = child.stdin as Bun.FileSink;
+    stdin.write(
+      events([
+        { source: 'canary.fim', key: 'vm-prod-01', data: at(3_600_000) },
+        { source: 'canary.tetragon', key: 'vm-prod-02', data: at(0) },
+        { source: 'canary.tetragon', key: 'vm-prod-01', data: at(2_000) },
+      ]),
+    );
+    stdin.flush();
+    await waitFor(() => check.received.length === 1);
+    child.kill('SIGTERM');
+    const { code, records } = await finished;
+    expect(code).toBe(0);
+    const signal = check.received[0] as (typeof check.received)[number];
+    expect(signal.path).toBe('/ping/tetragon');
+    const body = JSON.parse(signal.body);
+    expect(body).toMatchObject({
+      v: 1,
+      type: 'canary',
+      source: 'canary.tetragon',
+      key: 'vm-prod-01',
+      generatedAt: new Date(now - 2_000).toISOString(),
+    });
+    expect(body.ageSeconds).toBeGreaterThanOrEqual(2);
+    const timestamp = signal.headers.get('x-nullrivet-timestamp');
+    expect(signal.headers.get('x-nullrivet-signature')).toBe(
+      `sha256=${createHmac('sha256', KEY).update(`${timestamp}.${signal.body}`).digest('hex')}`,
+    );
+    expect(records.filter((record) => record.type.startsWith('canary.'))).toEqual([
+      {
+        v: 1,
+        type: 'canary.refused',
+        source: 'canary.fim',
+        key: 'vm-prod-01',
+        reason: expect.stringMatching(/^it is 360\d seconds old, past the 600 its check allows$/),
+      },
+    ]);
+    expect(records.filter((record) => record.type === 'session')).toEqual([]);
+    const stats = records.find((record) => record.type === 'stats') as Record<string, unknown>;
+    expect(stats).toMatchObject({
+      events: { received: 3, dropped: { unrouted: 0 } },
+      sessions: { started: 0 },
+      canaries: { received: 2, refused: 1, failed: 0, unknown: 1 },
+    });
+    // The signal counts as sent once the daemon has its answer, which the stop can come before.
+    expect([0, 1]).toContain((stats.canaries as { sent: number }).sent);
+  }, 30_000);
+});
+
 describe.if(sandboxTestsRun)('--daemon socket', () => {
   test("takes events on its socket with stdin at /dev/null, as a unit, out of its tasks' reach", async () => {
     const { base, config, home } = setUp({ preset: 'defensive' }, { socket: './run/daemon.sock' });

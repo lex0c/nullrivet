@@ -149,6 +149,7 @@ run on a schedule of its own, wrote in the project beforehand.
 | `rules[].engagement`, `rules[].environment`, `rules[].vm` | With `offensive` only, which requires an engagement with a `window` and `"environment": "lab"`. |
 | `notifications` | Channels and routes; see [Notifications](/automation/notifications/). |
 | `heartbeat` | A beat sent to a check outside the host while the daemon works; see [Heartbeat](#heartbeat). |
+| `canaries` | The checks your collectors' canaries renew; see [Canaries](#canaries). |
 
 The full list of fields and their ranges is in
 [DAEMON.md](https://github.com/lex0c/nullrivet/blob/main/docs/DAEMON.md#configuration).
@@ -216,7 +217,8 @@ Each record is one NDJSON line with `v: 1`, on stdout and, with `output`, append
 | `events.dropped` | Once a minute, the events dropped and why. |
 | `notification.failed` | A notification that was not sent. |
 | `heartbeat.withheld`, `heartbeat.failed`, `heartbeat.restored` | The daemon began to withhold its beats, with why; the check did not take one; the check takes them again. |
-| `stats` | Every 15 minutes and at the end: events, sessions, findings, budget, notifications and beats. |
+| `canary.refused`, `canary.failed`, `canary.restored` | A canary renewed nothing, with why; its check did not take a post; the check takes them again. |
+| `stats` | Every 15 minutes and at the end: events, sessions, findings, budget, notifications, beats and canaries. |
 
 In a `session` record, each finding carries `modelSeverity`, the model's, `sourceSeverity`, the
 shim's floor, and `severity`, the higher of the two: an event cannot talk the model into lowering an
@@ -234,7 +236,8 @@ service, and the check alerts you when the beats stop.
 ```
 
 - `urlEnv` names the variable that holds the check's URL, which is the check's credential: put it
-  in `daemon.env`, never in the configuration. It must be `https://`, or `http://` on the same host.
+  in `daemon.env`, never in the configuration. It must be `https://`, or `http://` on the same host,
+  and not a channel's URL, which every notification would renew.
 - `secretEnv`, optional, signs each beat as a [webhook](/automation/notifications/#verifying-a-webhook)
   is signed, for a receiver of your own.
 - `intervalSeconds` is 30 to 3600, 60 by default. Each beat is tried once; the next beat is the
@@ -256,6 +259,70 @@ The beats are sent by the daemon's user, who holds the URL: that user, or root, 
 any program. Use a different check, and URL, from the systemd timer below: the timer needs root to
 send, but cannot tell a daemon that hangs.
 </Aside>
+
+## Canaries
+
+The heartbeat tells you the daemon works, not that events still reach it. A sensor that stops, or
+a manager hours behind its queue, sends nothing, and nothing fails. Canaries check the path itself:
+a timer of yours makes a harmless event through each collector, such as running a program the
+sensor watches or changing a label the cloud's audit log records, and the collector delivers it as
+any other event. Its shim gives it a source that begins with `canary.` and a key that names the host
+or the account. Each canary that arrives in time renews a check outside the host, and the check
+alerts you when they stop.
+
+```json title="daemon.json (excerpt)"
+"canaries": [
+  { "source": "canary.tetragon", "key": "vm-prod-01", "urlEnv": "NULLRIVET_CANARY_TETRAGON_URL" },
+  { "source": "canary.gcp", "key": "example-prod", "urlEnv": "NULLRIVET_CANARY_GCP_URL", "maxAgeSeconds": 3600 }
+]
+```
+
+```json title="A canary, as its shim writes it"
+{"source":"canary.tetragon","key":"vm-prod-01","data":{"at":"2026-01-31T12:00:00Z"}}
+```
+
+- Each entry is one collector on one host or account, with a check and a URL of its own, which no
+  other check and no channel has, held in a variable as the heartbeat's is, and optionally
+  `secretEnv` to sign the posts.
+- `data.at` is when your timer made the canary, in UTC. A canary older than `maxAgeSeconds`, 600 by
+  default, renews nothing, so a path that delivers late still makes its check alert. Keep the hosts'
+  clocks in time.
+- A canary never starts a session or uses the budget, and no rule may take a `canary.` source. A
+  check gets at most one post a minute.
+- `--test-notifications` posts nothing to these checks: run the generator once and see the check
+  turn green.
+
+Set each check to expect a post at your timer's interval, with a grace that covers the path's delay:
+some minutes for a host's sensors, half an hour or more for a cloud's audit log. A `canary.refused` record
+tells why a canary renewed nothing, such as a clock that drifted, and the `stats` record counts as
+`unknown` the canaries whose source and key no entry names.
+
+<Aside type="caution">
+A canary tells that one event went through the path, not that every event does: a filter that drops
+real events can still let canaries through. Whoever can write to the daemon's socket can send
+canaries without the path.
+</Aside>
+
+Canaries never start a session, so they say nothing of the model: its provider, its key or the
+sandbox. A rule with `every` does. Its sessions run whether or not events arrive, and one that
+fails reaches you as `session.failed` or `sandbox.failed`, before a real alert needs them:
+
+```json title="daemon.json (a rule)"
+{
+  "id": "self-test",
+  "every": "6h",
+  "preset": "monitor",
+  "cwd": "/home/secops/monitor/self-test",
+  "model": "anthropic/claude-sonnet-5-5",
+  "objective": "Answer with the word ready. Record no finding.",
+  "timeout": "5m",
+  "maxTokens": 50000,
+  "maxSeverity": "info"
+}
+```
+
+Give it an empty working directory. With `maxSeverity` `info`, a finding the model records anyway
+stays off your routes whose `minSeverity` is higher.
 
 ## Stopping
 

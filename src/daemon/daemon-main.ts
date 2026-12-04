@@ -4,6 +4,7 @@ import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
+import { Canaries } from './canary.ts';
 import {
   type DaemonConfig,
   daemonSecrets,
@@ -13,7 +14,7 @@ import {
   mcpChanged,
 } from './config.ts';
 import { type Batch, MAX_EVENT_LINE_BYTES } from './events.ts';
-import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendBeat } from './heartbeat.ts';
+import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendSignal } from './heartbeat.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
 import { evidenceVerifier, startSession } from './session.ts';
@@ -23,7 +24,8 @@ import { DAEMON_USAGE } from './usage.ts';
 
 // `nullrivet --daemon <config.json> [--check | --test-notifications]`: runs a session for the
 // events read on stdin and on the configuration's socket, one NDJSON line each, and for its
-// periodic rules, as the configuration says, notifies its channels, and sends its heartbeat.
+// periodic rules, as the configuration says, notifies its channels, sends its heartbeat, and
+// passes its canaries on to their checks.
 // It is a separate entry point because the CLI's handlers end the process at once on SIGTERM,
 // while the daemon drains: it stops taking events and ends its sessions by their own steps, so
 // each closes its sandbox and its evidence log.
@@ -55,8 +57,9 @@ const testNotifications = async (config: DaemonConfig): Promise<number> => {
   const beat =
     heartbeat === undefined
       ? Promise.resolve(undefined)
-      : sendBeat(
+      : sendSignal(
           heartbeat,
+          'heartbeat',
           { test: true, version: packageJson.version },
           AbortSignal.timeout(BEAT_ATTEMPT_MS),
           { secrets },
@@ -179,6 +182,15 @@ const run = async (args: readonly string[]): Promise<number> => {
           write: (record) => output.write(record),
           secrets,
         });
+  const canaries =
+    config.canaries === undefined
+      ? null
+      : new Canaries({
+          canaries: config.canaries,
+          // Records of the canaries go to the records only, never to a channel.
+          write: (record) => output.write(record),
+          secrets,
+        });
   const supervisor = new Supervisor({
     config,
     start: (batch) =>
@@ -197,6 +209,12 @@ const run = async (args: readonly string[]): Promise<number> => {
       ? {}
       : { inputStats: () => ({ socket: socket?.stats() ?? null }) }),
     ...(heartbeat === null ? {} : { heartbeatStats: () => ({ ...heartbeat.stats }) }),
+    ...(canaries === null
+      ? {}
+      : {
+          canary: (event, data) => canaries.receive(event, data),
+          canaryStats: () => ({ ...canaries.stats() }),
+        }),
   });
 
   // An event that throws must not take the rest of its chunk with it.
@@ -297,6 +315,7 @@ const run = async (args: readonly string[]): Promise<number> => {
   }
   record({ type: 'daemon.stopping', reason: outcome });
   heartbeat?.stop();
+  canaries?.stop();
   let drainedInTime = true;
   if (outcome !== 'input closed') {
     const drained = supervisor.stop();

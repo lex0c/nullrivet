@@ -32,12 +32,14 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A channel that misbehaves | A webhook that never answers, or answers with a redirect | A queue per channel, a time for each attempt, no redirect followed |
 | A daemon that keeps failing | Each restart begins the hourly budget again | The unit's start limit: three starts an hour |
 | A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification or the budget holds sessions back |
+| A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
 
 Non-goals:
 
 - **Another process of the same user.** It can read the configuration and the environment file,
-  write to the socket and send beats with the heartbeat's URL and key: the daemon keeps its files,
-  its socket and its credentials from the tasks, not from the user's other programs.
+  write to the socket, and send beats and canaries' signals with their checks' URLs and keys: the
+  daemon keeps its files, its socket and its credentials from the tasks, not from the user's other
+  programs.
 - **A source of events that lies.** The shims are trusted for `source`, `key` and `severity`: a
   compromised shim can raise severities, spend the budget and start sessions, within the limits
   above.
@@ -177,7 +179,10 @@ the file's directory.
       { "events": ["session.failed", "sandbox.failed"], "channels": ["tg"] }
     ]
   },
-  "heartbeat": { "urlEnv": "NULLRIVET_HEARTBEAT_URL", "secretEnv": "HEARTBEAT_HMAC" }
+  "heartbeat": { "urlEnv": "NULLRIVET_HEARTBEAT_URL", "secretEnv": "HEARTBEAT_HMAC" },
+  "canaries": [
+    { "source": "canary.tetragon", "key": "vm-prod-01", "urlEnv": "NULLRIVET_CANARY_TETRAGON_URL" }
+  ]
 }
 ```
 
@@ -191,7 +196,7 @@ the file's directory.
 | `socket` | A Unix socket events are read on, besides stdin; see [Input](#input). At most 107 bytes, in a directory of at most 94: the socket is made at a longer name of its directory first. |
 | `rules` | 1 to 100. |
 | `rules[].id` | Lower-case letters, digits and hyphens, 1 to 64; unique. |
-| `rules[].source` | The source of the events the rule takes. Several rules may take one source. |
+| `rules[].source` | The source of the events the rule takes. Several rules may take one source. A source that begins with `canary.` is refused: those are [canaries](#canaries). |
 | `rules[].every` | Instead of a source: the interval the rule runs a session at, without events, as `--timeout` takes it, at least `1m`. `batch` and `dedupSeconds` are given only with a source. |
 | `rules[].preset` | `monitor`, `defensive` or `offensive`. |
 | `rules[].cwd` | The working directory of its tasks. |
@@ -207,6 +212,7 @@ the file's directory.
 | `rules[].mcp` | With `monitor` or `defensive`: `file`, an [MCP file](MCP.md) whose servers are all HTTP ones opted in to the `inspect` sandbox, and `maxCalls`, the MCP calls a session may make, 1 to 10,000 (default 50, or `budget.mcpCallsPerHour` when it is lower). Its tasks are offered the servers' read tools; see [MCP servers](#mcp-servers). |
 | `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
 | `heartbeat` | `urlEnv`, required, `secretEnv`, and `intervalSeconds`, 30 to 3,600 (default 60); see [Heartbeat](#heartbeat). |
+| `canaries` | 1 to 256 checks: `source`, `key` and `urlEnv`, required, `secretEnv`, and `maxAgeSeconds`, 60 to 86,400 (default 600); see [Canaries](#canaries). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
 unattended offensive task belongs in laboratories and disposable environments. The scope, the rate
@@ -289,7 +295,7 @@ end without a line break:
 
 | Field | Rule | Use |
 |---|---|---|
-| `source` | Lower-case letters, digits, dots, underscores and hyphens, 1 to 64; required | Which rules take it |
+| `source` | Lower-case letters, digits, dots, underscores and hyphens, 1 to 64; required | Which rules take it, or, beginning with `canary.`, that it is a [canary](#canaries) |
 | `key` | 1 to 256 characters | Deduplication |
 | `severity` | `info`, `low`, `medium`, `high` or `critical` | The floor of the findings' severity |
 | `data` | Any JSON value; required | The material, given to the task as data |
@@ -403,7 +409,10 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `heartbeat.withheld` | The daemon began to withhold its beats, or their reasons changed | `reason`: every reason, separated by `; ` |
 | `heartbeat.failed` | The check did not take a beat, after beats it took or withheld ones | `error` |
 | `heartbeat.restored` | The check took a beat after beats that failed or were withheld | |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, and with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld` |
+| `canary.refused` | A canary renewed nothing, after one in time or one refused for another cause | `source`, `key`, `reason` |
+| `canary.failed` | A canary's check did not take a post, after a post it took | `source`, `key`, `error` |
+| `canary.restored` | A canary's check took a post after a refusal or a failure was told, while its canaries come in time | `source`, `key` |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
 
 A `session` record holds:
 
@@ -558,7 +567,8 @@ within the period and its grace.
   credential, so it is held as one: it stays out of the configuration, a variable the tasks get is
   refused, and its value is taken out of every text and error. It follows the rules of a channel's
   URL: `https://`, or `http://` of this host and not taken by a proxy, without a user, a password
-  or a fragment. An error never holds it.
+  or a fragment. An error never holds it. A channel's URL is refused: every notification would
+  renew the check.
 - **Signature.** With `secretEnv`, each beat is signed as a webhook's notifications are, with the
   same three headers and a key of at least 16 characters; see [Notifications](#notifications). A
   ping service ignores them; a receiver of the operator's checks them.
@@ -608,6 +618,109 @@ a beat attests nothing. The signal of `nullrivet-heartbeat@.timer` (see [As a un
 needs root to send, and tells only that the daemon's unit is active. The two are separate checks,
 each with its own URL: through one URL, the beats would stand in for a timer that stopped, and the
 timer's signal for a daemon that hangs.
+
+## Canaries
+
+With `canaries`, the daemon passes each canary that arrives in time on to a check outside the host.
+A canary is an event the operator's generator makes, on a timer of its own, through a collector's
+real path: a program the sensor sees run, a request a signature matches, a file the integrity
+monitor watches, a label the cloud's audit log records. The collector delivers it as any other
+event, and its shim gives it a source that begins with `canary.` and a key that names the host or
+the account it came from. The check alerts when canaries stop arriving: the generator, the sensor,
+the agent, the manager, the shim or the daemon stopped, or the path between them broke. The daemon
+does not know when a canary is due; the check does.
+
+```json
+"canaries": [
+  { "source": "canary.tetragon", "key": "vm-prod-01", "urlEnv": "NULLRIVET_CANARY_TETRAGON_URL" },
+  { "source": "canary.gcp", "key": "example-prod", "urlEnv": "NULLRIVET_CANARY_GCP_URL", "maxAgeSeconds": 3600 }
+]
+```
+
+A canary, as its shim writes it:
+
+```json
+{"source":"canary.tetragon","key":"vm-prod-01","data":{"at":"2026-01-31T12:00:00Z"}}
+```
+
+- **Namespace.** With `canaries`, an event whose source begins with `canary.` is a canary: it opens
+  no session, uses no budget, and never reaches a rule, and a rule of such a source is refused.
+  Without `canaries`, it is of a source no rule takes, dropped as `unrouted`.
+- **Checks.** Each entry names a `source` and a `key`, a pair no other entry names, and its check's
+  URL and key as the heartbeat names its own: see [Heartbeat](#heartbeat). Each check has a URL of
+  its own, which neither another check, the heartbeat nor a channel has: through one URL, a path
+  that works, or a notification, would renew the check of a path that broke. The same URL is
+  refused; two that the check's service takes as one, as with a slash at the end, the daemon cannot
+  tell. A canary of a pair no entry names is counted as `unknown`, and renews nothing.
+- **Time.** `data.at` is when the canary was made, in UTC as jq's `todate` writes it, with a
+  fraction of a second or without. The generator puts its own clock in the canary, as an argument, a
+  path or a label's value, and the shim reads it back. A canary older than `maxAgeSeconds`, more
+  than a minute ahead of the daemon's clock, or without a time renews nothing: a path that delivers
+  late, as a manager hours behind its queue, still brings canaries, and its check must alert. The
+  hosts' clocks are kept by NTP or the like.
+- **Posts.** A canary in time is posted to its check, at most once a minute, and never while the
+  last post to that check is under way: a canary that comes sooner is counted as `limited`, and the
+  next one is the next attempt. A post is tried once and waits 10 seconds for its answer, and a
+  redirect is an answer, not followed. `--test-notifications` posts nothing to these checks: a
+  check is tested by a canary that went through its path.
+- **Records.** `canary.refused` tells a canary that renewed nothing, with why: once while the
+  canaries are refused for one cause (a time it cannot read, ahead of its clock, or too old), and
+  again when the cause changes; a canary in time ends the refusal. `canary.failed` tells a post the
+  check did not take, with its error, once until a post is taken. `canary.restored` tells a post
+  taken after either, once the canaries come in time: a post under way when a canary is refused
+  restores nothing. `stats` counts the canaries `received`, `sent`, `failed`, `limited`,
+  `refused` and `unknown`, and the same for each check.
+- **End.** Once the daemon begins to stop, it passes no canary on, and the post under way is ended.
+
+The body is JSON, signed with `secretEnv` as a beat is:
+
+| Field | Value |
+|---|---|
+| `v`, `type` | `1`, `canary`. |
+| `id` | The post's id, random; `X-Nullrivet-Delivery` when it is signed. |
+| `at` | When the post was made. |
+| `source`, `key` | The canary's. |
+| `generatedAt` | Its `data.at`. |
+| `ageSeconds` | How old it was when it arrived. |
+
+Set each check to expect a post at the generator's interval, with a grace that covers the delay
+of its path and the minute between posts: seconds for a sensor of a host, minutes for a cloud's
+audit log. A daemon that stops makes every check alert, besides the heartbeat's. The generators,
+the collectors' rules and the shims are the operator's; [Continuous threat
+detection](runbooks/continuous-threat-detection.md) and [VM monitoring](runbooks/vm-monitoring.md)
+install them.
+
+**What it attests.** A post tells that a canary went through its path within `maxAgeSeconds`. It
+does not tell that the path delivers every event: a sensor's filter, a rule's level or a shim's
+selection can drop real events and still let the canaries through. Anyone who can run the
+generator's action on the host makes a canary that still goes through the path, which attests the
+same. Anyone who can write to the socket, or to what the shim reads, makes canaries without the
+path: against the daemon's user, the shim's, or root, a canary attests nothing, as a beat does not.
+
+**The model's path.** A canary never reaches a session: it attests the collectors' paths, not the
+provider, its key, the model or the sandboxes. A periodic rule attests those, as its sessions make a
+model request in a sandbox at a regular interval whether or not events arrive. A session that fails
+is told as `session.failed` or `sandbox.failed` on the routes that take them, before an alert needs
+the path:
+
+```json
+{
+  "id": "self-test",
+  "every": "6h",
+  "preset": "monitor",
+  "cwd": "/home/secops/monitor/self-test",
+  "model": "anthropic/claude-sonnet-5-5",
+  "objective": "Answer with the word ready. Record no finding.",
+  "timeout": "5m",
+  "maxTokens": 50000,
+  "maxSeverity": "info"
+}
+```
+
+Its working directory is an empty one. `maxSeverity` `info` keeps a finding the model records anyway
+off the routes whose `minSeverity` is higher. A session that ends without failing tells nothing; a
+session that never starts, as when the daemon hangs or the budget holds sessions back, is told by
+the heartbeat.
 
 ## Signals and stopping
 
@@ -702,10 +815,10 @@ whose pipeline is broken. It goes to a second check, with a URL of its own.
   truncation. The evidence logs are the engagement's, apart from both.
 - A failure to write the records, such as a full disk, can leave the records file's last line cut
   short where the write stopped: a program that reads the file skips a last line that is not JSON.
-- The channels' credentials, the heartbeat's URL and key, and the providers' keys go in the daemon's
-  environment, as an `EnvironmentFile=` of the unit in the user's home, with mode 0600 and outside
-  every rule's project. The daemon gives a task its own provider's key only, and never a channel's
-  credential or the heartbeat's.
+- The channels' credentials, the URLs and keys of the heartbeat and the canaries' checks, and the
+  providers' keys go in the daemon's environment, as an `EnvironmentFile=` of the unit in the
+  user's home, with mode 0600 and outside every rule's project. The daemon gives a task its own
+  provider's key only, and never a channel's credential or a check's.
 
 ### Long runs
 

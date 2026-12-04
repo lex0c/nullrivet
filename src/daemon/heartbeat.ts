@@ -70,10 +70,12 @@ export const heartbeatStatus = (
   };
 };
 
-// Posts one beat, signed when the heartbeat has a key. Resolves null when the server took it, or
-// why it did not, without the URL, which is the check's credential.
-export const sendBeat = async (
-  heartbeat: DaemonHeartbeat,
+// Posts one signal to a check outside the host, a beat or a canary's, signed when the check has a
+// key. Resolves null when the server took it, or why it did not, without the URL, which is the
+// check's credential.
+export const sendSignal = async (
+  check: Pick<DaemonHeartbeat, 'url' | 'secret'>,
+  type: 'heartbeat' | 'canary',
   facts: Record<string, unknown>,
   signal: AbortSignal,
   deps: SendDeps = {},
@@ -82,19 +84,17 @@ export const sendBeat = async (
   const id = notificationId();
   const body = JSON.stringify({
     v: 1,
-    type: 'heartbeat',
+    type,
     id,
     at: new Date(now).toISOString(),
     ...facts,
   });
   const answer = await post(
     {
-      url: heartbeat.url,
+      url: check.url,
       headers: {
         'content-type': 'application/json',
-        ...(heartbeat.secret === undefined
-          ? {}
-          : signatureHeaders(heartbeat.secret, id, body, now)),
+        ...(check.secret === undefined ? {} : signatureHeaders(check.secret, id, body, now)),
       },
       body,
     },
@@ -164,8 +164,9 @@ export class Heartbeat {
 
   private async send(facts: Record<string, unknown>): Promise<void> {
     this.sending = true;
-    const error = await sendBeat(
+    const error = await sendSignal(
       this.deps.heartbeat,
+      'heartbeat',
       facts,
       AbortSignal.any([
         this.stopped.signal,

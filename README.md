@@ -420,9 +420,11 @@ within a concurrency, a queue and an hourly budget of sessions and tokens, and w
 each session, with its findings, on stdout and to a file. It notifies webhooks, ntfy topics and
 Telegram chats of findings and failures, by routes of the configuration, and with `heartbeat` it
 sends a beat to a check outside the host every minute, or at the interval it sets, and withholds
-it while an input it read closed, a channel failed or the budget holds sessions back. `--check`
-validates the configuration, and `--test-notifications` sends a test message to each channel and a
-test beat to the check.
+it while an input it read closed, a channel failed or the budget holds sessions back. With
+`canaries`, each canary, an event a generator made through a collector's real path, renews a check
+of its own when it arrives in time, so that a collector that stops delivering, or delivers late,
+makes its check alert. `--check` validates the configuration, and `--test-notifications` sends a
+test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
 timer of the system's that tells a second check, every 5 minutes, that its unit is still active.
 It runs on Linux only, where its tasks' sandboxes do. See [docs/DAEMON.md](docs/DAEMON.md).

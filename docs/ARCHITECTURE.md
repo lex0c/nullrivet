@@ -114,7 +114,8 @@ src/
                            and the POST and signature the heartbeat shares
     notifier.ts            routes, repeats, each channel's limit, queue and attempts
     heartbeat.ts           the beats to a check outside the host, withheld while the pipeline
-                           is broken
+                           is broken, and the signal a beat and a canary share
+    canary.ts              the canaries passed on to their checks: their time, limit and posts
   mcp/
     config.ts              the MCP file: validation, credentials read from the environment
     client.ts              JSON-RPC messages, the transport contract, handshake, listing, calls

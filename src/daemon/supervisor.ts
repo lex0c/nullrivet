@@ -1,9 +1,10 @@
 import type { FindingSeverity } from '../tools/report-finding.ts';
 import { HourlyBudget } from './budget.ts';
-import type { DaemonConfig, DaemonRule } from './config.ts';
+import { CANARY_PREFIX, type DaemonConfig, type DaemonRule } from './config.ts';
 import {
   type Batch,
   batchBytes,
+  type Envelope,
   eventBytes,
   MAX_HELD_KEYS,
   parseEnvelope,
@@ -30,6 +31,11 @@ export interface SupervisorDeps {
   inputStats?: () => Record<string, unknown>;
   // What the heartbeat came to, for the statistics.
   heartbeatStats?: () => Record<string, unknown>;
+  // Takes the events of a canary's source, with their data, when the configuration has canaries;
+  // without them, those events are of a source no rule takes.
+  canary?: (event: Envelope, data: unknown) => void;
+  // What the canaries came to, for the statistics.
+  canaryStats?: () => Record<string, unknown>;
   now?: () => number;
   // For tests: a smaller limit of the bytes held than MAX_RETAINED_BYTES.
   retainedLimit?: number;
@@ -167,6 +173,10 @@ export class Supervisor {
     const parsed = parseEnvelope(line);
     if (!parsed.ok) {
       this.drop('invalid');
+      return;
+    }
+    if (this.deps.canary !== undefined && parsed.value.source.startsWith(CANARY_PREFIX)) {
+      this.deps.canary(parsed.value, parsed.data);
       return;
     }
     const batchers = this.batchers.get(parsed.value.source);
@@ -498,6 +508,7 @@ export class Supervisor {
         ? {}
         : { notifications: this.deps.notificationStats() }),
       ...(this.deps.heartbeatStats === undefined ? {} : { heartbeat: this.deps.heartbeatStats() }),
+      ...(this.deps.canaryStats === undefined ? {} : { canaries: this.deps.canaryStats() }),
     };
   }
 

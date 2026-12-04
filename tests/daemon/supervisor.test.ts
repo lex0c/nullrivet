@@ -131,6 +131,45 @@ describe('Supervisor', () => {
     });
   });
 
+  test("passes a canary's events to the canaries with their data, never to a rule, and counts them without", () => {
+    const taken: unknown[] = [];
+    // A rule of a canary's source, which the configuration refuses, would still not take them.
+    const canaryRule = rule({ source: 'canary.tetragon' });
+    const supervisor = new Supervisor({
+      config: config([canaryRule]),
+      start: () => {
+        throw new Error('a canary started a session');
+      },
+      write: () => {},
+      canary: (event, data) => taken.push({ event, data }),
+      canaryStats: () => ({ sent: 0 }),
+    });
+    const canary = line({
+      source: 'canary.tetragon',
+      key: 'vm-prod-01',
+      data: { at: '2026-01-31T12:00:00Z' },
+    });
+    supervisor.event(canary);
+    expect(taken).toEqual([
+      {
+        event: {
+          source: 'canary.tetragon',
+          key: 'vm-prod-01',
+          line: '{"source":"canary.tetragon","key":"vm-prod-01","data":{"at":"2026-01-31T12:00:00Z"}}',
+        },
+        data: { at: '2026-01-31T12:00:00Z' },
+      },
+    ]);
+    expect(supervisor.stats()).toMatchObject({
+      events: { received: 1, dropped: { unrouted: 0 } },
+      canaries: { sent: 0 },
+    });
+    const without = harness(config([rule()]));
+    without.supervisor.event(canary);
+    expect(without.started).toEqual([]);
+    expect(without.supervisor.stats()).toMatchObject({ events: { dropped: { unrouted: 1 } } });
+  });
+
   test('runs as many sessions as its concurrency, the others waiting in a bounded queue', async () => {
     const h = harness(config([rule()], { concurrency: 2, queue: 1 }));
     for (let i = 0; i < 4; i += 1) h.supervisor.event(line({ data: i }));

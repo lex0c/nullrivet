@@ -113,6 +113,22 @@ export interface DaemonHeartbeat {
   intervalMs: number;
 }
 
+// A check outside the host that the canaries of one collector and one host renew. A canary is an
+// event the operator's generator makes through the collector's real path; the check alerts when
+// they stop arriving, whatever part of the path broke.
+export interface DaemonCanary {
+  // The canaries' `source`, in the namespace no rule may take, and their `key`, which names the
+  // host or the account the canaries come from.
+  source: string;
+  key: string;
+  // Where each signal is posted, and the key it is signed with, read as the heartbeat's are.
+  url: string;
+  secret?: string;
+  // How old a canary may be when it arrives: an older one tells of a path that delivers late, and
+  // renews nothing.
+  maxAgeMs: number;
+}
+
 export interface DaemonRoute {
   events: NotificationType[];
   minSeverity?: FindingSeverity;
@@ -133,6 +149,7 @@ export interface DaemonConfig {
   rules: DaemonRule[];
   notifications?: { channels: DaemonChannel[]; routes: DaemonRoute[] };
   heartbeat?: DaemonHeartbeat;
+  canaries?: DaemonCanary[];
 }
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -141,6 +158,7 @@ const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_RULES = 100;
 const MAX_CHANNELS = 16;
 const MAX_ROUTES = 64;
+const MAX_CANARIES = 256;
 const MAX_URL_CHARS = 2048;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 // A credential goes in a header or in a URL's path: printable characters, without spaces.
@@ -161,6 +179,10 @@ const MAX_SOCKET_DIRECTORY_BYTES = MAX_SOCKET_PATH_BYTES - 13;
 const MIN_EVERY_MS = 60_000;
 const ID = /^[a-z0-9-]{1,64}$/;
 export const SOURCE = /^[a-z0-9._-]{1,64}$/;
+export const MAX_KEY_CHARS = 256;
+// The sources of canaries: the daemon takes their events as canaries, and no rule may take them.
+export const CANARY_PREFIX = 'canary.';
+const CANARY_SOURCE = /^canary\.[a-z0-9._-]{1,57}$/;
 // Words of the operator: tabs and line breaks, and no other control or format character.
 const NOT_TEXT = /[^\P{Cc}\t\n]|[\p{Cf}\p{Zl}\p{Zp}]/u;
 // What every sandbox exposes, which the configuration and the records must stay out of.
@@ -451,18 +473,26 @@ const ruleOf = async (
   }
   if (rule.vm !== undefined && typeof rule.vm !== 'boolean')
     fail(`${at}.vm`, 'must be true or false');
+  const source =
+    rule.source === undefined
+      ? undefined
+      : matching(
+          rule.source,
+          `${at}.source`,
+          SOURCE,
+          '1 to 64 lower-case letters, digits, dots, underscores or hyphens',
+        );
+  // A canary that a rule took would open a session for each, and an event that called itself a
+  // canary could keep a rule from seeing it.
+  if (source?.startsWith(CANARY_PREFIX)) {
+    fail(
+      `${at}.source`,
+      `must not begin with ${CANARY_PREFIX}: the daemon takes those as canaries`,
+    );
+  }
   return {
     id: matching(rule.id, `${at}.id`, ID, '1 to 64 lower-case letters, digits or hyphens'),
-    ...(rule.source === undefined
-      ? { everyMs: everyMs as number }
-      : {
-          source: matching(
-            rule.source,
-            `${at}.source`,
-            SOURCE,
-            '1 to 64 lower-case letters, digits, dots, underscores or hyphens',
-          ),
-        }),
+    ...(source === undefined ? { everyMs: everyMs as number } : { source }),
     preset,
     cwd: ruleDirectory(pathIn(base, rule.cwd, `${at}.cwd`), `${at}.cwd`),
     model,
@@ -538,7 +568,7 @@ const ruleMcp = async (
 // providers' keys, the proxy's password, the channels' credentials, the heartbeat's URL and key,
 // and the credentials the rules' MCP files name, which a task can come across and put in a finding.
 export const daemonSecrets = (
-  config: Pick<DaemonConfig, 'rules' | 'notifications' | 'heartbeat'>,
+  config: Pick<DaemonConfig, 'rules' | 'notifications' | 'heartbeat' | 'canaries'>,
   env: Readonly<Record<string, string | undefined>>,
 ): Secret[] => [
   ...hostSecrets(env),
@@ -555,6 +585,12 @@ export const daemonSecrets = (
           ? []
           : [{ value: config.heartbeat.secret, what: 'key of the heartbeat' }]),
       ]),
+  ...(config.canaries ?? []).flatMap((canary) => [
+    { value: canary.url, what: `URL of the check of ${canary.source} ${canary.key}` },
+    ...(canary.secret === undefined
+      ? []
+      : [{ value: canary.secret, what: `key of the check of ${canary.source} ${canary.key}` }]),
+  ]),
   ...config.rules.flatMap((rule) =>
     (rule.mcp?.variables ?? []).flatMap((variable) => {
       const value = env[variable];
@@ -810,37 +846,108 @@ const notificationsOf = (
   };
 };
 
-// The heartbeat's URL is read from a variable, as a channel's credential is: a check service such
-// as a ping URL takes the URL itself as the credential of the check.
-const heartbeatOf = (
-  value: unknown,
+// The URL and the key of a check outside the host, read from variables, as a channel's credential
+// is: a check service such as a ping URL takes the URL itself as the credential of the check.
+const checkOf = (
+  given: Record<string, unknown>,
+  at: string,
   env: Readonly<Record<string, string | undefined>>,
   taskVariables: ReadonlySet<string>,
-): DaemonHeartbeat => {
-  const given = object(value, 'heartbeat', ['urlEnv', 'secretEnv', 'intervalSeconds']);
+): { url: string; secret?: string } => {
   if (given.urlEnv === undefined) {
-    fail('heartbeat.urlEnv', 'is required: it names the variable that holds the URL of the check');
+    fail(`${at}.urlEnv`, 'is required: it names the variable that holds the URL of the check');
   }
   const url = channelUrl(
-    credential(given.urlEnv, 'heartbeat.urlEnv', env, taskVariables),
-    `heartbeat.urlEnv (${given.urlEnv})`,
+    credential(given.urlEnv, `${at}.urlEnv`, env, taskVariables),
+    `${at}.urlEnv (${given.urlEnv})`,
     env,
     "the URL is the check's credential, and basic authentication is not supported",
   );
   const secret =
     given.secretEnv === undefined
       ? undefined
-      : credential(given.secretEnv, 'heartbeat.secretEnv', env, taskVariables);
+      : credential(given.secretEnv, `${at}.secretEnv`, env, taskVariables);
   if (secret !== undefined && secret.length < MIN_HMAC_KEY_CHARS) {
-    fail('heartbeat.secretEnv', `must name a key of at least ${MIN_HMAC_KEY_CHARS} characters`);
+    fail(`${at}.secretEnv`, `must name a key of at least ${MIN_HMAC_KEY_CHARS} characters`);
   }
+  return { url: url.href, ...(secret === undefined ? {} : { secret }) };
+};
+
+const heartbeatOf = (
+  value: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+  taskVariables: ReadonlySet<string>,
+): DaemonHeartbeat => {
+  const given = object(value, 'heartbeat', ['urlEnv', 'secretEnv', 'intervalSeconds']);
   return {
-    url: url.href,
-    ...(secret === undefined ? {} : { secret }),
+    ...checkOf(given, 'heartbeat', env, taskVariables),
     // At least three times an attempt's 10 seconds, so that one beat ends before the next is due.
     intervalMs:
       optionalInteger(given.intervalSeconds, 'heartbeat.intervalSeconds', 30, 3600, 60) * 1000,
   };
+};
+
+const canariesOf = (
+  value: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+  taskVariables: ReadonlySet<string>,
+): DaemonCanary[] => {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_CANARIES) {
+    fail('canaries', `must list 1 to ${MAX_CANARIES} checks`);
+  }
+  const canaries: DaemonCanary[] = [];
+  for (const [index, entry] of (value as unknown[]).entries()) {
+    const at = `canaries[${index}]`;
+    const given = object(entry, at, ['source', 'key', 'urlEnv', 'secretEnv', 'maxAgeSeconds']);
+    const source = matching(
+      given.source,
+      `${at}.source`,
+      CANARY_SOURCE,
+      `${CANARY_PREFIX} followed by 1 to 57 lower-case letters, digits, dots, underscores or hyphens`,
+    );
+    const key = text(given.key, `${at}.key`, MAX_KEY_CHARS);
+    const repeated = canaries.findIndex((other) => other.source === source && other.key === key);
+    if (repeated !== -1) fail(at, `repeats the source and the key of canaries[${repeated}]`);
+    canaries.push({
+      source,
+      key,
+      ...checkOf(given, at, env, taskVariables),
+      maxAgeMs: optionalInteger(given.maxAgeSeconds, `${at}.maxAgeSeconds`, 60, 86_400, 600) * 1000,
+    });
+  }
+  return canaries;
+};
+
+// Each check has a URL of its own: through one URL, the signals of one would renew the other, and
+// a path that broke would go unseen. Through a channel's URL, every notification would renew it.
+// Only the same URL is told: two URLs the check's service takes as one, as with a slash at the end,
+// the daemon cannot know of.
+const distinctChecks = (
+  config: Pick<DaemonConfig, 'heartbeat' | 'canaries' | 'notifications'>,
+): void => {
+  const checks = [
+    ...(config.heartbeat === undefined ? [] : [{ at: 'heartbeat', url: config.heartbeat.url }]),
+    ...(config.canaries ?? []).map((canary, index) => ({
+      at: `canaries[${index}]`,
+      url: canary.url,
+    })),
+  ];
+  for (const [index, check] of checks.entries()) {
+    const first = checks.findIndex((other) => other.url === check.url);
+    if (first !== index) {
+      fail(
+        `${check.at}.urlEnv`,
+        `holds the URL of ${checks[first]?.at}.urlEnv: each check needs a URL of its own`,
+      );
+    }
+    const channel = config.notifications?.channels.find((other) => other.url === check.url);
+    if (channel !== undefined) {
+      fail(
+        `${check.at}.urlEnv`,
+        `holds the URL of the channel ${channel.id}: its notifications would renew the check`,
+      );
+    }
+  }
 };
 
 // The file, opened without following a link: a regular file of this user, which neither the
@@ -966,6 +1073,7 @@ export const loadConfig = async (
       'rules',
       'notifications',
       'heartbeat',
+      'canaries',
     ]);
     const budget = object(root.budget ?? fail('budget', 'is required'), 'budget', [
       'sessionsPerHour',
@@ -986,8 +1094,8 @@ export const loadConfig = async (
         fail(`rules[${index}].id`, `repeats ${parsed.id}`);
       rules.push(parsed);
     }
-    // The credentials the MCP files of the rules give their tasks, which neither a channel nor the
-    // heartbeat may name.
+    // The credentials the MCP files of the rules give their tasks, which neither a channel nor a
+    // check may name.
     const taskVariables = new Set(rules.flatMap((rule) => rule.mcp?.variables ?? []));
     const config: DaemonConfig = {
       path: file.value.real,
@@ -1014,7 +1122,11 @@ export const loadConfig = async (
       ...(root.heartbeat === undefined
         ? {}
         : { heartbeat: heartbeatOf(root.heartbeat, env, taskVariables) }),
+      ...(root.canaries === undefined
+        ? {}
+        : { canaries: canariesOf(root.canaries, env, taskVariables) }),
     };
+    distinctChecks(config);
     // A rule whose sessions the hourly budget could never hold would wait without end.
     for (const [index, rule] of rules.entries()) {
       if (rule.maxTokens > config.budget.tokensPerHour) {

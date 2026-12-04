@@ -1,6 +1,6 @@
 import { headTailSummary } from '../context/output-reduction.ts';
 import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
-import { type DaemonRule, SOURCE } from './config.ts';
+import { type DaemonRule, MAX_KEY_CHARS, SOURCE } from './config.ts';
 
 // One event from the daemon's input: a line of NDJSON written by the operator's shim.
 // `source`, `key` and `severity` route, deduplicate and set a floor of severity; they come from the
@@ -16,14 +16,15 @@ export interface Envelope {
 }
 
 export const MAX_EVENT_LINE_BYTES = 256 * 1024;
-const MAX_KEY_CHARS = 256;
 
 export const severityRank = (severity: FindingSeverity): number =>
   FINDING_SEVERITIES.indexOf(severity);
 
+// `data` is the event's material as read, for the caller to look at and let go: the envelope keeps
+// it only in its line.
 export const parseEnvelope = (
   line: string,
-): { ok: true; value: Envelope } | { ok: false; error: string } => {
+): { ok: true; value: Envelope; data: unknown } | { ok: false; error: string } => {
   let value: unknown;
   try {
     value = JSON.parse(line);
@@ -70,8 +71,8 @@ export const parseEnvelope = (
   } catch {
     return { ok: false, error: 'nested too deeply' };
   }
-  const { data: _, ...fieldsKept } = envelope;
-  return { ok: true, value: { ...fieldsKept, line: written } };
+  const { data, ...fieldsKept } = envelope;
+  return { ok: true, value: { ...fieldsKept, line: written }, data };
 };
 
 // The events of one session of a rule.
