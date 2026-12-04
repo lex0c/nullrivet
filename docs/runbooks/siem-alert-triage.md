@@ -24,7 +24,9 @@ the SIEM: in `readonly` mode it runs no commands, and its sandbox has no network
 ## Trust
 
 - **Trusted:** the daemon's configuration, the shim, and the severity the shim gives each alert.
-  The shim's severity is a floor: a finding is never routed below it, whatever the model says.
+  The shim's severity is a floor for the batch: no finding of a batch is routed below the highest
+  severity of its alerts, whatever the model says. It holds for the batch, not for each alert: a
+  batch whose only finding is about another alert sends no notice that names the grave one.
 - **Untrusted:** the content of every alert. A log line inside an alert can be written by the
   attacker who caused it, and can ask the model to dismiss it. The daemon gives the alerts to the
   task as data, never as its task. A batch the shim marked `high` or `critical` that ends without a

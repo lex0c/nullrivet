@@ -74,6 +74,11 @@ records or the socket. `--test-notifications` sends one message to each channel.
   session included, is sent as `alert.unconfirmed`, at the shim's severity, unless the daemon
   cancelled the session while stopping. A batch dropped before any session ran it, because the
   queue was full or the daemon stopped, is counted in `events.dropped` only.
+- **The batch, not the alert.** The floor and the silence are worked out per batch. A grave alert
+  in a batch whose only finding is about another activity raises that finding's severity, and no
+  notice names the grave alert. Where each grave alert must receive an answer of its own, the shim
+  sends those alerts under a source of their own, to a rule with `"batch": { "events": 1 }`; the
+  continuous detection runbook shows how.
 
 ## Correlating several sensors
 
@@ -115,9 +120,10 @@ These can hold personal data, or a secret an application logged. Leave fields ou
 use a provider whose data handling the organization accepts for this material. With several
 sensors, it also holds the command lines of the programs Tetragon reports, the application metadata
 of a Suricata alert's flow, such as an HTTP request's URL, the principals and caller addresses of
-cloud operations, and the history's summaries the task reads. The runbook's shim removes the
-request and response of a Google Cloud entry, and the user data, session tokens, secret keys, key
-material and passwords of an AWS entry.
+cloud operations, and the history's summaries the task reads. The runbook's shim sends a cloud
+alert as the fields that describe the operation, named one by one: not `full_log`, which holds the
+whole entry, nor the bodies of requests and responses, and without the user data, session tokens,
+secret keys, key material and passwords of an AWS request's parameters.
 
 The channels receive the titles of the findings, which the model wrote. A channel with
 `"modelText": false` receives the runtime's facts only.

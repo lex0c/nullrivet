@@ -74,8 +74,11 @@ sensors have to report; [Linux host hardening](linux-host-hardening.md) assesses
   are themselves alerts. Suricata on collector VMs sees the traffic from outside the hosts; Suricata
   on a host is exposed to that host's root like the other sensors.
 - **The severity floor.** The shim sends the alerts of level 12 and above, and every alert of a
-  sensor's health, as `high`: a finding for them is routed as `high` at least, whatever the model
-  says, and a batch without one is sent as `alert.unconfirmed`.
+  sensor's health, as `high`. The floor holds for a batch, not for each alert: every finding of a
+  batch that held such an alert is routed as `high` at least, whatever the model says, and a batch
+  that ends without any finding is sent as `alert.unconfirmed`. A grave alert in a batch whose
+  finding is about another activity raises that finding, and no notice names it; see
+  [The floor and the batch](#daemon-configuration).
 - **The manager's identity at each provider** reads the audit log. One that can also write where
   the log arrives, the Pub/Sub topic or the S3 bucket, can write entries that read as the
   provider's.
@@ -89,10 +92,11 @@ sensors have to report; [Linux host hardening](linux-host-hardening.md) assesses
 - **Network:** addresses and ports, Suricata signatures and categories, and the application
   metadata of an alert's flow, such as an HTTP request's host, URL and user agent.
 - **Cloud:** principals, caller addresses, methods or event names, resource names, error codes, and
-  the fields of an audit entry that describe a change. The shim leaves out a Google Cloud entry's
-  `request` and `response`, which can hold what a call wrote, such as a startup script, and the user
-  data, session tokens, secret keys, key material and passwords of an AWS entry wherever they
-  appear.
+  the fields of an audit entry that describe a change, which the shim names one by one. It leaves
+  out `full_log`, which holds the whole entry, a Google Cloud entry's `request` and `response`,
+  which can hold what a call wrote, such as a startup script, and an AWS entry's response; from the
+  request's parameters it removes user data, session tokens, secret keys, key material and
+  passwords wherever they appear.
 - **The operator's file:** `notes.txt`.
 
 The history holds a summary of the same alerts, which the task reads in part. Use a provider whose
@@ -797,6 +801,40 @@ def tetragon: .data.process_exec // .data.process_kprobe // {};
 # The caller and the operation of an audit log entry, under the names of its provider's module.
 def principal: .data.gcp.protoPayload.authenticationInfo.principalEmail // .data.aws.userIdentity.arn;
 def method: .data.gcp.protoPayload.methodName // .data.aws.eventName;
+def entry: .data.gcp.insertId // .data.aws.eventID;
+
+# A cloud alert reaches the task as the fields listed here, which describe the operation. Any other
+# field is left out: full_log, which Wazuh fills with the whole entry unless a rule says otherwise,
+# and the bodies of requests and responses, which can carry what a call wrote or returned.
+def cloud_alert:
+  def drop_nulls: walk(if type == "object" then with_entries(select(.value != null)) else . end);
+  {
+    timestamp, id,
+    rule: (.rule | {id, level, description, groups}),
+    agent: (.agent | {name}),
+    data: {
+      integration: .data.integration,
+      gcp: ((.data.gcp | objects | {
+        timestamp, insertId, logName, severity,
+        resource: ((.resource | objects | {type, labels}) // null),
+        protoPayload: ((.protoPayload | objects | {
+          serviceName, methodName, resourceName, status, authorizationInfo,
+          authenticationInfo: ((.authenticationInfo | objects
+            | {principalEmail, serviceAccountDelegationInfo}) // null),
+          requestMetadata: ((.requestMetadata | objects
+            | {callerIp, callerSuppliedUserAgent}) // null),
+          serviceData: ((.serviceData | objects | {policyDelta}) // null)
+        }) // null)
+      }) // null),
+      aws: ((.data.aws | objects | {
+        eventTime, eventSource, eventName, eventType, eventID, awsRegion, recipientAccountId,
+        sourceIPAddress, userAgent, errorCode, errorMessage, readOnly, resources, requestParameters,
+        userIdentity: ((.userIdentity | objects
+          | {type, arn, accountId, principalId, invokedBy}) // null)
+      }) // null)
+    }
+  }
+  | drop_nulls;
 
 # What a kernel hook acted on: a file's path, a connection's destination, a module's name.
 def target:
@@ -813,7 +851,7 @@ def key($sensor):
     + if $sensor == "tetragon" and .data.process_kprobe != null then [$t.process.exec_id, target]
       elif $sensor == "tetragon" then [$t.process.binary, $t.parent.binary]
       elif $sensor == "suricata" then [.data.alert.signature_id, .data.src_ip, .data.dest_ip]
-      elif $sensor == "cloud" then [principal, method]
+      elif $sensor == "cloud" then [entry, principal, method]
       else [.syscheck.path // .data.srcip, .syscheck.event] end
   | map(. // "-" | tostring) | join("/") | .[0:256];
 
@@ -860,18 +898,20 @@ select(.rule.level >= 7 or .rule.id == "504" or .rule.id == "506")
     source: "detect",
     key: key($sensor),
     severity: (if $sensor == "health" or .rule.level >= 12 then "high" else "medium" end),
-    data: {sensor: $sensor, alert: .}
+    data: {sensor: $sensor, alert: (if $sensor == "cloud" then cloud_alert else . end)}
   } | fit(32767)) as $event
 | $summary, $event
 ```
 
-- **Sensor.** Each event's data is `{"sensor": ..., "alert": ...}`, the alert as Wazuh recorded
-  it: `tetragon`, `suricata`, `cloud` for an entry of Google Cloud's or AWS's audit log, `wazuh` for
-  its own rules, or `health` for an agent disconnected or stopped and a sensor not running.
+- **Sensor.** Each event's data is `{"sensor": ..., "alert": ...}`: `tetragon`, `suricata`,
+  `cloud` for an entry of Google Cloud's or AWS's audit log, `wazuh` for its own rules, or `health`
+  for an agent disconnected or stopped and a sensor not running. The alert is the one Wazuh
+  recorded; for `cloud`, only the fields `cloud_alert` names.
 - **`key`** groups the repeats of one rule on one host: the same program under the same parent,
   the same file or destination of one process, the same signature between the same addresses, the
-  same principal and method, the same change to the same path. The rule's `dedupSeconds` drops a
-  repeat unless it is graver.
+  same audit log entry delivered twice, the same change to the same path. Each cloud operation has
+  a key of its own, so that the changes of one principal to several resources each reach a task.
+  The rule's `dedupSeconds` drops a repeat unless it is graver.
 - **`severity`** is `high` for level 12 and above and for the sensors' health, and `medium`
   otherwise: the floor of the findings, and the signal of `alert.unconfirmed`.
 - **Size.** An event whose line would pass 32 KiB is sent with its data as text, marked and cut
@@ -992,6 +1032,16 @@ of `wazuh-shim` and `wazuh-triage`, which would read the same alerts again.
   holds sessions back, they wait, and `budget.exceeded` is sent.
 - **`maxSeverity`.** The alerts can lead the model to call an activity `critical`; the ceiling keeps
   what their content decides at `high`. The shim's floor is not lowered by it.
+- **The floor and the batch.** The floor and `alert.unconfirmed` apply to a batch: a batch that
+  holds a grave alert and a finding about another activity sends that finding at `high` at least,
+  and no notice names the grave alert the model passed over. Where each grave alert must receive an
+  answer of its own, the shim sends those alerts under a source of their own, with
+  `source: (if $sensor == "health" or .rule.level >= 12 then "detect-high" else "detect" end)` in
+  its event, and a second rule, a copy of this one with `"id": "threat-detection-high"`,
+  `"source": "detect-high"` and `"batch": { "events": 1, "seconds": 1 }`, gives each a session
+  whose silence is `alert.unconfirmed`. Each such alert spends a session of the budget, and an
+  outage that disconnects many agents spends many. Wazuh's own notification of grave alerts, where
+  the organization configures one, does not depend on the daemon.
 - **Routes.** Every finding of `medium` or higher reaches the channel.
 
 `~/.config/nullrivet/daemon.env`, mode 0600, holds the credentials:
@@ -1146,8 +1196,9 @@ The detection runs continuously. It is in place when:
   nor recorded.
 - **Correlation is the model's reading.** A link by time and host can join unrelated activity, and
   a link through an identifier the history does not hold is missed. A session records 20 findings
-  at most. The severity floor keeps a grave alert on the channel whatever the model says; it does
-  not make the reading correct.
+  at most. The severity floor keeps a batch with a grave alert on the channel at `high` whatever
+  the model says, as a finding or as `alert.unconfirmed`; it does not name each grave alert, and it
+  does not make the reading correct.
 - **Volume.** A sensor that alerts on routine activity, such as a deployment that writes under
   `/etc/systemd/system`, spends the budget; the rules and `notes.txt` are adjusted until a normal
   day fits it.
