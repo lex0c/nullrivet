@@ -47,6 +47,11 @@ sensors → Wazuh rules → alerts.json → shim ─┬→ history/, one file pe
                                             └→ daemon: deduplication, batches → task → finding → operator
 ```
 
+A timer on each host, and one on the manager for the providers' audit logs, makes a canary through
+each sensor every few minutes: a harmless event that takes the alerts' path, which the shim sends to
+the daemon as a canary and the daemon passes on to a check outside the host. Each check alerts when
+its canaries stop arriving in time, whichever part of the path broke; a canary opens no session.
+
 Each session of the daemon sees its batch alone. The history is what lets a task correlate past
 it: the task searches it for the alert's host, process, addresses and principal, and links an
 exploit signature at 14:02:01, a shell under the web server at 14:02:02, a connection of that shell
@@ -131,6 +136,10 @@ data handling the organization accepts for this material.
   host whose outbound traffic is blocked still answers it, and notifies nothing. The daemon cannot
   report its own host failing, and the units below report a daemon that fails, not one whose host
   stopped.
+- A check for each [canary](#canaries), with a URL of its own, of the same kind: on each monitored
+  host, one for Tetragon and one for the file integrity monitoring; for each host whose traffic
+  Suricata sees, one for Suricata; and one for each provider account whose audit log Wazuh reads.
+  For the audit logs, the provider's CLI on the manager's host.
 - The key of the model's provider, and the credential of each notification channel.
 
 ## Setup
@@ -322,6 +331,7 @@ when it matches one line, and a line matches when every field of it does:
 {"event_set":["PROCESS_KPROBE"],"policy_names":["metadata-connect","sensitive-writes","monitor-kernel-modules"]}
 {"event_set":["PROCESS_EXEC"],"parent_binary_regex":["^/usr/sbin/(nginx|apache2|httpd|php-fpm[0-9.]*)$"]}
 {"event_set":["PROCESS_EXEC"],"binary_regex":["^/(tmp|var/tmp|dev/shm)/","/(gcloud|gsutil|bq|aws|az|doctl|hcloud)$","/google-cloud-sdk/"]}
+{"event_set":["PROCESS_EXEC"],"binary_regex":["^/usr/local/libexec/nullrivet-canary$"]}
 ```
 
 - The second line names the programs of the host's exposed services; replace it with those the
@@ -329,6 +339,7 @@ when it matches one line, and a line matches when every field of it does:
 - The third exports programs started from world-writable directories, and the CLIs of Google Cloud,
   AWS, Azure, DigitalOcean and Hetzner. A script run by its path is reported under that path,
   `/usr/bin/gcloud` or `/usr/bin/az`, not its interpreter's.
+- The fourth exports the runs of the [canary](#canaries)'s generator.
 - Other executions, the exits and every other event are not written, which keeps the file, the
   agent's traffic and the manager's load to what the rules use.
 
@@ -372,7 +383,11 @@ and in its `<syscheck>` section:
 
 ```xml
 <directories realtime="yes">/etc/pam.d,/etc/ssh,/etc/sudoers.d,/etc/cron.d,/etc/systemd/system,/var/spool/cron,/root/.ssh</directories>
+<directories realtime="yes">/var/lib/nullrivet-canary</directories>
 ```
+
+The second line watches the directory where the [canary](#canaries)'s generator adds a file;
+create it first, with `sudo install -d -m 0700 /var/lib/nullrivet-canary`.
 
 - The agent reads Tetragon's export as it grows and follows its rotation. A line longer than about
   64 KiB is dropped, and the agent's own log says so.
@@ -500,6 +515,18 @@ where Suricata runs, as material for an investigation; nothing reads it continuo
 with `logrotate` and a SIGHUP, after which Suricata reopens its logs. Install the Emerging Threats
 Open rules with `sudo suricata-update`, which writes `/var/lib/suricata/rules/suricata.rules`, and
 run it daily.
+
+The [canary](#canaries)'s signature, in `/etc/suricata/rules/nullrivet-canary.rules`, matches the
+datagram the generator of each monitored host sends to UDP port 9 of the manager:
+
+```text
+alert udp $HOME_NET any -> any 9 (msg:"nullrivet canary"; content:"nullrivet-canary "; startswith; classtype:not-suspicious; priority:3; sid:1000001; rev:1;)
+```
+
+Add the file to `rule-files` in `suricata.yaml`, after `suricata.rules`, as
+`- /etc/suricata/rules/nullrivet-canary.rules`; `suricata-update` does not touch it. A `sid` of
+1,000,000 to 1,999,999 is for local rules: take one that none of the organization's rules use.
+`sudo suricata -T -c /etc/suricata/suricata.yaml` checks the rules before Suricata restarts.
 
 `alert.severity` is the signature's priority, 1 the highest. The Wazuh agent of each collector or
 host that runs Suricata reads the alerts and reports Suricata's state, in its `ossec.conf`:
@@ -744,6 +771,48 @@ events level 3 at most, and has no rule for Tetragon's events.
     <description>AWS: $(aws.eventName) by $(aws.userIdentity.arn).</description>
   </rule>
 </group>
+
+<group name="canary,">
+  <rule id="100180" level="4">
+    <if_sid>100100</if_sid>
+    <field name="process_exec.process.binary" type="pcre2">^/usr/local/libexec/nullrivet-canary$</field>
+    <field name="process_exec.process.arguments" type="pcre2">^tetragon \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$</field>
+    <description>Canary: Tetragon.</description>
+  </rule>
+
+  <rule id="100181" level="4">
+    <if_sid>554</if_sid>
+    <field name="file" type="pcre2">^/var/lib/nullrivet-canary/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$</field>
+    <description>Canary: file integrity monitoring.</description>
+  </rule>
+
+  <rule id="100182" level="0">
+    <if_sid>550,553</if_sid>
+    <field name="file" type="pcre2">^/var/lib/nullrivet-canary/</field>
+    <description>Canary: the previous canary of the file integrity monitoring, removed.</description>
+  </rule>
+
+  <rule id="100183" level="4">
+    <if_sid>86601</if_sid>
+    <field name="alert.signature_id">^1000001$</field>
+    <description>Canary: Suricata.</description>
+  </rule>
+
+  <rule id="100184" level="4">
+    <if_group>gcp</if_group>
+    <field name="gcp.protoPayload.methodName">^google.pubsub.v1.Publisher.UpdateTopic$</field>
+    <field name="gcp.protoPayload.resourceName" type="pcre2">^projects/[^/]+/topics/nullrivet-canary$</field>
+    <description>Canary: Google Cloud's audit log.</description>
+  </rule>
+
+  <rule id="100185" level="4">
+    <if_sid>80200</if_sid>
+    <field name="aws.source">^cloudtrail$</field>
+    <field name="aws.eventName">^PutParameter$</field>
+    <field name="aws.requestParameters.name">^/nullrivet/canary$</field>
+    <description>Canary: AWS CloudTrail.</description>
+  </rule>
+</group>
 ```
 
 - **A sensor's state.** The output of `systemctl is-active` follows the line `ossec: output:
@@ -761,6 +830,11 @@ events level 3 at most, and has no rule for Tetragon's events.
   examples, and the organization's policy: the binaries of the exposed services must match the
   export allowlist's.
 - **Suricata severity 3**, the lowest, stays at level 3 and does not reach the daemon.
+- **Canaries.** Their rules are below the shim's level 7, so that a canary is never taken for an
+  alert of the hosts, and above level 3, so that they are tried before the built-in rules they sit
+  beside. 100182 silences the removal of the file integrity monitoring's previous canary, which
+  rule 553 reports at level 7. The shim knows a canary by its rule's id, and the rule 100183 by the
+  signature's `sid`: a change to an id is made in both.
 - **Agents that disconnect.** The manager raises rule 504, "Wazuh agent disconnected", and 506,
   "Wazuh agent stopped", at level 3; the shim takes both. The manager considers an agent
   disconnected 15 minutes after its last keepalive by default (`agents_disconnection_time` in
@@ -781,7 +855,7 @@ printf '%s\n' '{"process_exec":{"process":{"exec_id":"d2ViMDE6NDI0MjQyOjQyNDI=",
 ### Shim
 
 The shim follows the alerts, keeps those that reach the daemon, writes a summary of each to the
-history, and sends each to the daemon's socket. Save the filter as
+history, and sends each to the daemon's socket, with the canaries. Save the filter as
 `~/.config/nullrivet/detect.jq`:
 
 ```jq
@@ -803,6 +877,30 @@ def sensor:
   else "wazuh" end;
 
 def tetragon: .data.process_exec // .data.process_kprobe // {};
+
+# Suricata writes its time with the offset of its host, as 2026-12-04T11:02:01.123456-0300; a
+# canary's time is in UTC.
+def utc:
+  capture("^(?<time>\\d{4}-\\d\\d-\\d\\dT[\\d:]{8})[.\\d]*(?<sign>[+-])(?<h>\\d\\d)(?<m>\\d\\d)$")
+  | (.time + "Z" | fromdateiso8601)
+    - (if .sign == "+" then 1 else -1 end) * ((.h | tonumber) * 3600 + (.m | tonumber) * 60)
+  | todate;
+
+# A canary: its sensor, the key of its check and when it was made. The rule that matched makes an
+# alert a canary, not what the alert holds; a time the shim cannot read is sent as null, for the
+# daemon to refuse and record.
+def canary:
+  if .rule.id == "100180" then
+    {sensor: "tetragon", key: .agent.name, at: (.data.process_exec.process.arguments | split(" ")[1]?)}
+  elif .rule.id == "100181" then
+    {sensor: "fim", key: .agent.name, at: (.syscheck.path | split("/") | last)}
+  elif .rule.id == "100183" then
+    {sensor: "suricata", key: .data.src_ip, at: ((.data.timestamp | utc) // null)}
+  elif .rule.id == "100184" then
+    {sensor: "gcp", key: .data.gcp.resource.labels.project_id, at: .data.gcp.timestamp}
+  elif .rule.id == "100185" then
+    {sensor: "aws", key: .data.aws.recipientAccountId, at: .data.aws.eventTime}
+  else null end;
 
 # The caller and the operation of an audit log entry, under the names of its provider's module.
 def principal: .data.gcp.protoPayload.authenticationInfo.principalEmail // .data.aws.userIdentity.arn;
@@ -890,27 +988,35 @@ def summary($sensor):
   | with_entries(select(.value != null)
       | .value |= (if type == "number" then . elif type == "string" then .[0:256] else tojson | .[0:256] end));
 
-select(.rule.level >= 7 or .rule.id == "504" or .rule.id == "506")
-# A Google Cloud request or response can hold what the call wrote, such as a startup script; the
-# method, the resource and the fields that describe the change remain.
-| del(.data.gcp.protoPayload.request, .data.gcp.protoPayload.response)
-# An AWS entry can hold an instance's user data, a session token or a key's secret: those keys are
-# removed wherever they appear in it.
-| if .data.aws != null then
-    .data.aws |= walk(if type == "object"
-      then del(.userData, .secretAccessKey, .sessionToken, .keyMaterial, .password) else . end)
-  else . end
-| sensor as $sensor
-# Both lines are built before either is written: an alert that fails in the filter writes neither,
-# and the lines stay in pairs.
-| summary($sensor) as $summary
-| ({
-    source: "detect",
-    key: key($sensor),
-    severity: (if $sensor == "health" or .rule.level >= 12 then "high" else "medium" end),
-    data: {sensor: $sensor, alert: (if $sensor == "cloud" then cloud_alert else . end)}
-  } | if .key == null then del(.key) else . end | fit(32767)) as $event
-| $summary, $event
+canary as $canary
+| if $canary != null then
+    # A canary has no line in the history, since it is not an alert of the hosts.
+    ({source: "canary.\($canary.sensor)", key: $canary.key, data: {at: $canary.at}}
+      | if .key == null then del(.key) else . end) as $event
+    | null, $event
+  else
+    select(.rule.level >= 7 or .rule.id == "504" or .rule.id == "506")
+    # A Google Cloud request or response can hold what the call wrote, such as a startup script;
+    # the method, the resource and the fields that describe the change remain.
+    | del(.data.gcp.protoPayload.request, .data.gcp.protoPayload.response)
+    # An AWS entry can hold an instance's user data, a session token or a key's secret: those keys
+    # are removed wherever they appear in it.
+    | if .data.aws != null then
+        .data.aws |= walk(if type == "object"
+          then del(.userData, .secretAccessKey, .sessionToken, .keyMaterial, .password) else . end)
+      else . end
+    | sensor as $sensor
+    # Both lines are built before either is written: an alert that fails in the filter writes
+    # neither, and the lines stay in pairs.
+    | summary($sensor) as $summary
+    | ({
+        source: "detect",
+        key: key($sensor),
+        severity: (if $sensor == "health" or .rule.level >= 12 then "high" else "medium" end),
+        data: {sensor: $sensor, alert: (if $sensor == "cloud" then cloud_alert else . end)}
+      } | if .key == null then del(.key) else . end | fit(32767)) as $event
+    | $summary, $event
+  end
 ```
 
 - **Sensor.** Each event's data is `{"sensor": ..., "alert": ...}`: `tetragon`, `suricata`,
@@ -927,6 +1033,11 @@ select(.rule.level >= 7 or .rule.id == "504" or .rule.id == "506")
   otherwise: the floor of the findings, and the signal of `alert.unconfirmed`.
 - **Size.** An event whose line would pass 32 KiB is sent with its data as text, marked and cut
   from its end, so that a batch of 128 KiB holds at least four. The whole alert remains in Wazuh.
+- **Canaries.** The alerts of the canary rules, 100180 to 100185, are sent as
+  `canary.tetragon`, `canary.fim`, `canary.suricata`, `canary.gcp` or `canary.aws`, with the time
+  the canary was made in `data.at` and, as the key, the agent's name, the address Suricata saw the
+  datagram from, the project or the account. What makes an alert a canary is the rule that matched
+  it, never its content. A canary has no line in the history, and no rule of the daemon takes it.
 
 `~/.config/nullrivet/detect-history`, mode 0700, writes the summaries and passes the events on:
 
@@ -935,7 +1046,8 @@ select(.rule.level >= 7 or .rule.id == "504" or .rule.id == "506")
 # Reads the detection filter's output, a summary line and an event line for each alert. Appends the
 # summary to the history file of the current UTC hour, in the directory given, and writes the event
 # to stdout for the daemon. The history is what the tasks search to correlate an alert with earlier
-# ones; a failure to write it is reported and does not hold the events back.
+# ones; a failure to write it is reported and does not hold the events back. A canary's summary is
+# null, and nothing is recorded for it.
 set -uo pipefail
 umask 077
 export TZ=UTC LC_ALL=C
@@ -946,6 +1058,10 @@ limit=8388608
 marker='{"history":"full: the later alerts of this hour are not recorded"}'
 
 while IFS= read -r summary && IFS= read -r event; do
+  if [[ $summary == null ]]; then
+    printf '%s\n' "$event"
+    continue
+  fi
   printf -v hour '%(%Y-%m-%dT%H)T' -1
   file=$dir/$hour.jsonl
   if [[ ! -e $file ]]; then
@@ -994,6 +1110,145 @@ alerts written in between are neither sent nor recorded in the history, and rema
 manager that runs [SIEM alert triage](siem-alert-triage.md), this shim and its rule take the place
 of `wazuh-shim` and `wazuh-triage`, which would read the same alerts again.
 
+### Canaries
+
+A canary is a harmless event that a sensor sees as it would see an attack's, made by a timer every
+few minutes. Its alert takes the alerts' path to the shim, which sends it to the daemon as a canary,
+and the daemon passes it on to a check of its own outside the host. The check alerts when its
+canaries stop arriving in time: the generator, the sensor, the agent, the manager's rules or
+module, the shim or the daemon stopped, or the path between them broke. See
+[Canaries](../DAEMON.md#canaries) for what the daemon does with them.
+
+| Canary | Made by | Through | Key |
+|---|---|---|---|
+| `canary.tetragon` | A run of the generator, on each monitored host | Tetragon's export, the host's agent, rule 100180 | The agent's name |
+| `canary.fim` | A file the generator adds | The agent's file integrity monitoring, rule 100181 | The agent's name |
+| `canary.suricata` | A datagram the generator sends to the manager | The mirroring or the host's interface, Suricata, its agent, rule 100183 | The host's address, as Suricata saw it |
+| `canary.gcp` | A label of a Pub/Sub topic, changed from the manager's host | Google Cloud's audit log, the `gcp-pubsub` module, rule 100184 | The project |
+| `canary.aws` | A parameter, changed from the manager's host | CloudTrail, its bucket, the `aws-s3` module, rule 100185 | The account |
+
+On each monitored host, `/usr/local/libexec/nullrivet-canary`, owned by root with mode 0755, with
+the manager's address in `target`:
+
+```bash
+#!/bin/bash
+# Makes one canary through each sensor of this host, each with the time it was made: a run of this
+# program with that time, which Tetragon exports; a file named after it, which the file integrity
+# monitoring reports; and a datagram that Suricata's canary signature matches, on the host or on
+# the collector of its mirrored traffic.
+set -euo pipefail
+# The run Tetragon exports: it makes nothing more.
+if [[ ${1-} == tetragon ]]; then exit 0; fi
+# The manager's address, which the host reaches through the interface whose traffic Suricata sees.
+target=10.10.2.10
+dir=/var/lib/nullrivet-canary
+at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+/usr/local/libexec/nullrivet-canary tetragon "$at"
+find "$dir" -mindepth 1 -maxdepth 1 -type f -delete
+: > "$dir/$at"
+printf 'nullrivet-canary %s' "$at" > "/dev/udp/$target/9"
+```
+
+It runs as root, from `/etc/systemd/system/nullrivet-canary.service`:
+
+```ini
+[Unit]
+Description=Canaries through the security sensors of this host
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/nullrivet-canary
+```
+
+and `/etc/systemd/system/nullrivet-canary.timer`:
+
+```ini
+[Unit]
+Description=Canaries through the security sensors of this host, every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now nullrivet-canary.timer
+```
+
+- **The time.** Tetragon's and the file integrity monitoring's canaries carry the generator's
+  clock, in the arguments and the file's name; Suricata's carries Suricata's own record of the
+  datagram. The daemon refuses a canary more than a minute ahead of its clock: the hosts' clocks are
+  kept by NTP or the like.
+- **The datagram** goes to the manager, the way the agent's traffic goes, so that it leaves through
+  the interface the host's Suricata or the mirroring watches. Nothing answers on port 9. The host's
+  egress rules must let it out.
+- **The file** replaces the previous one, whose removal rule 100182 silences: the directory holds
+  one file.
+
+For the audit logs, a timer on the manager's host changes one resource in each provider account,
+with an identity that may change nothing else. In Google Cloud, a topic and a service account
+allowed to edit it alone:
+
+```sh
+project=example-prod
+gcloud pubsub topics create nullrivet-canary --project="$project"
+gcloud iam service-accounts create nullrivet-canary --project="$project"
+gcloud pubsub topics add-iam-policy-binding nullrivet-canary --project="$project" \
+  --member="serviceAccount:nullrivet-canary@$project.iam.gserviceaccount.com" --role=roles/pubsub.editor
+gcloud iam service-accounts keys create gcp-canary.json \
+  --iam-account="nullrivet-canary@$project.iam.gserviceaccount.com"
+sudo install -d -m 0700 /etc/nullrivet
+sudo install -m 0600 gcp-canary.json /etc/nullrivet/gcp-canary.json && rm gcp-canary.json
+```
+
+In AWS, a parameter and a user allowed to write it alone; when the manager runs on EC2, its instance
+role can hold the policy instead of the user:
+
+```sh
+aws ssm put-parameter --region us-east-1 --name /nullrivet/canary --type String --value created
+aws iam create-user --user-name nullrivet-canary
+aws iam put-user-policy --user-name nullrivet-canary --policy-name nullrivet-canary --policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ssm:PutParameter","Resource":"arn:aws:ssm:us-east-1:123456789012:parameter/nullrivet/canary"}]}'
+aws iam create-access-key --user-name nullrivet-canary
+```
+
+Its key goes in `/etc/nullrivet/aws-canary.credentials`, owned by root with mode 0600, under
+`[default]`. Rules 100170 and 100171 report the calls that set these identities up, as they
+report anyone's.
+`/usr/local/libexec/nullrivet-cloud-canary`, owned by root with mode 0755:
+
+```bash
+#!/bin/bash
+# Makes one canary through each provider's audit log: a label of a Pub/Sub topic in Google Cloud and
+# a parameter in AWS, each changed by an identity that may change nothing else. Each is made whether
+# or not the other failed, so that one provider's failure does not silence the other's check.
+set -uo pipefail
+stamp=$(date -u +%Y%m%dt%H%M%Sz)
+status=0
+CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/etc/nullrivet/gcp-canary.json \
+  gcloud pubsub topics update nullrivet-canary --project=example-prod \
+  --update-labels="canary=$stamp" --quiet || status=1
+AWS_SHARED_CREDENTIALS_FILE=/etc/nullrivet/aws-canary.credentials \
+  aws ssm put-parameter --region us-east-1 --name /nullrivet/canary --overwrite --value "$stamp" \
+  > /dev/null || status=1
+exit "$status"
+```
+
+It runs from `nullrivet-cloud-canary.service` and `nullrivet-cloud-canary.timer`, written as the
+hosts' two units with this program and `OnUnitActiveSec=15min`. A cloud canary's time is that of its
+audit log entry, which the provider writes when the call is made.
+
+Each check expects a post at its timer's interval, with a grace that covers its path's delay: every
+5 minutes with a grace of 10 for a host's canaries; every 15 minutes with a grace of 15 for Google
+Cloud's; every 15 minutes with a grace of 30 for AWS's, since CloudTrail delivers its files about
+5 minutes after a call on average, without a guarantee, and the module reads the bucket every 5
+minutes.
+
 ### Daemon configuration
 
 `~/.config/nullrivet/daemon.json`, mode 0600:
@@ -1032,7 +1287,20 @@ of `wazuh-shim` and `wazuh-triage`, which would read the same alerts again.
       }
     ]
   },
-  "heartbeat": { "urlEnv": "NULLRIVET_HEARTBEAT_URL" }
+  "heartbeat": { "urlEnv": "NULLRIVET_HEARTBEAT_URL" },
+  "canaries": [
+    { "source": "canary.tetragon", "key": "web01", "urlEnv": "NULLRIVET_CANARY_TETRAGON_WEB01_URL" },
+    { "source": "canary.fim", "key": "web01", "urlEnv": "NULLRIVET_CANARY_FIM_WEB01_URL" },
+    { "source": "canary.suricata", "key": "10.10.0.5", "urlEnv": "NULLRIVET_CANARY_SURICATA_WEB01_URL" },
+    { "source": "canary.tetragon", "key": "api01", "urlEnv": "NULLRIVET_CANARY_TETRAGON_API01_URL" },
+    { "source": "canary.fim", "key": "api01", "urlEnv": "NULLRIVET_CANARY_FIM_API01_URL" },
+    { "source": "canary.suricata", "key": "172.31.8.20", "urlEnv": "NULLRIVET_CANARY_SURICATA_API01_URL" },
+    { "source": "canary.tetragon", "key": "shop01", "urlEnv": "NULLRIVET_CANARY_TETRAGON_SHOP01_URL" },
+    { "source": "canary.fim", "key": "shop01", "urlEnv": "NULLRIVET_CANARY_FIM_SHOP01_URL" },
+    { "source": "canary.suricata", "key": "203.0.113.40", "urlEnv": "NULLRIVET_CANARY_SURICATA_SHOP01_URL" },
+    { "source": "canary.gcp", "key": "example-prod", "urlEnv": "NULLRIVET_CANARY_GCP_URL", "maxAgeSeconds": 900 },
+    { "source": "canary.aws", "key": "123456789012", "urlEnv": "NULLRIVET_CANARY_AWS_URL", "maxAgeSeconds": 1800 }
+  ]
 }
 ```
 
@@ -1058,6 +1326,9 @@ of `wazuh-shim` and `wazuh-triage`, which would read the same alerts again.
 - **Heartbeat.** A beat a minute to the second check, withheld while the channel's last
   notification failed or the budget holds sessions back. It tells a daemon that hangs, which the
   timer's signal does not.
+- **Canaries.** One check for each sensor of each host, and for each provider account. A host's
+  canary older than 10 minutes when it reaches the daemon renews nothing; Google Cloud's may be 15
+  minutes old, and AWS's 30, as their logs take longer to arrive.
 
 `~/.config/nullrivet/daemon.env`, mode 0600, holds the credentials, the second check's URL among
 them:
@@ -1066,6 +1337,8 @@ them:
 ANTHROPIC_API_KEY=...
 NTFY_TOKEN=...
 NULLRIVET_HEARTBEAT_URL=https://...
+NULLRIVET_CANARY_TETRAGON_WEB01_URL=https://...
+# ...one variable for each canary's check
 ```
 
 ## Run
@@ -1098,6 +1371,19 @@ install -m 0644 docs/systemd/nullrivet-heartbeat@.service docs/systemd/nullrivet
 systemctl daemon-reload
 systemctl enable --now nullrivet-heartbeat@secops.timer
 ```
+
+The canaries are checked first: `sudo systemctl start nullrivet-canary` on a monitored host makes
+its three at once, and each of its checks receives a post within a minute or so;
+`sudo systemctl start nullrivet-cloud-canary` on the manager's host does the same for the audit
+logs, within their delay. A check that receives nothing is explained by the records:
+
+```sh
+jq -c 'select(.type | startswith("canary.")), (select(.type == "stats") | .canaries)' \
+  ~/.local/state/nullrivet/records.jsonl | tail -n 5
+```
+
+`canary.refused` says why a canary renewed nothing, such as a clock ahead of the daemon's, and the
+`stats` record counts as `unknown` the canaries of a key the configuration does not name.
 
 Each sensor's path is then checked with an activity of its own, on each monitored host:
 
@@ -1172,7 +1458,10 @@ The detection runs continuously. It is in place when:
   grace, and the signals came back after `systemctl --user start nullrivet-daemon`;
 - each activity of [Run](#run) produced its alert in Wazuh, a line in the history and a session
   record, and the cron file's two alerts were linked in one finding;
-- stopping Tetragon produced a `high` notification;
+- stopping Tetragon produced a `high` notification, and that host's Tetragon canary check alerted
+  past its grace while its other checks stayed green;
+- every canary's check receives its posts, and a day later the `stats` records count no canary
+  `refused` or `unknown`;
 - a day of real alerts shows no `session.failed` that repeats, no history marked full, and
   `events.dropped` with nothing dropped for lack of room.
 
@@ -1196,6 +1485,10 @@ The detection runs continuously. It is in place when:
   why, or the rules' levels let more through than the budget covers.
 - **No notification at all for a day** in an environment that normally has some, or the external
   check failing: the pipeline itself is in question, from the manager's host.
+- **A canary's check alerting:** that sensor's path, on that host or account, is broken or late.
+  `systemctl status nullrivet-canary` on the host says whether the canary was made, the canary
+  rules' alerts in Wazuh whether it reached the manager, and `canary.refused` whether it arrived
+  late. Until its cause is known, it is treated as a health alert is.
 
 ## Limitations
 
@@ -1246,6 +1539,12 @@ The detection runs continuously. It is in place when:
 - **Volume.** A sensor that alerts on routine activity, such as a deployment that writes under
   `/etc/systemd/system`, spends the budget; the rules and `notes.txt` are adjusted until a normal
   day fits it.
+- **Canaries** tell that one event of each sensor's path arrived in time, not that every event
+  does: the allowlist, the policies, a rule's level or the shim's selection can drop real events
+  and still let the canaries through. Root on a host can keep its canaries going while it blinds a
+  sensor to everything else. The Suricata canary crosses the path to the manager only. A canary
+  opens no session: the model's path is told by the failures of the sessions, and a periodic rule
+  makes some when no alert does; see [Canaries](../DAEMON.md#canaries).
 - **Events dropped on the way.** A Tetragon line longer than about 64 KiB is dropped by the Wazuh
   agent; an alert past the shim's 32 KiB reaches the task cut.
 
