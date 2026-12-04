@@ -7,7 +7,7 @@ import { Steps } from '@astrojs/starlight/components';
 
 A SIEM records more alerts than an operator can read, and some of them need a reading: an attack in
 progress, a likely compromise, a control that failed, or routine activity. The
-[daemon](/nullrivet/automation/daemon/) receives the alerts the operator selects, starts a task for
+[daemon](/automation/daemon/) receives the alerts the operator selects, starts a task for
 each batch, and routes the findings to the operator's channels. The SIEM detects and the task
 interprets. The task does not reach the hosts, block addresses or change the SIEM; containment is
 the operator's decision.
@@ -172,7 +172,7 @@ Outside this use case:
   identifier the history does not hold is missed. The history holds summaries, for 7 days, of the
   alerts that reached the shim.
 - The task cannot check an alert against the host. An
-  [MCP server](/nullrivet/automation/mcp-servers/) with read tools, opted in to `inspect`, can give
+  [MCP server](/automation/mcp-servers/) with read tools, opted in to `inspect`, can give
   it queries to the SIEM.
 - Alerts written while the shim is down are not sent. They remain in the SIEM.
 
@@ -184,5 +184,5 @@ and its unit, the full configuration, and a test alert that shows the whole path
 [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md)
 gives the Tetragon policies, the Suricata configuration, the provider's audit log for Google Cloud
 and AWS, the Wazuh rules, the shim with its history, and an activity to run for each sensor.
-[Events](/nullrivet/automation/events/) and [Notifications](/nullrivet/automation/notifications/)
+[Events](/automation/events/) and [Notifications](/automation/notifications/)
 describe the event format, the channels and the routes.

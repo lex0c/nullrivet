@@ -16,7 +16,7 @@ import { Aside, Steps } from '@astrojs/starlight/components';
    ```
 
    Any other family works the same way: `ANTHROPIC_API_KEY` for `anthropic/*`, `OPENAI_API_KEY`
-   for `openai/*`, and so on. See [Models and providers](/nullrivet/using/models-and-providers/).
+   for `openai/*`, and so on. See [Models and providers](/using/models-and-providers/).
 
 2. **Start an interactive session** in the directory you want to work on:
 
@@ -27,7 +27,7 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 
    Type a prompt and press `Enter`. The conversation continues between prompts until `/clear` or
    exit. `/help` lists the commands and keys. See
-   [Interactive mode](/nullrivet/using/interactive-mode/).
+   [Interactive mode](/using/interactive-mode/).
 
 3. **Ask without letting the agent change anything.** In `readonly` mode the agent is offered only
    the read tools, and the others are refused even if the model calls them:
@@ -44,7 +44,7 @@ import { Aside, Steps } from '@astrojs/starlight/components';
    ```
 
    With a prompt on the command line, nullrivet runs one task, prints the answer and exits. See
-   [One-shot tasks](/nullrivet/using/one-shot-tasks/).
+   [One-shot tasks](/using/one-shot-tasks/).
 
 5. **Pipe data in.** Text on stdin is attached to the prompt as data:
 
@@ -63,6 +63,6 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 
 ## Next steps
 
-- [Tools](/nullrivet/using/tools/): what the agent can do in each mode.
-- [CLI reference](/nullrivet/using/cli-reference/): every option, environment variable and exit
+- [Tools](/using/tools/): what the agent can do in each mode.
+- [CLI reference](/using/cli-reference/): every option, environment variable and exit
   code.

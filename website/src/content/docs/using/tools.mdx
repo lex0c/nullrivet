@@ -24,7 +24,7 @@ the execution mode decides which effects are offered.
 
 Building, testing and git operations that change state go through `bash`. Two tools are offered
 only in one setting: `delegate` in the interactive session, and `report_finding`, which records a
-finding, in [tasks without a user](/nullrivet/using/one-shot-tasks/#tasks-without-a-user).
+finding, in [tasks without a user](/using/one-shot-tasks/#tasks-without-a-user).
 
 ## Execution modes
 
@@ -89,7 +89,7 @@ nullrivet --mcp servers.json "Summarize the issues labelled crash"
 The effect is your classification, not a property of the server: only `read` tools are offered in
 `readonly` and to subagents, but every argument reaches the server whatever the tool does with it.
 The servers are reached from nullrivet's own process, outside any sandbox. See
-[MCP servers](/nullrivet/automation/mcp-servers/).
+[MCP servers](/automation/mcp-servers/).
 
 Each tool's parameters, limits and safety measures:
 [TOOLS.md](https://github.com/lex0c/nullrivet/blob/main/docs/TOOLS.md).

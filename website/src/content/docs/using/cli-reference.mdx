@@ -11,7 +11,7 @@ nullrivet --daemon <config.json> [--check | --test-notifications]
 With a prompt, nullrivet runs the task and exits. Without one, in a terminal and without `--json`,
 it starts an interactive session. Text piped on stdin is appended to the prompt, or is the prompt
 when none is given. `--daemon` runs unattended tasks for the events it reads on stdin or on a
-socket, and for rules that run at an interval; see [Daemon](/nullrivet/automation/daemon/).
+socket, and for rules that run at an interval; see [Daemon](/automation/daemon/).
 
 Options take precedence over environment variables, which take precedence over the defaults.
 
@@ -36,7 +36,7 @@ Options take precedence over environment variables, which take precedence over t
 
 ## Sandbox
 
-Linux only. See [Installation](/nullrivet/getting-started/installation/#sandbox-requirements) for
+Linux only. See [Installation](/getting-started/installation/#sandbox-requirements) for
 the requirements.
 
 | Option | Description |
@@ -114,7 +114,7 @@ Local addresses are not excluded on their own: with `HTTP_PROXY` or `ALL_PROXY` 
 server is reached through the proxy unless `NO_PROXY` lists its host. Commands the agent runs
 without a sandbox inherit these variables; the `inspect` and `workspace` sandboxes give commands no
 host environment. For a proxy that inspects TLS, add its CA with
-`NODE_EXTRA_CA_CERTS=/path/to/ca.pem`. [Proxies](/nullrivet/security/proxies/) describes every
+`NODE_EXTRA_CA_CERTS=/path/to/ca.pem`. [Proxies](/security/proxies/) describes every
 connection the proxy carries, and the proxy of host names of the `security` sandbox.
 
 ## Exit codes

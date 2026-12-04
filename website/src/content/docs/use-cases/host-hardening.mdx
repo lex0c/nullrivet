@@ -72,7 +72,7 @@ nullrivet --json --unattended defensive --no-agents \
   no change should be applied, an account other than root with UID 0, an entry in
   `/etc/ld.so.preload`, a binary of openssh-server, `sudo` or PAM that differs from its package, or
   a listening process run from `/tmp`, `/var/tmp` or `/dev/shm`. Such a host goes to
-  [Incident response](/nullrivet/use-cases/incident-response/).
+  [Incident response](/use-cases/incident-response/).
 </Aside>
 
 ## Applying the changes
@@ -91,7 +91,7 @@ privilege on the hosts.
 
 On a host the operator watches during the whole application, such as a single server without
 configuration management, the agent can also apply the accepted changes itself, in an interactive
-session on the host. The [execution mode](/nullrivet/security/execution-modes/) is the gate: in
+session on the host. The [execution mode](/security/execution-modes/) is the gate: in
 `readonly` the runtime offers the model only the read tools and refuses any other call, and the
 operator decides when the agent may change the system by switching to `auto`.
 
@@ -197,7 +197,7 @@ of the procedure.
 Outside this use case:
 
 - **A point in time.** The assessment describes the host when the collector ran.
-  [Host monitoring](/nullrivet/use-cases/host-monitoring/) reports what changes afterwards.
+  [Host monitoring](/use-cases/host-monitoring/) reports what changes afterwards.
 - **Configuration, not behaviour.** The task reads the rules and does not test them. A port the
   firewall should close is confirmed closed by an authorized scan from outside the host.
 - **The baseline is the policy.** What it does not name is found only as a weakness outside the
@@ -277,7 +277,7 @@ Limits:
 - **Controls are read, not tested.** The firewall's rules show what should be refused; an authorized
   scan from outside the host confirms it.
 - **The host's own account.** The package database and the processes are what the host reports. A
-  host suspected of compromise goes to [Incident response](/nullrivet/use-cases/incident-response/).
+  host suspected of compromise goes to [Incident response](/use-cases/incident-response/).
 
 ## Where to read more
 

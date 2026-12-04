@@ -13,7 +13,7 @@ less likely.
 <Aside type="caution" title="Without a sandbox, the tools have your privileges">
   In the default setting, `bash` reaches whatever you can reach, and the file tools read and write
   any path your user can. The working directory is a starting point, not a boundary. For untrusted
-  repositories, samples or targets, use a [sandbox profile](/nullrivet/security/sandbox-profiles/).
+  repositories, samples or targets, use a [sandbox profile](/security/sandbox-profiles/).
 </Aside>
 
 ## Data and instructions
@@ -48,7 +48,7 @@ can do is bounded by the checks below.
 ## What the code enforces
 
 - **The execution mode** is checked by the tool broker before every call. See
-  [Execution modes](/nullrivet/security/execution-modes/).
+  [Execution modes](/security/execution-modes/).
 - **The tools are fixed** when the session starts: the model cannot add one, and a call to any
   other name is refused.
 - **Commands run without the agent's credentials.** The provider keys, the credentials of MCP
@@ -87,7 +87,7 @@ model, decides what they reach.
 - **Running without a sandbox.** The tools act with your privileges, as stated above.
 - **A kernel exploit without `--vm`.** Bubblewrap shares the host's kernel, in every profile;
   samples and tools of unknown origin belong in the
-  [virtual machine](/nullrivet/security/virtual-machine/), which only the `security` profile
+  [virtual machine](/security/virtual-machine/), which only the `security` profile
   offers.
 - **What goes to the model provider.** The conversation, tool results included, is sent to the
   provider, which keeps it under its own policies.

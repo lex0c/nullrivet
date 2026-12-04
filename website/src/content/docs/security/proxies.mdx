@@ -186,15 +186,15 @@ starts without your environment, and connects to the targets directly.
 - **At start,** and with `/scope`, the session lists the names authorized through the proxy, their
   ports and the addresses they last resolved to, apart from what is reached directly. A preflight
   shows them before the window opens.
-- **In the [evidence log](/nullrivet/security/evidence-log/),** `proxy.authorized` records each
+- **In the [evidence log](/security/evidence-log/),** `proxy.authorized` records each
   connection the proxy allowed, with the name, the port and the address, and `proxy.refused` each
   refusal, with its reason. Past 20 refusals in a second, the rest are counted in
   `proxy.refused.omitted`.
 
 ## Where to read more
 
-[Network isolation](/nullrivet/security/network-isolation/) describes what each sandbox's commands
-reach, and [Engagement scope](/nullrivet/security/engagement-scope/) the engagement file.
+[Network isolation](/security/network-isolation/) describes what each sandbox's commands
+reach, and [Engagement scope](/security/engagement-scope/) the engagement file.
 [README.md](https://github.com/lex0c/nullrivet/blob/main/README.md#proxy) describes the variables,
 [MCP.md](https://github.com/lex0c/nullrivet/blob/main/docs/MCP.md#transports) and
 [DAEMON.md](https://github.com/lex0c/nullrivet/blob/main/docs/DAEMON.md) the rules for servers and

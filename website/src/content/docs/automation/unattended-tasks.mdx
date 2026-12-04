@@ -6,12 +6,12 @@ description: Run a task that nobody watches, with a preset that fixes its execut
 import { Aside } from '@astrojs/starlight/components';
 
 `--unattended <preset>` runs a one-shot task that nobody watches: started by a script, a timer, the
-[daemon](/nullrivet/automation/daemon/) or another program. Nobody can answer a question or confirm
+[daemon](/automation/daemon/) or another program. Nobody can answer a question or confirm
 an action, so the preset fixes what the task may do, and the task records what it found as
 structured findings.
 
 Unattended tasks run on Linux only, since every preset runs in a sandbox; see
-[Installation](/nullrivet/getting-started/installation/#sandbox-requirements).
+[Installation](/getting-started/installation/#sandbox-requirements).
 
 ## Presets
 
@@ -22,8 +22,8 @@ Unattended tasks run on Linux only, since every preset runs in a sandbox; see
 | `offensive` | `auto` | `security` | Validate findings against the engagement's targets only, by methods that do not harm them. |
 
 The mode and the sandbox are enforced by the runtime; see
-[Execution modes](/nullrivet/security/execution-modes/) and
-[Sandbox profiles](/nullrivet/security/sandbox-profiles/). The conduct is stated in the system
+[Execution modes](/security/execution-modes/) and
+[Sandbox profiles](/security/sandbox-profiles/). The conduct is stated in the system
 prompt, together with the fact that nobody can answer: it is asked of the model, not enforced.
 
 ```bash
@@ -38,12 +38,12 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
 - **No way around it.** `--permission`, `--sandbox`, `NULLRIVET_PERMISSION` and `NULLRIVET_SANDBOX`
   naming another mode or profile are refused, not overridden, and so are `--apply` and
   `--session`.
-- **`offensive` needs a window.** Its [engagement file](/nullrivet/security/engagement-scope/) must
+- **`offensive` needs a window.** Its [engagement file](/security/engagement-scope/) must
   have a `window`: a task nobody watches is authorized only within one. MCP servers are refused, as
   in every `security` session.
 - **MCP in `monitor` and `defensive`** follows the rules of the `inspect` sandbox: only HTTP servers
   opted in to `inspect`, and only their `read` tools. A task makes at most 50 MCP calls unless
-  `--max-mcp-calls` says otherwise. See [MCP servers](/nullrivet/automation/mcp-servers/).
+  `--max-mcp-calls` says otherwise. See [MCP servers](/automation/mcp-servers/).
 
 ## The task and its material
 
@@ -123,4 +123,4 @@ nullrivet --json --unattended monitor "Classify the alerts in the input" < alert
 ## Where to read more
 
 [README](https://github.com/lex0c/nullrivet/blob/main/README.md#unattended-tasks) describes the
-options, and the [use cases](/nullrivet/use-cases/alert-triage/) show unattended tasks in context.
+options, and the [use cases](/use-cases/alert-triage/) show unattended tasks in context.

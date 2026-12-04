@@ -15,7 +15,7 @@ process** itself, outside any sandbox, calls the model provider and the MCP serv
 ## Without a sandbox
 
 Commands use your network and reach any destination you can. The proxy variables of your
-environment apply to them as to nullrivet; see [Proxies](/nullrivet/security/proxies/).
+environment apply to them as to nullrivet; see [Proxies](/security/proxies/).
 
 ## inspect and workspace
 
@@ -33,7 +33,7 @@ session.
 ## security
 
 The commands reach only the destinations of the
-[engagement file](/nullrivet/security/engagement-scope/), within its window when the file sets one.
+[engagement file](/security/engagement-scope/), within its window when the file sets one.
 
 - **The ruleset** is installed in the kernel, in the sandbox's network namespace, before the worker
   starts. It drops everything by default, matches every packet, not only the first of a connection,
@@ -52,7 +52,7 @@ The commands reach only the destinations of the
   connection, a proxy on the host checks that the `CONNECT` request and the TLS handshake, or the
   plain HTTP request, name it, and that the name still resolves to public addresses that the scope
   does not authorize directly. The proxy cannot see the requests inside TLS. See
-  [Proxies](/nullrivet/security/proxies/#the-host-name-proxy).
+  [Proxies](/security/proxies/#the-host-name-proxy).
 - **The way out** is passt's `pasta`, which carries the namespace's connections to the host network
   once the rules are in place, and forwards nothing in.
 
@@ -63,7 +63,7 @@ engagement limits what the sandbox reaches, not what a server would do.
   The ruleset matches addresses. A name that resolves to a shared address, such as a CDN's,
   authorizes every site served from that address; the session shows at start the addresses each
   name authorized. When the distinction matters, mark the name `"via": "proxy"`; see
-  [Proxies](/nullrivet/security/proxies/#the-host-name-proxy).
+  [Proxies](/security/proxies/#the-host-name-proxy).
 </Aside>
 
 ## What the network does not offer

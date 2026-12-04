@@ -46,11 +46,11 @@ authorization. A window that has already ended, as this one has, stops the sessi
 | `scope.deny` | Networks never reached. A denial wins over any `allow`. |
 | `window` | Optional. `from` and `until`, with their offset. Outside the window, nothing leaves the sandbox. Without it, the scope holds for as long as the session runs. |
 | `rate` | Optional. `newConnectionsPerSecond`, per destination address. Without it, new connections are not limited. |
-| `evidence` | `dir`, the directory of the [evidence log](/nullrivet/security/evidence-log/), relative to the engagement file. Without it, no log is kept. |
+| `evidence` | `dir`, the directory of the [evidence log](/security/evidence-log/), relative to the engagement file. Without it, no log is kept. |
 
 A file without `allow` entries leaves the sandbox without network. A host entry can add
 `"via": "proxy"`, so that the name is reached through the proxy alone; see
-[Proxies](/nullrivet/security/proxies/#the-host-name-proxy).
+[Proxies](/security/proxies/#the-host-name-proxy).
 
 ## Validation
 

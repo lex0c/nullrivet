@@ -60,7 +60,7 @@ nullrivet --json --permission readonly "List the TODOs in src" \
 
 Configuration errors found before the task starts, such as an unknown model or missing
 credentials, are also reported as an `error` event. See
-[Events and output](/nullrivet/automation/events/) for every event and the exit codes.
+[Events and output](/automation/events/) for every event and the exit codes.
 
 ## Limits
 
@@ -126,12 +126,12 @@ nullrivet --sandbox workspace --apply "Rename the config loader and update its c
 
 A file you changed on the host during the task is left as you made it and reported, with exit
 code 4. The sandbox runs on Linux only; see
-[Installation](/nullrivet/getting-started/installation/#sandbox-requirements).
+[Installation](/getting-started/installation/#sandbox-requirements).
 
 ## Tasks without a user
 
 `--unattended monitor`, `defensive` or `offensive` runs a task that nobody watches, with the mode
 and sandbox of the preset, and records its findings. The daemon, `nullrivet --daemon`, starts such
 tasks for events and on intervals. Both run on Linux only, where their sandboxes do. See
-[Unattended tasks](/nullrivet/automation/unattended-tasks/) and
-[Daemon](/nullrivet/automation/daemon/).
+[Unattended tasks](/automation/unattended-tasks/) and
+[Daemon](/automation/daemon/).

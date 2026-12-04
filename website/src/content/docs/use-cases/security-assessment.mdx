@@ -8,9 +8,9 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 These runbooks cover authorized work on targets their owner has made available: a deliberately
 vulnerable web application in a laboratory, the services of several authorized laboratory hosts,
 and a retest of findings the owner reports as fixed. A written authorization comes first, and the
-[engagement file](/nullrivet/security/engagement-scope/) written from it is the boundary: the
+[engagement file](/security/engagement-scope/) written from it is the boundary: the
 `security` sandbox holds the commands to its scope, window and rate, and the
-[evidence log](/nullrivet/security/evidence-log/), when the engagement names an evidence directory,
+[evidence log](/security/evidence-log/), when the engagement names an evidence directory,
 records what ran. What a command does to a target
 in scope is the model's conduct, which the preset asks for and does not enforce. Stopping a run,
 isolating the laboratory and acting on a finding are the operator's.
@@ -24,7 +24,7 @@ isolating the laboratory and acting on a finding are the operator's.
 
 **Platform.** Linux with Bubblewrap 0.10 or later, nftables, passt and the user's systemd manager.
 `--vm` also needs Linux x86-64, KVM for a user who is not root, and QEMU; see
-[Virtual machine](/nullrivet/security/virtual-machine/). The assessment tools are installed under
+[Virtual machine](/security/virtual-machine/). The assessment tools are installed under
 `/usr`, which the sandbox shows.
 
 ## How it works
@@ -108,7 +108,7 @@ answered, and is kept or deleted as the authorization says.
 
 - **The evidence log.** The `evidence` event with `state` `closed` gives the log's path and final
   hash. Record the hash in the ticket, apart from this machine, and check the log against it; see
-  [Verifying a log](/nullrivet/security/evidence-log/#verifying-a-log). For a retest, the first entry
+  [Verifying a log](/security/evidence-log/#verifying-a-log). For a retest, the first entry
   of the preflight's log and of the run's, `session.started`, should show the same engagement hash
   and the same addresses for each name reached directly.
 - **The findings.** Each `report_finding` call holds a title, a severity from `info` to `critical`, a
@@ -137,7 +137,7 @@ What the runtime enforces:
   kernel, and the evidence log, when there is one, holds the command that tried it.
 - **The window.** Optional in a session you run, required by `--unattended offensive`. Outside it the
   kernel refuses every packet that leaves the sandbox; at its end the network closes for good and the running commands stop.
-  See [The window](/nullrivet/security/engagement-scope/#the-window).
+  See [The window](/security/engagement-scope/#the-window).
 - **The rest of the file and the run.** The rate of new connections per destination address, when
   set; the file's bytes, with `--engagement-sha256`; no MCP servers; with `--vm`, a guest kernel
   between the tools and the host's; and, when the engagement names an evidence directory, the
@@ -151,7 +151,7 @@ their side effects.
 
 Outside nullrivet: the authorization, the isolation of the laboratory, the monitoring of the
 targets, and the means to stop the work. Raw packets are not available; see
-[Network isolation](/nullrivet/security/network-isolation/#what-the-network-does-not-offer). A daemon
+[Network isolation](/security/network-isolation/#what-the-network-does-not-offer). A daemon
 rule with the `offensive` preset requires `"environment": "lab"`, a declaration the runtime cannot
 check, and starts no task outside its engagement's window.
 
