@@ -8,6 +8,9 @@ export interface HeadTailOptions {
   maxBytes: number;
   headLines: number;
   tailLines: number;
+  // When the text holds only the start and the end of a larger input, as a bounded capture keeps
+  // them: the size of that input, which the elision marker states in place of the text's.
+  whole?: { bytes: number; lines: number };
 }
 
 export interface TextSummary {
@@ -61,7 +64,12 @@ export const formatBytes = (n: number): string => {
 };
 
 // Keeps the first and last `maxBytes / 2` bytes, cut on UTF-8 boundaries.
-const byteWindow = (text: string, originalBytes: number, maxBytes: number): TextSummary => {
+const byteWindow = (
+  text: string,
+  originalBytes: number,
+  maxBytes: number,
+  wholeBytes: number = originalBytes,
+): TextSummary => {
   const buf = Buffer.from(text, 'utf8');
   const halfBudget = Math.floor(maxBytes / 2);
   const headEnd = utf8BoundaryAtOrBefore(buf, halfBudget);
@@ -73,8 +81,9 @@ const byteWindow = (text: string, originalBytes: number, maxBytes: number): Text
   }
   const head = buf.subarray(0, headEnd).toString('utf8');
   const tail = buf.subarray(tailStart).toString('utf8');
+  const keptBytes = headEnd + (buf.length - tailStart);
   return {
-    text: `${head}\n[... ${formatBytes(tailStart - headEnd)} dropped ...]\n${tail}`,
+    text: `${head}\n[... ${formatBytes(wholeBytes - keptBytes)} dropped ...]\n${tail}`,
     reduced: true,
     originalBytes,
   };
@@ -94,13 +103,14 @@ export const headTailSummary = (text: string, opts: HeadTailOptions): TextSummar
     const tail = lines.slice(lines.length - opts.tailLines).join('\n');
     const keptBytes = Buffer.byteLength(head, 'utf8') + Buffer.byteLength(tail, 'utf8');
     if (keptBytes <= opts.maxBytes) {
-      const elidedLines = lines.length - opts.headLines - opts.tailLines;
+      const elidedLines = (opts.whole?.lines ?? lines.length) - opts.headLines - opts.tailLines;
+      const droppedBytes = (opts.whole?.bytes ?? originalBytes) - keptBytes;
       return {
-        text: `${head}\n[... ${elidedLines} lines elided (${formatBytes(originalBytes - keptBytes)} dropped) ...]\n${tail}`,
+        text: `${head}\n[... ${elidedLines} lines elided (${formatBytes(droppedBytes)} dropped) ...]\n${tail}`,
         reduced: true,
         originalBytes,
       };
     }
   }
-  return byteWindow(text, originalBytes, opts.maxBytes);
+  return byteWindow(text, originalBytes, opts.maxBytes, opts.whole?.bytes);
 };

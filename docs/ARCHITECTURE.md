@@ -32,7 +32,8 @@ file.
 src/
   main.ts                  process entry: the CLI, the daemon, or the sandbox worker when started as one
   cli/
-    host-main.ts           the CLI process: signals, stdin, exit code
+    host-main.ts           the CLI process: signals, stdout failures, exit code
+    stdin.ts               piped input read in bounded memory, with the size of the whole input
     args.ts                flags, environment variables, defaults
     run.ts                 resolve the model, create the agent, run one task or the session
     repl.ts                interactive session controller

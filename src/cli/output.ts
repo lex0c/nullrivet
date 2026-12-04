@@ -21,6 +21,7 @@ export type NoticeCode =
   | 'sandbox.start'
   | 'mcp.config'
   | 'mcp.start'
+  | 'stdin'
   | 'aborted'
   | SecurityNoticeCode;
 

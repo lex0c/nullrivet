@@ -86,7 +86,7 @@ out the hash of each copy again against its record.
 |---|---|
 | `0` | The log is complete and consistent. |
 | `4` | Consistent but incomplete: a line cut short, no end, operations without an outcome, or outputs not saved whole. |
-| `1` | Corrupted, or its final hash is not the one expected; the first entry that fails is named. |
+| `1` | Corrupted, or its final hash is not the one expected; the first entry that fails is named. Also a complete log whose verdict could not be written to stdout, which an error on stderr says. |
 
 Without `--expected-hash`, the result says that only the consistency was checked.
 

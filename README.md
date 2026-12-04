@@ -130,7 +130,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--context-window <n>` | Override the context window of the model chosen at start, in tokens. A model switched to with `/model` keeps its own. |
 | `--max-output <n>` | Override the output token limit of the model chosen at start. A model switched to with `/model` keeps its own. |
 | `--list-models` | List the models of the built-in catalog and exit. See [Models](#models). |
-| `--verify-evidence <file>` | Check an evidence log of `--sandbox security` and the copies beside it, print its final hash, and exit: 0 when complete, 4 when consistent but incomplete, 1 when corrupted. |
+| `--verify-evidence <file>` | Check an evidence log of `--sandbox security` and the copies beside it, print its final hash, and exit: 0 when complete, 4 when consistent but incomplete, 1 when corrupted or when a complete log's verdict cannot be written to stdout. |
 | `--expected-hash <sha256>` | With `--verify-evidence`: the final hash kept apart from the log, which the log's must be. |
 | `-h, --help` | Show help. |
 | `-v, --version` | Show the version. |
@@ -186,7 +186,7 @@ the Bun runtime reads when nullrivet starts:
 | Code | Meaning |
 |---|---|
 | `0` | The task finished. |
-| `1` | The task failed, or could not start (provider error, unrecoverable stream error, a sandbox or an MCP server that did not start). |
+| `1` | The task failed, or could not start (provider error, unrecoverable stream error, a sandbox or an MCP server that did not start, stdin that could not be read), or its output could not be written to stdout. |
 | `2` | Invalid usage or configuration (bad flag, unknown model, missing credentials). |
 | `3` | A limit was reached: step limit, time limit, token limit, output limit, or the conversation no longer fits the context window. |
 | `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied (a conflict with a change made on the host during the task, a refusal, or changes that could not be read); the project holds those reported as applied. |
@@ -359,7 +359,8 @@ time window, and an evidence directory. `dir` is relative to the file.
 
 Run a task against it, or open a session; `/scope refresh` resolves the names again, and the end of
 the session prints the evidence log's final hash. `--verify-evidence` checks a log afterwards,
-exit 0 when it is complete, 4 when consistent but incomplete, 1 when corrupted.
+exit 0 when it is complete, 4 when consistent but incomplete, 1 when corrupted, or when complete but
+the verdict cannot be written to stdout.
 
 ```sh
 nullrivet --sandbox security --engagement acme.json "scan the web server in scope"
@@ -511,6 +512,13 @@ Without `--json`, the answer is streamed to stdout and everything else (tool act
 errors) goes to stderr, so `nullrivet "..." > answer.md` captures only the answer. Both have
 terminal escape sequences, carriage returns and Unicode bidirectional controls removed.
 
+When stdout can no longer be written, because its reader closed it early as `head` does or the
+disk is full, the task stops as on an interrupt, its commands included, and nullrivet exits with
+code 1. A code that already tells something other than success, such as 3 for a limit or 5 for
+changes applied in part, is kept; so is 130 for `Ctrl+C`, which a terminal sends to the whole
+pipeline, its reader included. stderr carries only diagnostics: a stderr that cannot be written
+does not stop the task.
+
 With `--json`, stdout carries only NDJSON, one event per line, each with a `v` schema version:
 
 ```bash
@@ -540,8 +548,8 @@ credentials, are reported as an `error` event as well, with a `code`: `usage` (n
 working directory that does not exist), `model` (no model, an unknown one, missing credentials),
 `session` (a session file that cannot be used), `sandbox.start` (a sandbox that could not start),
 `mcp.config` (an MCP file, or a tool definition other than the approved one), `mcp.start` (an MCP
-server that could not start) or `aborted`. Invalid options are reported on stderr, and with `--json` also as an `error` event
-with the code `usage`.
+server that could not start), `stdin` (piped input that could not be read) or `aborted`. Invalid
+options are reported on stderr, and with `--json` also as an `error` event with the code `usage`.
 
 ## Sessions
 

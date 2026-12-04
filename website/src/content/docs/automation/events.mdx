@@ -71,6 +71,7 @@ A task that does not start is reported as an `error` event too, with a `code`:
 | `session` | A session file that cannot be used. |
 | `sandbox.start` | A sandbox that could not start. |
 | `mcp.config`, `mcp.start` | An MCP file or approval that is not valid, or a server that could not start. |
+| `stdin` | Piped input that could not be read. |
 | `aborted` | An interrupt before the task started. |
 
 ## Exit codes
@@ -78,7 +79,7 @@ A task that does not start is reported as an `error` event too, with a `code`:
 | Code | Meaning |
 |---|---|
 | `0` | The task finished. |
-| `1` | The task failed, or could not start: a provider error, an unrecoverable stream error, a sandbox or an MCP server that did not start. |
+| `1` | The task failed, or could not start: a provider error, an unrecoverable stream error, a sandbox or an MCP server that did not start, piped input that could not be read. Or its output could not be written to stdout. |
 | `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials. |
 | `3` | A limit was reached: steps, time, tokens, the output limit, or a conversation that no longer fits the context window. |
 | `4` | With `--sandbox workspace --apply`: the task finished, and some of its changes were not applied. |

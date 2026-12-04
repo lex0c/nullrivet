@@ -39,13 +39,27 @@ describe('fenced', () => {
 
 describe('composePrompt', () => {
   test('with a prompt, piped text is kept apart as material', () => {
-    expect(composePrompt('review this', 'the diff')).toEqual({
+    expect(composePrompt('review this', { text: 'the diff' })).toEqual({
       prompt: 'review this',
       input: 'the diff',
     });
   });
 
   test('without a prompt, the piped text is the prompt', () => {
-    expect(composePrompt('', 'fix the build')).toEqual({ prompt: 'fix the build' });
+    expect(composePrompt('', { text: 'fix the build' })).toEqual({ prompt: 'fix the build' });
+  });
+
+  test('input cut by the capture states the size of the whole input', () => {
+    const lines = (from: number, to: number): string =>
+      Array.from({ length: to - from }, (_, i) => `line ${from + i} ${'x'.repeat(100)}`).join('\n');
+    const text = `${lines(0, 1_000)}\n[... 20MB dropped ...]\n${lines(2_999_000, 3_000_000)}`;
+    const { input } = composePrompt('count them', {
+      text,
+      whole: { bytes: 22_888_896, lines: 3_000_000 },
+    });
+    expect(input).toMatch(
+      /^line 0 .*\nline 399 x+\n\[\.\.\. 2999200 lines elided \(21\.\dMB dropped\) \.\.\.\]\nline 2999600 /s,
+    );
+    expect(input).not.toContain('20MB');
   });
 });

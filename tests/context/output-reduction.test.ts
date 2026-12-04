@@ -112,6 +112,27 @@ describe('headTailSummary', () => {
     expect(out.text.startsWith('0:x')).toBe(true);
     expect(out.text.endsWith('x'.repeat(100))).toBe(true);
   });
+
+  test('the marker states the size of the whole input the text was cut from', () => {
+    const text = Array.from({ length: 200 }, (_, i) => `line${i}`).join('\n');
+    const out = headTailSummary(text, {
+      maxBytes: 200,
+      headLines: 10,
+      tailLines: 10,
+      whole: { bytes: 10 * 1024 * 1024, lines: 1_000_000 },
+    });
+    expect(out.text).toContain('[... 999980 lines elided (10MB dropped) ...]');
+  });
+
+  test('the byte window states the size of the whole input the text was cut from', () => {
+    const out = headTailSummary('x'.repeat(64 * 1024), {
+      maxBytes: 4 * 1024,
+      headLines: 50,
+      tailLines: 50,
+      whole: { bytes: 5 * 1024 * 1024 + 4 * 1024, lines: 1 },
+    });
+    expect(out.text).toContain('[... 5MB dropped ...]');
+  });
 });
 
 describe('utf8CompleteLength', () => {

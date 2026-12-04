@@ -62,6 +62,36 @@ const toolsThenText = (calls: { name: string; args: Record<string, unknown> }[],
 // A sleep with a duration no other process uses, so it can be found by its command line.
 const uniqueSleep = (): string => `sleep ${40 + Math.floor(Math.random() * 1_000) / 100}`;
 
+// Starts the CLI with stdout on a FIFO whose read end the test holds and never reads, so the test
+// decides when the reader goes away; until then the output stops once the FIFO is full.
+const startWithFifoOutput = (args: readonly string[], cwd: string) => {
+  const fifo = join(tempDir(), 'out');
+  Bun.spawnSync(['mkfifo', fifo]);
+  let reader: number | null = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
+  const writer = openSync(fifo, constants.O_WRONLY);
+  const closeReader = (): void => {
+    if (reader === null) return;
+    closeSync(reader);
+    reader = null;
+  };
+  const child = Bun.spawn(cliCommand(args), {
+    env: cliEnv(server),
+    cwd,
+    stdin: 'ignore',
+    stdout: writer,
+    stderr: 'pipe',
+  });
+  closeSync(writer);
+  const deadline = setTimeout(() => child.kill('SIGKILL'), 15_000);
+  const finished = Promise.all([new Response(child.stderr).text(), child.exited])
+    .then(([stderr, code]) => ({ stderr, code }))
+    .finally(() => {
+      clearTimeout(deadline);
+      closeReader();
+    });
+  return { child, closeReader, finished };
+};
+
 describe('output', () => {
   test('a slow reader receives all of the output', async () => {
     const chunks = Array.from({ length: 2_000 }, () => 'x'.repeat(100));
@@ -111,6 +141,77 @@ describe('output', () => {
     } finally {
       closeSync(writer);
       closeSync(reader);
+    }
+  }, 30_000);
+
+  test('a reader that closes stdout early stops the task before its next step', async () => {
+    const cwd = tempDir();
+    const text = Array.from({ length: 2_000 }, () => 'x'.repeat(100));
+    server.handle((request) =>
+      toolMessages(request).length === 0
+        ? { text, toolCalls: [{ name: 'bash', args: { command: 'touch ran' } }] }
+        : { text: 'done' },
+    );
+    const cli = startWithFifoOutput(['hello'], cwd);
+    // The reader is gone before the task writes anything, as `head` is once it has its lines.
+    cli.closeReader();
+    const { stderr, code } = await cli.finished;
+    expect(code).toBe(1);
+    expect(stderr).toContain('error: stdout cannot be written: EPIPE');
+    expect(stderr).not.toContain('    at ');
+    expect(server.requests).toHaveLength(1);
+    expect(existsSync(join(cwd, 'ran'))).toBe(false);
+  }, 30_000);
+
+  test('a reader that leaves while the output drains is told on stderr', async () => {
+    server.handle(() => ({ text: Array.from({ length: 2_000 }, () => 'x'.repeat(100)) }));
+    const cli = startWithFifoOutput(['--json', 'hello'], tempDir());
+    await Bun.sleep(1_500);
+    cli.closeReader();
+    const { stderr, code } = await cli.finished;
+    expect(code).toBe(1);
+    expect(stderr).toContain('error: stdout cannot be written: EPIPE');
+  }, 30_000);
+
+  test('an interrupt that also ends the reader of stdout exits as an interrupt', async () => {
+    const sleep = uniqueSleep();
+    server.handle(toolsThenText([{ name: 'bash', args: { command: sleep } }]));
+    const cli = startWithFifoOutput(['--json', 'run it'], tempDir());
+    const started = Date.now();
+    while (!processRunning(sleep) && Date.now() - started < 10_000) await Bun.sleep(50);
+    expect(processRunning(sleep)).toBe(true);
+    // A terminal sends the interrupt to the whole pipeline, so its reader ends with it.
+    cli.closeReader();
+    cli.child.kill('SIGINT');
+    const { stderr, code } = await cli.finished;
+    expect(code).toBe(130);
+    expect(stderr).not.toContain('stdout cannot be written');
+    expect(await processGone(sleep)).toBe(true);
+  }, 30_000);
+
+  test('a lost stdout leaves an exit code other than success as it is', async () => {
+    const cli = startWithFifoOutput(['--json', '--max-tokens', '300', 'hello'], tempDir());
+    cli.closeReader();
+    expect((await cli.finished).code).toBe(3);
+  }, 30_000);
+
+  test('a stdin that cannot be read stops the run before the task', async () => {
+    server.handle(() => ({ text: 'ran' }));
+    const directory = openSync(tempDir(), constants.O_RDONLY);
+    try {
+      const child = Bun.spawn(cliCommand(['--json', 'review the piped data']), {
+        env: cliEnv(server),
+        cwd: tempDir(),
+        stdin: directory,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      const [stdout, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      expect(code).toBe(1);
+      expect(JSON.parse(stdout.trim())).toMatchObject({ type: 'error', code: 'stdin' });
+      expect(server.requests).toHaveLength(0);
+    } finally {
+      closeSync(directory);
     }
   }, 30_000);
 });
@@ -378,6 +479,20 @@ describe('context', () => {
     expect((await cli.finished).code).toBe(0);
     const user = server.requests[0]?.messages.find((m) => m.role === 'user')?.content ?? '';
     expect(user).toMatch(/^review this\n\n<input fence="[0-9a-f]{12}">\nthe diff\n<\/input fence=/);
+  }, 30_000);
+
+  test('piped input larger than the capture is reduced with the size of the whole input', async () => {
+    server.handle(() => ({ text: 'counted' }));
+    const lines = Array.from({ length: 300_000 }, (_, i) => `line ${i}`);
+    const cli = startCli(['count the lines'], {
+      env: cliEnv(server),
+      cwd: tempDir(),
+      stdin: `${lines.join('\n')}\n`,
+    });
+    expect((await cli.finished).code).toBe(0);
+    const user = server.requests[0]?.messages.find((m) => m.role === 'user')?.content ?? '';
+    expect(user).toContain('line 399\n[... 299200 lines elided (');
+    expect(user).toContain('\nline 299999\n</input fence=');
   }, 30_000);
 });
 

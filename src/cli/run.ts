@@ -37,18 +37,23 @@ import { createJsonSink, createPlainSink, type NoticeCode } from './output.ts';
 import { PromptHistory } from './prompt-history.ts';
 import { runRepl } from './repl.ts';
 import { mcpToolsCalled, type SessionData, SessionFile, SessionLink } from './session-file.ts';
+import type { PipedInput } from './stdin.ts';
 import { finishWorkspace } from './workspace-changes.ts';
 import { sessionFileError, WorkspaceSession } from './workspace-session.ts';
 
 // Piped input can be arbitrarily large; it is reduced like tool output before entering the prompt.
 const STDIN_MAX_BYTES = 128 * 1024;
+// Piped input is read in bounded memory, which keeps the first and the last half of this. The
+// reduction keeps at most STDIN_MAX_BYTES from their start and end, so the marker the capture puts
+// between its halves is always among what the reduction drops, and is never counted twice.
+export const STDIN_CAPTURE_BYTES = 8 * STDIN_MAX_BYTES;
 
 export interface CliIO {
   argv: readonly string[];
   env: Record<string, string | undefined>;
   cwd: string;
-  // Null when stdin is a terminal, so nothing is read from it.
-  readStdin: (() => Promise<string>) | null;
+  // Null when stdin is a terminal, so nothing is read from it. Rejects when stdin cannot be read.
+  readStdin: (() => Promise<PipedInput>) | null;
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   color: boolean;
@@ -62,12 +67,13 @@ export interface CliIO {
 // is about (a diff, a log), sent as data rather than as further requests.
 export const composePrompt = (
   prompt: string,
-  piped: string,
+  piped: PipedInput,
 ): { prompt: string; input?: string } => {
-  const reduced = headTailSummary(piped, {
+  const reduced = headTailSummary(piped.text, {
     maxBytes: STDIN_MAX_BYTES,
     headLines: 400,
     tailLines: 400,
+    ...(piped.whole === undefined ? {} : { whole: piped.whole }),
   }).text;
   if (reduced.trim().length === 0) return { prompt };
   if (prompt.length === 0) return { prompt: reduced };
@@ -145,11 +151,19 @@ export const runCli = async (io: CliIO): Promise<number> => {
     return code;
   };
 
-  const { prompt, input } =
-    io.readStdin === null
-      ? { prompt: config.prompt, input: undefined }
-      : composePrompt(config.prompt, await io.readStdin());
+  let piped: PipedInput | null = null;
+  if (io.readStdin !== null) {
+    try {
+      piped = await io.readStdin();
+    } catch (error) {
+      return fail(`stdin cannot be read: ${errorMessage(error)}`, 'stdin', EXIT_CODES.error);
+    }
+  }
   if (io.signal.aborted) return fail('aborted while reading stdin', 'aborted', EXIT_CODES.aborted);
+  const { prompt, input } =
+    piped === null
+      ? { prompt: config.prompt, input: undefined }
+      : composePrompt(config.prompt, piped);
   const interactive = prompt.length === 0 && io.terminal !== null && !config.json;
   const jobSession: JobSession = interactive ? 'interactive' : 'one-shot';
   if (prompt.length === 0 && !interactive) {

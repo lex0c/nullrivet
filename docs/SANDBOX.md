@@ -913,7 +913,8 @@ line at a time, an entry past 64 MiB taken as corrupted, and checks:
   of the form the host gives, never through a link, and worked out again against its record.
 
 It exits 0 when the session is complete; 1 when it is corrupted, or its final hash is not the one
-expected, naming the first entry that is; and 4 when it is consistent but incomplete, with a line
+expected, naming the first entry that is, and when it is complete but its verdict cannot be written
+to stdout; and 4 when it is consistent but incomplete, with a line
 cut short, no end, operations without an outcome, or outputs not saved or preserved whole. Without
 `--expected-hash`, it says that only the consistency was checked. A changed log can hold anything,
 and the verdict quotes ids from it: each reason stays on one line, and the verdict is printed

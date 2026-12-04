@@ -7,7 +7,7 @@ export class BoundedCapture {
   private readonly tail: Buffer[] = [];
   private headBytes = 0;
   private tailBytes = 0;
-  private droppedBytes = 0;
+  droppedBytes = 0;
   totalBytes = 0;
 
   constructor(private readonly limit: number) {}

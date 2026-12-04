@@ -1,9 +1,11 @@
-import { BoundedCapture } from '../context/bounded-capture.ts';
+import { errorMessage } from '../errors.ts';
 import { makeNotDumpable } from '../not-dumpable.ts';
 import { removeLiveWorkspaceDirectories } from '../sandbox/workspace.ts';
 import { removeOutputFiles } from '../tools/output-files.ts';
 import { killAllProcessGroups } from '../tools/process.ts';
-import { runCli } from './run.ts';
+import { EXIT_CODES } from './exit-codes.ts';
+import { runCli, STDIN_CAPTURE_BYTES } from './run.ts';
+import { readPiped } from './stdin.ts';
 
 // Commands run without a sandbox as the same user, and this process's environment holds the API
 // keys removed from theirs. Elsewhere than Linux there is no /proc to read it from.
@@ -21,10 +23,11 @@ let interrupts = 0;
 let finished = false;
 
 // The first interrupt aborts the running task and lets it end cleanly; a second one exits at once.
-// Once the task has finished, while the output waits for a slow reader, the first one exits.
+// Once the task has finished, while the output waits for a slow reader, or once it is already
+// stopping because its output was lost, the first one exits.
 process.on('SIGINT', () => {
   interrupts += 1;
-  if (interrupts === 1 && !finished) {
+  if (interrupts === 1 && !finished && !controller.signal.aborted) {
     controller.abort();
     return;
   }
@@ -47,32 +50,32 @@ process.on('exit', () => {
   removeLiveWorkspaceDirectories();
 });
 
-// Piped input is read in bounded memory, and an interrupt stops waiting for an input that never
-// ends (a parent process that leaves stdin open).
-const STDIN_CAPTURE_BYTES = 1024 * 1024;
-
-const readStdin = (): Promise<string> =>
-  new Promise((resolve) => {
-    const capture = new BoundedCapture(STDIN_CAPTURE_BYTES);
-    const finish = (): void => {
-      controller.signal.removeEventListener('abort', onAbort);
-      resolve(capture.text());
-    };
-    const onAbort = (): void => {
-      process.stdin.destroy();
-      finish();
-    };
-    controller.signal.addEventListener('abort', onAbort, { once: true });
-    process.stdin.on('data', (chunk: Buffer) => capture.push(chunk));
-    process.stdin.once('end', finish);
-    process.stdin.once('error', finish);
-  });
+// A write to stdout that fails loses the task's output: a reader that closed early, as `head`
+// does, or a full disk. Bun ignores SIGPIPE, so without this the task would go on with nobody to
+// read it, its commands included, and exit as though its output had been delivered.
+let outputLost = false;
+process.stdout.on('error', (error) => {
+  if (outputLost) return;
+  outputLost = true;
+  // The terminal sends an interrupt to the whole pipeline, its reader included: the task is
+  // already stopping, and the loss of its output is the interrupt's doing.
+  if (interrupts > 0) return;
+  process.stderr.write(`error: stdout cannot be written: ${errorMessage(error)}\n`);
+  controller.abort();
+});
+// stderr carries diagnostics only, and a failure to write them has nowhere to be reported.
+let diagnosticsLost = false;
+process.stderr.on('error', () => {
+  diagnosticsLost = true;
+});
 
 const code = await runCli({
   argv: process.argv.slice(2),
   env: process.env,
   cwd: process.cwd(),
-  readStdin: process.stdin.isTTY ? null : readStdin,
+  readStdin: process.stdin.isTTY
+    ? null
+    : () => readPiped(process.stdin, STDIN_CAPTURE_BYTES, controller.signal),
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
   color: process.stderr.isTTY === true && process.env.NO_COLOR === undefined,
@@ -85,14 +88,26 @@ const code = await runCli({
 
 // Bun drops output still queued for a pipe when the process exits, so everything beyond the pipe
 // buffer would be lost when the reader is slower than the agent. Ending the streams waits until
-// the reader has taken all of it; a reader that closed early ends the wait with an error.
-const endStream = (stream: NodeJS.WriteStream): Promise<void> =>
-  new Promise((resolve) => {
-    stream.once('error', () => resolve());
-    stream.end(() => resolve());
-  });
+// the reader has taken all of it; a reader that closed early ends the wait with an error. A stream
+// that already failed takes nothing more and is not waited for: Bun never ends one that failed on
+// a file or a device, such as a full disk.
+const endStream = (stream: NodeJS.WriteStream, failed: boolean): Promise<void> =>
+  failed
+    ? Promise.resolve()
+    : new Promise((resolve) => {
+        stream.once('error', () => resolve());
+        stream.end(() => resolve());
+      });
 finished = true;
-await Promise.all([endStream(process.stdout), endStream(process.stderr)]);
+// stdout first: a reader that leaves while it drains is reported on stderr, still open by then.
+await endStream(process.stdout, outputLost);
+await endStream(process.stderr, diagnosticsLost);
 
+// A lost output turns into 1 the success the run would have reported, or the abort the loss caused.
+// Any other code keeps its own meaning, such as a limit, changes applied in part, or an interrupt.
+const exitCode =
+  outputLost && interrupts === 0 && (code === 0 || code === EXIT_CODES.aborted)
+    ? EXIT_CODES.error
+    : code;
 // Open sockets kept alive by the HTTP client would otherwise delay the exit.
-process.exit(code);
+process.exit(exitCode);
