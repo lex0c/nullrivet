@@ -44,7 +44,9 @@ packages, for hosts that cannot be updated soon in particular.
 2. **Collect on the host.** Root runs the runbook's collector, after reading it. It writes one file
    per command, with the command, its time and its exit status, so a command that is missing, fails,
    runs too long or prints too much is recorded as a missing observation, not as a passed check.
-   It copies no password hash, no personal name and no value of a unit's `Environment=` lines.
+   A write that fails, as on a full disk, stops the collector with the file's name, so that an
+   incomplete collection is not taken for a complete one. It copies no password hash, no personal
+   name and no value of a unit's `Environment=` lines.
 3. **Review and transfer.** The operator reads each file before it leaves the host, removes what the
    assessment does not need, and copies the collection to the case.
 4. **Export the provider's settings.** In Google Cloud and AWS, the provider's CLI exports the
@@ -79,8 +81,10 @@ nullrivet --json --unattended defensive --no-agents \
 
 Each change is tested, and the service checked, before the next, on one host before the others.
 A change to SSH or to the firewall can cut access, so it goes last, with a way back: the operator
-keeps the provider's console ready, keeps the current SSH session open until a new one logs in, and
-schedules a rollback of the firewall that the new rules cancel only once a new session is accepted.
+keeps the provider's console ready, and keeps the current SSH session open until a new one logs in.
+For the firewall, the runbook checks the new configuration with `nft -c`, and loads it only once a
+rollback is scheduled. Five minutes later, the rollback restores both the running rules and
+`/etc/nftables.conf`, unless the operator cancels it after logging in through a new connection.
 
 ### Through the agent
 
@@ -239,12 +243,14 @@ management VM, from a copy of the host's package database, so the host needs onl
    compensating controls, each with the evidence that will show it in place.
 4. **Register.** The operator accepts or declines each proposal. An accepted risk enters
    `risks.json`, with the packages it covers, its owner, its controls and a review date.
-5. **Track.** Each refresh is published as a snapshot of the host, checked and then renamed into
-   the daemon's directory whole, so that a session never reads a refresh in progress. A periodic
-   rule reads the newest snapshot of each host once a day, and reports a host expected without a
-   snapshot, a control whose evidence is gone, a review that has passed, a package of an accepted
-   risk that came to be exploited in the wild, an exploited or critical vulnerability on an exposed
-   package that no risk covers, and a collection more than 8 days old.
+5. **Track.** Each refresh is published as a snapshot of the host by the daemon's user, without
+   root: checked, then renamed into the daemon's directory whole, so that a session never reads a
+   refresh in progress. A case that holds a link is refused, and the list of the hosts expected is
+   published the same way. A periodic rule reads the newest snapshot of each host once a day, and
+   reports a host expected without a snapshot, a control whose evidence is gone, a review that has
+   passed, a package of an accepted risk that came to be exploited in the wild, an exploited or
+   critical vulnerability on an exposed package that no risk covers, and a collection more than 8
+   days old.
 
 </Steps>
 
