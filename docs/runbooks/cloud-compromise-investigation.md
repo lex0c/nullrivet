@@ -98,7 +98,9 @@ hash of the original: keep their relationship in the acquisition record.
   the initial investigation. Provision access through the platform team.
 - Access to historical Cloud Audit Logs, GKE audit logs, VPC Flow Logs, firewall/NAT logs, Wazuh or
   another SIEM, reverse proxy/WAF logs, identity provider and bastion logs, and CI/CD audit history
-  where they exist. Record each missing source, and the retention and coverage of each present one.
+  where they exist; and to runtime and network sensors, such as Tetragon's process events and
+  Suricata's alerts and protocol logs, where they ran before the incident. Record each missing
+  source, and the retention and coverage of each present one.
 - A trusted acquisition procedure for disk snapshots and, if needed, memory. See
   [Compromised Linux host](compromised-linux-host.md) for disk-image examination.
 
@@ -332,6 +334,13 @@ proxies, shared bastions and IP reuse complicate attribution. A flow establishes
 execution, credential use or the identity of the person behind it. Absence of a flow does not rule
 out movement.
 
+Where Suricata received the VMs' traffic through Packet Mirroring, as in
+[Continuous threat detection](continuous-threat-detection.md), its alerts and its DNS, TLS, HTTP and
+flow records are observations taken outside the guests. Collect them from the SIEM and from the
+collectors for the window. Packet Mirroring does not mirror packets sent to `169.254.0.0/16`: a
+request to the metadata server, and a query to the VM's default DNS resolver, never appear there.
+Suricata sees the content of traffic only where it was not encrypted at the mirrored interface.
+
 Flow logs exist only where they were enabled before the incident. The network metrics of each
 instance, `compute.googleapis.com/instance/network/sent_bytes_count` and `received_bytes_count`, are
 measured outside the guest and need no agent or prior configuration. They give how much each VM sent
@@ -383,6 +392,15 @@ executable, hash, open files, socket associations and namespace through the appr
 process. Do not kill it just to test a hypothesis. Google Cloud offers no acquisition of a guest's
 memory from outside it: a memory capture runs inside the guest, on a kernel that may be
 compromised, and the acquisition record says so.
+
+Where Tetragon ran on the host, its events give the chain of execution: each process has an
+`exec_id`, and names its parent's in `parent_exec_id`, so a shell under a web server, the programs
+it started and the connections and file writes of each can be followed by identifier rather than by
+time. Its connections to `169.254.169.254` say which process reached the metadata server, where
+the attached service account's token is obtained, on a path Packet Mirroring does not capture; with
+the request's path, from the command line or the application's logs, they link H1 to H3. The copies
+the SIEM received before the compromise are stronger evidence than the export files on the host,
+which root on the host could have changed since; collect both, and record which is which.
 
 Investigate:
 
@@ -554,6 +572,7 @@ later changes or data access. Join observations by stable identifiers rather tha
 | SSH to execution | Fingerprint, source, account, PID/session, audit execution event | Same source IP means same operator |
 | Network to asset | Source/destination, port, interval, historical NIC/pod mapping | A connection means exploitation succeeded |
 | HTTP to host | Edge request ID, app logs, process/audit events, time | A malicious-looking request executed code |
+| Process to network | Tetragon `exec_id` and `parent_exec_id`, socket addresses and ports, Suricata flow addresses and ports, time | A flow close in time to a process was made by it |
 | Workload to cloud | Pod UID, service account, federation binding, audit subject | Node identity always equals workload identity |
 | Persistence to change | File hash, metadata, package baseline, IAM/workload audit, change ticket | Every drift is a backdoor |
 
@@ -688,4 +707,5 @@ References:
 - [GKE audit logging](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/audit-logging)
 - [Compromised Linux host](compromised-linux-host.md)
 - [SIEM alert triage](siem-alert-triage.md)
+- [Continuous threat detection](continuous-threat-detection.md)
 - [Infrastructure troubleshooting](infrastructure-troubleshooting.md)

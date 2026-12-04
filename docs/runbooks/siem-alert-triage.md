@@ -244,6 +244,9 @@ The triage runs continuously. It is in place when:
 
 - Each session sees its batch alone. Activity spread over batches, or over hours, is not correlated
   by the task; the SIEM's own correlation rules remain the first line.
+  [Continuous threat detection](continuous-threat-detection.md) gives the tasks a history of the
+  alerts to search, and brings a host's runtime events, network alerts and cloud audit logs to the
+  same rule.
 - The task cannot verify an alert against the host, since it has no network and runs no commands.
   An [MCP server](../MCP.md) with read tools, opted in to the `inspect` sandbox, can give it
   queries to the SIEM; see [MCP servers](../DAEMON.md#mcp-servers).

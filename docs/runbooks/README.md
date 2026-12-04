@@ -7,6 +7,7 @@ ships.
 | Runbook | Preset | Sandbox | Use |
 |---|---|---|---|
 | [SIEM alert triage](siem-alert-triage.md) | `monitor` | `inspect` | Classify the alerts of a SIEM, Wazuh in the example, as they arrive, through the daemon. |
+| [Continuous threat detection](continuous-threat-detection.md) | `monitor` | `inspect` | Correlate the alerts of Wazuh, Tetragon, Suricata and the provider's audit log as they arrive, through the daemon, with a history of the last days; in a public cloud or at a VPS provider. |
 | [Compromised Linux host](compromised-linux-host.md) | `defensive` | `inspect` | Examine a disk image of a host suspected of compromise, on a trusted workstation. |
 | [Cloud compromise investigation](cloud-compromise-investigation.md) | `defensive` | `inspect` | Trace an unauthorized Google Cloud operation across identities, VMs and Kubernetes workloads, from the operator's reviewed exports. |
 | [Web application in a laboratory](web-lab-assessment.md) | `offensive` | `security` | Assess a deliberately vulnerable application in a laboratory, within an engagement. |

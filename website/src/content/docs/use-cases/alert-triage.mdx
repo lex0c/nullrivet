@@ -123,7 +123,10 @@ notifications; they do not make the classification correct.
 Outside this use case:
 
 - Each session sees its batch alone. Activity spread over batches or hours is not correlated; the
-  SIEM's own correlation rules remain the first line.
+  SIEM's own correlation rules remain the first line. The
+  [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md)
+  runbook gives the tasks a history of the alerts to search, and brings a host's runtime events,
+  network alerts and cloud audit logs to the same rule.
 - The task cannot check an alert against the host. An
   [MCP server](/nullrivet/automation/mcp-servers/) with read tools, opted in to `inspect`, can give
   it queries to the SIEM.
