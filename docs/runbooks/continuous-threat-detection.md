@@ -843,17 +843,21 @@ def target:
       // .module_arg.name // .string_arg // empty | tostring]
   | if length > 0 then join(" ") else null end;
 
-# What repeats: the same rule and host with the same program, signature, principal, or path and
-# change.
+# What repeats: the same rule and host with the same program, signature, audit log entry, or path
+# and change. A cloud alert without the entry's identifier has no key, and the daemon deduplicates
+# no event without one: two operations cannot be told apart by their principal and method alone.
 def key($sensor):
   tetragon as $t
-  | [$sensor, .rule.id, .agent.name]
-    + if $sensor == "tetragon" and .data.process_kprobe != null then [$t.process.exec_id, target]
-      elif $sensor == "tetragon" then [$t.process.binary, $t.parent.binary]
-      elif $sensor == "suricata" then [.data.alert.signature_id, .data.src_ip, .data.dest_ip]
-      elif $sensor == "cloud" then [entry, principal, method]
-      else [.syscheck.path // .data.srcip, .syscheck.event] end
-  | map(. // "-" | tostring) | join("/") | .[0:256];
+  | if $sensor == "cloud" and entry == null then null
+    else
+      [$sensor, .rule.id, .agent.name]
+      + if $sensor == "tetragon" and .data.process_kprobe != null then [$t.process.exec_id, target]
+        elif $sensor == "tetragon" then [$t.process.binary, $t.parent.binary]
+        elif $sensor == "suricata" then [.data.alert.signature_id, .data.src_ip, .data.dest_ip]
+        elif $sensor == "cloud" then [entry, principal, method]
+        else [.syscheck.path // .data.srcip, .syscheck.event] end
+      | map(. // "-" | tostring) | join("/") | .[0:256]
+    end;
 
 # One line of the history: when and where, and the identifiers the tasks join alerts by. A field
 # the alert lacks is left out; text is cut to 256 characters, so that the line stays readable whole.
@@ -899,7 +903,7 @@ select(.rule.level >= 7 or .rule.id == "504" or .rule.id == "506")
     key: key($sensor),
     severity: (if $sensor == "health" or .rule.level >= 12 then "high" else "medium" end),
     data: {sensor: $sensor, alert: (if $sensor == "cloud" then cloud_alert else . end)}
-  } | fit(32767)) as $event
+  } | if .key == null then del(.key) else . end | fit(32767)) as $event
 | $summary, $event
 ```
 
@@ -910,7 +914,8 @@ select(.rule.level >= 7 or .rule.id == "504" or .rule.id == "506")
 - **`key`** groups the repeats of one rule on one host: the same program under the same parent,
   the same file or destination of one process, the same signature between the same addresses, the
   same audit log entry delivered twice, the same change to the same path. Each cloud operation has
-  a key of its own, so that the changes of one principal to several resources each reach a task.
+  a key of its own, so that the changes of one principal to several resources each reach a task;
+  an entry without an identifier is sent without a key, and is never deduplicated.
   The rule's `dedupSeconds` drops a repeat unless it is graver.
 - **`severity`** is `high` for level 12 and above and for the sensors' health, and `medium`
   otherwise: the floor of the findings, and the signal of `alert.unconfirmed`.
