@@ -74,11 +74,12 @@ Use a provider whose data handling the organization accepts for this material.
   the daemon's socket under `/run/user/1001`, which exists while that manager runs.
 - Memory for one session at a time beside the VM's own work: the configuration runs one
   (`concurrency` 1), each a process with its sandbox.
-- A check of the VM from outside it that expects a signal the VM sends at a regular interval, such
-  as a request a timer on the VM makes to a monitoring service, which alerts when one does not
-  arrive; and the VM's logs shipped off it when the organization collects them. A root compromise
-  of the VM can stop every part of this runbook. An uptime monitor that probes the VM is not
-  enough: a VM whose outbound traffic is blocked still answers it, and notifies nothing.
+- A check of the VM from outside it that expects a signal the VM sends at a regular interval, and
+  alerts when one does not arrive, such as the one `nullrivet-heartbeat@.timer` sends while the
+  daemon runs; see [As a unit](../DAEMON.md#as-a-unit). And the VM's logs shipped off it when the
+  organization collects them. A root compromise of the VM can stop every part of this runbook. An
+  uptime monitor that probes the VM is not enough: a VM whose outbound traffic is blocked still
+  answers it, and notifies nothing.
 
 ## Setup
 
@@ -584,6 +585,14 @@ systemctl daemon-reload
 systemctl enable --now auth-shim.service vm-drift.timer
 ```
 
+and the signal of the external check, with `/etc/nullrivet/heartbeat-secops.curl` written first:
+
+```sh
+install -m 0644 docs/systemd/nullrivet-heartbeat@.service docs/systemd/nullrivet-heartbeat@.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now nullrivet-heartbeat@secops.timer
+```
+
 An account added and removed shows two paths at once:
 
 ```sh
@@ -645,6 +654,15 @@ The monitoring runs continuously. It is in place when:
 - **Root on the VM.** A root compromise can stop the daemon, change the collectors and approve its
   own changes. The external check and the logs shipped off the VM are what remains; this runbook
   sees what happens before that, and what an intruder without root does.
+- **A full disk.** A failure to write a record stops the daemon. A service that can fill the file
+  system of `~/.local/state/nullrivet`, through its uploads, logs or temporary files, stops it
+  without root: the failure unit reports it, and `Restart=on-failure` gives up after three starts
+  in the hour. Keep the records on a file system the exposed services do not write to, such as a
+  volume of its own, or bound what they write with a quota.
+- **Who sees the daemon.** Every user of the VM sees its process unless `/proc` hides it; stopping
+  it takes root or its own user. `ProtectProc=invisible` in the exposed services' units, which
+  [Linux host hardening](linux-host-hardening.md) asks for, hides from them the processes of other
+  users. Hiding it from root would take changing the kernel, and is not done.
 - **The network.** Blocking the VM's outbound traffic needs no root on it: the VM's cloud identity,
   whose token any of its processes reads from the metadata service, may be allowed to change the
   provider's firewall rules, and traffic that fills the link has the same effect. The daemon gives

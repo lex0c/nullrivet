@@ -1,0 +1,21 @@
+# Sends a signal to a check outside the host while the nullrivet daemon of the user named by the
+# instance runs: nullrivet-heartbeat@secops.service for the user secops. Started every 5 minutes by
+# nullrivet-heartbeat@.timer. The check alerts when the signal stops arriving: the host stopped,
+# its outbound traffic is blocked, or the daemon was stopped, by any means. It is a unit of the
+# system's service manager, run by root, so that the daemon's user cannot stop it; root on the
+# host can, and the signal then stops as well.
+#
+# /etc/nullrivet/heartbeat-<user>.curl, owned by root with mode 0600, holds where to send it, so
+# that no credential is part of a command line, which every user of the host can read:
+#
+#   url = "https://checks.example/ping/<id>"
+
+[Unit]
+Description=Tell a check outside the host that the nullrivet daemon of %i runs
+
+[Service]
+Type=oneshot
+# A daemon that is not active, or a service manager of its user that does not answer, skips the
+# signal without failing the unit: the check sees the signal stop.
+ExecCondition=/usr/bin/systemctl --user --machine=%i@ is-active --quiet nullrivet-daemon.service
+ExecStart=/usr/bin/curl --fail --silent --show-error --max-time 20 --config /etc/nullrivet/heartbeat-%i.curl

@@ -252,6 +252,26 @@ loginctl enable-linger "$USER"
   service manager running when you are not logged in.
 - The daemon rotates nothing: its records file grows until you rotate it.
 
+The failure unit runs as your user, who can stop it along with the daemon, and it needs the
+network. A check outside the host that expects a regular signal notices what it cannot: the daemon
+stopped by any means, the host stopped, or its outbound traffic blocked.
+`nullrivet-heartbeat@.timer` runs as root and sends that signal every 5 minutes while the daemon's
+unit is active; the instance names the daemon's user:
+
+```bash
+sudo install -m 0644 docs/systemd/nullrivet-heartbeat@.service docs/systemd/nullrivet-heartbeat@.timer /etc/systemd/system/
+sudo install -d -m 0700 /etc/nullrivet
+# /etc/nullrivet/heartbeat-secops.curl, mode 0600: where to send the signal
+sudo systemctl daemon-reload
+sudo systemctl enable --now nullrivet-heartbeat@secops.timer
+```
+
+`/etc/nullrivet/heartbeat-secops.curl` holds the check's address and any credential, as
+`failed.curl` does. Set the check to
+expect a signal every 5 minutes, with a grace of 10. The signal says that the daemon runs, not that
+its sessions succeed, which the `session.failed` and `sandbox.failed` notifications tell. Root on
+the host can stop the timer; the signal stops then as well.
+
 ## Where to read more
 
 [DAEMON.md](https://github.com/lex0c/nullrivet/blob/main/docs/DAEMON.md) holds the threat model,

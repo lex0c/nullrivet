@@ -581,6 +581,30 @@ loginctl enable-linger "$USER"
   incomplete. A daemon killed outright is started again, and the unit's cgroup ends its
   sessions with it; the new daemon removes the socket the old one left.
 
+The failure unit runs under the daemon's user, who can stop it along with the daemon, and it needs
+the network. A check outside the host that expects a regular signal tells what it cannot: a daemon
+stopped by any means, a host that stopped, and outbound traffic blocked.
+`nullrivet-heartbeat@.timer` and its service, units of the system's service manager run by root,
+send that signal every 5 minutes while the daemon's unit is active; the instance names the
+daemon's user:
+
+```sh
+sudo install -m 0644 docs/systemd/nullrivet-heartbeat@.service docs/systemd/nullrivet-heartbeat@.timer /etc/systemd/system/
+sudo install -d -m 0700 /etc/nullrivet
+# /etc/nullrivet/heartbeat-secops.curl, mode 0600: where to send the signal
+sudo systemctl daemon-reload
+sudo systemctl enable --now nullrivet-heartbeat@secops.timer
+```
+
+- `/etc/nullrivet/heartbeat-<user>.curl`, owned by root with mode 0600, holds the check's address
+  and any credential, as `failed.curl` does. The check expects a signal every 5 minutes, with a
+  grace of 10 minutes.
+- A daemon's unit that is not active, or a user's service manager that does not answer, skips the
+  signal. The daemon's user cannot stop the timer; root on the host can, and the signal stops then
+  as well. Reaching the user's manager from root takes systemd 248 or later.
+- The signal tells that the daemon's unit is active, not that its sessions succeed:
+  `session.failed` and `sandbox.failed` tell those.
+
 ### Running it
 
 - Run the daemon as a user without privileges, with the user's service manager: the `security`

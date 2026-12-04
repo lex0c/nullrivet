@@ -137,7 +137,10 @@ Services
   ProtectSystem=strict with the ReadWritePaths= it needs, ProtectHome=yes,
   ProtectKernelModules=yes, ProtectKernelTunables=yes, ProtectKernelLogs=yes,
   ProtectControlGroups=yes, RestrictSUIDSGID=yes, RestrictNamespaces=yes, LockPersonality=yes,
-  and the narrowest CapabilityBoundingSet= and RestrictAddressFamilies= it works with.
+  ProtectProc=invisible (systemd 247 and Linux 5.8 or later), so that it sees no process of
+  another user, a monitoring agent's included, and the narrowest CapabilityBoundingSet= and
+  RestrictAddressFamilies= it works with; ProcSubset=pid too, where it works without the rest of
+  `/proc`.
 - Services and timers the host's role does not need are disabled.
 
 Access

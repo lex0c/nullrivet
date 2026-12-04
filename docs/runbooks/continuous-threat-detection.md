@@ -124,8 +124,9 @@ data handling the organization accepts for this material.
   `sudo usermod -aG wazuh secops`, then `sudo systemctl restart user@1001`. The tasks never see the
   file: the `inspect` sandbox shows `/usr`, a few files of `/etc` and the rule's working directory.
 - A check of the manager's host and of this pipeline from outside it that expects a signal the host
-  sends at a regular interval, such as a request a timer on the host makes to a monitoring service,
-  which alerts when one does not arrive. An uptime monitor that probes the host is not enough: a
+  sends at a regular interval, and alerts when one does not arrive, such as the one
+  `nullrivet-heartbeat@.timer` sends while the daemon runs; see
+  [As a unit](../DAEMON.md#as-a-unit). An uptime monitor that probes the host is not enough: a
   host whose outbound traffic is blocked still answers it, and notifies nothing. The daemon cannot
   report its own host failing, and the units below report a daemon that fails, not one whose host
   stopped.
@@ -1080,7 +1081,14 @@ systemctl --user enable --now nullrivet-daemon detect-shim
 `--test-notifications` sends one message to each channel. Both commands read the credentials the
 configuration names from the environment, which `daemon.env` gives them as it gives the unit:
 `--check` refuses a channel whose variable is not set. The failure unit needs
-`~/.config/nullrivet/failed.curl`; see [As a unit](../DAEMON.md#as-a-unit).
+`~/.config/nullrivet/failed.curl`; see [As a unit](../DAEMON.md#as-a-unit). Then, as root, the
+signal of the external check, with `/etc/nullrivet/heartbeat-secops.curl` written first:
+
+```sh
+install -m 0644 docs/systemd/nullrivet-heartbeat@.service docs/systemd/nullrivet-heartbeat@.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now nullrivet-heartbeat@secops.timer
+```
 
 Each sensor's path is then checked with an activity of its own, on each monitored host:
 
