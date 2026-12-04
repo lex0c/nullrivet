@@ -294,6 +294,64 @@ describe('Canaries', () => {
     ]);
   });
 
+  test('refuses a canary no later than the last in time, as a replay is, until a newer one comes', async () => {
+    const h = harness();
+    const first = new Date(START - 5_000).toISOString();
+    h.receive({ data: { at: first } });
+    await h.settle();
+    h.advance(2 * MINUTE);
+    h.receive({ data: { at: first } });
+    h.receive({ data: { at: new Date(START - 6_000).toISOString() } });
+    await h.settle();
+    expect(h.calls).toHaveLength(1);
+    expect(h.written).toEqual([
+      {
+        type: 'canary.refused',
+        source: 'canary.tetragon',
+        key: 'vm-prod-01',
+        reason: `its data.at is no later than the last canary's in time, ${first}`,
+      },
+    ]);
+    h.receive();
+    await h.settle();
+    expect(h.calls).toHaveLength(2);
+    expect(h.written.at(-1)?.type).toBe('canary.restored');
+    expect(h.canaries.stats()).toMatchObject({ received: 4, refused: 2, sent: 2 });
+  });
+
+  test('a drain passes no canary on, and waits for the post under way within its time', async () => {
+    let release: (response: Response) => void = () => {};
+    const h = harness({
+      answer: async () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    });
+    h.receive();
+    let drained = false;
+    const drain = h.canaries.drain(1_000).then(() => {
+      drained = true;
+    });
+    h.advance(2 * MINUTE);
+    h.receive();
+    await h.settle();
+    expect(drained).toBe(false);
+    release(new Response('OK'));
+    await drain;
+    expect(h.calls).toHaveLength(1);
+    expect(h.written).toEqual([]);
+    expect(h.canaries.stats()).toMatchObject({ received: 1, sent: 1 });
+  });
+
+  test('a drain ends the post still under way at its time, without telling it as failed', async () => {
+    const h = harness({ answer: async (_, signal) => never(signal) });
+    h.receive();
+    await h.canaries.drain(50);
+    await h.settle();
+    expect(h.written).toEqual([]);
+    expect(h.canaries.stats()).toMatchObject({ received: 1, sent: 0, failed: 0 });
+  });
+
   test('once stopped, ends the signal under way without telling it as failed, and passes nothing more', async () => {
     const h = harness({ answer: async (_, signal) => never(signal) });
     h.receive();

@@ -285,7 +285,8 @@ alerts you when they stop.
   other check and no channel has, held in a variable as the heartbeat's is, and optionally
   `secretEnv` to sign the posts.
 - `data.at` is when your timer made the canary, in UTC. A canary older than `maxAgeSeconds`, 600 by
-  default, renews nothing, so a path that delivers late still makes its check alert. Keep the hosts'
+  default, renews nothing, so a path that delivers late still makes its check alert. Neither does
+  one no later than the last that did, as a canary replayed or delivered twice is. Keep the hosts'
   clocks in time.
 - A canary never starts a session or uses the budget, and no rule may take a `canary.` source. A
   check gets at most one post a minute.

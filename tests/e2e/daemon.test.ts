@@ -303,7 +303,8 @@ afterEach(() => {
   for (const receiver of receivers.splice(0)) receiver.stop(true);
 });
 
-const receiver = () => {
+// `answerAfterMs`: how long each request waits for its answer.
+const receiver = (answerAfterMs = 0) => {
   const received: { path: string; headers: Headers; body: string }[] = [];
   const listening = Bun.serve({
     port: 0,
@@ -314,6 +315,7 @@ const receiver = () => {
         headers: request.headers,
         body: await request.text(),
       });
+      if (answerAfterMs > 0) await Bun.sleep(answerAfterMs);
       return new Response(JSON.stringify({ ok: true }));
     },
   });
@@ -842,10 +844,36 @@ describe.if(process.platform === 'linux')('--daemon canaries', () => {
     expect(stats).toMatchObject({
       events: { received: 3, dropped: { unrouted: 0 } },
       sessions: { started: 0 },
-      canaries: { received: 2, refused: 1, failed: 0, unknown: 1 },
+      canaries: { received: 2, sent: 1, refused: 1, failed: 0, unknown: 1 },
     });
-    // The signal counts as sent once the daemon has its answer, which the stop can come before.
-    expect([0, 1]).toContain((stats.canaries as { sent: number }).sent);
+  }, 30_000);
+
+  test('gives the post under way its answer when stdin ends, and counts it in the last stats', async () => {
+    const check = receiver(1_500);
+    const { config, home } = setUp(
+      {},
+      { canaries: [{ source: 'canary.fim', key: 'vm-prod-01', urlEnv: 'FIM_CHECK_URL' }] },
+    );
+    const { finished } = startDaemon(
+      [config],
+      home,
+      events([
+        {
+          source: 'canary.fim',
+          key: 'vm-prod-01',
+          data: { at: new Date(Date.now() - 1_000).toISOString() },
+        },
+      ]),
+      { FIM_CHECK_URL: `${check.url}ping/fim` },
+    );
+    const { code, records } = await finished;
+    expect(code).toBe(0);
+    expect(check.received).toHaveLength(1);
+    expect(records.filter((record) => record.type.startsWith('canary.'))).toEqual([]);
+    const stopping = records.findIndex((record) => record.type === 'daemon.stopping');
+    const stats = records.findLast((record) => record.type === 'stats');
+    expect(records[stopping]).toMatchObject({ reason: 'input closed' });
+    expect(stats).toMatchObject({ canaries: { received: 1, sent: 1, failed: 0 } });
   }, 30_000);
 });
 

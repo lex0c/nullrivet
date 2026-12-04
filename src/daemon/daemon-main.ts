@@ -35,7 +35,8 @@ const EXIT = { drained: 0, failure: 1, usage: 2 } as const;
 const DRAIN_MS = 60_000;
 // How long, after a late drain sent SIGKILL, the records of those sessions are waited for.
 const KILL_WAIT_MS = 10_000;
-// How long the notifications still waiting at the end are given to be sent.
+// How long the notifications still waiting at the end, and the canaries' posts under way, are given
+// to be sent.
 const NOTIFY_DRAIN_MS = 10_000;
 
 const USAGE = `usage: ${DAEMON_USAGE}`;
@@ -315,7 +316,9 @@ const run = async (args: readonly string[]): Promise<number> => {
   }
   record({ type: 'daemon.stopping', reason: outcome });
   heartbeat?.stop();
-  canaries?.stop();
+  // No canary is passed on from here; the posts under way are answered, or ended, while the
+  // sessions drain.
+  const canariesDrained = canaries?.drain(NOTIFY_DRAIN_MS);
   let drainedInTime = true;
   if (outcome !== 'input closed') {
     const drained = supervisor.stop();
@@ -335,7 +338,7 @@ const run = async (args: readonly string[]): Promise<number> => {
   clearInterval(ticker);
   const dropped = supervisor.pendingDropped();
   if (dropped !== null) record(dropped);
-  await notifier?.drain(NOTIFY_DRAIN_MS);
+  await Promise.all([notifier?.drain(NOTIFY_DRAIN_MS), canariesDrained]);
   output.write(supervisor.stats());
   output.close();
   return outputFailed === null && socketFailed === null && drainedInTime

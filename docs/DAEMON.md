@@ -658,19 +658,27 @@ A canary, as its shim writes it:
   than a minute ahead of the daemon's clock, or without a time renews nothing: a path that delivers
   late, as a manager hours behind its queue, still brings canaries, and its check must alert. The
   hosts' clocks are kept by NTP or the like.
+- **Replays.** A canary whose time is no later than that of the newest canary in time for its
+  check renews nothing: a canary replayed, as by a shim that reads its source again, or delivered
+  twice would renew its check after the path broke. Two collectors that see the same canary, as
+  Suricata on a host and on the collector of its mirrored traffic, deliver it twice. The newest
+  time is kept in memory, and is forgotten when the daemon restarts or its clock is set back past
+  it.
 - **Posts.** A canary in time is posted to its check, at most once a minute, and never while the
   last post to that check is under way: a canary that comes sooner is counted as `limited`, and the
   next one is the next attempt. A post is tried once and waits 10 seconds for its answer, and a
   redirect is an answer, not followed. `--test-notifications` posts nothing to these checks: a
   check is tested by a canary that went through its path.
 - **Records.** `canary.refused` tells a canary that renewed nothing, with why: once while the
-  canaries are refused for one cause (a time it cannot read, ahead of its clock, or too old), and
-  again when the cause changes; a canary in time ends the refusal. `canary.failed` tells a post the
+  canaries are refused for one cause (a time it cannot read, ahead of its clock, too old, or no
+  later than the newest), and again when the cause changes; a canary in time ends the refusal. `canary.failed` tells a post the
   check did not take, with its error, once until a post is taken. `canary.restored` tells a post
   taken after either, once the canaries come in time: a post under way when a canary is refused
   restores nothing. `stats` counts the canaries `received`, `sent`, `failed`, `limited`,
   `refused` and `unknown`, and the same for each check.
-- **End.** Once the daemon begins to stop, it passes no canary on, and the post under way is ended.
+- **End.** Once the daemon begins to stop, it passes no canary on. The posts under way are given
+  the time the notifications are given, as [Signals and stopping](#signals-and-stopping) says, and
+  are counted in the last `stats`; one not answered by then is ended, and not told as failed.
 
 The body is JSON, signed with `secretEnv` as a beat is:
 
@@ -732,8 +740,9 @@ exits with 1; a session's sandbox ends with it. A daemon killed by SIGKILL leave
 end by their own limits, since they run in process groups of their own.
 
 Before it exits, after a drain or once the input ended and every session ran, the daemon gives the
-notifications still waiting 10 seconds; a notification not sent by then is told as
-`notification.failed`. Those of a daemon ended by a second signal or by SIGKILL are lost.
+notifications still waiting, and the canaries' posts under way, 10 seconds; a notification not sent
+by then is told as `notification.failed`. Those of a daemon ended by a second signal or by SIGKILL
+are lost.
 
 ## Operation
 

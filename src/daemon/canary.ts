@@ -26,7 +26,7 @@ export interface CanaryCounts {
   failed: number;
   // Passed over: a signal to the check was under way, or sent less than a minute before.
   limited: number;
-  // Too old, ahead of the daemon's clock, or without a time.
+  // Too old, ahead of the daemon's clock, without a time, or no later than the last in time.
   refused: number;
 }
 
@@ -36,9 +36,9 @@ export interface CanaryStats extends CanaryCounts {
   checks: ({ source: string; key: string } & CanaryCounts)[];
 }
 
-// Why a canary renews nothing: its time cannot be read, is ahead of the daemon's clock, or is
-// past its check's age.
-export type RefusalCause = 'unreadable' | 'ahead' | 'late';
+// Why a canary renews nothing: its time cannot be read, is ahead of the daemon's clock, is past its
+// check's age, or is no later than the last canary in time.
+export type RefusalCause = 'unreadable' | 'ahead' | 'late' | 'repeated';
 
 // When a canary was made, from its `data.at`, or why it renews nothing.
 export const canaryTime = (
@@ -94,6 +94,9 @@ interface Check {
   failed: boolean;
   // Whether a refusal or a failure was told since the check last took a post.
   told: boolean;
+  // The time of the newest canary in time. One no later renews nothing: a canary replayed or
+  // delivered twice would renew its check after its path broke.
+  latestAt: number | null;
 }
 
 export interface CanaryDeps {
@@ -114,6 +117,8 @@ export class Canaries {
   private unknown = 0;
   private readonly now: () => number;
   private readonly stopped = new AbortController();
+  private closed = false;
+  private readonly posts = new Set<Promise<void>>();
 
   constructor(private readonly deps: CanaryDeps) {
     this.now = deps.now ?? Date.now;
@@ -126,13 +131,14 @@ export class Canaries {
         refused: null,
         failed: false,
         told: false,
+        latestAt: null,
       });
     }
   }
 
   // An event of a canary's source, with its data as read.
   receive(event: Envelope, data: unknown): void {
-    if (this.stopped.signal.aborted) return;
+    if (this.closed) return;
     const check =
       event.key === undefined ? undefined : this.checks.get(idOf(event.source, event.key));
     if (check === undefined) {
@@ -141,7 +147,18 @@ export class Canaries {
     }
     check.counts.received += 1;
     const now = this.now();
-    const time = canaryTime(data, now, check.canary.maxAgeMs);
+    // A clock set back would otherwise hold the next signal off, and refuse the canaries made
+    // after it, by as much. The newest canary in time was at most a minute ahead of the clock.
+    if (check.lastAttemptAt !== null && check.lastAttemptAt > now) check.lastAttemptAt = null;
+    if (check.latestAt !== null && check.latestAt - MAX_AHEAD_MS > now) check.latestAt = null;
+    const read = canaryTime(data, now, check.canary.maxAgeMs);
+    const time =
+      'at' in read && check.latestAt !== null && read.at <= check.latestAt
+        ? {
+            refused: `its data.at is no later than the last canary's in time, ${new Date(check.latestAt).toISOString()}`,
+            cause: 'repeated' as const,
+          }
+        : read;
     const { source, key } = check.canary;
     if ('refused' in time) {
       check.counts.refused += 1;
@@ -155,14 +172,15 @@ export class Canaries {
       return;
     }
     check.refused = null;
-    // A clock set back would otherwise hold the next signal off by as much.
-    if (check.lastAttemptAt !== null && check.lastAttemptAt > now) check.lastAttemptAt = null;
+    check.latestAt = time.at;
     if (check.sending || (check.lastAttemptAt !== null && now - check.lastAttemptAt < MIN_GAP_MS)) {
       check.counts.limited += 1;
       return;
     }
     check.lastAttemptAt = now;
-    void this.send(check, time.at, now);
+    const post = this.send(check, time.at, now);
+    this.posts.add(post);
+    void post.finally(() => this.posts.delete(post));
   }
 
   private async send(check: Check, at: number, now: number): Promise<void> {
@@ -223,9 +241,25 @@ export class Canaries {
     return { ...totals, unknown: this.unknown, checks };
   }
 
-  // Passes no more canaries on and ends the signals under way: a daemon that stops no longer
-  // delivers events.
+  // Passes no more canaries on, and gives the posts under way up to `ms` to be answered, as the
+  // notifications waiting are given theirs: a canary that arrived in time still reaches its check
+  // when the daemon ends. The posts still waiting then are ended.
+  async drain(ms: number): Promise<void> {
+    this.closed = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(this.posts),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, ms);
+      }),
+    ]);
+    clearTimeout(timer);
+    this.stop();
+  }
+
+  // Passes no more canaries on and ends the posts under way, without telling them as failed.
   stop(): void {
+    this.closed = true;
     this.stopped.abort();
   }
 }
