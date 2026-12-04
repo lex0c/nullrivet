@@ -196,7 +196,7 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
     expect(existsSync(other)).toBe(false);
   });
 
-  test('discards the changes of a finished task when the run stopped before applying', () => {
+  test('discards the changes of a finished task when the run stopped before applying', async () => {
     const runtime = runtimeDir();
     const project = join(runtime, 'project');
     mkdirSync(project);
@@ -206,10 +206,23 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
       writeFileSync(join(created.directory.upper, 'new.txt'), 'new\n');
       const since = referenceTime(created.directory, project);
       const events: ChangesEvent[] = [];
-      const code = finishWorkspace(
+      // Asked after the summary of the changes is shown, and before any is applied.
+      const asked: string[][] = [];
+      const code = await finishWorkspace(
         { directory: created.directory, root: project, since },
-        { apply: true, done: true, stopped, code: 130, report: (e) => events.push(e) },
+        {
+          apply: true,
+          done: true,
+          stopped: async () => {
+            asked.push(events.map((e) => e.type));
+            expect(existsSync(join(project, 'new.txt'))).toBe(false);
+            return stopped;
+          },
+          code: 0,
+          report: (e) => events.push(e),
+        },
       );
+      expect(asked).toEqual([['changes:preview']]);
       if (stopped === null) {
         expect(events.map((e) => e.type)).toEqual(['changes:preview', 'changes:applied']);
       } else {
@@ -217,6 +230,35 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
       }
       expect(code).toBe(stopped === null ? 0 : 130);
       expect(existsSync(join(project, 'new.txt'))).toBe(stopped === null);
+      removeWorkspaceDirectory(created.directory);
+    }
+  });
+
+  test('does not ask why the run stopped when nothing is to be applied', async () => {
+    const runtime = runtimeDir();
+    const project = join(runtime, 'project');
+    mkdirSync(project);
+    for (const [apply, done, reason] of [
+      [false, true, 'not-requested'],
+      [true, false, 'task-not-done'],
+    ] as const) {
+      const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
+      if ('error' in created) throw new Error(created.error);
+      writeFileSync(join(created.directory.upper, 'new.txt'), 'new\n');
+      const since = referenceTime(created.directory, project);
+      const events: ChangesEvent[] = [];
+      const code = await finishWorkspace(
+        { directory: created.directory, root: project, since },
+        {
+          apply,
+          done,
+          stopped: () => Promise.reject(new Error('asked')),
+          code: 3,
+          report: (e) => events.push(e),
+        },
+      );
+      expect(events.at(-1)).toEqual({ type: 'changes:discarded', reason, count: 1 });
+      expect(code).toBe(3);
       removeWorkspaceDirectory(created.directory);
     }
   });
@@ -612,29 +654,29 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
     expect(() => readUpper(upper)).toThrow('counting each name of a file');
   }, 30_000);
 
-  test('fails a run whose changes cannot be read, with or without --apply', () => {
+  test('fails a run whose changes cannot be read, with or without --apply', async () => {
     const runtime = runtimeDir();
     const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
     if ('error' in created) throw new Error(created.error);
     // A project that is gone: nothing can be compared with it.
     const workspace = { directory: created.directory, root: join(runtime, 'gone'), since: 0n };
-    const finish = (apply: boolean, done: boolean, code: number) => {
+    const finish = async (apply: boolean, done: boolean, code: number) => {
       const events: ChangesEvent[] = [];
-      const exit = finishWorkspace(workspace, {
+      const exit = await finishWorkspace(workspace, {
         apply,
         done,
-        stopped: null,
+        stopped: async () => null,
         code,
         report: (e) => events.push(e),
       });
       expect(events.map((e) => e.type)).toEqual(['changes:failed']);
       return exit;
     };
-    expect(finish(false, true, 0)).toBe(1);
-    expect(finish(true, true, 0)).toBe(4);
+    expect(await finish(false, true, 0)).toBe(1);
+    expect(await finish(true, true, 0)).toBe(4);
     // A task that did not finish keeps its own code.
-    expect(finish(false, false, 3)).toBe(3);
-    expect(finish(true, false, 3)).toBe(3);
+    expect(await finish(false, false, 3)).toBe(3);
+    expect(await finish(true, false, 3)).toBe(3);
   });
 
   test('stops comparing files past its limit, and lists the rest with their size', () => {

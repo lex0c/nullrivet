@@ -50,6 +50,15 @@ describe('readPiped', () => {
     expect(await read).toEqual({ text: '' });
   });
 
+  test('a stream that fails as not open for reading after some input rejects', async () => {
+    const stream = new PassThrough();
+    const read = readPiped(stream, 1024, never);
+    stream.write('part of it');
+    await Bun.sleep(10);
+    stream.destroy(Object.assign(new Error('EBADF: bad file descriptor, read'), { code: 'EBADF' }));
+    await expect(read).rejects.toThrow('EBADF');
+  });
+
   test('a stream that fails as its read starts rejects', async () => {
     const stream = new Readable({ read() {} });
     const on = stream.on.bind(stream);

@@ -74,9 +74,10 @@ export interface FinishOptions {
   // The operator's authorization, given before the task ran, to apply its changes if it finishes.
   apply: boolean;
   done: boolean;
-  // Why the run stopped after the task finished, before the changes were applied: the operator
-  // interrupted it, or stdout could no longer be written. Null when it did not stop.
-  stopped: 'interrupted' | 'output-lost' | null;
+  // Asked once the changes are shown and before any is applied: why the run stopped since the
+  // task finished, as the operator interrupting it or stdout no longer written, or null when it
+  // did not, and the changes are applied.
+  stopped: () => Promise<'interrupted' | 'output-lost' | null>;
   // The exit code of the task itself.
   code: number;
   report: (event: ChangesEvent) => void;
@@ -85,8 +86,11 @@ export interface FinishOptions {
 // Reads what the sandbox changed, once its worker has stopped, shows it, and applies it when the
 // operator asked for it and the task finished; otherwise the changes are discarded with the
 // sandbox. Returns the exit code.
-export const finishWorkspace = (workspace: StartedWorkspace, options: FinishOptions): number => {
-  const applying = options.apply && options.done && options.stopped === null;
+export const finishWorkspace = async (
+  workspace: StartedWorkspace,
+  options: FinishOptions,
+): Promise<number> => {
+  const applying = options.apply && options.done;
   // Discarding is still what happens, but the run did not show what the task changed: a task that
   // finished does not end with success.
   const unread = (error: unknown): number => {
@@ -115,14 +119,15 @@ export const finishWorkspace = (workspace: StartedWorkspace, options: FinishOpti
     if (!applying) {
       options.report({
         type: 'changes:discarded',
-        reason: !options.apply
-          ? 'not-requested'
-          : options.done && options.stopped !== null
-            ? options.stopped
-            : 'task-not-done',
+        reason: options.apply ? 'task-not-done' : 'not-requested',
         count: entries.length,
       });
       return options.code;
+    }
+    const stopped = await options.stopped();
+    if (stopped !== null) {
+      options.report({ type: 'changes:discarded', reason: stopped, count: entries.length });
+      return EXIT_CODES.aborted;
     }
     let outcome: ApplyOutcome;
     try {

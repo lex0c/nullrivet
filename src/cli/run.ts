@@ -61,6 +61,9 @@ export interface CliIO {
   // True when the signal was aborted because stdout could no longer be written, rather than by an
   // interrupt.
   outputLost: () => boolean;
+  // Resolves once stdout has taken everything written to it so far, or could not, or the signal
+  // was aborted. A reader that does not read keeps it waiting.
+  outputTaken: () => Promise<void>;
   // Present when both stdin and stdout are terminals, which enables the interactive mode.
   terminal: { stdin: NodeJS.ReadStream; stdout: NodeJS.WriteStream } | null;
   fetch?: FetchLike;
@@ -500,15 +503,18 @@ export const runCli = async (io: CliIO): Promise<number> => {
     if (sandbox?.workspace !== undefined) {
       // The worker and its jobs stop first: the changes are read once nothing writes them.
       await sandbox.backend.close();
-      // An interrupt that came after the task finished, while the worker stopped, still keeps the
-      // changes out of the project, and so does a stdout that could no longer be written.
-      const stoppedAfterDone = config.apply && result.reason === 'done' && io.signal.aborted;
-      const stopped = !stoppedAfterDone ? null : io.outputLost() ? 'output-lost' : 'interrupted';
-      code = finishWorkspace(sandbox.workspace, {
+      code = await finishWorkspace(sandbox.workspace, {
         apply: config.apply,
         done: result.reason === 'done',
-        stopped,
-        code: stopped === null ? code : EXIT_CODES.aborted,
+        // Nothing is applied before stdout has taken all that was written to it, the summary of
+        // the changes included: a reader that left by then keeps them out of the project, as an
+        // interrupt since the task finished does.
+        stopped: async () => {
+          await io.outputTaken();
+          if (!io.signal.aborted) return null;
+          return io.outputLost() ? 'output-lost' : 'interrupted';
+        },
+        code,
         report: (event) => sink.changes(event),
       });
       // The application runs to its end, and an interrupt sent during it is handled only after

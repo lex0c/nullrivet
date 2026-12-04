@@ -53,7 +53,7 @@ process.on('exit', () => {
 // does, or a full disk. Bun ignores SIGPIPE, so without this the task would go on with nobody to
 // read it, its commands included, and exit as though its output had been delivered.
 let outputLost = false;
-process.stdout.on('error', (error) => {
+const loseOutput = (error: Error): void => {
   if (outputLost) return;
   outputLost = true;
   // The terminal sends an interrupt to the whole pipeline, its reader included: a reader gone
@@ -61,7 +61,30 @@ process.stdout.on('error', (error) => {
   if (interrupts > 0 && (error as NodeJS.ErrnoException).code === 'EPIPE') return;
   process.stderr.write(`error: stdout cannot be written: ${errorMessage(error)}\n`);
   controller.abort();
-});
+};
+process.stdout.on('error', loseOutput);
+
+// Bytes written to stdout that it has not taken yet. Bun queues writes to a pipe without telling
+// the size of its queue, and tells a failure only once it tries the write: each write's callback
+// is the one sign that stdout took it, or could not.
+let untaken = 0;
+const takenWaiters: (() => void)[] = [];
+const settleTaken = (): void => {
+  if (untaken > 0 && !outputLost && !controller.signal.aborted) return;
+  for (const resolve of takenWaiters.splice(0)) resolve();
+};
+controller.signal.addEventListener('abort', settleTaken);
+const writeStdout = (text: string): void => {
+  const bytes = Buffer.byteLength(text);
+  untaken += bytes;
+  process.stdout.write(text, (error) => {
+    untaken -= bytes;
+    // A failed write's callback comes before the stream's error event, and with a full disk every
+    // one of them does: the loss is known here first.
+    if (error) loseOutput(error);
+    settleTaken();
+  });
+};
 // stderr carries diagnostics only, and a failure to write them has nowhere to be reported.
 let diagnosticsLost = false;
 process.stderr.on('error', () => {
@@ -75,11 +98,16 @@ const code = await runCli({
   readStdin: process.stdin.isTTY
     ? null
     : () => readPiped(process.stdin, STDIN_CAPTURE_BYTES, controller.signal),
-  stdout: (text) => process.stdout.write(text),
+  stdout: writeStdout,
   stderr: (text) => process.stderr.write(text),
   color: process.stderr.isTTY === true && process.env.NO_COLOR === undefined,
   signal: controller.signal,
   outputLost: () => outputLost && interrupts === 0,
+  outputTaken: () =>
+    new Promise((resolve) => {
+      takenWaiters.push(resolve);
+      settleTaken();
+    }),
   terminal:
     process.stdin.isTTY === true && process.stdout.isTTY === true
       ? { stdin: process.stdin, stdout: process.stdout }

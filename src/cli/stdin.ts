@@ -27,11 +27,11 @@ export const readPiped = (
       const whole = capture.whole();
       resolve(whole === undefined ? { text: capture.text() } : { text: capture.text(), whole });
     };
-    // A stdin not open for reading, as nohup leaves it when started from a terminal, holds no
-    // input, as a closed one does. Any other read error rejects: a task never runs on part of its
-    // input without saying so.
+    // A stdin not open for reading, as nohup leaves it when started from a terminal, fails before
+    // it gives any byte, and holds no input, as a closed one does. Any other read error, and this
+    // one after some input, rejects: a task never runs on part of its input without saying so.
     const stop = (error: unknown): void => {
-      if ((error as NodeJS.ErrnoException).code === 'EBADF') {
+      if ((error as NodeJS.ErrnoException).code === 'EBADF' && capture.totalBytes === 0) {
         finish();
         return;
       }

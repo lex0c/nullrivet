@@ -29,6 +29,7 @@ import {
   processRunning,
   startCli,
   startFakeOllama,
+  startWithFifoOutput,
   toolMessages,
 } from './harness.ts';
 
@@ -64,34 +65,6 @@ const uniqueSleep = (): string => `sleep ${40 + Math.floor(Math.random() * 1_000
 
 // Starts the CLI with stdout on a FIFO whose read end the test holds and never reads, so the test
 // decides when the reader goes away; until then the output stops once the FIFO is full.
-const startWithFifoOutput = (args: readonly string[], cwd: string) => {
-  const fifo = join(tempDir(), 'out');
-  Bun.spawnSync(['mkfifo', fifo]);
-  let reader: number | null = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
-  const writer = openSync(fifo, constants.O_WRONLY);
-  const closeReader = (): void => {
-    if (reader === null) return;
-    closeSync(reader);
-    reader = null;
-  };
-  const child = Bun.spawn(cliCommand(args), {
-    env: cliEnv(server),
-    cwd,
-    stdin: 'ignore',
-    stdout: writer,
-    stderr: 'pipe',
-  });
-  closeSync(writer);
-  const deadline = setTimeout(() => child.kill('SIGKILL'), 15_000);
-  const finished = Promise.all([new Response(child.stderr).text(), child.exited])
-    .then(([stderr, code]) => ({ stderr, code }))
-    .finally(() => {
-      clearTimeout(deadline);
-      closeReader();
-    });
-  return { child, closeReader, finished };
-};
-
 describe('output', () => {
   test('a slow reader receives all of the output', async () => {
     const chunks = Array.from({ length: 2_000 }, () => 'x'.repeat(100));
@@ -152,7 +125,7 @@ describe('output', () => {
         ? { text, toolCalls: [{ name: 'bash', args: { command: 'touch ran' } }] }
         : { text: 'done' },
     );
-    const cli = startWithFifoOutput(['hello'], cwd);
+    const cli = startWithFifoOutput(['hello'], { env: cliEnv(server), cwd });
     // The reader is gone before the task writes anything, as `head` is once it has its lines.
     cli.closeReader();
     const { stderr, code } = await cli.finished;
@@ -165,7 +138,10 @@ describe('output', () => {
 
   test('a reader that leaves while the output drains is told on stderr', async () => {
     server.handle(() => ({ text: Array.from({ length: 2_000 }, () => 'x'.repeat(100)) }));
-    const cli = startWithFifoOutput(['--json', 'hello'], tempDir());
+    const cli = startWithFifoOutput(['--json', 'hello'], {
+      env: cliEnv(server),
+      cwd: tempDir(),
+    });
     await Bun.sleep(1_500);
     cli.closeReader();
     const { stderr, code } = await cli.finished;
@@ -176,7 +152,10 @@ describe('output', () => {
   test('an interrupt that also ends the reader of stdout exits as an interrupt', async () => {
     const sleep = uniqueSleep();
     server.handle(toolsThenText([{ name: 'bash', args: { command: sleep } }]));
-    const cli = startWithFifoOutput(['--json', 'run it'], tempDir());
+    const cli = startWithFifoOutput(['--json', 'run it'], {
+      env: cliEnv(server),
+      cwd: tempDir(),
+    });
     const started = Date.now();
     while (!processRunning(sleep) && Date.now() - started < 10_000) await Bun.sleep(50);
     expect(processRunning(sleep)).toBe(true);
@@ -190,7 +169,10 @@ describe('output', () => {
   }, 30_000);
 
   test('a lost stdout leaves an exit code other than success as it is', async () => {
-    const cli = startWithFifoOutput(['--json', '--max-tokens', '300', 'hello'], tempDir());
+    const cli = startWithFifoOutput(['--json', '--max-tokens', '300', 'hello'], {
+      env: cliEnv(server),
+      cwd: tempDir(),
+    });
     cli.closeReader();
     expect((await cli.finished).code).toBe(3);
   }, 30_000);

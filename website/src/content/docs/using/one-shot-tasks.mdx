@@ -43,10 +43,15 @@ sequences, carriage returns and Unicode bidirectional controls removed.
 
 If stdout can no longer be written, because the program reading it stopped early, as `head` does,
 or the disk is full, the task stops as if interrupted, along with the commands it started, and
-nullrivet exits with code 1. With `--sandbox workspace --apply`, changes not yet applied are
-discarded. An exit code that already reports something other than success, such
+nullrivet exits with code 1. An exit code that already reports something other than success, such
 as 3 for a limit, stays as it is, and so does 130 when you press `Ctrl+C`, which also stops the
 program reading the output. A problem writing to stderr does not stop the task.
+
+A program that reads slowly does not slow the task down: the output it has not read yet is kept in
+memory, and nullrivet exits once it has read all of it. With `--sandbox workspace --apply`, the
+changes are applied only after that program has taken all the output so far, the summary of the
+changes included. If it stops reading early, the changes are discarded; if it is slow, they wait
+for it. Once the changes are being applied, losing stdout does not undo them.
 
 With `--json`, stdout carries only NDJSON: one event per line, each with a `v` schema version.
 

@@ -514,10 +514,17 @@ terminal escape sequences, carriage returns and Unicode bidirectional controls r
 
 When stdout can no longer be written, because its reader closed it early as `head` does or the
 disk is full, the task stops as on an interrupt, its commands included, and nullrivet exits with
-code 1; with `--sandbox workspace --apply`, changes not yet applied are discarded. A code that
-already tells something other than success, such as 3 for a limit or 5 for changes applied in
-part, is kept; so is 130 for `Ctrl+C`, which a terminal sends to the whole pipeline, its reader
-included. stderr carries only diagnostics: a stderr that cannot be written does not stop the task.
+code 1. A code that already tells something other than success, such as 3 for a limit or 5 for
+changes applied in part, is kept; so is 130 for `Ctrl+C`, which a terminal sends to the whole
+pipeline, its reader included. stderr carries only diagnostics: a stderr that cannot be written
+does not stop the task.
+
+The task does not slow down for a slow reader: the output not taken yet is held in memory, at most
+the run's whole output, and nullrivet exits once the reader has taken it. With
+`--sandbox workspace --apply`, the changes are applied only once stdout has taken everything
+written to it, their summary included: a reader that left by then discards them, and one that does
+not read holds them back until it does. A stdout lost once the application has started does not
+undo it.
 
 With `--json`, stdout carries only NDJSON, one event per line, each with a `v` schema version:
 
