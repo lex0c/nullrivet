@@ -61,17 +61,6 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Use cases',
-          items: [
-            'use-cases/alert-triage',
-            'use-cases/host-monitoring',
-            'use-cases/host-hardening',
-            'use-cases/infrastructure-troubleshooting',
-            'use-cases/incident-response',
-            'use-cases/security-assessment',
-          ],
-        },
-        {
           label: 'Architecture',
           items: [
             'architecture/design-principles',
@@ -93,6 +82,17 @@ export default defineConfig({
             'security/engagement-scope',
             'security/virtual-machine',
             'security/evidence-log',
+          ],
+        },
+        {
+          label: 'Use cases',
+          items: [
+            'use-cases/alert-triage',
+            'use-cases/host-monitoring',
+            'use-cases/host-hardening',
+            'use-cases/infrastructure-troubleshooting',
+            'use-cases/incident-response',
+            'use-cases/security-assessment',
           ],
         },
         {
