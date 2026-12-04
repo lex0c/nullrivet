@@ -82,7 +82,7 @@ A task that does not start is reported as an `error` event too, with a `code`:
 | `1` | The task failed, or could not start: a provider error, an unrecoverable stream error, a sandbox or an MCP server that did not start, piped input that could not be read. Or its output could not be written to stdout. |
 | `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials. |
 | `3` | A limit was reached: steps, time, tokens, the output limit, or a conversation that no longer fits the context window. |
-| `4` | With `--sandbox workspace --apply`: the task finished, and some of its changes were not applied. |
+| `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied. |
 | `5` | With `--sandbox workspace --apply`: applying the changes stopped part-way. |
 | `130` | Interrupted. |
 | `143`, `129` | Ended by `SIGTERM` or `SIGHUP`. The process exits at once, without an `agent:end` event. |

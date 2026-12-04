@@ -47,6 +47,10 @@ nullrivet exits with code 1. An exit code that already reports something other t
 as 3 for a limit, stays as it is, and so does 130 when you press `Ctrl+C`, which also stops the
 program reading the output. A problem writing to stderr does not stop the task.
 
+A shell gives a pipeline the exit code of its last command: in `nullrivet --json "..." | jq`, a task
+that failed leaves only the code of `jq`. A script that checks the pipeline runs `set -o pipefail`
+first, so that the pipeline fails when any of its commands does.
+
 A program that reads slowly does not slow the task down: the output waiting for it is kept in
 memory, and nullrivet exits once all of it has been handed over. A pipe holds a buffer of output
 the program has not read yet, so handed over does not mean read.
@@ -97,7 +101,7 @@ the provider guarantees, and a request can be counted above its estimate.
 | Code | Meaning |
 |---|---|
 | `0` | The task finished. |
-| `1` | The task failed, or could not start: a provider error, a sandbox or an MCP server that did not start. |
+| `1` | The task failed, or could not start: a provider error, an unrecoverable stream error, a sandbox or an MCP server that did not start, piped input that could not be read. Or its output could not be written to stdout. |
 | `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials. |
 | `3` | A limit was reached: steps, time, tokens, output, or a conversation that no longer fits the context window. |
 | `4`, `5` | With `--sandbox workspace --apply`: some changes were not applied, or applying them stopped part-way. |

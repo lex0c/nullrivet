@@ -28,7 +28,9 @@ includes the Bun runtime; Bun needs to be installed only to run from source.
 | macOS, Intel | `nullrivet-darwin-x64` |
 
 Download the file for your platform and check it against `SHA256SUMS`. Only a file that passes
-the check is installed, in `~/.local/bin`, which must be on your `PATH`:
+the check is installed, in `~/.local/bin`, which must be on your `PATH`. The check finds a download
+that was corrupted or cut short; `SHA256SUMS` comes from the same release, and releases are not
+signed, so it does not show who published the release.
 
 <Tabs syncKey="os">
   <TabItem label="Linux">

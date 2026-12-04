@@ -30,7 +30,9 @@ inspecting git repositories.
 ## Installation
 
 Download the executable for your platform from the
-[latest release](https://github.com/lex0c/nullrivet/releases/latest):
+[latest release](https://github.com/lex0c/nullrivet/releases/latest), and check it against
+`SHA256SUMS`. The check finds a download that was corrupted or cut short; `SHA256SUMS` comes from
+the same release, and releases are not signed, so it does not show who published the release.
 
 | Platform | File |
 |---|---|

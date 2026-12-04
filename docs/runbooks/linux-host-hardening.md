@@ -488,7 +488,7 @@ sha256sum "$case-out/assessment.jsonl"
 - Exit code 0 is a task that ended by itself; 3, one that reached its time, steps or tokens, whose
   last step asked for the findings not recorded yet.
 - The task reads the files, and can run commands such as `grep` and `jq` on them in the sandbox;
-  it reaches neither the host nor the provider.
+  it reaches neither the host nor its cloud provider.
 
 ### Applying the changes
 
