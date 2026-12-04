@@ -1,6 +1,6 @@
 ---
 title: Host hardening
-description: Assess a Linux host against the organization's hardening baseline, from a collection the operator reviewed, and apply the accepted changes, by hand or through the agent.
+description: Assess a Linux host against the organization's hardening baseline, and its known vulnerabilities against what it exposes, from collections the operator reviewed; apply the accepted changes, by hand or through the agent, and track the accepted risks.
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
@@ -12,7 +12,8 @@ it, and an unattended task on the operator's workstation reports each deviation 
 that closes it, what that change can break, and how to verify it. The assessment changes nothing.
 The changes are the operator's decision, applied by the operator or, when the operator allows it,
 by the agent in a session on the host. The same procedure serves a cloud VM, a VPS and a dedicated
-server.
+server. A second procedure, [Known vulnerabilities](#known-vulnerabilities), assesses the installed
+packages, for hosts that cannot be updated soon in particular.
 
 | Setting | Value |
 |---|---|
@@ -168,7 +169,9 @@ Escalate to a person when:
   a file only its account can read.
 - **The host's cloud identity grants more than its role needs:** its owner reduces it, and its
   recent use is read in the provider's audit log.
-- **The release is no longer supported:** a migration, which the other controls do not replace.
+- **The release is no longer supported:** a migration, which the other controls do not replace;
+  until then, [Known vulnerabilities](#known-vulnerabilities) tracks the controls that reduce its
+  vulnerabilities.
 
 ## Limits
 
@@ -195,11 +198,82 @@ Outside this use case:
 - **Coverage.** The collector covers Debian, Ubuntu and the RHEL family. Of the provider, only the
   exported settings are assessed, not grants on other resources or the organization's policies.
 
+## Known vulnerabilities
+
+The baseline governs the configuration; the packages carry vulnerabilities of their own. This
+procedure assesses them against what the host exposes, and proposes, for each one that cannot be
+fixed now, the controls that reduce what an attacker gains from it. The scanner runs on a
+management VM, from a copy of the host's package database, so the host needs only a POSIX shell,
+`tar` and `gzip`, and a release out of support can still be assessed.
+
+| Setting | Value |
+|---|---|
+| Preset | `defensive` for the assessment; `monitor` for the tracking rule of the daemon |
+| Sandbox | `inspect`: the case directory read-only, no network for commands |
+| Started by | A one-shot task on the management VM; then, optionally, a periodic rule of the daemon there |
+| Platform | On the host, root, a POSIX shell, `tar` and `gzip`; on the management VM, Linux, Bubblewrap 0.8 or later, Trivy, `jq` and `curl` |
+
+<Steps>
+
+1. **Collect on the host.** Root runs the runbook's collector, after reading it. It copies the files
+   that name the distribution, the package database of dpkg, rpm or apk, and the application
+   directories the operator names, and records the listening processes, with the account and the
+   package of each executable, and the firewall's rules.
+2. **Scan on the management VM.** Trivy scans the copy, and a `jq` filter joins its report with
+   CISA's catalog of known exploited vulnerabilities, one line per vulnerability and package. The
+   copy, which holds the application directories whole, is deleted once scanned.
+3. **Assess.** A one-shot task with the `defensive` preset reads the scan, the exposure, `host.txt`
+   and the register of accepted risks. It records a finding for each vulnerability, or each group
+   one change addresses: the update when a fix exists and `host.txt` does not rule it out, or the
+   compensating controls, each with the evidence that will show it in place.
+4. **Register.** The operator accepts or declines each proposal. An accepted risk enters
+   `risks.json`, with the packages it covers, its owner, its controls and a review date.
+5. **Track.** A periodic rule of the daemon reads each host's latest collection and scan once a
+   day, and reports a control whose evidence is gone, a review that has passed, a package of an
+   accepted risk that came to be exploited in the wild, an exploited or critical vulnerability on an
+   exposed package that no risk covers, and a collection more than 8 days old.
+
+</Steps>
+
+What decides what:
+
+| Source | What it decides |
+|---|---|
+| Trivy | Which vulnerabilities the installed packages have, from the distribution's advisories, and the status the distribution gave each one: `fixed`, `affected`, `fix_deferred`, `will_not_fix` or `end_of_life`; whether the release is out of support |
+| CISA's catalog | Which of them are exploited in the wild, and since when |
+| The collection | Which packages run or are loaded by a listening service, as which account, and what the firewall lets reach it |
+| The model | Whether a vulnerable package is reachable, what a compromise of it would reach, and which controls reduce that |
+
+A compensating control reduces a risk; it does not fix it. Examples are a port reachable only from
+the sources that need it, outbound traffic limited to what the service needs, the metadata service
+closed to the service's account, a dedicated account in place of root, and a module the application
+does not use disabled. The changes are applied as in [Applying the changes](#applying-the-changes).
+
+What reaches the model provider: the packages, their versions and their vulnerabilities, the
+listening services with their accounts and executables, the firewall's rules, `host.txt` and the
+register. Together they list the host's weaknesses and how to reach them. The copy of the package
+database and of the application directories stays on the management VM.
+
+Limits:
+
+- **What the scanner sees.** The packages of the distribution's package manager, and the language
+  packages whose manifests are in the application directories named. Software built from source,
+  programs copied into place and statically linked binaries are not seen.
+- **A release out of support.** Its vendor no longer publishes advisories, so a vulnerability found
+  after its end is absent from the scan: the scan's silence is not the vulnerability's absence.
+- **Controls are read, not tested.** The firewall's rules show what should be refused; an authorized
+  scan from outside the host confirms it.
+- **The host's own account.** The package database and the processes are what the host reports. A
+  host suspected of compromise goes to [Incident response](/nullrivet/use-cases/incident-response/).
+
 ## Where to read more
 
 [Linux host hardening](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/linux-host-hardening.md)
 gives an example baseline, the collector, the provider's exports for Google Cloud and AWS, the
 objective, the firewall's rollback and the prompts for applying through the agent.
+[Known vulnerabilities and compensating controls](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/known-vulnerabilities.md)
+gives the collector, the scan and its join with CISA's catalog, the objective, an example register
+and the daemon's tracking rule.
 [Applying a runbook through the agent](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/README.md#applying-a-runbook-through-the-agent)
 describes the privileged window for any runbook.
 [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md)

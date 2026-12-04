@@ -611,6 +611,8 @@ distribution's documentation before it is tested.
   read in the provider's audit log.
 - **A change that cut access:** the provider's console, and the rollback.
 - **An unsupported release:** a migration, which the baseline's other controls do not replace.
+  Until it happens, [Known vulnerabilities and compensating controls](known-vulnerabilities.md)
+  assesses its vulnerabilities and tracks the controls that reduce them.
 
 ## Limitations
 
@@ -623,6 +625,9 @@ distribution's documentation before it is tested.
   compromised with root can answer anything.
 - **The baseline is the policy.** What it does not name is found only as a weakness outside the
   baseline, from the model's knowledge, and can be missed.
+- **Updates, not vulnerabilities.** The collection shows the pending updates, not which known
+  vulnerabilities the installed packages have, nor those no update fixes:
+  [Known vulnerabilities and compensating controls](known-vulnerabilities.md) assesses them.
 - **Distributions.** The collector covers Debian, Ubuntu and the RHEL family; on another
   distribution, more of its files record commands that are not installed.
 - **The provider's settings** are those exported: grants on single resources, the organization's
@@ -642,4 +647,5 @@ References:
 - [Google Cloud: Shielded VM](https://docs.cloud.google.com/compute/shielded-vm/docs/shielded-vm)
   and [AWS: instance metadata options](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-service.html)
 - [Continuous threat detection](continuous-threat-detection.md)
+- [Known vulnerabilities and compensating controls](known-vulnerabilities.md)
 - [Compromised Linux host](compromised-linux-host.md)
