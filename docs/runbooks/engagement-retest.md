@@ -212,7 +212,7 @@ tasks: the verdicts are in its replies, and every command and output in its evid
 ```sh
 run=runs/<file>.jsonl
 jq -c 'select(.type == "evidence")' "$run"
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding | {title, severity, actionRequired}' "$run"
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding | {title, severity, actionRequired}' "$run"
 nullrivet --verify-evidence evidence/<utc>-<pid>.jsonl --expected-hash <hash>
 ```
 

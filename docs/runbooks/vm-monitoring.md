@@ -132,7 +132,8 @@ Install the collector, its unit and a drop-in for each watched unit as
 
 ### Logins and sudo
 
-The filter, `/usr/local/lib/vm-monitor/auth.jq`, owned by root:
+The filter, `/usr/local/lib/vm-monitor/auth.jq`, owned by root, in a directory created with
+`sudo install -d /usr/local/lib/vm-monitor`:
 
 ```jq
 # An event past the limit has its data sent as text, marked and cut from its end until it fits. The
@@ -668,9 +669,8 @@ systemctl --user enable --now nullrivet-daemon
 
 Both commands read the credentials the configuration names from the environment, which `daemon.env`
 gives them as it gives the unit: `--check` refuses a channel or a heartbeat whose variable is not
-set. The failure
-unit needs `~/.config/nullrivet/failed.curl`; see [As a unit](../DAEMON.md#as-a-unit). Then, as
-root:
+set. The failure unit needs `~/.config/nullrivet/failed.curl`; see
+[As a unit](../DAEMON.md#as-a-unit). Then, as root:
 
 ```sh
 systemctl daemon-reload

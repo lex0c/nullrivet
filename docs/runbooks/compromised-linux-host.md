@@ -117,7 +117,7 @@ findings to examine, from the review below.
 ## Review
 
 ```sh
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' \
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding' \
   /srv/cases/2026-041-out/triage.jsonl
 jq -r 'select(.type == "text:delta") | .text' /srv/cases/2026-041-out/triage.jsonl
 jq -c 'select(.type == "tool:start") | .args' /srv/cases/2026-041-out/triage.jsonl

@@ -274,7 +274,7 @@ set it to the actual file before running the following commands.
 
 ```sh
 jq -c 'select(.type == "evidence")' "$run"
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' "$run"
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding' "$run"
 ```
 
 Each finding should have a title, severity (`info`, `low`, `medium`, `high`, `critical`), category,

@@ -287,16 +287,21 @@ listening() {
   echo "--- end ---"
 } > "$work/meta/exposure.txt" 2>&1 || fail "writing exposure.txt failed"
 
+# A host without rules prints nothing: each command's exit status follows its output, so that an
+# empty section with status 0 reads as no rules loaded, not as an observation missing.
 {
   if command -v nft >/dev/null 2>&1; then
     echo "--- nft list ruleset ---"
-    nft list ruleset 2>&1 || echo "nft failed"
+    nft list ruleset 2>&1
+    echo "--- nft list ruleset: exit status $? ---"
   fi
   if command -v iptables-save >/dev/null 2>&1; then
     echo "--- iptables-save ---"
-    iptables-save 2>&1 || echo "iptables-save failed"
+    iptables-save 2>&1
+    echo "--- iptables-save: exit status $? ---"
     echo "--- ip6tables-save ---"
-    ip6tables-save 2>&1 || echo "ip6tables-save failed"
+    ip6tables-save 2>&1
+    echo "--- ip6tables-save: exit status $? ---"
   fi
   command -v nft >/dev/null 2>&1 || command -v iptables-save >/dev/null 2>&1 ||
     echo "neither nft nor iptables-save is installed"
@@ -332,6 +337,8 @@ ssh web-legacy-01 rm packages-2026-12-04.tar.gz
 - The collector stops with a message when a path cannot be copied or a file cannot be written
   whole, and removes what it wrote: a copy cut short would reach the scanner as a smaller package
   database. `exposure.txt` and `firewall.txt` end with `--- end ---`, which the scan checks.
+- In `firewall.txt`, each command's exit status follows its output: an empty ruleset with status 0
+  is a host without rules, not an observation missing.
 - A host that cannot be logged into, or whose root is not available, can be scanned from a copy of
   its disk: a snapshot attached to the management VM and mounted read-only, scanned with
   `trivy rootfs --scanners vuln` on the mount point and reduced with `reduce.jq` by hand. `host/`
@@ -569,7 +576,7 @@ sha256sum "$case-out/assessment.jsonl"
 ## Review
 
 ```sh
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' \
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding' \
   "$case-out/assessment.jsonl"
 jq -r 'select(.type == "text:delta") | .text' "$case-out/assessment.jsonl"
 jq -c 'select(.type == "tool:start") | .args' "$case-out/assessment.jsonl"
@@ -759,7 +766,7 @@ daemon's tasks read files alone. The rule, in the daemon's configuration (see
       ~/.config/nullrivet/daemon.json)
     nullrivet --json --unattended monitor --no-agents -m anthropic/claude-sonnet-5-5 -C "$test" \
       -- "$objective" < /dev/null |
-      jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding'
+      jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding'
     rm -rf "$test"
   )
   ```

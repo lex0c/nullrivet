@@ -120,8 +120,8 @@ an instruction file. Put untrusted alert bodies and logs in separate case files.
 Run this script on the real host, not in `inspect`. Save it outside `work` as `collect.sh`.
 It uses an explicit set of diagnostic commands, never runs commands supplied by the model, and
 records their return status and collection times. It does not require root; the journal sections
-need the `systemd-journal` group. A failed command,
-truncated output or a timeout is visible in the file; none means that a check succeeded.
+need the `systemd-journal` group. A failed command, truncated output or a timeout is visible in
+the file; none means that a check succeeded.
 
 ```bash
 #!/usr/bin/env bash
@@ -497,9 +497,9 @@ chmod 700 ~/.config/nullrivet ~/.local/state/nullrivet ~/infra-triage
 
 This is a foreground smoke-test invocation. `--test-notifications` sends a message to each
 channel, so the on-call channel receives one on every run of it. For continuous operation, adapt
-the user service
-and failure unit in [Daemon](../DAEMON.md#as-a-unit), including its environment file, monitoring
-and restart behavior. Do not point a standard unit at a different config by accident.
+the user service and failure unit in [Daemon](../DAEMON.md#as-a-unit), including its environment
+file, monitoring and restart behavior. Do not point a standard unit at a different config by
+accident.
 
 In another shell as the daemon user, send a **synthetic** event to check the integration, using
 the configured socket path. It describes fictional measurements, not an actual incident:

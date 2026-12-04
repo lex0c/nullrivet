@@ -1168,7 +1168,8 @@ module, the shim or the daemon stopped, or the path between them broke. See
 | `canary.aws` | A parameter, changed from the manager's host | CloudTrail, its bucket, the `aws-s3` module, rule 100185 | The account |
 
 On each monitored host, `/usr/local/libexec/nullrivet-canary`, owned by root with mode 0755, with
-the manager's address in `target`:
+the manager's address in `target`; where `/usr/local/libexec` does not exist, create it first,
+with `sudo install -d /usr/local/libexec`:
 
 ```bash
 #!/bin/bash
@@ -1263,7 +1264,9 @@ aws iam create-access-key --user-name nullrivet-canary
 Its key goes in `/etc/nullrivet/aws-canary.credentials`, owned by root with mode 0600, under
 `[default]`. Rules 100170 and 100171 report the calls that set these identities up, as they
 report anyone's.
-`/usr/local/libexec/nullrivet-cloud-canary`, owned by root with mode 0755:
+
+`/usr/local/libexec/nullrivet-cloud-canary`, owned by root with mode 0755; where
+`/usr/local/libexec` does not exist, create it first, with `sudo install -d /usr/local/libexec`:
 
 ```bash
 #!/bin/bash

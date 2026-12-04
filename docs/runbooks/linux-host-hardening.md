@@ -555,7 +555,7 @@ The operator exports the findings, removes from `accepted.jsonl` those declined 
 copies it, `host.txt` and a copy of this runbook to the session's directory on the host:
 
 ```sh
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' \
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding' \
   "$case-out/assessment.jsonl" > "$case-out/accepted.jsonl"
 ssh web01 'mkdir -m 700 agent-window'
 scp "$case-out/accepted.jsonl" "$case/host.txt" linux-host-hardening.md web01:agent-window/
@@ -597,7 +597,7 @@ same `baseline.txt`, the updated `host.txt`, and the earlier findings:
 ```sh
 previous=/srv/hardening/web01-2026-12-04
 case=/srv/hardening/web01-2026-12-11
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' \
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding' \
   "$previous-out/assessment.jsonl" > "$case/previous-findings.jsonl"
 ```
 
@@ -607,7 +607,7 @@ assessment. For each, say whether this collection shows it closed, still open, o
 ## Review
 
 ```sh
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' "$case-out/assessment.jsonl"
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding' "$case-out/assessment.jsonl"
 jq -r 'select(.type == "text:delta") | .text' "$case-out/assessment.jsonl"
 jq -c 'select(.type == "tool:start") | .args' "$case-out/assessment.jsonl"
 ```
