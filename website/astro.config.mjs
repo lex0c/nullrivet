@@ -65,6 +65,7 @@ export default defineConfig({
           items: [
             'use-cases/alert-triage',
             'use-cases/host-monitoring',
+            'use-cases/host-hardening',
             'use-cases/infrastructure-troubleshooting',
             'use-cases/incident-response',
             'use-cases/security-assessment',

@@ -1,0 +1,206 @@
+---
+title: Host hardening
+description: Assess a Linux host against the organization's hardening baseline, from a collection the operator reviewed, and apply the accepted changes, by hand or through the agent.
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+A hardening baseline is the organization's written policy for its servers: kernel parameters,
+firewall rules, SSH settings, who may use `sudo`, how updates install. This runbook compares one
+host with it. A collector run as root on the host records its configuration, the operator reviews
+it, and an unattended task on the operator's workstation reports each deviation with the change
+that closes it, what that change can break, and how to verify it. The assessment changes nothing.
+The changes are the operator's decision, applied by the operator or, when the operator allows it,
+by the agent in a session on the host. The same procedure serves a cloud VM, a VPS and a dedicated
+server.
+
+| Setting | Value |
+|---|---|
+| Preset | `defensive`, for the assessment |
+| Execution mode | `auto`: the task can run commands such as `grep` and `jq` on the material |
+| Sandbox | `inspect`: the case directory read-only, no network for commands |
+| Started by | A one-shot task on the operator's workstation; to apply the changes, optionally, an interactive session on the host |
+| Platform | On the host, root, Bash 4.2 or later, GNU coreutils and systemd; on the workstation, Linux, Bubblewrap 0.8 or later and `jq` |
+
+| Layer | What the baseline governs |
+|---|---|
+| Kernel | Parameters, modules, Secure Boot |
+| Network | Inbound and outbound filtering, listening services, access to the metadata service |
+| Services | AppArmor or SELinux, the systemd sandboxing of exposed services |
+| Access | SSH, accounts, `sudo`, PAM, authorized keys |
+| Updates | Automatic security updates, pending updates, the running kernel |
+| Logging and sensors | A persistent journal, the clock, the sensors of continuous detection |
+| Provider | The VM's cloud identity, the metadata service's options, the provider's firewall |
+
+## How it works
+
+<Steps>
+
+1. **Write the baseline and the host's file.** `baseline.txt` is the same for every host;
+   `host.txt` says what this host runs, which ports it serves and to whom, and the exceptions to the
+   baseline, each with its reason. The case directory holds them, lies outside any git repository,
+   and is the only directory the sandbox shows.
+2. **Collect on the host.** Root runs the runbook's collector, after reading it. It writes one file
+   per command, with the command, its time and its exit status, so a command that is missing, fails,
+   runs too long or prints too much is recorded as a missing observation, not as a passed check.
+   It copies no password hash, no personal name and no value of a unit's `Environment=` lines.
+3. **Review and transfer.** The operator reads each file before it leaves the host, removes what the
+   assessment does not need, and copies the collection to the case.
+4. **Export the provider's settings.** In Google Cloud and AWS, the provider's CLI exports the
+   instance's metadata options, its identity and its roles, and the firewall rules. At a VPS
+   provider, the operator writes what the panel shows.
+5. **Assess.** A one-shot task with the `defensive` preset compares the material with the
+   baseline and records each deviation as a finding.
+6. **Apply and verify.** The operator accepts or declines each change, applies the accepted ones,
+   and runs a second assessment, which says for each earlier finding whether it is closed.
+
+</Steps>
+
+```sh
+# $case is the case directory, and $case-out holds the objective and the output; the model and the
+# limits are examples.
+nullrivet --json --unattended defensive --no-agents \
+  -m anthropic/claude-sonnet-5-5 --timeout 30m --max-tokens 1500000 \
+  -C "$case" -- "$(cat "$case-out/objective.txt")" \
+  < /dev/null > "$case-out/assessment.jsonl"
+```
+
+<Aside type="caution" title="Signs of compromise stop the assessment">
+  The collection is the host's account of itself, and root on a compromised host can make any
+  command answer what it wants. The objective asks the task to record as `critical`, and to say that
+  no change should be applied, an account other than root with UID 0, an entry in
+  `/etc/ld.so.preload`, a binary of openssh-server, `sudo` or PAM that differs from its package, or
+  a listening process run from `/tmp`, `/var/tmp` or `/dev/shm`. Such a host goes to
+  [Incident response](/nullrivet/use-cases/incident-response/).
+</Aside>
+
+## Applying the changes
+
+Each change is tested, and the service checked, before the next, on one host before the others.
+A change to SSH or to the firewall can cut access, so it goes last, with a way back: the operator
+keeps the provider's console ready, keeps the current SSH session open until a new one logs in, and
+schedules a rollback of the firewall that the new rules cancel only once a new session is accepted.
+
+### Through the agent
+
+The agent can apply the accepted changes itself, in an interactive session on the host. The
+[execution mode](/nullrivet/security/execution-modes/) is the gate: in `readonly` the runtime offers
+the model only the read tools and refuses any other call, and the operator decides when the agent
+may change the system by switching to `auto`.
+
+<Steps>
+
+1. **Plan, in `readonly`.** The session reads the accepted findings, `host.txt`, the runbook and the
+   files each change touches, and presents the plan: each edit or command, its order, the command
+   that verifies it, and how to undo it.
+2. **Approve.** The operator corrects the plan in the conversation, opens the privileged window
+   below, and switches to `auto` with `Shift+Tab` or `/permission auto`.
+3. **Apply, in `auto`.** One change at a time, each verified before the next, stopping at the
+   first verification that fails, as the operator's prompt asks. The operator watches, and `Esc`
+   interrupts the task and terminates its commands.
+4. **Return.** The operator switches back to `readonly`, closes the window, and runs the second
+   assessment.
+
+</Steps>
+
+The session runs on the host, as the operator's account, with nullrivet and its model configured
+there, in a private directory holding the accepted findings, `host.txt` and the runbook:
+
+```sh
+nullrivet --permission readonly --no-agents --session ~/agent-window/session.json -C ~/agent-window
+```
+
+**The privileged window.** The mode grants no privilege: commands run as the account that started
+nullrivet, without a terminal, so `sudo` cannot ask for a password. For the length of the window,
+the operator gives the account `sudo` without a password, in a file of its own under
+`/etc/sudoers.d` checked with `visudo -c`, and removes it afterwards. Each command that needs root
+names `sudo`, and the session file records it. The account is then privileged in effect, which
+sets aside the usual recommendation to run nullrivet as an unprivileged user; the runbook gives the
+precautions:
+
+- The session reads only what the plan needs: no alerts, no logs written by others, no pages from
+  the web. Text in what it reads can steer the model, and with `sudo` a command it leads to runs as
+  root.
+- nullrivet removes the provider's key from its commands' environment, but root can read any
+  process's environment. A key created for the window, and revoked after it, limits that.
+- The account holds no credential the plan does not need, and the SSH connection forwards no agent.
+- A ruleset that filters outbound traffic keeps the model provider's API reachable; otherwise the
+  session stops mid-application and the rollback restores the previous rules.
+- The operator, not the agent, cancels the firewall's rollback, after logging in through a new
+  connection: the session, connected already, does not show whether a new one is accepted.
+
+For many hosts, the agent writes the configuration instead, in a repository with
+`--sandbox workspace`, where `/changes` and `/apply` review it, and a deterministic tool such as
+Ansible or cloud-init applies it to each host.
+
+## What reaches the model provider
+
+What the task reads from the case: the distribution and kernel, kernel parameters and modules,
+firewall rules, listening ports and the executables of their processes, unit files, the effective
+SSH configuration, account names, UIDs, groups and shells, whether each account has a password,
+the `sudoers` and PAM files, the fingerprints and comments of authorized keys, pending packages,
+and the provider's settings. Together they describe how the host could be attacked, and a command
+line in a unit or a `sudoers` rule can still hold a credential, which is why the collection is
+reviewed. A session that applies the changes reads the host's files and command output directly,
+without that review. Use a provider whose data handling the organization accepts for this material.
+
+## Reviewing the result
+
+- **The findings,** each with a title, a severity, a category, a summary, the evidence, and the
+  change in its action: `high` for what exposes the host, or its cloud identity, to the network or
+  to an unprivileged account; `medium` for a weakened defence in depth; `low` for the rest. A
+  weakness outside the baseline is marked as such.
+- **The report,** the model's last text: the controls in place, the deviations by layer, the
+  observations missing, and the changes in the order to apply them.
+- **The exit code.** 0 is a task that ended by itself; 3, one that reached its time, steps or
+  tokens.
+
+Each finding is checked in the collection, at the file and the lines it names; a finding whose
+evidence is not there is the model's error. A proposed change is checked against the
+distribution's documentation, and tested, before it is applied. A change the operator declines goes
+into `host.txt` as an exception, with its reason.
+
+Escalate to a person when:
+
+- **A sign of compromise is found:** no change is applied, since it would alter what an examination
+  needs, and the host goes to the incident process.
+- **A credential appears in the material:** it is rotated, and the service changed to read it from
+  a file only its account can read.
+- **The host's cloud identity grants more than its role needs:** its owner reduces it, and its
+  recent use is read in the provider's audit log.
+- **The release is no longer supported:** a migration, which the other controls do not replace.
+
+## Limits
+
+What the runtime enforces: for the assessment, the `inspect` sandbox, with the case directory
+read-only and no network for commands, so the task reaches neither the host nor the provider; for
+the application, the `readonly` mode while the plan is made, and nothing beyond the account's own
+permissions once the operator switches to `auto`.
+
+What is only asked of the model: to count a missing observation as missing, never as a control in
+place; to propose changes that fit what `host.txt` says the host must keep doing; and, when it
+applies them, to change nothing the plan does not name and to stop at the first failed
+verification. A finding can be wrong, and a deviation missed: the check in the collection is part
+of the procedure.
+
+Outside this use case:
+
+- **A point in time.** The assessment describes the host when the collector ran.
+  [Host monitoring](/nullrivet/use-cases/host-monitoring/) reports what changes afterwards.
+- **Configuration, not behaviour.** The task reads the rules and does not test them. A port the
+  firewall should close is confirmed closed by an authorized scan from outside the host.
+- **The baseline is the policy.** What it does not name is found only as a weakness outside the
+  baseline, from the model's knowledge, and can be missed. A host that meets it complies with the
+  organization's policy, not with a benchmark's certification.
+- **Coverage.** The collector covers Debian, Ubuntu and the RHEL family. Of the provider, only the
+  exported settings are assessed, not grants on other resources or the organization's policies.
+
+## Where to read more
+
+[Linux host hardening](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/linux-host-hardening.md)
+gives an example baseline, the collector, the provider's exports for Google Cloud and AWS, the
+objective, the firewall's rollback and the prompts for applying through the agent.
+[Applying a runbook through the agent](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/README.md#applying-a-runbook-through-the-agent)
+describes the privileged window for any runbook.
+[Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md)
+reports what is attempted against a hardened host.

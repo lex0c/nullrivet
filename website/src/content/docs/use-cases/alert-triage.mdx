@@ -50,7 +50,7 @@ and the notifications, is left out. The path, the model and the values are examp
   "preset": "monitor",
   "cwd": "/home/secops/triage/wazuh",
   "model": "anthropic/claude-sonnet-5-5",
-  "objective": "Classify the Wazuh alerts in the input, one per line. Record a finding for each activity that needs an operator: an attack in progress, a likely compromise, or a control that failed. Record nothing for routine activity.",
+  "objective": "Classify the Wazuh alerts in the input, one per line. Record a finding for each activity that needs an operator: an attack in progress, a likely compromise, or a control that failed. Name the agent, the rule id and the source address in the finding's evidence, and group the alerts of one activity into one finding. Record nothing for routine activity.",
   "batch": { "events": 50, "seconds": 120, "bytes": 131072 },
   "dedupSeconds": 900,
   "timeout": "10m",
@@ -75,11 +75,49 @@ records or the socket. `--test-notifications` sends one message to each channel.
   cancelled the session while stopping. A batch dropped before any session ran it, because the
   queue was full or the daemon stopped, is counted in `events.dropped` only.
 
+## Correlating several sensors
+
+One sensor sees one side of an attack. In the continuous detection runbook, Wazuh carries the
+alerts of three sensors and of the provider's audit log to one manager, and one rule of the daemon
+receives them all:
+
+| Sensor | Observes |
+|---|---|
+| Wazuh agent, on each host | Files added, changed or deleted where access and startup are decided |
+| Tetragon, on each host | Programs started by the exposed services, from world-writable directories, or of a cloud provider's CLI; connections to the metadata service; writes to files that control access and startup; kernel modules |
+| Suricata, on collector VMs or on each host | Signatures of attacks and of known malicious infrastructure in the hosts' traffic |
+| The provider's audit log | Changes to identities and their keys, instance metadata, firewall rules, traffic mirroring and the audit log itself |
+
+A session sees its batch alone, so the shim also writes a summary of each alert to a history in the
+rule's working directory: one file per UTC hour, kept 7 days, with the time, the sensor, the host
+and the identifiers alerts are joined by, such as process exec IDs, addresses and ports, users,
+paths, and the principal and method of a cloud operation. The task searches it with its read tools,
+and the objective asks it to link the alerts of one activity into one finding, whether or not they
+reached the same batch: an exploit signature against a host, a shell started under its web server a
+second later, a connection of that shell to the metadata service and a new unit. The finding says
+which links rest on a shared identifier, such as an exec ID, and which on the time and the host
+alone.
+
+- **The shim's severity.** `high` for an agent disconnected or stopped, a sensor not running, and
+  an alert of level 12 or more; `medium` for the rest of level 7 and above. An attacker with root on
+  a host can stop its sensors, so their silence is reported at `high`.
+- **The provider.** The hosts can run wherever Linux has a kernel of its own: a public cloud, a VPS,
+  a dedicated server. Google Cloud's audit log reaches Wazuh through Pub/Sub, and AWS's CloudTrail
+  through an S3 bucket. VPS providers have no audit log Wazuh reads, so what is done through their
+  panel is seen by its effects on the host alone.
+- **Nothing acts.** The Tetragon policies observe, the tasks run no commands, and containment stays
+  the operator's.
+
 ## What reaches the model provider
 
 Every field of every alert in a batch: host names, user names, addresses, commands and log lines.
 These can hold personal data, or a secret an application logged. Leave fields out in the shim, or
-use a provider whose data handling the organization accepts for this material.
+use a provider whose data handling the organization accepts for this material. With several
+sensors, it also holds the command lines of the programs Tetragon reports, the application metadata
+of a Suricata alert's flow, such as an HTTP request's URL, the principals and caller addresses of
+cloud operations, and the history's summaries the task reads. The runbook's shim removes the
+request and response of a Google Cloud entry, and the user data, session tokens, secret keys, key
+material and passwords of an AWS entry.
 
 The channels receive the titles of the findings, which the model wrote. A channel with
 `"modelText": false` receives the runtime's facts only.
@@ -122,11 +160,11 @@ notifications; they do not make the classification correct.
 
 Outside this use case:
 
-- Each session sees its batch alone. Activity spread over batches or hours is not correlated; the
-  SIEM's own correlation rules remain the first line. The
-  [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md)
-  runbook gives the tasks a history of the alerts to search, and brings a host's runtime events,
-  network alerts and cloud audit logs to the same rule.
+- Each session sees its batch alone. Without a history, activity spread over batches or hours is
+  not correlated; the SIEM's own correlation rules remain the first line. With one, the correlation
+  is the model's reading: a link of time and host alone can join unrelated activity, and an
+  identifier the history does not hold is missed. The history holds summaries, for 7 days, of the
+  alerts that reached the shim.
 - The task cannot check an alert against the host. An
   [MCP server](/nullrivet/automation/mcp-servers/) with read tools, opted in to `inspect`, can give
   it queries to the SIEM.
@@ -137,5 +175,8 @@ Outside this use case:
 [SIEM alert triage](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/siem-alert-triage.md)
 gives the [shim](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/siem-alert-triage.md#shim)
 and its unit, the full configuration, and a test alert that shows the whole path.
+[Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md)
+gives the Tetragon policies, the Suricata configuration, the provider's audit log for Google Cloud
+and AWS, the Wazuh rules, the shim with its history, and an activity to run for each sensor.
 [Events](/nullrivet/automation/events/) and [Notifications](/nullrivet/automation/notifications/)
 describe the event format, the channels and the routes.
