@@ -5,8 +5,8 @@ description: Configure a model and choose how to run nullrivet, from a read-only
 
 import { Aside } from '@astrojs/starlight/components';
 
-Configure a model, then choose how to run nullrivet. Each way below stands on its own; they are
-ordered from the least the agent may do to the most.
+Configure a model, then choose how to run nullrivet. Each way below stands on its own: choose the
+one that fits the task.
 
 ## Configure a model
 
@@ -20,6 +20,9 @@ export NULLRIVET_MODEL=openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
 
 Any other family works the same way: `ANTHROPIC_API_KEY` for `anthropic/*`, `OPENAI_API_KEY` for
 `openai/*`, and so on. See [Models and providers](/using/models-and-providers/).
+
+The provider receives the prompts and what the agent reads: files, command output and piped input.
+Choose it according to the data the agent will read.
 
 ## Choose how to run
 
@@ -47,9 +50,8 @@ git diff | nullrivet --permission readonly "Review this change for bugs"
 ### Isolated execution
 
 On Linux, `--sandbox inspect` lets the agent run commands on a read-only view of the project,
-without network. It limits what the commands reach, not what the model provider receives: what the
-agent reads is sent to it. It needs Bubblewrap; see the
-[sandbox requirements](/getting-started/installation/#sandbox-requirements).
+without network. It limits what the commands reach, not what the model provider receives. It needs
+Bubblewrap; see the [sandbox requirements](/getting-started/installation/#sandbox-requirements).
 
 ```bash
 nullrivet --sandbox inspect "Analyze this project's dependencies"
