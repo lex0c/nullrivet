@@ -224,21 +224,29 @@ out=${1:?usage: collect-hardening.sh NEW_DIRECTORY [UNIT...]}
 shift
 mkdir -m 700 -- "$out" || exit 1
 
+# A file that cannot be written whole, as on a full disk, would pass for a complete observation:
+# the collection stops instead.
+write_failed() {
+  printf 'collect-hardening: writing %s failed; the collection is incomplete\n' "$1" >&2
+  exit 1
+}
+
 capture() {
   local name=$1 file=$out/$1.txt
   local -a status
   shift
   printf 'Host: %s\nStarted: %s\nCommand:%s\n--- output ---\n' \
-    "$(hostname)" "$(date -u +%FT%TZ)" "$(printf ' %q' "$@")" > "$file"
+    "$(hostname)" "$(date -u +%FT%TZ)" "$(printf ' %q' "$@")" > "$file" || write_failed "$file"
   timeout --kill-after=5s 60s "$@" < /dev/null 2>&1 | head -c 262144 >> "$file"
   status=("${PIPESTATUS[@]}")
+  ((status[1] == 0)) || write_failed "$file"
   case ${status[0]} in
     0) printf '\n--- exit status 0 ---\n' ;;
     124 | 137) printf '\n--- stopped after 60 seconds: the output is partial ---\n' ;;
     126 | 127) printf '\n--- exit status %s: the command is not installed or cannot run ---\n' "${status[0]}" ;;
     141) printf '\n--- cut at 256 KiB: the output is partial ---\n' ;;
     *) printf '\n--- exit status %s ---\n' "${status[0]}" ;;
-  esac >> "$file"
+  esac >> "$file" || write_failed "$file"
 }
 
 # System and kernel.
@@ -489,15 +497,30 @@ the next:
   `systemd-analyze security nginx.service` to compare its exposure with the collection's.
 - **SSH:** `sudo sshd -t` before `sudo systemctl reload ssh` (`sshd` on the RHEL family). The
   session in use stays open until a new one has logged in.
-- **The firewall:** a rollback is scheduled before the new rules load, and cancelled once a new SSH
-  session has logged in. Without the cancellation, the previous rules return after 5 minutes:
+- **The firewall:** the rollback is a precondition of the new rules. The configuration file is
+  copied before it is edited; once edited, it is checked, the running ruleset saved and the
+  rollback scheduled, and the new rules load only when each of these succeeded. The rollback
+  restores both the running ruleset and the file the host loads at boot, so that rules which cut
+  access do not return at the next restart. It is cancelled from a new SSH session once that
+  session has logged in; without the cancellation, the previous state returns after 5 minutes:
 
   ```sh
-  sudo sh -c '{ echo "flush ruleset"; nft list ruleset; } > /root/nftables.rollback'
-  sudo systemd-run --on-active=5min --unit=nft-rollback /usr/sbin/nft -f /root/nftables.rollback
-  sudo nft -f /etc/nftables.conf
+  # Before editing /etc/nftables.conf:
+  sudo cp -p /etc/nftables.conf /root/nftables.conf.before
+  # Once it is edited:
+  sudo nft -c -f /etc/nftables.conf &&
+    sudo sh -c '{ echo "flush ruleset"; nft list ruleset; } > /root/nftables.rollback' &&
+    sudo systemd-run --on-active=5min --unit=nft-rollback /bin/sh -c \
+      'nft -f /root/nftables.rollback; cp -p /root/nftables.conf.before /etc/nftables.conf' &&
+    systemctl is-active --quiet nft-rollback.timer &&
+    sudo nft -f /etc/nftables.conf
+  # From a new SSH session, once it has logged in:
   sudo systemctl stop nft-rollback.timer
   ```
+
+  On the RHEL family, the file the nftables service loads is `/etc/sysconfig/nftables.conf`. A
+  `nft-rollback` unit left from an earlier attempt makes `systemd-run` fail, and the chain stops
+  there; `systemctl status nft-rollback` shows it.
 
   The new ruleset keeps what the guest needs: DHCP, the metadata service for root and the guest
   agent, the provider's health checks, and the Wazuh agent's connection to its manager. The
