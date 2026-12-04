@@ -660,12 +660,18 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
     if ('error' in created) throw new Error(created.error);
     // A project that is gone: nothing can be compared with it.
     const workspace = { directory: created.directory, root: join(runtime, 'gone'), since: 0n };
-    const finish = async (apply: boolean, done: boolean, code: number) => {
+    const finish = async (
+      apply: boolean,
+      done: boolean,
+      code: number,
+      stopped: 'interrupted' | 'output-lost' | null = null,
+    ) => {
       const events: ChangesEvent[] = [];
       const exit = await finishWorkspace(workspace, {
         apply,
         done,
-        stopped: async () => null,
+        // Asked only when the changes would have been applied.
+        stopped: async () => (apply && done ? stopped : Promise.reject(new Error('asked'))),
         code,
         report: (e) => events.push(e),
       });
@@ -677,6 +683,9 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
     // A task that did not finish keeps its own code.
     expect(await finish(false, false, 3)).toBe(3);
     expect(await finish(true, false, 3)).toBe(3);
+    // A run stopped since the task finished ends as stopped, not as changes left unapplied.
+    expect(await finish(true, true, 0, 'interrupted')).toBe(130);
+    expect(await finish(true, true, 0, 'output-lost')).toBe(130);
   });
 
   test('stops comparing files past its limit, and lists the rest with their size', () => {

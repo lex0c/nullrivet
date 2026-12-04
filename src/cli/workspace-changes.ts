@@ -92,20 +92,24 @@ export const finishWorkspace = async (
 ): Promise<number> => {
   const applying = options.apply && options.done;
   // Discarding is still what happens, but the run did not show what the task changed: a task that
-  // finished does not end with success.
-  const unread = (error: unknown): number => {
+  // finished does not end with success. A run stopped since the task finished ends as stopped, as
+  // it would with changes that could be read: the interrupt, or the stdout lost, is what its caller
+  // is told.
+  const unread = async (error: unknown): Promise<number> => {
     options.report({
       type: 'changes:failed',
       message: `the changes of the sandbox could not be read, and none is applied: ${errorMessage(error)}`,
     });
-    if (applying) return WORKSPACE_EXIT_CODES.notApplied;
-    return options.code === EXIT_CODES.done ? EXIT_CODES.error : options.code;
+    if (!applying) return options.code === EXIT_CODES.done ? EXIT_CODES.error : options.code;
+    return (await options.stopped()) === null
+      ? WORKSPACE_EXIT_CODES.notApplied
+      : EXIT_CODES.aborted;
   };
   let root: number;
   try {
     root = openDirectory(workspace.root);
   } catch (error) {
-    return unread(error);
+    return await unread(error);
   }
   try {
     let changes: Change[];
@@ -113,7 +117,7 @@ export const finishWorkspace = async (
     try {
       ({ changes, entries } = readChanges(workspace, root));
     } catch (error) {
-      return unread(error);
+      return await unread(error);
     }
     options.report({ type: 'changes:preview', changes: entries });
     if (!applying) {
