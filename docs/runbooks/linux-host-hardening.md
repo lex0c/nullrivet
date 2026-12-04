@@ -520,6 +520,9 @@ A change the operator declines goes into `host.txt` as an exception, with its re
 
 The accepted changes can also be applied by the agent, in an interactive session on the host, as
 [Applying a runbook through the agent](README.md#applying-a-runbook-through-the-agent) describes.
+That way suits a host the operator watches during the whole application; for production hosts,
+the recommended way is the agent writing the configuration, reviewed and applied by a
+deterministic tool.
 The operator exports the findings, removes from `accepted.jsonl` those declined or rejected, and
 copies it, `host.txt` and a copy of this runbook to the session's directory on the host:
 
@@ -555,8 +558,8 @@ name.
 - A ruleset that filters egress keeps the model provider's API reachable until the session ends.
   Without it, the session stops mid-application, and the rollback restores the previous rules
   after 5 minutes.
-- When the plan is done, the operator switches back to `readonly`, closes the privileged window,
-  and runs the verification below.
+- When the plan is done, the operator ends the session with `/exit`, which stops its background
+  jobs, closes the privileged window if its time has not passed, and runs the verification below.
 
 ### Verification
 

@@ -84,10 +84,16 @@ schedules a rollback of the firewall that the new rules cancel only once a new s
 
 ### Through the agent
 
-The agent can apply the accepted changes itself, in an interactive session on the host. The
-[execution mode](/nullrivet/security/execution-modes/) is the gate: in `readonly` the runtime offers
-the model only the read tools and refuses any other call, and the operator decides when the agent
-may change the system by switching to `auto`.
+For production hosts, the recommended way is configuration: the agent writes the changes in a
+repository with `--sandbox workspace`, where `/changes` and `/apply` review them, and a
+deterministic tool such as Ansible or cloud-init applies them to each host. The agent then holds no
+privilege on the hosts.
+
+On a host the operator watches during the whole application, such as a single server without
+configuration management, the agent can also apply the accepted changes itself, in an interactive
+session on the host. The [execution mode](/nullrivet/security/execution-modes/) is the gate: in
+`readonly` the runtime offers the model only the read tools and refuses any other call, and the
+operator decides when the agent may change the system by switching to `auto`.
 
 <Steps>
 
@@ -99,8 +105,8 @@ may change the system by switching to `auto`.
 3. **Apply, in `auto`.** One change at a time, each verified before the next, stopping at the
    first verification that fails, as the operator's prompt asks. The operator watches, and `Esc`
    interrupts the task and terminates its commands.
-4. **Return.** The operator switches back to `readonly`, closes the window, and runs the second
-   assessment.
+4. **Return.** The operator ends the session with `/exit`, closes the window, and runs the second
+   assessment. Switching back to `readonly` stops neither a running command nor a background job.
 
 </Steps>
 
@@ -112,13 +118,19 @@ nullrivet --permission readonly --no-agents --session ~/agent-window/session.jso
 ```
 
 **The privileged window.** The mode grants no privilege: commands run as the account that started
-nullrivet, without a terminal, so `sudo` cannot ask for a password. For the length of the window,
-the operator gives the account `sudo` without a password, in a file of its own under
-`/etc/sudoers.d` checked with `visudo -c`, and removes it afterwards. Each command that needs root
+nullrivet, without a terminal, so `sudo` cannot ask for a password. For a fixed time, the operator
+gives the account `sudo` without a password, in a file of its own under `/etc/sudoers.d` checked
+with `visudo -c`. Two limits end the window, each without the other: the rule's `NOTAFTER` time,
+past which `sudo` refuses it, and a timer of the service manager, scheduled before the rule is
+installed, that removes the file. The end refuses new `sudo` commands; a process already running as
+root keeps running, so the session ends before the window closes. Each command that needs root
 names `sudo`, and the session file records it. The account is then privileged in effect, which
 sets aside the usual recommendation to run nullrivet as an unprivileged user; the runbook gives the
-precautions:
+commands and the precautions:
 
+- The plan is what the model is asked to do, not a list the runtime enforces: in `auto`, every
+  command the account can run is available, with root while the window lasts. The operator watches
+  each command.
 - The session reads only what the plan needs: no alerts, no logs written by others, no pages from
   the web. Text in what it reads can steer the model, and with `sudo` a command it leads to runs as
   root.
@@ -129,10 +141,6 @@ precautions:
   session stops mid-application and the rollback restores the previous rules.
 - The operator, not the agent, cancels the firewall's rollback, after logging in through a new
   connection: the session, connected already, does not show whether a new one is accepted.
-
-For many hosts, the agent writes the configuration instead, in a repository with
-`--sandbox workspace`, where `/changes` and `/apply` review it, and a deterministic tool such as
-Ansible or cloud-init applies it to each host.
 
 ## What reaches the model provider
 

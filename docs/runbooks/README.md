@@ -39,11 +39,22 @@ ships.
 
 ## Applying a runbook through the agent
 
-A runbook's setup, or the changes an assessment proposed, can be applied by the agent itself, in an
-interactive session on the host, when the operator allows it. The execution mode is the gate: in
-`readonly`, the runtime offers the model only the tools that read files and refuses any other call;
-`/permission auto`, or `Shift+Tab`, lets it run commands from its next call on. The operator takes
-the decision to change the system when the mode changes.
+A runbook's setup, or the changes an assessment proposed, can be applied with the agent in two
+ways:
+
+- **Through configuration, the recommended way for production.** The agent writes the change in a
+  repository of the infrastructure, with `--sandbox workspace`; the operator reviews it with
+  `/changes` and keeps it with `/apply`, and a deterministic tool, such as Ansible or cloud-init,
+  applies it to each host. The agent holds no privilege on the hosts, and the whole change is
+  reviewed before any host receives it.
+- **In a session on the host,** for a host the operator watches during the whole application, such
+  as a single server without configuration management. The agent runs the commands itself, with
+  root for a window the operator opens and that ends on its own. The rest of this section
+  describes this way.
+
+The execution mode is the gate: in `readonly`, the runtime offers the model only the tools that
+read files and refuses any other call; `/permission auto`, or `Shift+Tab`, lets it run commands
+from its next call on. The operator takes the decision to change the system when the mode changes.
 
 1. **Plan, in `readonly`.** The session reads the runbook and the host's files, and presents the
    plan: each change, its order, the command that verifies it, and how to undo it. `readonly` runs
@@ -54,8 +65,10 @@ the decision to change the system when the mode changes.
    window below, and switches to `auto`.
 3. **Application, in `auto`.** One change at a time, each verified before the next. The operator
    watches, and `Esc` interrupts the task and terminates its commands.
-4. **Return.** The operator switches back to `readonly`, closes the window, and verifies the result
-   from outside the session, as the runbook's checks or a new assessment do.
+4. **Return.** The operator ends the session with `/exit`, closes the window, and verifies the
+   result from outside the session, as the runbook's checks or a new assessment do. Switching back
+   to `readonly` is not enough: it stops neither a command already running nor a background job,
+   which runs until it ends, is stopped, or nullrivet exits.
 
 On the host, as the operator's account, with the model configured there (see
 [Models](../MODELS.md)) and the directory holding the runbook and what the plan needs:
@@ -69,20 +82,39 @@ nullrivet --permission readonly --no-agents --session ~/agent-window/session.jso
 
 The mode grants no privilege. Commands run as the account that started nullrivet, without a
 terminal, so `sudo` cannot ask for a password. For the changes that need root, the operator gives
-the account `sudo` without a password in a file of its own, and removes it when the window closes:
+the account `sudo` without a password, in a file of its own, for a fixed time. Two limits end the
+window, each without the other: the rule's `NOTAFTER` time, past which `sudo` refuses it even if
+the file remains, as after a restart; and a timer of the service manager that removes the file,
+scheduled before the rule is installed. For two hours:
 
 ```sh
+until=$(date -u -d '+2 hours' +%Y%m%d%H%M%SZ)
 rule=$(mktemp)
-printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$USER" > "$rule"
-sudo visudo -c -f "$rule" && sudo install -m 0440 -o root -g root "$rule" /etc/sudoers.d/90-agent-window
+printf '%s ALL=(ALL) NOTAFTER=%s NOPASSWD: ALL\n' "$USER" "$until" > "$rule"
+sudo systemd-run --on-active=2h --unit=agent-window-close \
+  /bin/rm -f /etc/sudoers.d/90-agent-window &&
+  sudo visudo -c -f "$rule" &&
+  sudo install -m 0440 -o root -g root "$rule" /etc/sudoers.d/90-agent-window
 rm "$rule"
 ```
 
-and, when the window closes, `sudo rm /etc/sudoers.d/90-agent-window`. nullrivet itself stays
-unprivileged: each command that needs root names `sudo`, and the session file shows it. A rule
-limited to the commands the plan names is narrower, where the plan names them all. For the
-window's length, the account is privileged in effect, and the recommendation to run nullrivet as an
-unprivileged user is set aside on purpose.
+- **The removal comes first.** When the timer cannot be scheduled, the rule is not installed.
+  `NOTAFTER` needs sudo 1.8.20 or later; on a host without systemd it is the only limit, and the
+  file is removed by hand.
+- **Closing before the time:** `sudo rm -f /etc/sudoers.d/90-agent-window`, then
+  `sudo systemctl stop agent-window-close.timer`.
+- **What the end does not stop.** The window's end refuses new `sudo` commands; a process already
+  running as root keeps running. The session ends before the window closes, and `ps -ef --forest`
+  shows that no process it started remains.
+- **The plan is not enforced.** The approved plan is what the model is asked to do, not a list the
+  runtime holds it to: in `auto`, every command the account can run is available, with root through
+  `sudo` while the window lasts. A rule limited to the commands the plan names is narrower, where
+  the plan names them all; an editor, a shell, `tee` or a package manager allowed through `sudo`
+  still gives root. The operator watches each command.
+
+nullrivet itself stays unprivileged: each command that needs root names `sudo`, and the session
+file shows it. For the window's length, the account is privileged in effect, and the recommendation
+to run nullrivet as an unprivileged user is set aside on purpose.
 
 What the window exposes, and the precautions that follow:
 
@@ -103,10 +135,6 @@ What the window exposes, and the precautions that follow:
   rollback the runbook gives, and the provider's console ready.
 - **The record.** The session file, mode 0600, holds the prompts and every tool's output: what was
   run, as which account, and what it answered. It is kept with the change's records.
-
-For many hosts, the agent writes the configuration instead, in a repository of the infrastructure
-with `--sandbox workspace`; the operator reviews it with `/changes`, keeps it with `/apply`, and a
-deterministic tool, such as Ansible or cloud-init, applies it to each host.
 
 ## Structure
 
