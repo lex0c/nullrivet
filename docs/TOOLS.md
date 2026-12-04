@@ -217,7 +217,8 @@ Runs a command with `bash -c`.
   sandbox.
 - **Output.** stdout and stderr are captured separately in bounded memory (the first and last
   2 MiB of each). Each stream is then reduced to 16 KiB for the model, keeping the first and last
-  80 lines. A reduced stream is also saved whole, beyond the memory bound, to its own files (see
+  80 lines around a marker that counts the lines and bytes left out of the whole stream, the part
+  past the memory bound included. A reduced stream is also saved whole, beyond the memory bound, to its own files (see
   [Saved output](#saved-output)). The result ends with the exit code, or with a note that the
   command timed out or was aborted, followed by a line naming the files of each saved stream.
 - **Exit status.** A non-zero exit code is reported but is not a tool error: a failing test run is

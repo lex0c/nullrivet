@@ -1,5 +1,9 @@
 import { stat } from 'node:fs/promises';
-import { HEAD_TAIL_DEFAULT_LINES, headTailSummary } from '../context/output-reduction.ts';
+import {
+  HEAD_TAIL_DEFAULT_LINES,
+  headTailSummary,
+  type WholeSize,
+} from '../context/output-reduction.ts';
 import { errorMessage } from '../errors.ts';
 import { optionalInteger, optionalString, requireNonEmptyString } from './args.ts';
 import { scrubAgentEnv } from './env.ts';
@@ -58,6 +62,7 @@ export const resolveCommandCwd = async (
 // files are kept only for a reduced stream; the line naming them is added to `notes`.
 const reduceStream = (
   text: string,
+  whole: WholeSize | undefined,
   spool: OutputSpool,
   subject: 'stdout' | 'stderr',
   run: ProcessRunResult,
@@ -67,6 +72,7 @@ const reduceStream = (
     maxBytes: MODEL_OUTPUT_BYTES,
     headLines: HEAD_TAIL_DEFAULT_LINES,
     tailLines: HEAD_TAIL_DEFAULT_LINES,
+    whole,
   });
   const note = finishOutput(spool, summary.reduced, subject, captureInterruption(run));
   if (note !== null) notes.push(note);
@@ -83,10 +89,12 @@ const formatResult = (
   const sections: string[] = [];
   const notes: string[] = [];
   if (run.stdout.length > 0) {
-    sections.push(reduceStream(run.stdout, spools.stdout, 'stdout', run, notes));
+    sections.push(reduceStream(run.stdout, run.stdoutWhole, spools.stdout, 'stdout', run, notes));
   }
   if (run.stderr.length > 0) {
-    sections.push(`[stderr]\n${reduceStream(run.stderr, spools.stderr, 'stderr', run, notes)}`);
+    sections.push(
+      `[stderr]\n${reduceStream(run.stderr, run.stderrWhole, spools.stderr, 'stderr', run, notes)}`,
+    );
   }
   if (sections.length === 0) sections.push('[no output]');
   if (run.termination === 'timeout') {

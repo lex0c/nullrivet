@@ -1,12 +1,15 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import { BoundedCapture } from '../context/bounded-capture.ts';
+import type { WholeSize } from '../context/output-reduction.ts';
 
 export const KILL_GRACE_MS = 2_000;
 // Timers fire at once when the delay does not fit in a signed 32-bit integer (about 24.8 days).
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 // Memory bound per stream while the process runs. The head and the tail are kept because the
-// end of the output (a test summary, the final error) is usually what matters.
+// end of the output (a test summary, the final error) is usually what matters. The tools reduce
+// a stream to far less than half of this, so the marker the capture puts between its halves is
+// always among what they drop.
 const CAPTURE_LIMIT_BYTES = 4 * 1024 * 1024;
 
 export type Termination = 'exited' | 'timeout' | 'aborted';
@@ -36,6 +39,10 @@ export interface ProcessRunResult {
   stderr: string;
   stdoutBytes: number;
   stderrBytes: number;
+  // The size of each stream when its text holds only its start and end; undefined when the text
+  // holds all of it.
+  stdoutWhole: WholeSize | undefined;
+  stderrWhole: WholeSize | undefined;
   durationMs: number;
   // True when processes left in the group kept the output pipes open past the grace period and
   // were killed, so output still in the pipes was not read.
@@ -96,7 +103,9 @@ const capture = (
   limit = CAPTURE_LIMIT_BYTES,
   onChunk?: (chunk: Buffer) => void,
 ): BoundedCapture => {
-  const out = new BoundedCapture(limit);
+  // A capture that keeps nothing, as a background job's, whose output goes to its log, is never
+  // reduced, so its lines are not counted.
+  const out = new BoundedCapture(limit, { countLines: limit > 0 });
   stream?.on('data', (chunk: Buffer) => {
     out.push(chunk);
     onChunk?.(chunk);
@@ -240,6 +249,8 @@ export const startProcess = (options: ProcessRunOptions): Promise<ProcessHandle>
         stderr: stderr.text(),
         stdoutBytes: stdout.totalBytes,
         stderrBytes: stderr.totalBytes,
+        stdoutWhole: stdout.whole(),
+        stderrWhole: stderr.whole(),
         durationMs: Date.now() - startedAt,
         outputCutOff,
       });

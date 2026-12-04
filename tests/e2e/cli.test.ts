@@ -214,6 +214,28 @@ describe('output', () => {
       closeSync(directory);
     }
   }, 30_000);
+
+  test('a stdin not open for reading, as nohup leaves it, is no input', async () => {
+    server.handle(() => ({ text: 'ran' }));
+    const writeOnly = openSync('/dev/null', constants.O_WRONLY);
+    try {
+      const child = Bun.spawn(cliCommand(['--json', 'say hi']), {
+        env: cliEnv(server),
+        cwd: tempDir(),
+        stdin: writeOnly,
+        stdout: 'ignore',
+        stderr: 'pipe',
+      });
+      const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+      expect(stderr).toBe('');
+      expect(code).toBe(0);
+      const user = server.requests[0]?.messages.find((m) => m.role === 'user')?.content ?? '';
+      expect(user).toContain('say hi');
+      expect(user).not.toContain('<input fence=');
+    } finally {
+      closeSync(writeOnly);
+    }
+  }, 30_000);
 });
 
 describe('cancellation', () => {

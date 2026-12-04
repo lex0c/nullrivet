@@ -190,6 +190,14 @@ describe('bash tool', () => {
     expect(result.meta?.stdoutBytes).toBeGreaterThan(500_000);
   });
 
+  test('output past the capture is reduced with the size of the whole stream', async () => {
+    const result = await bashTool.execute({ command: 'seq 1 1000000; seq 1 1000000 >&2' }, ctx());
+    const marker = /\[\.\.\. 999840 lines elided \(6\.6MB dropped\) \.\.\.\]/g;
+    expect(result.content.match(marker)).toHaveLength(2);
+    expect(result.content).toContain('[complete stdout (6.6MB)');
+    expect(result.content).toContain('[complete stderr (6.6MB)');
+  });
+
   test('rejects invalid arguments', async () => {
     await expect(bashTool.execute({ command: '' }, ctx())).rejects.toThrow(
       "'command' must not be empty",

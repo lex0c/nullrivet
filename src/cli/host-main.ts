@@ -23,11 +23,10 @@ let interrupts = 0;
 let finished = false;
 
 // The first interrupt aborts the running task and lets it end cleanly; a second one exits at once.
-// Once the task has finished, while the output waits for a slow reader, or once it is already
-// stopping because its output was lost, the first one exits.
+// Once the task has finished, while the output waits for a slow reader, the first one exits.
 process.on('SIGINT', () => {
   interrupts += 1;
-  if (interrupts === 1 && !finished && !controller.signal.aborted) {
+  if (interrupts === 1 && !finished) {
     controller.abort();
     return;
   }
@@ -57,9 +56,9 @@ let outputLost = false;
 process.stdout.on('error', (error) => {
   if (outputLost) return;
   outputLost = true;
-  // The terminal sends an interrupt to the whole pipeline, its reader included: the task is
-  // already stopping, and the loss of its output is the interrupt's doing.
-  if (interrupts > 0) return;
+  // The terminal sends an interrupt to the whole pipeline, its reader included: a reader gone
+  // after one is the interrupt's doing. Any other failure, such as a full disk, is still told.
+  if (interrupts > 0 && (error as NodeJS.ErrnoException).code === 'EPIPE') return;
   process.stderr.write(`error: stdout cannot be written: ${errorMessage(error)}\n`);
   controller.abort();
 });
@@ -80,6 +79,7 @@ const code = await runCli({
   stderr: (text) => process.stderr.write(text),
   color: process.stderr.isTTY === true && process.env.NO_COLOR === undefined,
   signal: controller.signal,
+  outputLost: () => outputLost && interrupts === 0,
   terminal:
     process.stdin.isTTY === true && process.stdout.isTTY === true
       ? { stdin: process.stdin, stdout: process.stdout }

@@ -84,6 +84,16 @@ describe('git tool', () => {
     );
   });
 
+  test('a diff past the capture is reduced with the size of the whole output', async () => {
+    sh('seq 1 300000 > big.txt && git add big.txt && git commit -qm big');
+    sh("seq 1 300000 | sed 's/$/ changed/' > big.txt");
+    const whole = sh('git --no-pager diff --no-ext-diff --no-textconv --ignore-submodules=all');
+    expect(Buffer.byteLength(whole)).toBeGreaterThan(4 * 1024 * 1024);
+    const lines = whole.split('\n').length - 1;
+    const result = await git({ subcommand: 'diff' });
+    expect(result.content).toContain(`[... ${lines - 350} lines elided (`);
+  });
+
   test('a small diff is not saved', async () => {
     sh('echo four >> a.txt');
     const result = await git({ subcommand: 'diff' });

@@ -18,8 +18,9 @@ export type ChangesEvent =
   | {
       type: 'changes:discarded';
       // `interrupted`: the task finished, and the operator interrupted the run before the changes
-      // were applied.
-      reason: 'not-requested' | 'task-not-done' | 'interrupted';
+      // were applied. `output-lost`: the task finished, and stdout could no longer be written
+      // before they were.
+      reason: 'not-requested' | 'task-not-done' | 'interrupted' | 'output-lost';
       count: number;
     }
   | ({ type: 'changes:applied' } & ApplyReport)
@@ -73,8 +74,9 @@ export interface FinishOptions {
   // The operator's authorization, given before the task ran, to apply its changes if it finishes.
   apply: boolean;
   done: boolean;
-  // The operator interrupted the run after the task finished, before the changes were applied.
-  interrupted: boolean;
+  // Why the run stopped after the task finished, before the changes were applied: the operator
+  // interrupted it, or stdout could no longer be written. Null when it did not stop.
+  stopped: 'interrupted' | 'output-lost' | null;
   // The exit code of the task itself.
   code: number;
   report: (event: ChangesEvent) => void;
@@ -84,7 +86,7 @@ export interface FinishOptions {
 // operator asked for it and the task finished; otherwise the changes are discarded with the
 // sandbox. Returns the exit code.
 export const finishWorkspace = (workspace: StartedWorkspace, options: FinishOptions): number => {
-  const applying = options.apply && options.done && !options.interrupted;
+  const applying = options.apply && options.done && options.stopped === null;
   // Discarding is still what happens, but the run did not show what the task changed: a task that
   // finished does not end with success.
   const unread = (error: unknown): number => {
@@ -113,7 +115,11 @@ export const finishWorkspace = (workspace: StartedWorkspace, options: FinishOpti
     if (!applying) {
       options.report({
         type: 'changes:discarded',
-        reason: !options.apply ? 'not-requested' : options.done ? 'interrupted' : 'task-not-done',
+        reason: !options.apply
+          ? 'not-requested'
+          : options.done && options.stopped !== null
+            ? options.stopped
+            : 'task-not-done',
         count: entries.length,
       });
       return options.code;

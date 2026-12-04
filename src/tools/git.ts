@@ -242,6 +242,7 @@ const formatOutput = (
     maxBytes: MODEL_OUTPUT_BYTES,
     headLines: 300,
     tailLines: 50,
+    whole: run.stdoutWhole,
   });
   const note = finishOutput(spool, summary.reduced, 'output', captureInterruption(run));
   return note === null ? summary.text : `${summary.text}\n${note}`;
@@ -251,10 +252,13 @@ const formatOutput = (
 const failureDetail = (run: ProcessRunResult, spool: OutputSpool): string => {
   const stderr = run.stderr.trim();
   if (stderr.length === 0) return `exit code ${run.exitCode}`;
-  const summary = headTailSummary(stderr, {
+  // The size of a stream its capture cut counts every line, blank ones at its ends included, so
+  // its text is reduced as captured.
+  const summary = headTailSummary(run.stderrWhole === undefined ? stderr : run.stderr, {
     maxBytes: ERROR_OUTPUT_BYTES,
     headLines: HEAD_TAIL_DEFAULT_LINES,
     tailLines: HEAD_TAIL_DEFAULT_LINES,
+    whole: run.stderrWhole,
   });
   const note = finishOutput(spool, summary.reduced, 'stderr', captureInterruption(run));
   return note === null ? summary.text : `${summary.text}\n${note}`;

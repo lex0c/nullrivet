@@ -458,7 +458,8 @@ each run, and it is a usage error without the `workspace` profile.
   the project does. Without `--apply`, a finished task whose changes cannot be read exits with 1.
   Otherwise the code is the task's own.
 - **Interrupts.** `Ctrl+C` after the task finished and before the application starts discards the
-  changes and exits with 130. Once started, the application runs to its end, and its exit code and
+  changes and exits with 130. A stdout that can no longer be written, such as a reader that closed
+  early, discards them as well, with the reason `output-lost`, and the run exits with 1. Once started, the application runs to its end, and its exit code and
   report are the ones given. SIGTERM ends the process after an application under way; SIGKILL ends
   it at once, with the result described above.
 

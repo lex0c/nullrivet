@@ -3,6 +3,12 @@
 
 export const HEAD_TAIL_DEFAULT_LINES = 80;
 
+// The size of an input of which a text holds only the start and the end.
+export interface WholeSize {
+  bytes: number;
+  lines: number;
+}
+
 export interface HeadTailOptions {
   // Inputs at or below this many UTF-8 bytes pass through unchanged.
   maxBytes: number;
@@ -10,7 +16,7 @@ export interface HeadTailOptions {
   tailLines: number;
   // When the text holds only the start and the end of a larger input, as a bounded capture keeps
   // them: the size of that input, which the elision marker states in place of the text's.
-  whole?: { bytes: number; lines: number };
+  whole?: WholeSize | undefined;
 }
 
 export interface TextSummary {

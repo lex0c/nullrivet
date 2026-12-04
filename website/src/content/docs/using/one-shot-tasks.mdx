@@ -43,7 +43,8 @@ sequences, carriage returns and Unicode bidirectional controls removed.
 
 If stdout can no longer be written, because the program reading it stopped early, as `head` does,
 or the disk is full, the task stops as if interrupted, along with the commands it started, and
-nullrivet exits with code 1. An exit code that already reports something other than success, such
+nullrivet exits with code 1. With `--sandbox workspace --apply`, changes not yet applied are
+discarded. An exit code that already reports something other than success, such
 as 3 for a limit, stays as it is, and so does 130 when you press `Ctrl+C`, which also stops the
 program reading the output. A problem writing to stderr does not stop the task.
 

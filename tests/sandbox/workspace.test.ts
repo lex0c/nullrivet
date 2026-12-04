@@ -196,11 +196,11 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
     expect(existsSync(other)).toBe(false);
   });
 
-  test('discards the changes of a finished task when the run was interrupted before applying', () => {
+  test('discards the changes of a finished task when the run stopped before applying', () => {
     const runtime = runtimeDir();
     const project = join(runtime, 'project');
     mkdirSync(project);
-    for (const interrupted of [true, false]) {
+    for (const stopped of ['interrupted', 'output-lost', null] as const) {
       const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
       if ('error' in created) throw new Error(created.error);
       writeFileSync(join(created.directory.upper, 'new.txt'), 'new\n');
@@ -208,15 +208,15 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
       const events: ChangesEvent[] = [];
       const code = finishWorkspace(
         { directory: created.directory, root: project, since },
-        { apply: true, done: true, interrupted, code: 130, report: (e) => events.push(e) },
+        { apply: true, done: true, stopped, code: 130, report: (e) => events.push(e) },
       );
-      expect(events.map((e) => e.type)).toEqual(
-        interrupted
-          ? ['changes:preview', 'changes:discarded']
-          : ['changes:preview', 'changes:applied'],
-      );
-      expect(code).toBe(interrupted ? 130 : 0);
-      expect(existsSync(join(project, 'new.txt'))).toBe(!interrupted);
+      if (stopped === null) {
+        expect(events.map((e) => e.type)).toEqual(['changes:preview', 'changes:applied']);
+      } else {
+        expect(events.at(-1)).toEqual({ type: 'changes:discarded', reason: stopped, count: 1 });
+      }
+      expect(code).toBe(stopped === null ? 0 : 130);
+      expect(existsSync(join(project, 'new.txt'))).toBe(stopped === null);
       removeWorkspaceDirectory(created.directory);
     }
   });
@@ -623,7 +623,7 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
       const exit = finishWorkspace(workspace, {
         apply,
         done,
-        interrupted: false,
+        stopped: null,
         code,
         report: (e) => events.push(e),
       });

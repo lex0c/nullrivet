@@ -58,6 +58,9 @@ export interface CliIO {
   stderr: (text: string) => void;
   color: boolean;
   signal: AbortSignal;
+  // True when the signal was aborted because stdout could no longer be written, rather than by an
+  // interrupt.
+  outputLost: () => boolean;
   // Present when both stdin and stdout are terminals, which enables the interactive mode.
   terminal: { stdin: NodeJS.ReadStream; stdout: NodeJS.WriteStream } | null;
   fetch?: FetchLike;
@@ -73,7 +76,7 @@ export const composePrompt = (
     maxBytes: STDIN_MAX_BYTES,
     headLines: 400,
     tailLines: 400,
-    ...(piped.whole === undefined ? {} : { whole: piped.whole }),
+    whole: piped.whole,
   }).text;
   if (reduced.trim().length === 0) return { prompt };
   if (prompt.length === 0) return { prompt: reduced };
@@ -498,13 +501,14 @@ export const runCli = async (io: CliIO): Promise<number> => {
       // The worker and its jobs stop first: the changes are read once nothing writes them.
       await sandbox.backend.close();
       // An interrupt that came after the task finished, while the worker stopped, still keeps the
-      // changes out of the project.
-      const interrupted = config.apply && result.reason === 'done' && io.signal.aborted;
+      // changes out of the project, and so does a stdout that could no longer be written.
+      const stoppedAfterDone = config.apply && result.reason === 'done' && io.signal.aborted;
+      const stopped = !stoppedAfterDone ? null : io.outputLost() ? 'output-lost' : 'interrupted';
       code = finishWorkspace(sandbox.workspace, {
         apply: config.apply,
         done: result.reason === 'done',
-        interrupted,
-        code: interrupted ? EXIT_CODES.aborted : code,
+        stopped,
+        code: stopped === null ? code : EXIT_CODES.aborted,
         report: (event) => sink.changes(event),
       });
       // The application runs to its end, and an interrupt sent during it is handled only after
