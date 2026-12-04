@@ -13,6 +13,7 @@ import {
   mcpChanged,
 } from './config.ts';
 import { type Batch, MAX_EVENT_LINE_BYTES } from './events.ts';
+import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendBeat } from './heartbeat.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
 import { evidenceVerifier, startSession } from './session.ts';
@@ -22,7 +23,7 @@ import { DAEMON_USAGE } from './usage.ts';
 
 // `nullrivet --daemon <config.json> [--check | --test-notifications]`: runs a session for the
 // events read on stdin and on the configuration's socket, one NDJSON line each, and for its
-// periodic rules, as the configuration says, and notifies its channels.
+// periodic rules, as the configuration says, notifies its channels, and sends its heartbeat.
 // It is a separate entry point because the CLI's handlers end the process at once on SIGTERM,
 // while the daemon drains: it stops taking events and ends its sessions by their own steps, so
 // each closes its sandbox and its evidence log.
@@ -37,23 +38,39 @@ const NOTIFY_DRAIN_MS = 10_000;
 
 const USAGE = `usage: ${DAEMON_USAGE}`;
 
-// Sends a test notification to every channel, and exits with 1 when one was not delivered.
+const outcomeOf = (error: string | null): string =>
+  error === null ? 'delivered' : `not delivered: ${error}`;
+
+// Sends a test notification to every channel and a test beat to the heartbeat's check, and exits
+// with 1 when one was not delivered.
 const testNotifications = async (config: DaemonConfig): Promise<number> => {
-  const notifications = config.notifications;
-  if (notifications === undefined) {
-    process.stderr.write('error: the configuration has no notification channels\n');
+  const { notifications, heartbeat } = config;
+  if (notifications === undefined && heartbeat === undefined) {
+    process.stderr.write(
+      'error: the configuration has no notification channels and no heartbeat\n',
+    );
     return EXIT.usage;
   }
-  const results = await testChannels(
-    { ...config, notifications },
-    daemonSecrets(config, process.env),
-  );
+  const secrets = daemonSecrets(config, process.env);
+  const beat =
+    heartbeat === undefined
+      ? Promise.resolve(undefined)
+      : sendBeat(
+          heartbeat,
+          { test: true, version: packageJson.version },
+          AbortSignal.timeout(BEAT_ATTEMPT_MS),
+          { secrets },
+        );
+  const results =
+    notifications === undefined ? [] : await testChannels({ ...config, notifications }, secrets);
   for (const { channel, error } of results) {
-    process.stdout.write(
-      `channel ${channel.id} (${channel.type}): ${error === null ? 'delivered' : `not delivered: ${error}`}\n`,
-    );
+    process.stdout.write(`channel ${channel.id} (${channel.type}): ${outcomeOf(error)}\n`);
   }
-  return results.every((result) => result.error === null) ? EXIT.drained : EXIT.failure;
+  const beatError = (await beat) ?? null;
+  if (heartbeat !== undefined) process.stdout.write(`heartbeat: ${outcomeOf(beatError)}\n`);
+  return results.every((result) => result.error === null) && beatError === null
+    ? EXIT.drained
+    : EXIT.failure;
 };
 
 const run = async (args: readonly string[]): Promise<number> => {
@@ -133,6 +150,7 @@ const run = async (args: readonly string[]): Promise<number> => {
     return EXIT.failure;
   }
 
+  const secrets = daemonSecrets(config, process.env);
   const notifications = config.notifications;
   const notifier =
     notifications === undefined
@@ -141,7 +159,7 @@ const run = async (args: readonly string[]): Promise<number> => {
           config: { ...config, notifications },
           // A failed notification goes to the records only, never to a channel.
           write: (record) => output.write(record),
-          secrets: daemonSecrets(config, process.env),
+          secrets,
         });
   const record = (written: OutputRecord, batch?: Batch): void => {
     output.write(written);
@@ -149,6 +167,18 @@ const run = async (args: readonly string[]): Promise<number> => {
   };
 
   let socket: EventSocket | null = null;
+  // The inputs that closed while the daemon ran: the events they brought reach it no more.
+  const closedInputs: string[] = [];
+  const heartbeat =
+    config.heartbeat === undefined
+      ? null
+      : new Heartbeat({
+          heartbeat: config.heartbeat,
+          status: () => heartbeatStatus(packageJson.version, supervisor, notifier, closedInputs),
+          // A beat withheld or failed goes to the records only, never to a channel.
+          write: (record) => output.write(record),
+          secrets,
+        });
   const supervisor = new Supervisor({
     config,
     start: (batch) =>
@@ -166,6 +196,7 @@ const run = async (args: readonly string[]): Promise<number> => {
     ...(config.socket === undefined
       ? {}
       : { inputStats: () => ({ socket: socket?.stats() ?? null }) }),
+    ...(heartbeat === null ? {} : { heartbeatStats: () => ({ ...heartbeat.stats }) }),
   });
 
   // An event that throws must not take the rest of its chunk with it.
@@ -203,6 +234,7 @@ const run = async (args: readonly string[]): Promise<number> => {
   ]);
   const closeInput = (name: string): void => {
     if (!inputs.delete(name)) return;
+    closedInputs.push(name);
     record({ type: 'input.closed', input: name });
     if (inputs.size === 0) supervisor.closeInput();
   };
@@ -218,6 +250,7 @@ const run = async (args: readonly string[]): Promise<number> => {
   const ticker = setInterval(() => {
     supervisor.tick();
     notifier?.tick();
+    heartbeat?.tick();
   }, 1000);
 
   // The first signal drains; a second one ends the sessions at once.
@@ -263,6 +296,7 @@ const run = async (args: readonly string[]): Promise<number> => {
     );
   }
   record({ type: 'daemon.stopping', reason: outcome });
+  heartbeat?.stop();
   let drainedInTime = true;
   if (outcome !== 'input closed') {
     const drained = supervisor.stop();

@@ -110,8 +110,11 @@ src/
     output.ts              the records, on stdout and in a file
     socket.ts              the Unix socket events are read on, its directory and its lock
     notifications.ts       the notifications a record makes, and their plain text
-    channels.ts            one attempt to send to a webhook, an ntfy topic or a Telegram chat
+    channels.ts            one attempt to send to a webhook, an ntfy topic or a Telegram chat,
+                           and the POST and signature the heartbeat shares
     notifier.ts            routes, repeats, each channel's limit, queue and attempts
+    heartbeat.ts           the beats to a check outside the host, withheld while the pipeline
+                           is broken
   mcp/
     config.ts              the MCP file: validation, credentials read from the environment
     client.ts              JSON-RPC messages, the transport contract, handshake, listing, calls

@@ -174,6 +174,51 @@ describe('Supervisor', () => {
     expect(h.started).toHaveLength(2);
   });
 
+  test('tells the heartbeat whether the hourly budget holds back a batch that could start', async () => {
+    const h = harness(
+      config([rule({ maxTokens: 600 })], {
+        concurrency: 2,
+        budget: { sessionsPerHour: 100, tokensPerHour: 1_000 },
+      }),
+    );
+    h.supervisor.invalidLine();
+    expect(h.supervisor.health()).toEqual({
+      running: 0,
+      queued: 0,
+      started: 0,
+      failed: 0,
+      dropped: 1,
+      budgetHeld: false,
+    });
+    h.supervisor.event(line({ data: 1 }));
+    h.supervisor.event(line({ data: 2 }));
+    expect(h.supervisor.health()).toMatchObject({
+      running: 1,
+      queued: 1,
+      started: 1,
+      budgetHeld: true,
+    });
+    h.started[0]?.end(100);
+    await h.settle();
+    expect(h.supervisor.health()).toMatchObject({
+      running: 1,
+      queued: 0,
+      started: 2,
+      budgetHeld: false,
+    });
+  });
+
+  test('does not tell the budget as holding a batch back while every session runs', () => {
+    const h = harness(
+      config([rule({ maxTokens: 600 })], {
+        budget: { sessionsPerHour: 100, tokensPerHour: 1_000 },
+      }),
+    );
+    h.supervisor.event(line({ data: 1 }));
+    h.supervisor.event(line({ data: 2 }));
+    expect(h.supervisor.health()).toMatchObject({ running: 1, queued: 1, budgetHeld: false });
+  });
+
   test('holds a session the hourly MCP calls cannot reserve, and settles at the calls that left', async () => {
     const mcp = { path: '/m.json', sha256: '', variables: [], maxCalls: 50 };
     const h = harness(

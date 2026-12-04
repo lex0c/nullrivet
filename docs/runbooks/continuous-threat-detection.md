@@ -123,10 +123,11 @@ data handling the organization accepts for this material.
   and in the `wazuh` group to read `/var/ossec/logs/alerts/alerts.json`:
   `sudo usermod -aG wazuh secops`, then `sudo systemctl restart user@1001`. The tasks never see the
   file: the `inspect` sandbox shows `/usr`, a few files of `/etc` and the rule's working directory.
-- A check of the manager's host and of this pipeline from outside it that expects a signal the host
-  sends at a regular interval, and alerts when one does not arrive, such as the one
-  `nullrivet-heartbeat@.timer` sends while the daemon's unit is active; see
-  [As a unit](../DAEMON.md#as-a-unit). An uptime monitor that probes the host is not enough: a
+- Two checks of the manager's host and of this pipeline from outside it, each with its own URL,
+  that expect a signal the host sends at a regular interval and alert when one does not arrive: one
+  for the signal `nullrivet-heartbeat@.timer` sends while the daemon's unit is active (see
+  [As a unit](../DAEMON.md#as-a-unit)), one for the beats of the daemon's
+  [heartbeat](../DAEMON.md#heartbeat). An uptime monitor that probes the host is not enough: a
   host whose outbound traffic is blocked still answers it, and notifies nothing. The daemon cannot
   report its own host failing, and the units below report a daemon that fails, not one whose host
   stopped.
@@ -1029,7 +1030,8 @@ of `wazuh-shim` and `wazuh-triage`, which would read the same alerts again.
         "channels": ["oncall"]
       }
     ]
-  }
+  },
+  "heartbeat": { "urlEnv": "NULLRIVET_HEARTBEAT_URL" }
 }
 ```
 
@@ -1052,12 +1054,17 @@ of `wazuh-shim` and `wazuh-triage`, which would read the same alerts again.
   outage that disconnects many agents spends many. Wazuh's own notification of grave alerts, where
   the organization configures one, does not depend on the daemon.
 - **Routes.** Every finding of `medium` or higher reaches the channel.
+- **Heartbeat.** A beat a minute to the second check, withheld while the channel's last
+  notification failed or the budget holds sessions back. It tells a daemon that hangs, which the
+  timer's signal does not.
 
-`~/.config/nullrivet/daemon.env`, mode 0600, holds the credentials:
+`~/.config/nullrivet/daemon.env`, mode 0600, holds the credentials, the second check's URL among
+them:
 
 ```sh
 ANTHROPIC_API_KEY=...
 NTFY_TOKEN=...
+NULLRIVET_HEARTBEAT_URL=https://...
 ```
 
 ## Run
@@ -1078,9 +1085,10 @@ systemctl --user enable --now nullrivet-daemon detect-shim
 ```
 
 `--check` validates the configuration, the paths and what the rule's sandbox exposes, and
-`--test-notifications` sends one message to each channel. Both commands read the credentials the
-configuration names from the environment, which `daemon.env` gives them as it gives the unit:
-`--check` refuses a channel whose variable is not set. The failure unit needs
+`--test-notifications` sends one message to each channel and one beat to the heartbeat's check.
+Both commands read the credentials the configuration names from the environment, which
+`daemon.env` gives them as it gives the unit: `--check` refuses a channel or a heartbeat whose
+variable is not set. The failure unit needs
 `~/.config/nullrivet/failed.curl`; see [As a unit](../DAEMON.md#as-a-unit). Then, as root, the
 signal of the external check, with `/etc/nullrivet/heartbeat-secops.curl` written first:
 
@@ -1156,10 +1164,11 @@ The detection runs continuously. It is in place when:
 
 - `wazuh-analysisd -t` accepts the rules, `wazuh-logtest` names rule 100110 for the Tetragon line,
   and `sudo tetra tracingpolicy list` shows the three policies on every monitored host;
-- `--check` passes and `--test-notifications` delivers to every channel;
-- the check outside the manager's host receives the heartbeat; it alerted once
+- `--check` passes and `--test-notifications` delivers to every channel and to the heartbeat's
+  check;
+- both checks outside the manager's host receive their signals; each alerted once
   `systemctl --user stop nullrivet-daemon`, run as `secops`, had left it without one past its
-  grace, and the signal came back after `systemctl --user start nullrivet-daemon`;
+  grace, and the signals came back after `systemctl --user start nullrivet-daemon`;
 - each activity of [Run](#run) produced its alert in Wazuh, a line in the history and a session
   record, and the cron file's two alerts were linked in one finding;
 - stopping Tetragon produced a `high` notification;

@@ -102,6 +102,17 @@ export interface DaemonChannel {
   modelText?: boolean;
 }
 
+// A signal sent to a check outside the host while the daemon can vouch for its pipeline: the check
+// alerts when it stops.
+export interface DaemonHeartbeat {
+  // Where each beat is posted: the value of the variable `urlEnv` names. A check service takes the
+  // URL as the credential of the check, so it is kept out of the configuration and held as one.
+  url: string;
+  // The HMAC key the beats are signed with, as a webhook's notifications are.
+  secret?: string;
+  intervalMs: number;
+}
+
 export interface DaemonRoute {
   events: NotificationType[];
   minSeverity?: FindingSeverity;
@@ -121,6 +132,7 @@ export interface DaemonConfig {
   socket?: string;
   rules: DaemonRule[];
   notifications?: { channels: DaemonChannel[]; routes: DaemonRoute[] };
+  heartbeat?: DaemonHeartbeat;
 }
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -523,10 +535,10 @@ const ruleMcp = async (
 };
 
 // The secrets the daemon holds, taken out of what it sends and of the errors it tells: the
-// providers' keys, the proxy's password, the channels' credentials, and the credentials the rules'
-// MCP files name, which a task can come across and put in a finding.
+// providers' keys, the proxy's password, the channels' credentials, the heartbeat's URL and key,
+// and the credentials the rules' MCP files name, which a task can come across and put in a finding.
 export const daemonSecrets = (
-  config: Pick<DaemonConfig, 'rules' | 'notifications'>,
+  config: Pick<DaemonConfig, 'rules' | 'notifications' | 'heartbeat'>,
   env: Readonly<Record<string, string | undefined>>,
 ): Secret[] => [
   ...hostSecrets(env),
@@ -535,6 +547,14 @@ export const daemonSecrets = (
       ? []
       : [{ value: channel.secret, what: `credential of the channel ${channel.id}` }],
   ),
+  ...(config.heartbeat === undefined
+    ? []
+    : [
+        { value: config.heartbeat.url, what: 'URL of the heartbeat' },
+        ...(config.heartbeat.secret === undefined
+          ? []
+          : [{ value: config.heartbeat.secret, what: 'key of the heartbeat' }]),
+      ]),
   ...config.rules.flatMap((rule) =>
     (rule.mcp?.variables ?? []).flatMap((variable) => {
       const value = env[variable];
@@ -567,11 +587,12 @@ const severity = (value: unknown, at: string): FindingSeverity =>
 
 // A channel's URL. Its requests carry the notifications and the channel's credential, so it is
 // HTTPS, or HTTP to this host only. A user or password in it would be a credential in the
-// configuration: it belongs in the channel's variable.
+// configuration: it belongs in the channel's variable. `credentialHome` says where it goes instead.
 const channelUrl = (
   value: unknown,
   at: string,
   env: Readonly<Record<string, string | undefined>>,
+  credentialHome = "a credential goes in the channel's variable",
 ): URL => {
   if (typeof value !== 'string' || value.length > MAX_URL_CHARS)
     return fail(at, `must be a URL of at most ${MAX_URL_CHARS} characters`);
@@ -585,7 +606,7 @@ const channelUrl = (
     fail(at, 'must be an https:// URL, or an http:// one of this host');
   }
   if (url.username !== '' || url.password !== '') {
-    fail(at, "must not hold a user or a password: a credential goes in the channel's variable");
+    fail(at, `must not hold a user or a password: ${credentialHome}`);
   }
   // The proxy would take the request, its credential with it, in clear, and the receiver beside
   // the daemon would never get it.
@@ -789,6 +810,39 @@ const notificationsOf = (
   };
 };
 
+// The heartbeat's URL is read from a variable, as a channel's credential is: a check service such
+// as a ping URL takes the URL itself as the credential of the check.
+const heartbeatOf = (
+  value: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+  taskVariables: ReadonlySet<string>,
+): DaemonHeartbeat => {
+  const given = object(value, 'heartbeat', ['urlEnv', 'secretEnv', 'intervalSeconds']);
+  if (given.urlEnv === undefined) {
+    fail('heartbeat.urlEnv', 'is required: it names the variable that holds the URL of the check');
+  }
+  const url = channelUrl(
+    credential(given.urlEnv, 'heartbeat.urlEnv', env, taskVariables),
+    `heartbeat.urlEnv (${given.urlEnv})`,
+    env,
+    "the URL is the check's credential, and basic authentication is not supported",
+  );
+  const secret =
+    given.secretEnv === undefined
+      ? undefined
+      : credential(given.secretEnv, 'heartbeat.secretEnv', env, taskVariables);
+  if (secret !== undefined && secret.length < MIN_HMAC_KEY_CHARS) {
+    fail('heartbeat.secretEnv', `must name a key of at least ${MIN_HMAC_KEY_CHARS} characters`);
+  }
+  return {
+    url: url.href,
+    ...(secret === undefined ? {} : { secret }),
+    // At least three times an attempt's 10 seconds, so that one beat ends before the next is due.
+    intervalMs:
+      optionalInteger(given.intervalSeconds, 'heartbeat.intervalSeconds', 30, 3600, 60) * 1000,
+  };
+};
+
 // The file, opened without following a link: a regular file of this user, which neither the
 // group nor others can write, since it decides what runs, where and with which credentials. A
 // second link to it could be inside a project, where a sandbox would show it.
@@ -911,6 +965,7 @@ export const loadConfig = async (
       'socket',
       'rules',
       'notifications',
+      'heartbeat',
     ]);
     const budget = object(root.budget ?? fail('budget', 'is required'), 'budget', [
       'sessionsPerHour',
@@ -931,6 +986,9 @@ export const loadConfig = async (
         fail(`rules[${index}].id`, `repeats ${parsed.id}`);
       rules.push(parsed);
     }
+    // The credentials the MCP files of the rules give their tasks, which neither a channel nor the
+    // heartbeat may name.
+    const taskVariables = new Set(rules.flatMap((rule) => rule.mcp?.variables ?? []));
     const config: DaemonConfig = {
       path: file.value.real,
       concurrency: optionalInteger(root.concurrency, 'concurrency', 1, 16, 1),
@@ -951,12 +1009,11 @@ export const loadConfig = async (
       ...(root.notifications === undefined
         ? {}
         : {
-            notifications: notificationsOf(
-              root.notifications,
-              env,
-              new Set(rules.flatMap((rule) => rule.mcp?.variables ?? [])),
-            ),
+            notifications: notificationsOf(root.notifications, env, taskVariables),
           }),
+      ...(root.heartbeat === undefined
+        ? {}
+        : { heartbeat: heartbeatOf(root.heartbeat, env, taskVariables) }),
     };
     // A rule whose sessions the hourly budget could never hold would wait without end.
     for (const [index, rule] of rules.entries()) {

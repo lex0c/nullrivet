@@ -418,12 +418,14 @@ socket, one NDJSON line each, and for rules that run at an interval. It routes t
 rules of the configuration, gathers them into batches, starts a `--unattended` task for each batch
 within a concurrency, a queue and an hourly budget of sessions and tokens, and writes a record of
 each session, with its findings, on stdout and to a file. It notifies webhooks, ntfy topics and
-Telegram chats of findings and failures, by routes of the configuration. `--check` validates the
-configuration, and `--test-notifications` sends a test message to each channel.
+Telegram chats of findings and failures, by routes of the configuration, and with `heartbeat` it
+sends a beat to a check outside the host every minute, or at the interval it sets, and withholds
+it while an input it read closed, a channel failed or the budget holds sessions back. `--check`
+validates the configuration, and `--test-notifications` sends a test message to each channel and a
+test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
-timer of the system's that tells a check outside the host, every 5 minutes, that its unit is
-still active. It
-runs on Linux only, where its tasks' sandboxes do. See [docs/DAEMON.md](docs/DAEMON.md).
+timer of the system's that tells a second check, every 5 minutes, that its unit is still active.
+It runs on Linux only, where its tasks' sandboxes do. See [docs/DAEMON.md](docs/DAEMON.md).
 
 ```sh
 journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", data: .MESSAGE}' | nullrivet --daemon daemon.json

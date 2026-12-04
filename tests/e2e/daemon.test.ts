@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { createHmac } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -482,6 +483,33 @@ describe.if(process.platform === 'linux')('--daemon --test-notifications', () =>
     expect(stdout).not.toContain('telegram-token-of-the-test');
   }, 30_000);
 
+  test("sends a test beat to the heartbeat's check, and fails when it was not taken", async () => {
+    const check = receiver();
+    const run = (url: string) => {
+      const { config, home } = setUp(
+        {},
+        { heartbeat: { urlEnv: 'HEARTBEAT_URL', secretEnv: 'SIEM_HMAC' } },
+      );
+      return startDaemon([config, '--test-notifications'], home, '', {
+        ...CHANNEL_ENV,
+        HEARTBEAT_URL: url,
+      }).finished;
+    };
+    const taken = await run(`${check.url}ping/id-of-the-check`);
+    expect(taken.code).toBe(0);
+    expect(taken.stdout).toBe('heartbeat: delivered\n');
+    expect(check.received.map((request) => request.path)).toEqual(['/ping/id-of-the-check']);
+    expect(JSON.parse(check.received[0]?.body ?? '')).toMatchObject({
+      v: 1,
+      type: 'heartbeat',
+      test: true,
+    });
+    const lost = await run(`${closedPort()}ping/id-of-the-check`);
+    expect(lost.code).toBe(1);
+    expect(lost.stdout).toStartWith('heartbeat: not delivered: the request failed');
+    expect(lost.stdout).not.toContain('id-of-the-check');
+  }, 30_000);
+
   test('refuses a channel whose variable is not set, without starting', async () => {
     const { config, home } = setUp(
       {},
@@ -665,6 +693,84 @@ describe.if(process.platform === 'linux')('--daemon inputs', () => {
     expect(code).toBe(1);
     expect(stderr).toContain('is not a socket; the daemon removes only a socket it left');
     expect(readFileSync(join(base, 'run', 'daemon.sock'), 'utf8')).toBe('not a socket');
+  }, 30_000);
+});
+
+describe.if(process.platform === 'linux')('--daemon heartbeat', () => {
+  const KEY = 'heartbeat-hmac-key-of-the-test';
+  const recordsOf = (base: string) => join(base, 'records.jsonl');
+
+  test("beats while it runs, signed, with the runtime's facts", async () => {
+    const check = receiver();
+    const { config, home } = setUp(
+      { source: undefined, batch: undefined, every: '24h' },
+      { heartbeat: { urlEnv: 'HEARTBEAT_URL', secretEnv: 'HEARTBEAT_HMAC', intervalSeconds: 30 } },
+    );
+    const { child, finished } = startDaemon([config], home, null, {
+      HEARTBEAT_URL: `${check.url}ping/id-of-the-check`,
+      HEARTBEAT_HMAC: KEY,
+    });
+    await waitFor(() => check.received.length === 1);
+    child.kill('SIGTERM');
+    const { code, records } = await finished;
+    expect(code).toBe(0);
+    const beat = check.received[0] as (typeof check.received)[number];
+    expect(beat.path).toBe('/ping/id-of-the-check');
+    const body = JSON.parse(beat.body);
+    expect(body).toMatchObject({
+      v: 1,
+      type: 'heartbeat',
+      uptimeSeconds: expect.any(Number),
+      version: expect.any(String),
+      sessions: { running: 0, queued: 0, started: 0, failed: 0 },
+      events: { dropped: 0 },
+    });
+    // Without channels, there is no count of failed notifications.
+    expect(body.notifications).toBeUndefined();
+    const timestamp = beat.headers.get('x-nullrivet-timestamp');
+    expect(beat.headers.get('x-nullrivet-delivery')).toBe(body.id);
+    expect(beat.headers.get('x-nullrivet-signature')).toBe(
+      `sha256=${createHmac('sha256', KEY).update(`${timestamp}.${beat.body}`).digest('hex')}`,
+    );
+    expect(records.filter((record) => record.type.startsWith('heartbeat.'))).toEqual([]);
+    // The beat counts as sent once the daemon has its answer, which nothing it writes tells: the
+    // stop can come first and end it, uncounted and not told as failed.
+    const beats = records.find((record) => record.type === 'stats')?.heartbeat as
+      | { sent: number; failed: number; withheld: number }
+      | undefined;
+    expect(beats).toEqual({ sent: expect.any(Number), failed: 0, withheld: 0 });
+    expect([0, 1]).toContain(beats?.sent ?? -1);
+  }, 30_000);
+
+  test('withholds its beat once an input closed, and tells why', async () => {
+    const check = receiver();
+    const { base, config, home } = setUp(
+      {},
+      {
+        socket: './run/daemon.sock',
+        heartbeat: { urlEnv: 'HEARTBEAT_URL', intervalSeconds: 30 },
+      },
+    );
+    // stdin ends before the first beat is due, a second after the start.
+    const { child, finished } = startDaemon([config], home, undefined, {
+      HEARTBEAT_URL: check.url,
+    });
+    (child.stdin as Bun.FileSink).end();
+    await waitFor(
+      () =>
+        existsSync(recordsOf(base)) &&
+        readFileSync(recordsOf(base), 'utf8').includes('heartbeat.withheld'),
+    );
+    child.kill('SIGTERM');
+    const { code, records } = await finished;
+    expect(code).toBe(0);
+    expect(check.received).toEqual([]);
+    expect(records.filter((record) => record.type === 'heartbeat.withheld')).toEqual([
+      { v: 1, type: 'heartbeat.withheld', reason: 'the input stdin closed' },
+    ]);
+    expect(records.find((record) => record.type === 'stats')).toMatchObject({
+      heartbeat: { sent: 0, failed: 0, withheld: 1 },
+    });
   }, 30_000);
 });
 

@@ -74,10 +74,12 @@ Use a provider whose data handling the organization accepts for this material.
   the daemon's socket under `/run/user/1001`, which exists while that manager runs.
 - Memory for one session at a time beside the VM's own work: the configuration runs one
   (`concurrency` 1), each a process with its sandbox.
-- A check of the VM from outside it that expects a signal the VM sends at a regular interval, and
-  alerts when one does not arrive, such as the one `nullrivet-heartbeat@.timer` sends while the
-  daemon's unit is active; see [As a unit](../DAEMON.md#as-a-unit). And the VM's logs shipped off
-  it when the organization collects them. A root compromise of the VM can stop every part of this
+- Two checks of the VM from outside it, each with its own URL, that expect a signal the VM sends at
+  a regular interval and alert when one does not arrive: one for the signal
+  `nullrivet-heartbeat@.timer` sends while the daemon's unit is active (see
+  [As a unit](../DAEMON.md#as-a-unit)), one for the beats of the daemon's
+  [heartbeat](../DAEMON.md#heartbeat). And the VM's logs shipped off it when the organization
+  collects them. A root compromise of the VM can stop every part of this
   runbook. An uptime monitor that probes the VM is not enough: a VM whose outbound traffic is
   blocked still answers it, and notifies nothing.
 
@@ -540,7 +542,8 @@ a key or a set-user-ID file that should not be there is approved with it otherwi
         "channels": ["oncall"]
       }
     ]
-  }
+  },
+  "heartbeat": { "urlEnv": "NULLRIVET_HEARTBEAT_URL" }
 }
 ```
 
@@ -551,12 +554,17 @@ a key or a set-user-ID file that should not be there is approved with it otherwi
 - **`drift`.** One event an hour, of up to 120,000 bytes, each its own session.
 - **Routes.** Every finding of `medium` or higher reaches the channel: a `sudo` command is `low`,
   and reaches it when the model finds it graver.
+- **Heartbeat.** A beat a minute to the second check, withheld while the channel's last
+  notification failed or the budget holds sessions back. It tells a daemon that hangs, which the
+  timer's signal does not.
 
-`~/.config/nullrivet/daemon.env`, mode 0600, holds the credentials:
+`~/.config/nullrivet/daemon.env`, mode 0600, holds the credentials, the second check's URL among
+them:
 
 ```sh
 ANTHROPIC_API_KEY=...
 NTFY_TOKEN=...
+NULLRIVET_HEARTBEAT_URL=https://...
 ```
 
 ## Run
@@ -576,7 +584,8 @@ systemctl --user enable --now nullrivet-daemon
 ```
 
 Both commands read the credentials the configuration names from the environment, which `daemon.env`
-gives them as it gives the unit: `--check` refuses a channel whose variable is not set. The failure
+gives them as it gives the unit: `--check` refuses a channel or a heartbeat whose variable is not
+set. The failure
 unit needs `~/.config/nullrivet/failed.curl`; see [As a unit](../DAEMON.md#as-a-unit). Then, as
 root:
 
@@ -626,14 +635,15 @@ journalctl -u auth-shim -u vm-drift -u 'unit-triage@*' --since today
 
 The monitoring runs continuously. It is in place when:
 
-- `--check` passes and `--test-notifications` delivers to every channel;
+- `--check` passes and `--test-notifications` delivers to every channel and to the heartbeat's
+  check;
 - the baseline is approved after a review, and `vm-drift.timer` is active;
 - the account added and removed above gave a `drift` finding on the channel and an `access`
   session record, and the unit that fails on purpose in
   [Failed systemd unit](unit-failure-triage.md#run) gave a finding of `unit-failures`;
-- the check outside the VM receives the heartbeat; it alerted once
+- both checks outside the VM receive their signals; each alerted once
   `systemctl --user stop nullrivet-daemon`, run as `secops`, had left it without one past its
-  grace, and the signal came back after `systemctl --user start nullrivet-daemon`.
+  grace, and the signals came back after `systemctl --user start nullrivet-daemon`.
   `journalctl -u nullrivet-heartbeat@secops.service` shows each run, sent or skipped, and a signal
   the check refuses, as with a wrong address, fails the unit;
 - after a day, `systemctl --failed` lists no collector and no heartbeat, and the `stats` records
