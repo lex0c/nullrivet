@@ -103,7 +103,7 @@ export default defineConfig({
             { label: 'Technical documentation', link: `${repository}/tree/main/docs` },
             { label: 'Evaluations', link: `${repository}/blob/main/docs/EVALS.md` },
             { label: 'GitHub releases', link: `${repository}/releases` },
-            { label: 'Contributing', link: `${repository}/blob/main/README.md#development` },
+            { label: 'Contributing', link: `${repository}/blob/main/CONTRIBUTING.md` },
           ],
         },
       ],
