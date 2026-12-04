@@ -133,8 +133,9 @@ Outside this use case:
 - **A full disk.** The daemon stops when it cannot write its records. A service that can fill the
   file system holding them stops it without root; the failure unit reports it. Keep the records on
   a file system the exposed services do not write to, or bound what they write with a quota.
-- **Who sees the daemon.** Any user of the server sees its process, but only root, the daemon's own
-  user or a process that holds `CAP_KILL` can stop it. `ProtectProc=invisible` in the units of the
+- **Who sees the daemon.** Any user of the server sees its process unless `/proc` hides it, but
+  only root, the daemon's own user or a process that holds `CAP_KILL` in the daemon's user
+  namespace can stop it. `ProtectProc=invisible` in the units of the
   exposed services hides other users' processes from them, except from a process of theirs that
   runs as root or holds `CAP_SYS_PTRACE`. Hiding the daemon from root is not possible without
   changing the kernel.

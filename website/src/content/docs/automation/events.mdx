@@ -89,7 +89,9 @@ A task that does not start is reported as an `error` event too, with a `code`:
 
 Otherwise the exit code agrees with the `reason` of `agent:end`: 0 for `done`, 1 for `error`, 3 for `budget`
 and 130 for `aborted`, which is how the daemon tells a session that ended cleanly from one that did
-not.
+not. The exception is a lost stdout: it turns 0, or the 130 of the abort it caused, into 1, even
+after the reader received an `agent:end` with `done`, since it did not take all of the output. A
+script checks the exit code as well as the events.
 
 ## Where to read more
 
