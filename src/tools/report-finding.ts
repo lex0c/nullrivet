@@ -93,15 +93,19 @@ export const parseFinding = (input: Record<string, unknown>): Finding => {
     if (item.length === 0) throw new InvalidArgumentError(`'evidence[${index}]' is empty`);
     checked(item, `evidence[${index}]`, EVIDENCE_ITEM_MAX_CHARS, NOT_ONE_LINE);
   });
-  const actionRequired = optionalBoolean(input, 'actionRequired') ?? false;
   // Models often fill an optional field they have nothing for with an empty string.
   const given = optionalString(input, 'action');
   const blank = given === undefined || given.trim().length === 0;
+  // Models often give an action and leave actionRequired out: the action says that a person needs
+  // to act, and only an explicit false contradicts it.
+  const actionRequired = optionalBoolean(input, 'actionRequired') ?? !blank;
   if (actionRequired && blank) {
     throw new InvalidArgumentError("'action' must say what to do when 'actionRequired' is true");
   }
   if (!actionRequired && !blank) {
-    throw new InvalidArgumentError("'action' is given only with 'actionRequired': true");
+    throw new InvalidArgumentError(
+      "'action' is given with 'actionRequired': false; set it to true, or leave it out",
+    );
   }
   return {
     title,
@@ -161,12 +165,12 @@ export const createReportFindingTool = (): Tool => {
         actionRequired: {
           type: 'boolean',
           description:
-            'Whether a person needs to act on it, such as to apply a change. When true, action is required; when false or left out, action is refused.',
+            'Whether a person needs to act on it, such as to apply a change. When true, action is required; when false, action is refused. Left out, it is true when action is given.',
         },
         action: {
           type: 'string',
           maxLength: ACTION_MAX_CHARS,
-          description: `What a person needs to do, such as the change and how to verify it, at most ${ACTION_MAX_CHARS} characters. Required when actionRequired is true, and refused otherwise.`,
+          description: `What a person needs to do, such as the change and how to verify it, at most ${ACTION_MAX_CHARS} characters. Required when actionRequired is true, and refused when it is false; an empty one counts as none.`,
         },
       },
       required: ['title', 'severity', 'category', 'summary'],

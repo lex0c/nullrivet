@@ -57,7 +57,10 @@ describe('report_finding', () => {
       [{ ...valid, evidence: ['a:1', ' '] }, "'evidence[1]' is empty"],
       [{ ...valid, evidence: ['a\nb'] }, "'evidence[0]' must be a single line"],
       [{ ...valid, actionRequired: true }, "'action' must say what to do"],
-      [{ ...valid, action: 'Block it.' }, "'action' is given only with 'actionRequired': true"],
+      [
+        { ...valid, actionRequired: false, action: 'Block it.' },
+        "'action' is given with 'actionRequired': false",
+      ],
       [{ ...valid, actionRequired: 'yes' }, "'actionRequired' must be a boolean"],
     ];
     for (const [input, message] of cases) {
@@ -120,9 +123,24 @@ describe('report_finding', () => {
     const items = properties.evidence?.maxItems ?? 0;
     expect(await outcome({ ...valid, evidence: Array(items).fill('a:1') })).toBe('recorded');
     expect(await outcome({ ...valid, evidence: Array(items + 1).fill('a:1') })).toBe('refused');
-    // An action given without actionRequired is refused: both descriptions state the rule.
-    expect(properties.action?.description).toContain('actionRequired is true');
-    expect(properties.actionRequired?.description).toContain('action is refused');
+    expect(properties.action?.description).toContain('Required when actionRequired is true');
+    expect(properties.actionRequired?.description).toContain('true when action is given');
+  });
+
+  test('takes an action given without actionRequired as one a person needs to take', async () => {
+    const tool = createReportFindingTool();
+    const result = await tool.execute({ ...valid, action: 'Block it.' }, ctx);
+    expect((result.meta as { finding: Record<string, unknown> }).finding).toMatchObject({
+      actionRequired: true,
+      action: 'Block it.',
+    });
+    const blank = await tool.execute({ ...valid, action: ' ' }, ctx);
+    expect((blank.meta as { finding: Record<string, unknown> }).finding).toEqual({
+      ...valid,
+      title: valid.title.trim(),
+      evidence: [],
+      actionRequired: false,
+    });
   });
 
   test('trims the severity, as every other field', async () => {

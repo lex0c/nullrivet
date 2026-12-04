@@ -361,8 +361,8 @@ tool, so the request prefix of other sessions stays the same.
 | `category` | One line, 1 to 64 characters, such as `authentication` or `injection`. |
 | `summary` | What was found, where and why it matters; up to 4,096 characters. |
 | `evidence` | Up to 20 references of one line and up to 512 characters each: `file:line`, commands and what they showed, events of the input. |
-| `actionRequired` | Whether a person needs to act (default `false`). |
-| `action` | What a person needs to do, up to 1,024 characters; required when `actionRequired` is `true`, and refused otherwise, where an empty one counts as none. |
+| `actionRequired` | Whether a person needs to act. Left out, it is `true` when `action` is given and `false` otherwise. |
+| `action` | What a person needs to do, up to 1,024 characters; required when `actionRequired` is `true`, and refused when it is `false`. An empty one counts as none. |
 
 - **Text.** Fields are trimmed, and a blank one is refused. A finding is read by programs that
   print it in terminals and chats, and the model wrote it after reading material an attacker may

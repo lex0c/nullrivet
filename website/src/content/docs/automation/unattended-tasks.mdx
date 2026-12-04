@@ -83,8 +83,8 @@ tasks. The tool validates a finding before it is recorded, and a task records at
 | `category` | Required. A short classification, such as `authentication`, at most 64 characters. |
 | `summary` | Required. What was found, at most 4,096 characters. |
 | `evidence` | Optional. Up to 20 references that support it, each one line of at most 512 characters: a log line, a path, a command. |
-| `actionRequired` | Optional. Whether a person needs to act; `false` when left out. |
-| `action` | What a person needs to do, at most 1,024 characters. Required when `actionRequired` is `true`, and refused otherwise. |
+| `actionRequired` | Optional. Whether a person needs to act. Left out, it is `true` when `action` is given and `false` otherwise. |
+| `action` | What a person needs to do, at most 1,024 characters. Required when `actionRequired` is `true`, and refused when it is `false`; an empty one counts as none. |
 
 With `--json`, each finding is in the `tool:end` event of its call, in `meta.finding`, as the tool
 validated it; the model never reads `meta` back. Without `--json`, each finding is shown on stderr
