@@ -586,7 +586,8 @@ bun run start --model <id> "<prompt>"   # the sources, with the repository's .en
 
 The end-to-end tests run the CLI against a local stand-in for the Ollama API;
 `NULLRIVET_EXECUTABLE=dist/nullrivet bun test tests/e2e` runs them against the compiled executable,
-as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
+as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md). Branches, tests,
+documentation and commits of a contribution: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Documentation
 
