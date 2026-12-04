@@ -839,17 +839,23 @@ events level 3 at most, and has no rule for Tetragon's events.
   "Wazuh agent stopped", at level 3; the shim takes both. The manager considers an agent
   disconnected 15 minutes after its last keepalive by default (`agents_disconnection_time` in
   `<global>`), and the alert can take up to about twice that.
+- **What reaches `alerts.json`.** The manager writes the alerts of level `log_alert_level` or
+  higher, under `<alerts>` in `ossec.conf`, 3 as Wazuh installs it. Rules 504 and 506 are of level
+  3, and the canaries' of 4: a higher setting keeps both from the shim, and the canaries' checks
+  alert.
 
-Check that the manager takes the rules, and that a Tetragon line reaches the expected one:
+Check that the manager writes the alerts of level 3, takes the rules, and that a Tetragon line
+reaches the expected one:
 
 ```sh
+sudo grep -A 3 '<alerts>' /var/ossec/etc/ossec.conf
 sudo /var/ossec/bin/wazuh-analysisd -t
 sudo systemctl restart wazuh-manager
 printf '%s\n' '{"process_exec":{"process":{"exec_id":"d2ViMDE6NDI0MjQyOjQyNDI=","pid":4242,"uid":33,"cwd":"/var/www/html","binary":"/bin/sh","arguments":"-c id","flags":"execve clone","start_time":"2026-12-04T14:02:02.100000000Z","auid":4294967295,"parent_exec_id":"d2ViMDE6MTIwMDoxMjAw"},"parent":{"exec_id":"d2ViMDE6MTIwMDoxMjAw","pid":1200,"uid":33,"binary":"/usr/sbin/php-fpm8.1"}},"node_name":"web01","time":"2026-12-04T14:02:02.100000000Z"}' \
   | sudo /var/ossec/bin/wazuh-logtest
 ```
 
-`wazuh-logtest` must name rule `100110`, at level 12. Another rule there means a rule tried before
+`<log_alert_level>` must be 3 or lower. `wazuh-logtest` must name rule `100110`, at level 12. Another rule there means a rule tried before
 100100 takes Tetragon's events, and the rules need adapting before the sensors are relied on.
 
 ### Shim
