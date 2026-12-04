@@ -183,3 +183,28 @@
 .diagram .d-head {
   fill: var(--sl-color-gray-3);
 }
+
+/* The overview's opening: the positioning first, as large as a section's heading. */
+.hero-tagline {
+  margin: 0;
+  color: var(--sl-color-white);
+  font-size: var(--sl-text-h2);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.hero-subline {
+  margin: 0.75rem 0 0;
+  color: var(--sl-color-gray-2);
+  font-size: var(--sl-text-lg);
+}
+
+/* A card's link to the page that covers it; the arrow is left out of the text read aloud. */
+.card .more {
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.card .more::after {
+  content: " →" / "";
+}

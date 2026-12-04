@@ -1,0 +1,38 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#boundary-arrow)';
+---
+
+<Diagram
+  id="boundary"
+  title="The model decides, the runtime enforces"
+  description="The model decides what to do and sends tool calls to the runtime. The runtime decides what the agent may do: the execution mode sets the tools offered, the tool broker refuses any other call, and an opt-in sandbox sets what commands can reach. An allowed call acts on your system: its files, its commands and the network. A refused call returns to the model as an error result."
+  width={740}
+  height={240}
+>
+  <rect class="d-box" x="10" y="78" width="150" height="64" rx="6"></rect>
+  <text x="85" y="104" text-anchor="middle">Model</text>
+  <text class="d-label" x="85" y="126" text-anchor="middle">decides what to do</text>
+
+  <text class="d-small" x="199" y="100" text-anchor="middle">tool call</text>
+  <path class="d-line" d="M160 110 H238" marker-end={arrow}></path>
+
+  <rect class="d-box" x="240" y="30" width="290" height="160" rx="6"></rect>
+  <text x="385" y="56" text-anchor="middle">Runtime</text>
+  <text class="d-label" x="385" y="78" text-anchor="middle">decides what it may do</text>
+  <text class="d-small" x="258" y="110">execution mode: the tools offered</text>
+  <text class="d-small" x="258" y="134">tool broker: refuses any other call</text>
+  <text class="d-small" x="258" y="158">sandbox, opt-in: what commands reach</text>
+
+  <text class="d-small" x="564" y="100" text-anchor="middle">allowed</text>
+  <path class="d-line" d="M530 110 H598" marker-end={arrow}></path>
+
+  <rect class="d-box" x="600" y="70" width="130" height="80" rx="6"></rect>
+  <text x="665" y="96" text-anchor="middle">Your system</text>
+  <text class="d-small" x="665" y="118" text-anchor="middle">files, commands</text>
+  <text class="d-small" x="665" y="136" text-anchor="middle">and network</text>
+
+  <path class="d-blocked" d="M385 190 V214 H85 V144" marker-end={arrow}></path>
+  <text class="d-small" x="235" y="232" text-anchor="middle">refused: an error result</text>
+</Diagram>
