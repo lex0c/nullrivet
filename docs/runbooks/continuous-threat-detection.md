@@ -56,8 +56,8 @@ reached the same batch.
 The sensors detect; the task interprets. Nothing in this runbook blocks, stops or changes anything:
 the tasks run no commands and their sandbox has no network, and the Tetragon policies observe
 without acting. Containment and recovery are the operator's. Preventive controls, such as a host
-firewall, mandatory access control, systemd sandboxing and least-privilege IAM, are not covered
-here; they reduce what these sensors have to report.
+firewall, mandatory access control, systemd sandboxing and least-privilege IAM, reduce what these
+sensors have to report; [Linux host hardening](linux-host-hardening.md) assesses them.
 
 ## Trust
 
@@ -1168,3 +1168,4 @@ References:
   and [Microsoft Azure](https://documentation.wazuh.com/current/cloud-security/azure/platform-and-services.html)
 - [SIEM alert triage](siem-alert-triage.md)
 - [Cloud compromise investigation](cloud-compromise-investigation.md)
+- [Linux host hardening](linux-host-hardening.md)

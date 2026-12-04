@@ -13,6 +13,7 @@ ships.
 | [Web application in a laboratory](web-lab-assessment.md) | `offensive` | `security` | Assess a deliberately vulnerable application in a laboratory, within an engagement. |
 | [Authorized ethical hacking assessment](ethical-hacking-assessment.md) | `offensive` | `security`, `--vm` | Assess the services of explicitly authorized laboratory hosts, without a prior list of findings, within an engagement. |
 | [Authorized engagement and finding retest](engagement-retest.md) | `offensive` | `security` | Turn an authorization into a pinned engagement, retest the findings reported fixed, and close it with a verified record. |
+| [Linux host hardening](linux-host-hardening.md) | `defensive` | `inspect` | Assess a host's configuration against the organization's hardening baseline, from a collection the operator reviewed, and propose the changes that close each deviation; in a public cloud or at a VPS provider. |
 | [Monitoring a virtual machine](vm-monitoring.md) | `monitor` | `inspect` | Watch a server with the daemon on it: failed units, logins and `sudo`, changes to an approved baseline, and its health. |
 | [Failed systemd unit](unit-failure-triage.md) | `monitor` | `inspect` | Explain why a unit failed, from what a collector gathers on the host, through the daemon. |
 | [Infrastructure troubleshooting](infrastructure-troubleshooting.md) | `defensive`; `monitor` through the daemon | `inspect` | Find the cause of an operational problem from its symptoms, with the operator's reviewed observations of the host and its dependencies. |
