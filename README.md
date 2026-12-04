@@ -1,24 +1,21 @@
 # Nullrivet
 
-Ephemeral AI agent for the terminal. It carries out programming tasks, and security work in
-environments you are authorized to test, by reading and editing files, running commands and
-inspecting git repositories.
+**Ephemeral, model-agnostic AI agent for the terminal, designed for software engineering, infrastructure operations, and authorized cybersecurity work.**
 
-- **Ephemeral.** The conversation lives in memory and is saved only to a file you name with
-  [`--session`](#sessions). nullrivet writes no database, history, caches or configuration, and
-  writes a file only where you ask for one, such as a session file, the evidence log of an
-  engagement or the file the daemon appends its records to. The complete output of tool results
-  reduced for the model is kept in private temporary files while nullrivet runs and removed when it
-  exits; a process killed with SIGKILL leaves them until the next run
-  ([saved output](docs/TOOLS.md#saved-output)). Commands the agent runs and the model provider may
-  keep their own records.
-- **Two execution modes.** `auto` runs every tool without confirmation; `readonly` exposes only
-  read tools and is enforced by the tool broker, not just by the prompt.
-- **Not confined to a directory.** `--cwd` is only the starting point. Tools can reach any path the
-  operating system allows, unless they run in the [sandbox](#sandbox).
-- **Project instructions.** Existing `AGENTS.md` files are read and applied to the directories they
-  govern.
-- **Pipe-friendly.** Plain answers on stdout, diagnostics on stderr, or NDJSON events with `--json`.
+Nullrivet investigates systems, analyzes code, executes commands, and automates complex tasks through an interactive terminal interface, one-shot execution, or event-driven autonomous investigations.
+
+- **Ephemeral by design.** Conversations live in memory. No implicit database, persistent history, cache, or configuration. Session persistence and evidence collection are explicit.
+- **Model-agnostic.** Supports Anthropic, OpenAI, Google, xAI, OpenRouter, and Ollama. Use cloud-hosted or local models without changing your workflow.
+- **Enforced execution policies.** Tool permissions are enforced by the runtime, not merely described in the system prompt. Supports unrestricted `auto` and broker-enforced `readonly` execution modes.
+- **Isolated execution.** Optional Linux [sandbox profiles](#sandbox) provide filesystem isolation, network restrictions, resource limits, and disposable workspaces. KVM-backed virtual machines add a separate kernel boundary.
+- **Scoped security operations.** Authorized engagements enforce network destinations, ports, and time windows independently of the model, with optional verifiable, hash-chained evidence logs.
+- **Autonomous investigations.** Run unattended tasks on demand, on a schedule, or in response to external events through the [daemon](#daemon), with execution limits and structured findings.
+- **Extensible.** Supports read-only subagents, MCP servers, and directory-scoped `AGENTS.md` instructions.
+- **Automation-friendly.** Interactive sessions, one-shot tasks, stdin pipelines, structured NDJSON events, and meaningful exit codes.
+
+> **Security boundary:** The default `auto` mode is not sandboxed. `--cwd` is a starting directory, not an access boundary. Sandboxing is opt-in and fails closed. Commands and model providers may retain their own records.
+
+[nullrivet.com](https://nullrivet.com)
 
 ## Requirements
 
