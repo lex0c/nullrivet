@@ -645,7 +645,7 @@ The monitoring runs continuously. It is in place when:
   `systemctl --user stop nullrivet-daemon`, run as `secops`, had left it without one past its
   grace, and the signals came back after `systemctl --user start nullrivet-daemon`.
   `journalctl -u nullrivet-heartbeat@secops.service` shows each run, sent or skipped, and a signal
-  the check refuses, as with a wrong address, fails the unit;
+  the check does not answer with a 2xx, as with a wrong address or a redirect, fails the unit;
 - after a day, `systemctl --failed` lists no collector and no heartbeat, and the `stats` records
   show no events dropped.
 

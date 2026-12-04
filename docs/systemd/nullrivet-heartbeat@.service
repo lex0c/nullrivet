@@ -22,4 +22,9 @@ Type=oneshot
 # A daemon that is not active, or a service manager of its user that does not answer, skips the
 # signal without failing the unit: the check sees the signal stop.
 ExecCondition=/usr/bin/systemctl --user --machine=%i@ is-active --quiet nullrivet-daemon.service
-ExecStart=/usr/bin/curl --fail --silent --show-error --max-time 20 --config /etc/nullrivet/heartbeat-%i.curl
+# The answer must be 2xx: curl --fail passes any answer below 400, a redirect it does not follow
+# among them, and a signal the check did not take would pass as sent.
+ExecStart=/bin/sh -c 'code=$$(/usr/bin/curl --silent --show-error --max-time 20 --config "$$1" \
+    --output /dev/null --write-out "%%{http_code}") || exit; \
+  case $$code in 2??) ;; *) echo "the check answered HTTP $$code" >&2; exit 1 ;; esac' \
+  sh /etc/nullrivet/heartbeat-%i.curl

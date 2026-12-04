@@ -301,8 +301,8 @@ sudo systemctl enable --now nullrivet-heartbeat@secops.timer
 ```
 
 `/etc/nullrivet/heartbeat-secops.curl` holds the check's address and any credential, as
-`failed.curl` does. Set the check to
-expect a signal every 5 minutes, with a grace of 10, and test it once: stop the daemon's unit past
+`failed.curl` does. Either unit fails when the server answers with anything other than a 2xx
+status, a redirect included, which it does not follow. Set the check to expect a signal every 5 minutes, with a grace of 10, and test it once: stop the daemon's unit past
 the grace, see the check alert, and start it again. The signal says that the daemon's unit is
 active, not that the daemon works: a daemon that hangs keeps its unit active, and so can your user,
 who owns the unit and the program. The `session.failed` and `sandbox.failed` notifications tell a

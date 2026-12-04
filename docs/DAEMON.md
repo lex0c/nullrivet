@@ -669,6 +669,8 @@ sudo systemctl enable --now nullrivet-heartbeat@secops.timer
 - `/etc/nullrivet/heartbeat-<user>.curl`, owned by root with mode 0600, holds the check's address
   and any credential, as `failed.curl` does. The check expects a signal every 5 minutes, with a
   grace of 10 minutes.
+- Either unit fails on an answer other than 2xx, a redirect among them, which it does not follow,
+  so that a signal or a message the server did not take is not counted as sent.
 - A daemon's unit that is not active, or a user's service manager that does not answer, skips the
   signal. The daemon's user cannot stop the timer; root on the host can, and the signal stops then
   as well. Reaching the user's manager from root takes systemd 248 or later.
