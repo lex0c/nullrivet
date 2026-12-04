@@ -163,6 +163,26 @@ describe('checkLinks', () => {
     ]);
   });
 
+  test('checks the links of a site served at the root of its domain', () => {
+    const options = {
+      ...fixture({
+        'index.html': [
+          '<a href="/guide/#setup">x</a>',
+          '<img src="/logo.svg">',
+          '<a href="/project/guide/">x</a>',
+          '<a href="/missing/">x</a>',
+        ].join(''),
+        'guide/index.html': '<h2 id="setup">Setup</h2>',
+        'logo.svg': '<svg/>',
+      }),
+      address: { ...address, origin: 'https://example.com', base: '' },
+    };
+    expect(reasons(options)).toEqual([
+      '/project/guide/: no such page or file in the build',
+      '/missing/: no such page or file in the build',
+    ]);
+  });
+
   test('reports a missing image that only an srcset names', () => {
     const options = fixture({
       'index.html': [

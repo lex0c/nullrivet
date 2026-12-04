@@ -14,7 +14,7 @@ cache or configuration of its own; it writes a file only where you ask for one, 
 file or the evidence log of an engagement. Temporary files are the exception: the complete output
 of results shortened for the model, subagent reports and the logs of background jobs are kept in
 private files while nullrivet runs, and a sandbox's changes while the sandbox runs. See
-[State and persistence](/nullrivet/architecture/state-and-persistence/).
+[State and persistence](/architecture/state-and-persistence/).
 
 ## One core, any provider
 
@@ -40,7 +40,7 @@ code are what bound it.
 
 File contents, command output, piped input and what MCP servers return reach the model as data,
 in places that never carry the authority of the rules or of your requests. See
-[Threat model](/nullrivet/security/threat-model/#data-and-instructions).
+[Threat model](/security/threat-model/#data-and-instructions).
 
 ## Not a sandbox by default
 

@@ -63,7 +63,7 @@ instructions. The interactive session asks for no approval before each command, 
 `report_finding`; its conclusions are in its replies.
 
 **Live telemetry.** For observations the case lacks, an HTTP
-[MCP server](/nullrivet/automation/mcp-servers/) opted in to `inspect` can offer time-bounded queries
+[MCP server](/automation/mcp-servers/) opted in to `inspect` can offer time-bounded queries
 of metrics or logs. Only its `read` tools are offered, each approved by the hash of its definition,
 and `--max-mcp-calls` bounds the calls when it is given, 50 by default in an unattended task. `read` is your declaration, not a property of the server:
 give the server credentials that cannot change anything, limited to the incident's resources.
@@ -99,7 +99,7 @@ bodies and database rows. A read-only sandbox does not filter what the model rea
 
 Escalate to a person, without waiting for the task, for a widespread failure, a risk of data loss or
 a breached service objective. A suspected compromise goes to security incident response, with
-evidence from outside the host; see [Incident response](/nullrivet/use-cases/incident-response/).
+evidence from outside the host; see [Incident response](/use-cases/incident-response/).
 Missing or contradictory telemetry is answered by requesting the specific observation, not by
 widening privileges or scope. Sensitive material collected by mistake stops being shared, and the
 organization's data handling policy applies.
@@ -130,5 +130,5 @@ Outside this use case:
 [Infrastructure troubleshooting](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/infrastructure-troubleshooting.md)
 gives the [collection script](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/infrastructure-troubleshooting.md#collect-a-bounded-linux-snapshot),
 the objective, a guide to the investigation by symptom, and the daemon rule.
-[Alert triage](/nullrivet/use-cases/alert-triage/) and [Host monitoring](/nullrivet/use-cases/host-monitoring/)
+[Alert triage](/use-cases/alert-triage/) and [Host monitoring](/use-cases/host-monitoring/)
 cover the events that start from an alert or a failed unit.

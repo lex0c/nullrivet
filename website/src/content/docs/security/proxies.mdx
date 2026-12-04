@@ -1,0 +1,202 @@
+---
+title: Proxies
+description: Which connections go through the HTTP proxy of your environment, which do not, and the proxy of host names that the security sandbox runs for an engagement.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import ProxyDiagram from '../../../components/diagrams/ProxyDiagram.astro';
+
+nullrivet deals with two proxies, which serve different purposes and never stand in for each other:
+
+- **The proxy of your environment,** named by the standard variables, such as a company's proxy.
+  The nullrivet process sends its own connections through it: to the model providers, to MCP
+  servers and to the daemon's channels. Commands run without a sandbox inherit it.
+- **The host name proxy,** nullrivet's own. It runs only in the `security` sandbox, for the names
+  of an engagement marked `"via": "proxy"`, and holds each connection to its name. It carries the
+  sandbox's commands alone.
+
+| Connection | Through |
+|---|---|
+| Model providers and model discovery | The proxy of your environment, when the variables name one |
+| MCP servers over HTTP | The proxy of your environment |
+| MCP servers over stdio | Their own connections; they start with the proxy variables in their environment |
+| The daemon's channels | The proxy of the daemon's environment |
+| The daemon's tasks | They receive the daemon's proxy variables, and send their requests as any session does |
+| Commands without a sandbox | They inherit the variables, so `git`, `curl` and `npm` use the same proxy |
+| Commands in `inspect` and `workspace` | None: they get no variables and have no network |
+| Commands in `security` | The scope's addresses directly, and the host name proxy for names marked `"via": "proxy"`; never the proxy of your environment |
+
+## The proxy of your environment
+
+The Bun runtime reads the variables when nullrivet starts; a change made afterwards does not reach
+the running process.
+
+| Variable | Use |
+|---|---|
+| `HTTPS_PROXY` | The proxy for `https://` endpoints, which every provider in the cloud is. |
+| `HTTP_PROXY`, `ALL_PROXY` | The proxy for `http://` endpoints, such as a local Ollama server. |
+| `NO_PROXY` | Hosts reached directly, separated by commas, as `localhost,127.0.0.1`. `no_proxy`, when set and not empty, is read instead. |
+
+```sh
+HTTPS_PROXY=http://user:password@proxy.example:8080 NO_PROXY=localhost,127.0.0.1 nullrivet
+```
+
+- **Credentials** in the proxy's URL are sent to the proxy, and do not appear in error messages.
+- **Local addresses are not excluded on their own.** With `HTTP_PROXY` or `ALL_PROXY` set, a local
+  Ollama server is reached through the proxy unless `NO_PROXY` names its host.
+- **A proxy that inspects TLS** signs certificates with its own authority. Add it with
+  `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`. `NODE_TLS_REJECT_UNAUTHORIZED=0` would turn off the
+  validation of every certificate, the providers' included.
+
+### What goes through it
+
+- **The model providers,** every request and the model discovery, streaming included.
+- **MCP servers over HTTP,** each message as a provider's request is. A server over plain `http://`,
+  accepted only on this host, is refused when `HTTP_PROXY` or `ALL_PROXY` would carry its token to
+  the proxy in clear: name its host in `NO_PROXY`, and in `no_proxy` too when it is set. A server
+  over stdio starts with an environment built from nothing, which includes the proxy variables and
+  `NODE_EXTRA_CA_CERTS`, so its own connections can use the proxy.
+- **The daemon's channels,** with the same rule: an `http://` channel that the proxy would take is
+  refused unless `NO_PROXY` names its host, and `no_proxy` too when it is set, since its
+  credential would reach the proxy in clear. Each task the daemon starts receives the proxy
+  variables and `NODE_EXTRA_CA_CERTS`. Set them in the daemon's environment, as its unit's
+  `daemon.env`.
+- **Commands without a sandbox,** which inherit the variables with the rest of your environment.
+  The credential in the proxy's URL is among what a command can read; unlike the provider keys, it
+  is not removed from the commands' environment.
+
+### What does not go through it
+
+- **Commands in a sandbox.** Their environment is built from nothing, without the proxy variables.
+  In `inspect` and `workspace` they have no network. In `security`, what they reach directly, and
+  what the host name proxy opens for them, leaves from the host's network without your proxy: on a
+  network whose only way out is that proxy, the engagement's targets must be reachable without it.
+- **The evidence log** removes the password of your proxy from the arguments and results it
+  records; the copies of the outputs are kept as the commands produced them.
+
+## The host name proxy
+
+The `security` sandbox's ruleset matches addresses. A name of the scope is resolved when the session
+starts, and its addresses are authorized: when they are shared with other sites, as a CDN's or a
+shared host's are, every site served from them is in reach. An entry marked `"via": "proxy"`
+authorizes the name instead. Its HTTP and HTTPS connections go through a proxy on the host, which
+holds each one to the name it opens with. The proxy starts only when the engagement has such an
+entry.
+
+<ProxyDiagram />
+
+### When to use it
+
+Mark a name `"via": "proxy"` when the authorization names a site, not a network, and the site is
+served from an address others share. In this scope, the laboratory network is reached directly, and
+`shop.acme.example` only through the proxy:
+
+```json title="engagement.json"
+{
+  "scope": {
+    "allow": [
+      { "cidr": "10.89.0.0/24", "ports": [22, 443] },
+      { "host": "shop.acme.example", "ports": [443], "via": "proxy" }
+    ]
+  }
+}
+```
+
+- **Only on a host entry.** `via` takes only `"proxy"`. A name is reached one way: given once
+  through the proxy and once directly, the file is refused.
+- **Public addresses only.** The name must resolve to public addresses that the scope does not deny,
+  and that no entry authorizes directly on the name's ports; otherwise the session does not start.
+  `/scope refresh` checks the same.
+- **HTTP and HTTPS only.** Other protocols, and clients that do not read the proxy variables, such
+  as `ssh` or `nmap`, reach only what the scope authorizes directly.
+
+### How commands reach it
+
+- **The variables.** nullrivet sets `HTTP_PROXY`, `HTTPS_PROXY` and their lower-case forms for the
+  sandbox's commands, naming the proxy at port 3128 of the sandbox's loopback with a credential, and
+  `NO_PROXY` with the loopback, the names reached directly with their addresses, and the networks
+  reached directly. Clients that read them, such as `curl` and `wget`, need no option. A name
+  reached directly that a name of the proxy ends with, as `acme.example` for `shop.acme.example`, is
+  left out of `NO_PROXY`, since clients would apply it to both, and so is what passes 16 KiB; the
+  session says so. A client sends such a name to the proxy, which refuses it, unless it is told not
+  to use the proxy, as `curl` is with `--noproxy`.
+- **No other way.** The names of the proxy are in neither the ruleset nor the sandbox's
+  `/etc/hosts`, so a connection that does not go through the proxy has no address to reach them.
+- **With `--vm`,** the guest reaches the proxy the same way.
+- **Browsers.** Chromium sends an Encrypted Client Hello extension even when the server has no
+  configuration for it, which the proxy cannot tell from one in use, and refuses. Start it with
+  `--disable-features=EncryptedClientHello`.
+- **A refusal** answers `403`, or `407` without the credential, with the reason in the body, as
+  `nullrivet proxy: other.example is not reached through the proxy`, so the model reads why.
+
+### What it checks
+
+For each connection, before any byte of the client's reaches the target:
+
+| Check | How |
+|---|---|
+| The credential | 32 random bytes, given to the sandbox's commands alone. Every process of the host can reach the proxy's port, so a connection without it is refused. |
+| The name, over HTTPS | A `CONNECT` request for the name and one of its ports, then a TLS handshake whose server name is the same name: a single name, without Encrypted Client Hello. A tunnel that does not start with TLS is refused. |
+| The name, over HTTP | A request in absolute form, `GET http://name/...`, whose `Host` field is the URL's host and port. A request two parsers could read differently, with two `Host` fields or `Transfer-Encoding` for instance, is refused. |
+| The addresses | The host resolves the name for each connection. Every address of the answer must be public, not denied, and not authorized directly on the port. The proxy connects to the address it checked, never to the name. |
+| The window | The kernel refuses the proxy's port outside the window, and the proxy checks it again for each connection and before relaying each chunk. The window's end stops it with the network. |
+| The rate | Per destination address: the kernel counts the connections the sandbox opens directly, the proxy those it opens. |
+
+### What it does not check
+
+- **The requests inside TLS.** The proxy sees the name a tunnel opens with. Inside it, HTTP/2 can
+  send requests for another name the certificate covers, and a server that routes by the inner
+  `Host` serves another site.
+- **The content.** The proxy does not intercept TLS: that would need a certificate authority in the
+  sandbox, and would alter what the evidence log records. A TLS 1.2 renegotiation sends its
+  handshake encrypted, out of its sight.
+- **Forwarding fields.** In plain HTTP, `Forwarded`, `X-Forwarded-Host` and the like pass as the
+  client sent them, and a front that routes by them can serve another site.
+- **A later change of DNS.** When a name of the proxy comes to resolve to an address the scope
+  authorizes directly, that address stays reached directly, as the scope authorizes it, and the
+  session warns once for each name and address.
+
+Not supported: wildcard names, WebSocket over plain HTTP, HTTP/2 between the client and the proxy.
+
+### Its process
+
+The proxy handles what the sandbox sends, so it runs apart from the nullrivet process, which holds
+the provider keys: the same program, in a Bubblewrap sandbox of its own, with the host's network to
+resolve names and connect, without capabilities, and with limited memory and processor time. It
+starts without your environment, and connects to the targets directly.
+
+- **When it ends,** by a failure or by exhausting its memory, the sandbox's network closes, and the
+  session says so. Closing the session and the end of the window close the network before they stop
+  the proxy.
+- **Its limits.** 256 connections at once; ten seconds for a request's head, for each lookup and for
+  each step of a connection; five minutes without a byte in either direction closes a connection. A
+  sandbox that holds many connections without reading them can exhaust the proxy's memory, and so
+  close its own network.
+
+<Aside type="caution" title="Other users of the host">
+  A command that passes the credential as an argument shows it in its command line, which every user
+  of the host can read where `/proc` is mounted without `hidepid`; that user could use the proxy,
+  within the scope, until the session ends. Every user of the host also reaches the proxy's port,
+  and one who holds its 256 connections blocks it. Run engagements on a host whose other users are
+  trusted.
+</Aside>
+
+### In the records
+
+- **At start,** and with `/scope`, the session lists the names authorized through the proxy, their
+  ports and the addresses they last resolved to, apart from what is reached directly. A preflight
+  shows them before the window opens.
+- **In the [evidence log](/security/evidence-log/),** `proxy.authorized` records each
+  connection the proxy allowed, with the name, the port and the address, and `proxy.refused` each
+  refusal, with its reason. Past 20 refusals in a second, the rest are counted in
+  `proxy.refused.omitted`.
+
+## Where to read more
+
+[Network isolation](/security/network-isolation/) describes what each sandbox's commands
+reach, and [Engagement scope](/security/engagement-scope/) the engagement file.
+[README.md](https://github.com/lex0c/nullrivet/blob/main/README.md#proxy) describes the variables,
+[MCP.md](https://github.com/lex0c/nullrivet/blob/main/docs/MCP.md#transports) and
+[DAEMON.md](https://github.com/lex0c/nullrivet/blob/main/docs/DAEMON.md) the rules for servers and
+channels, and [SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#names-reached-through-the-proxy)
+the host name proxy's checks of TLS and HTTP, how pasta forwards its port, and its limits.

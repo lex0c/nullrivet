@@ -4,6 +4,7 @@ description: The inspect, workspace and security sandboxes, what each one shows 
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import WorkspaceDiagram from '../../../components/diagrams/WorkspaceDiagram.astro';
 
 On Linux, `--sandbox <profile>`, or `NULLRIVET_SANDBOX`, runs the tools in a Bubblewrap sandbox. The
 sandbox starts with the session, before any request reaches the model provider, and a sandbox that
@@ -18,7 +19,7 @@ without it.
 | `security` | The project through an overlay discarded at the end | Only the engagement's scope, within its window if it sets one | Authorized testing, laboratories |
 
 The requirements of each profile are listed under
-[Installation](/nullrivet/getting-started/installation/#sandbox-requirements). On macOS, the
+[Installation](/getting-started/installation/#sandbox-requirements). On macOS, the
 profiles are not available.
 
 ## What the tools see
@@ -87,6 +88,8 @@ does not start without the service manager's limits.
 
 In `workspace`, the agent works on an overlay of the project, kept in memory in `$XDG_RUNTIME_DIR`,
 and nothing reaches the project until you apply it.
+
+<WorkspaceDiagram />
 
 - **A one-shot task** decides before it starts: without `--apply`, the changes are shown on stderr
   and discarded; with it, they are applied if the task finishes with `done`. With `--apply`, the

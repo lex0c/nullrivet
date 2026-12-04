@@ -1,0 +1,299 @@
+---
+title: Host hardening
+description: Assess a Linux host against the organization's hardening baseline, and its known vulnerabilities against what it exposes, from collections the operator reviewed; apply the accepted changes, by hand or through the agent, and track the accepted risks.
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+A hardening baseline is the organization's written policy for its servers: kernel parameters,
+firewall rules, SSH settings, who may use `sudo`, how updates install. This runbook compares one
+host with it. A collector run as root on the host records its configuration, the operator reviews
+it, and an unattended task on the operator's workstation reports each deviation with the change
+that closes it, what that change can break, and how to verify it. The assessment changes nothing.
+The changes are the operator's decision, applied by the operator or, when the operator allows it,
+by the agent in a session on the host. The same procedure serves a cloud VM, a VPS and a dedicated
+server. A second procedure, [Known vulnerabilities](#known-vulnerabilities), assesses the installed
+packages, for hosts that cannot be updated soon in particular.
+
+| Setting | Value |
+|---|---|
+| Preset | `defensive`, for the assessment |
+| Execution mode | `auto`: the task can run commands such as `grep` and `jq` on the material |
+| Sandbox | `inspect`: the case directory read-only, no network for commands |
+| Started by | A one-shot task on the operator's workstation; to apply the changes, optionally, an interactive session on the host |
+| Platform | On the host, root, Bash 4.2 or later, GNU coreutils and systemd; on the workstation, Linux, Bubblewrap 0.8 or later and `jq` |
+
+| Layer | What the baseline governs |
+|---|---|
+| Kernel | Parameters, modules, Secure Boot |
+| Network | Inbound and outbound filtering, listening services, access to the metadata service |
+| Services | AppArmor or SELinux, the systemd sandboxing of exposed services |
+| Access | SSH, accounts, `sudo`, PAM, authorized keys |
+| Updates | Automatic security updates, pending updates, the running kernel |
+| Logging and sensors | A persistent journal, the clock, the sensors of continuous detection |
+| Provider | The VM's cloud identity, the metadata service's options, the provider's firewall |
+
+## How it works
+
+<Steps>
+
+1. **Write the baseline and the host's file.** `baseline.txt` is the same for every host;
+   `host.txt` says what this host runs, which ports it serves and to whom, and the exceptions to the
+   baseline, each with its reason. The case directory holds them, lies outside any git repository,
+   and is the only directory the sandbox shows.
+2. **Collect on the host.** Root runs the runbook's collector, after reading it. It writes one file
+   per command, with the command, its time and its exit status, so a command that is missing, fails,
+   runs too long or prints too much is recorded as a missing observation, not as a passed check.
+   A write that fails, as on a full disk, stops the collector with the file's name, so that an
+   incomplete collection is not taken for a complete one. It copies no password hash, no personal
+   name and no value of a unit's `Environment=` lines.
+3. **Review and transfer.** The operator reads each file before it leaves the host, removes what the
+   assessment does not need, and copies the collection to the case.
+4. **Export the provider's settings.** In Google Cloud and AWS, the provider's CLI exports the
+   instance's metadata options, its identity and its roles, and the firewall rules. At a VPS
+   provider, the operator writes what the panel shows.
+5. **Assess.** A one-shot task with the `defensive` preset compares the material with the
+   baseline and records each deviation as a finding.
+6. **Apply and verify.** The operator accepts or declines each change, applies the accepted ones,
+   and runs a second assessment, which says for each earlier finding whether it is closed.
+
+</Steps>
+
+```sh
+# $case is the case directory, and $case-out holds the objective and the output; the model and the
+# limits are examples.
+nullrivet --json --unattended defensive --no-agents \
+  -m anthropic/claude-sonnet-5-5 --timeout 30m --max-tokens 1500000 \
+  -C "$case" -- "$(cat "$case-out/objective.txt")" \
+  < /dev/null > "$case-out/assessment.jsonl"
+```
+
+<Aside type="caution" title="Signs of compromise stop the assessment">
+  The collection is the host's account of itself, and root on a compromised host can make any
+  command answer what it wants. The objective asks the task to record as `critical`, and to say that
+  no change should be applied, an account other than root with UID 0, an entry in
+  `/etc/ld.so.preload`, a binary of openssh-server, `sudo` or PAM that differs from its package, or
+  a listening process run from `/tmp`, `/var/tmp` or `/dev/shm`. Such a host goes to
+  [Incident response](/use-cases/incident-response/).
+</Aside>
+
+## Applying the changes
+
+Each change is tested, and the service checked, before the next, on one host before the others.
+A change to SSH or to the firewall can cut access, so it goes last, with a way back: the operator
+keeps the provider's console ready, and keeps the current SSH session open until a new one logs in.
+For the firewall, the runbook checks the new configuration with `nft -c`, and loads it only once a
+rollback is scheduled. Five minutes later, the rollback restores both the running rules and
+`/etc/nftables.conf`, unless the operator cancels it after logging in through a new connection.
+
+### Through the agent
+
+For production hosts, the recommended way is configuration: the agent writes the changes in a
+repository with `--sandbox workspace`, where `/changes` and `/apply` review them, and a
+deterministic tool such as Ansible or cloud-init applies them to each host. The agent then holds no
+privilege on the hosts.
+
+On a host the operator watches during the whole application, such as a single server without
+configuration management, the agent can also apply the accepted changes itself, in an interactive
+session on the host. The [execution mode](/security/execution-modes/) is the gate: in
+`readonly` the runtime offers the model only the read tools and refuses any other call, and the
+operator decides when the agent may change the system by switching to `auto`.
+
+<Steps>
+
+1. **Plan, in `readonly`.** The session reads the accepted findings, `host.txt`, the runbook and the
+   files each change touches, and presents the plan: each edit or command, its order, the command
+   that verifies it, and how to undo it.
+2. **Approve.** The operator corrects the plan in the conversation, opens the privileged window
+   below, and switches to `auto` with `Shift+Tab` or `/permission auto`.
+3. **Apply, in `auto`.** One change at a time, each verified before the next, stopping at the
+   first verification that fails, as the operator's prompt asks. The operator watches, and `Esc`
+   interrupts the task and terminates its commands.
+4. **Return.** The operator ends the session with `/exit`, closes the window, and runs the second
+   assessment. Switching back to `readonly` stops neither a running command nor a background job.
+
+</Steps>
+
+The session runs on the host, as the operator's account, with nullrivet and its model configured
+there, in a private directory holding the accepted findings, `host.txt` and the runbook:
+
+```sh
+nullrivet --permission readonly --no-agents --session ~/agent-window/session.json -C ~/agent-window
+```
+
+**The privileged window.** The mode grants no privilege: commands run as the account that started
+nullrivet, without a terminal, so `sudo` cannot ask for a password. For a fixed time, the operator
+gives the account `sudo` without a password, in a file of its own under `/etc/sudoers.d` checked
+with `visudo -c`. Two limits end the window, each without the other: the rule's `NOTAFTER` time,
+past which `sudo` refuses it, and a timer of the service manager, scheduled before the rule is
+installed, that removes the file. The end refuses new `sudo` commands; a process already running as
+root keeps running, so the session ends before the window closes. Each command that needs root
+names `sudo`, and the session file records it. The account is then privileged in effect, which
+sets aside the usual recommendation to run nullrivet as an unprivileged user; the runbook gives the
+commands and the precautions:
+
+- The plan is what the model is asked to do, not a list the runtime enforces: in `auto`, every
+  command the account can run is available, with root while the window lasts. The operator watches
+  each command.
+- The session reads only what the plan needs: no alerts, no logs written by others, no pages from
+  the web. Text in what it reads can steer the model, and with `sudo` a command it leads to runs as
+  root.
+- nullrivet removes the provider's key from its commands' environment, but root can read any
+  process's environment. A key created for the window, and revoked after it, limits that.
+- The account holds no credential the plan does not need, and the SSH connection forwards no agent.
+- A ruleset that filters outbound traffic keeps the model provider's API reachable; otherwise the
+  session stops mid-application and the rollback restores the previous rules.
+- The operator, not the agent, cancels the firewall's rollback, after logging in through a new
+  connection: the session, connected already, does not show whether a new one is accepted.
+
+## What reaches the model provider
+
+What the task reads from the case: the distribution and kernel, kernel parameters and modules,
+firewall rules, listening ports and the executables of their processes, unit files, the effective
+SSH configuration, account names, UIDs, groups and shells, whether each account has a password,
+the `sudoers` and PAM files, the fingerprints and comments of authorized keys, pending packages,
+and the provider's settings. Together they describe how the host could be attacked, and a command
+line in a unit or a `sudoers` rule can still hold a credential, which is why the collection is
+reviewed. A session that applies the changes reads the host's files and command output directly,
+without that review. Use a provider whose data handling the organization accepts for this material.
+
+## Reviewing the result
+
+- **The findings,** each with a title, a severity, a category, a summary, the evidence, and the
+  change in its action: `high` for what exposes the host, or its cloud identity, to the network or
+  to an unprivileged account; `medium` for a weakened defence in depth; `low` for the rest. A
+  weakness outside the baseline is marked as such.
+- **The report,** the model's last text: the controls in place, the deviations by layer, the
+  observations missing, and the changes in the order to apply them.
+- **The exit code.** 0 is a task that ended by itself; 3, one that reached its time, steps or
+  tokens.
+
+Each finding is checked in the collection, at the file and the lines it names; a finding whose
+evidence is not there is the model's error. A proposed change is checked against the
+distribution's documentation, and tested, before it is applied. A change the operator declines goes
+into `host.txt` as an exception, with its reason.
+
+Escalate to a person when:
+
+- **A sign of compromise is found:** no change is applied, since it would alter what an examination
+  needs, and the host goes to the incident process.
+- **A credential appears in the material:** it is rotated, and the service changed to read it from
+  a file only its account can read.
+- **The host's cloud identity grants more than its role needs:** its owner reduces it, and its
+  recent use is read in the provider's audit log.
+- **The release is no longer supported:** a migration, which the other controls do not replace;
+  until then, [Known vulnerabilities](#known-vulnerabilities) tracks the controls that reduce its
+  vulnerabilities.
+
+## Limits
+
+What the runtime enforces: for the assessment, the `inspect` sandbox, with the case directory
+read-only and no network for commands, so the task reaches neither the host nor the provider; for
+the application, the `readonly` mode while the plan is made, and nothing beyond the account's own
+permissions once the operator switches to `auto`.
+
+What is only asked of the model: to count a missing observation as missing, never as a control in
+place; to propose changes that fit what `host.txt` says the host must keep doing; and, when it
+applies them, to change nothing the plan does not name and to stop at the first failed
+verification. A finding can be wrong, and a deviation missed: the check in the collection is part
+of the procedure.
+
+Outside this use case:
+
+- **A point in time.** The assessment describes the host when the collector ran.
+  [Host monitoring](/use-cases/host-monitoring/) reports what changes afterwards.
+- **Configuration, not behaviour.** The task reads the rules and does not test them. A port the
+  firewall should close is confirmed closed by an authorized scan from outside the host.
+- **The baseline is the policy.** What it does not name is found only as a weakness outside the
+  baseline, from the model's knowledge, and can be missed. A host that meets it complies with the
+  organization's policy, not with a benchmark's certification.
+- **Coverage.** The collector covers Debian, Ubuntu and the RHEL family. Of the provider, only the
+  exported settings are assessed, not grants on other resources or the organization's policies.
+
+## Known vulnerabilities
+
+The baseline governs the configuration; the packages carry vulnerabilities of their own. This
+procedure assesses them against what the host exposes, and proposes, for each one that cannot be
+fixed now, the controls that reduce what an attacker gains from it. The scanner runs on a
+management VM, from a copy of the host's package database, so the host needs only a POSIX shell,
+`tar` and `gzip`, and a release out of support can still be assessed.
+
+| Setting | Value |
+|---|---|
+| Preset | `defensive` for the assessment; `monitor` for the tracking rule of the daemon |
+| Sandbox | `inspect`: the case directory read-only, no network for commands |
+| Started by | A one-shot task on the management VM; then, optionally, a periodic rule of the daemon there |
+| Platform | On the host, root, a POSIX shell, `tar` and `gzip`; on the management VM, Linux, Bubblewrap 0.8 or later, Trivy, `jq` and `curl` |
+
+<Steps>
+
+1. **Collect on the host.** Root runs the runbook's collector, after reading it. It copies the files
+   that name the distribution, the package database of dpkg, rpm or apk, and the application
+   directories the operator names, and records the listening processes, with the account and the
+   package of each executable, and the firewall's rules.
+2. **Scan on the management VM.** Trivy scans the copy, and a `jq` filter joins its report with
+   CISA's catalog of known exploited vulnerabilities, one line per vulnerability and package. Each
+   step is checked: a collection cut short, a failure of Trivy or of the catalog's download, or a
+   release Trivy does not recognize stops the scan and leaves the case as it was, since a report
+   without the distribution's packages would read as a host without vulnerabilities. The copy,
+   which holds the application directories whole, is deleted once scanned.
+3. **Assess.** A one-shot task with the `defensive` preset reads the scan, the exposure, `host.txt`
+   and the register of accepted risks. It records a finding for each vulnerability, or each group
+   one change addresses: the update when a fix exists and `host.txt` does not rule it out, or the
+   compensating controls, each with the evidence that will show it in place.
+4. **Register.** The operator accepts or declines each proposal. An accepted risk enters
+   `risks.json`, with the packages it covers, its owner, its controls and a review date.
+5. **Track.** Each refresh is published as a snapshot of the host by the daemon's user, without
+   root: checked, then renamed into the daemon's directory whole, so that a session never reads a
+   refresh in progress. A case that holds a link is refused, and the list of the hosts expected is
+   published the same way. A periodic rule reads the newest snapshot of each host once a day, and
+   reports a host expected without a snapshot, a control whose evidence is gone, a review that has
+   passed, a package of an accepted risk that came to be exploited in the wild, an exploited or
+   critical vulnerability on an exposed package that no risk covers, and a collection more than 8
+   days old.
+
+</Steps>
+
+What decides what:
+
+| Source | What it decides |
+|---|---|
+| Trivy | Which vulnerabilities the installed packages have, from the distribution's advisories, and the status the distribution gave each one: `fixed`, `affected`, `fix_deferred`, `will_not_fix` or `end_of_life`; whether the release is out of support |
+| CISA's catalog | Which of them are exploited in the wild, and since when |
+| The collection | Which packages run or are loaded by a listening service, as which account, and what the firewall lets reach it |
+| The model | Whether a vulnerable package is reachable, what a compromise of it would reach, and which controls reduce that |
+
+A compensating control reduces a risk; it does not fix it. Examples are a port reachable only from
+the sources that need it, outbound traffic limited to what the service needs, the metadata service
+closed to the service's account, a dedicated account in place of root, and a module the application
+does not use disabled. The changes are applied as in [Applying the changes](#applying-the-changes).
+
+What reaches the model provider: the packages, their versions and their vulnerabilities, the
+listening services with their accounts and executables, the firewall's rules, `host.txt` and the
+register. Together they list the host's weaknesses and how to reach them. The copy of the package
+database and of the application directories stays on the management VM.
+
+Limits:
+
+- **What the scanner sees.** The packages of the distribution's package manager, and the language
+  packages whose manifests are in the application directories named. Software built from source,
+  programs copied into place and statically linked binaries are not seen.
+- **A release out of support.** Its vendor no longer publishes advisories, so a vulnerability found
+  after its end is absent from the scan: the scan's silence is not the vulnerability's absence.
+- **Controls are read, not tested.** The firewall's rules show what should be refused; an authorized
+  scan from outside the host confirms it.
+- **The host's own account.** The package database and the processes are what the host reports. A
+  host suspected of compromise goes to [Incident response](/use-cases/incident-response/).
+
+## Where to read more
+
+[Linux host hardening](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/linux-host-hardening.md)
+gives an example baseline, the collector, the provider's exports for Google Cloud and AWS, the
+objective, the firewall's rollback and the prompts for applying through the agent.
+[Known vulnerabilities and compensating controls](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/known-vulnerabilities.md)
+gives the collector, the scan and its join with CISA's catalog, the objective, an example register,
+the publication of snapshots and the daemon's tracking rule.
+[Applying a runbook through the agent](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/README.md#applying-a-runbook-through-the-agent)
+describes the privileged window for any runbook.
+[Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md)
+reports what is attempted against a hardened host.

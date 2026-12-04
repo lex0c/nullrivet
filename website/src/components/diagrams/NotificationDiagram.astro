@@ -1,0 +1,73 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#notification-arrow)';
+---
+
+<Diagram
+  id="notification"
+  title="From a record to a channel"
+  description="A finding is routed at the severity the model gave it, capped at its rule's maxSeverity, then raised to the floor the event's shim set. The daemon's own notifications have the severity of their type, such as medium for session.failed and high for sandbox.failed; alert.unconfirmed has the severity the shim gave. A route takes the types it lists at its minSeverity or above, and a notification goes once to each channel of the routes that take it; without a route, nothing is sent. Each channel then works on its own. It holds back a repeat of a notification it delivered in the last 10 minutes, unless the repeat routes higher. It sends perMinute notifications a minute, with a fifth of them kept for critical ones, and tells what the limit held back in one message at the minute's end. It sends from a queue of its own, so that it holds back no other channel and no session; a full queue drops its least severe notification. Each attempt waits 10 seconds; a request without an answer, a 408, a 429 or a 5xx is tried again after 1, 4 and 16 seconds, or after the wait the server asks for, four attempts in all. A notification given up is written as a notification.failed record and never routed. The channel, a webhook, an ntfy topic or a Telegram chat, receives the runtime's facts and a finding's title made plain; a channel with modelText set to false receives no text of the model."
+  width={480}
+  height={680}
+>
+  <rect class="d-box" x="10" y="10" width="224" height="92" rx="6"></rect>
+  <text x="122" y="32" text-anchor="middle">Finding</text>
+  <text class="d-small" x="122" y="52" text-anchor="middle">the model's severity,</text>
+  <text class="d-small" x="122" y="69" text-anchor="middle">capped at maxSeverity,</text>
+  <text class="d-small" x="122" y="86" text-anchor="middle">raised to the shim's floor</text>
+
+  <rect class="d-box" x="246" y="10" width="224" height="92" rx="6"></rect>
+  <text x="358" y="32" text-anchor="middle">Daemon's notifications</text>
+  <text class="d-small" x="358" y="52" text-anchor="middle">session.failed: medium</text>
+  <text class="d-small" x="358" y="69" text-anchor="middle">sandbox.failed: high</text>
+  <text class="d-small" x="358" y="86" text-anchor="middle">alert.unconfirmed: the shim's</text>
+
+  <path class="d-line" d="M122 102 V124" marker-end={arrow}></path>
+  <path class="d-line" d="M358 102 V124" marker-end={arrow}></path>
+  <rect class="d-box" x="10" y="126" width="460" height="70" rx="6"></rect>
+  <text x="240" y="148" text-anchor="middle">Routes</text>
+  <text class="d-small" x="240" y="168" text-anchor="middle">a route takes the types it lists, at its minSeverity or above</text>
+  <text class="d-small" x="240" y="186" text-anchor="middle">once to each channel the routes list; without a route, nothing</text>
+
+  <rect class="d-zone" x="10" y="220" width="460" height="356" rx="8"></rect>
+  <text class="d-label" x="24" y="242">Each channel, on its own</text>
+
+  <path class="d-line" d="M316 196 V252" marker-end={arrow}></path>
+  <rect class="d-box" x="176" y="254" width="280" height="50" rx="6"></rect>
+  <text x="316" y="275" text-anchor="middle">Repeats</text>
+  <text class="d-small" x="316" y="294" text-anchor="middle">of one delivered in the last 10 minutes</text>
+  <text class="d-small" x="24" y="274">held back, unless</text>
+  <text class="d-small" x="24" y="290">it routes higher</text>
+
+  <path class="d-line" d="M316 304 V326" marker-end={arrow}></path>
+  <rect class="d-box" x="176" y="328" width="280" height="50" rx="6"></rect>
+  <text x="316" y="349" text-anchor="middle">Rate limit</text>
+  <text class="d-small" x="316" y="368" text-anchor="middle">perMinute, a fifth kept for critical</text>
+  <text class="d-small" x="24" y="340">past the limit:</text>
+  <text class="d-small" x="24" y="356">told in one message</text>
+  <text class="d-small" x="24" y="372">at the minute's end</text>
+
+  <path class="d-line" d="M316 378 V400" marker-end={arrow}></path>
+  <rect class="d-box" x="176" y="402" width="280" height="50" rx="6"></rect>
+  <text x="316" y="423" text-anchor="middle">Queue of its own</text>
+  <text class="d-small" x="316" y="442" text-anchor="middle">holds back no other channel, no session</text>
+  <text class="d-small" x="24" y="422">full: its least</text>
+  <text class="d-small" x="24" y="438">severe is dropped</text>
+
+  <path class="d-line" d="M316 452 V474" marker-end={arrow}></path>
+  <rect class="d-box" x="176" y="476" width="280" height="86" rx="6"></rect>
+  <text x="316" y="498" text-anchor="middle">Send</text>
+  <text class="d-small" x="316" y="518" text-anchor="middle">four attempts, 10 s each</text>
+  <text class="d-small" x="316" y="535" text-anchor="middle">after no answer, 408, 429 or 5xx,</text>
+  <text class="d-small" x="316" y="552" text-anchor="middle">again after 1, 4, 16 s or as asked</text>
+  <text class="d-small" x="24" y="503">given up: a</text>
+  <text class="d-small" x="24" y="519">notification.failed</text>
+  <text class="d-small" x="24" y="535">record, never routed</text>
+
+  <path class="d-line" d="M316 562 V598" marker-end={arrow}></path>
+  <rect class="d-box" x="10" y="600" width="460" height="70" rx="6"></rect>
+  <text x="240" y="622" text-anchor="middle">Channel: webhook, ntfy or Telegram</text>
+  <text class="d-small" x="240" y="642" text-anchor="middle">the runtime's facts, and a finding's title made plain</text>
+  <text class="d-small" x="240" y="660" text-anchor="middle">modelText: false: no text of the model is sent</text>
+</Diagram>

@@ -586,7 +586,8 @@ bun run start --model <id> "<prompt>"   # the sources, with the repository's .en
 
 The end-to-end tests run the CLI against a local stand-in for the Ollama API;
 `NULLRIVET_EXECUTABLE=dist/nullrivet bun test tests/e2e` runs them against the compiled executable,
-as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
+as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md). Branches, tests,
+documentation and commits of a contribution: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Documentation
 
@@ -614,4 +615,5 @@ as CI does. Evaluations against real models: [docs/EVALS.md](docs/EVALS.md).
 ## License
 
 [Apache-2.0](LICENSE). nullrivet includes code derived from
-[Forja](https://github.com/lex0c/forja); see [NOTICE](NOTICE).
+[Forja](https://github.com/lex0c/forja); see [NOTICE](NOTICE). The use of the name and the logo
+is described in [TRADEMARKS.md](TRADEMARKS.md).

@@ -4,10 +4,11 @@ description: Explain failed units, logins, sudo use and changes to an approved b
 ---
 
 import { Steps } from '@astrojs/starlight/components';
+import HostMonitoringDiagram from '../../../components/diagrams/HostMonitoringDiagram.astro';
 
 Some events on a server need interpretation, not only measurement: a service that failed and why, a
 login nobody expected, an account or a key that appeared. In these runbooks, collectors installed by
-root decide what is an event and send it to the [daemon](/nullrivet/automation/daemon/) on the same
+root decide what is an event and send it to the [daemon](/automation/daemon/) on the same
 machine. A task explains each event against the operator's description of the host, and the daemon
 routes the findings. Nothing changes the host: restarting a service, containing an access and
 approving a change are the operator's. Metrics over time, such as CPU, latency or disk growth,
@@ -28,6 +29,8 @@ The collectors are scripts and units the runbooks give, not part of nullrivet:
 | `unit-triage`, started by `OnFailure=` | A watched unit entered the failed state | `medium`; `high` for a unit listed as critical |
 | `auth-shim`, following the journal | An SSH login accepted, a `sudo` command, a failed `sudo` authentication | `low` for a `sudo` line that names a command, its wrong-password line included; `medium` for logins and PAM authentication failures |
 | `vm-drift`, every hour | A change from the approved baseline, or a health problem | `high` when accounts, privileged groups, `sudoers`, SSH keys, set-user-ID files or `/etc/ld.so.preload` changed; `medium` otherwise |
+
+<HostMonitoringDiagram />
 
 ## Failed units
 
@@ -98,7 +101,7 @@ Escalate to a person when:
 
 - **A login or `sudo` use that `expected-access.txt` does not account for, or a privileged change
   that nothing explains.** It goes to the incident process; the operator confirms it on the server
-  before containing anything. [Incident response](/nullrivet/use-cases/incident-response/) examines
+  before containing anything. [Incident response](/use-cases/incident-response/) examines
   the disk from outside the host.
 - **A finding names a changed binary or configuration,** or activity of an attacker.
 - **`alert.unconfirmed` arrives:** a critical unit failed, or `vm-drift` reported a privileged change,
@@ -132,6 +135,9 @@ Outside this use case:
   failing, starts no collector.
 - **One batch per session.** A login and the change it made reach two rules and two sessions; the
   times in the findings let the operator put them together.
+- **The baseline's quality.** Monitoring reports changes to the approved state, not whether that
+  state is hardened. [Host hardening](/use-cases/host-hardening/) assesses a host against
+  the organization's hardening policy.
 
 ## Where to read more
 

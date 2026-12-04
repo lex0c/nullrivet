@@ -3,9 +3,13 @@ title: Subagents
 description: How the interactive session delegates reading to background agents, and what comes back from them.
 ---
 
+import SubagentDiagram from '../../../components/diagrams/SubagentDiagram.astro';
+
 A subagent is a second agent that reads on behalf of the main one. The main agent starts it with
 the `delegate` tool, keeps working, and receives only its report, so a search through dozens of
 files does not fill the main conversation.
+
+<SubagentDiagram />
 
 ## What a subagent is
 

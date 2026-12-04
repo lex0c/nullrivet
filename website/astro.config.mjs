@@ -3,7 +3,7 @@ import { defineConfig } from 'astro/config';
 import { base, repository, site } from './site.ts';
 
 const description =
-  'Ephemeral AI agent for the terminal, designed for software engineering, infrastructure operations, and authorized security work.';
+  'Ephemeral AI agent for the terminal, designed for infrastructure operations and authorized security work.';
 
 export default defineConfig({
   site,
@@ -61,16 +61,6 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Use cases',
-          items: [
-            'use-cases/alert-triage',
-            'use-cases/host-monitoring',
-            'use-cases/infrastructure-troubleshooting',
-            'use-cases/incident-response',
-            'use-cases/security-assessment',
-          ],
-        },
-        {
           label: 'Architecture',
           items: [
             'architecture/design-principles',
@@ -89,9 +79,21 @@ export default defineConfig({
             'security/execution-modes',
             'security/sandbox-profiles',
             'security/network-isolation',
+            'security/proxies',
             'security/engagement-scope',
             'security/virtual-machine',
             'security/evidence-log',
+          ],
+        },
+        {
+          label: 'Use cases',
+          items: [
+            'use-cases/alert-triage',
+            'use-cases/host-monitoring',
+            'use-cases/host-hardening',
+            'use-cases/infrastructure-troubleshooting',
+            'use-cases/incident-response',
+            'use-cases/security-assessment',
           ],
         },
         {
@@ -101,7 +103,7 @@ export default defineConfig({
             { label: 'Technical documentation', link: `${repository}/tree/main/docs` },
             { label: 'Evaluations', link: `${repository}/blob/main/docs/EVALS.md` },
             { label: 'GitHub releases', link: `${repository}/releases` },
-            { label: 'Contributing', link: `${repository}/blob/main/README.md#development` },
+            { label: 'Contributing', link: `${repository}/blob/main/CONTRIBUTING.md` },
           ],
         },
       ],

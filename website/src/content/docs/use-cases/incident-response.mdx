@@ -17,7 +17,7 @@ blocking indicators are the operator's decisions, taken once the findings are co
 | Preset | `defensive`, then an interactive session | None: the operator's own task |
 | Execution mode | `auto` | `auto` |
 | Sandbox | `inspect`: the case directory read-only, no network | `security` with `--vm`, and an engagement whose scope is empty: no network |
-| Record | The run's output and its hash | An [evidence log](/nullrivet/security/evidence-log/), verified against its final hash |
+| Record | The run's output and its hash | An [evidence log](/security/evidence-log/), verified against its final hash |
 | Platform | Linux, Bubblewrap 0.8 or later, The Sleuth Kit | Linux x86-64 with KVM and QEMU, Bubblewrap 0.10 or later, nftables, passt, the user's systemd manager; not as root |
 
 The sandboxes show `/usr` and an empty home, so the examination tools must be installed under `/usr`.
@@ -92,7 +92,7 @@ leave the organization needs a model it hosts itself.
   last step that asked for the findings not recorded yet, unless the time limit cut a step short.
 - **The sample's record.** The `evidence` event with `state` `closed` gives the log's path and final
   hash. Keep the hash apart from the log, as in the case's ticket, and check the log against it; see
-  [Verifying a log](/nullrivet/security/evidence-log/#verifying-a-log).
+  [Verifying a log](/security/evidence-log/#verifying-a-log).
 
 A finding or an indicator with no output behind it is the model's inference, or the attacker's text,
 and is recorded as such.
@@ -133,7 +133,7 @@ Outside this use case:
   differently.
 - **The guest reports on itself.** A sample that exploits the guest's kernel controls what the guest
   reports. The host's records stay intact, but do not attest that the guest told the truth; see
-  [Virtual machine](/nullrivet/security/virtual-machine/).
+  [Virtual machine](/security/virtual-machine/).
 
 ## Where to read more
 
@@ -141,5 +141,6 @@ Outside this use case:
 and [Suspicious sample in a virtual machine](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/sample-in-vm.md)
 give the objectives, the engagement file, the review commands and the escalation in full.
 [Cloud compromise investigation](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/cloud-compromise-investigation.md)
-follows an unauthorized Google Cloud operation through the cloud's audit logs, the hosts and the
-Kubernetes workloads, from exports the operator collects and reviews.
+follows an unauthorized Google Cloud operation through the cloud's audit logs, the hosts, the
+Kubernetes workloads and, where they ran before the incident, the records of runtime and network
+sensors such as Tetragon and Suricata, from exports the operator collects and reviews.

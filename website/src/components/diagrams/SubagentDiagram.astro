@@ -1,0 +1,60 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#subagent-arrow)';
+---
+
+<Diagram
+  id="subagent"
+  title="Delegating to subagents, and their reports"
+  description="The main agent calls delegate with an objective and context, and keeps working; it is the only one that changes files or runs commands. Four subagents run at once, in the background; up to sixteen more wait for a slot, in order, and beyond that delegate is refused. Each subagent starts a new conversation, with the objective followed by the context as data, and runs on the main agent's model and effort in readonly, with the read tools of the session. It never gets delegate or the background job tools, so delegation is one level deep, and its tool calls go through the same tool broker and, in a sandbox, the same worker. It has the session's --max-steps and --timeout, or 30 minutes without a --timeout, counted from when it starts running, and before its last step a runtime note asks it for its report. When it ends, a runtime note with its id, status, steps, tool errors and tokens, followed by its title, any stop message and its report as fenced data, reaches the main agent in the next request, in batches that hold at most a quarter of the context window and 32 KiB."
+  width={480}
+  height={474}
+>
+  <rect class="d-box" x="20" y="10" width="440" height="50" rx="6"></rect>
+  <text x="240" y="31" text-anchor="middle">Main agent</text>
+  <text class="d-small" x="240" y="50" text-anchor="middle">keeps working; only it changes files or runs commands</text>
+
+  <path class="d-line" d="M125 60 V84" marker-end={arrow}></path>
+  <rect class="d-box" x="20" y="86" width="210" height="50" rx="6"></rect>
+  <text x="125" y="107" text-anchor="middle">delegate</text>
+  <text class="d-small" x="125" y="126" text-anchor="middle">an objective and context</text>
+
+  <path class="d-line" d="M125 136 V176" marker-end={arrow}></path>
+  <rect class="d-box" x="20" y="178" width="210" height="66" rx="6"></rect>
+  <text x="125" y="199" text-anchor="middle">Waiting for a slot</text>
+  <text class="d-small" x="125" y="218" text-anchor="middle">up to 16 more, in order</text>
+  <text class="d-small" x="125" y="234" text-anchor="middle">beyond that, refused</text>
+
+  <path class="d-line" d="M125 244 V266" marker-end={arrow}></path>
+  <rect class="d-zone" x="10" y="268" width="460" height="196" rx="8"></rect>
+  <text class="d-label" x="24" y="290">Running in the background, four at once</text>
+  <rect class="d-box" x="24" y="300" width="99" height="36" rx="6"></rect>
+  <text x="73" y="323" text-anchor="middle">Subagent</text>
+  <rect class="d-box" x="135" y="300" width="99" height="36" rx="6"></rect>
+  <text x="184" y="323" text-anchor="middle">Subagent</text>
+  <rect class="d-box" x="246" y="300" width="99" height="36" rx="6"></rect>
+  <text x="295" y="323" text-anchor="middle">Subagent</text>
+  <rect class="d-box" x="357" y="300" width="99" height="36" rx="6"></rect>
+  <text x="406" y="323" text-anchor="middle">Subagent</text>
+  <text class="d-small" x="24" y="360">A new conversation: the objective, then the context as data</text>
+  <text class="d-small" x="24" y="379">The main agent's model and effort, in readonly: read tools only</text>
+  <text class="d-small" x="24" y="398">No delegate and no background jobs: one level deep</text>
+  <text class="d-small" x="24" y="417">The same tool broker and, in a sandbox, the same worker</text>
+  <text class="d-small" x="24" y="436">--max-steps and --timeout, or 30 minutes, from its start</text>
+  <text class="d-small" x="24" y="455">Before its last step, a runtime note asks for its report</text>
+
+  <path class="d-line" d="M355 268 V246" marker-end={arrow}></path>
+  <rect class="d-box" x="250" y="178" width="210" height="66" rx="6"></rect>
+  <text x="355" y="199" text-anchor="middle">Runtime note</text>
+  <text class="d-small" x="355" y="218" text-anchor="middle">id, status, steps, tokens</text>
+  <text class="d-small" x="355" y="234" text-anchor="middle">report as fenced data</text>
+
+  <path class="d-line" d="M355 178 V154" marker-end={arrow}></path>
+  <rect class="d-box" x="250" y="86" width="210" height="66" rx="6"></rect>
+  <text x="355" y="107" text-anchor="middle">Next request</text>
+  <text class="d-small" x="355" y="126" text-anchor="middle">batches of at most 32 KiB</text>
+  <text class="d-small" x="355" y="142" text-anchor="middle">and a quarter of the window</text>
+
+  <path class="d-line" d="M355 86 V62" marker-end={arrow}></path>
+</Diagram>

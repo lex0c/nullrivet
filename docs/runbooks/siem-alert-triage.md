@@ -24,7 +24,9 @@ the SIEM: in `readonly` mode it runs no commands, and its sandbox has no network
 ## Trust
 
 - **Trusted:** the daemon's configuration, the shim, and the severity the shim gives each alert.
-  The shim's severity is a floor: a finding is never routed below it, whatever the model says.
+  The shim's severity is a floor for the batch: no finding of a batch is routed below the highest
+  severity of its alerts, whatever the model says. It holds for the batch, not for each alert: a
+  batch whose only finding is about another alert sends no notice that names the grave one.
 - **Untrusted:** the content of every alert. A log line inside an alert can be written by the
   attacker who caused it, and can ask the model to dismiss it. The daemon gives the alerts to the
   task as data, never as its task. A batch the shim marked `high` or `critical` that ends without a
@@ -244,6 +246,9 @@ The triage runs continuously. It is in place when:
 
 - Each session sees its batch alone. Activity spread over batches, or over hours, is not correlated
   by the task; the SIEM's own correlation rules remain the first line.
+  [Continuous threat detection](continuous-threat-detection.md) gives the tasks a history of the
+  alerts to search, and brings a host's runtime events, network alerts and cloud audit logs to the
+  same rule.
 - The task cannot verify an alert against the host, since it has no network and runs no commands.
   An [MCP server](../MCP.md) with read tools, opted in to the `inspect` sandbox, can give it
   queries to the SIEM; see [MCP servers](../DAEMON.md#mcp-servers).

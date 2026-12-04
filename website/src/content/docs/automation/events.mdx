@@ -5,7 +5,7 @@ description: "Read nullrivet's output from a script: the NDJSON events of --json
 
 A one-shot task, unattended or not, can be read by another program. Without `--json`, the answer
 goes to stdout and everything else to stderr. With `--json`, stdout carries one JSON event per line,
-from the start of the task to its end. The [daemon](/nullrivet/automation/daemon/) reads its
+from the start of the task to its end. The [daemon](/automation/daemon/) reads its
 sessions this way, and writes records of its own in the same format.
 
 ## Plain output
@@ -49,7 +49,7 @@ event types it does not know.
 - **`meta.diff`** for `edit_file` and `write_file`: the counts of lines `added` and `removed`,
   without the lines themselves.
 - **`meta.finding`** for `report_finding`: the finding as the tool validated it. See
-  [Unattended tasks](/nullrivet/automation/unattended-tasks/#findings).
+  [Unattended tasks](/automation/unattended-tasks/#findings).
 - **`meta.mcp`** for an MCP tool: the server, the tool, and `charged`, whether the server may have
   acted on the call.
 
