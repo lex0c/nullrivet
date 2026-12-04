@@ -4,6 +4,7 @@ description: How the daemon tells webhooks, ntfy topics and Telegram chats about
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import NotificationDiagram from '../../../components/diagrams/NotificationDiagram.astro';
 
 The [daemon](/nullrivet/automation/daemon/) notifies its channels of what its records say: the
 findings of its sessions, and its own failures. The configuration decides the channels, the routes
@@ -25,6 +26,8 @@ and the format; the model chooses no channel, no recipient and no format.
 
 The URLs, the chat and the variable names are examples. `nullrivet --daemon daemon.json
 --test-notifications` sends one test message to each channel and says whether it was delivered.
+
+<NotificationDiagram />
 
 ## Channels
 

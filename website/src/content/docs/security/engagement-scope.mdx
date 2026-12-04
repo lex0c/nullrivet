@@ -4,6 +4,7 @@ description: The engagement file of the security sandbox, how it is validated, a
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import EngagementDiagram from '../../../components/diagrams/EngagementDiagram.astro';
 
 `--sandbox security` requires an engagement file, given with `--engagement`. It states what the
 sandbox's commands may reach and, when you set them, during which window and at what rate, and
@@ -33,6 +34,8 @@ nullrivet --sandbox security --engagement engagement.json \
 The destinations and dates above are an example: replace them with those of your own
 authorization. A window that has already ended, as this one has, stops the session at start.
 `--engagement-sha256` makes the session refuse a file whose content is not the one you checked.
+
+<EngagementDiagram />
 
 ## Fields
 

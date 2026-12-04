@@ -1,0 +1,72 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#evidence-arrow)';
+---
+
+<Diagram
+  id="evidence"
+  title="The evidence chain, its final hash and its verification"
+  description="The evidence log is a JSON lines file, from session.started to session.ended. Each entry holds the SHA-256 of the line before it. A tool.finished entry records the outputs of a call; a longer output is copied into the directory of the same name as the log, and the entry holds the hashes of the copies. When the log closes, you are given the final hash, the SHA-256 of its last line, also in an evidence event with --json, and you keep a copy of it apart from the log. nullrivet --verify-evidence follows the chain, works out the hash of each copy again, and compares the final hash with the one you give with --expected-hash. An entry edited, removed or reordered breaks the chain. The chain alone cannot show that the log was not rewritten whole; a final hash that matches your copy shows that the log has not changed since it was given. It is not a proof of authenticity, which would need a signature or a record kept by someone else."
+  width={480}
+  height={684}
+>
+  <rect class="d-zone" x="10" y="10" width="230" height="316" rx="8"></rect>
+  <text class="d-label" x="24" y="31">Log &lt;UTC time&gt;-&lt;pid&gt;.jsonl</text>
+
+  <rect class="d-box" x="24" y="42" width="202" height="50" rx="6"></rect>
+  <text x="125" y="63" text-anchor="middle">session.started</text>
+  <text class="d-small" x="125" y="82" text-anchor="middle">the first line</text>
+  <path class="d-line" d="M125 92 V114" marker-end={arrow}></path>
+
+  <rect class="d-box" x="24" y="116" width="202" height="50" rx="6"></rect>
+  <text x="125" y="137" text-anchor="middle">tool.started</text>
+  <text class="d-small" x="125" y="156" text-anchor="middle">holds the SHA-256 of line 1</text>
+  <path class="d-line" d="M125 166 V188" marker-end={arrow}></path>
+
+  <rect class="d-box" x="24" y="190" width="202" height="50" rx="6"></rect>
+  <text x="125" y="211" text-anchor="middle">tool.finished</text>
+  <text class="d-small" x="125" y="230" text-anchor="middle">holds the SHA-256 of line 2</text>
+  <path class="d-line" d="M125 240 V262" marker-end={arrow}></path>
+
+  <rect class="d-box" x="24" y="264" width="202" height="50" rx="6"></rect>
+  <text x="125" y="285" text-anchor="middle">session.ended</text>
+  <text class="d-small" x="125" y="304" text-anchor="middle">holds the SHA-256 of line 3</text>
+
+  <rect class="d-zone" x="256" y="160" width="214" height="90" rx="8"></rect>
+  <text class="d-label" x="270" y="180">&lt;UTC time&gt;-&lt;pid&gt;/</text>
+  <path class="d-line" d="M226 215 H268" marker-end={arrow}></path>
+  <rect class="d-box" x="270" y="190" width="186" height="50" rx="6"></rect>
+  <text x="363" y="211" text-anchor="middle">Output copies</text>
+  <text class="d-small" x="363" y="230" text-anchor="middle">their hashes in the entry</text>
+
+  <path class="d-line" d="M226 289 H254" marker-end={arrow}></path>
+  <rect class="d-box" x="256" y="264" width="214" height="88" rx="6"></rect>
+  <text x="363" y="285" text-anchor="middle">Final hash</text>
+  <text class="d-small" x="363" y="304" text-anchor="middle">SHA-256 of the last line</text>
+  <text class="d-small" x="363" y="322" text-anchor="middle">given when the log closes</text>
+  <text class="d-small" x="363" y="340" text-anchor="middle">--json: an evidence event</text>
+
+  <path class="d-line" d="M363 352 V374" marker-end={arrow}></path>
+  <rect class="d-box" x="256" y="376" width="214" height="50" rx="6"></rect>
+  <text x="363" y="397" text-anchor="middle">Your copy of the hash</text>
+  <text class="d-small" x="363" y="416" text-anchor="middle">kept apart from the log</text>
+
+  <path class="d-line" d="M125 326 V458" marker-end={arrow}></path>
+  <text class="d-small" x="135" y="400">the log</text>
+  <path class="d-line" d="M363 426 V458" marker-end={arrow}></path>
+  <text class="d-small" x="353" y="447" text-anchor="end">--expected-hash</text>
+
+  <rect class="d-box" x="10" y="460" width="460" height="70" rx="6"></rect>
+  <text x="240" y="481" text-anchor="middle">nullrivet --verify-evidence</text>
+  <text class="d-small" x="240" y="500" text-anchor="middle">follows the chain, works out the hash of each copy again</text>
+  <text class="d-small" x="240" y="518" text-anchor="middle">compares the final hash with the one you give</text>
+
+  <rect class="d-zone" x="10" y="546" width="460" height="128" rx="8"></rect>
+  <text class="d-label" x="24" y="567">What it shows</text>
+  <text class="d-small" x="24" y="587">An entry edited, removed or reordered breaks the chain.</text>
+  <text class="d-small" x="24" y="605">The chain alone cannot show the log was not rewritten whole.</text>
+  <text class="d-small" x="24" y="623">A final hash matching your copy: no change since it was given.</text>
+  <text class="d-small" x="24" y="641">Not a proof of authenticity, which would need a signature</text>
+  <text class="d-small" x="24" y="659">or a record kept by someone else.</text>
+</Diagram>

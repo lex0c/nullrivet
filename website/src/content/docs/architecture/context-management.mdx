@@ -4,6 +4,7 @@ description: How nullrivet measures the conversation, compacts it before it fill
 ---
 
 import RequestDiagram from '../../../components/diagrams/RequestDiagram.astro';
+import CompactionDiagram from '../../../components/diagrams/CompactionDiagram.astro';
 
 The conversation lives in memory, and nothing is kept from which nullrivet could restore a dropped
 part. So it is reduced conservatively, by rules you can predict, and never replaced with
@@ -48,6 +49,8 @@ conversation is compacted:
 4. **Assembly.** The summary opens the conversation, followed by the kept tail. If the result is
    still over the target, the tool results of the tail are shortened, except errors and the latest
    results, which are shortened only when they alone keep it over the trigger.
+
+<CompactionDiagram />
 
 A summary request that fails, or returns a summary that cannot be used, drops the older part and
 keeps the previous summary and the sections kept by code; the `context:compact` event reports it

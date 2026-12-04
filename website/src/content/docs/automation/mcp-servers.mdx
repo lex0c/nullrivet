@@ -4,6 +4,7 @@ description: Give the agent the tools of MCP servers, approved one definition at
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import McpDiagram from '../../../components/diagrams/McpDiagram.astro';
 
 `--mcp <file>` offers the model tools of MCP (Model Context Protocol) servers: services you run or
 subscribe to, such as an issue tracker, a database or a log store. nullrivet is the client and
@@ -12,6 +13,8 @@ exposes no server. Without `--mcp`, nothing changes.
 The file names each server, the tools of it the model may call, the effect you give each, and the
 SHA-256 of the definition you approved. No other tool of a server reaches the model, and neither
 do its prompts or resources.
+
+<McpDiagram />
 
 ## The file
 

@@ -1,0 +1,62 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#compaction-arrow)';
+---
+
+<Diagram
+  id="compaction"
+  title="The conversation before and after a compaction"
+  description="A compaction runs before a request whose estimate is over the trigger, or on /compact. The tool definitions, the system prompt and the project instructions are the same before and after it, so a provider can still read them from its cache. The previous summary, if the conversation was compacted before, and the older messages before the cut are summarized by the current model into an updated summary in fixed sections; your requests and the files read and changed are kept by code. The summary opens the conversation, followed by the recent messages after the cut, the kept tail, word for word. The tail starts at a prompt or an answer, never at tool results, and the latest exchange always stays. If the result is still over the target, the tool results of the tail are shortened, except errors and the latest results, which are shortened only when they alone keep it over the trigger."
+  width={480}
+  height={474}
+>
+  <text class="d-label" x="100" y="22" text-anchor="middle">Before</text>
+  <path class="d-line" d="M136 18 H342" marker-end={arrow}></path>
+  <text class="d-label" x="380" y="22" text-anchor="middle">After</text>
+  <text class="d-small" x="240" y="40" text-anchor="middle">when the estimate is over the trigger, or on /compact</text>
+
+  <rect class="d-zone" x="10" y="52" width="460" height="162" rx="8"></rect>
+  <text class="d-label" x="24" y="74">Unchanged, so a provider can still read it from its cache</text>
+  <rect class="d-box" x="20" y="84" width="160" height="36" rx="6"></rect>
+  <text x="100" y="107" text-anchor="middle">Tool definitions</text>
+  <rect class="d-box" x="300" y="84" width="160" height="36" rx="6"></rect>
+  <text x="380" y="107" text-anchor="middle">Tool definitions</text>
+  <rect class="d-box" x="20" y="126" width="160" height="36" rx="6"></rect>
+  <text x="100" y="149" text-anchor="middle">System prompt</text>
+  <rect class="d-box" x="300" y="126" width="160" height="36" rx="6"></rect>
+  <text x="380" y="149" text-anchor="middle">System prompt</text>
+  <rect class="d-box" x="20" y="168" width="160" height="36" rx="6"></rect>
+  <text x="100" y="191" text-anchor="middle">Project instructions</text>
+  <rect class="d-box" x="300" y="168" width="160" height="36" rx="6"></rect>
+  <text x="380" y="191" text-anchor="middle">Project instructions</text>
+
+  <rect class="d-box" x="20" y="228" width="160" height="50" rx="6"></rect>
+  <text x="100" y="249" text-anchor="middle">Previous summary</text>
+  <text class="d-small" x="100" y="268" text-anchor="middle">if compacted before</text>
+  <rect class="d-box" x="20" y="286" width="160" height="50" rx="6"></rect>
+  <text x="100" y="307" text-anchor="middle">Older messages</text>
+  <text class="d-small" x="100" y="326" text-anchor="middle">before the cut</text>
+  <path class="d-line" d="M180 253 H192 V311 H180"></path>
+  <path class="d-line" d="M192 282 H298" marker-end={arrow}></path>
+  <text class="d-small" x="245" y="275" text-anchor="middle">summarized</text>
+  <rect class="d-box" x="300" y="228" width="160" height="108" rx="6"></rect>
+  <text x="380" y="252" text-anchor="middle">Summary</text>
+  <text class="d-small" x="380" y="272" text-anchor="middle">fixed sections from</text>
+  <text class="d-small" x="380" y="289" text-anchor="middle">the current model,</text>
+  <text class="d-small" x="380" y="306" text-anchor="middle">your requests and files</text>
+  <text class="d-small" x="380" y="323" text-anchor="middle">kept by code</text>
+
+  <rect class="d-box" x="20" y="350" width="160" height="50" rx="6"></rect>
+  <text x="100" y="371" text-anchor="middle">Recent messages</text>
+  <text class="d-small" x="100" y="390" text-anchor="middle">after the cut</text>
+  <path class="d-line" d="M180 375 H298" marker-end={arrow}></path>
+  <text class="d-small" x="240" y="368" text-anchor="middle">word for word</text>
+  <rect class="d-box" x="300" y="350" width="160" height="50" rx="6"></rect>
+  <text x="380" y="371" text-anchor="middle">Recent messages</text>
+  <text class="d-small" x="380" y="390" text-anchor="middle">the kept tail</text>
+
+  <text class="d-small" x="10" y="426">The tail starts at a prompt or an answer, never at tool results,</text>
+  <text class="d-small" x="10" y="444">and the latest exchange always stays. Still over the target, its tool</text>
+  <text class="d-small" x="10" y="462">results are shortened, except errors and the latest results.</text>
+</Diagram>

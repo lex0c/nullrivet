@@ -1,0 +1,78 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#engagement-arrow)';
+---
+
+<Diagram
+  id="engagement"
+  title="From the engagement file to the end of its window"
+  description="The engagement file, given with --engagement, and the SHA-256 pinned with --engagement-sha256 are checked first: the file is validated whole, and an invalid item, a file whose SHA-256 is not the pinned one, or a window that has already ended stops the session. The host then resolves the host names of the scope to every address of both families; a name that resolves to nothing, or not in time, or to an address off the public internet that no cidr of the file holds, stops the session. The host installs in the kernel a ruleset of the scope, the window and the rate. During the session, before the window, the kernel refuses everything and commands are refused. From the start of the window until its end, the sandbox reaches only the scope, with new connections limited per destination address when the file sets a rate. At the end of the window, the network closes for good, the running commands are cancelled and the background jobs stopped, and the files written in the sandbox stay readable. Without a window, the scope holds for as long as the session runs. When the file names an evidence directory, the session keeps an evidence log in it."
+  width={480}
+  height={592}
+>
+  <text class="d-label" x="10" y="40">Stops the session</text>
+
+  <rect class="d-box" x="170" y="10" width="135" height="50" rx="6"></rect>
+  <text x="237" y="31" text-anchor="middle">Engagement file</text>
+  <text class="d-small" x="237" y="50" text-anchor="middle">--engagement</text>
+
+  <rect class="d-box" x="315" y="10" width="155" height="50" rx="6"></rect>
+  <text x="392" y="31" text-anchor="middle">Pinned SHA-256</text>
+  <text class="d-small" x="392" y="50" text-anchor="middle">--engagement-sha256</text>
+
+  <path class="d-line" d="M237 60 V84" marker-end={arrow}></path>
+  <path class="d-line" d="M392 60 V84" marker-end={arrow}></path>
+  <rect class="d-box" x="170" y="86" width="300" height="50" rx="6"></rect>
+  <text x="320" y="107" text-anchor="middle">Validate</text>
+  <text class="d-small" x="320" y="126" text-anchor="middle">the whole file, and its SHA-256</text>
+  <text class="d-small" x="10" y="100">an invalid item</text>
+  <text class="d-small" x="10" y="116">a different SHA-256</text>
+  <text class="d-small" x="10" y="132">a window that ended</text>
+
+  <path class="d-line" d="M320 136 V160" marker-end={arrow}></path>
+  <rect class="d-box" x="170" y="162" width="300" height="50" rx="6"></rect>
+  <text x="320" y="183" text-anchor="middle">Resolve the names</text>
+  <text class="d-small" x="320" y="202" text-anchor="middle">every address of both families</text>
+  <text class="d-small" x="10" y="176">no address in time</text>
+  <text class="d-small" x="10" y="192">an internal address</text>
+  <text class="d-small" x="10" y="208">that no cidr holds</text>
+
+  <path class="d-line" d="M320 212 V236" marker-end={arrow}></path>
+  <rect class="d-box" x="170" y="238" width="300" height="50" rx="6"></rect>
+  <text x="320" y="259" text-anchor="middle">Install in the kernel</text>
+  <text class="d-small" x="320" y="278" text-anchor="middle">the ruleset: scope, window and rate</text>
+
+  <path class="d-line" d="M320 288 V312" marker-end={arrow}></path>
+  <rect class="d-zone" x="164" y="314" width="306" height="268" rx="8"></rect>
+  <text class="d-label" x="178" y="335">During the session</text>
+
+  <rect class="d-box" x="178" y="346" width="278" height="50" rx="6"></rect>
+  <text x="317" y="367" text-anchor="middle">Before the window</text>
+  <text class="d-small" x="317" y="386" text-anchor="middle">everything refused, commands included</text>
+
+  <path class="d-line" d="M317 396 V420" marker-end={arrow}></path>
+  <text class="d-small" x="327" y="412">from</text>
+  <rect class="d-box" x="178" y="422" width="278" height="50" rx="6"></rect>
+  <text x="317" y="443" text-anchor="middle">Within the window</text>
+  <text class="d-small" x="317" y="462" text-anchor="middle">only the scope; rate per address, if set</text>
+
+  <path class="d-line" d="M317 472 V496" marker-end={arrow}></path>
+  <text class="d-small" x="327" y="488">until</text>
+  <rect class="d-box" x="178" y="498" width="278" height="70" rx="6"></rect>
+  <text x="317" y="520" text-anchor="middle">At its end</text>
+  <text class="d-small" x="317" y="540" text-anchor="middle">the network closed for good</text>
+  <text class="d-small" x="317" y="558" text-anchor="middle">commands, jobs stopped; files readable</text>
+
+  <text class="d-label" x="10" y="335">Without a window</text>
+  <text class="d-small" x="10" y="353">the scope holds for</text>
+  <text class="d-small" x="10" y="369">as long as the</text>
+  <text class="d-small" x="10" y="385">session runs</text>
+
+  <path class="d-line" d="M164 448 H142" marker-end={arrow}></path>
+  <rect class="d-box" x="10" y="405" width="130" height="86" rx="6"></rect>
+  <text x="75" y="427" text-anchor="middle">Evidence log</text>
+  <text class="d-small" x="75" y="447" text-anchor="middle">in evidence.dir,</text>
+  <text class="d-small" x="75" y="463" text-anchor="middle">when the file</text>
+  <text class="d-small" x="75" y="479" text-anchor="middle">names one</text>
+</Diagram>

@@ -1,0 +1,86 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#mcp-arrow)';
+---
+
+<Diagram
+  id="mcp"
+  title="What reaches an MCP server, and from where"
+  description="The model calls an MCP tool by a name that starts with mcp__ and joins the server's name and the tool's, and the tool broker authorizes each call by the tool's effect and the execution mode. The call is made by the nullrivet process, on the host and outside any sandbox, to the MCP server, over HTTP or stdio. The process removes the values of the servers' credentials, of 8 characters or more, from every result and error before the model reads them. When the session starts, a tool's definition, its name, description and input schema, reaches the model only if its SHA-256 is the one the file approved; otherwise the session stops. Without a sandbox, commands do not inherit the variables that hold the credentials, but a command that looks for them can still read them. In the inspect and workspace sandboxes, commands reach neither the servers nor their credentials. The table gives the tools offered by effect: read, write and exec tools in auto mode without a sandbox; only read tools in readonly mode and to subagents; only the read tools of HTTP servers opted in to the profile in the inspect and workspace sandboxes, and in the monitor and defensive unattended tasks. The security sandbox, and the offensive unattended task, refuse --mcp."
+  width={480}
+  height={586}
+>
+  <rect class="d-box" x="10" y="10" width="460" height="50" rx="6"></rect>
+  <text x="240" y="31" text-anchor="middle">Model</text>
+  <text class="d-small" x="240" y="50" text-anchor="middle">calls mcp__&lt;server&gt;__&lt;tool&gt;</text>
+
+  <path class="d-line" d="M125 60 V88" marker-end={arrow}></path>
+  <text class="d-small" x="135" y="80">tool call</text>
+  <path class="d-line" d="M365 90 V62" marker-end={arrow}></path>
+  <text class="d-small" x="355" y="80" text-anchor="end">approved definitions</text>
+
+  <rect class="d-box" x="10" y="90" width="230" height="70" rx="6"></rect>
+  <text x="125" y="112" text-anchor="middle">Tool broker</text>
+  <text class="d-small" x="125" y="132" text-anchor="middle">authorizes each call</text>
+  <text class="d-small" x="125" y="150" text-anchor="middle">by its effect and the mode</text>
+
+  <rect class="d-box" x="260" y="90" width="210" height="70" rx="6"></rect>
+  <text x="365" y="112" text-anchor="middle">Approved SHA-256</text>
+  <text class="d-small" x="365" y="132" text-anchor="middle">of name, description, schema</text>
+  <text class="d-small" x="365" y="150" text-anchor="middle">otherwise the session stops</text>
+
+  <path class="d-line" d="M125 160 V184" marker-end={arrow}></path>
+  <rect class="d-box" x="10" y="186" width="230" height="70" rx="6"></rect>
+  <text x="125" y="208" text-anchor="middle">nullrivet process</text>
+  <text class="d-small" x="125" y="228" text-anchor="middle">on the host, outside any sandbox</text>
+  <text class="d-small" x="125" y="246" text-anchor="middle">removes tokens from results</text>
+
+  <path class="d-line" d="M240 210 H338" marker-end={arrow}></path>
+  <text class="d-small" x="290" y="203" text-anchor="middle">call</text>
+  <path class="d-line" d="M340 236 H242" marker-end={arrow}></path>
+  <text class="d-small" x="290" y="252" text-anchor="middle">result</text>
+
+  <rect class="d-box" x="340" y="186" width="130" height="70" rx="6"></rect>
+  <text x="405" y="214" text-anchor="middle">MCP server</text>
+  <text class="d-small" x="405" y="236" text-anchor="middle">HTTP or stdio</text>
+  <path class="d-line" d="M405 186 V162" marker-end={arrow}></path>
+  <text class="d-small" x="415" y="178">at start</text>
+
+  <path class="d-blocked" d="M125 256 V282"></path>
+  <path class="d-line" d="M118 284 L132 298 M132 284 L118 298"></path>
+  <rect class="d-box" x="10" y="300" width="230" height="70" rx="6"></rect>
+  <text x="125" y="322" text-anchor="middle">Commands, no sandbox</text>
+  <text class="d-small" x="125" y="342" text-anchor="middle">token variables not inherited</text>
+  <text class="d-small" x="125" y="360" text-anchor="middle">readable to a command that looks</text>
+
+  <path class="d-blocked" d="M405 300 V274"></path>
+  <path class="d-line" d="M398 258 L412 272 M412 258 L398 272"></path>
+  <rect class="d-sandbox" x="260" y="300" width="210" height="70" rx="8"></rect>
+  <text x="365" y="322" text-anchor="middle">Commands in a sandbox</text>
+  <text class="d-small" x="365" y="342" text-anchor="middle">inspect or workspace</text>
+  <text class="d-small" x="365" y="360" text-anchor="middle">reach no server, no token</text>
+
+  <rect class="d-zone" x="10" y="390" width="460" height="186" rx="8"></rect>
+  <text class="d-label" x="24" y="414">Tools offered, by effect</text>
+  <text class="d-label" x="290" y="414" text-anchor="middle">read</text>
+  <text class="d-label" x="410" y="414" text-anchor="middle">write, exec</text>
+
+  <text x="24" y="444">auto, no sandbox</text>
+  <text x="290" y="444" text-anchor="middle">offered</text>
+  <text x="410" y="444" text-anchor="middle">offered</text>
+
+  <text x="24" y="472">readonly, subagents</text>
+  <text x="290" y="472" text-anchor="middle">offered</text>
+  <text x="410" y="472" text-anchor="middle">not offered</text>
+
+  <text x="24" y="500">inspect, workspace</text>
+  <text x="290" y="500" text-anchor="middle">offered</text>
+  <text x="410" y="500" text-anchor="middle">not offered</text>
+  <text class="d-small" x="24" y="517">monitor, defensive tasks</text>
+  <text class="d-small" x="290" y="517" text-anchor="middle">HTTP servers opted in</text>
+
+  <text x="24" y="545">security</text>
+  <text x="350" y="545" text-anchor="middle">--mcp refused</text>
+  <text class="d-small" x="24" y="562">offensive tasks</text>
+</Diagram>

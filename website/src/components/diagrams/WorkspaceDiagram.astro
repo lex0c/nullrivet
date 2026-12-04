@@ -1,0 +1,69 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#workspace-arrow)';
+---
+
+<Diagram
+  id="workspace"
+  title="The changes of a workspace sandbox, from the overlay to the project"
+  description="The tools run in the sandbox on an overlay of the project. Their changes go to a writable layer kept in memory in $XDG_RUNTIME_DIR, and the project stays unchanged until you apply them. The summary lists every path and marks the files that can run or steer an agent; the interactive session shows it with /changes, and a one-shot task on stderr at its end. The changes are applied after /apply and a confirmation code, when leaving the session if you choose to, or in a one-shot task with --apply when the task ends with done. They are discarded after /discard and a code, when leaving if you choose to, or in a one-shot task without --apply. Before anything is applied, each entry is checked: only what was shown is applied, by the hash of each file, and an entry changed on the host meanwhile is a conflict, not applied; a one-shot task then exits with code 4. Each entry is written to the project atomically, not the project as a whole; a failure stops the application, the report says what was and was not applied, and a one-shot task exits with code 5. In the interactive session, each application or discard starts a new sandbox over the project as it is then."
+  width={480}
+  height={686}
+>
+  <rect class="d-sandbox" x="10" y="10" width="460" height="50" rx="8"></rect>
+  <text x="240" y="31" text-anchor="middle">Tools</text>
+  <text class="d-small" x="240" y="50" text-anchor="middle">in the sandbox, on the overlay of the project</text>
+
+  <path class="d-line" d="M341 60 V110" marker-end={arrow}></path>
+  <text class="d-small" x="351" y="77">changes</text>
+
+  <rect class="d-zone" x="10" y="84" width="460" height="90" rx="8"></rect>
+  <text class="d-label" x="24" y="104">Overlay</text>
+  <rect class="d-box" x="24" y="112" width="188" height="50" rx="6"></rect>
+  <text x="118" y="133" text-anchor="middle">Project</text>
+  <text class="d-small" x="118" y="152" text-anchor="middle">unchanged until you apply</text>
+  <rect class="d-box" x="226" y="112" width="230" height="50" rx="6"></rect>
+  <text x="341" y="133" text-anchor="middle">Writable layer</text>
+  <text class="d-small" x="341" y="152" text-anchor="middle">in memory, $XDG_RUNTIME_DIR</text>
+
+  <path class="d-line" d="M341 162 V194" marker-end={arrow}></path>
+  <rect class="d-box" x="10" y="196" width="460" height="70" rx="6"></rect>
+  <text x="240" y="217" text-anchor="middle">Summary</text>
+  <text class="d-small" x="240" y="236" text-anchor="middle">every path; files that can run or steer an agent marked</text>
+  <text class="d-small" x="240" y="254" text-anchor="middle">/changes in the session, stderr at the end of a one-shot task</text>
+
+  <path class="d-line" d="M155 266 V288" marker-end={arrow}></path>
+  <rect class="d-box" x="10" y="290" width="290" height="88" rx="6"></rect>
+  <text x="155" y="311" text-anchor="middle">Apply</text>
+  <text class="d-small" x="155" y="330" text-anchor="middle">/apply, then a confirmation code</text>
+  <text class="d-small" x="155" y="348" text-anchor="middle">leaving the session, if chosen</text>
+  <text class="d-small" x="155" y="366" text-anchor="middle">one-shot: --apply, task ends with done</text>
+
+  <path class="d-line" d="M395 266 V288" marker-end={arrow}></path>
+  <rect class="d-box" x="320" y="290" width="150" height="88" rx="6"></rect>
+  <text x="395" y="311" text-anchor="middle">Discard</text>
+  <text class="d-small" x="395" y="330" text-anchor="middle">/discard, then a code</text>
+  <text class="d-small" x="395" y="348" text-anchor="middle">leaving, if chosen</text>
+  <text class="d-small" x="395" y="366" text-anchor="middle">one-shot: no --apply</text>
+
+  <path class="d-line" d="M155 378 V400" marker-end={arrow}></path>
+  <rect class="d-box" x="10" y="402" width="430" height="88" rx="6"></rect>
+  <text x="225" y="423" text-anchor="middle">Check each entry</text>
+  <text class="d-small" x="225" y="442" text-anchor="middle">only what was shown, checked by the hash of each file</text>
+  <text class="d-small" x="225" y="460" text-anchor="middle">changed on the host meanwhile: a conflict, not applied</text>
+  <text class="d-small" x="225" y="478" text-anchor="middle">one-shot: exit code 4 when some changes are not applied</text>
+
+  <path class="d-line" d="M155 490 V512" marker-end={arrow}></path>
+  <rect class="d-box" x="10" y="514" width="430" height="88" rx="6"></rect>
+  <text x="225" y="535" text-anchor="middle">Write to the project</text>
+  <text class="d-small" x="225" y="554" text-anchor="middle">each entry atomically, not the project as a whole</text>
+  <text class="d-small" x="225" y="572" text-anchor="middle">a failure stops it; a report of what was and was not applied</text>
+  <text class="d-small" x="225" y="590" text-anchor="middle">one-shot: exit code 5 when it stopped part-way</text>
+
+  <path class="d-line" d="M155 602 V624" marker-end={arrow}></path>
+  <path class="d-line" d="M455 378 V624" marker-end={arrow}></path>
+  <rect class="d-box" x="10" y="626" width="460" height="50" rx="6"></rect>
+  <text x="240" y="647" text-anchor="middle">New sandbox</text>
+  <text class="d-small" x="240" y="666" text-anchor="middle">after /apply or /discard, over the project as it is then</text>
+</Diagram>

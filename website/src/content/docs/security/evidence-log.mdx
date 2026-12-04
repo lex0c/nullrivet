@@ -4,6 +4,7 @@ description: How the security sandbox records a session, what the record shows, 
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import EvidenceDiagram from '../../../components/diagrams/EvidenceDiagram.astro';
 
 With `evidence` in the [engagement file](/nullrivet/security/engagement-scope/), the host records
 the session in a JSON lines file: what ran, and what the sandbox could reach at each moment. Without
@@ -29,6 +30,8 @@ scope, the network or the window are synced to disk before the session goes on. 
 system, so a loss of power shows as an operation without an outcome.
 
 ## What it shows
+
+<EvidenceDiagram />
 
 Each entry holds the SHA-256 of the line before it, so an entry edited, removed or reordered breaks
 the chain. The chain alone cannot show that the whole file was not rewritten with new hashes; at the
