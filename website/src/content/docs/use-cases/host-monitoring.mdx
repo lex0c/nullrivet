@@ -135,7 +135,8 @@ Outside this use case:
   a file system the exposed services do not write to, or bound what they write with a quota.
 - **Who sees the daemon.** Any user of the server sees its process, but only root or the daemon's
   own user can stop it. `ProtectProc=invisible` in the units of the exposed services hides other
-  users' processes from them. Hiding the daemon from root is not possible without changing the
+  users' processes from them, except from a process of theirs that runs as root or holds
+  `CAP_SYS_PTRACE`. Hiding the daemon from root is not possible without changing the
   kernel.
 - **The network.** Cutting the server's outbound traffic needs no root: a cloud identity of the
   server allowed to change firewall rules, which any of its processes can use, or traffic that

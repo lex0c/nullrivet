@@ -2,7 +2,7 @@
 # signal every 5 minutes, with a grace of 10 minutes for a late one.
 
 [Unit]
-Description=Tell a check outside the host every 5 minutes that the nullrivet daemon of %i runs
+Description=Tell a check outside the host every 5 minutes that the nullrivet daemon's unit of %i is active
 
 [Timer]
 OnCalendar=*:0/5

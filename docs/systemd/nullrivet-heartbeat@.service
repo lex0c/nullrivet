@@ -1,9 +1,13 @@
-# Sends a signal to a check outside the host while the nullrivet daemon of the user named by the
-# instance runs: nullrivet-heartbeat@secops.service for the user secops. Started every 5 minutes by
-# nullrivet-heartbeat@.timer. The check alerts when the signal stops arriving: the host stopped,
-# its outbound traffic is blocked, or the daemon was stopped, by any means. It is a unit of the
-# system's service manager, run by root, so that the daemon's user cannot stop it; root on the
-# host can, and the signal then stops as well.
+# Sends a signal to a check outside the host while the nullrivet daemon's unit of the user named by
+# the instance is active: nullrivet-heartbeat@secops.service for the user secops. Started every 5
+# minutes by nullrivet-heartbeat@.timer. The check alerts when the signal stops arriving: the host
+# stopped, its outbound traffic is blocked, or the daemon's unit is no longer active. It is a unit
+# of the system's service manager, run by root, so that the daemon's user cannot stop it; root on
+# the host can, and the signal then stops as well.
+#
+# It reports the unit's state, not the daemon's health: a daemon that hangs keeps its unit active,
+# and the daemon's user, who owns the unit and the program, can keep an active unit that runs
+# something else.
 #
 # /etc/nullrivet/heartbeat-<user>.curl, owned by root with mode 0600, holds where to send it, so
 # that no credential is part of a command line, which every user of the host can read:
@@ -11,7 +15,7 @@
 #   url = "https://checks.example/ping/<id>"
 
 [Unit]
-Description=Tell a check outside the host that the nullrivet daemon of %i runs
+Description=Tell a check outside the host that the nullrivet daemon's unit of %i is active
 
 [Service]
 Type=oneshot

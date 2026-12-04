@@ -125,7 +125,7 @@ data handling the organization accepts for this material.
   file: the `inspect` sandbox shows `/usr`, a few files of `/etc` and the rule's working directory.
 - A check of the manager's host and of this pipeline from outside it that expects a signal the host
   sends at a regular interval, and alerts when one does not arrive, such as the one
-  `nullrivet-heartbeat@.timer` sends while the daemon runs; see
+  `nullrivet-heartbeat@.timer` sends while the daemon's unit is active; see
   [As a unit](../DAEMON.md#as-a-unit). An uptime monitor that probes the host is not enough: a
   host whose outbound traffic is blocked still answers it, and notifies nothing. The daemon cannot
   report its own host failing, and the units below report a daemon that fails, not one whose host
@@ -1157,6 +1157,9 @@ The detection runs continuously. It is in place when:
 - `wazuh-analysisd -t` accepts the rules, `wazuh-logtest` names rule 100110 for the Tetragon line,
   and `sudo tetra tracingpolicy list` shows the three policies on every monitored host;
 - `--check` passes and `--test-notifications` delivers to every channel;
+- the check outside the manager's host receives the heartbeat; it alerted once
+  `systemctl --user stop nullrivet-daemon`, run as `secops`, had left it without one past its
+  grace, and the signal came back after `systemctl --user start nullrivet-daemon`;
 - each activity of [Run](#run) produced its alert in Wazuh, a line in the history and a session
   record, and the cron file's two alerts were linked in one finding;
 - stopping Tetragon produced a `high` notification;

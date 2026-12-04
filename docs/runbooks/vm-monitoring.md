@@ -76,10 +76,10 @@ Use a provider whose data handling the organization accepts for this material.
   (`concurrency` 1), each a process with its sandbox.
 - A check of the VM from outside it that expects a signal the VM sends at a regular interval, and
   alerts when one does not arrive, such as the one `nullrivet-heartbeat@.timer` sends while the
-  daemon runs; see [As a unit](../DAEMON.md#as-a-unit). And the VM's logs shipped off it when the
-  organization collects them. A root compromise of the VM can stop every part of this runbook. An
-  uptime monitor that probes the VM is not enough: a VM whose outbound traffic is blocked still
-  answers it, and notifies nothing.
+  daemon's unit is active; see [As a unit](../DAEMON.md#as-a-unit). And the VM's logs shipped off
+  it when the organization collects them. A root compromise of the VM can stop every part of this
+  runbook. An uptime monitor that probes the VM is not enough: a VM whose outbound traffic is
+  blocked still answers it, and notifies nothing.
 
 ## Setup
 
@@ -631,8 +631,13 @@ The monitoring runs continuously. It is in place when:
 - the account added and removed above gave a `drift` finding on the channel and an `access`
   session record, and the unit that fails on purpose in
   [Failed systemd unit](unit-failure-triage.md#run) gave a finding of `unit-failures`;
-- after a day, `systemctl --failed` lists no collector, and the `stats` records show no events
-  dropped.
+- the check outside the VM receives the heartbeat; it alerted once
+  `systemctl --user stop nullrivet-daemon`, run as `secops`, had left it without one past its
+  grace, and the signal came back after `systemctl --user start nullrivet-daemon`.
+  `journalctl -u nullrivet-heartbeat@secops.service` shows each run, sent or skipped, and a signal
+  the check refuses, as with a wrong address, fails the unit;
+- after a day, `systemctl --failed` lists no collector and no heartbeat, and the `stats` records
+  show no events dropped.
 
 ## Escalation
 
@@ -661,8 +666,9 @@ The monitoring runs continuously. It is in place when:
   volume of its own, or bound what they write with a quota.
 - **Who sees the daemon.** Every user of the VM sees its process unless `/proc` hides it; stopping
   it takes root or its own user. `ProtectProc=invisible` in the exposed services' units, which
-  [Linux host hardening](linux-host-hardening.md) asks for, hides from them the processes of other
-  users. Hiding it from root would take changing the kernel, and is not done.
+  [Linux host hardening](linux-host-hardening.md) asks for, hides the processes of other users from
+  those of their processes that neither run as root nor hold `CAP_SYS_PTRACE`. Hiding it from root
+  would take changing the kernel, and is not done.
 - **The network.** Blocking the VM's outbound traffic needs no root on it: the VM's cloud identity,
   whose token any of its processes reads from the metadata service, may be allowed to change the
   provider's firewall rules, and traffic that fills the link has the same effect. The daemon gives

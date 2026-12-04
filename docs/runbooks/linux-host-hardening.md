@@ -140,7 +140,9 @@ Services
   ProtectProc=invisible (systemd 247 and Linux 5.8 or later), so that it sees no process of
   another user, a monitoring agent's included, and the narrowest CapabilityBoundingSet= and
   RestrictAddressFamilies= it works with; ProcSubset=pid too, where it works without the rest of
-  `/proc`.
+  `/proc`. ProtectProc= hides nothing from a process that runs as root or holds CAP_SYS_PTRACE: it
+  covers the service's processes under a user of their own, such as the workers of a server whose
+  main process starts as root, and CapabilityBoundingSet= leaves CAP_SYS_PTRACE out.
 - Services and timers the host's role does not need are disabled.
 
 Access

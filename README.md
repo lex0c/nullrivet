@@ -421,7 +421,8 @@ each session, with its findings, on stdout and to a file. It notifies webhooks, 
 Telegram chats of findings and failures, by routes of the configuration. `--check` validates the
 configuration, and `--test-notifications` sends a test message to each channel.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
-timer of the system's that tells a check outside the host, every 5 minutes, that it still runs. It
+timer of the system's that tells a check outside the host, every 5 minutes, that its unit is
+still active. It
 runs on Linux only, where its tasks' sandboxes do. See [docs/DAEMON.md](docs/DAEMON.md).
 
 ```sh

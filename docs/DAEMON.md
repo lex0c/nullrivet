@@ -582,8 +582,8 @@ loginctl enable-linger "$USER"
   sessions with it; the new daemon removes the socket the old one left.
 
 The failure unit runs under the daemon's user, who can stop it along with the daemon, and it needs
-the network. A check outside the host that expects a regular signal tells what it cannot: a daemon
-stopped by any means, a host that stopped, and outbound traffic blocked.
+the network. A check outside the host that expects a regular signal tells what it cannot: a
+daemon's unit that stopped, a host that stopped, and outbound traffic blocked.
 `nullrivet-heartbeat@.timer` and its service, units of the system's service manager run by root,
 send that signal every 5 minutes while the daemon's unit is active; the instance names the
 daemon's user:
@@ -602,8 +602,12 @@ sudo systemctl enable --now nullrivet-heartbeat@secops.timer
 - A daemon's unit that is not active, or a user's service manager that does not answer, skips the
   signal. The daemon's user cannot stop the timer; root on the host can, and the signal stops then
   as well. Reaching the user's manager from root takes systemd 248 or later.
-- The signal tells that the daemon's unit is active, not that its sessions succeed:
-  `session.failed` and `sandbox.failed` tell those.
+- The signal tells that the daemon's unit is active, not that the daemon works. A daemon that hangs
+  keeps its unit active, and so can the daemon's user, who owns the unit and the program, with a
+  unit that runs something else: against that user, the signal tells only that the host runs and
+  reaches the check. `session.failed` and `sandbox.failed` tell a session that failed.
+- The check is tested once in place: the daemon's unit stopped past the grace makes it alert, and
+  started again brings the signal back.
 
 ### Running it
 
