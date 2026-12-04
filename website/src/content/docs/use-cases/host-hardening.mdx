@@ -228,18 +228,23 @@ management VM, from a copy of the host's package database, so the host needs onl
    directories the operator names, and records the listening processes, with the account and the
    package of each executable, and the firewall's rules.
 2. **Scan on the management VM.** Trivy scans the copy, and a `jq` filter joins its report with
-   CISA's catalog of known exploited vulnerabilities, one line per vulnerability and package. The
-   copy, which holds the application directories whole, is deleted once scanned.
+   CISA's catalog of known exploited vulnerabilities, one line per vulnerability and package. Each
+   step is checked: a collection cut short, a failure of Trivy or of the catalog's download, or a
+   release Trivy does not recognize stops the scan and leaves the case as it was, since a report
+   without the distribution's packages would read as a host without vulnerabilities. The copy,
+   which holds the application directories whole, is deleted once scanned.
 3. **Assess.** A one-shot task with the `defensive` preset reads the scan, the exposure, `host.txt`
    and the register of accepted risks. It records a finding for each vulnerability, or each group
    one change addresses: the update when a fix exists and `host.txt` does not rule it out, or the
    compensating controls, each with the evidence that will show it in place.
 4. **Register.** The operator accepts or declines each proposal. An accepted risk enters
    `risks.json`, with the packages it covers, its owner, its controls and a review date.
-5. **Track.** A periodic rule of the daemon reads each host's latest collection and scan once a
-   day, and reports a control whose evidence is gone, a review that has passed, a package of an
-   accepted risk that came to be exploited in the wild, an exploited or critical vulnerability on an
-   exposed package that no risk covers, and a collection more than 8 days old.
+5. **Track.** Each refresh is published as a snapshot of the host, checked and then renamed into
+   the daemon's directory whole, so that a session never reads a refresh in progress. A periodic
+   rule reads the newest snapshot of each host once a day, and reports a host expected without a
+   snapshot, a control whose evidence is gone, a review that has passed, a package of an accepted
+   risk that came to be exploited in the wild, an exploited or critical vulnerability on an exposed
+   package that no risk covers, and a collection more than 8 days old.
 
 </Steps>
 
@@ -280,8 +285,8 @@ Limits:
 gives an example baseline, the collector, the provider's exports for Google Cloud and AWS, the
 objective, the firewall's rollback and the prompts for applying through the agent.
 [Known vulnerabilities and compensating controls](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/known-vulnerabilities.md)
-gives the collector, the scan and its join with CISA's catalog, the objective, an example register
-and the daemon's tracking rule.
+gives the collector, the scan and its join with CISA's catalog, the objective, an example register,
+the publication of snapshots and the daemon's tracking rule.
 [Applying a runbook through the agent](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/README.md#applying-a-runbook-through-the-agent)
 describes the privileged window for any runbook.
 [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md)
