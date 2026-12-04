@@ -437,9 +437,35 @@ cp "$work/rootfs-copy/meta/collected.txt" "$work/rootfs-copy/meta/exposure.txt" 
   "$work/rootfs-copy/meta/firewall.txt" "$work/host/" ||
   fail "copying the collection's files failed"
 
+# The previous scan/ and host/ move aside before the new ones move in. When a rename fails, those
+# already made are undone, latest first, so that the case ends with the previous pair, never one of
+# each; if undoing fails too, it stops there, and the previous pair stays in the work directory.
+done_steps=''
+undo() {
+  for step in $done_steps; do
+    dir=${step#*:}
+    case $step in
+      in:*) mv "$case/$dir" "$work/$dir" || return 1 ;;
+      aside:*) mv "$work/previous-$dir" "$case/$dir" || return 1 ;;
+    esac
+  done
+}
+abort() {
+  if ! undo; then
+    trap - EXIT
+    fail "$1; restoring the previous scan failed, and it is kept in $work"
+  fi
+  fail "$1; the previous scan was restored"
+}
 for dir in scan host; do
-  if [ -e "$case/$dir" ]; then mv "$case/$dir" "$work/previous-$dir"; fi
-  mv "$work/$dir" "$case/$dir"
+  if [ -e "$case/$dir" ]; then
+    mv "$case/$dir" "$work/previous-$dir" || abort "moving $case/$dir aside failed"
+    done_steps="aside:$dir $done_steps"
+  fi
+done
+for dir in scan host; do
+  mv "$work/$dir" "$case/$dir" || abort "moving the new $dir into $case failed"
+  done_steps="in:$dir $done_steps"
 done
 mv "$work/trivy.json" "$work/kev.json" "$output/"
 rm -f "$archive"
@@ -456,6 +482,10 @@ sh /srv/vulnerabilities/scan-packages.sh "$case-out/packages-2026-12-04.tar.gz" 
   catalog that does not download or holds nothing each stop it with a message. The case keeps its
   previous `scan/` and `host/`, and the collection stays in `$case-out` to scan again: a report
   without the distribution's packages would read as a host without vulnerabilities.
+- **The replacement is undone when it fails.** The new `scan/` and `host/` replace the previous
+  pair by renames; when one fails, those already made are undone, so the case keeps the previous
+  pair, never one of each. If undoing fails as well, the script says so and leaves the previous
+  pair in the work directory it names, under `$case-out`.
 - `--scanners vuln` limits the scan to vulnerabilities; by default Trivy also searches a root file
   system for secrets, which is outside this procedure.
 - `scan/summary.json` gives the release Trivy detected, with `"EOSL": true` when it is out of
@@ -574,20 +604,19 @@ directory per host with its snapshots: each a case, published whole and named by
 
 The operator refreshes a host at the cadence of the organization's policy, weekly in this example,
 with [The collection](#the-collection) and [The scan](#the-scan), and publishes the case as a
-snapshot with `/srv/vulnerabilities/publish-snapshot.sh`, run as root:
+snapshot with `/srv/vulnerabilities/publish-snapshot.sh`, run as the daemon's user, `secops`:
 
 ```sh
 #!/bin/sh
-# Publishes a case, checked whole, as a new snapshot of a host in the directory the daemon's
-# tracking rule reads. The snapshot is prepared outside that directory and renamed into place, so
-# that a session sees the previous snapshot or the new one, never a part of either; the three
+# Publishes, in the directory the daemon's tracking rule reads, a case as a new snapshot of a host,
+# or the list of the hosts expected; either is read from standard input. It runs as the daemon's
+# user, who owns that directory, so that no privileged process acts in a directory another account
+# controls. What it publishes is written and checked outside that directory, then renamed into
+# place: a session reads the previous version or the new one, never a part of either. The three
 # newest snapshots of each host are kept, so that a session still reading an older one finds it.
 set -eu
 umask 077
 
-usage='usage: publish-snapshot.sh CASE_DIRECTORY HOST'
-case=${1:?$usage}
-host=${2:?$usage}
 owner=secops
 base=/home/secops/vulnerabilities
 incoming=/home/secops/.vulnerabilities-incoming
@@ -596,31 +625,49 @@ fail() {
   echo "publish-snapshot: $1" >&2
   exit 1
 }
-case $host in
-  '' | .* | *[!a-z0-9.-]*)
-    fail "$host is not a host name: use lower-case letters, digits, dots and hyphens"
-    ;;
-esac
-for file in host.txt risks.json scan/summary.json scan/vulnerabilities.jsonl scan/scanner.txt \
-  host/collected.txt host/exposure.txt host/firewall.txt; do
-  [ -f "$case/$file" ] || fail "$case/$file does not exist"
-done
-jq -e 'type == "array"' "$case/risks.json" > /dev/null ||
-  fail "$case/risks.json is not a JSON array"
-jq -e '.os.Family // "none" | . != "none"' "$case/scan/summary.json" > /dev/null ||
-  fail "$case/scan/summary.json names no release"
-jq -c . "$case/scan/vulnerabilities.jsonl" > /dev/null ||
-  fail "$case/scan/vulnerabilities.jsonl is not JSON lines"
+check_host() {
+  case $1 in
+    '' | .* | *[!a-z0-9.-]*)
+      fail "\"$1\" is not a host name: use lower-case letters, digits, dots and hyphens"
+      ;;
+  esac
+}
+[ "$#" -eq 1 ] ||
+  fail "usage: publish-snapshot HOST < CASE_ARCHIVE, or publish-snapshot --hosts < HOST_LIST"
+[ "$(id -un)" = "$owner" ] || fail "run it as $owner, as sudo -u $owner does"
+mkdir -p "$base" "$incoming"
 
-install -d -o "$owner" -g "$owner" -m 700 "$base" "$base/$host" "$incoming"
-stamp=$(date -u +%Y%m%dT%H%M%SZ)
-[ ! -e "$base/$host/$stamp" ] || fail "$base/$host/$stamp exists"
+if [ "$1" = --hosts ]; then
+  list=$(mktemp "$incoming/hosts.XXXXXX")
+  trap 'rm -f "$list"' EXIT
+  cat > "$list" || fail "reading the host list from standard input failed"
+  [ -s "$list" ] || fail "the host list is empty"
+  while read -r name || [ -n "$name" ]; do check_host "$name"; done < "$list"
+  mv "$list" "$base/hosts.txt"
+  echo "Published $base/hosts.txt."
+  exit 0
+fi
+
+host=$1
+check_host "$host"
+mkdir -p "$base/$host"
 next=$(mktemp -d "$incoming/$host.XXXXXX")
 trap 'rm -rf "$next"' EXIT
-cp -R "$case/host.txt" "$case/risks.json" "$case/scan" "$case/host" "$next/"
-if [ -d "$case/provider" ]; then cp -R "$case/provider" "$next/"; fi
-chown -R "$owner:$owner" "$next"
-chmod -R go-rwx "$next"
+tar -xf - -C "$next" || fail "reading the case from standard input failed"
+[ -z "$(find "$next" ! -type f ! -type d)" ] ||
+  fail "the case holds an entry that is neither a file nor a directory"
+for file in host.txt risks.json scan/summary.json scan/vulnerabilities.jsonl scan/scanner.txt \
+  host/collected.txt host/exposure.txt host/firewall.txt; do
+  [ -f "$next/$file" ] || fail "the case has no $file"
+done
+jq -e 'type == "array"' "$next/risks.json" > /dev/null || fail "risks.json is not a JSON array"
+jq -e '.os.Family // "none" | . != "none"' "$next/scan/summary.json" > /dev/null ||
+  fail "scan/summary.json names no release"
+jq -c . "$next/scan/vulnerabilities.jsonl" > /dev/null ||
+  fail "scan/vulnerabilities.jsonl is not JSON lines"
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+[ ! -e "$base/$host/$stamp" ] || fail "$base/$host/$stamp exists"
 # Both directories are in the owner's home, on one file system: the rename is atomic.
 mv "$next" "$base/$host/$stamp"
 ls -1 "$base/$host" | sort -r | tail -n +4 | while read -r old; do
@@ -630,14 +677,24 @@ echo "Published $base/$host/$stamp."
 ```
 
 ```sh
-sudo sh /srv/vulnerabilities/publish-snapshot.sh "$case" web-legacy-01
-sudo install -o secops -g secops -m 600 hosts.txt /home/secops/vulnerabilities/hosts.txt
+# Once, and again when the script changes:
+sudo install -m 755 /srv/vulnerabilities/publish-snapshot.sh /usr/local/bin/publish-snapshot
+# At each refresh, and when the hosts expected change:
+tar -C "$case" -cf "$case-out/case.tar" . &&
+  sudo -u secops publish-snapshot web-legacy-01 < "$case-out/case.tar"
+sudo -u secops publish-snapshot --hosts < hosts.txt
 ```
 
 - **Whole or not at all.** The script checks the case's files, the register and the scan, prepares
   the snapshot outside the rule's directory, and renames it into place: a session reads the
   previous snapshot or the new one, never a part of either. A refresh that fails leaves the
   previous snapshot as the newest, and its collection's age becomes a finding.
+- **Without root.** The script writes, renames and deletes only in `secops`'s home, as `secops`:
+  run as root there, it could be led by a link or a rename of that account's to act on another
+  file of the system. It reads the case from standard input, so `secops` needs no access to
+  `/srv/vulnerabilities`, and it refuses a case that holds a link or any entry other than files
+  and directories. An operator with no other use of sudo needs a single rule,
+  `operator ALL=(secops) /usr/local/bin/publish-snapshot`.
 - **The hosts expected.** A host that `hosts.txt` lists without a snapshot is a finding, so that a
   host whose refresh never ran is not left out silently. `hosts.txt` is the operator's, like the
   register.
