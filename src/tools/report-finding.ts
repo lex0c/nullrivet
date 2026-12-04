@@ -124,10 +124,17 @@ export const createReportFindingTool = (): Tool => {
       'Record each finding once, when it is confirmed, with the references that support it; your final reply does not record findings.',
       `At most ${MAX_FINDINGS} findings per task.`,
     ].join(' '),
+    // The schema states the limits and which field holds what, since the model reads nothing else of
+    // the tool: a refused call is repeated in a new step, which sends the whole context again, and a
+    // model that writes the change in the summary leaves action out.
     inputSchema: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: 'One line that states the finding.' },
+        title: {
+          type: 'string',
+          maxLength: TITLE_MAX_CHARS,
+          description: 'One line that states the finding.',
+        },
         severity: {
           type: 'string',
           enum: [...FINDING_SEVERITIES],
@@ -135,25 +142,31 @@ export const createReportFindingTool = (): Tool => {
         },
         category: {
           type: 'string',
+          maxLength: CATEGORY_MAX_CHARS,
           description: 'A short kind, such as authentication, injection or misconfiguration.',
         },
         summary: {
           type: 'string',
-          description: 'What was found, where, and why it matters.',
+          maxLength: SUMMARY_MAX_CHARS,
+          description:
+            'What was found, where, and why it matters. What a person needs to do goes in action.',
         },
         evidence: {
           type: 'array',
-          items: { type: 'string' },
+          maxItems: EVIDENCE_MAX_ITEMS,
+          items: { type: 'string', maxLength: EVIDENCE_ITEM_MAX_CHARS },
           description:
-            'References that support it: file:line, commands and what they showed, events of the input.',
+            'References that support it, one line each: file:line, commands and what they showed, events of the input.',
         },
         actionRequired: {
           type: 'boolean',
-          description: 'Whether a person needs to act on it.',
+          description:
+            'Whether a person needs to act on it, such as to apply a change. When true, action is required; when false or left out, action is refused.',
         },
         action: {
           type: 'string',
-          description: 'What a person needs to do, when actionRequired is true.',
+          maxLength: ACTION_MAX_CHARS,
+          description: `What a person needs to do, such as the change and how to verify it, at most ${ACTION_MAX_CHARS} characters. Required when actionRequired is true, and refused otherwise.`,
         },
       },
       required: ['title', 'severity', 'category', 'summary'],

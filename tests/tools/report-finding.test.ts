@@ -91,6 +91,40 @@ describe('report_finding', () => {
     expect((await tool.execute(valid, ctx)).content).toBe('Finding 1 recorded.');
   });
 
+  test('states in its schema the limits its validation enforces', async () => {
+    const tool = createReportFindingTool();
+    const properties = tool.inputSchema.properties as Record<
+      string,
+      { maxLength: number; maxItems: number; items: { maxLength: number }; description: string }
+    >;
+    const outcome = (input: Record<string, unknown>): Promise<string> =>
+      tool.execute(input, ctx).then(
+        () => 'recorded',
+        () => 'refused',
+      );
+    const at = (max: number | undefined): string => 'x'.repeat(max ?? 0);
+    for (const key of ['title', 'category', 'summary']) {
+      const max = properties[key]?.maxLength;
+      expect(max).toBeGreaterThan(0);
+      expect(await outcome({ ...valid, [key]: at(max) })).toBe('recorded');
+      expect(await outcome({ ...valid, [key]: `${at(max)}x` })).toBe('refused');
+    }
+    const action = properties.action?.maxLength;
+    expect(await outcome({ ...valid, actionRequired: true, action: at(action) })).toBe('recorded');
+    expect(await outcome({ ...valid, actionRequired: true, action: `${at(action)}x` })).toBe(
+      'refused',
+    );
+    const item = properties.evidence?.items.maxLength;
+    expect(await outcome({ ...valid, evidence: [at(item)] })).toBe('recorded');
+    expect(await outcome({ ...valid, evidence: [`${at(item)}x`] })).toBe('refused');
+    const items = properties.evidence?.maxItems ?? 0;
+    expect(await outcome({ ...valid, evidence: Array(items).fill('a:1') })).toBe('recorded');
+    expect(await outcome({ ...valid, evidence: Array(items + 1).fill('a:1') })).toBe('refused');
+    // An action given without actionRequired is refused: both descriptions state the rule.
+    expect(properties.action?.description).toContain('actionRequired is true');
+    expect(properties.actionRequired?.description).toContain('action is refused');
+  });
+
   test('trims the severity, as every other field', async () => {
     const tool = createReportFindingTool();
     const result = await tool.execute({ ...valid, severity: ' high\n' }, ctx);
