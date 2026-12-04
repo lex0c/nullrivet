@@ -23,7 +23,7 @@ Each sensor watches a different side of a host, and none of them runs where the 
 | Wazuh agent | Each monitored host | Files added, changed or deleted where access and startup are decided; its own connection to the manager | Wazuh alerts |
 | Tetragon | Each monitored host | Programs started by the exposed services, from world-writable directories, or of a cloud provider's CLI; TCP connections to the metadata service; writes to files that control access and startup; kernel modules | Its JSON export, read by the host's Wazuh agent |
 | Suricata | Collector VMs that receive the hosts' mirrored traffic, or each monitored host | Signatures of attacks and of known malicious infrastructure in the hosts' traffic | Its EVE alerts, read by the Wazuh agent of the host it runs on |
-| The provider's audit log | The provider | Changes to identities and their keys, instance metadata and startup data, firewall rules, traffic mirroring and the audit log itself | Wazuh's module for the provider, on the manager |
+| The provider's audit log | The provider | Changes to identities and their keys, instance metadata and startup data, firewall rules, network ACLs and routes, traffic mirroring and the audit log itself | Wazuh's module for the provider, on the manager |
 
 The hosts can run wherever Linux runs on a kernel of its own: a public cloud's VMs, a VPS, a
 dedicated server. The sensors on the hosts, the Wazuh rules, the shim and the daemon are the same
@@ -123,9 +123,12 @@ data handling the organization accepts for this material.
   and in the `wazuh` group to read `/var/ossec/logs/alerts/alerts.json`:
   `sudo usermod -aG wazuh secops`, then `sudo systemctl restart user@1001`. The tasks never see the
   file: the `inspect` sandbox shows `/usr`, a few files of `/etc` and the rule's working directory.
-- A check of the manager's host and of this pipeline from outside it, such as an uptime monitor or
-  a check that expects a regular signal. The daemon cannot report its own host failing, and the
-  units below report a daemon that fails, not one whose host stopped.
+- A check of the manager's host and of this pipeline from outside it that expects a signal the host
+  sends at a regular interval, such as a request a timer on the host makes to a monitoring service,
+  which alerts when one does not arrive. An uptime monitor that probes the host is not enough: a
+  host whose outbound traffic is blocked still answers it, and notifies nothing. The daemon cannot
+  report its own host failing, and the units below report a daemon that fails, not one whose host
+  stopped.
 - The key of the model's provider, and the credential of each notification channel.
 
 ## Setup
@@ -167,10 +170,10 @@ Changes
   workstation, never from the hosts.
 
 Cloud
-- In Google Cloud, IAM, firewall rules, instance metadata and log sinks are changed by
+- In Google Cloud, IAM, firewall rules, routes, instance metadata and log sinks are changed by
   terraform@example-prod.iam.gserviceaccount.com from the CI runner, 192.0.2.10, and by alice. In
-  AWS, IAM, security groups and instances are changed by the role terraform-ci from the same
-  runner, and by alice.
+  AWS, IAM, security groups, network ACLs, routes and instances are changed by the role
+  terraform-ci from the same runner, and by alice.
 ```
 
 ### Runtime sensor on each monitored host
@@ -725,7 +728,7 @@ events level 3 at most, and has no rule for Tetragon's events.
 <group name="gcp,">
   <rule id="100170" level="10">
     <if_group>gcp</if_group>
-    <field name="gcp.protoPayload.methodName" type="pcre2">(?i)(setiampolicy|createserviceaccount|createserviceaccountkey|createrole|updaterole|generateaccesstoken|signblob|signjwt|\.setmetadata|\.setcommoninstancemetadata|\.setserviceaccount|\.firewalls\.(insert|patch|update|delete)|configservicev\d*\.(updatesink|deletesink|deletebucket)|\.packetmirrorings\.(insert|patch|delete))$</field>
+    <field name="gcp.protoPayload.methodName" type="pcre2">(?i)(setiampolicy|createserviceaccount|createserviceaccountkey|createrole|updaterole|generateaccesstoken|signblob|signjwt|\.setmetadata|\.setcommoninstancemetadata|\.setserviceaccount|\.(firewalls|routes)\.(insert|patch|update|delete)|\.(regionnetwork|network)?firewallpolicies\.(insert|patch|delete|addrule|patchrule|removerule|addassociation|removeassociation)|configservicev\d*\.(updatesink|deletesink|deletebucket)|\.packetmirrorings\.(insert|patch|delete))$</field>
     <description>GCP: $(gcp.protoPayload.methodName) by $(gcp.protoPayload.authenticationInfo.principalEmail).</description>
   </rule>
 </group>
@@ -734,7 +737,7 @@ events level 3 at most, and has no rule for Tetragon's events.
   <rule id="100171" level="10">
     <if_sid>80200</if_sid>
     <field name="aws.source">^cloudtrail$</field>
-    <field name="aws.eventName" type="pcre2">^(Attach(User|Group|Role)Policy|Put(User|Group|Role)Policy|CreatePolicyVersion|SetDefaultPolicyVersion|CreateAccessKey|CreateUser|CreateLoginProfile|UpdateLoginProfile|UpdateAssumeRolePolicy|ModifyInstanceAttribute|ModifyInstanceMetadataOptions|AuthorizeSecurityGroupIngress|StopLogging|DeleteTrail|UpdateTrail|PutEventSelectors|DeleteTrafficMirrorSession|DeleteTrafficMirrorTarget|DeleteTrafficMirrorFilterRule)$</field>
+    <field name="aws.eventName" type="pcre2">^(Attach(User|Group|Role)Policy|Put(User|Group|Role)Policy|CreatePolicyVersion|SetDefaultPolicyVersion|CreateAccessKey|CreateUser|CreateLoginProfile|UpdateLoginProfile|UpdateAssumeRolePolicy|ModifyInstanceAttribute|ModifyInstanceMetadataOptions|ModifyNetworkInterfaceAttribute|(Authorize|Revoke)SecurityGroup(Ingress|Egress)|ModifySecurityGroupRules|(Create|Replace|Delete)NetworkAclEntry|ReplaceNetworkAclAssociation|(Create|Replace|Delete)Route|ReplaceRouteTableAssociation|StopLogging|DeleteTrail|UpdateTrail|PutEventSelectors|DeleteTrafficMirrorSession|DeleteTrafficMirrorTarget|DeleteTrafficMirrorFilterRule)$</field>
     <description>AWS: $(aws.eventName) by $(aws.userIdentity.arn).</description>
   </rule>
 </group>
@@ -1179,6 +1182,19 @@ The detection runs continuously. It is in place when:
   and a Suricata that runs there, unload or change the policies, and edit what has not left the
   host. The alerts sent before, the agent's disconnection and the traffic a collector sees from
   outside are what remain.
+- **The network of the manager's host.** Blocking its outbound traffic needs no root on it: an
+  identity allowed to change the provider's firewall rules or routes, or traffic that fills its
+  link, is enough. The daemon gives up a notification after four attempts, within about a minute
+  when nothing answers, and records it on the host as `notification.failed`, without sending it
+  later; the tasks cannot reach the model's provider either. The alerts stay in Wazuh, and the
+  external check's missing signal is what tells the operator.
+- **The hosts' cloud identities.** Any process on a host, without root, reads the token of the
+  host's identity from the metadata service. An identity allowed to change firewall rules, routes,
+  traffic mirroring or the audit log's sinks lets an intruder without root cut a host off from the
+  manager, or blind a collector or the audit log. Rules 100170 and 100171 report the call, and
+  Tetragon the connection of a program the host does not need for it; neither prevents it.
+  The hosts' identities hold none of these permissions, nor any over the manager's host and
+  identity.
 - **What each sensor sees.** Tetragon reports only what its policies and its allowlist name. The
   file integrity monitoring checks the files outside the real-time directories on its scans.
   Suricata sees the content of traffic not encrypted where it captures: an HTTPS request to a host

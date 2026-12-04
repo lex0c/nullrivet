@@ -74,8 +74,11 @@ Use a provider whose data handling the organization accepts for this material.
   the daemon's socket under `/run/user/1001`, which exists while that manager runs.
 - Memory for one session at a time beside the VM's own work: the configuration runs one
   (`concurrency` 1), each a process with its sandbox.
-- A check of the VM from outside it, such as an uptime monitor, and its logs shipped off the VM when
-  the organization collects them. A root compromise of the VM can stop every part of this runbook.
+- A check of the VM from outside it that expects a signal the VM sends at a regular interval, such
+  as a request a timer on the VM makes to a monitoring service, which alerts when one does not
+  arrive; and the VM's logs shipped off it when the organization collects them. A root compromise
+  of the VM can stop every part of this runbook. An uptime monitor that probes the VM is not
+  enough: a VM whose outbound traffic is blocked still answers it, and notifies nothing.
 
 ## Setup
 
@@ -642,6 +645,13 @@ The monitoring runs continuously. It is in place when:
 - **Root on the VM.** A root compromise can stop the daemon, change the collectors and approve its
   own changes. The external check and the logs shipped off the VM are what remains; this runbook
   sees what happens before that, and what an intruder without root does.
+- **The network.** Blocking the VM's outbound traffic needs no root on it: the VM's cloud identity,
+  whose token any of its processes reads from the metadata service, may be allowed to change the
+  provider's firewall rules, and traffic that fills the link has the same effect. The daemon gives
+  up a notification after four attempts, within about a minute when nothing answers, and records
+  it on the VM as `notification.failed`, without sending it later; the tasks cannot reach the
+  model's provider either. The external check's missing signal is what tells it. Give the VM an
+  identity that cannot change firewall rules or routes.
 - **An hour between runs.** A change made and undone between two runs of `vm-drift` is not seen.
   Its `sudo` command, if one made it, is.
 - **What the state covers.** The sections listed, on the root file system: SSH keys outside

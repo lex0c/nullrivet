@@ -127,7 +127,14 @@ the explanation correct.
 Outside this use case:
 
 - **Root on the host.** A root compromise can stop the daemon, change the collectors and approve its
-  own changes. Keep a check of the host from outside it, and its logs shipped elsewhere.
+  own changes. Keep a check from outside that expects a regular signal from the host, and its logs
+  shipped elsewhere.
+- **The network.** Cutting the server's outbound traffic needs no root: a cloud identity of the
+  server allowed to change firewall rules, which any of its processes can use, or traffic that
+  fills its link, is enough. A notification that cannot be sent is given up within about a minute
+  and recorded on the server only, and the tasks cannot reach the model's provider either. A check
+  that probes the server still finds it up; one that expects a signal from it notices the silence.
+  Give the server an identity that cannot change firewall rules or routes.
 - **An hour between runs.** A change made and undone between two runs of `vm-drift` is not seen; the
   `sudo` command that made it, if any, is.
 - **Coverage.** Keys outside `authorized_keys` files, programs changed without a set-user-ID bit, and
