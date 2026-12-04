@@ -209,7 +209,7 @@ describe.if(overlayTestsRun)('--sandbox workspace', () => {
     expect(cli.stderr()).toContain(text);
   };
 
-  test('applies nothing before stdout takes the output, and discards the changes when its reader leaves', async () => {
+  test('applies nothing before the writes to stdout complete, and discards the changes when its reader leaves', async () => {
     const w = setup();
     server.handle(changesThenLongText);
     const cli = startWithFifoOutput(['--sandbox', 'workspace', '--apply', 'change it'], {

@@ -519,12 +519,16 @@ changes applied in part, is kept; so is 130 for `Ctrl+C`, which a terminal sends
 pipeline, its reader included. stderr carries only diagnostics: a stderr that cannot be written
 does not stop the task.
 
-The task does not slow down for a slow reader: the output not taken yet is held in memory, at most
-the run's whole output, and nullrivet exits once the reader has taken it. With
-`--sandbox workspace --apply`, the changes are applied only once stdout has taken everything
-written to it, their summary included: a reader that left by then discards them, and one that does
-not read holds them back until it does. A stdout lost once the application has started does not
-undo it.
+The task does not slow down for a slow reader: output whose write to stdout has not completed is
+held in memory, at most the run's whole output, and nullrivet exits once every write has completed.
+A pipe completes a write once its buffer holds the bytes, not once its reader has read them.
+
+With `--sandbox workspace --apply`, the changes are applied only once every write to stdout has
+completed, and are discarded when stdout is lost by then. A reader that falls behind by more than
+the pipe's buffer delays the changes until it catches up; one that leaves after the buffer took the
+output does not stop them. With `--json` the summary of the changes is part of that output; without
+it the summary goes to stderr, which is not waited for. A stdout lost once the application has
+started does not undo it.
 
 With `--json`, stdout carries only NDJSON, one event per line, each with a `v` schema version:
 

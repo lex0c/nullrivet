@@ -64,25 +64,26 @@ const loseOutput = (error: Error): void => {
 };
 process.stdout.on('error', loseOutput);
 
-// Bytes written to stdout that it has not taken yet. Bun queues writes to a pipe without telling
-// the size of its queue, and tells a failure only once it tries the write: each write's callback
-// is the one sign that stdout took it, or could not.
-let untaken = 0;
-const takenWaiters: (() => void)[] = [];
-const settleTaken = (): void => {
-  if (untaken > 0 && !outputLost && !controller.signal.aborted) return;
-  for (const resolve of takenWaiters.splice(0)) resolve();
+// Bytes written to stdout whose write has not completed. Bun queues writes to a pipe without
+// telling the size of its queue, and tells a failure only once it tries the write: each write's
+// callback is the one sign that it completed, or failed. A pipe completes a write once its buffer
+// holds the bytes, which does not tell that its reader read them.
+let pendingBytes = 0;
+const writeWaiters: (() => void)[] = [];
+const settleWrites = (): void => {
+  if (pendingBytes > 0 && !outputLost && !controller.signal.aborted) return;
+  for (const resolve of writeWaiters.splice(0)) resolve();
 };
-controller.signal.addEventListener('abort', settleTaken);
+controller.signal.addEventListener('abort', settleWrites);
 const writeStdout = (text: string): void => {
   const bytes = Buffer.byteLength(text);
-  untaken += bytes;
+  pendingBytes += bytes;
   process.stdout.write(text, (error) => {
-    untaken -= bytes;
+    pendingBytes -= bytes;
     // A failed write's callback comes before the stream's error event, and with a full disk every
     // one of them does: the loss is known here first.
     if (error) loseOutput(error);
-    settleTaken();
+    settleWrites();
   });
 };
 // stderr carries diagnostics only, and a failure to write them has nowhere to be reported.
@@ -103,10 +104,10 @@ const code = await runCli({
   color: process.stderr.isTTY === true && process.env.NO_COLOR === undefined,
   signal: controller.signal,
   outputLost: () => outputLost && interrupts === 0,
-  outputTaken: () =>
+  outputWritten: () =>
     new Promise((resolve) => {
-      takenWaiters.push(resolve);
-      settleTaken();
+      writeWaiters.push(resolve);
+      settleWrites();
     }),
   terminal:
     process.stdin.isTTY === true && process.stdout.isTTY === true
@@ -116,7 +117,7 @@ const code = await runCli({
 
 // Bun drops output still queued for a pipe when the process exits, so everything beyond the pipe
 // buffer would be lost when the reader is slower than the agent. Ending the streams waits until
-// the reader has taken all of it; a reader that closed early ends the wait with an error. A stream
+// the pipe has accepted all of it; a reader that closed early ends the wait with an error. A stream
 // that already failed takes nothing more and is not waited for: Bun never ends one that failed on
 // a file or a device, such as a full disk.
 const endStream = (stream: NodeJS.WriteStream, failed: boolean): Promise<void> =>

@@ -47,11 +47,16 @@ nullrivet exits with code 1. An exit code that already reports something other t
 as 3 for a limit, stays as it is, and so does 130 when you press `Ctrl+C`, which also stops the
 program reading the output. A problem writing to stderr does not stop the task.
 
-A program that reads slowly does not slow the task down: the output it has not read yet is kept in
-memory, and nullrivet exits once it has read all of it. With `--sandbox workspace --apply`, the
-changes are applied only after that program has taken all the output so far, the summary of the
-changes included. If it stops reading early, the changes are discarded; if it is slow, they wait
-for it. Once the changes are being applied, losing stdout does not undo them.
+A program that reads slowly does not slow the task down: the output waiting for it is kept in
+memory, and nullrivet exits once all of it has been handed over. A pipe holds a buffer of output
+the program has not read yet, so handed over does not mean read.
+
+With `--sandbox workspace --apply`, the changes are applied only after all the output so far has
+been handed over to stdout. If the program reading it stopped by then, the changes are discarded;
+if it is far behind, they wait for it. A program that stops just after the buffer took the output
+does not prevent them. With `--json`, the summary of the changes is part of that output; without
+it, the summary goes to stderr. Once the changes are being applied, losing stdout does not undo
+them.
 
 With `--json`, stdout carries only NDJSON: one event per line, each with a `v` schema version.
 

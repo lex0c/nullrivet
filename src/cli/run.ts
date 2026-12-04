@@ -61,9 +61,10 @@ export interface CliIO {
   // True when the signal was aborted because stdout could no longer be written, rather than by an
   // interrupt.
   outputLost: () => boolean;
-  // Resolves once stdout has taken everything written to it so far, or could not, or the signal
-  // was aborted. A reader that does not read keeps it waiting.
-  outputTaken: () => Promise<void>;
+  // Resolves once every write to stdout so far has completed or failed, or the signal was
+  // aborted. A pipe completes a write once its buffer holds the bytes, before its reader reads
+  // them: a reader that lets the buffer fill keeps this waiting.
+  outputWritten: () => Promise<void>;
   // Present when both stdin and stdout are terminals, which enables the interactive mode.
   terminal: { stdin: NodeJS.ReadStream; stdout: NodeJS.WriteStream } | null;
   fetch?: FetchLike;
@@ -506,11 +507,12 @@ export const runCli = async (io: CliIO): Promise<number> => {
       code = await finishWorkspace(sandbox.workspace, {
         apply: config.apply,
         done: result.reason === 'done',
-        // Nothing is applied before stdout has taken all that was written to it, the summary of
-        // the changes included: a reader that left by then keeps them out of the project, as an
-        // interrupt since the task finished does.
+        // Nothing is applied before every write to stdout has completed, the summary of the
+        // changes included with --json: a stdout lost by then keeps them out of the project, as
+        // an interrupt since the task finished does. A completed write to a pipe is in its buffer,
+        // which does not tell that the reader read it.
         stopped: async () => {
-          await io.outputTaken();
+          await io.outputWritten();
           if (!io.signal.aborted) return null;
           return io.outputLost() ? 'output-lost' : 'interrupted';
         },
