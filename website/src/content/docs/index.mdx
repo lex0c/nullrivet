@@ -7,50 +7,50 @@ import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 import BoundaryDiagram from '../../components/diagrams/BoundaryDiagram.astro';
 
 <div class="not-content">
-  <p class="hero-tagline">An ephemeral AI agent for real-world systems</p>
+  <p class="hero-tagline">An ephemeral AI agent for infrastructure and security</p>
   <p class="hero-subline">
-    The model decides what to do. The runtime determines what it is allowed to do.
+    Model-agnostic. Runtime-enforced permissions. Sandboxed execution on demand. Autonomous
+    investigations.
   </p>
 </div>
 
-nullrivet is a model-agnostic agent for the terminal, for software engineering, infrastructure
-operations and authorized security work. It reads and edits files, runs commands and inspects git
-repositories. Run it as an [interactive session](/using/interactive-mode/), as a
-[single task](/using/one-shot-tasks/) in pipes and scripts, or as a [daemon](/automation/daemon/)
-that investigates events and reports its findings.
+nullrivet reads and edits files, runs commands and inspects git repositories, using the model of
+your choice. Run it [interactively](/using/interactive-mode/),
+[compose it](/using/one-shot-tasks/) with pipes and scripts, or deploy it as a
+[daemon](/automation/daemon/) that investigates events and reports structured findings.
 
-```console title="Terminal"
-$ git diff main | nullrivet --sandbox inspect "Review this change for bugs"
+```sh title="Terminal"
+journalctl -u ssh --since today -o cat |
+  nullrivet --unattended monitor "Classify the authentication events"
 ```
 
-On Linux, `--sandbox inspect` lets the agent read and run commands on a read-only view of the
-project, without network.
+The [`--unattended monitor`](/automation/unattended-tasks/) preset analyzes incoming data in a
+read-only, network-isolated sandbox, and reports findings without operator intervention. Linux
+only.
 
 ## What you can do
 
 <CardGrid>
-  <Card title="Software engineering" icon="laptop">
-    Read and change code, run builds and tests, review diffs and history.
-
-    <a class="more" href="/getting-started/quickstart/">Quickstart</a>
-  </Card>
   <Card title="Infrastructure operations" icon="server">
-    Find the cause of a failure from its symptoms and from observations of the host and its
-    dependencies.
+    Diagnose failures, investigate anomalies and understand how a system behaves.
 
     <a class="more" href="/use-cases/infrastructure-troubleshooting/">Infrastructure troubleshooting</a>
   </Card>
   <Card title="Security assessment" icon="padlock">
-    Test hosts within an authorized engagement, in a sandbox that reaches only its scope and can
-    keep an evidence log. Linux only.
+    Conduct authorized security work within enforced engagement boundaries. Linux only.
 
     <a class="more" href="/use-cases/security-assessment/">Security assessment</a>
   </Card>
   <Card title="Autonomous investigation" icon="magnifier">
-    React to events, or run on an interval, without a user, and report structured findings. Linux
-    only.
+    Investigate alerts, external events and scheduled tasks autonomously, producing structured
+    findings. Linux only.
 
-    <a class="more" href="/automation/daemon/">Daemon</a>
+    <a class="more" href="/automation/unattended-tasks/">Unattended tasks</a>
+  </Card>
+  <Card title="Software engineering" icon="laptop">
+    Read and change code, run builds and tests, review diffs and history.
+
+    <a class="more" href="/getting-started/quickstart/">Quickstart</a>
   </Card>
 </CardGrid>
 
