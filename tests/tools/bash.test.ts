@@ -30,6 +30,11 @@ afterAll(() => removeOutputFiles());
 const sequence = (count: number): string =>
   `${Array.from({ length: count }, (_, i) => i + 1).join('\n')}\n`;
 
+// The command that prints `sequence(count)` on Linux and macOS. Without a format, the seq of macOS
+// writes numbers from a million on in exponent notation (1e+06), and at the end of a range up to a
+// million it writes 1e+06 twice, one line more than the range.
+const numbers = (count: number): string => `seq -f %.0f 1 ${count}`;
+
 const ctx = (signal: AbortSignal = new AbortController().signal): ToolContext => ({
   cwd: dir,
   signal,
@@ -191,7 +196,10 @@ describe('bash tool', () => {
   });
 
   test('output past the capture is reduced with the size of the whole stream', async () => {
-    const result = await bashTool.execute({ command: 'seq 1 1000000; seq 1 1000000 >&2' }, ctx());
+    const result = await bashTool.execute(
+      { command: `${numbers(1_000_000)}; ${numbers(1_000_000)} >&2` },
+      ctx(),
+    );
     const marker = /\[\.\.\. 999840 lines elided \(6\.6MB dropped\) \.\.\.\]/g;
     expect(result.content.match(marker)).toHaveLength(2);
     expect(result.content).toContain('[complete stdout (6.6MB)');
@@ -209,10 +217,6 @@ describe('bash tool', () => {
 });
 
 describe('bash tool output files', () => {
-  // The seq of macOS writes numbers from a million on in exponent notation (1e+06) unless it is
-  // given a format.
-  const numbers = (count: number): string => `seq -f %.0f 1 ${count}`;
-
   test('a small output is returned whole and not saved', async () => {
     const result = await bashTool.execute({ command: 'seq 1 100' }, ctx());
     expect(savedOutputs(result.content)).toEqual([]);
