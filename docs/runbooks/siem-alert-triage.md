@@ -106,7 +106,7 @@ Description=Wazuh alerts to the nullrivet daemon
 After=nullrivet-daemon.service
 
 [Service]
-ExecStart=/bin/sh -c 'tail -n 0 -F /var/ossec/logs/alerts/alerts.json | jq -c --unbuffered -f %h/.config/nullrivet/wazuh.jq | socat -u - UNIX-CONNECT:%t/nullrivet/daemon.sock'
+ExecStart=/bin/bash -c 'socat -u - UNIX-CONNECT:%t/nullrivet/daemon.sock,retry=120,interval=1 < <(tail -n 0 -F /var/ossec/logs/alerts/alerts.json | jq -c --unbuffered -f %h/.config/nullrivet/wazuh.jq)'
 Restart=always
 RestartSec=5
 
@@ -114,9 +114,15 @@ RestartSec=5
 WantedBy=default.target
 ```
 
-`jq` must run with `--unbuffered`, or alerts wait in its buffer. When the daemon restarts, the shim
-loses its connection, ends, and is started again; `tail -n 0` starts at the end of the file, so the
-alerts written in between are not sent, and remain in the SIEM.
+`jq` must run with `--unbuffered`, or alerts wait in its buffer. `socat` tries to connect once a
+second for two minutes, the longest the daemon's unit takes to stop, so that a shim started with the
+daemon, or while it restarts, waits for its socket. The shell waits for `socat` alone: when the
+daemon stops, `socat` ends at its next write, the shim ends with it, and it is started again 5
+seconds later. As the last command of a pipeline, `socat` would end alone, and the commands before
+it would keep running without a reader, since systemd ignores SIGPIPE in a unit by default: the shim
+would stay active while every alert is lost. The alert `socat` was writing is lost, and `tail -n 0`
+starts at the end of the file: the alerts written until the shim starts again are not sent, and
+remain in the SIEM.
 
 ### Daemon configuration
 

@@ -351,7 +351,9 @@ loginctl enable-linger "$USER"
 - A unit's stdin is `/dev/null`, so the daemon reads its events on its socket and runs its periodic
   rules.
 - It is restarted after a failure, and starts at most three times an hour, since each start begins
-  the hourly budget again. An invalid configuration is not restarted.
+  the hourly budget again. A start you make counts too: a fourth within the hour fails, and reports
+  a failure, until `systemctl --user reset-failed nullrivet-daemon`. An invalid configuration is
+  not restarted.
 - `systemctl --user stop nullrivet-daemon` drains the sessions. `loginctl enable-linger` keeps your
   service manager running when you are not logged in.
 - The daemon rotates nothing: its records file grows until you rotate it.

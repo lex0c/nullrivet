@@ -765,8 +765,11 @@ loginctl enable-linger "$USER"
   directory, as `/run/user/1000/nullrivet/daemon.sock`, written to by the shims.
 - `Restart=on-failure` starts it again after a failure, at most three times in an hour
   (`StartLimitIntervalSec=3600`, `StartLimitBurst=3`): each start begins the hourly budget again, so
-  a daemon that keeps failing, however slowly, spends three budgets an hour at most. An invalid
-  configuration, exit code 2, is not started again. `daemon.env` is required, empty if nothing is to
+  a daemon that keeps failing, however slowly, spends three budgets an hour at most. The limit
+  counts every start, one made by hand included: a fourth start within the hour, as after a change
+  to the configuration, fails with `start-limit-hit` and starts the failure unit, until
+  `systemctl --user reset-failed nullrivet-daemon`. An invalid configuration, exit code 2, is not
+  started again. `daemon.env` is required, empty if nothing is to
   be in it. On a failure, `nullrivet-daemon-failed.service` sends a message with `curl`, whose
   `~/.config/nullrivet/failed.curl` holds where to and with which credential, so that no credential
   is part of a command line.

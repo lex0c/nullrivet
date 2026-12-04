@@ -192,7 +192,7 @@ After=user@1001.service
 [Service]
 User=secops
 SupplementaryGroups=systemd-journal
-ExecStart=/bin/sh -c 'journalctl -f -n 0 -o json SYSLOG_IDENTIFIER=sshd SYSLOG_IDENTIFIER=sshd-session SYSLOG_IDENTIFIER=sudo SYSLOG_IDENTIFIER=nullrivet-canary | jq -c --unbuffered -f /usr/local/lib/vm-monitor/auth.jq | socat -u - UNIX-CONNECT:/run/user/1001/nullrivet/daemon.sock'
+ExecStart=/bin/bash -c 'socat -u - UNIX-CONNECT:/run/user/1001/nullrivet/daemon.sock,retry=120,interval=1 < <(journalctl -f -n 0 -o json SYSLOG_IDENTIFIER=sshd SYSLOG_IDENTIFIER=sshd-session SYSLOG_IDENTIFIER=sudo SYSLOG_IDENTIFIER=nullrivet-canary | jq -c --unbuffered -f /usr/local/lib/vm-monitor/auth.jq)'
 Restart=always
 RestartSec=5
 
@@ -203,8 +203,15 @@ WantedBy=multi-user.target
 - `sshd-session` is the name OpenSSH 9.8 and later log a connection's messages under.
 - The shim reads the system journal through the `systemd-journal` group, which the unit gives it
   alone: the daemon's user is not a member.
-- `-n 0` starts at the end of the journal. When the daemon restarts, the shim ends and is started
-  again, and the entries written in between are not sent; the journal keeps them.
+- `socat` tries to connect once a second for two minutes, the longest the daemon's unit takes to
+  stop, so that a shim started before the daemon, or while it restarts, waits for its socket.
+- The shell waits for `socat` alone: when the daemon stops, `socat` ends at its next write, the
+  shim ends with it, and it is started again 5 seconds later. As the last command of a pipeline,
+  `socat` would end alone, and the commands before it would keep running without a reader, since
+  systemd ignores SIGPIPE in a unit by default: the shim would stay active while every entry is
+  lost.
+- The entry `socat` was writing is lost, and `-n 0` starts at the end of the journal: the entries
+  written until the shim starts again are not sent; the journal keeps them.
 
 ### Changes and health
 
