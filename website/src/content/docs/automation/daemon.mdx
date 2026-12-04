@@ -246,8 +246,10 @@ then too, and a `heartbeat.withheld` record says why. A closed input withholds t
 daemon restarts, a failed channel until it delivers again.
 
 Set the check to expect a beat every interval, with a grace of a few, and test it once: stop the
-daemon past the grace and see the check alert. The beat carries counts of sessions, dropped events
-and failed notifications, and no text of the model or of the events.
+daemon past the grace and see the check alert. `--test-notifications` sends a test beat to the same
+check, which most checks count as a beat of the daemon: sent while the daemon is stopped, it puts
+the alert off until an interval and its grace after the test. The beat carries counts of sessions,
+dropped events and failed notifications, and no text of the model or of the events.
 
 <Aside type="caution">
 The beats are sent by the daemon's user, who holds the URL: that user, or root, can send them from

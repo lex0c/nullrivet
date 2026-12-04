@@ -593,6 +593,9 @@ The body is JSON, with the runtime's facts only:
 | `notifications.failed` | With channels: the notifications given up since the start. |
 
 The test beat of `--test-notifications` holds `v`, `type`, `id`, `at`, `version` and `test: true`.
+A check that does not read the body, as most ping services do not, counts it as a beat of the
+daemon: sent while the daemon is stopped, it puts the check's alert off until an interval and its
+grace after the test.
 
 Set the check to expect a beat every interval, with a grace of a few intervals: a beat lost to the
 network does not alert, and a problem that withholds the beats past the grace does. Test it once in
