@@ -53,16 +53,10 @@ process.on('exit', () => {
 // does, or a full disk. Bun ignores SIGPIPE, so without this the task would go on with nobody to
 // read it, its commands included, and exit as though its output had been delivered.
 let outputLost = false;
-const loseOutput = (error: Error): void => {
-  if (outputLost) return;
-  outputLost = true;
-  // The terminal sends an interrupt to the whole pipeline, its reader included: a reader gone
-  // after one is the interrupt's doing. Any other failure, such as a full disk, is still told.
-  if (interrupts > 0 && (error as NodeJS.ErrnoException).code === 'EPIPE') return;
-  process.stderr.write(`error: stdout cannot be written: ${errorMessage(error)}\n`);
-  controller.abort();
-};
-process.stdout.on('error', loseOutput);
+// A failed write is judged, as an interrupt's doing or a loss, before anything waiting on the
+// writes goes on: a loss aborts the run, and an apply that went on first would not see it.
+let judging = false;
+let judged: Promise<void> = Promise.resolve();
 
 // Bytes written to stdout whose write has not completed. Bun queues writes to a pipe without
 // telling the size of its queue, and tells a failure only once it tries the write: each write's
@@ -71,10 +65,44 @@ process.stdout.on('error', loseOutput);
 let pendingBytes = 0;
 const writeWaiters: (() => void)[] = [];
 const settleWrites = (): void => {
+  if (judging) return;
   if (pendingBytes > 0 && !outputLost && !controller.signal.aborted) return;
   for (const resolve of writeWaiters.splice(0)) resolve();
 };
 controller.signal.addEventListener('abort', settleWrites);
+
+const loseOutput = (error: Error): void => {
+  if (outputLost) return;
+  outputLost = true;
+  const epipe = (error as NodeJS.ErrnoException).code === 'EPIPE';
+  const judge = (): void => {
+    judging = false;
+    // The terminal sends an interrupt to the whole pipeline, its reader included: a reader gone
+    // after one is the interrupt's doing. Any other failure, such as a full disk, is still told.
+    if (interrupts > 0 && epipe) {
+      settleWrites();
+      return;
+    }
+    process.stderr.write(`error: stdout cannot be written: ${errorMessage(error)}\n`);
+    controller.abort();
+  };
+  if (!epipe) {
+    judge();
+    return;
+  }
+  // A write pending when the interrupt ends the reader fails with EPIPE, and that failure can come
+  // before this process has handled the SIGINT sent with it, which it has by the next turn of the
+  // event loop.
+  judging = true;
+  judged = new Promise((resolve) => {
+    setImmediate(() => {
+      judge();
+      resolve();
+    });
+  });
+};
+process.stdout.on('error', loseOutput);
+
 const writeStdout = (text: string): void => {
   const bytes = Buffer.byteLength(text);
   pendingBytes += bytes;
@@ -128,14 +156,19 @@ const endStream = (stream: NodeJS.WriteStream, failed: boolean): Promise<void> =
         stream.end(() => resolve());
       });
 finished = true;
-// stdout first: a reader that leaves while it drains is reported on stderr, still open by then.
+// stdout first: a reader that leaves while it drains is reported on stderr, still open by then. A
+// failed write still being judged is judged before the end, so that its loss is told, or its
+// interrupt handled: the run can end within the turn the failure came in.
 await endStream(process.stdout, outputLost);
+await judged;
 await endStream(process.stderr, diagnosticsLost);
 
-// A lost output turns into 1 the success the run would have reported, or the abort the loss caused.
-// Any other code keeps its own meaning, such as a limit, changes applied in part, or an interrupt.
+// A lost output turns into 1 the success the run would have reported, whatever ended the reader:
+// the reader did not take all of it. So it does the abort the loss caused; an abort an interrupt
+// caused keeps 130. Any other code keeps its own meaning, such as a limit or changes applied in
+// part.
 const exitCode =
-  outputLost && interrupts === 0 && (code === 0 || code === EXIT_CODES.aborted)
+  outputLost && (code === 0 || (code === EXIT_CODES.aborted && interrupts === 0))
     ? EXIT_CODES.error
     : code;
 // Open sockets kept alive by the HTTP client would otherwise delay the exit.

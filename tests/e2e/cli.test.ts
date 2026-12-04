@@ -63,8 +63,6 @@ const toolsThenText = (calls: { name: string; args: Record<string, unknown> }[],
 // A sleep with a duration no other process uses, so it can be found by its command line.
 const uniqueSleep = (): string => `sleep ${40 + Math.floor(Math.random() * 1_000) / 100}`;
 
-// Starts the CLI with stdout on a FIFO whose read end the test holds and never reads, so the test
-// decides when the reader goes away; until then the output stops once the FIFO is full.
 describe('output', () => {
   test('a slow reader receives all of the output', async () => {
     const chunks = Array.from({ length: 2_000 }, () => 'x'.repeat(100));
@@ -116,6 +114,49 @@ describe('output', () => {
       closeSync(reader);
     }
   }, 30_000);
+
+  // A terminal's interrupt reaches every process of the pipeline at once. The reader it ends fails
+  // the CLI's pending write with EPIPE, which can come before the CLI has handled its own SIGINT.
+  test.skipIf(process.platform !== 'linux' || Bun.which('setsid') === null)(
+    'an interrupt that ends the reader as well is not told as a lost output',
+    async () => {
+      server.handle(() => ({ text: Array.from({ length: 200_000 }, () => 'x'.repeat(100)) }));
+      const dir = tempDir();
+      const started = join(dir, 'started');
+      const exitCode = join(dir, 'code');
+      // The pipeline runs in a process group of its own, which the interrupt is sent to. The shell
+      // goes on after it to write the CLI's exit code; its children have SIGINT's default action,
+      // so the reader dies of it.
+      const child = Bun.spawn(
+        [
+          'setsid',
+          'bash',
+          '-c',
+          `trap : INT; ${cliShellCommand(['--json', 'hello'])} | { head -c 1048576 > /dev/null; echo > "$STARTED"; cat > /dev/null; }; echo "\${PIPESTATUS[0]}" > "$EXIT_CODE"`,
+        ],
+        {
+          env: { ...cliEnv(server), STARTED: started, EXIT_CODE: exitCode },
+          stdin: 'ignore',
+          stdout: 'ignore',
+          stderr: 'pipe',
+        },
+      );
+      const stderr = new Response(child.stderr).text();
+      // Once the reader has a mebibyte, the CLI is writing the model's text, which is longer.
+      const end = Date.now() + 20_000;
+      while (!(existsSync(started) && readFileSync(started).length > 0)) {
+        if (Date.now() > end) throw new Error('the output did not start');
+        await Bun.sleep(5);
+      }
+      process.kill(-child.pid, 'SIGINT');
+      await child.exited;
+      expect(await stderr).not.toContain('stdout cannot be written');
+      // 130 when the interrupt stopped the task; 1 when the task had finished, and the reader the
+      // interrupt ended did not take all of its output.
+      expect(['130\n', '1\n']).toContain(readFileSync(exitCode, 'utf8'));
+    },
+    30_000,
+  );
 
   test('a reader that closes stdout early stops the task before its next step', async () => {
     const cwd = tempDir();
