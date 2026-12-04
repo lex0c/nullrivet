@@ -23,8 +23,9 @@ ships.
 
 - **Detection and containment stay outside the model.** A SIEM, a monitoring system or the journal
   detects, and starts a task when something needs interpretation. Stopping a process, deleting a
-  file, blocking an address or restarting a host is the operator's decision; no runbook gives the
-  model a way to do it.
+  file, blocking an address or restarting a host is the operator's decision; no unattended task is
+  given a way to do it. In an interactive session, the operator decides when the agent may change
+  the system: see [Applying a runbook through the agent](#applying-a-runbook-through-the-agent).
 - **What the model reads reaches the provider.** Alerts, logs, files and command output are sent to
   the provider of the model. Each runbook says what its material holds; material with personal data
   or secrets needs a provider whose data handling the organization accepts.
@@ -34,6 +35,77 @@ ships.
 - **The sandbox bounds the commands, not the model's judgment.** The preset fixes the execution
   mode and the sandbox; the conduct it asks of the model is asked, not enforced. See
   [Unattended tasks](../../README.md#unattended-tasks).
+
+## Applying a runbook through the agent
+
+A runbook's setup, or the changes an assessment proposed, can be applied by the agent itself, in an
+interactive session on the host, when the operator allows it. The execution mode is the gate: in
+`readonly`, the runtime offers the model only the tools that read files and refuses any other call;
+`/permission auto`, or `Shift+Tab`, lets it run commands from its next call on. The operator takes
+the decision to change the system when the mode changes.
+
+1. **Plan, in `readonly`.** The session reads the runbook and the host's files, and presents the
+   plan: each change, its order, the command that verifies it, and how to undo it. `readonly` runs
+   no commands: what only a command shows, such as listening sockets, the effective SSH
+   configuration or the firewall's rules, comes from a collection the operator ran and placed in the
+   session's directory, such as that of [Linux host hardening](linux-host-hardening.md).
+2. **Approval.** The operator reads the plan, corrects it in the conversation, opens the privileged
+   window below, and switches to `auto`.
+3. **Application, in `auto`.** One change at a time, each verified before the next. The operator
+   watches, and `Esc` interrupts the task and terminates its commands.
+4. **Return.** The operator switches back to `readonly`, closes the window, and verifies the result
+   from outside the session, as the runbook's checks or a new assessment do.
+
+On the host, as the operator's account, with the model configured there (see
+[Models](../MODELS.md)) and the directory holding the runbook and what the plan needs:
+
+```sh
+mkdir -m 700 ~/agent-window
+nullrivet --permission readonly --no-agents --session ~/agent-window/session.json -C ~/agent-window
+```
+
+### The privileged window
+
+The mode grants no privilege. Commands run as the account that started nullrivet, without a
+terminal, so `sudo` cannot ask for a password. For the changes that need root, the operator gives
+the account `sudo` without a password in a file of its own, and removes it when the window closes:
+
+```sh
+rule=$(mktemp)
+printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$USER" > "$rule"
+sudo visudo -c -f "$rule" && sudo install -m 0440 -o root -g root "$rule" /etc/sudoers.d/90-agent-window
+rm "$rule"
+```
+
+and, when the window closes, `sudo rm /etc/sudoers.d/90-agent-window`. nullrivet itself stays
+unprivileged: each command that needs root names `sudo`, and the session file shows it. A rule
+limited to the commands the plan names is narrower, where the plan names them all. For the
+window's length, the account is privileged in effect, and the recommendation to run nullrivet as an
+unprivileged user is set aside on purpose.
+
+What the window exposes, and the precautions that follow:
+
+- **Instructions in what the session reads.** The runbook, the host's files, command output and
+  what an installation downloads can carry text written to steer the model; with `sudo`, a command
+  it leads to runs as root. The session reads what the plan needs and nothing else: no alerts, no
+  logs written by others, no pages from the web.
+- **The provider's key.** nullrivet removes it from the commands' environment, and its own process
+  is out of reach of the account's other processes; root reads any process's environment. A key
+  created for the window, and revoked after it, limits what a command that reads it obtains.
+- **The account's other credentials.** Cloud CLI credentials, SSH keys and a forwarded SSH agent
+  are within the commands' reach, with or without `sudo`. The session runs in an SSH connection
+  without agent forwarding, on an account that holds no credential the plan does not need.
+- **What reaches the provider.** The host's files and command output reach the model's provider
+  as the session reads them, without the review a collection receives.
+- **Access.** A change to the firewall or to SSH can cut the operator's connection, and the
+  session's own connection to the provider, mid-application. Such a change goes last, with the
+  rollback the runbook gives, and the provider's console ready.
+- **The record.** The session file, mode 0600, holds the prompts and every tool's output: what was
+  run, as which account, and what it answered. It is kept with the change's records.
+
+For many hosts, the agent writes the configuration instead, in a repository of the infrastructure
+with `--sandbox workspace`; the operator reviews it with `/changes`, keeps it with `/apply`, and a
+deterministic tool, such as Ansible or cloud-init, applies it to each host.
 
 ## Structure
 

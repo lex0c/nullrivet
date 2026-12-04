@@ -8,7 +8,7 @@ serves a cloud VM, a VPS and a dedicated server.
 | | |
 |---|---|
 | Preset | `defensive`: `auto` mode, `inspect` sandbox |
-| Runs as | A one-shot task, `nullrivet --unattended defensive`, on the operator's workstation |
+| Runs as | A one-shot task, `nullrivet --unattended defensive`, on the operator's workstation; to apply the changes, optionally, an interactive session on the host |
 | Network | None for the task's commands; the workstation reaches the model's provider. The collector runs on the host, and the provider's settings come from its CLI or console |
 | Requires | On the host, root, Bash 4.2 or later, GNU coreutils and systemd; on the workstation, Linux, Bubblewrap 0.8 or later and `jq` |
 
@@ -31,7 +31,8 @@ the change can break on this host, and how to check it once applied.
 | Provider | The VM's cloud identity, the metadata service's options, the provider's firewall, boot integrity | `provider/` |
 
 The task changes nothing, and cannot: its sandbox has no network and shows the case directory
-alone. Each change is the operator's, applied with a way back. Hardening reduces what an attacker
+alone. Each change is the operator's decision, applied with a way back, by the operator or by the
+agent in a session the operator watches. Hardening reduces what an attacker
 can do; [Continuous threat detection](continuous-threat-detection.md) reports what is attempted
 anyway, and [Monitoring a virtual machine](vm-monitoring.md) reports what changes between two
 assessments.
@@ -60,8 +61,9 @@ shells, whether each account has a password (never its hash), the sudoers and PA
 fingerprints and comments of authorized keys, the executables of the listening processes, pending
 packages, Lynis's report where it ran, and the provider's settings the operator exported. Together
 they describe how the host could be attacked. Command lines in units, and sudoers rules, can still
-hold a credential: the operator reviews the collection before it enters the case. Use a provider
-whose data handling the organization accepts for this material.
+hold a credential: the operator reviews the collection before it enters the case. A session that
+applies the changes on the host reads its files and command output directly, without that review.
+Use a provider whose data handling the organization accepts for this material.
 
 ## Requirements
 
@@ -513,6 +515,48 @@ the next:
   ```
 
 A change the operator declines goes into `host.txt` as an exception, with its reason.
+
+### Applying with the agent
+
+The accepted changes can also be applied by the agent, in an interactive session on the host, as
+[Applying a runbook through the agent](README.md#applying-a-runbook-through-the-agent) describes.
+The operator exports the findings, removes from `accepted.jsonl` those declined or rejected, and
+copies it, `host.txt` and a copy of this runbook to the session's directory on the host:
+
+```sh
+jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' \
+  "$case-out/assessment.jsonl" > "$case-out/accepted.jsonl"
+ssh web01 'mkdir -m 700 agent-window'
+scp "$case-out/accepted.jsonl" "$case/host.txt" linux-host-hardening.md web01:agent-window/
+```
+
+The session starts in `readonly`, with this first prompt:
+
+```text
+accepted.jsonl lists the hardening changes the operator accepted for this host, host.txt says what
+the host must keep doing, and linux-host-hardening.md is the procedure. Read them, and the
+configuration files each change touches. Present the plan: for each change, the exact edit or
+command, its order, the command that verifies it, and how to undo it. Changes to the firewall and
+to SSH come last. Change nothing.
+```
+
+Once the plan is read and corrected, and the privileged window open, the operator switches to
+`auto` and sends:
+
+```text
+Apply the plan, one change at a time. After each change, run its verification; stop at the first
+that fails, and say why. Before loading new firewall rules, schedule the rollback that
+linux-host-hardening.md gives, and leave its cancellation to me. Change nothing the plan does not
+name.
+```
+
+- The operator cancels the firewall's rollback after logging in through a new SSH connection: the
+  session, connected already, does not show whether a new connection is accepted.
+- A ruleset that filters egress keeps the model provider's API reachable until the session ends.
+  Without it, the session stops mid-application, and the rollback restores the previous rules
+  after 5 minutes.
+- When the plan is done, the operator switches back to `readonly`, closes the privileged window,
+  and runs the verification below.
 
 ### Verification
 
