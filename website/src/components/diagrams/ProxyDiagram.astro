@@ -1,0 +1,66 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#proxy-arrow)';
+---
+
+<Diagram
+  id="proxy"
+  title="The two ways out of the security sandbox"
+  description="Commands in the security sandbox have two ways out, and the kernel ruleset of the sandbox's network namespace holds both: it passes the scope's addresses on their ports, and port 3128 of the sandbox's loopback, within the window and at the rate. Directly, a command reaches an address of the scope, by any protocol the ports allow. Through the proxy, an HTTP or HTTPS client that reads HTTP_PROXY and HTTPS_PROXY reaches port 3128, which leads to the proxy on the host. The proxy runs in a sandbox of its own and checks, for each connection, its credential, the name in the CONNECT request and in TLS, or in the Host field of plain HTTP, and the name's addresses as the host resolves them, which must be public and not authorized directly; it also holds the window and the rate. It then connects to the address it checked, never to the name. If the proxy ends, the sandbox's network closes. The kernel refuses any other destination, the names of the proxy reached directly, which neither the ruleset nor /etc/hosts holds, and everything outside the window. Clients that do not read HTTP_PROXY, such as ssh or nmap, have the direct way only."
+  width={480}
+  height={615}
+>
+  <rect class="d-sandbox" x="10" y="10" width="460" height="186" rx="8"></rect>
+  <text class="d-label" x="24" y="32">security sandbox</text>
+
+  <rect class="d-box" x="140" y="42" width="200" height="40" rx="6"></rect>
+  <text x="240" y="67" text-anchor="middle">Commands</text>
+
+  <path class="d-line" d="M190 82 V116" marker-end={arrow}></path>
+  <text class="d-small" x="182" y="104" text-anchor="end">directly</text>
+  <path class="d-line" d="M290 82 V116" marker-end={arrow}></path>
+  <text class="d-small" x="298" y="104">HTTP_PROXY, port 3128</text>
+
+  <rect class="d-box" x="24" y="118" width="432" height="64" rx="6"></rect>
+  <text x="240" y="139" text-anchor="middle">Kernel ruleset</text>
+  <text class="d-small" x="240" y="157" text-anchor="middle">the scope's addresses and ports, and port 3128 of loopback</text>
+  <text class="d-small" x="240" y="174" text-anchor="middle">nothing outside the window; new connections at the rate</text>
+
+  <path class="d-line" d="M124 182 V240" marker-end={arrow}></path>
+  <path class="d-line" d="M346 182 V240" marker-end={arrow}></path>
+  <text class="d-small" x="354" y="222">to the host</text>
+
+  <rect class="d-box" x="24" y="242" width="200" height="56" rx="6"></rect>
+  <text x="124" y="264" text-anchor="middle">An address of the scope</text>
+  <text class="d-small" x="124" y="284" text-anchor="middle">any protocol its ports allow</text>
+
+  <text class="d-label" x="24" y="330">Refused by the kernel</text>
+  <text class="d-small" x="24" y="350">any other destination</text>
+  <text class="d-small" x="24" y="367">a name of the proxy, directly:</text>
+  <text class="d-small" x="24" y="384">the ruleset and /etc/hosts</text>
+  <text class="d-small" x="24" y="401">do not hold it</text>
+  <text class="d-small" x="24" y="418">everything outside the window</text>
+
+  <rect class="d-sandbox" x="236" y="242" width="220" height="207" rx="8"></rect>
+  <text x="346" y="264" text-anchor="middle">Proxy, on the host</text>
+  <text class="d-small" x="346" y="283" text-anchor="middle">in a sandbox of its own</text>
+  <text class="d-small" x="346" y="307" text-anchor="middle">checks, for each connection:</text>
+  <text class="d-small" x="346" y="324" text-anchor="middle">its credential</text>
+  <text class="d-small" x="346" y="341" text-anchor="middle">the name in CONNECT and TLS,</text>
+  <text class="d-small" x="346" y="358" text-anchor="middle">or in the Host of plain HTTP</text>
+  <text class="d-small" x="346" y="375" text-anchor="middle">its addresses, as the host</text>
+  <text class="d-small" x="346" y="392" text-anchor="middle">resolves them: public, and</text>
+  <text class="d-small" x="346" y="409" text-anchor="middle">not authorized directly</text>
+  <text class="d-small" x="346" y="426" text-anchor="middle">the window and the rate</text>
+
+  <path class="d-line" d="M346 449 V487" marker-end={arrow}></path>
+  <text class="d-small" x="338" y="473" text-anchor="end">if it ends, the network closes</text>
+
+  <rect class="d-box" x="236" y="489" width="220" height="56" rx="6"></rect>
+  <text x="346" y="511" text-anchor="middle">The address it checked</text>
+  <text class="d-small" x="346" y="531" text-anchor="middle">never the name</text>
+
+  <text class="d-small" x="10" y="583">Clients that do not read HTTP_PROXY, such as ssh or nmap,</text>
+  <text class="d-small" x="10" y="600">have the direct way only; NO_PROXY lists what is reached directly.</text>
+</Diagram>

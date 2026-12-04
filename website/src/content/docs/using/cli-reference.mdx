@@ -114,7 +114,8 @@ Local addresses are not excluded on their own: with `HTTP_PROXY` or `ALL_PROXY` 
 server is reached through the proxy unless `NO_PROXY` lists its host. Commands the agent runs
 without a sandbox inherit these variables; the `inspect` and `workspace` sandboxes give commands no
 host environment. For a proxy that inspects TLS, add its CA with
-`NODE_EXTRA_CA_CERTS=/path/to/ca.pem`.
+`NODE_EXTRA_CA_CERTS=/path/to/ca.pem`. [Proxies](/nullrivet/security/proxies/) describes every
+connection the proxy carries, and the proxy of host names of the `security` sandbox.
 
 ## Exit codes
 

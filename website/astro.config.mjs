@@ -79,6 +79,7 @@ export default defineConfig({
             'security/execution-modes',
             'security/sandbox-profiles',
             'security/network-isolation',
+            'security/proxies',
             'security/engagement-scope',
             'security/virtual-machine',
             'security/evidence-log',
