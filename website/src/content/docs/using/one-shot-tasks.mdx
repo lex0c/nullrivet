@@ -104,7 +104,7 @@ the provider guarantees, and a request can be counted above its estimate.
 | `1` | The task failed, or could not start: a provider error, an unrecoverable stream error, a sandbox or an MCP server that did not start, piped input that could not be read. Or its output could not be written to stdout. |
 | `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials. |
 | `3` | A limit was reached: steps, time, tokens, output, or a conversation that no longer fits the context window. |
-| `4`, `5` | With `--sandbox workspace --apply`: some changes were not applied, or applying them stopped part-way. |
+| `4`, `5` | With `--sandbox workspace --apply`: some or all of the changes were not applied, or applying them stopped part-way. |
 | `130` | Interrupted. |
 
 `Ctrl+C` aborts the task and exits with 130; a second `Ctrl+C` exits immediately. Each command the

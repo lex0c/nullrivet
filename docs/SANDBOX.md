@@ -450,7 +450,10 @@ each run, and it is a usage error without the `workspace` profile.
   the line and paragraph separators escaped, a C1 control as a code point and a byte that is not
   UTF-8 as `\xNN`, so two names never look the same.
   With `--json`, `changes:preview`, then `changes:discarded`, `changes:applied` or
-  `changes:failed`, carry the same lists with line counts and no file content.
+  `changes:failed`, carry the same lists with line counts and no file content. The `reason` of
+  `changes:discarded` is `not-requested` without `--apply`, `task-not-done` when the task did not
+  end with `done`, and `interrupted` or `output-lost` when an interrupt or a lost stdout came
+  before the application, as described below.
 - **Exit codes.** With `--apply` and a finished task: 0 when everything was applied, 4 when some or
   all of it was not (conflicts found before writing, refusals, or changes that could not be read),
   and 5 when the application stopped part-way. The refusal of the project's own `.git` does not
