@@ -180,7 +180,10 @@ describe.if(cgroupTestsRun)('the proxy as a process of its own', () => {
 
   test('ends with its scope on the end of its input, and tells why when killed', async () => {
     const { proxy, unit } = await start();
-    await proxy.stop();
+    // Stopped once, however many ways of closing ask for it.
+    const stopping = proxy.stop();
+    expect(proxy.stop()).toBe(stopping);
+    await stopping;
     expect(await proxy.ended).toBe('the proxy was stopped');
     expect(pidsOf(unit)).toEqual([]);
     const other = await start();

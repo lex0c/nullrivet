@@ -67,6 +67,7 @@ class ProxyProcess implements RunningProxy {
   readonly ended: Promise<string>;
   readonly port: number;
   private stopping = false;
+  private stopped: Promise<void> | null = null;
   private cgroup: string | null = null;
   private failure: string | null = null;
   private onListening: ((port: number) => void) | null = null;
@@ -171,19 +172,23 @@ class ProxyProcess implements RunningProxy {
     });
   }
 
-  async stop(): Promise<void> {
-    this.stopping = true;
-    // The end of its input closes every connection; a proxy that does not end is killed.
-    this.child.stdin?.end();
-    const timer = setTimeout(() => this.kill(), STOP_GRACE_MS);
-    await this.ended;
-    clearTimeout(timer);
-    try {
-      const path = this.cgroup ?? unitCgroup(this.scope.unit);
-      if (path !== null) await emptied(path, 'the proxy');
-    } finally {
-      this.endpoint.close();
-    }
+  // Once: the session's ways of closing can each stop the proxy, at once when failures meet.
+  stop(): Promise<void> {
+    this.stopped ??= (async () => {
+      this.stopping = true;
+      // The end of its input closes every connection; a proxy that does not end is killed.
+      this.child.stdin?.end();
+      const timer = setTimeout(() => this.kill(), STOP_GRACE_MS);
+      await this.ended;
+      clearTimeout(timer);
+      try {
+        const path = this.cgroup ?? unitCgroup(this.scope.unit);
+        if (path !== null) await emptied(path, 'the proxy');
+      } finally {
+        this.endpoint.close();
+      }
+    })();
+    return this.stopped;
   }
 
   // Ends a proxy that did not start as it must, and rejects with why.

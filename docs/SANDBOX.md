@@ -653,8 +653,9 @@ to, and the window ends. A connection opened earlier must not outlive its author
   not depend on removing conntrack entries.
 - Closing the network waits for nothing: pasta ends at once, which leaves the namespace without a
   way out, and a table of its own goes in that stops everything but the loopback, ahead of the
-  scope's; on the loopback, it refuses the proxy's port, since the proxy reaches the host's
-  network. The proxy is stopped next. No installation of a scope touches that table. An
+  scope's; on the loopback, it refuses the proxy's port in both directions, the connections already
+  open to it included, since the proxy reaches the host's network. The proxy is stopped next, at
+  once, without waiting for that table. No installation of a scope touches that table. An
   installation that fails, or that the kernel does not hold as written, closes the network, and so
   does a pasta that ends by itself.
 

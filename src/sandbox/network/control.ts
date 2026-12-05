@@ -73,6 +73,13 @@ export class NetworkControl {
   private closing: Promise<void> | null = null;
   private released: Promise<void> | null = null;
   private queue: Promise<void> = Promise.resolve();
+  private reportStopped: (reason: string) => void = () => undefined;
+  // Settles with why, once the network closes for a failure: pasta that ended by itself, a scope
+  // that could not be installed, or a close given a reason. Those who hold a way out of their own,
+  // as the proxy, stop on it at once.
+  readonly stopped: Promise<string> = new Promise((resolve) => {
+    this.reportStopped = resolve;
+  });
 
   private constructor(
     private readonly tools: NetworkTools,
@@ -187,6 +194,7 @@ export class NetworkControl {
   close(reason?: string): Promise<void> {
     // A close for a failure is one: the session tells it, as when pasta ends.
     if (reason !== undefined) this.failed ??= reason;
+    if (this.failed !== null) this.reportStopped(this.failed);
     if (this.closing === null) {
       const closedTable = withScripts(
         [closedRuleset(this.base.length === 0, this.proxyPort)],

@@ -363,6 +363,13 @@ export class SecuritySession implements EngagementWindow {
     sandboxLoss.handle = (reason) => this.sandboxLost(reason);
     const lost = backend.failure();
     if (lost !== null) this.sandboxLost(lost);
+    // However the network stops for a failure, as when pasta ends by itself, the operator is told
+    // and the proxy stops with it at once rather than at the next tick: it is a way out of its own,
+    // which the table that closes the network refuses too.
+    void control.stopped.then((reason) => {
+      if (this.closing === null) this.reportNetworkFailure();
+      void this.closeNetwork(reason);
+    });
     // A proxy that ends by itself leaves the names reached through it without a way: the network
     // closes, as when pasta ends, and the watch tells it. Its socket stays held by the host until
     // the proxy is stopped, so no command of the sandbox takes its port meanwhile.
@@ -1124,19 +1131,16 @@ export class SecuritySession implements EngagementWindow {
   private tick(): void {
     if (this.closing !== null) return;
     if (windowState(this.engagement, this.now()) === 'after') this.endOnce();
+    this.reportNetworkFailure();
+  }
+
+  // Tells once that the network stopped for a failure, unless the window ended first.
+  private reportNetworkFailure(): void {
     const failure = this.control.failure();
-    if (failure !== null && !this.reportedFailure && !this.ending.signal.aborted) {
-      this.reportedFailure = true;
-      this.evidence?.networkStopped(failure);
-      this.options.notice(
-        'warning',
-        `the sandbox's network stopped: ${failure}`,
-        'network.stopped',
-      );
-      // However the network stopped, as when pasta ended by itself, the proxy stops with it: it is
-      // a way out of its own.
-      void this.closeNetwork(failure);
-    }
+    if (failure === null || this.reportedFailure || this.ending.signal.aborted) return;
+    this.reportedFailure = true;
+    this.evidence?.networkStopped(failure);
+    this.options.notice('warning', `the sandbox's network stopped: ${failure}`, 'network.stopped');
   }
 
   // The end of the window, once: the network closes for good, the commands running are cancelled
