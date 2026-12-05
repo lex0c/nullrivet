@@ -1,0 +1,31 @@
+name: Fuzzing
+
+# The parsers that read what the sandbox sends, and the host's side of the worker's protocol, given
+# every week far more random inputs than a run of the tests gives them. Each run takes a new seed;
+# a failure names it in the test's name, and NULLRIVET_TEST_FUZZ_SEED replays it.
+on:
+  schedule:
+    - cron: "41 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # Actions are pinned to commits because a tag can be moved to different code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      # The default time of a test is for a run of the tests, not for this one.
+      - run: bun test --timeout 2400000 tests/sandbox/fuzz.test.ts
+        env:
+          NULLRIVET_TEST_FUZZ_CASES: "3000000"
+          NULLRIVET_TEST_FUZZ_SESSIONS: "15000"
