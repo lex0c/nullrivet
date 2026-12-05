@@ -19,14 +19,13 @@ import { confirmScope, emptied, type HelperScope, unitCgroup } from './scoped.ts
 // it the capabilities to configure the network namespace, and stays in the host's network.
 //
 // Nothing is forwarded but what the sandbox opens: no port of the host leads into the namespace,
-// and none of the namespace's to the host, in either protocol (`-t none -u none -T none -U none`),
-// but the proxy's when the scope has names reached through it: one port of the namespace's
-// loopback to the host's, where the proxy listens, which the ruleset holds to 127.0.0.1.
-// The gateway's address is not mapped to the host's loopback (`--no-map-gw`), which would
-// otherwise reach the host's own services, and DHCP is not offered. A pasta that ends leaves the
-// namespace without a way out: it is never started again. pasta ends by itself once the process
-// whose namespace it serves is gone, so a host killed with SIGKILL, whose sandbox ends with it,
-// leaves no pasta behind.
+// and none of the namespace's to the host, in either protocol (`-t none -u none -T none -U none`).
+// The proxy, when the scope has names reached through it, listens on a socket made in the
+// namespace itself. The gateway's address is not mapped to the host's loopback (`--no-map-gw`),
+// which would otherwise reach the host's own services, and DHCP is not offered. A pasta that ends
+// leaves the namespace without a way out: it is never started again. pasta ends by itself once the
+// process whose namespace it serves is gone, so a host killed with SIGKILL, whose sandbox ends with
+// it, leaves no pasta behind.
 
 export interface PastaAddress {
   // The namespace's IPv4 address, prefix and gateway. Without them pasta copies the host's
@@ -154,8 +153,6 @@ export class Pasta {
     address?: PastaAddress,
     scope?: PastaScope,
     signal?: AbortSignal,
-    // The one port of the namespace's loopback forwarded to the host's: the proxy's.
-    forward?: { port: number; to: number },
   ): Promise<Pasta> {
     const { pid } = namespaces;
     if (!holdsNetwork(namespaces)) {
@@ -176,7 +173,7 @@ export class Pasta {
       '-u',
       'none',
       '-T',
-      forward === undefined ? 'none' : `${forward.port}:${forward.to}`,
+      'none',
       '-U',
       'none',
       ...(address === undefined

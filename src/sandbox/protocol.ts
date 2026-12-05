@@ -9,6 +9,8 @@ import type { CapturedOutput, ToolResult } from '../tools/types.ts';
 export const WORKER_ARGUMENT = '--nullrivet-sandbox-worker';
 // Likewise for the proxy of the security profile.
 export const PROXY_ARGUMENT = '--nullrivet-network-proxy';
+// Likewise for the helper that makes the proxy's listening socket in the sandbox's network.
+export const ENDPOINT_ARGUMENT = '--nullrivet-proxy-endpoint';
 
 export const PROTOCOL_VERSION = 3;
 

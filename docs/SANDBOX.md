@@ -665,13 +665,13 @@ does ([MCP.md](MCP.md#sandboxes)).
 In `security`, passt's `pasta` connects the namespace to the host network once the rules are in
 place; without it the profile does not start, since a namespace whose only way out is an HTTP proxy
 cannot carry the tools security work needs that do not speak HTTP. It runs in the namespaces' user
-namespace, with nothing forwarded in either direction or protocol (`-t none -u none -T none -U
-none`) but the proxy's port when the scope has names reached through it, without DHCP, and without
-mapping the gateway's address to the host's loopback (`--no-map-gw`), which would reach the host's
-loopback services. DNS forwarding, guest address mapping, the control socket and DHCPv6 stay off.
-pasta answers neighbour discovery and router solicitations itself and relays ICMP echo, with echo
-sockets of the host that the host's ping group range must allow the user. A pasta that ends leaves
-the namespace without a way out, is not started again, and is reported.
+namespace, with nothing forwarded in either direction or protocol
+(`-t none -u none -T none -U none`), without DHCP, and without mapping the gateway's address to the
+host's loopback (`--no-map-gw`), which would reach the host's loopback services. DNS forwarding,
+guest address mapping, the control socket and DHCPv6 stay off. pasta answers neighbour discovery and
+router solicitations itself and relays ICMP echo, with echo sockets of the host that the host's ping
+group range must allow the user. A pasta that ends leaves the namespace without a way out, is not
+started again, and is reported.
 
 pasta reaches every address of the host but the one it copies into the namespace, the services
 listening there included: through docker0, a VPN or a second address. A scope that authorizes such
@@ -750,28 +750,29 @@ renegotiation of TLS 1.2 sends its ClientHello encrypted, out of the proxy's sig
 a front behind the name from routing a plain request by `Forwarded`, `X-Forwarded-Host` and the
 like, which pass as the client sent them.
 
-**How the sandbox reaches it.** The proxy listens on the host's loopback, on a port the system
-chooses, and pasta forwards port 3128 of the sandbox's loopback to it (`-T 3128:<port>`). pasta
-forwards to the host's loopback at the address the connection was for, so the ruleset holds the
-port: a packet to port 3128 that is IPv6, for another address than 127.0.0.1, or outside the window,
-is refused. The sandbox's HTTP clients find the proxy in `HTTP_PROXY`, `HTTPS_PROXY` and their
-lower-case forms, `http://nullrivet:<credential>@127.0.0.1:3128`; `NO_PROXY` lists the loopback, the
-names reached directly with their addresses, and the networks reached directly, up to 16 KiB, past
-which the session warns of what it leaves out. A name reached directly that a name of the proxy ends
-with, as `acme.example` for `api.acme.example`, is left out of `NO_PROXY`, since clients match it
-against every name that ends with it; its addresses stay, and the session says so. A refresh gives
-the commands started after it a new `NO_PROXY`. The names of the proxy are in neither the ruleset
-nor `/etc/hosts`, so the proxy is their only way.
+**How the sandbox reaches it.** The proxy listens on port 3128 of the sandbox's loopback, on a
+socket the host makes in the sandbox's network namespace before pasta starts: a helper, the same
+program started with `--nullrivet-proxy-endpoint`, enters the namespaces as the ruleset's helpers
+do, makes the socket there and sends it back over a socket pair. The proxy's process, which stays in
+the host's network to reach the targets, listens on a copy of it. No port of the host leads to it,
+and pasta forwards none of the namespace's ports. The ruleset holds the port: a packet to port 3128
+that is IPv6, for another address than 127.0.0.1, or outside the window, is refused. The sandbox's
+HTTP clients find the proxy in `HTTP_PROXY`, `HTTPS_PROXY` and their lower-case forms,
+`http://nullrivet:<credential>@127.0.0.1:3128`; `NO_PROXY` lists the loopback, the names reached
+directly with their addresses, and the networks reached directly, up to 16 KiB, past which the
+session warns of what it leaves out. A name reached directly that a name of the proxy ends with, as
+`acme.example` for `api.acme.example`, is left out of `NO_PROXY`, since clients match it against
+every name that ends with it; its addresses stay, and the session says so. A refresh gives the
+commands started after it a new `NO_PROXY`. The names of the proxy are in neither the ruleset nor
+`/etc/hosts`, so the proxy is their only way.
 
-**Its credential.** Every process of the host reaches the host's loopback, so the proxy takes only
-the credential the sandbox was given: 32 random bytes in hexadecimal, compared in constant time and
-removed before anything is sent on. It reaches the sandbox's commands on the worker's protocol and
-the proxy on its standard input; it is in no command line nullrivet makes, and in no environment
-but the sandbox's commands'. A command that passes it as an argument shows it in its own command
-line, readable by every user of the host where `/proc` is mounted without `hidepid`, who could then
-use the proxy, within the scope, until the session ends. Every user also reaches the proxy's port,
-and its 256 connections count before the credential is checked: a local user who holds them blocks
-the proxy, ten seconds at a time.
+**Its credential.** The proxy takes only the credential the sandbox was given: 32 random bytes in
+hexadecimal, compared in constant time and removed before anything is sent on. It reaches the
+sandbox's commands on the worker's protocol and the proxy on its standard input; it is in no command
+line nullrivet makes, and in no environment but the sandbox's commands'. A command that passes it as
+an argument shows it in its own command line, readable by every user of the host where `/proc` is
+mounted without `hidepid`; the proxy's port is out of their reach, so the credential is a second
+check, for a connection that would reach the port another way.
 
 **Its process.** The proxy handles what the sandbox sends, so it runs apart from the host's process,
 which holds the provider keys: the same program, started with `--nullrivet-network-proxy`, in a
@@ -781,12 +782,12 @@ resolver reads, its own program, `/proc`, `/dev` and an empty `/tmp`; no capabil
 namespace, a session of its own, and the sandbox's seccomp program, which keeps it from the host's
 abstract Unix sockets, though a socket of a pair can still bind a free abstract name. Its scope
 takes `TasksMax=256`, `MemoryMax` of 256 MiB, no swap, `CPUWeight=20` and `CPUQuota=50%`. The host
-makes the proxy's listening socket and holds it for the whole session: owned by the proxy, the port
-would be freed by its end while pasta still forwards there, and any program could take it, with what
-the sandbox sends, the credential included. A proxy that ends by itself closes the network, and the
-session says so. A close, the end of the window and a start given up close the network before they
-stop the proxy. The proxy reports each connection it authorizes and each it refuses, for the
-evidence log.
+makes the proxy's listening socket in the sandbox's network, where the proxy's process cannot, and
+holds it until the proxy is stopped: freed by the proxy's end, the port could be taken by a command
+of the sandbox, which would then receive what the others send, the credential included. A proxy that
+ends by itself closes the network, and the session says so. A close, the end of the window and a
+start given up close the network before they stop the proxy. The proxy reports each connection it
+authorizes and each it refuses, for the evidence log.
 
 **Its window.** The kernel refuses the proxy's port outside the window. The connections the proxy
 opens leave from the host's network, which the ruleset does not see, so the proxy checks the window

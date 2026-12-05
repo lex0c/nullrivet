@@ -135,7 +135,7 @@ For each connection, before any byte of the client's reaches the target:
 
 | Check | How |
 |---|---|
-| The credential | 32 random bytes, given to the sandbox's commands alone. Every process of the host can reach the proxy's port, so a connection without it is refused. |
+| The credential | 32 random bytes, given to the sandbox's commands alone. The proxy's port is in the sandbox's own network, out of reach of the host's processes; a connection without the credential is refused all the same. |
 | The name, over HTTPS | A `CONNECT` request for the name and one of its ports, then a TLS handshake whose server name is the same name: a single name, without Encrypted Client Hello. A tunnel that does not start with TLS is refused. |
 | The name, over HTTP | A request in absolute form, `GET http://name/...`, whose `Host` field is the URL's host and port. A request two parsers could read differently, with two `Host` fields or `Transfer-Encoding` for instance, is refused. |
 | The addresses | The host resolves the name for each connection. Every address of the answer must be public, not denied, and not authorized directly on the port. The proxy connects to the address it checked, never to the name. |
@@ -175,10 +175,10 @@ starts without your environment, and connects to the targets directly.
 
 <Aside type="caution" title="Other users of the host">
   A command that passes the credential as an argument shows it in its command line, which every user
-  of the host can read where `/proc` is mounted without `hidepid`; that user could use the proxy,
-  within the scope, until the session ends. Every user of the host also reaches the proxy's port,
-  and one who holds its 256 connections blocks it. Run engagements on a host whose other users are
-  trusted.
+  of the host can read where `/proc` is mounted without `hidepid`. The proxy listens in the
+  sandbox's own network, so they cannot use the credential to reach it, but the command line itself,
+  with the targets it names, stays readable to them. Run engagements on a host whose other users are
+  trusted, or mount `/proc` with `hidepid=2`.
 </Aside>
 
 ### In the records

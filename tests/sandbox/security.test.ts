@@ -37,9 +37,10 @@ import {
   releaseNamespaces,
   runInNamespaces,
 } from '../../src/sandbox/network/namespace.ts';
-import { ScopeProxy } from '../../src/sandbox/network/proxy.ts';
+import { PROXY_LIMITS, ScopeProxy } from '../../src/sandbox/network/proxy.ts';
 import type { ProxyFactory } from '../../src/sandbox/network/proxy-process.ts';
 import { parseNetwork } from '../../src/sandbox/network/ruleset.ts';
+import { unitCgroup } from '../../src/sandbox/network/scoped.ts';
 import {
   type EvidenceFact,
   type SecurityOptions,
@@ -758,20 +759,26 @@ const recorder = async (): Promise<{ port: number; received: Buffer[] }> => {
 // `dialed` keeps which address and port it was asked for. `die` ends it as a crash would.
 const inProcessProxy = (target: number, answers: Record<string, string[]>) => {
   const dialed: string[] = [];
-  const handles: { die: (reason: string) => Promise<void>; port: string }[] = [];
+  const handles: { die: (reason: string) => Promise<void> }[] = [];
   // Each direct scope the session gave the proxy, as the addresses it authorizes.
   const scopes: string[][] = [];
-  const factory: ProxyFactory = async ({ policy, report }) => {
-    const proxy = await ScopeProxy.listen(policy, {
-      resolve: async (name) => answers[name] ?? [],
-      connect: (address, port) => {
-        dialed.push(`${address} ${port}`);
-        return connect({ host: '127.0.0.1', port: target, allowHalfOpen: true });
+  // It listens on the socket the session made in the sandbox's network, which closing it closes.
+  const factory: ProxyFactory = async ({ policy, report, endpoint }) => {
+    const proxy = await ScopeProxy.listen(
+      policy,
+      {
+        resolve: async (name) => answers[name] ?? [],
+        connect: (address, port) => {
+          dialed.push(`${address} ${port}`);
+          return connect({ host: '127.0.0.1', port: target, allowHalfOpen: true });
+        },
+        now: Date.now,
+        ownAddresses: () => [],
+        report,
       },
-      now: Date.now,
-      ownAddresses: () => [],
-      report,
-    });
+      PROXY_LIMITS,
+      endpoint.fd,
+    );
     let end: (reason: string) => void = () => undefined;
     const ended = new Promise<string>((resolve) => {
       end = resolve;
@@ -780,7 +787,7 @@ const inProcessProxy = (target: number, answers: Record<string, string[]>) => {
       await proxy.close();
       end(reason);
     };
-    handles.push({ die, port: `127.0.0.1:${proxy.port}` });
+    handles.push({ die });
     return {
       port: proxy.port,
       ended,
@@ -1011,27 +1018,18 @@ describe.if(linux && runs)('names reached through the proxy', () => {
     expect(rules).not.toContain('198.51.100.20');
   }, 60_000);
 
-  test('close the network when the proxy ends by itself, whose port another could take', async () => {
+  test('close the network when the proxy ends by itself', async () => {
     const target = await recorder();
     const answers = { 'svc.test': ['198.51.100.20'] };
     const proxy = inProcessProxy(target.port, answers);
-    const { session, notices, run } = await start(
+    const { session, notices } = await start(
       { scope: { allow: [{ host: 'svc.test', ports: [80], via: 'proxy' }] } },
       {
         resolve: async (name) => answers[name as keyof typeof answers] ?? [],
         proxy: proxy.factory,
       },
     );
-    const port = /127\.0\.0\.1:(\d+)/.exec(proxy.handles[0]?.port ?? '')?.[1];
     await proxy.handles[0]?.die('the proxy exited on SIGKILL');
-    // Something else takes the port the proxy left.
-    let taken = 0;
-    const squatter = createServer((socket) => {
-      taken += 1;
-      socket.destroy();
-    });
-    servers.push(squatter);
-    await new Promise<void>((resolve) => squatter.listen(Number(port), '127.0.0.1', resolve));
     await Bun.sleep(1_500);
     expect(notices).toContain(
       "warning: the sandbox's network stopped: the proxy stopped: the proxy exited on SIGKILL",
@@ -1039,8 +1037,6 @@ describe.if(linux && runs)('names reached through the proxy', () => {
     expect(session.scope().at(-1)).toBe(
       "None of it is in force: the sandbox's network stopped: the proxy stopped: the proxy exited on SIGKILL.",
     );
-    await run('bash', { command: 'curl -s -m 3 http://svc.test/; true' });
-    expect(taken).toBe(0);
     await session.close();
 
     const directories = sandboxDirectories().length;
@@ -1078,7 +1074,10 @@ describe.if(linux && runs)('names reached through the proxy', () => {
       notice: () => undefined,
       address: ADDRESS,
       resolve: async (name) => answers[name as keyof typeof answers] ?? [],
-      proxy: () => Promise.reject(new Error('the proxy cannot listen')),
+      proxy: ({ endpoint }) => {
+        endpoint.close();
+        return Promise.reject(new Error('the proxy cannot listen'));
+      },
     });
     expect('error' in failed ? failed.error : 'started').toContain('the proxy cannot listen');
     expect(sandboxDirectories().length).toBe(directories);
@@ -1103,6 +1102,46 @@ describe.if(linux && runs)('the proxy of a security sandbox, as a process of its
     );
     await session.close();
     expect(activeUnits(`nullrivet-proxy-${process.pid}-`)).toEqual([]);
+  }, 60_000);
+
+  test("listens in the sandbox's network alone, out of reach of the host's processes", async () => {
+    const { session } = await start(
+      { scope: { allow: [{ host: 'svc.test', ports: [80], via: 'proxy' }] } },
+      { resolve: async () => ['198.51.100.20'] },
+    );
+    const [unit] = activeUnits(`nullrivet-proxy-${process.pid}-`).map(
+      (line) => line.trim().split(/\s+/)[0] as string,
+    );
+    const cgroup = unitCgroup(unit as string) as string;
+    const pids = readFileSync(`/sys/fs/cgroup${cgroup}/cgroup.procs`, 'utf8')
+      .split('\n')
+      .filter((line) => line !== '');
+    // The sockets the proxy's processes hold, by their inodes.
+    const held = new Set(
+      pids.flatMap((pid) =>
+        readdirSync(`/proc/${pid}/fd`).flatMap((fd) => {
+          const target = readlinkSync(`/proc/${pid}/fd/${fd}`);
+          return /^socket:\[(\d+)\]$/.exec(target)?.slice(1) ?? [];
+        }),
+      ),
+    );
+    // The listening sockets of a process's network namespace: its local address and inode.
+    const listeners = (pid: number) =>
+      ['tcp', 'tcp6'].flatMap((table) =>
+        readFileSync(`/proc/${pid}/net/${table}`, 'utf8')
+          .split('\n')
+          .slice(1)
+          .map((line) => line.trim().split(/\s+/))
+          .filter((fields) => fields[3] === '0A')
+          .map((fields) => ({ local: fields[1], inode: fields[9] as string })),
+      );
+    expect(
+      listeners(session.pid)
+        .filter(({ inode }) => held.has(inode))
+        .map(({ local }) => local),
+    ).toEqual(['0100007F:0C38']);
+    expect(listeners(process.pid).filter(({ inode }) => held.has(inode))).toEqual([]);
+    await session.close();
   }, 60_000);
 });
 

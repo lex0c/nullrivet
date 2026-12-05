@@ -51,7 +51,14 @@ import {
 import { openEvidenceStore } from './evidence-store.ts';
 import { defaultLimits, type LimitedStart, limitedLaunch, prepareLimits } from './limits.ts';
 import { NetworkControl } from './network/control.ts';
-import { GIVEN_UP, type NetworkTools, networkTools, pinNamespaces } from './network/namespace.ts';
+import { namespaceEndpoint } from './network/endpoint.ts';
+import {
+  GIVEN_UP,
+  type NetworkTools,
+  networkTools,
+  pinNamespaces,
+  releaseNamespaces,
+} from './network/namespace.ts';
 import { PASTA_LIMITS, type PastaAddress } from './network/pasta.ts';
 import { PROXY_PORT, PROXY_USER, type ProxyEvent, type ProxyPolicy } from './network/proxy.ts';
 import {
@@ -611,35 +618,41 @@ export class SecuritySession implements EngagementWindow {
           if (started === null) throw new Error("the sandbox's first process cannot be found");
           root.process = { pid: child as number, start: started };
         }
+        // The network's control owns the namespaces once it is prepared; until then, a failure
+        // releases them here.
+        const namespaces = pinNamespaces(launched.pid);
         if (token !== null) {
-          proxy = await startProxy({
-            policy: proxyPolicy(token, resolved.value),
-            report,
-            signal: abandon.signal,
-          });
+          try {
+            // In the sandbox's network, before pasta gives it a way out: no process of the host
+            // reaches the proxy, and nothing of the sandbox runs yet to take its port.
+            const endpoint = await namespaceEndpoint(tools, namespaces, PROXY_PORT, abandon.signal);
+            proxy = await startProxy({
+              policy: proxyPolicy(token, resolved.value),
+              report,
+              endpoint,
+              signal: abandon.signal,
+            });
+          } catch (error) {
+            releaseNamespaces(namespaces);
+            throw error;
+          }
         }
         let proxyEnd: string | null = null;
         void proxy?.ended.then((reason) => {
           proxyEnd = reason;
         });
-        const forward = proxy === null ? {} : { forward: { port: PROXY_PORT, to: proxy.port } };
-        control = await NetworkControl.prepare(
-          tools,
-          pinNamespaces(launched.pid),
-          resolved.value.scope,
-          {
-            ...(options.address === undefined ? {} : { address: options.address }),
-            pasta: {
-              prefix: scope(unit, PASTA_LIMITS),
-              env: limits.env,
-              unit,
-              limits: PASTA_LIMITS,
-            },
-            ...forward,
-            ...(guest === null ? {} : { loopback: 'proxy-only' as const }),
-            signal: abandon.signal,
+        control = await NetworkControl.prepare(tools, namespaces, resolved.value.scope, {
+          ...(options.address === undefined ? {} : { address: options.address }),
+          pasta: {
+            prefix: scope(unit, PASTA_LIMITS),
+            env: limits.env,
+            unit,
+            limits: PASTA_LIMITS,
           },
-        );
+          ...(proxy === null ? {} : { proxyPort: PROXY_PORT }),
+          ...(guest === null ? {} : { loopback: 'proxy-only' as const }),
+          signal: abandon.signal,
+        });
         // Checked again right before the release: the start can take longer than the window, and
         // the proxy can end while the network is prepared.
         const gone = ended();

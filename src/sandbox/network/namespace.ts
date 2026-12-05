@@ -225,13 +225,14 @@ const MAX_OUTPUT_CHARS = 64 * 1024 * 1024;
 
 // Runs a program in the namespaces, with `input` on its stdin, and resolves with its output; rejects
 // with its error output when it fails, does not end within the timeout, or `signal` gives it up, which
-// kills it at once.
+// kills it at once. `passed` are descriptors it takes after the namespaces', from 5 on.
 export const runInNamespaces = (
   tools: NetworkTools,
   namespaces: Namespaces,
   argv: readonly string[],
   input = '',
   signal?: AbortSignal,
+  passed: readonly number[] = [],
 ): Promise<string> =>
   new Promise((resolve, reject) => {
     if (signal?.aborted === true) {
@@ -241,7 +242,7 @@ export const runInNamespaces = (
     const [file, ...args] = [...enterArgs(tools), ...argv];
     // The standard streams are pipes; the descriptors after them make the typings drop that.
     const child = spawn(file as string, args, {
-      stdio: ['pipe', 'pipe', 'pipe', ...enterFds(namespaces)],
+      stdio: ['pipe', 'pipe', 'pipe', ...enterFds(namespaces), ...passed],
       env: HELPER_ENV,
       detached: true,
     }) as ChildProcessWithoutNullStreams;

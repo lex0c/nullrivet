@@ -53,9 +53,9 @@ export interface NetworkOptions {
   address?: PastaAddress;
   // A scope of its own for pasta.
   pasta?: PastaScope;
-  // A port of the namespace's loopback that pasta forwards to a port of the host's, where the
-  // proxy listens.
-  forward?: Forward;
+  // The port of the namespace's loopback the proxy listens on, which the rulesets let through
+  // within the window.
+  proxyPort?: number;
   // Gives up the preparation: its helpers are killed, and what it made undone.
   signal?: AbortSignal;
   // The namespace's only process of the sandbox is a virtual machine's, whose user networking
@@ -64,11 +64,6 @@ export interface NetworkOptions {
 }
 
 const GROUP_RANGE = '/proc/sys/net/ipv4/ping_group_range';
-
-export interface Forward {
-  port: number;
-  to: number;
-}
 
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -103,7 +98,7 @@ export class NetworkControl {
     options: NetworkOptions = {},
   ): Promise<NetworkControl> {
     const { signal } = options;
-    const base = options.loopback === 'proxy-only' ? [loopbackRuleset(options.forward?.port)] : [];
+    const base = options.loopback === 'proxy-only' ? [loopbackRuleset(options.proxyPort)] : [];
     let pasta: Pasta;
     try {
       const [first] = SCOPE_TABLES;
@@ -114,7 +109,7 @@ export class NetworkControl {
           await runInNamespaces(tools, namespaces, [tools.nft, '-f', path], '', signal);
         }
       });
-      await install(tools, namespaces, NOTHING, first, null, options.forward?.port, base, signal);
+      await install(tools, namespaces, NOTHING, first, null, options.proxyPort, base, signal);
       // Every group of the namespace, which maps only the user's: its processes may open ICMP
       // echo sockets. The range is read in the namespace's ids.
       await runInNamespaces(
@@ -124,14 +119,7 @@ export class NetworkControl {
         '',
         signal,
       );
-      pasta = await Pasta.start(
-        tools,
-        namespaces,
-        options.address,
-        options.pasta,
-        signal,
-        options.forward,
-      );
+      pasta = await Pasta.start(tools, namespaces, options.address, options.pasta, signal);
     } catch (error) {
       releaseNamespaces(namespaces);
       throw error;
@@ -141,7 +129,7 @@ export class NetworkControl {
       namespaces,
       pasta,
       SCOPE_TABLES[0],
-      options.forward?.port,
+      options.proxyPort,
       base,
     );
     try {

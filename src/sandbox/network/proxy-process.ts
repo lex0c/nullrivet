@@ -5,7 +5,7 @@ import { proxyBwrapArgs } from '../bwrap.ts';
 import { LineSplitter } from '../lines.ts';
 import { type SyscallArch, seccompProgram } from '../seccomp.ts';
 import { sandboxedProxy } from '../worker-command.ts';
-import { type ProxyEndpoint, proxyEndpoint } from './endpoint.ts';
+import type { ProxyEndpoint } from './endpoint.ts';
 import { GIVEN_UP } from './namespace.ts';
 import type { ProxyEvent, ProxyPolicy } from './proxy.ts';
 import { encodeLine, MAX_PROXY_LINE_BYTES, PROXY_LISTEN_FD, parseProxyLine } from './proxy-wire.ts';
@@ -15,7 +15,7 @@ import { confirmScope, emptied, type HelperScope, unitCgroup } from './scoped.ts
 // The proxy the security session runs, wherever it runs: a process of its own in production, or
 // the same code in the host's process in tests.
 export interface RunningProxy {
-  // Its port on the host's loopback.
+  // Its port, on the loopback of the network namespace its socket was made in.
   readonly port: number;
   // Why it ended; settles only when it does.
   readonly ended: Promise<string>;
@@ -28,6 +28,9 @@ export interface RunningProxy {
 export interface ProxyStart {
   policy: ProxyPolicy;
   report: (event: ProxyEvent) => void;
+  // The socket to listen on, which the factory owns from the call on: the proxy closes it once
+  // stopped, and a factory that rejects has closed it.
+  endpoint: ProxyEndpoint;
   signal?: AbortSignal;
 }
 
@@ -219,8 +222,7 @@ class ProxyProcess implements RunningProxy {
 // the sandbox sends, so it holds nothing the host has, and costs no more than its limits.
 export const proxyProcess =
   (options: ProxyProcessOptions): ProxyFactory =>
-  async ({ policy, report, signal }) => {
-    const endpoint = proxyEndpoint();
+  async ({ policy, report, endpoint, signal }) => {
     const [file, ...args] = [
       ...options.scope.prefix,
       options.clean,
@@ -233,15 +235,22 @@ export const proxyProcess =
     // The standard streams, the seccomp program, and the listening socket where the proxy takes it.
     const stdio: (number | 'pipe')[] = ['pipe', 'pipe', 'pipe', 'pipe'];
     stdio[PROXY_LISTEN_FD] = endpoint.fd;
-    const child = spawn(file as string, args, {
-      stdio,
-      env: options.scope.env,
-      // Out of the terminal's process group: an interrupt there is the host's to handle.
-      detached: true,
-    });
+    const filter = seccompProgram(options.arch);
+    let child: ChildProcess;
+    try {
+      child = spawn(file as string, args, {
+        stdio,
+        env: options.scope.env,
+        // Out of the terminal's process group: an interrupt there is the host's to handle.
+        detached: true,
+      });
+    } catch (error) {
+      endpoint.close();
+      throw error;
+    }
     const program = child.stdio[SECCOMP_FD] as Writable;
     program.on('error', () => undefined);
-    program.end(seccompProgram(options.arch));
+    program.end(filter);
     const proxy = new ProxyProcess(child, options.scope, endpoint, report);
     try {
       await proxy.ready(policy, signal);
