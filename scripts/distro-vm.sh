@@ -6,8 +6,9 @@
 #
 # Of the repository it copies the files git tracks or would track, as the working tree has them:
 # changes not committed are tested, and nothing git ignores leaves the host, such as .env, .claude
-# or node_modules, nor .git. The machine, which reaches the network, installs the dependencies the
-# lockfile pins itself.
+# or node_modules, nor .git. git selects the files and does not look for secrets: a file holding one
+# that git tracks, or a new one it does not ignore, is copied. The machine, which reaches the
+# network, installs the dependencies the lockfile pins itself.
 #
 #   scripts/distro-vm.sh [--kvm] fedora-45|debian-13|debian-12 <directory> <command>
 #
@@ -175,7 +176,9 @@ git -C "$repo" ls-files -z --cached --others --exclude-standard |
     # A tracked file deleted in the working tree is not copied.
     if [[ -e "$repo/$file" || -L "$repo/$file" ]]; then printf '%s\0' "$file"; fi
   done |
-  tar -C "$repo" --null --verbatim-files-from -T - -cf - |
+  # Without recursion: a tracked path that is a directory in the working tree, as a submodule or a
+  # file replaced by one, is copied without what it holds, which git did not list.
+  tar -C "$repo" --no-recursion --null --verbatim-files-from -T - -cf - |
   guest 'tar -C nullrivet -xf -'
 guest 'cd nullrivet && export PATH=$HOME/.bun/bin:$PATH && bun install --frozen-lockfile --production'
 # A new login, which holds the groups cloud-init gave the user. The tests write their files under
