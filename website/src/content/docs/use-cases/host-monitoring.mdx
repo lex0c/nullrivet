@@ -138,8 +138,9 @@ Outside this use case:
   namespace can stop it. `ProtectProc=invisible` in the units of the
   exposed services hides other users' processes from them, except from a process of theirs that
   runs as root or holds `CAP_SYS_PTRACE`. No setting hides the daemon from root, who can also stop
-  it or change what it reads: against root, rely on a check outside the server that expects its
-  signals.
+  it, change what it reads or send its signals itself. A check outside the server notices signals
+  that stop, not signals that root keeps sending: against root, rely on records kept where root
+  on the server cannot write, such as the cloud provider's audit log.
 - **The network.** Cutting the server's outbound traffic needs no root: a cloud identity of the
   server allowed to change firewall rules, which any of its processes can use, or traffic that
   fills its link, is enough. A notification that cannot be sent is given up within about a minute

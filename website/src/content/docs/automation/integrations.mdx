@@ -32,7 +32,7 @@ what it receives, as it does any input, but does not check that the script read 
 
 | Tool | How it reaches nullrivet | Runbook |
 |---|---|---|
-| Wazuh | A shim on the manager reads the alerts of level 7 and above and the agents' disconnections, keeps an hourly history, and writes the alerts to the daemon's socket | [SIEM alert triage](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/siem-alert-triage.md), [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md) |
+| Wazuh | A shim on the manager reads the alerts of level 7 and above and writes them to the daemon's socket. In continuous threat detection, it also sends the agents' disconnections and keeps an hourly history that the tasks search | [SIEM alert triage](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/siem-alert-triage.md), [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md) |
 | Tetragon, Suricata | Through Wazuh: its agent reads their events, and the same shim sends the alerts | [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md) |
 | Cloud audit logs | Google Cloud's through Pub/Sub and AWS CloudTrail through an S3 bucket, into Wazuh; for an investigation, the logs the operator exports with `gcloud` | [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md), [Cloud compromise investigation](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/cloud-compromise-investigation.md) |
 | systemd and its journal | Collectors on the host gather a failed unit's state, logins and `sudo`, changes to a baseline and the host's health, and write them to the daemon's socket | [Failed systemd unit](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/unit-failure-triage.md), [Monitoring a virtual machine](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/vm-monitoring.md), [Infrastructure troubleshooting](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/infrastructure-troubleshooting.md) |
@@ -47,9 +47,15 @@ scripts, the configuration and the review commands in full.
 
 ## Writing a shim
 
-A shim of your own writes the daemon's events: one JSON object per line, with a `source` that a
-rule takes, a `key` that names what repeats, a `severity` when the tool gives one, and the material
-in `data`. `source`, `key` and `severity` are trusted for routing, deduplication and the severity
-floor, so the shim sets them from fields the tool controls, never from text an attacker could have
-written; `data` is given to the task as data. See [Events](/automation/daemon/#events) for the
+A shim of your own writes the daemon's events: one JSON object per line. `source`, which a rule
+takes, and `data`, the material, are required; `key`, which names what repeats, and `severity`,
+when the tool gives one, are optional:
+
+```json
+{"source":"backup","data":"The nightly backup of db01 failed: no space left on device"}
+```
+
+`source`, `key` and `severity` are trusted for routing, deduplication and the severity floor, so
+the shim sets them from fields the tool controls, never from text an attacker could have written;
+`data` is given to the task as data. See [Events](/automation/daemon/#events) for the
 limits and [Canaries](/automation/daemon/#canaries) to check that the shim's path still delivers.

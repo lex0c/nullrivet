@@ -233,9 +233,9 @@ none shows the rest:
 | Signal | Sent by | Shows | Does not show |
 |---|---|---|---|
 | [Host timer](#as-a-systemd-unit) | Root, every 5 minutes | The host is up, reaches the check, and the daemon's unit is active | That the daemon works: a daemon that hangs keeps its unit active |
-| [Heartbeat](#heartbeat) | The daemon, every minute by default | The daemon runs, its inputs are open, its channels deliver and the budget does not hold sessions back | That events still reach it |
+| [Heartbeat](#heartbeat) | The daemon, every minute by default | The daemon runs, no input it reads has closed, no channel failed its last notification, and the budget does not hold sessions back | That events still reach it, or that a channel idle since its last notification still delivers |
 | [Canary](#canaries) | Your timer, through one collector | One event went through that collector's path in time | That every event does: a filter can drop real events and let canaries through |
-| [Periodic rule](#canaries) | A session of the daemon, at the rule's interval | The provider, the key and the sandbox work, and the model answers; a session that fails is notified | How well the model investigates |
+| [Periodic rule](#canaries) | A session of the daemon, at the rule's interval | The provider, the key and the sandbox work, and the model answers; a session that fails is recorded, and notified where a route takes its record | How well the model investigates |
 
 Root on the host can send or withhold each of these signals: none of them shows that the host is
 not compromised.
