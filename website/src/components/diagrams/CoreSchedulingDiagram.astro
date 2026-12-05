@@ -1,0 +1,49 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#cores-arrow)';
+---
+
+<Diagram
+  id="cores"
+  title="Core scheduling in the security sandbox"
+  description="The two threads of a processor core share its caches and buffers. The security sandbox has a core scheduling cookie of its own, which the commands, the worker and, with --vm, QEMU inherit. While one of them runs on a thread of a core, the core's other thread runs another of the sandbox's processes or nothing. The host's processes, which hold no such cookie, the nullrivet process with the provider keys among them, run on another core, never on that one at the same time. The host kernel's own work, its interrupts, its threads and its system calls, can still run on the other thread: core scheduling does not cover it, and only turning SMT off does."
+  width={780}
+  height={300}
+>
+  <rect class="d-zone" x="10" y="10" width="330" height="200" rx="8"></rect>
+  <text class="d-label" x="24" y="32">A core</text>
+  <text class="d-small" x="24" y="50">its two threads share caches and buffers</text>
+
+  <rect class="d-sandbox" x="30" y="70" width="140" height="120" rx="6"></rect>
+  <text x="100" y="102" text-anchor="middle">Sandbox</text>
+  <text class="d-small" x="100" y="126" text-anchor="middle">a cookie of its own</text>
+  <text class="d-small" x="100" y="146" text-anchor="middle">commands, worker,</text>
+  <text class="d-small" x="100" y="164" text-anchor="middle">QEMU with --vm</text>
+
+  <rect class="d-sandbox" x="190" y="70" width="140" height="120" rx="6"></rect>
+  <text x="260" y="102" text-anchor="middle">Other thread</text>
+  <text class="d-small" x="260" y="126" text-anchor="middle">the sandbox's too,</text>
+  <text class="d-small" x="260" y="146" text-anchor="middle">or nothing</text>
+
+  <rect class="d-zone" x="440" y="10" width="330" height="200" rx="8"></rect>
+  <text class="d-label" x="454" y="32">Another core</text>
+  <text class="d-small" x="454" y="50">the host's processes, no such cookie</text>
+
+  <rect class="d-box" x="460" y="70" width="140" height="120" rx="6"></rect>
+  <text x="530" y="102" text-anchor="middle">nullrivet</text>
+  <text class="d-small" x="530" y="126" text-anchor="middle">provider keys</text>
+
+  <rect class="d-box" x="620" y="70" width="140" height="120" rx="6"></rect>
+  <text x="690" y="102" text-anchor="middle">Your processes</text>
+  <text class="d-small" x="690" y="126" text-anchor="middle">editor, shell</text>
+
+  <path class="d-blocked" d="M460 160 H332" marker-end={arrow}></path>
+  <text class="d-small" x="396" y="150" text-anchor="middle">never at once</text>
+
+  <rect class="d-box" x="130" y="234" width="300" height="56" rx="6"></rect>
+  <text x="280" y="256" text-anchor="middle">Host kernel</text>
+  <text class="d-small" x="280" y="277" text-anchor="middle">interrupts, its threads, system calls</text>
+  <path class="d-line" d="M260 234 V192" marker-end={arrow}></path>
+  <text class="d-small" x="270" y="224">not covered: only SMT off</text>
+</Diagram>

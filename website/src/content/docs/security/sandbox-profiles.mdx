@@ -5,6 +5,7 @@ description: "The inspect, workspace and security sandboxes that isolate an AI a
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import CoreSchedulingDiagram from '../../../components/diagrams/CoreSchedulingDiagram.astro';
 import WorkspaceDiagram from '../../../components/diagrams/WorkspaceDiagram.astro';
 
 On Linux, `--sandbox <profile>`, or `NULLRIVET_SANDBOX`, runs the tools in a Bubblewrap sandbox. The
@@ -119,12 +120,31 @@ instead. Without the service manager, as over SSH without lingering, only the nu
 is limited, through `prlimit`, and without `prlimit` nothing is; the session says so. `security`
 does not start without the service manager's limits.
 
-In `security`, the sandbox's processes also get processor cores of their own while they run, where
-the kernel offers core scheduling (Linux 5.14 and later, on processors with SMT): none of your other
-processes, nullrivet's own with your provider keys among them, runs on the other thread of a core
-at the same time, which some processor flaws would let a command read. The kernel's own work on
-that thread is not covered; only turning SMT off covers it. The evidence log records whether the
-sandbox had them.
+## Processor cores
+
+With SMT, the two threads of a processor core share its caches and buffers, and some processor
+flaws, such as MDS and L1TF, let code on one thread read what the other holds. A virtual machine
+does not change that: the guest's processors run on the host's cores.
+
+In `security`, the sandbox gets a core scheduling cookie of its own before it runs anything, where
+the kernel offers core scheduling (Linux 5.14 and later, on processors with SMT). Every process of
+the sandbox inherits it: the worker, the commands and, with `--vm`, QEMU and the guest's
+processors. While one of them runs on a thread, the core's other thread runs another of them or
+nothing: none of your other processes, nullrivet's own with your provider keys among them, shares
+the core with them at the same time. Each session has a cookie of its own.
+
+<CoreSchedulingDiagram />
+
+What it does not cover: the host kernel's own work on the other thread, its interrupts, its threads
+and its system calls; L1TF from a guest; and the short moments while the threads change what they
+run. Only turning SMT off closes these, as far as they pass between threads. When nullrivet itself
+runs in a virtual machine, the cookie separates that machine's virtual processors, not the physical
+cores they run on.
+
+A kernel built without core scheduling, or a processor that runs one thread per core, leaves the
+sandbox without a cookie, and `security` starts all the same. Where the kernel offers it, a sandbox
+that cannot be given its cookie does not start. The evidence log records whether the sandbox had
+one, and why not.
 
 ## Workspace changes
 
@@ -166,4 +186,6 @@ layers.
 ## Where to read more
 
 [SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#profiles) describes each
-mount, the seccomp program, the worker's protocol and the ChangeSet in full.
+mount, the seccomp program, the worker's protocol and the ChangeSet in full, and its
+[Processor cores](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#processor-cores)
+section how the cookie is given and what the kernel's documentation says it leaves open.

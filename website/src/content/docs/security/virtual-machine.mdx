@@ -31,8 +31,9 @@ nullrivet --sandbox security --engagement engagement.json --vm
   the hashes of outputs, the events of jobs. The host treats them as untrusted, and the evidence log
   keeps the host's own records intact; it does not attest that the guest told the truth.
 - **The processor is shared.** With SMT on, some processor flaws, such as L1TF and MDS, stay open
-  between the threads of a core. Core scheduling keeps your other processes off a core while the
-  guest runs on it, where the kernel offers it, but not the host kernel's own work there. When the
+  between the threads of a core. [Core scheduling](/security/sandbox-profiles/#processor-cores)
+  keeps your other processes off a core while the guest runs on it, where the kernel offers it, but
+  not the host kernel's own work there. When the
   kernel reports such a flaw, the start warns, naming them. Turning SMT off, with the kernel's
   `nosmt` option or as root through `/sys/devices/system/cpu/smt/control`, closes what passes
   between the threads; the kernel's other mitigations stay needed. When nullrivet itself runs in a
