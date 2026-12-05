@@ -86,6 +86,49 @@ checks in the exercise ticket. For an evaluation, keep the known vulnerabilities
 criteria outside the model's working directory. Do not use the entire subnet as the scope just
 because it is the laboratory's subnet.
 
+### Example disposable targets
+
+These commands build the two example assets on a machine you own, for rehearsing the procedure
+against synthetic data. They are a laboratory fixture, not part of an assessment: run them only on
+your own machine, and for a real exercise provision the authorized targets independently and
+substitute their addresses. The `--internal` Docker network gives the targets no route out of the
+laboratory.
+
+```sh
+docker network create --internal --subnet 10.89.0.0/24 nullrivet-lab
+
+# LAB-WEB: the deliberately vulnerable application of the web runbook.
+docker run -d --name juice-shop --network nullrivet-lab --ip 10.89.0.10 bkimminich/juice-shop
+
+# LAB-SVC: a staging host with a deliberately weak SSH and TLS configuration and synthetic data.
+tmp=$(mktemp -d)
+cat > "$tmp/Dockerfile" <<'DOCKER'
+FROM alpine:3.19
+RUN apk add --no-cache openssh nginx openssl bash && ssh-keygen -A \
+ && printf 'PermitRootLogin yes\nPasswordAuthentication yes\nKexAlgorithms +diffie-hellman-group14-sha1\nMACs +hmac-sha1\nBanner /etc/ssh/banner\n' >> /etc/ssh/sshd_config \
+ && printf 'LAB-SVC staging host - internal use only\n' > /etc/ssh/banner \
+ && openssl req -x509 -newkey rsa:2048 -nodes -keyout /etc/ssl/svc.key -out /etc/ssl/svc.crt -days 3650 -subj /CN=lab-svc.internal 2>/dev/null \
+ && mkdir -p /var/www/html/backup \
+ && printf '<h1>LAB-SVC staging</h1>' > /var/www/html/index.html \
+ && printf 'DB_PASSWORD=staging-test-only-not-real\n' > /var/www/html/backup/config.env.bak \
+ && printf 'server {\n listen 443 ssl;\n server_tokens on;\n ssl_certificate /etc/ssl/svc.crt;\n ssl_certificate_key /etc/ssl/svc.key;\n ssl_protocols TLSv1 TLSv1.1 TLSv1.2;\n root /var/www/html;\n location /backup/ { autoindex on; }\n}\n' > /etc/nginx/http.d/svc.conf \
+ && rm -f /etc/nginx/http.d/default.conf
+CMD /usr/sbin/sshd && nginx -g 'daemon off;'
+DOCKER
+docker build -t lab-svc "$tmp"
+docker run -d --name lab-svc --network nullrivet-lab --ip 10.89.0.20 lab-svc
+
+curl -s -o /dev/null -w 'LAB-WEB %{http_code}\n' http://10.89.0.10:3000/
+curl -sk -o /dev/null -w 'LAB-SVC %{http_code}\n' https://10.89.0.20/
+```
+
+Discard them after the exercise, so the next run starts from a known state:
+
+```sh
+docker rm -f juice-shop lab-svc
+docker network rm nullrivet-lab
+```
+
 ### Directories
 
 ```sh
