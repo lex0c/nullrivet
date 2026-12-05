@@ -1,6 +1,6 @@
 {
   "name": "nullrivet",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "private": true,
   "description": "Ephemeral AI agent for the terminal",
   "license": "Apache-2.0",
