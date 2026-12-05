@@ -225,6 +225,21 @@ shim's floor, and `severity`, the higher of the two: an event cannot talk the mo
 alert below what the shim said. The `report` is the model's text, not a fact of the runtime. A
 failure to write a record stops the daemon, which does not go on without its records.
 
+## What each check shows
+
+Four signals tell a check outside the host about the daemon. Each shows one part of the path, and
+none shows the rest:
+
+| Signal | Sent by | Shows | Does not show |
+|---|---|---|---|
+| [Host timer](#as-a-systemd-unit) | Root, every 5 minutes | The host is up, reaches the check, and the daemon's unit is active | That the daemon works: a daemon that hangs keeps its unit active |
+| [Heartbeat](#heartbeat) | The daemon, every minute by default | The daemon runs, its inputs are open, its channels deliver and the budget does not hold sessions back | That events still reach it |
+| [Canary](#canaries) | Your timer, through one collector | One event went through that collector's path in time | That every event does: a filter can drop real events and let canaries through |
+| [Periodic rule](#canaries) | A session of the daemon, at the rule's interval | The provider, the key and the sandbox work, and the model answers; a session that fails is notified | How well the model investigates |
+
+Root on the host can send or withhold each of these signals: none of them shows that the host is
+not compromised.
+
 ## Heartbeat
 
 A daemon that hangs, or whose host loses its network, cannot tell you so. With `heartbeat`, the
@@ -323,7 +338,8 @@ fails reaches you as `session.failed` or `sandbox.failed`, before a real alert n
 ```
 
 Give it an empty working directory. With `maxSeverity` `info`, a finding the model records anyway
-stays off your routes whose `minSeverity` is higher.
+stays off your routes whose `minSeverity` is higher. A session that ends shows that the provider,
+the key and the sandbox work and that the model answers, not how well it investigates.
 
 ## Stopping
 

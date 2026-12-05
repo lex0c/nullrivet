@@ -767,8 +767,9 @@ The monitoring runs continuously. It is in place when:
   it takes root, its own user or a process that holds `CAP_KILL` in the daemon's user namespace.
   `ProtectProc=invisible` in the exposed services' units, which
   [Linux host hardening](linux-host-hardening.md) asks for, hides the processes of other users from
-  those of their processes that neither run as root nor hold `CAP_SYS_PTRACE`. Hiding it from root
-  would take changing the kernel, and is not done.
+  those of their processes that neither run as root nor hold `CAP_SYS_PTRACE`. No setting hides it
+  from root, who can also stop it or change what it reads: against root, rely on the check outside
+  the VM that expects its signals.
 - **The network.** Blocking the VM's outbound traffic needs no root on it: the VM's cloud identity,
   whose token any of its processes reads from the metadata service, may be allowed to change the
   provider's firewall rules, and traffic that fills the link has the same effect. The daemon gives
