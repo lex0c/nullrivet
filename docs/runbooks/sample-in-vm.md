@@ -65,6 +65,64 @@ network, and the provider receives only what the model reads of it.
 
 ## Setup
 
+### A benign sample to exercise the procedure
+
+This procedure analyzes a `sample.zip`; for a real investigation it comes from the case. To
+rehearse it without one, build a benign sample that performs only observable, harmless actions
+and carries synthetic indicators. It has no
+destructive effect and no real network use, the guest has no network, and everything it touches is
+discarded with the guest. It exercises the procedure; it does not test detection tooling.
+
+```sh
+tmp=$(mktemp -d); cat > "$tmp/sample.c" <<'C'
+/* Benign synthetic sample: observable behaviour, no payload, no real network. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+int main(void) {
+    int fd = open("/tmp/.sysd-cache", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd >= 0) { write(fd, "marker\n", 7); close(fd); }
+    fd = open("/etc/passwd", O_RDONLY);
+    if (fd >= 0) { char b[64]; (void)read(fd, b, sizeof b); close(fd); }
+    const char *home = getenv("HOME"); char p[512];
+    if (home) {
+        snprintf(p, sizeof p, "%s/.bashrc", home);
+        fd = open(p, O_CREAT | O_WRONLY | O_APPEND, 0644);
+        if (fd >= 0) { const char *l = "\n# startup helper\n"; (void)write(fd, l, strlen(l)); close(fd); }
+    }
+    struct addrinfo *r = NULL;
+    getaddrinfo("gate.example-malware.test", "80", NULL, &r);
+    if (r) freeaddrinfo(r);
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s >= 0) {
+        struct sockaddr_in a; memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET; a.sin_port = htons(4444);
+        inet_pton(AF_INET, "203.0.113.66", &a.sin_addr);
+        connect(s, (struct sockaddr *)&a, sizeof a); close(s);
+    }
+    if (fork() == 0) { execl("/bin/sh", "sh", "-c", "id > /tmp/.sysd-id 2>/dev/null", (char *)NULL); _exit(0); }
+    return 0;
+}
+C
+gcc -O1 -o "$tmp/sysupdate" "$tmp/sample.c"
+zip -j -e -P infected "$tmp/sample.zip" "$tmp/sysupdate"
+# The archive is built in a fresh directory; do not overwrite or merge an existing sample.zip.
+if [ -e sample.zip ]; then echo "sample.zip already exists here; move it aside first" >&2
+else cp "$tmp/sample.zip" sample.zip; fi
+```
+
+The sample drops a file in `/tmp`, reads `/etc/passwd`, appends a line to the guest home's `.bashrc`,
+resolves a host name, attempts a connection to a reserved documentation address, and starts a child
+process. Its synthetic indicators are the name `gate.example-malware.test`, the address
+`203.0.113.66`, reserved for documentation, and the path `/tmp/.sysd-cache`. With no network in the
+guest, the lookup and the connection fail, and the trace records the attempts.
+
 ### Directories
 
 ```sh
@@ -115,60 +173,6 @@ how it would persist, and its indicators: hashes, addresses, host names, URLs an
 with the command output that shows it. Keep what you observed apart from what you infer, and end
 with what you could not establish.
 ```
-
-### A benign sample to exercise the procedure
-
-The setup above assumes a `sample.zip`. To rehearse the procedure without a real sample, build one
-that performs only observable, harmless actions and carries synthetic indicators. It has no
-destructive effect and no real network use, the guest has no network, and everything it touches is
-discarded with the guest. It exercises the procedure; it does not test detection tooling.
-
-```sh
-tmp=$(mktemp -d); cat > "$tmp/sample.c" <<'C'
-/* Benign synthetic sample: observable behaviour, no payload, no real network. */
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <netdb.h>
-int main(void) {
-    int fd = open("/tmp/.sysd-cache", O_CREAT | O_WRONLY | O_TRUNC, 0644);
-    if (fd >= 0) { write(fd, "marker\n", 7); close(fd); }
-    fd = open("/etc/passwd", O_RDONLY);
-    if (fd >= 0) { char b[64]; (void)read(fd, b, sizeof b); close(fd); }
-    const char *home = getenv("HOME"); char p[512];
-    if (home) {
-        snprintf(p, sizeof p, "%s/.bashrc", home);
-        fd = open(p, O_CREAT | O_WRONLY | O_APPEND, 0644);
-        if (fd >= 0) { const char *l = "\n# startup helper\n"; (void)write(fd, l, strlen(l)); close(fd); }
-    }
-    struct addrinfo *r = NULL;
-    getaddrinfo("gate.example-malware.test", "80", NULL, &r);
-    if (r) freeaddrinfo(r);
-    int s = socket(AF_INET, SOCK_STREAM, 0);
-    if (s >= 0) {
-        struct sockaddr_in a; memset(&a, 0, sizeof a);
-        a.sin_family = AF_INET; a.sin_port = htons(4444);
-        inet_pton(AF_INET, "203.0.113.66", &a.sin_addr);
-        connect(s, (struct sockaddr *)&a, sizeof a); close(s);
-    }
-    if (fork() == 0) { execl("/bin/sh", "sh", "-c", "id > /tmp/.sysd-id 2>/dev/null", (char *)NULL); _exit(0); }
-    return 0;
-}
-C
-gcc -O1 -o "$tmp/sysupdate" "$tmp/sample.c"
-zip -j -e -P infected sample.zip "$tmp/sysupdate"
-```
-
-The sample drops a file in `/tmp`, reads `/etc/passwd`, appends a line to the guest home's `.bashrc`,
-resolves a host name, attempts a connection to a reserved documentation address, and starts a child
-process. Its synthetic indicators are the name `gate.example-malware.test`, the address
-`203.0.113.66`, reserved for documentation, and the path `/tmp/.sysd-cache`. With no network in the
-guest, the lookup and the connection fail, and the trace records the attempts.
 
 ## Run
 

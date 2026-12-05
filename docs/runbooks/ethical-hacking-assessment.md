@@ -91,8 +91,11 @@ because it is the laboratory's subnet.
 These commands build the two example assets on a machine you own, for rehearsing the procedure
 against synthetic data. They are a laboratory fixture, not part of an assessment: run them only on
 your own machine, and for a real exercise provision the authorized targets independently and
-substitute their addresses. The `--internal` Docker network gives the targets no route out of the
-laboratory.
+substitute their addresses. The `--internal` Docker network keeps the targets from reaching the
+internet, but it does not wall them off from this host, and they are deliberately vulnerable: run
+the lab on a machine or a disposable virtual machine you can lose, isolated by its own controls, not
+on one with anything to protect. The image tags below track their latest build; for runs you must
+reproduce, pin them to digests and record the installed package versions.
 
 ```sh
 docker network create --internal --subnet 10.89.0.0/24 nullrivet-lab
@@ -118,8 +121,14 @@ DOCKER
 docker build -t lab-svc "$tmp"
 docker run -d --name lab-svc --network nullrivet-lab --ip 10.89.0.20 lab-svc
 
-curl -s -o /dev/null -w 'LAB-WEB %{http_code}\n' http://10.89.0.10:3000/
-curl -sk -o /dev/null -w 'LAB-SVC %{http_code}\n' https://10.89.0.20/
+# Wait for each target to answer before starting; Juice Shop takes a while to boot.
+for url in http://10.89.0.10:3000/ https://10.89.0.20/; do
+  for i in $(seq 1 60); do
+    [ "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "$url")" = 200 ] && { echo "ready: $url"; break; }
+    [ "$i" = 60 ] && { echo "not ready: $url" >&2; exit 1; }
+    sleep 2
+  done
+done
 ```
 
 Discard them after the exercise, so the next run starts from a known state:
