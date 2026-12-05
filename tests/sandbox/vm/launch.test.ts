@@ -15,7 +15,9 @@ import {
   firmwareOf,
   guestHost,
   guestResources,
+  hostProcessor,
   linkedSlirp,
+  processorWarning,
 } from '../../../src/sandbox/vm/launch.ts';
 
 const MiB = 1024 * 1024;
@@ -36,6 +38,68 @@ describe("the guest's resources", () => {
       error:
         "the sandbox's memory, 2729 MiB, holds less than QEMU's 512 MiB, the 1962 MiB of the sandbox's /tmp, home and project's writes, and the guest's 256 MiB",
     });
+  });
+});
+
+describe("the host's processor", () => {
+  // A copy of the kernel's sysfs for processors, of the files given.
+  const sysfs = (files: Record<string, string>): string => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-cpu-')));
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(join(dir, path, '..'), { recursive: true });
+      writeFileSync(join(dir, path), content);
+    }
+    return dir;
+  };
+  const L1TF = 'Mitigation: PTE Inversion; VMX: conditional cache flushes, SMT vulnerable';
+
+  test('is read as its kernel reports it, and warned of by the flaws open between the threads of a core', () => {
+    const dir = sysfs({
+      'smt/control': 'on\n',
+      'vulnerabilities/mds': 'Mitigation: Clear CPU buffers; SMT vulnerable\n',
+      'vulnerabilities/l1tf': `${L1TF}\n`,
+      'vulnerabilities/meltdown': 'Mitigation: PTI\n',
+    });
+    try {
+      const processor = hostProcessor(dir);
+      expect(processor).toEqual({
+        smt: 'on',
+        vulnerabilities: {
+          l1tf: L1TF,
+          mds: 'Mitigation: Clear CPU buffers; SMT vulnerable',
+          meltdown: 'Mitigation: PTI',
+        },
+      });
+      expect(processorWarning(processor)).toBe(
+        "the host's processor runs two threads per core, and its kernel reports l1tf, mds open between them: the guest's code may read what another process holds on the same core; turning SMT off closes them, by the kernel's nosmt option or by writing off to /sys/devices/system/cpu/smt/control",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('is warned of for nothing with SMT off, and recorded as unknown where its kernel gives nothing', () => {
+    const off = sysfs({
+      'smt/control': 'off\n',
+      'vulnerabilities/mds': 'Mitigation: Clear CPU buffers; SMT disabled\n',
+      'vulnerabilities/l1tf': 'Mitigation: PTE Inversion; VMX: cache flushes, SMT disabled\n',
+      // A host the kernel cannot see past, as when it is itself a virtual machine.
+      'vulnerabilities/mmio_stale_data': 'Mitigation: Clear CPU buffers; SMT Host state unknown\n',
+      'vulnerabilities/sealed': 'Not affected\n',
+    });
+    try {
+      chmodSync(join(off, 'vulnerabilities/sealed'), 0o000);
+      const processor = hostProcessor(off);
+      expect(processor.smt).toBe('off');
+      // Root reads a file whatever its mode.
+      if (process.getuid?.() !== 0) expect(processor.vulnerabilities?.sealed).toBeNull();
+      expect(processorWarning(processor)).toBeNull();
+      const none = hostProcessor(join(off, 'none'));
+      expect(none).toEqual({ smt: null, vulnerabilities: null });
+      expect(processorWarning(none)).toBeNull();
+    } finally {
+      rmSync(off, { recursive: true, force: true });
+    }
   });
 });
 

@@ -29,6 +29,10 @@ nullrivet --sandbox security --engagement engagement.json --vm
 - **The guest reports on itself.** A compromised guest controls what its worker reports: results,
   the hashes of outputs, the events of jobs. The host treats them as untrusted, and the evidence log
   keeps the host's own records intact; it does not attest that the guest told the truth.
+- **The processor is shared.** With SMT on, some processor flaws, such as L1TF and MDS, stay open
+  between the two threads of a core: the guest's code may read what another process on the same
+  core holds. When the kernel reports one, the start warns, naming them; turning SMT off, with the
+  kernel's `nosmt` option or as root through `/sys/devices/system/cpu/smt/control`, closes them.
 
 ## The guest
 

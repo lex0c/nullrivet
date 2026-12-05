@@ -1028,6 +1028,14 @@ as they are, and the guest's kernel stands between the commands and the host's.
   events of jobs, the paths of parts. The host treats them as untrusted, as it does the worker's.
   The evidence log keeps the host's records and copies intact; it does not attest that the guest
   reported the truth.
+- The guest's code runs on the host's processor. With SMT on, the two threads of a core share its
+  caches and buffers, and some of the processor's flaws, such as L1TF and MDS, stay open between
+  them whatever the kernel mitigates: code on one thread may read what the other holds. The kernel
+  marks each of them `SMT vulnerable` in `/sys/devices/system/cpu/vulnerabilities`; when any is,
+  the start warns, naming them. It does not refuse: turning SMT off takes root, with the kernel's
+  `nosmt` option or `off` written to `/sys/devices/system/cpu/smt/control`, and costs the host half
+  its threads. A flaw the kernel does not mark so, or one whose state on the host it cannot see, as
+  when the host is itself a virtual machine (`SMT Host state unknown`), is not warned of.
 
 ### The guest
 
@@ -1156,8 +1164,9 @@ the BIOS and the option ROM that boots the kernel, each with the path and SHA-25
 directory's copy, or why it was not identified (in none of them, unreadable, or a listing that
 failed); the kernel's path, release and SHA-256 and whether it is the distribution's or the
 operator's, and its command line; the modules and the initramfs by their SHA-256; the machine, the
-guest's memory, processors and networks; and the flaws the operator said fixed. The start does not
-refuse a firmware file it cannot identify, which QEMU may still find.
+guest's memory, processors and networks; the host processor's SMT control and the state the kernel
+gives each of its flaws, `null` where it cannot be read; and the flaws the operator said fixed. The
+start does not refuse a firmware file it cannot identify, which QEMU may still find.
 
 ### The review of advisories
 

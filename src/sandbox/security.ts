@@ -72,7 +72,7 @@ import { describeHidden, type HiddenPaths, projectSecrets } from './project-secr
 import type { JobMessage } from './protocol.ts';
 import { hostSecrets } from './redaction.ts';
 import { ADVISORIES } from './vm/advisories.ts';
-import { type GuestLaunch, guestHost, guestLaunch } from './vm/launch.ts';
+import { type GuestLaunch, guestHost, guestLaunch, processorWarning } from './vm/launch.ts';
 import { type GuestNetwork, guestOverlap } from './vm/qemu.ts';
 import { type Launched, WorkerBackend } from './worker-backend.ts';
 import { sandboxedWorker } from './worker-command.ts';
@@ -572,6 +572,8 @@ export class SecuritySession implements EngagementWindow {
           `the operator says ${release} holds the fix of ${id}, which its release does not show`,
         );
       }
+      const shared = processorWarning(guestFor.processor);
+      if (shared !== null) guestWarnings.push(shared);
       for (const network of made.shadowed) {
         guestWarnings.push(
           `the scope's ${network.address}/${network.prefix} holds the virtual machine's own network, ${network.family === 4 ? made.network.network : made.network.network6}, whose addresses the guest cannot reach`,

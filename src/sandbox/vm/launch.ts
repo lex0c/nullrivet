@@ -1,7 +1,16 @@
 import { dlopen, FFIType } from 'bun:ffi';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { availableParallelism, release, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { errorMessage } from '../../errors.ts';
@@ -87,7 +96,60 @@ export interface GuestHost {
   fixedByOperator: string[];
   kernel: GuestKernel;
   modules: GuestModule[];
+  processor: HostProcessor;
 }
+
+// The host's processor, as its kernel reports it in sysfs.
+export interface HostProcessor {
+  // smt/control: on, off, forceoff, notsupported or notimplemented; null when it cannot be read.
+  smt: string | null;
+  // Each of the processor's flaws, by its file in vulnerabilities/, with the state the kernel
+  // gives it, null when it cannot be read; null when the directory cannot be listed.
+  vulnerabilities: Record<string, string | null> | null;
+}
+
+const CPU_DIR = '/sys/devices/system/cpu';
+
+// A file of sysfs, or null: a kernel too old for it, or one that refuses it, is recorded as unknown.
+// Its size is a page whatever it holds, so it is read to its end; it holds no more than a page.
+const sysfsValue = (path: string): string | null => {
+  try {
+    return readFileSync(path, 'utf8').trim();
+  } catch {
+    return null;
+  }
+};
+
+export const hostProcessor = (dir = CPU_DIR): HostProcessor => {
+  const smt = sysfsValue(join(dir, 'smt', 'control'));
+  let names: string[];
+  try {
+    names = readdirSync(join(dir, 'vulnerabilities')).sort();
+  } catch {
+    // A kernel before 4.15 has no such directory: its flaws are recorded as unknown.
+    return { smt, vulnerabilities: null };
+  }
+  return {
+    smt,
+    vulnerabilities: Object.fromEntries(
+      names.map((name) => [name, sysfsValue(join(dir, 'vulnerabilities', name))]),
+    ),
+  };
+};
+
+// The flaws whose mitigation, the kernel reports, leaves the two threads of a core open to each
+// other while SMT is on: code on one may read what the other holds.
+const sharedCoreFlaws = (processor: HostProcessor): string[] =>
+  Object.entries(processor.vulnerabilities ?? {})
+    .filter(([, state]) => state?.includes('SMT vulnerable') === true)
+    .map(([name]) => name);
+
+// Not a refusal: turning SMT off takes root, and costs the host half its threads.
+export const processorWarning = (processor: HostProcessor): string | null => {
+  const flaws = sharedCoreFlaws(processor);
+  if (flaws.length === 0) return null;
+  return `the host's processor runs two threads per core, and its kernel reports ${flaws.join(', ')} open between them: the guest's code may read what another process holds on the same core; turning SMT off closes them, by the kernel's nosmt option or by writing off to ${CPU_DIR}/smt/control`;
+};
 
 // A file's SHA-256, of one the start read whole.
 const identified = (path: string): Identified => ({
@@ -267,6 +329,7 @@ export const guestHost = (options: {
     ],
     kernel,
     modules,
+    processor: hostProcessor(),
   };
 };
 
@@ -392,6 +455,7 @@ export const guestLaunch = (
       firmware: host.firmware,
       ...(host.fixedByOperator.length === 0 ? {} : { qemuFixedByOperator: host.fixedByOperator }),
       machine: MACHINE,
+      processor: host.processor,
       kernelSource: host.kernel.source,
       kernel: { path: host.kernel.path, release: host.kernel.release, sha256: host.kernel.sha256 },
       modules: host.modules.map(({ name, sha256 }) => ({ name, sha256 })),

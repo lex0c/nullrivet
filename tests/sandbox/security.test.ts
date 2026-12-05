@@ -49,6 +49,7 @@ import {
   verifyLauncher,
 } from '../../src/sandbox/security.ts';
 import { ADVISORIES } from '../../src/sandbox/vm/advisories.ts';
+import { hostProcessor, processorWarning } from '../../src/sandbox/vm/launch.ts';
 import { type GuestNetwork, guestNetwork, MACHINE } from '../../src/sandbox/vm/qemu.ts';
 import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
@@ -1792,8 +1793,15 @@ describe.if(linux && runs && vmTestsRun)(
         kernelSource: 'distribution',
         kernel: { release: release() },
         machine: MACHINE,
+        processor: hostProcessor(),
         network: { ipv4: '192.0.0.16/29', ipv6: '100::/64' },
       });
+      // Warned of on a host with SMT on whose kernel reports a flaw open between the threads of a
+      // core, and not otherwise.
+      const shared = processorWarning(hostProcessor());
+      expect(session.warnings.filter((warning) => warning.includes('threads per core'))).toEqual(
+        shared === null ? [] : [shared],
+      );
       const finished = entries.find((entry) => entry.type === 'tool.finished') as {
         outputs: Record<string, unknown>[];
       };
