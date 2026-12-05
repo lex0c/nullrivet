@@ -68,7 +68,7 @@ import {
   type RunningProxy,
 } from './network/proxy-process.ts';
 import type { Scope } from './network/ruleset.ts';
-import { describeHidden, projectSecrets } from './project-secrets.ts';
+import { describeHidden, type HiddenPaths, projectSecrets } from './project-secrets.ts';
 import type { JobMessage } from './protocol.ts';
 import { hostSecrets } from './redaction.ts';
 import { ADVISORIES } from './vm/advisories.ts';
@@ -339,8 +339,8 @@ export class SecuritySession implements EngagementWindow {
     sandboxLoss: { handle: (reason: string) => void },
     // The networks of the guest, when the commands run in a virtual machine.
     private readonly guestNetwork: GuestNetwork | null,
-    // The files of the project hidden for holding credentials, relative to it.
-    private readonly hidden: readonly string[],
+    // What of the project is hidden from the tools, relative to it.
+    private readonly hidden: HiddenPaths,
   ) {
     // The commands running end with the window, or with the evidence log once it cannot be written.
     this.ended = AbortSignal.any([this.ending.signal, this.unrecorded.signal]);
@@ -528,12 +528,15 @@ export class SecuritySession implements EngagementWindow {
       return undo(`the directory of the project's writes cannot be made: ${errorMessage(error)}`);
     }
     const hiddenFile = join(directory.path, 'hidden');
-    if (secrets.hidden.length > 0) {
+    const hiddenDirectory = join(directory.path, 'covered');
+    const hides = secrets.hidden.length + secrets.covered.length > 0;
+    if (hides) {
       try {
         writeFileSync(hiddenFile, '', { mode: 0o444, flag: 'wx' });
+        mkdirSync(hiddenDirectory, { mode: 0o555 });
       } catch (error) {
         return undo(
-          `the file that covers the project's credentials cannot be written: ${errorMessage(error)}`,
+          `what covers the project's hidden files cannot be made: ${errorMessage(error)}`,
         );
       }
     }
@@ -699,14 +702,16 @@ export class SecuritySession implements EngagementWindow {
             hostsDirectory: etc,
             writes: { directory: writes, bytes: projectWritesBytes(limits.memoryBytes) },
             ...(evidence === null ? {} : { hashOutputs: true }),
-            ...(secrets.hidden.length === 0
-              ? {}
-              : {
+            ...(hides
+              ? {
                   hidden: {
                     file: hiddenFile,
-                    paths: secrets.hidden.map((path) => join(options.launch.root, path)),
+                    files: secrets.hidden.map((path) => join(options.launch.root, path)),
+                    directory: hiddenDirectory,
+                    directories: secrets.covered.map((path) => join(options.launch.root, path)),
                   },
-                }),
+                }
+              : {}),
             ...(guest === null
               ? {}
               : { vm: { command: guest.command, binds: guest.binds, devices: guest.devices } }),
@@ -746,13 +751,13 @@ export class SecuritySession implements EngagementWindow {
       jobFacts,
       sandboxLoss,
       guest?.network ?? null,
-      secrets.hidden,
+      { hidden: secrets.hidden, covered: secrets.covered },
     );
   }
 
   // The scope as lines of facts, for the operator and the system prompts, and what is in force of
-  // it: nothing, once the window ended or the network stopped. Then the files hidden from the
-  // tools, which stay hidden either way.
+  // it: nothing, once the window ended or the network stopped. Then what is hidden from the tools,
+  // which stays hidden either way.
   scope(): string[] {
     const failure = this.control.failure();
     const stopped = this.ending.signal.aborted

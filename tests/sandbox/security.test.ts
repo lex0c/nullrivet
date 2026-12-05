@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -315,6 +316,50 @@ describe.if(linux && runs)('a sandbox of the security profile', () => {
       expect(await run('read_file', { path: join(project, '.env') })).not.toContain('secret');
       expect(session.scope()).toContain(HIDDEN_LINE);
     });
+  }, 60_000);
+
+  test('hides what the user cannot read too, which the sandbox could make readable', async () => {
+    // Each is the user's: inside the sandbox, chmod would give the tools what the host refuses.
+    const sealed = join(project, 'sealed');
+    const blind = join(project, 'blind');
+    const key = join(project, 'deploy.pem');
+    try {
+      for (const directory of [sealed, blind]) {
+        mkdirSync(directory);
+        writeFileSync(join(directory, '.env'), 'TOKEN=secret\n');
+        writeFileSync(join(directory, 'notes.txt'), 'secret notes\n');
+      }
+      writeFileSync(key, CREDENTIALS['keys/id_ed25519'] as string, { mode: 0o000 });
+      chmodSync(sealed, 0o300);
+      chmodSync(blind, 0o600);
+      const { session, run } = await start({ scope: { allow: [] } });
+      const seen = await run('bash', {
+        command: [
+          'chmod 600 deploy.pem',
+          'chmod 700 sealed blind',
+          'cat deploy.pem sealed/.env blind/.env sealed/notes.txt blind/notes.txt',
+          'echo "entries $(ls -A sealed blind | grep -cv -e ":$" -e "^$")"',
+          'true',
+        ].join('; '),
+      });
+      expect(seen).not.toContain('secret');
+      expect(seen).toContain("chmod: changing permissions of 'deploy.pem': Read-only file system");
+      expect(seen).toContain("chmod: changing permissions of 'sealed': Read-only file system");
+      expect(seen).toContain("chmod: changing permissions of 'blind': Read-only file system");
+      expect(seen).toContain('entries 0\n');
+      expect(session.scope()).toContain(
+        'Hidden from the tools, since they hold credentials of the project, each an empty read-only file in the sandbox: "deploy.pem".',
+      );
+      expect(session.scope()).toContain(
+        'Hidden from the tools, since the user lacks the permission to list or search them, each an empty read-only directory in the sandbox: "blind", "sealed".',
+      );
+    } finally {
+      for (const directory of [sealed, blind]) {
+        if (existsSync(directory)) chmodSync(directory, 0o700);
+        rmSync(directory, { recursive: true, force: true });
+      }
+      rmSync(key, { force: true });
+    }
   }, 60_000);
 
   test('cannot widen, turn off or go around its network from inside', async () => {
@@ -1427,19 +1472,30 @@ describe.if(linux && runs && vmTestsRun)(
     }, 60_000);
 
     test("hides the project's credentials from the guest too", async () => {
-      await withCredentials(async () => {
-        const { session, run } = await inVm({
-          scope: { allow: [] },
-          project: { reveal: ['.env.lab'] },
+      const sealed = join(project, 'sealed');
+      try {
+        mkdirSync(sealed);
+        writeFileSync(join(sealed, '.env'), 'TOKEN=secret\n');
+        chmodSync(sealed, 0o300);
+        await withCredentials(async () => {
+          const { session, run } = await inVm({
+            scope: { allow: [] },
+            project: { reveal: ['.env.lab'] },
+          });
+          const seen = await run('bash', {
+            command:
+              'echo x > .env 2>/dev/null; echo "env $(wc -c < .env) key $(wc -c < keys/id_ed25519)"; cat .env.lab; chmod 700 sealed; echo "sealed [$(ls -A sealed)]"; cat sealed/.env',
+          });
+          expect(seen).toContain('env 0 key 0\nLAB=1');
+          expect(seen).toContain("chmod: changing permissions of 'sealed': Read-only file system");
+          expect(seen).toContain('sealed []');
+          expect(seen).not.toContain('secret');
+          expect(session.scope()).toContain(HIDDEN_LINE);
         });
-        const seen = await run('bash', {
-          command:
-            'echo x > .env 2>/dev/null; echo "env $(wc -c < .env) key $(wc -c < keys/id_ed25519)"; cat .env.lab',
-        });
-        expect(seen).toContain('env 0 key 0\nLAB=1');
-        expect(seen).not.toContain('secret');
-        expect(session.scope()).toContain(HIDDEN_LINE);
-      });
+      } finally {
+        chmodSync(sealed, 0o700);
+        rmSync(sealed, { recursive: true, force: true });
+      }
     }, 60_000);
 
     test("reaches the scope through the guest's network, and nothing of the namespace's loopback", async () => {

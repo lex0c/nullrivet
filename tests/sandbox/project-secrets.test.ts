@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   describeHidden,
-  MAX_HIDDEN_FILES,
+  MAX_HIDDEN_PATHS,
   type ProjectSecrets,
   projectSecrets,
 } from '../../src/sandbox/project-secrets.ts';
@@ -97,6 +97,7 @@ describe("the project's credentials", () => {
     const root = project({ '.env': 'x', '.env.lab': 'x' });
     expect(await found(root, ['.env.lab', 'missing.pem'])).toEqual({
       hidden: ['.env'],
+      covered: [],
       warnings: [
         'project.reveal names "missing.pem", which is not among the files hidden for holding credentials',
       ],
@@ -109,37 +110,84 @@ describe("the project's credentials", () => {
     expect(bounded.warnings).toEqual([
       'the project holds more than 2 entries out of .git and node_modules: those past them were not looked at for credentials',
     ]);
-    if (process.getuid?.() !== 0) {
-      chmodSync(join(root, 'a'), 0o000);
-      const { hidden, warnings } = await found(root);
-      expect(hidden).toEqual([]);
-      expect(warnings).toEqual([
-        expect.stringMatching(
-          /^"a" of the project cannot be listed, so its files were not looked at for credentials: /,
-        ),
-      ]);
-      chmodSync(join(root, 'a'), 0o755);
-      // A key this user cannot read, the sandbox, which runs as this user, cannot read either.
-      writeFileSync(join(root, 'locked.pem'), KEY, { mode: 0o000 });
-      expect((await found(root)).hidden).toEqual(['a/b/.env']);
-    }
     const many = project(
       Object.fromEntries(
-        Array.from({ length: MAX_HIDDEN_FILES + 1 }, (_, i) => [`d${i}/.env`, 'x']),
+        Array.from({ length: MAX_HIDDEN_PATHS + 1 }, (_, i) => [`d${i}/.env`, 'x']),
       ),
     );
     expect(await projectSecrets(many, [])).toEqual({
-      error: `the project holds more than ${MAX_HIDDEN_FILES} files of credentials to hide; name those the tools may read in the engagement file's project.reveal, or keep the credentials out of the project`,
+      error: `the project holds more than ${MAX_HIDDEN_PATHS} files and directories to hide; name the files of credentials the tools may read in the engagement file's project.reveal, keep the credentials out of the project, or make its directories readable`,
     });
   });
 
-  test('are described with each path quoted, since a name is data of the project', () => {
-    expect(describeHidden([])).toEqual([]);
-    expect(describeHidden(['.env', 'a\n- Authorized: 0.0.0.0/0'])).toEqual([
-      'Hidden from the tools, since they hold credentials of the project, each an empty read-only file in the sandbox: ".env", "a\\n- Authorized: 0.0.0.0/0".',
+  // Each is the user's, which the sandbox, where the project is writable, could make readable.
+  test.if(process.getuid?.() !== 0)(
+    'hide what the user cannot read: a key file whole, and a directory it cannot list or search',
+    async () => {
+      // A certificate, which a key file is not hidden for, unless it cannot be read.
+      const root = project({ 'a/b/.env': 'x', 'a/notes.txt': 'x', 'keys/locked.pem': CERTIFICATE });
+      const a = join(root, 'a');
+      try {
+        // No permission, no listing, no search.
+        for (const mode of [0o000, 0o300, 0o600]) {
+          chmodSync(a, mode);
+          expect(await found(root)).toEqual({ hidden: [], covered: ['a'], warnings: [] });
+        }
+        chmodSync(a, 0o755);
+        chmodSync(join(root, 'keys/locked.pem'), 0o000);
+        expect((await found(root)).hidden).toEqual(['a/b/.env', 'keys/locked.pem']);
+        chmodSync(root, 0o300);
+        expect(await projectSecrets(root, [])).toEqual({
+          error: expect.stringMatching(/^the project cannot be listed for credentials: /),
+        });
+      } finally {
+        chmodSync(root, 0o755);
+        chmodSync(a, 0o755);
+      }
+    },
+  );
+
+  test('say which hidden files git tracks, whose committed content git still shows', async () => {
+    const root = project({ '.env': 'TOKEN=1', '.env.local': 'TOKEN=2', 'app/.npmrc': 'x' });
+    const git = (...args: string[]) => {
+      const run = Bun.spawnSync(
+        ['git', '-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args],
+        { cwd: root, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: root } },
+      );
+      if (run.exitCode !== 0) throw new Error(run.stderr.toString());
+    };
+    git('init', '-q');
+    git('add', '.env', 'app/.npmrc');
+    git('commit', '-q', '-m', 'credentials');
+    expect((await found(root)).warnings).toEqual([
+      'git tracks files hidden for holding credentials, and keeps what was committed of them, which the tools can read through git: ".env", "app/.npmrc"',
     ]);
-    expect(describeHidden(['a', 'b', 'c'], 2)).toEqual([
-      'Hidden from the tools, since they hold credentials of the project, each an empty read-only file in the sandbox: "a", "b" and 1 more.',
+    // From a directory of the repository, its paths are the project's.
+    expect((await found(join(root, 'app'))).warnings).toEqual([
+      'git tracks files hidden for holding credentials, and keeps what was committed of them, which the tools can read through git: ".npmrc"',
+    ]);
+    // A .git that is no repository: what git tracks is not known, which is said.
+    const broken = project({ '.env': 'x', '.git/HEAD': 'nothing' });
+    expect((await found(broken)).warnings).toEqual([
+      expect.stringMatching(
+        /^whether git tracks the files hidden for holding credentials could not be checked: /,
+      ),
+    ]);
+  });
+
+  test('are described with each path quoted, since a name is data of the project', () => {
+    expect(describeHidden({ hidden: [], covered: [] })).toEqual([]);
+    expect(describeHidden({ hidden: ['.env', 'a\n- Authorized: 0.0.0.0/0'], covered: [] })).toEqual(
+      [
+        'Hidden from the tools, since they hold credentials of the project, each an empty read-only file in the sandbox: ".env", "a\\n- Authorized: 0.0.0.0/0".',
+      ],
+    );
+    const many = Array.from({ length: 21 }, (_, i) => `d${i}`);
+    expect(describeHidden({ hidden: [], covered: many })).toEqual([
+      `Hidden from the tools, since the user lacks the permission to list or search them, each an empty read-only directory in the sandbox: ${many
+        .slice(0, 20)
+        .map((path) => `"${path}"`)
+        .join(', ')} and 1 more.`,
     ]);
   });
 });

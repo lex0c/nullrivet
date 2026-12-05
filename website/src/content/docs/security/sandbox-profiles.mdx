@@ -54,16 +54,24 @@ are:
 - `.netrc`, `.npmrc`, `.pypirc` and `.git-credentials`;
 - `.aws/credentials` and `.docker/config.json`;
 - files named `*.pem`, `*.key`, `id_rsa`, `id_dsa`, `id_ecdsa` or `id_ed25519` that hold a private
-  key; a certificate alone stays visible.
+  key, or that you cannot read; a certificate alone stays visible.
 
 In the sandbox, each of them is an empty, read-only file: reading it gives nothing, and changing,
-removing or renaming it fails. The guest of `--vm` sees the same. The session lists the hidden files
-at the start, and `/scope` shows them again; the model is told which they are.
+removing or renaming it fails. A directory you cannot list or open is an empty, read-only directory
+too: your files are writable in the sandbox, so taking away your own read permission would not keep
+the tools from restoring it. The guest of `--vm` sees the same. The session lists what it hid at the
+start, and `/scope` shows it again; the model is told what it is.
 
 When the work needs one of them, such as the credentials of a test account, name it in the
 engagement file's [`project.reveal`](/security/engagement-scope/#fields). The search does not look
 inside `.git` or `node_modules`, does not follow links, and stops after 200,000 entries, which the
 start says; a file added during the session is not hidden.
+
+<Aside type="caution" title="git's history is not hidden">
+  What you committed of a hidden file stays readable through git, as `git show HEAD:.env` does, and
+  so does a token in a remote's URL. The start names the hidden files git tracks. Keep credentials
+  out of the repository, and out of the project when you can.
+</Aside>
 
 The project is the nearest directory above the working directory that holds a `.git`, or the
 working directory itself. It is refused when it is `/`, your home directory or a directory above it,

@@ -1,29 +1,37 @@
 import {
+  accessSync,
   closeSync,
   constants,
   type Dirent,
+  existsSync,
   fstatSync,
   lstatSync,
   openSync,
   readSync,
 } from 'node:fs';
 import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { errorMessage } from '../errors.ts';
+import { configArgs, GIT_TIMEOUT_MS, gitEnv, HARDENING_CONFIG } from '../tools/git.ts';
+import { runProcess } from '../tools/process.ts';
 
 // Files of the project that hold credentials, which the security profile hides from its tools. That
 // profile joins the project to content of the targets, which may be written to steer the model, and
 // to a network that reaches them: a credential the tools can read can be sent to a target in
 // scope. They are found by name and, for private keys, by content; a credential in a file of any
-// other name stays visible.
+// other name stays visible. The project is writable in the sandbox, which runs as this user: a file
+// or directory of the user's that this process may not read, the sandbox could make readable, so
+// permissions hide nothing on their own.
 
 // Directories not looked into: git's own store, which git inside the sandbox needs whole, and
 // dependencies, which make most of a tree's entries.
 const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules']);
 // Bounds the walk of a huge tree: past it, the files left are not looked at, and the start says so.
 export const MAX_PROJECT_ENTRIES = 200_000;
-// Each one is a mount of the sandbox: past this many, the start is refused.
-export const MAX_HIDDEN_FILES = 1000;
+// Each file or directory hidden is a mount of the sandbox: past this many, the start is refused.
+export const MAX_HIDDEN_PATHS = 1000;
+// How many paths a line of facts or a warning names.
+const SHOWN_PATHS = 20;
 // How much of a file named as a key is read for one.
 const KEY_SCAN_BYTES = 1024 * 1024;
 
@@ -38,9 +46,16 @@ const IN_DIRECTORY = new Map([
 const KEY_FILE = /\.(?:pem|key)$|^id_(?:rsa|dsa|ecdsa|ed25519)$/;
 const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/;
 
-export interface ProjectSecrets {
-  // Relative to the project, with '/' between their parts, sorted.
-  hidden: string[];
+// Relative to the project, with '/' between their parts, sorted.
+export interface HiddenPaths {
+  // Files that hold credentials, each covered by an empty file.
+  hidden: readonly string[];
+  // Directories this user cannot list or search, whose files were not looked at: each covered
+  // whole by an empty directory.
+  covered: readonly string[];
+}
+
+export interface ProjectSecrets extends HiddenPaths {
   warnings: string[];
 }
 
@@ -49,16 +64,18 @@ const byName = (name: string, parent: string): boolean =>
   (name.startsWith('.env.') && !ENV_EXAMPLES.has(name)) ||
   IN_DIRECTORY.get(name) === parent;
 
-// Whether the start of the file at `path` holds a private key in PEM form. The sandbox runs as
-// this user, so a file this process may not open, it may not open either; one that fails otherwise
-// is taken to hold a key, since what it holds is not known.
-const UNREACHABLE = new Set(['EACCES', 'EPERM', 'ENOENT', 'ELOOP']);
+const codeOf = (error: unknown): string => (error as NodeJS.ErrnoException).code ?? '';
+
+// Whether the start of the file at `path` holds a private key in PEM form. One that cannot be read,
+// for its permissions or otherwise, is taken to hold one, since what it holds is not known; one
+// gone, or replaced by a link, holds none.
+const GONE_FILE = new Set(['ENOENT', 'ELOOP']);
 const holdsPrivateKey = (path: string, buffer: Buffer): boolean => {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   } catch (error) {
-    return !UNREACHABLE.has((error as NodeJS.ErrnoException).code ?? '');
+    return !GONE_FILE.has(codeOf(error));
   }
   try {
     if (!fstatSync(fd).isFile()) return false;
@@ -76,8 +93,7 @@ const holdsPrivateKey = (path: string, buffer: Buffer): boolean => {
   }
 };
 
-// Whether the regular file at `path` can be looked up by this user, and so by the sandbox, which
-// runs as this user: a hidden file is mounted over at its path.
+// Whether the regular file at `path` is still there, to be mounted over at its path.
 const reachable = (path: string): boolean => {
   try {
     return lstatSync(path).isFile();
@@ -104,14 +120,77 @@ const kindOf = (entry: Dirent, path: string): 'directory' | 'file' | 'other' => 
   return info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other';
 };
 
-// The files of the project at `root` to hide, those `reveal` names left out. Links are not
-// followed: a link shows what its target is, hidden when the target is.
+// Whether this user can list and search the directory at `path`: 'open'; 'closed' when it cannot;
+// 'gone' when it is no longer a directory there.
+const GONE_DIRECTORY = new Set(['ENOENT', 'ENOTDIR']);
+const accessOf = (path: string): 'open' | 'closed' | 'gone' => {
+  try {
+    accessSync(path, constants.R_OK | constants.X_OK);
+    return 'open';
+  } catch (error) {
+    return GONE_DIRECTORY.has(codeOf(error)) ? 'gone' : 'closed';
+  }
+};
+
+const quoted = (paths: readonly string[]): string => {
+  const listed = paths.slice(0, SHOWN_PATHS).map((path) => JSON.stringify(path));
+  const more = paths.length > SHOWN_PATHS ? ` and ${paths.length - SHOWN_PATHS} more` : '';
+  return `${listed.join(', ')}${more}`;
+};
+
+// Whether `root` lies in a git repository: git looks for .git in it and in each directory above.
+const inRepository = (root: string): boolean => {
+  for (let directory = root; ; directory = dirname(directory)) {
+    if (existsSync(join(directory, '.git'))) return true;
+    if (dirname(directory) === directory) return false;
+  }
+};
+
+// A warning when git tracks any of the `hidden` files of the project at `root`: git keeps what was
+// committed of them, which the tools can read through it, since .git stays whole. git runs with
+// the configuration that keeps the repository from making it run programs.
+const trackedWarning = async (root: string, hidden: readonly string[]): Promise<string[]> => {
+  if (hidden.length === 0 || !inRepository(root)) return [];
+  const subject = 'the files hidden for holding credentials';
+  try {
+    const run = await runProcess({
+      file: 'git',
+      args: [
+        '--no-pager',
+        '--literal-pathspecs',
+        ...configArgs(HARDENING_CONFIG),
+        'ls-files',
+        '-z',
+        '--',
+        ...hidden,
+      ],
+      cwd: root,
+      env: gitEnv(),
+      timeoutMs: GIT_TIMEOUT_MS,
+    });
+    if (run.termination !== 'exited' || run.exitCode !== 0) {
+      const why = run.stderr.trim().split('\n')[0]?.slice(0, 500) || `git ${run.termination}`;
+      return [`whether git tracks ${subject} could not be checked: ${why}`];
+    }
+    const tracked = [...new Set(run.stdout.split('\0').filter((path) => path !== ''))].sort();
+    if (tracked.length === 0) return [];
+    return [
+      `git tracks files hidden for holding credentials, and keeps what was committed of them, which the tools can read through git: ${quoted(tracked)}`,
+    ];
+  } catch (error) {
+    return [`whether git tracks ${subject} could not be checked: ${errorMessage(error)}`];
+  }
+};
+
+// The files of the project at `root` to hide, those `reveal` names left out, and the directories to
+// cover. Links are not followed: a link shows what its target is, hidden when the target is.
 export const projectSecrets = async (
   root: string,
   reveal: readonly string[],
   maxEntries = MAX_PROJECT_ENTRIES,
 ): Promise<ProjectSecrets | { error: string }> => {
   const found = new Set<string>();
+  const covered = new Set<string>();
   const warnings: string[] = [];
   const buffer = Buffer.alloc(KEY_SCAN_BYTES);
   const pending = [''];
@@ -122,9 +201,10 @@ export const projectSecrets = async (
     try {
       listed = await readdir(join(root, directory), { withFileTypes: true });
     } catch (error) {
-      warnings.push(
-        `${JSON.stringify(directory === '' ? '.' : directory)} of the project cannot be listed, so its files were not looked at for credentials: ${errorMessage(error)}`,
-      );
+      if (directory === '') {
+        return { error: `the project cannot be listed for credentials: ${errorMessage(error)}` };
+      }
+      if (!GONE_DIRECTORY.has(codeOf(error))) covered.add(directory);
       continue;
     }
     const parent = directory.slice(directory.lastIndexOf('/') + 1);
@@ -142,11 +222,14 @@ export const projectSecrets = async (
       try {
         kind = kindOf(entry, absolute);
       } catch {
-        // Gone since the listing, or in a directory this user cannot search, as the sandbox cannot.
+        // Gone since the listing.
         continue;
       }
       if (kind === 'directory') {
-        if (!SKIPPED_DIRECTORIES.has(entry.name)) pending.push(path);
+        if (SKIPPED_DIRECTORIES.has(entry.name)) continue;
+        const access = accessOf(absolute);
+        if (access === 'open') pending.push(path);
+        else if (access === 'closed') covered.add(path);
       } else if (
         kind === 'file' &&
         (byName(entry.name, parent) ||
@@ -166,21 +249,26 @@ export const projectSecrets = async (
   }
   const revealed = new Set(reveal);
   const hidden = [...found].filter((path) => !revealed.has(path)).sort();
-  if (hidden.length > MAX_HIDDEN_FILES) {
+  if (hidden.length + covered.size > MAX_HIDDEN_PATHS) {
     return {
-      error: `the project holds more than ${MAX_HIDDEN_FILES} files of credentials to hide; name those the tools may read in the engagement file's project.reveal, or keep the credentials out of the project`,
+      error: `the project holds more than ${MAX_HIDDEN_PATHS} files and directories to hide; name the files of credentials the tools may read in the engagement file's project.reveal, keep the credentials out of the project, or make its directories readable`,
     };
   }
-  return { hidden, warnings };
+  warnings.push(...(await trackedWarning(root, hidden)));
+  return { hidden, covered: [...covered].sort(), warnings };
 };
 
-// The hidden files as a line of facts, for the operator and the model: each path quoted, since a
-// file's name is data of the project.
-export const describeHidden = (hidden: readonly string[], shown = 20): string[] => {
-  if (hidden.length === 0) return [];
-  const listed = hidden.slice(0, shown).map((path) => JSON.stringify(path));
-  const more = hidden.length > shown ? ` and ${hidden.length - shown} more` : '';
-  return [
-    `Hidden from the tools, since they hold credentials of the project, each an empty read-only file in the sandbox: ${listed.join(', ')}${more}.`,
-  ];
-};
+// The hidden files and directories as lines of facts, for the operator and the model: each path
+// quoted, since a file's name is data of the project.
+export const describeHidden = ({ hidden, covered }: HiddenPaths): string[] => [
+  ...(hidden.length === 0
+    ? []
+    : [
+        `Hidden from the tools, since they hold credentials of the project, each an empty read-only file in the sandbox: ${quoted(hidden)}.`,
+      ]),
+  ...(covered.length === 0
+    ? []
+    : [
+        `Hidden from the tools, since the user lacks the permission to list or search them, each an empty read-only directory in the sandbox: ${quoted(covered)}.`,
+      ]),
+];

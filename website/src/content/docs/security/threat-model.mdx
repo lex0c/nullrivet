@@ -105,7 +105,7 @@ model, decides what they reach.
 | A hostile artifact | A sample writes to `~/.bashrc` or starts a daemon | An isolated file system and process namespace, discarded at the end |
 | Leftover processes | A command leaves a process that ignores `SIGTERM` | The process namespace ends with the sandbox |
 | Secrets in the environment | A provider key reaches a command | An environment built from nothing |
-| Credentials in the project | A target's page asks for the project's `.env` | In `security`, the files of credentials nullrivet recognizes are hidden; other files, and the project in `inspect` and `workspace`, stay visible |
+| Credentials in the project | A target's page asks for the project's `.env` | In `security`, the files of credentials nullrivet recognizes are hidden; other files, what git holds of them, and the project in `inspect` and `workspace`, stay visible |
 | A misbehaving worker | A command makes the worker send forged messages | The host validates every message and stops the sandbox on a violation |
 | A kernel exploit | A sample attacks the kernel | `--vm`, with the `security` profile on x86-64 hosts with KVM, which gives the commands a kernel of their own |
 

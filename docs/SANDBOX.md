@@ -35,7 +35,7 @@ tool does so, and the operator sets them on the command line or in the session.
 | Hostile artifact | A sample or tool writes to `~/.bashrc` or starts a daemon | Isolated filesystem and PID namespace, discarded at the end |
 | Leftover processes | A command leaves a process that ignores SIGTERM | The PID namespace ends with the sandbox |
 | Secret exposure through the environment | Provider keys reach a command | Worker environment built from nothing; the host process keeps the keys |
-| Credentials in the project | A target's page asks for the project's `.env` to be sent to a form in scope | In `security`, the files of credentials it recognizes are hidden, empty and read-only; a credential in a file of another name stays visible, and so does the project whole in `inspect` and `workspace`, which have no network |
+| Credentials in the project | A target's page asks for the project's `.env` to be sent to a form in scope | In `security`, the files of credentials it recognizes are hidden, empty and read-only; a credential in a file of another name, or committed to git, stays visible, and so does the project whole in `inspect` and `workspace`, which have no network |
 | A worker driven to misbehave | A command makes the worker send forged or oversized messages, or leave a link to a host file where the host reads | The host validates every message and stops the sandbox on a violation; files the worker wrote are opened without following links |
 | Kernel escape | A sample exploits the kernel | The virtual machine (`--vm`), whose guest has a kernel of its own |
 
@@ -345,8 +345,8 @@ recognizes:
   and `.env.template`; `.netrc`, `.npmrc`, `.pypirc` and `.git-credentials`; `credentials` in a
   directory `.aws`, and `config.json` in a directory `.docker`.
 - By content: a file named `*.pem`, `*.key` or `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` whose
-  first MiB holds a private key in PEM form (`-----BEGIN ... PRIVATE KEY-----`). A certificate
-  without its key stays visible.
+  first MiB holds a private key in PEM form (`-----BEGIN ... PRIVATE KEY-----`), or that cannot be
+  read, since what it holds is not known. A certificate without its key stays visible.
 
 Each one is covered by an empty file of the sandbox's directory, bound read-only at its path after
 the overlay is mounted: reading it gives nothing, writing it fails with `EROFS`, and removing or
@@ -354,12 +354,20 @@ renaming it with `EBUSY`. The guest of `--vm` sees the same through its exports.
 at the start, and in the system prompt with the scope, each path quoted as JSON, since a name is
 data of the project.
 
+Permissions hide nothing on their own: the project is writable in the sandbox, which runs as this
+user, so a file or directory of the user's that the host cannot read, the sandbox can `chmod` and
+read. A directory this user cannot both list and search is covered whole by an empty directory,
+bound read-only the same way, and named with the files; `chmod` on it fails with `EROFS`. A project
+that cannot be listed stops the start.
+
 The walk takes regular files only and does not follow links: a link shows what its target shows,
-hidden when the target is. It does not enter `.git`, which git in the sandbox needs whole, so a
-token in the URL of a remote stays readable, nor `node_modules`. Past 200,000 entries it stops, and
-a directory it cannot list is skipped: the start says so in both cases. A file this user cannot
-reach is skipped too, since the sandbox, which runs as the same user, cannot reach it either. More
-than 1,000 files to hide stop the start. A file created during the session is not hidden.
+hidden when the target is. It does not enter `.git`, which git in the sandbox needs whole, nor
+`node_modules`. git's store is not hidden: what was committed of a hidden file, and a token in the
+URL of a remote, stay readable through git. When git tracks a hidden file, the start names it; git
+runs for that with the configuration that keeps the repository from making it run programs, and a
+check that fails is told. Past 200,000 entries the walk stops, which the start says. More than
+1,000 files and directories to hide stop the start. A file created during the session is not
+hidden.
 
 `project.reveal` in the engagement file names the files the tools may read all the same, such as the
 credentials of a test account the work needs; a path it names that is not hidden is told at the
