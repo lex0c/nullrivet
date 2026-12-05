@@ -71,6 +71,12 @@ of its own.
 - A test is not weakened or removed to make a change pass.
 - The whole suite takes several minutes. While working, run the test files of the areas you
   changed; CI runs every test on Linux, on x86-64 and arm64, and on macOS.
+- The sandbox's fuzzing tests, `tests/sandbox/fuzz.test.ts`, take a new seed on each run and name
+  it in the test's name. `NULLRIVET_TEST_FUZZ_SEED` replays one; `NULLRIVET_TEST_FUZZ_CASES` sets
+  how many inputs the parsers are given, and `NULLRIVET_TEST_FUZZ_SESSIONS` how many hostile
+  workers the host's side of the worker's protocol meets. A weekly workflow runs them with many
+  more of both. The MCP client's, `tests/mcp/fuzz.test.ts`, keep a fixed seed, which `FUZZ_SEED`
+  changes.
 - A change to the prompts, the tools' descriptions or the agent loop is also measured with the
   evaluations in [docs/EVALS.md](docs/EVALS.md), which run against real models and are not part of
   CI.

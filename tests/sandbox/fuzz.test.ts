@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { BackendLostError } from '../../src/agent/tool-broker.ts';
 import { stableStringify } from '../../src/providers/canonical-json.ts';
 import { EvidenceLog, sha256 } from '../../src/sandbox/evidence.ts';
 import { companionOf, verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
@@ -23,7 +24,12 @@ import {
 } from '../../src/sandbox/network/http-request.ts';
 import { encodeLine, parseProxyLine } from '../../src/sandbox/network/proxy-wire.ts';
 import { encodeMessage, parseWorkerMessage } from '../../src/sandbox/protocol.ts';
+import { WorkerBackend } from '../../src/sandbox/worker-backend.ts';
+import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
+import type { Tool } from '../../src/tools/types.ts';
 import { captureClientHello } from '../helpers/client-hello.ts';
+import { type Generator, generator, mutate } from '../helpers/fuzz.ts';
+import { ACTIONS, type Action, contentFor, type Step } from '../helpers/hostile-plan.ts';
 
 // Random inputs for the parsers that read what the sandbox sends, or what may have been altered
 // since it was written: each is given valid inputs changed at random, and must never throw, must
@@ -33,91 +39,8 @@ import { captureClientHello } from '../helpers/client-hello.ts';
 
 const SEED = Number(process.env.NULLRIVET_TEST_FUZZ_SEED ?? Math.floor(Math.random() * 2 ** 31));
 const CASES = Number(process.env.NULLRIVET_TEST_FUZZ_CASES ?? 3_000);
-
-// A generator of its own, so that a seed gives the same inputs everywhere.
-const generator = (seed: number) => {
-  let state = seed >>> 0;
-  const random = (): number => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
-  };
-  const below = (n: number): number => Math.floor(random() * n);
-  const pick = <T>(items: readonly T[]): T => items[below(items.length)] as T;
-  return { random, below, pick };
-};
-
-// Text a mutation may insert: what parsers have been known to mistake.
-const TOKENS = [
-  '"__proto__"',
-  '"constructor"',
-  '"prototype"',
-  '{}',
-  '[]',
-  'null',
-  'true',
-  '-0',
-  '1e309',
-  '9007199254740993',
-  '"\\ud800"',
-  '"\\u0000"',
-  '\r\n',
-  '\n',
-  '\r',
-  '\0',
-  ' ',
-  ':',
-  ',',
-  '"',
-  '\\',
-  '..',
-  '/',
-  '%00',
-  'Content-Length: 0',
-  'Transfer-Encoding: chunked',
-];
-
-// `bytes` with one to four random edits.
-const mutate = (bytes: Uint8Array, g: ReturnType<typeof generator>): Uint8Array => {
-  let out = Buffer.from(bytes);
-  for (let edits = 1 + g.below(4); edits > 0; edits -= 1) {
-    const at = g.below(out.length + 1);
-    switch (g.below(7)) {
-      case 0:
-        if (at < out.length) out[at] = (out[at] as number) ^ (1 << g.below(8));
-        break;
-      case 1:
-        if (at < out.length) out[at] = g.below(256);
-        break;
-      case 2:
-        out = Buffer.concat([
-          out.subarray(0, at),
-          out.subarray(Math.min(out.length, at + 1 + g.below(8))),
-        ]);
-        break;
-      case 3:
-        out = Buffer.concat([out.subarray(0, at), Buffer.from(g.pick(TOKENS)), out.subarray(at)]);
-        break;
-      case 4: {
-        const end = Math.min(out.length, at + 1 + g.below(16));
-        out = Buffer.concat([out.subarray(0, end), out.subarray(at, end), out.subarray(end)]);
-        break;
-      }
-      case 5:
-        out = out.subarray(0, at);
-        break;
-      default:
-        out = Buffer.concat([
-          out.subarray(0, at),
-          Buffer.from(Array.from({ length: 1 + g.below(4) }, () => g.below(256))),
-          out.subarray(at),
-        ]);
-    }
-  }
-  return new Uint8Array(out);
-};
+// Each session starts a worker of its own: fewer than the parsers' cases fit the same time.
+const SESSIONS = Number(process.env.NULLRIVET_TEST_FUZZ_SESSIONS ?? 40);
 
 describe("the worker's messages, as the host reads them", () => {
   const JOB = '0123456789abcdef-1';
@@ -501,3 +424,163 @@ describe('an evidence log changed after it was written', () => {
     expect(seen.has('corrupted') && seen.has('incomplete')).toBe(true);
   });
 });
+
+// The host's side of the protocol, against a worker that answers the calls under way as a random
+// plan says: in any order, in one write or in pieces, or with a message the host must refuse. The
+// host must give each call its own answer, or the loss with the reason of the first message it
+// refused, keep that reason, and refuse every call after it.
+describe.if(process.platform === 'linux')(
+  "the host's side of the worker's protocol, against a worker that answers as it likes",
+  () => {
+    const HOSTILE_WORKER = join(import.meta.dir, 'hostile-worker.ts');
+    const READ_FILE = BUILTIN_TOOLS.find((tool) => tool.name === 'read_file') as Tool;
+    const FAULTS = ACTIONS.filter((action) => action !== 'reply' && action !== 'pieces');
+    // The reason the host gives for each message it must refuse. A worker that exits is seen to
+    // end or to close its descriptor first, whichever the host reads first.
+    const REFUSED: Partial<Record<Action, RegExp>> = {
+      'unknown-id': /^the worker sent a result for an unknown call id /,
+      duplicate: /^the worker sent a result for an unknown call id /,
+      malformed: /^the worker broke the protocol: a line that is not a JSON object$/,
+      'ready-again': /^the worker sent worker\.ready twice$/,
+      'jobs-stopped': /^the worker sent jobs\.stopped without being asked$/,
+      'job-started': /^the worker sent job\.started, but it runs no background jobs$/,
+      error: /^the worker reported: failed$/,
+      exit: /^the worker (exited with code 7|closed its protocol descriptor)$/,
+      close: /^the worker closed its protocol descriptor$/,
+    };
+
+    const planOf = (g: Generator): Step[] =>
+      Array.from({ length: 1 + g.below(6) }, () => {
+        const calls = 1 + g.below(3);
+        const order = Array.from({ length: calls }, (_, place) => place);
+        for (let place = calls - 1; place > 0; place -= 1) {
+          const other = g.below(place + 1);
+          [order[place], order[other]] = [order[other] as number, order[place] as number];
+        }
+        const actions = Array.from({ length: calls }, (): Action => {
+          const roll = g.random();
+          if (roll < 0.6) return 'reply';
+          if (roll < 0.8) return 'pieces';
+          if (roll < 0.88) return 'mutated';
+          return g.pick(FAULTS);
+        });
+        return { calls, order, actions, seed: g.below(2 ** 31) };
+      });
+
+    // What the plan says of each call, by step and place: its own answer, the loss with a reason,
+    // or, once a mutated line was sent, which the host may take or refuse, nothing.
+    type Outcome = { kind: 'answer' } | { kind: 'lost'; reason: RegExp } | { kind: 'unknown' };
+    const outcomesOf = (plan: Step[]): Outcome[][] => {
+      let lost: RegExp | null = null;
+      let unknown = false;
+      return plan.map((step) => {
+        const outcomes: Outcome[] = [];
+        for (const place of step.order) {
+          const action = step.actions[place] as Action;
+          if (unknown) outcomes[place] = { kind: 'unknown' };
+          else if (lost !== null) outcomes[place] = { kind: 'lost', reason: lost };
+          else if (action === 'mutated') {
+            unknown = true;
+            outcomes[place] = { kind: 'unknown' };
+          } else if (action === 'reply' || action === 'pieces') {
+            outcomes[place] = { kind: 'answer' };
+          } else {
+            lost = REFUSED[action] as RegExp;
+            // A second answer is refused once the first has been taken.
+            outcomes[place] =
+              action === 'duplicate' ? { kind: 'answer' } : { kind: 'lost', reason: lost };
+          }
+        }
+        return outcomes;
+      });
+    };
+
+    // A call that never settles fails the session with its plan, not the test at its time limit.
+    const STEP_MS = 10_000;
+    const within = <T>(ms: number, promise: Promise<T>): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`a call did not settle within ${ms} ms`)), ms);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    };
+
+    const session = async (index: number, plan: Step[]): Promise<void> => {
+      const backend = await WorkerBackend.start({
+        launch: {
+          command: [process.execPath, '--no-env-file', '--config=/dev/null', HOSTILE_WORKER],
+          env: {
+            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            HOME: tmpdir(),
+            HOSTILE_PLAN: JSON.stringify(plan),
+          },
+        },
+        tools: ['read_file'],
+      });
+      try {
+        const outcomes = outcomesOf(plan);
+        let kept: string | null = null;
+        for (const [at, step] of plan.entries()) {
+          const paths = Array.from(
+            { length: step.calls },
+            (_, place) => `/s${index}/${at}/${place}`,
+          );
+          // Every call of a step is under way before the worker answers any of them.
+          const settled = await within(
+            STEP_MS,
+            Promise.all(
+              paths.map((path) =>
+                backend
+                  .execute(READ_FILE, { path }, { cwd: '/', signal: new AbortController().signal })
+                  .then(
+                    (result) => ({ answered: true as const, content: result.content }),
+                    (error: unknown) => ({ answered: false as const, error }),
+                  ),
+              ),
+            ),
+          );
+          const failure = backend.failure();
+          // Once lost, for the reason first given, which the backend keeps.
+          if (kept !== null) expect(failure).toBe(kept);
+          kept = failure;
+          for (const [place, got] of settled.entries()) {
+            const want = (outcomes[at] as Outcome[])[place] as Outcome;
+            if (!got.answered) {
+              expect(got.error).toBeInstanceOf(BackendLostError);
+              expect(failure).not.toBeNull();
+              expect((got.error as Error).message).toContain(failure as string);
+            }
+            if (want.kind === 'answer') {
+              expect(got).toEqual({ answered: true, content: contentFor(paths[place] as string) });
+            } else if (want.kind === 'lost') {
+              expect(got.answered).toBe(false);
+              expect(failure).toMatch(want.reason);
+            }
+          }
+        }
+      } finally {
+        await backend.close();
+      }
+    };
+
+    test(
+      `gives each call its own answer, or the loss for the first message it refuses (seed ${SEED})`,
+      async () => {
+        const g = generator(SEED);
+        for (let index = 0; index < SESSIONS; index += 1) {
+          const plan = planOf(g);
+          try {
+            await session(index, plan);
+          } catch (error) {
+            throw new Error(
+              `session ${index} of seed ${SEED}, plan ${JSON.stringify(plan)}: ${(error as Error).message}`,
+            );
+          }
+        }
+      },
+      Math.max(60_000, SESSIONS * 3_000),
+    );
+  },
+);
