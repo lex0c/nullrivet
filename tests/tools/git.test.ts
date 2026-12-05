@@ -3,7 +3,13 @@ import { chmod, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listFiles } from '../../src/tools/file-walk.ts';
-import { configArgs, gitEnv, gitTool, HARDENING_CONFIG } from '../../src/tools/git.ts';
+import {
+  configArgs,
+  GIT_TIMEOUT_MS,
+  gitEnv,
+  gitTool,
+  HARDENING_CONFIG,
+} from '../../src/tools/git.ts';
 import { removeOutputFiles } from '../../src/tools/output-files.ts';
 import type { ToolContext } from '../../src/tools/types.ts';
 import { readParts, savedOutputs } from '../helpers/saved-output.ts';
@@ -84,15 +90,21 @@ describe('git tool', () => {
     );
   });
 
-  test('a diff past the capture is reduced with the size of the whole output', async () => {
-    sh('seq 1 300000 > big.txt && git add big.txt && git commit -qm big');
-    sh("seq 1 300000 | sed 's/$/ changed/' > big.txt");
-    const whole = sh('git --no-pager diff --no-ext-diff --no-textconv --ignore-submodules=all');
-    expect(Buffer.byteLength(whole)).toBeGreaterThan(4 * 1024 * 1024);
-    const lines = whole.split('\n').length - 1;
-    const result = await git({ subcommand: 'diff' });
-    expect(result.content).toContain(`[... ${lines - 350} lines elided (`);
-  });
+  // It commits 300,000 lines and diffs them twice, which can take more than the default five
+  // seconds on a slower runner, such as macOS on Intel: it has the time the git tool allows git.
+  test(
+    'a diff past the capture is reduced with the size of the whole output',
+    async () => {
+      sh('seq 1 300000 > big.txt && git add big.txt && git commit -qm big');
+      sh("seq 1 300000 | sed 's/$/ changed/' > big.txt");
+      const whole = sh('git --no-pager diff --no-ext-diff --no-textconv --ignore-submodules=all');
+      expect(Buffer.byteLength(whole)).toBeGreaterThan(4 * 1024 * 1024);
+      const lines = whole.split('\n').length - 1;
+      const result = await git({ subcommand: 'diff' });
+      expect(result.content).toContain(`[... ${lines - 350} lines elided (`);
+    },
+    GIT_TIMEOUT_MS,
+  );
 
   test('a small diff is not saved', async () => {
     sh('echo four >> a.txt');
