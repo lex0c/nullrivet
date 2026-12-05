@@ -220,6 +220,33 @@ describe("the guest's manifest", () => {
     }
   });
 
+  test.if(process.getuid?.() !== 0)(
+    'leaves out of the trust store what this user cannot read, as the sandbox cannot',
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'nullrivet-host-'));
+      const sealed = join(root, 'etc/pki/tls/certs/sealed');
+      try {
+        mkdirSync(sealed, { recursive: true });
+        writeFileSync(join(root, 'etc/pki/tls/certs/ca-bundle.crt'), 'BUNDLE');
+        writeFileSync(join(root, 'etc/pki/tls/certs/root-only.pem'), 'KEY', { mode: 0o600 });
+        chmodSync(join(root, 'etc/pki/tls/certs/root-only.pem'), 0o000);
+        writeFileSync(join(sealed, 'host.key'), 'KEY');
+        chmodSync(sealed, 0o000);
+        const host = hostEntries(root);
+        if ('error' in host) throw new Error(host.error);
+        const paths = host.etc.map(({ path }) => path);
+        expect(paths).toContain('/etc/pki/tls/certs/ca-bundle.crt');
+        // The directory is there, as the sandbox shows it, and nothing of it.
+        expect(paths).toContain('/etc/pki/tls/certs/sealed');
+        expect(paths).not.toContain('/etc/pki/tls/certs/root-only.pem');
+        expect(paths).not.toContain('/etc/pki/tls/certs/sealed/host.key');
+      } finally {
+        chmodSync(sealed, 0o755);
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   test.if(process.platform === 'linux')(
     "reads this host's root and /etc as the profile binds them",
     () => {

@@ -173,7 +173,9 @@ export const hostEntries = (root = ''): HostEntries | { error: string } => {
     try {
       return hostEntry(path, `${root}${path}`);
     } catch (error) {
-      throw new Error(`${path} cannot be read for the guest: ${errorMessage(error)}`);
+      throw new Error(`${path} cannot be read for the guest: ${errorMessage(error)}`, {
+        cause: error,
+      });
     }
   };
   const list = (path: string): string[] => {
@@ -181,7 +183,9 @@ export const hostEntries = (root = ''): HostEntries | { error: string } => {
     try {
       names = readdirSync(`${root}${path}`);
     } catch (error) {
-      throw new Error(`${path} cannot be listed for the guest: ${errorMessage(error)}`);
+      throw new Error(`${path} cannot be listed for the guest: ${errorMessage(error)}`, {
+        cause: error,
+      });
     }
     if (names.length > MAX_DIRECTORY_ENTRIES) {
       throw new Error(`${path} holds more than ${MAX_DIRECTORY_ENTRIES} entries for the guest`);
@@ -201,9 +205,23 @@ export const hostEntries = (root = ''): HostEntries | { error: string } => {
         if (inner?.kind === 'link') etc.push(inner);
       }
     }
+    // Of the trust store, what this user may not read is left out: the sandbox, which runs as this
+    // user, cannot read it either, and a store may keep a file or a directory for root alone.
+    const denied = (error: unknown): boolean => {
+      const code = ((error as Error).cause as NodeJS.ErrnoException | undefined)?.code;
+      return code === 'EACCES' || code === 'EPERM';
+    };
+    const readable = <T>(take: () => T): T | null => {
+      try {
+        return take();
+      } catch (error) {
+        if (denied(error)) return null;
+        throw error;
+      }
+    };
     let bytes = 0;
     const copy = (path: string, depth: number): void => {
-      const entry = read(path);
+      const entry = readable(() => read(path));
       if (entry === null) return;
       etc.push(entry);
       if (entry.kind === 'file') {
@@ -218,7 +236,7 @@ export const hostEntries = (root = ''): HostEntries | { error: string } => {
       if (depth === MAX_TRUST_STORE_DEPTH) {
         throw new Error(`${path} lies deeper than the guest copies the trust store`);
       }
-      for (const name of list(path)) copy(`${path}/${name}`, depth + 1);
+      for (const name of readable(() => list(path)) ?? []) copy(`${path}/${name}`, depth + 1);
     };
     for (const path of TRUST_STORE) copy(path, 0);
     return { root: links, etc };

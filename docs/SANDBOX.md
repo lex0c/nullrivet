@@ -1032,8 +1032,8 @@ as they are, and the guest's kernel stands between the commands and the host's.
   shows it can.
 - **Initramfs.** A cpio archive, the same for the same contents: the init, the modules, and a root
   with the identity files, the root links and the files of `/etc` the profile binds, copied, the
-  trust store's directories whole, their links as links, up to 64 MiB. Nothing of the host's `/etc`
-  is exported.
+  trust store's directories whole, their links as links, up to 64 MiB, but for what the user cannot
+  read, which the sandbox cannot read either. Nothing of the host's `/etc` is exported.
 - **Init.** A static x86-64 program (`src/sandbox/vm/init.s`), PID 1 for the guest's life. It mounts
   `/proc`, `/sys` and `/dev`; loads the modules; mounts the exports without set-user-ID files or
   devices; waits for the protocol's ports and the network device by their names; configures the
