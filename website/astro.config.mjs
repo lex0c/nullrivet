@@ -58,6 +58,7 @@ export default defineConfig({
             'automation/events',
             'automation/notifications',
             'automation/mcp-servers',
+            'automation/integrations',
           ],
         },
         {
