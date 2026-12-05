@@ -1,9 +1,9 @@
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
-import { base, repository, site } from './site.ts';
+import { base, name, repository, site } from './site.ts';
 
 const description =
-  'Open-source AI agent for infrastructure and security work in the terminal, with runtime-enforced permissions, sandboxed commands and the model you choose.';
+  'Open-source, ephemeral AI agent for infrastructure and security in the terminal, with runtime-enforced permissions, sandboxed commands and the model you choose.';
 
 export default defineConfig({
   site,
@@ -11,7 +11,7 @@ export default defineConfig({
   trailingSlash: 'always',
   integrations: [
     starlight({
-      title: 'nullrivet',
+      title: name,
       description,
       logo: {
         dark: './src/assets/mark-dark.svg',

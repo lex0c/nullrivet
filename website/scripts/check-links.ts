@@ -40,7 +40,7 @@ const ENTITIES: Record<string, string> = {
   '&gt;': '>',
 };
 
-const decodeEntities = (value: string): string =>
+export const decodeEntities = (value: string): string =>
   value.replace(/&(?:amp|quot|#39|#x27|lt|gt);/g, (entity) => ENTITIES[entity] ?? entity);
 
 // The URLs of an srcset attribute: candidates separated by commas, each a URL without spaces and an

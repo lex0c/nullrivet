@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "ASTRO_TELEMETRY_DISABLED=1 bun --bun astro dev",
-    "build": "ASTRO_TELEMETRY_DISABLED=1 bun --bun astro build && bun scripts/check-links.ts",
+    "build": "ASTRO_TELEMETRY_DISABLED=1 bun --bun astro build && bun scripts/check-links.ts && bun scripts/check-seo.ts",
     "preview": "ASTRO_TELEMETRY_DISABLED=1 bun --bun astro preview"
   },
   "dependencies": {

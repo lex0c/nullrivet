@@ -33,7 +33,7 @@ bun run build        # standalone executable in dist/
 Bun reads the repository's `.env` on its own. To see how nullrivet behaves without the variables
 it holds, run it with `bun --no-env-file src/main.ts`.
 
-The site in `website/` is built, and its links checked, with:
+The site in `website/` is built, and its links and what it tells search engines checked, with:
 
 ```bash
 cd website && bun install && bun run build

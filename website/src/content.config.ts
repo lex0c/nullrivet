@@ -3,9 +3,11 @@ import { docsLoader } from '@astrojs/starlight/loaders';
 import { docsSchema } from '@astrojs/starlight/schema';
 import { z } from 'astro/zod';
 
-// Search engines show about 160 characters of a description and 60 of a title, and cut the rest:
-// every page has a description within that, and may give search engines a title of its own, which
-// the site's name follows, apart from the one its heading and the sidebar show.
+// Every page has a description, and may give search engines a title of its own, which the site's
+// name follows, apart from the one its heading and the sidebar show. Their lengths are the site's
+// own limits, 160 characters and 60 with the name: search engines cut a title or a description to
+// the width of the results they show, which depends on the device and the query, and these lengths
+// usually fit.
 export const collections = {
   docs: defineCollection({
     loader: docsLoader(),
