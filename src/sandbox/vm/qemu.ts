@@ -62,8 +62,9 @@ const host = (candidate: Candidate, offset: number, hex = false): string =>
 
 // The guest's networks for a scope of `networks`: the first candidate of each family that no
 // network of the scope overlaps, or failing that the first no network of the scope lies inside, as
-// when the scope is the whole internet. `shadowed` lists the scope's networks that hold a guest's
-// network: its few addresses are then out of the guest's reach, which the operator is told.
+// when the scope names a network that holds each candidate. `shadowed` lists the scope's networks
+// that hold a guest's network: its few addresses are then out of the guest's reach, which the
+// operator is told.
 export const guestNetwork = (
   networks: readonly Network[],
 ): { network: GuestNetwork; shadowed: Network[] } | { error: string } => {

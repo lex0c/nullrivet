@@ -812,7 +812,8 @@ the targets, with or without `--vm`.
   `deny` takes networks only; `evidence` takes `dir` alone; `name` may not hold control characters.
 - The file is opened without blocking, and anything but a regular file is refused. It may hold
   4 MiB and 1,000 host names, and the scope, once resolved, 20,000 destinations: each network or
-  address once per port, or once without ports, and each denied network.
+  address once per port, or once without ports, a network that leaves out ranges off the public
+  internet so for each part that remains of it, and each denied network.
 - Host names are compared in lower case, without a final dot, and resolved by the host's resolver
   when the session starts, every address of both families, sixteen at a time, ten seconds at most
   each and thirty for all of them. A name that resolves to nothing, or not in time, stops the
@@ -824,6 +825,14 @@ the targets, with or without `--vm`.
   of IPv6 the unspecified and loopback addresses, the IPv4-compatible, IPv4-mapped, IPv4-translated,
   NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), 6to4, Teredo, unique local, site-local, link-local and
   multicast ranges; and the addresses of this host. A private network is authorized by naming it.
+- A `cidr` of `allow` that holds one of those ranges, without being it or lying inside it, leaves it
+  out: `0.0.0.0/0` authorizes the public internet, not `10.0.0.0/8` nor the metadata service at
+  `169.254.169.254`, which pasta would reach from the host itself. The ruleset gets what is left of
+  the network, as the fewest networks that cover it, each with the entry's ports, and the start
+  lists what each such network leaves out; nor does such a network hold a name's internal address.
+  A range is authorized by naming it, or a network inside it, in `allow`: `0.0.0.0/0` with
+  `10.0.0.0/24` reaches that one. The addresses of this host are not left out: a scope that holds
+  them is told at the start, as under User-mode networking.
 - At the start, and in a system prompt section, the scope is stated as facts the host validated and
   resolved: each network and name with its ports and, for a name, the addresses it authorized; what
   is denied; the rate; the window; and that every other destination is refused and there is no DNS.
@@ -1031,10 +1040,11 @@ reaches the proxy at its address of its host, which QEMU takes to the namespace'
   queries it forwards would be QEMU's sockets, which the loopback's table refuses.
 - **Its networks.** 192.0.0.16/29 and 100::/64, which no target holds, being never routed; failing
   those, a /29 of the benchmarking range, a private one, and a unique local prefix. A network of the
-  scope inside one rules it out, since its addresses would be on the guest's own link; one that
-  holds it whole, as 0.0.0.0/0 does, leaves the guest's few addresses out of reach, which the start
-  says. A refresh that brings a network inside the guest's closes the network for good. 100::/64 is
-  among the addresses a name needs a `cidr` of the file for.
+  scope inside one rules it out, since its addresses would be on the guest's own link. When the
+  scope's networks meet every one, as `192.0.0.0/24`, `198.18.0.0/15` and `10.0.0.0/8` named in
+  `allow` do, the first that none of them lies inside is taken, and its few addresses are out of the
+  guest's reach, which the start says. A refresh that brings a network inside the guest's closes
+  the network for good. 100::/64 is among the addresses a name needs a `cidr` of the file for.
 
 ### Resources
 

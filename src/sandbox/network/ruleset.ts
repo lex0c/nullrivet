@@ -75,6 +75,13 @@ const v6Text = (value: bigint): string =>
     ((value >> BigInt(112 - 16 * i)) & 0xffffn).toString(16),
   ).join(':');
 
+// The network of `family` whose first address is `value`, in the form this module writes.
+export const networkOf = (family: 4 | 6, value: bigint, prefix: number): Network => ({
+  family,
+  address: family === 4 ? v4Text(value) : v6Text(value),
+  prefix,
+});
+
 // A network written as an address with an optional prefix length, or null when it is not one.
 // Host bits past the prefix are cleared.
 export const parseNetwork = (text: string): Network | null => {

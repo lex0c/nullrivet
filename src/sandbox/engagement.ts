@@ -8,6 +8,7 @@ import { errorMessage } from '../errors.ts';
 import {
   type AllowedDestination,
   type Network,
+  networkOf,
   parseNetwork,
   type Scope,
 } from './network/ruleset.ts';
@@ -71,7 +72,8 @@ const FAILURES_SHOWN = 10;
 
 // Addresses that are not on the public internet. A name that resolves to one is a mistake, or an
 // answer meant to reach the inside: a cloud's metadata service answers at a link-local address. It
-// is authorized only when a cidr of the file holds it, allowed or denied.
+// is authorized only when a cidr of the file holds it, allowed or denied, and an allowed one holds
+// it only when it is the range, or inside it: a wider network leaves the range out.
 const INTERNAL: readonly { network: Network; what: string }[] = (
   [
     ['0.0.0.0/8', 'unspecified'],
@@ -157,6 +159,37 @@ const holds = (network: Network, address: Network): boolean =>
 
 // Whether two networks share an address.
 export const overlaps = (a: Network, b: Network): boolean => holds(a, b) || holds(b, a);
+
+// Whether `inner` lies inside `outer`, or is it.
+const within = (inner: Network, outer: Network): boolean =>
+  inner.prefix >= outer.prefix && holds(outer, inner);
+
+// The ranges off the public internet that `network` holds without being one of them or inside one,
+// each once: an allowed network leaves them out. 0.0.0.0/0 authorizes the public internet, not
+// 10.0.0.0/8 nor the metadata services at 169.254.169.254; a network of the file authorizes such a
+// range by naming it, or a network inside it.
+const leftOut = (network: Network): { network: Network; what: string }[] => {
+  const held = INTERNAL.filter(
+    (range) => range.network.prefix > network.prefix && within(range.network, network),
+  );
+  return held.filter(
+    (range) => !held.some((other) => other !== range && within(range.network, other.network)),
+  );
+};
+
+// `network` without the networks of `removed`, in as few networks as split halves allow: a half
+// that meets none of them is kept whole, one inside one of them is dropped, and any other is split
+// again. Networks either nest or do not meet.
+const without = (network: Network, removed: readonly Network[]): Network[] => {
+  if (removed.some((range) => within(network, range))) return [];
+  if (!removed.some((range) => overlaps(network, range))) return [network];
+  const prefix = network.prefix + 1;
+  const first = bits(network);
+  const second = first | (1n << BigInt((network.family === 4 ? 32 : 128) - prefix));
+  return [first, second].flatMap((start) =>
+    without(networkOf(network.family, start, prefix), removed),
+  );
+};
 
 // The range off the public internet that holds `network`, this host's addresses included.
 const internalRange = (
@@ -692,6 +725,7 @@ export const resolveEngagement = async (
           (cidr) =>
             cidr.kind === 'network' &&
             holds(cidr.network, network) &&
+            !leftOut(cidr.network).some((range) => holds(range.network, network)) &&
             covers(cidr.ports, entry.ports),
         );
       if (!named) refused.add(`${entry.host} resolves to ${address} (${internal.what})`);
@@ -730,7 +764,10 @@ export const resolveEngagement = async (
   const allow: AllowedDestination[] = engagement.allow.flatMap((entry) => {
     const withPorts = (network: Network): AllowedDestination =>
       entry.ports === undefined ? { network } : { network, ports: entry.ports };
-    if (entry.kind === 'network') return [withPorts(entry.network)];
+    if (entry.kind === 'network') {
+      const ranges = leftOut(entry.network).map((range) => range.network);
+      return without(entry.network, ranges).map(withPorts);
+    }
     if (entry.via === 'proxy') return [];
     return (addresses.get(entry.host) ?? []).map((address) =>
       withPorts(parseNetwork(address) as Network),
@@ -741,7 +778,7 @@ export const resolveEngagement = async (
   if (destinations > MAX_DESTINATIONS) {
     return {
       ok: false,
-      error: `the scope holds ${destinations} destinations, more than ${MAX_DESTINATIONS}: each network or address counts once per port, and each denied network once`,
+      error: `the scope holds ${destinations} destinations, more than ${MAX_DESTINATIONS}: each network or address counts once per port, a network that leaves out ranges off the public internet once per port for each part that remains of it, and each denied network once`,
     };
   }
   const scope: Scope = {
@@ -796,6 +833,13 @@ export const windowState = (engagement: Engagement, now: Date): WindowState => {
 const portsText = (entryPorts: readonly number[] | undefined): string =>
   entryPorts === undefined ? 'every port' : `ports ${entryPorts.join(', ')}`;
 
+const leftOutText = (network: Network): string => {
+  const ranges = leftOut(network);
+  return ranges.length === 0
+    ? ''
+    : `, but not the ranges off the public internet it holds: ${ranges.map((range) => `${shown(range.network)} (${range.what})`).join(', ')}`;
+};
+
 // The scope as lines of facts, for the operator at the start and for the model's system prompt.
 // Every value is one this module validated or resolved: networks, host names, ports, times.
 export const describeScope = (resolved: ResolvedEngagement): string[] => {
@@ -813,7 +857,7 @@ export const describeScope = (resolved: ResolvedEngagement): string[] => {
     for (const entry of direct) {
       lines.push(
         entry.kind === 'network'
-          ? `- ${shown(entry.network)}, ${portsText(entry.ports)}`
+          ? `- ${shown(entry.network)}, ${portsText(entry.ports)}${leftOutText(entry.network)}`
           : `- ${entry.host}, ${portsText(entry.ports)}, at ${(addressesOf.get(entry.host) ?? []).join(', ')}`,
       );
     }

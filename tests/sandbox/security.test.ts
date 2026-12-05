@@ -1361,11 +1361,18 @@ describe.if(linux && runs && vmTestsRun)(
 
     test("starts under a scope that holds the guest's own network, and says so", async () => {
       const ok = await listening();
+      // A network that holds each network the guest could have, named, since a wider one leaves
+      // out the ranges off the public internet they are in.
       const { session, run } = await inVm({
-        scope: { allow: [{ cidr: '0.0.0.0/0', ports: [ok] }] },
+        scope: {
+          allow: ['192.0.0.0/24', '198.18.0.0/15', '10.0.0.0/8', `${host()}/32`].map((cidr) => ({
+            cidr,
+            ports: [ok],
+          })),
+        },
       });
       expect(session.warnings.join('\n')).toContain(
-        "the scope's 0.0.0.0/0 holds the virtual machine's own network, 192.0.0.16/29, whose addresses the guest cannot reach",
+        "the scope's 192.0.0.0/24 holds the virtual machine's own network, 192.0.0.16/29, whose addresses the guest cannot reach",
       );
       expect(
         await run('bash', {

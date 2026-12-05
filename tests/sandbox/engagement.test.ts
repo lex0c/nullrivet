@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  authorizedAmong,
   describeScope,
   type Engagement,
   hostsFile,
@@ -394,6 +395,91 @@ describe('resolving the engagement', () => {
       ['198.51.100.8', '10.1.2.3'],
       ['169.254.169.254'],
     ]);
+  });
+
+  test('leaves out of a wider network the ranges off the public internet it holds, and says so', async () => {
+    const result = await resolveEngagement(
+      parsed({
+        scope: {
+          allow: [
+            { cidr: '0.0.0.0/0', ports: [80, 443] },
+            { cidr: '::/0' },
+            { cidr: '10.0.0.0/24', ports: [22] },
+            { cidr: '169.254.169.254/32', ports: [80] },
+          ],
+        },
+      }),
+      resolver({}),
+      undefined,
+      [],
+    );
+    if (!result.ok) throw new Error(result.error);
+    const { scope } = result.value;
+    expect(
+      authorizedAmong(scope, [
+        '8.8.8.8',
+        '10.0.0.5',
+        '10.0.1.5',
+        '169.254.169.254',
+        '169.254.169.253',
+        '172.17.0.1',
+        '192.168.0.1',
+        '100.100.100.200',
+        '127.0.0.1',
+        '224.0.0.1',
+        '255.255.255.255',
+        '2001:4860::8888',
+        '::1',
+        '::ffff:169.254.169.254',
+        'fd00:ec2::254',
+        'fe80::1',
+        '64:ff9b::a9fe:a9fe',
+      ]),
+    ).toEqual(['8.8.8.8', '10.0.0.5', '169.254.169.254', '2001:4860::8888']);
+    // The ruleset gets the public parts, each with the network's ports, and no range left out.
+    const text = rulesetFor(scope, 'nullrivet_a', null).join('');
+    expect(text).toContain('11.0.0.0/8 . 80');
+    expect(text).toContain('169.254.169.254/32 . 80');
+    expect(text).not.toContain('169.254.0.0/16');
+    expect(text).not.toMatch(/(?:^|[ {,])0\.0\.0\.0\/0/);
+    expect(describeScope(result.value).slice(0, 3)).toEqual([
+      'Authorized, over TCP and UDP, and ICMP echo:',
+      '- 0.0.0.0/0, ports 80, 443, but not the ranges off the public internet it holds: 0.0.0.0/8 (unspecified), 10.0.0.0/8 (private), 100.64.0.0/10 (shared), 127.0.0.0/8 (loopback), 169.254.0.0/16 (link-local, where cloud metadata services answer), 172.16.0.0/12 (private), 192.0.0.0/24 (reserved), 192.168.0.0/16 (private), 198.18.0.0/15 (reserved), 224.0.0.0/4 (multicast), 240.0.0.0/4 (reserved)',
+      '- ::/0, every port, but not the ranges off the public internet it holds: ::/96 (IPv4-compatible), ::ffff:0:0/96 (IPv4-mapped), 100::/64 (discard-only), 64:ff9b::/96 (NAT64), 64:ff9b:1::/48 (local NAT64), 2002::/16 (6to4), 2001::/32 (Teredo), ::ffff:0:0:0/96 (IPv4-translated), fc00::/7 (private), fec0::/10 (site-local), fe80::/10 (link-local), ff00::/8 (multicast)',
+    ]);
+    // A range named whole, or a network inside one, is the operator's to authorize.
+    expect(describeScope(result.value).slice(3, 5)).toEqual([
+      '- 10.0.0.0/24, ports 22',
+      '- 169.254.169.254/32, ports 80',
+    ]);
+  });
+
+  test('does not take a wider network for one that names an internal address a name resolves to', async () => {
+    const answers = { 'metadata.example': ['169.254.169.254'], 'inside.example': ['10.1.2.3'] };
+    const wide = await resolveEngagement(
+      parsed({
+        scope: {
+          allow: [{ cidr: '0.0.0.0/0' }, { host: 'metadata.example' }, { host: 'inside.example' }],
+        },
+      }),
+      resolver(answers),
+    );
+    expect(wide.ok ? 'resolved' : wide.error).toEndWith(
+      'inside.example resolves to 10.1.2.3 (private); metadata.example resolves to 169.254.169.254 (link-local, where cloud metadata services answer)',
+    );
+    const named = await resolveEngagement(
+      parsed({
+        scope: {
+          allow: [
+            { cidr: '0.0.0.0/0' },
+            { cidr: '10.0.0.0/8' },
+            { host: 'inside.example', ports: [443] },
+          ],
+        },
+      }),
+      resolver(answers),
+    );
+    expect(named.ok).toBe(true);
   });
 
   test('holds each entry of a name to the rule, a name given twice with other ports included', async () => {

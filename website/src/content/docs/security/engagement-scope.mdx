@@ -48,7 +48,11 @@ authorization. A window that has already ended, as this one has, stops the sessi
 | `rate` | Optional. `newConnectionsPerSecond`, per destination address. Without it, new connections are not limited. |
 | `evidence` | `dir`, the directory of the [evidence log](/security/evidence-log/), relative to the engagement file. Without it, no log is kept. |
 
-A file without `allow` entries leaves the sandbox without network. A host entry can add
+A file without `allow` entries leaves the sandbox without network. A network of `allow` reaches
+the public internet and the internal ranges it lies inside, never one it holds whole: `0.0.0.0/0`
+does not reach your private networks nor a cloud's metadata service at `169.254.169.254`, and the
+session lists at the start what each such network leaves out. To reach a private network as well,
+name it, or a network inside it, in another entry. A host entry can add
 `"via": "proxy"`, so that the name is reached through the proxy alone; see
 [Proxies](/security/proxies/#the-host-name-proxy).
 
@@ -71,7 +75,8 @@ The file is checked whole before anything starts, and an error names the item th
   2500.
 
 A file holds at most 4 MiB and 1,000 host entries, and the scope, once resolved, 20,000
-destinations.
+destinations, a network split around the internal ranges it leaves out counting once for each
+part.
 
 ## Host names
 
@@ -79,12 +84,12 @@ The ruleset matches addresses, so the host resolves the names when the session s
 of both families, and authorizes each address with its name's ports. A name that resolves to
 nothing, or not in time, stops the session, as a mistake in a target would.
 
-A name that resolves to an address off the public internet, such as a private network, an address
-of the host itself or a cloud's metadata service at `169.254.169.254`, also stops the session,
-unless a `cidr` of the file covers that address: in `deny`, or in `allow` with every port of the
-name. A name marked `"via": "proxy"` must resolve to public addresses, whatever the networks of the
-file say. An answer of DNS cannot open the way to an internal network; to authorize a private
-network, name it.
+A name that resolves to an address off the public internet, such as a private network, an address of
+the host itself or a cloud's metadata service at `169.254.169.254`, also stops the session, unless a
+`cidr` of the file covers that address: in `deny`, or in `allow` with every port of the name, the
+internal range itself or a network inside it. A name marked `"via": "proxy"` must resolve to public
+addresses, whatever the networks of the file say. An answer of DNS cannot open the way to an
+internal network; to authorize a private network, name it.
 
 `/scope` shows the scope in force, and `/scope refresh` resolves the names again. Every name is
 resolved and checked first, and a failure there changes nothing; then the new scope takes effect in

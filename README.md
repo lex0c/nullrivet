@@ -325,15 +325,17 @@ nullrivet --sandbox workspace                                   # interactive: /
 `--sandbox security --engagement <file>` is for authorized security work: the sandbox's network
 reaches the destinations the engagement file authorizes, networks and host names with their ports,
 within its time window, and nothing else; the kernel refuses the rest at once, and there is no DNS,
-only an `/etc/hosts` with the file's names. The session states the scope at the start, and the
-model is told it. Outside the window, commands are refused; at its end, the network closes for good,
-and the running commands and jobs are stopped. The project is writable through an overlay kept in
-memory, discarded at exit. The profile needs nftables, passt and systemd's user manager, whose
-cgroup limits it requires. `/scope refresh` resolves the names again. With
-`"evidence": { "dir": "./evidence" }` in the engagement file, the host records each call, its
-outputs and the network's events in a hash-chained log, and gives the operator its final hash at
-the end; `--verify-evidence` checks it. The evidence directory holds the findings as produced, so it
-is sensitive.
+only an `/etc/hosts` with the file's names. A network that holds ranges off the public internet
+leaves them out: `0.0.0.0/0` does not reach `10.0.0.0/8` nor the cloud metadata service at
+`169.254.169.254`; name such a range, or a network inside it, to authorize it. The session states
+the scope at the start, and the model is told it. Outside the window, commands are refused; at its
+end, the network closes for good, and the running commands and jobs are stopped. The project is
+writable through an overlay kept in memory, discarded at exit. The profile needs nftables, passt and
+systemd's user manager, whose cgroup limits it requires. `/scope refresh` resolves the names again.
+With `"evidence": { "dir": "./evidence" }` in the engagement file, the host records each call, its
+outputs and the network's events in a hash-chained log, and gives the operator its final hash at the
+end; `--verify-evidence` checks it. The evidence directory holds the findings as produced, so it is
+sensitive.
 
 With `--vm`, the commands run in a KVM guest booted from the host's own kernel, QEMU taking the
 worker's place inside the same sandbox: its files, network, scope and limits stay those of the
