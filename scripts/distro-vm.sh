@@ -4,6 +4,11 @@
 # session: for the sandbox tests on the kernels, systemd, Bubblewrap, passt and security modules of
 # distributions the CI's runners do not run.
 #
+# Of the repository it copies the files git tracks or would track, as the working tree has them:
+# changes not committed are tested, and nothing git ignores leaves the host, such as .env, .claude
+# or node_modules, nor .git. The machine, which reaches the network, installs the dependencies the
+# lockfile pins itself.
+#
 #   scripts/distro-vm.sh [--kvm] fedora-45|debian-13|debian-12 <directory> <command>
 #
 # The directory keeps the downloaded image between runs. The images are pinned by their address
@@ -165,7 +170,14 @@ if $kvm; then
   fi
   command="export NULLRIVET_TEST_VM_KERNEL=$kernel && $command"
 fi
-tar -C "$repo" --exclude=./dist --exclude=./website/node_modules -cf - . | guest 'tar -C nullrivet -xf -'
+git -C "$repo" ls-files -z --cached --others --exclude-standard |
+  while IFS= read -r -d '' file; do
+    # A tracked file deleted in the working tree is not copied.
+    if [[ -e "$repo/$file" || -L "$repo/$file" ]]; then printf '%s\0' "$file"; fi
+  done |
+  tar -C "$repo" --null --verbatim-files-from -T - -cf - |
+  guest 'tar -C nullrivet -xf -'
+guest 'cd nullrivet && export PATH=$HOME/.bun/bin:$PATH && bun install --frozen-lockfile --production'
 # A new login, which holds the groups cloud-init gave the user. The tests write their files under
 # umask 022, a runner's: Debian gives a user with a group of its own 002, under which the
 # configuration and session files they write are writable by the group, and refused as such.

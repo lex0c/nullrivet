@@ -83,8 +83,11 @@ of its own.
   which `scripts/guest-kernel.sh` fetches from each distribution through its container.
 - Another weekly workflow runs the sandbox tests on Fedora 45, Debian 13 and Debian 12, in a virtual
   machine of each one's cloud image: `scripts/distro-vm.sh` boots one on a host with KVM and runs a
-  command in a copy of the repository there. The tests expect umask 022: under the 002 Debian gives
-  a user with a group of its own, the files they write are writable by the group, and refused.
+  command in a copy of the repository there. The copy holds the files git tracks or would track, as
+  the working tree has them, changes not committed included; what git ignores, such as `.env`, stays
+  on the host, and the machine installs the dependencies itself. The tests expect umask 022: under
+  the 002 Debian gives a user with a group of its own, the files they write are writable by the
+  group, and refused.
 - A change to the prompts, the tools' descriptions or the agent loop is also measured with the
   evaluations in [docs/EVALS.md](docs/EVALS.md), which run against real models and are not part of
   CI.
