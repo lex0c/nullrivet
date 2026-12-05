@@ -18,6 +18,7 @@ import { prepareLimits } from '../../src/sandbox/limits.ts';
 import { NetworkControl, type NetworkOptions } from '../../src/sandbox/network/control.ts';
 import { namespaceEndpoint } from '../../src/sandbox/network/endpoint.ts';
 import {
+  GIVEN_UP,
   holdsNetwork,
   inNewNamespaces,
   type Namespaces,
@@ -1202,6 +1203,10 @@ describe.if(networkTestsRun && process.platform === 'linux')("the proxy's port",
     // The port is taken in the namespace by the first socket.
     await expect(namespaceEndpoint(t(), namespaces, 3128)).rejects.toThrow(
       /^the proxy's socket could not be made in the sandbox's network: .*the proxy's socket could not listen on port 3128 of the loopback$/,
+    );
+    // A start given up is told as such, which the session leaves out of what failed.
+    await expect(namespaceEndpoint(t(), namespaces, 3128, AbortSignal.abort())).rejects.toThrow(
+      new RegExp(`^${GIVEN_UP}$`),
     );
     endpoint.close();
     endpoint.close();

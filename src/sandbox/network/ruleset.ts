@@ -316,9 +316,10 @@ export const rulesetFor = (
   // With a rate, what the scope authorizes goes through the meter first, and only that: a
   // destination out of scope never takes a place in its sets, which a flood of them would fill.
   const pass = rate === undefined ? 'accept' : 'goto admit';
-  // pasta forwards the proxy's port of the loopback to the host's loopback at the address the
-  // connection was for: 127.0.0.2 or ::1 there would reach another service of the host. Only
-  // 127.0.0.1 passes, where the proxy listens, and only within the window, as for any destination.
+  // The proxy listens at 127.0.0.1 of the namespace's loopback. Its port at another address, as
+  // 127.0.0.2 or ::1, is free for a command of the sandbox to listen on, and a client sent there
+  // would give that command what it meant for the proxy: only 127.0.0.1 passes, and only within the
+  // window, as for any destination.
   const proxied =
     proxyPort === undefined
       ? []

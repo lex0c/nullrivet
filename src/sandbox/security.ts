@@ -363,9 +363,9 @@ export class SecuritySession implements EngagementWindow {
     sandboxLoss.handle = (reason) => this.sandboxLost(reason);
     const lost = backend.failure();
     if (lost !== null) this.sandboxLost(lost);
-    // A proxy that ends by itself frees its port of the host, where pasta still forwards the
-    // sandbox's: whatever listens there next would receive the sandbox's requests and its
-    // credential. The network closes, as when pasta ends, and the watch tells it.
+    // A proxy that ends by itself leaves the names reached through it without a way: the network
+    // closes, as when pasta ends, and the watch tells it. Its socket stays held by the host until
+    // the proxy is stopped, so no command of the sandbox takes its port meanwhile.
     void proxy?.ended.then((reason) => {
       if (this.closing === null && reason !== 'the proxy was stopped') {
         void this.closeNetwork(`the proxy stopped: ${reason}`);
@@ -496,7 +496,8 @@ export class SecuritySession implements EngagementWindow {
         const failure = errorMessage(error);
         if (failure !== GIVEN_UP && !why.includes(failure)) left.push(failure);
       });
-      // The network first: pasta must not forward to the proxy's port once it is free.
+      // The network first: the proxy, once stopped, frees its port in the sandbox's network, which
+      // a process of the sandbox could take while the network still lets requests out.
       const network = control?.dispose().catch((error: unknown) => {
         left.push(`the network did not end: ${errorMessage(error)}`);
       });
@@ -979,8 +980,9 @@ export class SecuritySession implements EngagementWindow {
     return this.closing;
   }
 
-  // Stops the proxy once the network is closed, pasta ended with the port it forwarded: stopped
-  // before, its port of the host would be free while pasta still led the sandbox there.
+  // Stops the proxy once the network is closed: stopped before, it would free its port in the
+  // sandbox's network while requests could still leave, and a command of the sandbox could take the
+  // port to receive what the others send to the proxy, their credential included.
   private afterNetwork(closed: Promise<void>): Promise<void> | undefined {
     const { proxy } = this;
     if (proxy === null) return undefined;

@@ -187,6 +187,8 @@ export const namespaceEndpoint = async (
         [theirs],
       );
     } catch (error) {
+      // A start given up keeps its own message, which the session leaves out of what failed.
+      if (signal?.aborted === true) throw error;
       throw new Error(
         `the proxy's socket could not be made in the sandbox's network: ${errorMessage(error)}`,
       );
