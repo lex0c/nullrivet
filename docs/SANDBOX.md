@@ -362,12 +362,13 @@ that cannot be listed stops the start.
 
 The walk takes regular files only and does not follow links: a link shows what its target shows,
 hidden when the target is. It does not enter `.git`, which git in the sandbox needs whole, nor
-`node_modules`. git's store is not hidden: what was committed of a hidden file, and a token in the
-URL of a remote, stay readable through git. When git tracks a hidden file, the start names it; git
-runs for that with the configuration that keeps the repository from making it run programs, and a
-check that fails is told. Past 200,000 entries the walk stops, which the start says. More than
-1,000 files and directories to hide stop the start. A file created during the session is not
-hidden.
+`node_modules`. A hard link to a hidden file, another name the project gives the same file, is
+hidden too, whatever its name, but for one in those two. git's store is not hidden: what was
+committed of a hidden file, and a token in the URL of a remote, stay readable through git. When git
+tracks a hidden file, the start names it; git runs for that with the configuration that keeps the
+repository from making it run programs, and a check that fails is told. Past 200,000 entries the
+walk stops, which the start says. More than 1,000 files and directories to hide stop the start. A
+file created during the session is not hidden.
 
 `project.reveal` in the engagement file names the files the tools may read all the same, such as the
 credentials of a test account the work needs; a path it names that is not hidden is told at the

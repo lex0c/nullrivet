@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -91,6 +99,25 @@ describe("the project's credentials", () => {
     symlinkSync(join(root, 'outside'), join(root, 'linked'));
     // The target is found at its own path; the link and the directory through a link are not.
     expect((await found(root)).hidden).toEqual(['outside/.env']);
+  });
+
+  test('are hidden by every name the project gives them, a hard link of another name included', async () => {
+    const root = project({ '.env': 'TOKEN=1', 'keys/id_rsa': KEY, 'notes.txt': 'x' });
+    mkdirSync(join(root, 'docs'));
+    linkSync(join(root, '.env'), join(root, 'docs/settings.txt'));
+    linkSync(join(root, 'keys/id_rsa'), join(root, 'backup'));
+    expect((await found(root)).hidden).toEqual([
+      '.env',
+      'backup',
+      'docs/settings.txt',
+      'keys/id_rsa',
+    ]);
+    // A name revealed is revealed alone.
+    expect((await found(root, ['docs/settings.txt'])).hidden).toEqual([
+      '.env',
+      'backup',
+      'keys/id_rsa',
+    ]);
   });
 
   test('can be revealed one by one, and a path revealed that is not hidden is told', async () => {

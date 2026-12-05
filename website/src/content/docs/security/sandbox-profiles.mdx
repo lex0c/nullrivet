@@ -62,8 +62,9 @@ too: your files are writable in the sandbox, so taking away your own read permis
 the tools from restoring it. The guest of `--vm` sees the same. The session lists what it hid at the
 start, and `/scope` shows it again; the model is told what it is.
 
-When the work needs one of them, such as the credentials of a test account, name it in the
-engagement file's [`project.reveal`](/security/engagement-scope/#fields). The search does not look
+Another name of one of these files, a hard link elsewhere in the project, is hidden too. When the
+work needs one of them, such as the credentials of a test account, name it in the engagement file's
+[`project.reveal`](/security/engagement-scope/#fields). The search does not look
 inside `.git` or `node_modules`, does not follow links, and stops after 200,000 entries, which the
 start says; a file added during the session is not hidden.
 

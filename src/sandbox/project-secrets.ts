@@ -120,6 +120,30 @@ const kindOf = (entry: Dirent, path: string): 'directory' | 'file' | 'other' => 
   return info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other';
 };
 
+// Of the files `others`, those that are another name, a hard link, of one of the files `found`:
+// they show what it holds. Each file's identity is read only when one of those found has more than
+// one name, which few do. A file gone since the walk is passed over.
+const aliasesOf = (
+  root: string,
+  found: ReadonlySet<string>,
+  others: readonly string[],
+): string[] => {
+  const identity = (path: string): string | null => {
+    try {
+      const info = lstatSync(join(root, path), { bigint: true });
+      return info.nlink > 1n ? `${info.dev}:${info.ino}` : null;
+    } catch {
+      return null;
+    }
+  };
+  const linked = new Set([...found].map(identity).filter((id): id is string => id !== null));
+  if (linked.size === 0) return [];
+  return others.filter((path) => {
+    const id = identity(path);
+    return id !== null && linked.has(id);
+  });
+};
+
 // Whether this user can list and search the directory at `path`: 'open'; 'closed' when it cannot;
 // 'gone' when it is no longer a directory there.
 const GONE_DIRECTORY = new Set(['ENOENT', 'ENOTDIR']);
@@ -191,6 +215,8 @@ export const projectSecrets = async (
 ): Promise<ProjectSecrets | { error: string }> => {
   const found = new Set<string>();
   const covered = new Set<string>();
+  // The regular files not found by name or content, among which a hard link to one found may be.
+  const others: string[] = [];
   const warnings: string[] = [];
   const buffer = Buffer.alloc(KEY_SCAN_BYTES);
   const pending = [''];
@@ -237,9 +263,12 @@ export const projectSecrets = async (
         reachable(absolute)
       ) {
         found.add(path);
+      } else if (kind === 'file') {
+        others.push(path);
       }
     }
   }
+  for (const path of aliasesOf(root, found, others)) found.add(path);
   for (const path of reveal) {
     if (!found.has(path)) {
       warnings.push(
