@@ -77,6 +77,10 @@ of its own.
   workers the host's side of the worker's protocol meets. A weekly workflow runs them with many
   more of both. The MCP client's, `tests/mcp/fuzz.test.ts`, keep a fixed seed, which `FUZZ_SEED`
   changes.
+- The virtual machine tests boot the host's own kernel in the guest. `NULLRIVET_TEST_VM_KERNEL`
+  names another, as `--vm-kernel` would, whose modules must be installed under `/lib/modules`. A
+  weekly workflow runs them with the current kernels of Fedora, Arch, Debian 13 and Debian 12,
+  which `scripts/guest-kernel.sh` fetches from each distribution through its container.
 - A change to the prompts, the tools' descriptions or the agent loop is also measured with the
   evaluations in [docs/EVALS.md](docs/EVALS.md), which run against real models and are not part of
   CI.

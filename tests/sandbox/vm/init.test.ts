@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { release, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { seccompProgram } from '../../../src/sandbox/seccomp.ts';
 import { type CpioEntry, cpioArchive } from '../../../src/sandbox/vm/cpio.ts';
@@ -12,11 +12,10 @@ import {
   PLAN_ADDRESS,
 } from '../../../src/sandbox/vm/init.ts';
 import { INIT_CODE } from '../../../src/sandbox/vm/init-code.ts';
-import { hostKernel } from '../../../src/sandbox/vm/kernel.ts';
 import { guestHost } from '../../../src/sandbox/vm/launch.ts';
 import { addAddress, addDefaultRoute, linkUp } from '../../../src/sandbox/vm/netlink.ts';
 import { MACHINE } from '../../../src/sandbox/vm/qemu.ts';
-import { QEMU_FIXED_FOR_TESTS, vmTestsRun } from '../../helpers/sandbox.ts';
+import { VM_FOR_TESTS, vmTestsRun } from '../../helpers/sandbox.ts';
 import { elfSegments, initPlanOf } from './readers.ts';
 
 const dirs: string[] = [];
@@ -200,10 +199,9 @@ describe.if(boots)("the guest's init, booted", () => {
   // Boots the init with nothing to prepare, the ports on /dev/null, and the worker at `path`:
   // QEMU's status and what the guest wrote to its console.
   const boot = async (path: string): Promise<{ status: number | null; console: string }> => {
-    const guest = guestHost({ qemuFixed: QEMU_FIXED_FOR_TESTS });
+    const guest = guestHost(VM_FOR_TESTS);
     if ('error' in guest) throw new Error(guest.error);
-    const kernel = hostKernel(release());
-    if ('error' in kernel) throw new Error(kernel.error);
+    const kernel = guest.kernel;
     const dir = mkdtempSync(join(tmpdir(), 'nullrivet-init-boot-'));
     dirs.push(dir);
     const plan: InitPlan = {

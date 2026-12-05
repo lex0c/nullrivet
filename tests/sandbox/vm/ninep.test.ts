@@ -10,16 +10,16 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { release, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sandboxHost } from '../../../src/sandbox/bwrap.ts';
 import { seccompProgram } from '../../../src/sandbox/seccomp.ts';
 import { type CpioEntry, cpioArchive } from '../../../src/sandbox/vm/cpio.ts';
-import { guestModules, hostKernel } from '../../../src/sandbox/vm/kernel.ts';
+import { guestModules } from '../../../src/sandbox/vm/kernel.ts';
 import { guestHost } from '../../../src/sandbox/vm/launch.ts';
 import { hostEntries } from '../../../src/sandbox/vm/manifest.ts';
 import { exportArgs, MACHINE } from '../../../src/sandbox/vm/qemu.ts';
-import { QEMU_FIXED_FOR_TESTS, vmTestsRun } from '../../helpers/sandbox.ts';
+import { VM_FOR_TESTS, vmTestsRun } from '../../helpers/sandbox.ts';
 
 // QEMU's 9p server, given requests a compromised guest kernel could forge: a harness in a test guest
 // drives a virtio-9p device directly, the guest's own 9p client out of the way. The server runs as
@@ -105,10 +105,9 @@ const run = async (
   if (!ready) throw new Error('the 9p harness needs an x86-64 host with GNU as and ld');
   const host = sandboxHost();
   if (typeof host === 'string') throw new Error(host);
-  const guest = guestHost({ qemuFixed: QEMU_FIXED_FOR_TESTS });
+  const guest = guestHost(VM_FOR_TESTS);
   if ('error' in guest) throw new Error(guest.error);
-  const kernel = hostKernel(release());
-  if ('error' in kernel) throw new Error(kernel.error);
+  const kernel = guest.kernel;
   const modules = guestModules(kernel.release, '/lib/modules', [
     'virtio_pci',
     '9pnet_virtio',
@@ -343,7 +342,7 @@ describe.if(runs)("QEMU's 9p server, given forged requests", () => {
 
     // Requests at once: no walk past the root, every request answered, the device still serving.
     const races = got('races of create, xattrwalk and walk on one fid');
-    const qemu = guestHost({ qemuFixed: QEMU_FIXED_FOR_TESTS }) as { qemuVersion: string };
+    const qemu = guestHost(VM_FOR_TESTS) as { qemuVersion: string };
     console.log(
       `QEMU ${qemu.qemuVersion}: ${races.rounds} rounds, ${JSON.stringify(races.escapes)} escapes, ${races.unanswered} unanswered`,
     );
@@ -386,7 +385,7 @@ describe.if(runs)("QEMU's 9p server, given forged requests", () => {
     expect(output).toContain('FORGE-END');
     expect([status, signal]).toEqual([0, null]);
     const fuzz = by.get('fuzz') as Probe & { answers: Record<string, number> };
-    const qemu = guestHost({ qemuFixed: QEMU_FIXED_FOR_TESTS }) as { qemuVersion: string };
+    const qemu = guestHost(VM_FOR_TESTS) as { qemuVersion: string };
     console.log(`QEMU ${qemu.qemuVersion}, seed ${SEED}: ${JSON.stringify(fuzz)}`);
     expect(fuzz).toMatchObject({ escapes: [], escaped: 0, unanswered: 0 });
     // Requests go in batches, the last of which may take it a few past the count.

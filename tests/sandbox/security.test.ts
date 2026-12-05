@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { connect, createServer, type Server } from 'node:net';
-import { networkInterfaces, release, tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeToolCall, type ToolExecutionContext } from '../../src/agent/tool-broker.ts';
 import {
@@ -58,10 +58,12 @@ import type { Tool } from '../../src/tools/types.ts';
 import { captureClientHello, serverHelloRecord } from '../helpers/client-hello.ts';
 import {
   cgroupTestsRun,
+  GUEST_KERNEL,
   networkTestsRun,
   overlayTestsRun,
   QEMU_FIXED_FOR_TESTS,
   sandboxTestsRun,
+  VM_FOR_TESTS,
   vmTestsRun,
 } from '../helpers/sandbox.ts';
 
@@ -1532,7 +1534,7 @@ describe.if(linux && runs && vmTestsRun)(
       if (hostAddress === undefined) throw new Error('the host has no IPv4 address to test with');
       return hostAddress;
     };
-    const VM = { qemuFixed: QEMU_FIXED_FOR_TESTS };
+    const VM = VM_FOR_TESTS;
     const inVm = (engagement: unknown) => start(engagement, { vm: VM });
 
     test("runs the commands in a guest of the host's kernel, as the user, without what it does not need", async () => {
@@ -1559,7 +1561,7 @@ describe.if(linux && runs && vmTestsRun)(
       expect(seen).toContain(
         [
           String(process.getuid?.()),
-          release(),
+          GUEST_KERNEL.release,
           '0',
           // The command's own descriptors, the directory ls reads included: none of the protocol's.
           '0 1 2 3 ',
@@ -1834,8 +1836,8 @@ describe.if(linux && runs && vmTestsRun)(
           ],
         },
         qemuVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
-        kernelSource: 'distribution',
-        kernel: { release: release() },
+        kernelSource: GUEST_KERNEL.source,
+        kernel: { release: GUEST_KERNEL.release },
         machine: MACHINE,
         processor: hostProcessor(),
         network: { ipv4: '192.0.0.16/29', ipv6: '100::/64' },
@@ -1868,7 +1870,7 @@ describe.if(linux && runs && vmTestsRun)(
           .map((advisory) => advisory.id)
           .filter((id) => QEMU_FIXED_FOR_TESTS.includes(id));
         if (lacking.length === 0) continue;
-        const refused = await start(engagement, { vm: { qemuFixed: said } }).then(
+        const refused = await start(engagement, { vm: { ...VM_FOR_TESTS, qemuFixed: said } }).then(
           () => '',
           (error: unknown) => (error as Error).message,
         );
@@ -1880,8 +1882,10 @@ describe.if(linux && runs && vmTestsRun)(
         said = [...said, ...lacking];
       }
       expect(said).toEqual([...QEMU_FIXED_FOR_TESTS]);
-      const { session, run } = await start(engagement, { vm: { qemuFixed: said } });
-      expect(await run('bash', { command: 'uname -r' })).toContain(release());
+      const { session, run } = await start(engagement, {
+        vm: { ...VM_FOR_TESTS, qemuFixed: said },
+      });
+      expect(await run('bash', { command: 'uname -r' })).toContain(GUEST_KERNEL.release);
       await session.close();
       const name = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
       const started = JSON.parse(
@@ -2091,7 +2095,7 @@ describe.if(linux && runs)('the ways out, tried from inside', () => {
   test.if(vmTestsRun)(
     'in the virtual machine, every one is refused by the guest as by the sandbox',
     async () => {
-      expectNoWayOut(await probe({ vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } }), ['autofs']);
+      expectNoWayOut(await probe({ vm: VM_FOR_TESTS }), ['autofs']);
     },
     60_000,
   );
@@ -2188,8 +2192,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
       scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] },
       evidence: { dir },
     };
-    const startIt = () =>
-      start(engagement, fault.vm ? { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } } : {});
+    const startIt = () => start(engagement, fault.vm ? { vm: VM_FOR_TESTS } : {});
     // Whether the scope's listener is reached, `count` times, each bounded.
     const reach = (count: number) =>
       `for i in $(seq 1 ${count}); do if timeout 1 bash -c 'exec 3<>/dev/tcp/${host()}/${ok}' 2>/dev/null; then echo up; else echo down; fi; sleep 0.15; done; echo ended`;
@@ -2438,7 +2441,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
   test.if(vmTestsRun)(
     "keeps the project's writes to a quarter of its memory in the virtual machine",
     async () => {
-      await projectWrites({ vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } });
+      await projectWrites({ vm: VM_FOR_TESTS });
     },
     60_000,
   );
@@ -2487,7 +2490,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
     async () => {
       const { session, run } = await start(
         { scope: { allow: [{ cidr: '198.51.100.0/24' }] } },
-        { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } },
+        { vm: VM_FOR_TESTS },
       );
       const { home } = await launchOptions();
       const entries = processTable();
@@ -2737,7 +2740,7 @@ describe.if(linux && runs)('a long session of the security profile', () => {
     async () => {
       const calls = CALLS;
       const { reached, timedOut, samples } = await soak(calls, {
-        vm: { qemuFixed: QEMU_FIXED_FOR_TESTS },
+        vm: VM_FOR_TESTS,
       });
       console.log(`soak in the guest: ${JSON.stringify(samples)}`);
       expect(reached).toBeGreaterThan(calls / 2);
@@ -2756,7 +2759,7 @@ describe.if(linux && runs)('the jobs of a sandbox lost while they run', () => {
         const dir = join(scratch, `lost-jobs-${vm}`);
         const { session, run } = await start(
           { scope: { allow: [] }, evidence: { dir } },
-          vm ? { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } } : {},
+          vm ? { vm: VM_FOR_TESTS } : {},
         );
         const id = (output: string) => /Started background job (\S+) /.exec(output)?.[1];
         const ended = id(await run('bash_background', { command: 'true' }));
@@ -2916,7 +2919,7 @@ describe.if(linux && runs)('a session driven at random', () => {
         evidenceMaxBytes,
         // The guest's memory is what is left of the limit past QEMU's and the sandbox's storage.
         memoryBytes: (vm ? 3 : 1.5) * 1024 ** 3,
-        ...(vm ? { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } } : {}),
+        ...(vm ? { vm: VM_FOR_TESTS } : {}),
       },
     );
     const sandbox = session.pid;

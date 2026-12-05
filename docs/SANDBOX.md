@@ -1049,7 +1049,10 @@ as they are, and the guest's kernel stands between the commands and the host's.
   (`/lib/modules/<release>/vmlinuz`, on Arch and Fedora) or in `/boot` (Debian, Ubuntu); or the one
   `--vm-kernel` names. It is read once into a private file of the session's directory, which the
   guest boots and the evidence names by its SHA-256. Ubuntu keeps its kernels readable by root
-  alone: the start says to make it readable, or to name another.
+  alone: the start says to make it readable, or to name another. Besides the CI runners' Ubuntu
+  kernel, the virtual machine tests boot, every week, the current kernels of Fedora, Arch, Debian
+  13 and Debian 12, which differ in what they build in, what they leave to modules, and how they
+  compress them.
 - **Modules.** The kernel's own, of its release: virtio on PCI, 9p over virtio, the serial ports and
   the network device, with what `modules.dep` says they depend on. zstd and gzip modules are
   decompressed on the host; xz ones are left to the kernel, and refused unless its configuration

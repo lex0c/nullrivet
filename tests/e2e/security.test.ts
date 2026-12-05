@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { release, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   type NetworkTools,
@@ -20,9 +20,11 @@ import {
 } from '../../src/sandbox/network/namespace.ts';
 import {
   cgroupTestsRun,
+  GUEST_KERNEL,
   networkTestsRun,
   overlayTestsRun,
   QEMU_FIXED_FOR_TESTS,
+  VM_FOR_TESTS,
   vmTestsRun,
 } from '../helpers/sandbox.ts';
 import {
@@ -310,6 +312,7 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun && vmTestsRun)(
           ...(QEMU_FIXED_FOR_TESTS.length === 0
             ? []
             : ['--vm-qemu-fixed', QEMU_FIXED_FOR_TESTS.join(',')]),
+          ...(VM_FOR_TESTS.kernel === undefined ? [] : ['--vm-kernel', VM_FOR_TESTS.kernel]),
           'look',
         ],
         {
@@ -322,7 +325,7 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun && vmTestsRun)(
       const results = toolMessages(server.requests.at(-1) as ChatRequest)
         .map((message) => String(message.content))
         .join('\n');
-      expect(results).toContain(`${release()}\ninit`);
+      expect(results).toContain(`${GUEST_KERNEL.release}\ninit`);
     }, 90_000);
   },
 );

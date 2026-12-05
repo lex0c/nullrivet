@@ -43,6 +43,8 @@ nullrivet --sandbox security --engagement engagement.json --vm
 - **Its kernel** is the host's own, of the release the host runs, or the one `--vm-kernel` names,
   whose modules must be installed. It is copied for the session and recorded by its SHA-256. Ubuntu
   keeps its kernels readable by root alone; the start says to make it readable or to name another.
+  Besides Ubuntu's, the kernels of Fedora, Arch, Debian 13 and Debian 12 are tested as the guest's
+  every week.
 - **Its init** is a small static program that mounts the shared directories, configures the network
   and starts the worker with your user's ids, without capabilities and with the seccomp filter.
 - **Hardened by default:** no user namespaces, no module loading once its own are loaded, no access
