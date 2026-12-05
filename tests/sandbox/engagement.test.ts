@@ -378,7 +378,7 @@ describe('resolving the engagement', () => {
     }));
     const result = await resolveEngagement(parsed({ scope: { allow } }));
     expect(result.ok ? 'resolved' : result.error).toStartWith(
-      'the scope holds 20002 destinations, more than 20000',
+      'the scope holds more than 20000 destinations',
     );
     const fits = await resolveEngagement(parsed({ scope: { allow: allow.slice(1) } }));
     expect(fits.ok).toBe(true);
@@ -398,8 +398,20 @@ describe('resolving the engagement', () => {
       }),
     );
     expect(result.ok ? 'resolved' : result.error).toBe(
-      'the scope holds 20072 destinations, more than 20000: each network or address counts once per port, and each denied network once; a network that leaves out ranges off the public internet counts as the networks that remain of it (0.0.0.0/0 is 73 networks, ::/0 is 312 networks)',
+      'the scope holds more than 20000 destinations: each network or address counts once per port, and each denied network once; a network that leaves out ranges off the public internet counts as the networks that remain of it (0.0.0.0/0 is 73 networks, ::/0 is 312 networks)',
     );
+  });
+
+  test('stops counting at the first entry past the bound, however many wide networks follow', async () => {
+    const allow = Array.from({ length: 50_000 }, () => ({ cidr: '::/0', ports: [443] }));
+    const started = performance.now();
+    const result = await resolveEngagement(parsed({ scope: { allow } }));
+    expect(result.ok ? 'resolved' : result.error).toStartWith(
+      'the scope holds more than 20000 destinations',
+    );
+    // 65 entries of 312 networks pass the bound; the 15 million networks of all of them are not
+    // made.
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   test('stops at a name that resolves off the public internet, unless a cidr of the file holds it', async () => {
