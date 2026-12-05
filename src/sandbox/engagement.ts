@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { dirname, resolve as resolvePath } from 'node:path';
+import { dirname, posix, resolve as resolvePath } from 'node:path';
 import { errorMessage } from '../errors.ts';
 import {
   type AllowedDestination,
@@ -44,6 +44,9 @@ export interface Engagement {
   // Where the evidence log goes: as the file gives it, and absolute once read from a file, against
   // the file's directory.
   evidence?: { dir: string };
+  // Files of the project the security profile would hide for holding credentials, shown to the
+  // tools all the same: paths relative to the project, with '/' between their parts.
+  reveal?: string[];
   // The file the engagement was read from, and the very bytes parsed, which the evidence log keeps.
   source?: { path: string; bytes: Buffer };
 }
@@ -61,6 +64,7 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const READ_CHUNK_BYTES = 64 * 1024;
 const MAX_NAME_CHARS = 200;
 const MAX_HOSTS = 1000;
+const MAX_REVEALED = 1000;
 // Each network or address once per port, or once for every port, and each denied network. Twenty
 // thousand install in about a second; the ninety thousand that 4 MiB can hold pass the time a
 // helper has.
@@ -459,6 +463,18 @@ export const repeatedKey = (text: string): string | null => {
   return null;
 };
 
+// A path inside the project, relative to it, in the one form the project's walk gives it.
+const projectPath = (value: unknown): boolean =>
+  typeof value === 'string' &&
+  value !== '' &&
+  value !== '.' &&
+  value.length <= 4096 &&
+  !value.includes('\0') &&
+  !value.startsWith('/') &&
+  !value.endsWith('/') &&
+  posix.normalize(value) === value &&
+  !value.split('/').includes('..');
+
 export const parseEngagement = (text: string): Result<Engagement> => {
   let value: unknown;
   try {
@@ -471,7 +487,14 @@ export const parseEngagement = (text: string): Result<Engagement> => {
     return { ok: false, error: `the field "${repeated}" appears twice in one object` };
   }
   try {
-    const root = object(value, 'the file', ['name', 'scope', 'window', 'rate', 'evidence']);
+    const root = object(value, 'the file', [
+      'name',
+      'scope',
+      'window',
+      'rate',
+      'evidence',
+      'project',
+    ]);
     const engagement: Engagement = { allow: [], deny: [] };
     if (root.name !== undefined) {
       if (
@@ -494,6 +517,23 @@ export const parseEngagement = (text: string): Result<Engagement> => {
         fail('evidence.dir', 'must be the path of a directory, as "./evidence"');
       }
       engagement.evidence = { dir: dir as string };
+    }
+    if (root.project !== undefined) {
+      const project = object(root.project, 'project', ['reveal']);
+      const reveal = project.reveal === undefined ? [] : array(project.reveal, 'project.reveal');
+      if (reveal.length > MAX_REVEALED) {
+        fail('project.reveal', `names more than ${MAX_REVEALED} files`);
+      }
+      const seen = new Set<string>();
+      reveal.forEach((entry, index) => {
+        const at = `project.reveal[${index}]`;
+        if (!projectPath(entry)) {
+          fail(at, 'must be the path of a file of the project, relative to it, as ".env.lab"');
+        }
+        if (seen.has(entry as string)) fail(at, `names ${JSON.stringify(entry)} twice`);
+        seen.add(entry as string);
+      });
+      engagement.reveal = reveal as string[];
     }
     const scope = object(root.scope ?? fail('scope', 'is missing'), 'scope', ['allow', 'deny']);
     (scope.allow === undefined ? [] : array(scope.allow, 'scope.allow')).forEach((entry, index) => {

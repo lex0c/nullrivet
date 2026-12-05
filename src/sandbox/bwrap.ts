@@ -443,6 +443,9 @@ export interface SecurityNetwork {
   writes: { directory: string; bytes: number };
   // With an evidence log: the worker hashes what each command writes, for the log.
   hashOutputs?: boolean;
+  // Files of the project that hold credentials, each covered by `file`, an empty file of the host
+  // bound read-only: reading one gives nothing, and writing it fails.
+  hidden?: { file: string; paths: readonly string[] };
   // A virtual machine runs in the worker's place: its command, the files bound read-only for it,
   // and the devices it is given. The worker's files stay bound, for the guest to reach.
   vm?: {
@@ -475,6 +478,7 @@ const launch = (
   network?: SecurityNetwork,
 ): WorkerLaunch => {
   const worker = sandboxedWorker(options.tools, options.jobs, network?.hashOutputs === true);
+  const hidden = network?.hidden;
   const env = sandboxEnv(options.hostEnv, options.home);
   const identity = identityFiles(options.home);
   const files = [
@@ -547,6 +551,9 @@ const launch = (
     '--tmpfs',
     options.home,
     ...project,
+    ...(hidden === undefined
+      ? []
+      : hidden.paths.flatMap((path) => ['--ro-bind', hidden.file, path])),
     ...worker.mounts.flatMap(({ source, target }) => ['--ro-bind', source, target]),
     ...options.readOnlyDirs.flatMap((path) => ['--ro-bind', path, path]),
     ...(network?.vm === undefined

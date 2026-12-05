@@ -35,6 +35,7 @@ tool does so, and the operator sets them on the command line or in the session.
 | Hostile artifact | A sample or tool writes to `~/.bashrc` or starts a daemon | Isolated filesystem and PID namespace, discarded at the end |
 | Leftover processes | A command leaves a process that ignores SIGTERM | The PID namespace ends with the sandbox |
 | Secret exposure through the environment | Provider keys reach a command | Worker environment built from nothing; the host process keeps the keys |
+| Credentials in the project | A target's page asks for the project's `.env` to be sent to a form in scope | In `security`, the files of credentials it recognizes are hidden, empty and read-only; a credential in a file of another name stays visible, and so does the project whole in `inspect` and `workspace`, which have no network |
 | A worker driven to misbehave | A command makes the worker send forged or oversized messages, or leave a link to a host file where the host reads | The host validates every message and stops the sandbox on a violation; files the worker wrote are opened without following links |
 | Kernel escape | A sample exploits the kernel | The virtual machine (`--vm`), whose guest has a kernel of its own |
 
@@ -239,7 +240,8 @@ notes go out with the next prompt.
   `localhost` (in `security`, the scope's names, as described under Names and DNS);
   `/etc/nsswitch.conf` naming files only; `/etc/localtime` as a link to the host's zone.
 - **The project** at its real path, so paths in tool results and in the conversation are the same
-  inside and outside: read-only in `inspect`, an overlay in `workspace` and `security`.
+  inside and outside: read-only in `inspect`, an overlay in `workspace` and `security`. In
+  `security`, its files of credentials are covered, as described under The project's credentials.
 - **Saved output** stays in the sandbox's own `/tmp`. The directory where the host saves subagent
   reports is bound read-only at its path; it is in the host's temporary directory, which may be on
   disk, and an end without the exit handler, such as SIGKILL, leaves it there.
@@ -331,6 +333,39 @@ the sandbox past its memory limit. What outlasts the session is the evidence log
 engagement file enables it. As with `workspace`, a session file inside the project, given with
 `--session` or `/session`, is refused: saving it would change the overlay's lower layer while it is
 mounted.
+
+### The project's credentials
+
+`security` joins the project to what the targets return, which may be written to steer the model,
+and to a network that reaches them: a credential the tools can read can be sent to a target in
+scope. Before the sandbox starts, the host walks the project and hides the files of credentials it
+recognizes:
+
+- By name, in any directory: `.env`, and `.env.<suffix>` other than `.env.example`, `.env.sample`
+  and `.env.template`; `.netrc`, `.npmrc`, `.pypirc` and `.git-credentials`; `credentials` in a
+  directory `.aws`, and `config.json` in a directory `.docker`.
+- By content: a file named `*.pem`, `*.key` or `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` whose
+  first MiB holds a private key in PEM form (`-----BEGIN ... PRIVATE KEY-----`). A certificate
+  without its key stays visible.
+
+Each one is covered by an empty file of the sandbox's directory, bound read-only at its path after
+the overlay is mounted: reading it gives nothing, writing it fails with `EROFS`, and removing or
+renaming it with `EBUSY`. The guest of `--vm` sees the same through its exports. The files are named
+at the start, and in the system prompt with the scope, each path quoted as JSON, since a name is
+data of the project.
+
+The walk takes regular files only and does not follow links: a link shows what its target shows,
+hidden when the target is. It does not enter `.git`, which git in the sandbox needs whole, so a
+token in the URL of a remote stays readable, nor `node_modules`. Past 200,000 entries it stops, and
+a directory it cannot list is skipped: the start says so in both cases. A file this user cannot
+reach is skipped too, since the sandbox, which runs as the same user, cannot reach it either. More
+than 1,000 files to hide stop the start. A file created during the session is not hidden.
+
+`project.reveal` in the engagement file names the files the tools may read all the same, such as the
+credentials of a test account the work needs; a path it names that is not hidden is told at the
+start. Matching by name is best effort: a credential in a file of any other name, or in the project
+of `inspect` and `workspace`, stays visible, and keeping credentials out of the project is the
+reliable way.
 
 ## The workspace ChangeSet
 
@@ -792,7 +827,8 @@ the targets, with or without `--vm`.
   },
   "window": { "from": "2026-11-20T09:00:00-03:00", "until": "2026-11-20T18:00:00-03:00" },
   "rate": { "newConnectionsPerSecond": 20 },
-  "evidence": { "dir": "./evidence" }
+  "evidence": { "dir": "./evidence" },
+  "project": { "reveal": ["accounts/.env.lab"] }
 }
 ```
 
@@ -807,6 +843,9 @@ the targets, with or without `--vm`.
   commands, and at its end the network closes for good and the running commands and jobs stop. Times
   take three decimals at most and lie between 1970 and 2500, the range nft keeps without wrapping.
 - `evidence` adds the evidence log, in `dir`, relative to the file's directory.
+- `project.reveal` names files of the project the sandbox would hide for holding credentials that
+  the tools may read all the same, as described under The project's credentials: paths relative to
+  the project, with `/` between their parts, up to 1,000, each once.
 - The file is validated whole before anything starts, and an error names the item that failed, as
   `scope.allow[2].ports[0]: must be an integer from 1 to 65535`. Refused: an unknown field at any
   level; a key repeated in one object; a list given as `null`; an address or network that does not
@@ -817,7 +856,9 @@ the targets, with or without `--vm`.
   name whose last label is a number included, as `10` or `0x7f.1`; ports out of 1 to 65535 or an
   empty list (left out, every port); a time without its offset, or one the calendar does not have,
   as a 30th of February or 24:00; a window that ends before it starts; a rate out of 1 to 1,000,000.
-  `deny` takes networks only; `evidence` takes `dir` alone; `name` may not hold control characters.
+  `deny` takes networks only; `evidence` takes `dir` alone; `name` may not hold control characters;
+  `project` takes `reveal` alone, whose paths may not be absolute, hold `.` or `..` parts or an
+  empty one, or end in `/`.
 - The file is opened without blocking, and anything but a regular file is refused. It may hold
   4 MiB and 1,000 host names, and the scope, once resolved, 20,000 destinations: each network or
   address once per port, or once without ports, a network that leaves out ranges off the public
@@ -1018,14 +1059,15 @@ Each directory the profile binds is a 9p export, mounted at the same path: `/usr
 files and the hosts directory read-only, at QEMU's level (`readonly=on`) and in the guest; `/tmp`,
 the home and the project, its overlay in memory, writable and discarded at exit. `/`, `/dev`,
 `/proc` and `/sys` are never exported: the sandbox binds `/dev/kvm` for QEMU. An export reaches what
-the sandbox has mounted under it, and a read-only bind inside a writable export stays read-only. The
-exports use `security_model=none`, under which QEMU writes as the user. The hosts file is read
-without a cache, so that a refresh shows in the guest at once. The evidence's copies read the
-guest's `/tmp`, which is the sandbox's tmpfs, through QEMU's root. A writable export takes no more
-than its size. What a writer that fills it is told comes from QEMU's 9p server and the guest's
-kernel: with some of their releases it is not told there is no room and can stay blocked in the
-guest's kernel, the export with it. The call still ends at its time limit, by the worker or by the
-host, which then loses the sandbox, and what stays blocked in the guest ends with the session.
+the sandbox has mounted under it, and a read-only bind inside a writable export stays read-only, as
+the files that cover the project's credentials do. The exports use `security_model=none`, under
+which QEMU writes as the user. The hosts file is read without a cache, so that a refresh shows in
+the guest at once. The evidence's copies read the guest's `/tmp`, which is the sandbox's tmpfs,
+through QEMU's root. A writable export takes no more than its size. What a writer that fills it is
+told comes from QEMU's 9p server and the guest's kernel: with some of their releases it is not told
+there is no room and can stay blocked in the guest's kernel, the export with it. The call still ends
+at its time limit, by the worker or by the host, which then loses the sandbox, and what stays
+blocked in the guest ends with the session.
 
 ### Transport
 

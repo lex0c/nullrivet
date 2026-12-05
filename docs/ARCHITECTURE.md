@@ -88,6 +88,7 @@ src/
     limits.ts              the resource limits: a systemd scope, checked, or RLIMIT_NPROC
     security.ts            the security profile: start, window, refresh and end, one owner
     engagement.ts          the engagement file: validation, resolution of its names, its scope
+    project-secrets.ts     the project's files of credentials the security profile hides
     network/               the security profile's network: namespaces, ruleset, pasta, control
     workspace.ts           the directories of sandboxes on the host: runtime directory, lock, sweep
     session.ts             the backend of an interactive workspace session, restarted on apply

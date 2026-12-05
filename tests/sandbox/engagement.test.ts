@@ -236,6 +236,31 @@ describe('the engagement file', () => {
       'evidence: unknown field "keep"',
     );
   });
+
+  test('takes the files of the project to reveal, as paths relative to it', () => {
+    expect(
+      parsed({ ...EXAMPLE, project: { reveal: ['.env.lab', 'keys/target.pem'] } }).reveal,
+    ).toEqual(['.env.lab', 'keys/target.pem']);
+    expect(parsed({ ...EXAMPLE, project: {} }).reveal).toEqual([]);
+    expect(parsed(EXAMPLE).reveal).toBeUndefined();
+    for (const path of ['', '.', '/etc/passwd', './.env', 'keys/', 'a/../.env', '..', 'a//b', 3]) {
+      expect(error({ ...EXAMPLE, project: { reveal: [path] } })).toBe(
+        'project.reveal[0]: must be the path of a file of the project, relative to it, as ".env.lab"',
+      );
+    }
+    expect(error({ ...EXAMPLE, project: { reveal: ['.env', '.env'] } })).toBe(
+      'project.reveal[1]: names ".env" twice',
+    );
+    expect(error({ ...EXAMPLE, project: { reveal: '.env' } })).toBe(
+      'project.reveal: must be an array',
+    );
+    expect(error({ ...EXAMPLE, project: { hide: ['.env'] } })).toBe(
+      'project: unknown field "hide"',
+    );
+    expect(
+      error({ ...EXAMPLE, project: { reveal: Array.from({ length: 1001 }, (_, i) => `f${i}`) } }),
+    ).toBe('project.reveal: names more than 1000 files');
+  });
 });
 
 describe('reading the engagement file', () => {

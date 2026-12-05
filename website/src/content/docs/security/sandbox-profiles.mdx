@@ -35,12 +35,35 @@ profiles are not available.
 - **Never:** the rest of your home directory, with `~/.ssh`, `~/.aws` and other credential
   directories, the Docker socket, the SSH agent, `/run`, and the saved output of other sessions.
 
-<Aside type="caution" title="The project is visible whole">
-  A sandbox hides what it does not mount; it does not look for secrets in what it does. A `.env`
-  file, a `credentials.json` or a private key inside the project can be read by the tools, in every
-  profile, and what they read is sent to the model provider. Keep secrets out of a project you open
-  with an agent.
+<Aside type="caution" title="The project is visible to the tools">
+  A sandbox hides what it does not mount. In `inspect` and `workspace`, a `.env` file, a
+  `credentials.json` or a private key inside the project can be read by the tools, and what they
+  read is sent to the model provider. `security` hides the files of credentials it recognizes, as
+  described below, but a credential in a file of any other name stays visible. Keep secrets out of a
+  project you open with an agent.
 </Aside>
+
+## Credentials in a security sandbox
+
+`security` gives the tools a network to the engagement's targets, and what a target returns may be
+written to steer the model: a credential the tools can read could be sent to a target in scope. So,
+before the sandbox starts, nullrivet looks through the project and hides these files, wherever they
+are:
+
+- `.env` and `.env.<anything>`, except `.env.example`, `.env.sample` and `.env.template`;
+- `.netrc`, `.npmrc`, `.pypirc` and `.git-credentials`;
+- `.aws/credentials` and `.docker/config.json`;
+- files named `*.pem`, `*.key`, `id_rsa`, `id_dsa`, `id_ecdsa` or `id_ed25519` that hold a private
+  key; a certificate alone stays visible.
+
+In the sandbox, each of them is an empty, read-only file: reading it gives nothing, and changing,
+removing or renaming it fails. The guest of `--vm` sees the same. The session lists the hidden files
+at the start, and `/scope` shows them again; the model is told which they are.
+
+When the work needs one of them, such as the credentials of a test account, name it in the
+engagement file's [`project.reveal`](/security/engagement-scope/#fields). The search does not look
+inside `.git` or `node_modules`, does not follow links, and stops after 200,000 entries, which the
+start says; a file added during the session is not hidden.
 
 The project is the nearest directory above the working directory that holds a `.git`, or the
 working directory itself. It is refused when it is `/`, your home directory or a directory above it,

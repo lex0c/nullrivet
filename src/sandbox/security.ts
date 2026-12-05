@@ -61,6 +61,7 @@ import {
   type RunningProxy,
 } from './network/proxy-process.ts';
 import type { Scope } from './network/ruleset.ts';
+import { describeHidden, projectSecrets } from './project-secrets.ts';
 import type { JobMessage } from './protocol.ts';
 import { hostSecrets } from './redaction.ts';
 import { ADVISORIES } from './vm/advisories.ts';
@@ -331,6 +332,8 @@ export class SecuritySession implements EngagementWindow {
     sandboxLoss: { handle: (reason: string) => void },
     // The networks of the guest, when the commands run in a virtual machine.
     private readonly guestNetwork: GuestNetwork | null,
+    // The files of the project hidden for holding credentials, relative to it.
+    private readonly hidden: readonly string[],
   ) {
     // The commands running end with the window, or with the evidence log once it cannot be written.
     this.ended = AbortSignal.any([this.ending.signal, this.unrecorded.signal]);
@@ -411,6 +414,8 @@ export class SecuritySession implements EngagementWindow {
     if (guestFor !== null && 'error' in guestFor) {
       return { error: `the virtual machine cannot start: ${guestFor.error}` };
     }
+    const secrets = await projectSecrets(options.launch.root, engagement.reveal ?? []);
+    if ('error' in secrets) return secrets;
     // pasta's memory, and the proxy's, come out of the sandbox's, whatever limits it: the
     // session's budget stays three quarters.
     const limits = await prepareLimits(
@@ -514,6 +519,16 @@ export class SecuritySession implements EngagementWindow {
       mkdirSync(writes, { mode: 0o700 });
     } catch (error) {
       return undo(`the directory of the project's writes cannot be made: ${errorMessage(error)}`);
+    }
+    const hiddenFile = join(directory.path, 'hidden');
+    if (secrets.hidden.length > 0) {
+      try {
+        writeFileSync(hiddenFile, '', { mode: 0o444, flag: 'wx' });
+      } catch (error) {
+        return undo(
+          `the file that covers the project's credentials cannot be written: ${errorMessage(error)}`,
+        );
+      }
     }
     let guest: GuestLaunch | null = null;
     const guestWarnings: string[] = [];
@@ -638,6 +653,7 @@ export class SecuritySession implements EngagementWindow {
       ...guestWarnings,
       ...created.warnings,
       ...ownAddressesWarning(resolved.value.scope),
+      ...secrets.warnings,
       ...(environment?.warnings ?? []),
     ];
     // Written and synced before the worker exists: it runs nothing the log has not seen start.
@@ -670,6 +686,14 @@ export class SecuritySession implements EngagementWindow {
             hostsDirectory: etc,
             writes: { directory: writes, bytes: projectWritesBytes(limits.memoryBytes) },
             ...(evidence === null ? {} : { hashOutputs: true }),
+            ...(secrets.hidden.length === 0
+              ? {}
+              : {
+                  hidden: {
+                    file: hiddenFile,
+                    paths: secrets.hidden.map((path) => join(options.launch.root, path)),
+                  },
+                }),
             ...(guest === null
               ? {}
               : { vm: { command: guest.command, binds: guest.binds, devices: guest.devices } }),
@@ -709,11 +733,13 @@ export class SecuritySession implements EngagementWindow {
       jobFacts,
       sandboxLoss,
       guest?.network ?? null,
+      secrets.hidden,
     );
   }
 
   // The scope as lines of facts, for the operator and the system prompts, and what is in force of
-  // it: nothing, once the window ended or the network stopped.
+  // it: nothing, once the window ended or the network stopped. Then the files hidden from the
+  // tools, which stay hidden either way.
   scope(): string[] {
     const failure = this.control.failure();
     const stopped = this.ending.signal.aborted
@@ -724,6 +750,7 @@ export class SecuritySession implements EngagementWindow {
     return [
       ...describeScope(this.resolved),
       ...(stopped === null ? [] : [`None of it is in force: ${stopped}.`]),
+      ...describeHidden(this.hidden),
     ];
   }
 

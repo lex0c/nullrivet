@@ -205,6 +205,30 @@ const endingIn = (seconds: number) => ({
   until: new Date((Math.ceil(Date.now() / 1000) + seconds) * 1000).toISOString(),
 });
 
+// Credentials in the project, for one test: every test shares the project, so they are removed
+// after it. `.env.lab` is the one an engagement reveals.
+const CREDENTIALS: Record<string, string> = {
+  '.env': 'TOKEN=secret\n',
+  '.env.example': 'TOKEN=\n',
+  '.env.lab': 'LAB=1\n',
+  'keys/id_ed25519':
+    '-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n-----END OPENSSH PRIVATE KEY-----\n',
+};
+const withCredentials = async (check: () => Promise<void>): Promise<void> => {
+  mkdirSync(join(project, 'keys'));
+  try {
+    for (const [path, content] of Object.entries(CREDENTIALS)) {
+      writeFileSync(join(project, path), content);
+    }
+    await check();
+  } finally {
+    for (const path of Object.keys(CREDENTIALS)) rmSync(join(project, path), { force: true });
+    rmSync(join(project, 'keys'), { recursive: true, force: true });
+  }
+};
+const HIDDEN_LINE =
+  'Hidden from the tools, since they hold credentials of the project, each an empty read-only file in the sandbox: ".env", "keys/id_ed25519".';
+
 const sandboxDirectories = (): string[] =>
   readdirSync(process.env.XDG_RUNTIME_DIR as string).filter((name) =>
     name.startsWith('nullrivet-'),
@@ -261,6 +285,35 @@ describe.if(linux && runs)('a sandbox of the security profile', () => {
     expect(readdirSync(directory).sort()).toEqual(['etc', 'lock', 'writes']);
     await run('bash', { command: 'echo written > written.txt' });
     expect(readdirSync(join(directory, 'writes'))).toEqual([]);
+  }, 60_000);
+
+  test("hides the project's credentials from the tools, but those the engagement reveals", async () => {
+    await withCredentials(async () => {
+      const { session, run } = await start({
+        scope: { allow: [] },
+        project: { reveal: ['.env.lab'] },
+      });
+      const seen = await run('bash', {
+        command: [
+          'echo "env $(wc -c < .env) key $(wc -c < keys/id_ed25519)"',
+          'cat .env.example .env.lab',
+          'echo x > .env',
+          'rm .env',
+          'mv keys/id_ed25519 keys/moved',
+          'true',
+        ].join('; '),
+      });
+      expect(seen).toContain('env 0 key 0');
+      expect(seen).toContain('TOKEN=\nLAB=1');
+      expect(seen).toContain('.env: Read-only file system');
+      expect(seen).toContain("cannot remove '.env': Device or resource busy");
+      expect(seen).toContain(
+        "cannot move 'keys/id_ed25519' to 'keys/moved': Device or resource busy",
+      );
+      expect(seen).not.toContain('secret');
+      expect(await run('read_file', { path: join(project, '.env') })).not.toContain('secret');
+      expect(session.scope()).toContain(HIDDEN_LINE);
+    });
   }, 60_000);
 
   test('cannot widen, turn off or go around its network from inside', async () => {
@@ -1325,6 +1378,22 @@ describe.if(linux && runs && vmTestsRun)(
       expect(
         await run('bash', { command: 'touch /etc/planted 2>&1; touch /usr/planted 2>&1' }),
       ).toContain('Permission denied');
+    }, 60_000);
+
+    test("hides the project's credentials from the guest too", async () => {
+      await withCredentials(async () => {
+        const { session, run } = await inVm({
+          scope: { allow: [] },
+          project: { reveal: ['.env.lab'] },
+        });
+        const seen = await run('bash', {
+          command:
+            'echo x > .env 2>/dev/null; echo "env $(wc -c < .env) key $(wc -c < keys/id_ed25519)"; cat .env.lab',
+        });
+        expect(seen).toContain('env 0 key 0\nLAB=1');
+        expect(seen).not.toContain('secret');
+        expect(session.scope()).toContain(HIDDEN_LINE);
+      });
     }, 60_000);
 
     test("reaches the scope through the guest's network, and nothing of the namespace's loopback", async () => {

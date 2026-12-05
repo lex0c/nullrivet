@@ -47,6 +47,7 @@ authorization. A window that has already ended, as this one has, stops the sessi
 | `window` | Optional. `from` and `until`, with their offset. Outside the window, nothing leaves the sandbox. Without it, the scope holds for as long as the session runs. |
 | `rate` | Optional. `newConnectionsPerSecond`, per destination address. Without it, new connections are not limited. |
 | `evidence` | `dir`, the directory of the [evidence log](/security/evidence-log/), relative to the engagement file. Without it, no log is kept. |
+| `project` | Optional. `reveal`, the files of the project the sandbox [hides for holding credentials](/security/sandbox-profiles/#credentials-in-a-security-sandbox) that the tools may read all the same, as paths relative to the project, such as `"accounts/.env.lab"`. |
 
 A file without `allow` entries leaves the sandbox without network. A network of `allow` reaches
 the public internet and the internal ranges it lies inside, never one it holds whole: `0.0.0.0/0`
@@ -72,7 +73,9 @@ The file is checked whole before anything starts, and an error names the item th
 - a rate out of 1 to 1,000,000;
 - `via` on a `cidr` entry, or a name reached both directly and through the proxy;
 - a `name` longer than 200 characters or with control characters, and a time before 1970 or after
-  2500.
+  2500;
+- a path of `project.reveal` that is absolute, holds `.` or `..` parts, ends in `/` or is given
+  twice, or more than 1,000 of them.
 
 A file holds at most 4 MiB and 1,000 host entries, and the scope, once resolved, 20,000
 destinations, a network split around the internal ranges it leaves out counting once for each

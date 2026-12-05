@@ -330,7 +330,9 @@ leaves them out: `0.0.0.0/0` does not reach `10.0.0.0/8` nor the cloud metadata 
 `169.254.169.254`; name such a range, or a network inside it, to authorize it. The session states
 the scope at the start, and the model is told it. Outside the window, commands are refused; at its
 end, the network closes for good, and the running commands and jobs are stopped. The project is
-writable through an overlay kept in memory, discarded at exit. The profile needs nftables, passt and
+writable through an overlay kept in memory, discarded at exit, and its files of credentials, such as
+`.env`, `.npmrc`, `.netrc` and private keys, are hidden from the tools as empty read-only files; the
+engagement file's `project.reveal` names those the work needs. The profile needs nftables, passt and
 systemd's user manager, whose cgroup limits it requires. `/scope refresh` resolves the names again.
 With `"evidence": { "dir": "./evidence" }` in the engagement file, the host records each call, its
 outputs and the network's events in a hash-chained log, and gives the operator its final hash at the
