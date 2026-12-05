@@ -7,7 +7,7 @@ const arrow = 'url(#cores-arrow)';
 <Diagram
   id="cores"
   title="Core scheduling in the security sandbox"
-  description="The two threads of a processor core share its caches and buffers. The security sandbox has a core scheduling cookie of its own, which the commands, the worker and, with --vm, QEMU inherit. While one of them runs on a thread of a core, the core's other thread runs another of the sandbox's processes or nothing. The host's processes, which hold no such cookie, the nullrivet process with the provider keys among them, run on another core, never on that one at the same time. The host kernel's own work, its interrupts, its threads and its system calls, can still run on the other thread: core scheduling does not cover it, and only turning SMT off does."
+  description="The two threads of a processor core share its caches and buffers. The security sandbox has a core scheduling cookie of its own, which the commands, the worker and, with --vm, QEMU inherit. While one of them runs on a thread of a core, the core's other thread runs another of the sandbox's processes or nothing. The host's processes, which hold no such cookie, the nullrivet process with the provider keys among them, run on another core meanwhile, never on that one at the same time. The figure shows one moment: no core is reserved for either, and the host's processes run on that core before or after the sandbox's. The host kernel's own work, its interrupts, its threads and its system calls, can still run on the other thread: core scheduling does not cover it, and only turning SMT off does."
   width={780}
   height={300}
 >
@@ -46,4 +46,6 @@ const arrow = 'url(#cores-arrow)';
   <text class="d-small" x="280" y="277" text-anchor="middle">interrupts, its threads, system calls</text>
   <path class="d-line" d="M260 234 V192" marker-end={arrow}></path>
   <text class="d-small" x="270" y="224">not covered: only SMT off</text>
+
+  <text class="d-small" x="770" y="266" text-anchor="end">one moment: no core is reserved for either</text>
 </Diagram>

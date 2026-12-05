@@ -109,7 +109,7 @@ model, decides what they reach.
 | Credentials in the project | A target's page asks for the project's `.env` | In `security`, the files of credentials nullrivet recognizes are hidden; other files, what git holds of them, and the project in `inspect` and `workspace`, stay visible |
 | A misbehaving worker | A command makes the worker send forged messages | The host validates every message and stops the sandbox on a violation |
 | A kernel exploit | A sample attacks the kernel | `--vm`, with the `security` profile on x86-64 hosts with KVM, which gives the commands a kernel of their own |
-| A processor flaw | A command reads, through a flaw the threads of a core share, what another process holds | In `security`, [core scheduling](/security/sandbox-profiles/#processor-cores) keeps your other processes off a core while the sandbox's run on it; the kernel's own work there is not covered, which only turning SMT off closes |
+| A processor flaw | A command reads, through a flaw the threads of a core share, what another process holds | In `security`, [core scheduling](/security/sandbox-profiles/#core-scheduling) keeps your other processes off a core while the sandbox's run on it; the kernel's own work there is not covered, which only turning SMT off closes |
 
 ## What stays outside
 

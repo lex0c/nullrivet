@@ -931,8 +931,8 @@ the engagement file the parser read, and the copies of outputs.
   bytes parsed; the resolved scope and the SHA-256 of its canonical form; the names with their
   addresses, those of the proxy, and the warnings; what of the project is hidden from the tools,
   `project.hidden` for the files and `project.covered` for the directories, relative to it;
-  `coreScheduling`, whether the sandbox's processes have a core of their own while they run, and
-  why not (see Processor cores); with `--vm`, the guest (see Virtual machine).
+  `coreScheduling`, whether the sandbox's processes have a core scheduling cookie of their own,
+  and why not (see Core scheduling); with `--vm`, the guest (see Virtual machine).
   Written and synced before the worker exists, or the session does not start.
 - `tool.started`: written and synced before the call is dispatched, or it is not; a call the broker
   then refuses ends as `tool.refused` with the same id. It holds the call's `callId`, the provider's
@@ -1030,7 +1030,7 @@ as they are, and the guest's kernel stands between the commands and the host's.
   events of jobs, the paths of parts. The host treats them as untrusted, as it does the worker's.
   The evidence log keeps the host's records and copies intact; it does not attest that the guest
   reported the truth.
-- The guest's code runs on the host's processor, and core scheduling (see Processor cores) keeps the
+- The guest's code runs on the host's processor, and core scheduling (see Core scheduling) keeps the
   host's processes off a core while the guest runs on it, not the host kernel's own work on the
   core's other threads. The kernel marks the flaws open between the threads of a core
   `SMT vulnerable` in `/sys/devices/system/cpu/vulnerabilities`; when any is, the start warns,
@@ -1214,7 +1214,7 @@ release that holds the listed fixes or that the operator says does, with a libsl
 does too; the kernel readable, with its modules. Each missing requirement stops the start, with what
 to do.
 
-## Processor cores
+## Core scheduling
 
 With SMT, the two threads of a core share its caches and buffers, and some of the processor's
 flaws, such as MDS and L1TF, let code on one thread read what the other holds, whatever the kernel
