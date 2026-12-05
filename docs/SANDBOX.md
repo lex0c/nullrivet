@@ -225,10 +225,16 @@ notes go out with the next prompt.
 ## Files
 
 - **Bound read-only:** `/usr`, and `/bin`, `/sbin`, `/lib`, `/lib64`, `/lib32` as links or
-  directories as on the host; `/etc/ld.so.cache` and `/etc/alternatives` when present; and the
-  worker's own files, the binary or bun and the `src` directory, under `/.nullrivet-worker`. The
-  package root above them, which may hold a `.env` with keys, is not bound. The binds' sources stay
-  visible in `/proc/self/mountinfo`: the install path is not secret.
+  directories as on the host; `/etc/ld.so.cache` and `/etc/alternatives` when present; the
+  certificate authorities the system trusts, where the distributions keep them (`/etc/ssl/certs`,
+  `/etc/ssl/cert.pem`, `/etc/ssl/ca-bundle.pem`, `/etc/ca-certificates/extracted`,
+  `/etc/pki/tls/certs`, `/etc/pki/tls/cert.pem`, `/etc/pki/ca-trust/extracted` and
+  `/var/lib/ca-certificates`), as links or files as on the host, so that a TLS client verifies its
+  peer rather than being run without the check, and never `/etc/ssl/private` nor
+  `/etc/pki/tls/private`; and the worker's own files, the binary or bun and the `src` directory,
+  under `/.nullrivet-worker`. The package root above them, which may hold a `.env` with keys, is
+  not bound. The binds' sources stay visible in `/proc/self/mountinfo`: the install path is not
+  secret.
 - **Generated:** `/etc/passwd` and `/etc/group` with only root and the user; `/etc/hosts` with only
   `localhost` (in `security`, the scope's names, as described under Names and DNS);
   `/etc/nsswitch.conf` naming files only; `/etc/localtime` as a link to the host's zone.
@@ -973,8 +979,9 @@ as they are, and the guest's kernel stands between the commands and the host's.
   decompressed on the host; xz ones are left to the kernel, and refused unless its configuration
   shows it can.
 - **Initramfs.** A cpio archive, the same for the same contents: the init, the modules, and a root
-  with the identity files, the root links and the files of `/etc` the profile binds, copied. Nothing
-  of the host's `/etc` is exported.
+  with the identity files, the root links and the files of `/etc` the profile binds, copied, the
+  trust store's directories whole, their links as links, up to 64 MiB. Nothing of the host's `/etc`
+  is exported.
 - **Init.** A static x86-64 program (`src/sandbox/vm/init.s`), PID 1 for the guest's life. It mounts
   `/proc`, `/sys` and `/dev`; loads the modules; mounts the exports without set-user-ID files or
   devices; waits for the protocol's ports and the network device by their names; configures the

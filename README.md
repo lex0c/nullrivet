@@ -280,9 +280,9 @@ reading of sensitive files.
 inside [Bubblewrap](https://github.com/containers/bubblewrap), on Linux, for work on code you do
 not trust, such as reviewing an unknown repository:
 
-- The project (the repository around the working directory, or the directory itself) and the
-  system directories are read-only. The home directory and `/tmp` are temporary and empty of your
-  files; nothing written there reaches your machine.
+- The project (the repository around the working directory, or the directory itself) and the system
+  directories, with the certificate authorities the system trusts, are read-only. The home directory
+  and `/tmp` are temporary and empty of your files; nothing written there reaches your machine.
 - No network, no host processes, no host environment: provider keys and other variables stay
   outside, and the tools see a minimal environment. The one exception is an MCP server the
   `--mcp` file opts in to the profile, which nullrivet's own process reaches; see

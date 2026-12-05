@@ -26,6 +26,23 @@ export const projectWritesBytes = (memoryBytes: number): number =>
   Math.floor(memoryBytes / 4 / (1024 * 1024)) * 1024 * 1024;
 export const ROOT_LINKS = ['/bin', '/sbin', '/lib', '/lib64', '/lib32'];
 export const ETC_FILES = ['/etc/ld.so.cache', '/etc/alternatives'];
+// The certificate authorities the system trusts, where the distributions keep them, so that a TLS
+// client in the sandbox can verify its peer instead of being run without the check. Only the
+// certificates: /etc/ssl/private and /etc/pki/tls/private, which can hold the host's keys, are
+// not bound.
+export const TRUST_STORE = [
+  // Debian, Ubuntu, Alpine and Arch; a link into /etc/pki on Fedora.
+  '/etc/ssl/certs',
+  // OpenSSL's default file on Arch and Alpine; openSUSE's bundle.
+  '/etc/ssl/cert.pem',
+  '/etc/ssl/ca-bundle.pem',
+  // What the links of Arch, Fedora and openSUSE lead to.
+  '/etc/ca-certificates/extracted',
+  '/etc/pki/tls/certs',
+  '/etc/pki/tls/cert.pem',
+  '/etc/pki/ca-trust/extracted',
+  '/var/lib/ca-certificates',
+];
 // Kernel keyring listings; the keys themselves are out of reach through the seccomp program.
 const MASKED_PROC_FILES = ['/proc/keys', '/proc/key-users'];
 // The launcher inputs follow the protocol descriptors.
@@ -496,6 +513,7 @@ const launch = (
     '/usr',
     ...ROOT_LINKS.flatMap(hostEntryArgs),
     ...ETC_FILES.flatMap((path) => ['--ro-bind-try', path, path]),
+    ...TRUST_STORE.flatMap(hostEntryArgs),
     ...files.flatMap((file, index) => ['--ro-bind-data', fd(index), file.target]),
     ...(network === undefined
       ? []

@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -18,6 +20,7 @@ import {
   sandboxEnv,
   sandboxHost,
   sandboxProject,
+  TRUST_STORE,
   trustedExecutable,
 } from '../../src/sandbox/bwrap.ts';
 import { seccompProgram } from '../../src/sandbox/seccomp.ts';
@@ -163,6 +166,26 @@ describe.if(runs)('the inspect sandbox', () => {
     expect(await sh(backend, 'test -e /tmp/evil-ran && echo ran || echo not-run')).toContain(
       'not-run',
     );
+  });
+
+  test("the system's certificate authorities are readable, and nothing else of /etc/ssl", async () => {
+    // As the host has them: a link with the same target, or the file or directory itself.
+    const present = TRUST_STORE.flatMap((path) => {
+      try {
+        const info = lstatSync(path);
+        return [{ path, link: info.isSymbolicLink() ? readlinkSync(path) : null }];
+      } catch {
+        return [];
+      }
+    });
+    for (const { path, link } of present) {
+      const seen = await sh(backend, `readlink '${path}' || test -r '${path}' && echo readable`);
+      expect(seen).toContain(link ?? 'readable');
+    }
+    const keys = await sh(backend, 'ls /etc/ssl/private /etc/pki/tls/private 2>&1');
+    for (const path of ['/etc/ssl/private', '/etc/pki/tls/private']) {
+      expect(keys).toContain(`cannot access '${path}': No such file or directory`);
+    }
   });
 
   test('the protocol descriptors are out of reach of commands', async () => {

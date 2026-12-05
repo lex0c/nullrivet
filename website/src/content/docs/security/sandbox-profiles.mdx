@@ -24,7 +24,8 @@ profiles are not available.
 
 ## What the tools see
 
-- **System directories** read-only: `/usr` and the root links to it.
+- **System directories** read-only: `/usr` and the root links to it, and the certificate
+  authorities your system trusts, so that HTTPS clients check the servers they reach.
 - **The project** at its real path, so paths are the same inside and outside: read-only in
   `inspect`, an overlay in `workspace` and `security`.
 - **A private `/tmp` of 1 GiB and a home of 256 MiB**, both in memory.

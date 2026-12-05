@@ -174,6 +174,52 @@ describe("the guest's manifest", () => {
     }
   });
 
+  test('copies the trust store whole, its links unfollowed, and nothing else of /etc/ssl', () => {
+    const root = mkdtempSync(join(tmpdir(), 'nullrivet-host-'));
+    try {
+      mkdirSync(join(root, 'etc/ssl/certs/java'), { recursive: true });
+      mkdirSync(join(root, 'etc/ssl/private'), { recursive: true });
+      mkdirSync(join(root, 'etc/pki/ca-trust/extracted/pem'), { recursive: true });
+      writeFileSync(join(root, 'etc/ssl/certs/ca-certificates.crt'), 'BUNDLE');
+      writeFileSync(join(root, 'etc/ssl/certs/java/cacerts'), 'JKS');
+      symlinkSync('/usr/share/ca-certificates/a.crt', join(root, 'etc/ssl/certs/a.pem'));
+      symlinkSync('../private/host.key', join(root, 'etc/ssl/certs/key.pem'));
+      writeFileSync(join(root, 'etc/ssl/private/host.key'), 'PRIVATE KEY OF THE HOST');
+      writeFileSync(join(root, 'etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem'), 'PEM');
+      const host = hostEntries(root);
+      if ('error' in host) throw new Error(host.error);
+      expect(host.etc).toEqual(
+        expect.arrayContaining([
+          { path: '/etc/ssl/certs', kind: 'directory' },
+          { path: '/etc/ssl/certs/ca-certificates.crt', kind: 'file', data: Buffer.from('BUNDLE') },
+          { path: '/etc/ssl/certs/java', kind: 'directory' },
+          { path: '/etc/ssl/certs/java/cacerts', kind: 'file', data: Buffer.from('JKS') },
+          {
+            path: '/etc/ssl/certs/a.pem',
+            kind: 'link',
+            target: '/usr/share/ca-certificates/a.crt',
+          },
+          { path: '/etc/ssl/certs/key.pem', kind: 'link', target: '../private/host.key' },
+          {
+            path: '/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem',
+            kind: 'file',
+            data: Buffer.from('PEM'),
+          },
+        ]),
+      );
+      expect(host.etc.some(({ path }) => path.startsWith('/etc/ssl/private'))).toBe(false);
+      const paths = new Map(manifest({}, host).entries.map((entry) => [entry.path, entry.kind]));
+      // The directories above an entry, made for it in the guest's root.
+      for (const directory of ['etc/ssl', 'etc/pki', 'etc/pki/ca-trust', 'etc/ssl/certs/java']) {
+        expect(paths.get(directory)).toBe('directory');
+      }
+      expect(paths.get('etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem')).toBe('file');
+      expect(paths.has('etc/ssl/private/host.key')).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test.if(process.platform === 'linux')(
     "reads this host's root and /etc as the profile binds them",
     () => {
@@ -184,7 +230,11 @@ describe("the guest's manifest", () => {
           .map(({ path }) => path)
           .every((path) => ['/bin', '/sbin', '/lib', '/lib64', '/lib32'].includes(path)),
       ).toBe(true);
-      expect(host.etc.every(({ path }) => path.startsWith('/etc/'))).toBe(true);
+      expect(
+        host.etc.every(
+          ({ path }) => path.startsWith('/etc/') || path.startsWith('/var/lib/ca-certificates'),
+        ),
+      ).toBe(true);
       expect(() => cpioArchive(manifest({}, host).entries)).not.toThrow();
     },
   );
