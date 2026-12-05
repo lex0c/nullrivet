@@ -100,8 +100,3 @@ restrict unprivileged user namespaces through AppArmor. The login session sets `
 (systemd uses `/run/user/<uid>`); without it, as under cron, the `workspace` and `security`
 sandboxes do not start. When a requirement is missing, the check at start names it. The complete list is in
 [SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#platforms).
-
-The `security` sandbox does not start on Fedora while SELinux enforces, nor on Debian 12 with a
-Bubblewrap from backports: the policy those distributions give passt keeps `pasta` from opening
-the sandbox's network namespace, and the start fails with `pasta exited with code 1`. Debian 13 and
-Ubuntu 24.04 are not affected.

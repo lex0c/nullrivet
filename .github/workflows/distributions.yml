@@ -3,10 +3,8 @@ name: Distributions
 # The sandbox tests on distributions the CI's runners do not run, each in a virtual machine of its
 # cloud image: their kernels, systemd, Bubblewrap, passt and security modules differ from Ubuntu's.
 # Debian 12 has the oldest the sandbox supports of some of them (Bubblewrap 0.8, systemd 252), and
-# Fedora enforces SELinux. Every week, since their packages change without a change here. They run
-# as the distributions install them: Fedora's SELinux policy for passt, and Debian 12's AppArmor
-# profile for it, keep pasta from opening the sandbox's network namespace, and the network's tests
-# fail there until it can.
+# Fedora enforces SELinux; Fedora and Debian confine passt, with SELinux and AppArmor. Every week,
+# since their packages change without a change here.
 on:
   schedule:
     - cron: "11 6 * * 0"
@@ -59,14 +57,13 @@ jobs:
   # An experiment: the virtual machine tests in the distribution's machine, which is itself a guest
   # of the runner, a virtual machine: the sandbox's guests run two levels of nesting down. Whether
   # the runners allow it, and the tests' times hold there, is what it shows; its failure does not
-  # fail the workflow. Debian 13 alone: on Fedora, SELinux keeps pasta from the sandbox's network
-  # before the guest starts.
+  # fail the workflow.
   nested:
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        distribution: [debian-13]
+        distribution: [fedora-45, debian-13]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

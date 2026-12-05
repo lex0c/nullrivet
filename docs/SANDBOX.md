@@ -1282,10 +1282,23 @@ Their memory comes out of the sandbox's three quarters. The host checks that the
 is pasta itself, or Bubblewrap for the proxy, in that scope, holding those limits; otherwise the
 start ends. A stop ends the process, kills what is left of its scope with `cgroup.kill` and waits
 for the scope to be empty, five seconds at most, and a stop that cannot confirm it fails and is
-reported. The network helpers, nsenter and nft, live for one command each, under a ten-second
-timeout, each in a process group of its own, killed whole at its timeout or when the preparation is
-given up. A start given up within its thirty seconds undoes what it made, and says what it could not
-undo.
+reported.
+
+pasta opens the sandbox's network namespace by a file, in a mount namespace of its own: a tmpfs
+there covers `/run/user` and holds the namespace at `/run/user/<uid>/netns/<pid>`, bound from the
+host's descriptor, while the host's view of `/run/user` stays as it was. It is never given the
+namespace by the sandbox's process in `/proc`: Fedora's SELinux policy for passt, while SELinux
+enforces, and Debian 12's AppArmor profile for it refuse pasta the namespaces of another process
+there, and `/run/user/<uid>/netns`, where podman keeps its namespaces, is the one place Debian 12's
+profile lets pasta open one. A namespace held by a file stays while pasta runs, so pasta does not
+end by itself with the sandbox: the sandbox's own scope is named,
+`nullrivet-sandbox-<pid>-<n>.scope`, and pasta's is bound to it (`BindsTo=` and `After=`). The
+manager stops pasta once the sandbox's scope ends, its host killed with SIGKILL included, and does
+not start it for a sandbox whose scope is gone.
+
+The network helpers, nsenter and nft, live for one command each, under a ten-second timeout, each in
+a process group of its own, killed whole at its timeout or when the preparation is given up. A start
+given up within its thirty seconds undoes what it made, and says what it could not undo.
 
 ## Lifecycle
 
@@ -1312,13 +1325,6 @@ undo.
   passt, `mount` and `mkdir` in a system directory, a kernel with `meta time`, and the user's
   service manager. Some distributions restrict unprivileged user namespaces through AppArmor; the
   check at start says which requirement is missing.
-- **pasta's own confinement.** Some distributions confine pasta with a policy that refuses what the
-  security sandbox asks of it: to open the network namespace of the sandbox's process by its path
-  in `/proc`. Fedora's SELinux policy for passt (`passt-selinux`) refuses it while SELinux enforces,
-  and so does Debian 12's AppArmor profile for passt (passt 0.0~git20230309), which matters only
-  with a Bubblewrap from backports: the one Debian 12 ships lacks the overlays. pasta then exits at
-  once, and the security sandbox does not start: `pasta exited with code 1`, followed on
-  Debian 12 by `Couldn't open network namespace`. Debian 13's profile allows it.
 - Bubblewrap sets the boundary up with the user's access, so it is never looked up on `PATH`, where
   an entry can be a directory the project controls, such as its `node_modules/.bin`. It is taken
   from `/usr/bin`, `/usr/local/bin`, `/bin` or NixOS's `/run/current-system/sw/bin`, only when the

@@ -47,15 +47,16 @@ export const defaultLimits = (memory: number = totalmem()): Limits => ({
 export interface LimitedStart {
   how: 'cgroup' | 'rlimit' | 'none';
   // What to put before a sandbox's command, made at each start: it runs the command in place of
-  // itself, with its descriptors.
-  prefix: () => string[];
+  // itself, with its descriptors. With the cgroup way, in a scope named `unit`, when given.
+  prefix: (unit?: string) => string[];
   // For the started process alone: Bubblewrap clears its environment for the sandbox.
   env: Record<string, string>;
   // What is not limited, and why.
   warnings: string[];
   // With the cgroup way only: what starts a helper in a scope of its own, named `unit`, with
-  // `limits`, made with what the manager accepted.
-  scope?: (unit: string, limits: Limits) => string[];
+  // `limits`, made with what the manager accepted. Bound to the scope `boundTo`, when given: the
+  // manager stops the helper's once that one ends, and does not start it after.
+  scope?: (unit: string, limits: Limits, boundTo?: string) => string[];
   // With the cgroup way only: the memory the sandbox's scope holds, as read back from its cgroup.
   memoryBytes?: number;
   // With the cgroup way only: the env program that starts the sandbox with its own environment
@@ -153,6 +154,7 @@ const scopeArgs = (
   limits: Limits,
   optional: readonly Optional[],
   unit?: string,
+  boundTo?: string,
 ): string[] => [
   systemdRun,
   '--user',
@@ -160,6 +162,7 @@ const scopeArgs = (
   '--quiet',
   '--collect',
   ...(unit === undefined ? [] : [`--unit=${unit}`]),
+  ...(boundTo === undefined ? [] : ['-p', `BindsTo=${boundTo}`, '-p', `After=${boundTo}`]),
   '-p',
   `TasksMax=${limits.tasks}`,
   '-p',
@@ -208,7 +211,14 @@ const hostHasSwap = (): boolean =>
   Number(/^SwapTotal:\s+(\d+)/m.exec(readFileSync('/proc/meminfo', 'utf8'))?.[1] ?? 0) > 0;
 
 type ScopeStart =
-  | { prefix: string[]; warnings: string[]; optional: readonly Optional[]; memoryBytes: number }
+  | {
+      prefix: string[];
+      warnings: string[];
+      optional: readonly Optional[];
+      // The limits the scope holds, its memory as fitted.
+      limits: Limits;
+      memoryBytes: number;
+    }
   | { problem: string };
 
 // Starts a scope of `systemdRun` with `limits` and reads them back from its cgroup: the command
@@ -273,7 +283,7 @@ const checked = (
     swap === 'absent' && hostHasSwap()
       ? ["the sandbox's swap is not limited: the kernel does not account swap to cgroups"]
       : [];
-  return { prefix, warnings, optional, parents, memoryBytes: limits.memoryBytes };
+  return { prefix, warnings, optional, parents, limits, memoryBytes: limits.memoryBytes };
 };
 
 // The tasks, processes and threads, whose real user is `uid`, as RLIMIT_NPROC counts them.
@@ -329,11 +339,12 @@ export const prepareLimits = async (
     const run = systemdRun as string;
     return {
       how: 'cgroup',
-      prefix: () => prefix,
+      prefix: (unit) =>
+        unit === undefined ? prefix : scopeArgs(run, scope.limits, optional, unit),
       memoryBytes: scope.memoryBytes,
       env,
       warnings: scope.warnings,
-      scope: (unit, helperLimits) => scopeArgs(run, helperLimits, optional, unit),
+      scope: (unit, helperLimits, boundTo) => scopeArgs(run, helperLimits, optional, unit, boundTo),
       clean: clean as string,
     };
   }
@@ -363,11 +374,15 @@ export const prepareLimits = async (
   };
 };
 
-// `launch` started under `limited`.
-export const limitedLaunch = (launch: WorkerLaunch, limited: LimitedStart): WorkerLaunch => ({
+// `launch` started under `limited`, in a scope named `unit` when given and limited by a cgroup.
+export const limitedLaunch = (
+  launch: WorkerLaunch,
+  limited: LimitedStart,
+  unit?: string,
+): WorkerLaunch => ({
   ...launch,
   command: [
-    ...limited.prefix(),
+    ...limited.prefix(unit),
     ...(limited.clean === undefined
       ? []
       : [

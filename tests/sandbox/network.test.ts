@@ -30,6 +30,7 @@ import {
 } from '../../src/sandbox/network/namespace.ts';
 import {
   hostRelaysEcho,
+  namespaceFile,
   PASTA_LIMITS,
   type PastaScope,
   routedOut,
@@ -564,7 +565,7 @@ const pastaOf = (pid: number): number | undefined =>
         const cmdline = readFileSync(`/proc/${candidate}/cmdline`, 'utf8').split('\0');
         return (
           cmdline.includes('--netns') &&
-          cmdline.includes(`/proc/${pid}/ns/net`) &&
+          cmdline.includes(namespaceFile(pid)) &&
           cmdline.some((arg) => arg.endsWith('pasta'))
         );
       } catch {
@@ -694,6 +695,18 @@ describe.if(networkTestsRun && process.platform === 'linux')('the network of a s
     const outcome = Object.fromEntries(sandbox.lines);
     expect(outcome['kept after']).toBe('ConnectionResetError');
     expect(outcome['tcp allowed after']).toBe('ConnectionRefusedError');
+  }, 60_000);
+
+  test("gives pasta the namespace by a file of its own, never by the sandbox's process in /proc", async () => {
+    const s = await servers();
+    cleanups.push(s.close);
+    const { sandbox } = await prepared(t(), s, 'probe');
+    const pasta = pastaOf(sandbox.pid) as number;
+    const args = readFileSync(`/proc/${pasta}/cmdline`, 'utf8').split('\0');
+    expect(args[args.indexOf('--netns') + 1]).toBe(namespaceFile(sandbox.pid));
+    expect(args.filter((arg) => arg.startsWith('/proc/'))).toEqual([]);
+    // The file is in pasta's mount namespace alone.
+    expect(existsSync(namespaceFile(sandbox.pid))).toBe(false);
   }, 60_000);
 
   test('closes the network, an open connection with it, and ends pasta', async () => {

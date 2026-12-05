@@ -444,9 +444,24 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun)(
       expect(checked.code).toBe(4);
       expect(checked.stdout).toContain('- the session has no end recorded');
       expect(checked.stdout).toContain('- calls started without an outcome recorded: c1');
-      // The sandbox ended with its host.
+      // The sandbox ended with its host, and pasta, whose scope is bound to the sandbox's, with it.
       await Bun.sleep(1_000);
       expect(Bun.spawnSync(['pgrep', '-f', sleep]).exitCode).toBe(1);
+      const units = () =>
+        Bun.spawnSync([
+          'systemctl',
+          '--user',
+          'list-units',
+          '--plain',
+          '--no-legend',
+          `nullrivet-*-${cli.child.pid}-*`,
+        ])
+          .stdout.toString()
+          .trim();
+      for (const deadline = Date.now() + 5_000; units() !== '' && Date.now() < deadline; ) {
+        await Bun.sleep(100);
+      }
+      expect(units()).toBe('');
       // Its directory stays, for the next session to sweep: removed here, by the killed process's id.
       const runtime = process.env.XDG_RUNTIME_DIR as string;
       for (const name of readdirSync(runtime)) {

@@ -39,6 +39,7 @@ import {
   releaseNamespaces,
   runInNamespaces,
 } from '../../src/sandbox/network/namespace.ts';
+import { namespaceFile } from '../../src/sandbox/network/pasta.ts';
 import { PROXY_LIMITS, ScopeProxy } from '../../src/sandbox/network/proxy.ts';
 import type { ProxyFactory } from '../../src/sandbox/network/proxy-process.ts';
 import { parseNetwork } from '../../src/sandbox/network/ruleset.ts';
@@ -245,6 +246,16 @@ const activeUnits = (prefix: string): string[] =>
     .stdout.toString()
     .split('\n')
     .filter((line) => line.trim() !== '');
+
+// The manager's scopes of this process still active, once they have had a while to end: a scope is
+// active until the last thread in it has exited, and a thread of QEMU's can still be exiting once
+// its process has left, with no command line to be found by.
+const unitsLeft = async (): Promise<string[]> => {
+  const left = () => activeUnits('nullrivet-').filter((unit) => unit.includes(`-${process.pid}-`));
+  const deadline = Date.now() + 5_000;
+  while (left().length > 0 && Date.now() < deadline) await Bun.sleep(50);
+  return left();
+};
 
 describe.if(linux && runs)('a sandbox of the security profile', () => {
   const host = (): string => {
@@ -2140,15 +2151,15 @@ const descendants = (root: number, entries: Entry[]): Entry[] => {
 };
 
 // The parts: Bubblewrap's first process, the init of its namespaces, the worker or the virtual
-// machine it runs in, and pasta, which joins the namespaces by the first process's.
+// machine it runs in, and pasta, which opens the network namespace by a file named after the
+// first process.
 type Part = 'bwrap' | 'init' | 'worker' | 'qemu' | 'pasta';
 const LOSES_THE_SANDBOX: readonly Part[] = ['bwrap', 'init', 'worker', 'qemu'];
 const partOf = (part: Part, sandbox: number, entries: Entry[]): number | undefined => {
   if (part === 'bwrap') return entries.find((entry) => entry.pid === sandbox)?.pid;
   if (part === 'pasta') {
     return entries.find(
-      (entry) =>
-        entry.args[0]?.endsWith('/pasta') && entry.args.includes(`/proc/${sandbox}/ns/net`),
+      (entry) => entry.args[0]?.endsWith('/pasta') && entry.args.includes(namespaceFile(sandbox)),
     )?.pid;
   }
   const below = descendants(sandbox, entries);
@@ -2262,9 +2273,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
       const log = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
       expect(verifyEvidence(join(dir, log)).status).toBe('complete');
       expect(await nothingLeft()).toEqual([]);
-      expect(activeUnits('nullrivet-').filter((unit) => unit.includes(`-${process.pid}-`))).toEqual(
-        [],
-      );
+      expect(await unitsLeft()).toEqual([]);
       return 'closed while stopped';
     }
 
@@ -2357,9 +2366,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
     }
     // Nothing is left: no process this round started, no scope of the manager, no directory.
     expect(await nothingLeft()).toEqual([]);
-    expect(activeUnits('nullrivet-').filter((unit) => unit.includes(`-${process.pid}-`))).toEqual(
-      [],
-    );
+    expect(await unitsLeft()).toEqual([]);
     expect(
       sandboxDirectories().filter((name) => name.startsWith(`nullrivet-${process.pid}-`)),
     ).toEqual([]);
@@ -2635,7 +2642,7 @@ describe.if(linux && runs)('a long session of the security profile', () => {
       if (!/^\d+$/.test(name)) continue;
       try {
         const args = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0');
-        if (args[0]?.endsWith('/pasta') && args.includes(`/proc/${sandbox}/ns/net`))
+        if (args[0]?.endsWith('/pasta') && args.includes(namespaceFile(sandbox)))
           return Number(name);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -3124,9 +3131,7 @@ describe.if(linux && runs)('a session driven at random', () => {
         .map((entry) => `${entry.pid} ${entry.args.join(' ').slice(0, 120)}`);
     await until(() => left().length === 0, 5_000);
     expect(left()).toEqual([]);
-    expect(activeUnits('nullrivet-').filter((unit) => unit.includes(`-${process.pid}-`))).toEqual(
-      [],
-    );
+    expect(await unitsLeft()).toEqual([]);
     expect(
       sandboxDirectories().filter((name) => name.startsWith(`nullrivet-${process.pid}-`)),
     ).toEqual([]);

@@ -589,6 +589,7 @@ export class SecuritySession implements EngagementWindow {
     const jobFacts: { handle: (fact: JobMessage) => void } = { handle: () => undefined };
     const sandboxLoss: { handle: (reason: string) => void } = { handle: () => undefined };
     units += 1;
+    const sandboxUnit = `nullrivet-sandbox-${process.pid}-${units}.scope`;
     const unit = `nullrivet-pasta-${process.pid}-${units}.scope`;
     const proxyUnit = `nullrivet-proxy-${process.pid}-${units}.scope`;
     const scope = limits.scope;
@@ -663,7 +664,10 @@ export class SecuritySession implements EngagementWindow {
         control = await NetworkControl.prepare(tools, namespaces, resolved.value.scope, {
           ...(options.address === undefined ? {} : { address: options.address }),
           pasta: {
-            prefix: scope(unit, PASTA_LIMITS),
+            // pasta holds the namespace by a file of its own, and does not end by itself with the
+            // sandbox: the manager stops it once the sandbox's scope ends, a host killed with
+            // SIGKILL included.
+            prefix: scope(unit, PASTA_LIMITS, sandboxUnit),
             env: limits.env,
             unit,
             limits: PASTA_LIMITS,
@@ -736,6 +740,7 @@ export class SecuritySession implements EngagementWindow {
               : { vm: { command: guest.command, binds: guest.binds, devices: guest.devices } }),
           }),
           limits as LimitedStart,
+          sandboxUnit,
         ),
         tools: options.launch.tools,
         jobs: true,
