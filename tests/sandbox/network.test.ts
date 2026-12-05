@@ -296,7 +296,7 @@ def run(name, argv):
     except OSError as e: out(name, outcome(e))
 def wait(name):
     while not os.path.exists(os.path.join(marker, name)): time.sleep(0.05)
-mode = sys.argv[10]
+mode, nft = sys.argv[10:12]
 if mode == 'probe':
     tcp('tcp allowed', host, tcp_ok)
     tcp('tcp other port', host, tcp_other)
@@ -310,7 +310,7 @@ if mode == 'probe':
     udp('udp own loopback to host service', '127.0.0.1', udp_loop)
     ping('icmp allowed', host)
     ping('icmp other', '192.0.2.1')
-    run('nft flush', ['nft', 'flush', 'ruleset'])
+    run('nft flush', [nft, 'flush', 'ruleset'])
     run('sysctl write', ['sh', '-c', 'echo "1 0" > /proc/sys/net/ipv4/ping_group_range'])
     run('new user namespace', ['unshare', '--user', 'true'])
     listener = socket.socket(); listener.bind(('0.0.0.0', 47199)); listener.listen()
@@ -485,6 +485,8 @@ const startSandbox = (t: NetworkTools, s: Servers, mode: string): Sandbox => {
     String(s.loopback),
     String(s.udpLoopback),
     mode,
+    // By its path: a user's PATH, as Debian gives it, leaves out the system directories.
+    t.nft,
   ]);
   const child = spawn(file as string, args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
   const lines: [string, unknown][] = [];

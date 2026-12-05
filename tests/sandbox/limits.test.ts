@@ -186,7 +186,14 @@ describe.if(cgroupTestsRun)('a scope of the service manager', () => {
 
   test("runs the sandbox's command as given: systemd-run expands nothing in it", async () => {
     const prefix = await started('/usr/bin/systemd-run');
-    expect(prefix).toContain('--expand-environment=no');
+    // systemd-run expands a command's variables from 254 on, which the option turns off; an older
+    // one expands nothing, and refuses the option.
+    const version = Number(
+      /^systemd (\d+)/.exec(
+        Bun.spawnSync(['/usr/bin/systemd-run', '--version']).stdout.toString(),
+      )?.[1],
+    );
+    expect(prefix.includes('--expand-environment=no')).toBe(version >= 254);
     const echoed = Bun.spawnSync([...prefix, '/bin/echo', '${HOME} ${p%/*} $HOME'], { env: bus });
     expect(echoed.stdout.toString()).toBe('${HOME} ${p%/*} $HOME\n');
   });

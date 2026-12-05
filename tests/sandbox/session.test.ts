@@ -16,7 +16,7 @@ import {
 import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
 import type { Tool } from '../../src/tools/types.ts';
-import { tmpfsDirectory } from '../helpers/sandbox.ts';
+import { tmpfsDirectory, workspaceDirectoryTestsRun } from '../helpers/sandbox.ts';
 
 // The session's mechanics, with workers that run without a sandbox: what a sandbox writes is put
 // in the upper directory by the test itself.
@@ -96,7 +96,7 @@ const call = (
     },
   );
 
-describe.if(process.platform === 'linux')('a restartable sandbox session', () => {
+describe.if(workspaceDirectoryTestsRun)('a restartable sandbox session', () => {
   test('replaces its sandbox and its directory, and runs later calls in the new one', async () => {
     const w = setup();
     const session = await start(w);
@@ -206,7 +206,7 @@ describe.if(process.platform === 'linux')('a restartable sandbox session', () =>
   }, 30_000);
 });
 
-describe.if(process.platform === 'linux')('the changes of a workspace session', () => {
+describe.if(workspaceDirectoryTestsRun)('the changes of a workspace session', () => {
   test('applies what was shown, and leaves out what changed after it, with what depends on it', async () => {
     const w = setup();
     const session = await start(w);

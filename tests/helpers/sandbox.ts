@@ -1,7 +1,8 @@
-import { mkdtempSync, realpathSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { release } from 'node:os';
 import { join } from 'node:path';
 import { atLeast, OVERLAY_BWRAP_VERSION, sandboxHost } from '../../src/sandbox/bwrap.ts';
+import { setXattr } from '../../src/sandbox/changeset/dirfd.ts';
 import { prepareLimits } from '../../src/sandbox/limits.ts';
 import { networkTools } from '../../src/sandbox/network/namespace.ts';
 import { ADVISORIES } from '../../src/sandbox/vm/advisories.ts';
@@ -33,6 +34,25 @@ export const overlayTestsRun =
 // tmpfs: in /dev/shm, a tmpfs on Linux, since the temporary directory can be on disk, as in CI.
 export const tmpfsDirectory = (prefix: string): string =>
   realpathSync(mkdtempSync(join('/dev/shm', prefix)));
+
+// The workspace sandbox keeps its overlay's markers in user.* extended attributes of a directory
+// on a tmpfs, which tmpfs holds from Linux 6.6 on. The tests of that directory are skipped on an
+// older kernel, unless NULLRIVET_TEST_REQUIRE_OVERLAY is set, as where the workspace sandbox runs.
+const tmpfsHoldsUserXattrs = (): boolean => {
+  if (process.platform !== 'linux') return false;
+  const dir = tmpfsDirectory('nullrivet-xattr-');
+  try {
+    setXattr(dir, 'user.nullrivet', Buffer.alloc(0));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+export const workspaceDirectoryTestsRun =
+  tmpfsHoldsUserXattrs() || process.env.NULLRIVET_TEST_REQUIRE_OVERLAY === '1';
 
 // The network tests need the sandbox, and nftables, util-linux and passt in system directories.
 // They are skipped where those are missing, unless NULLRIVET_TEST_REQUIRE_NETWORK is set, as in
