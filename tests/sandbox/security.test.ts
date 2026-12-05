@@ -1237,6 +1237,29 @@ describe.if(linux && runs)('the evidence log of a security sandbox', () => {
       outputs?: Record<string, unknown>[];
     };
 
+  test('records at the start what of the project is hidden from the tools', async () => {
+    const sealed = join(project, 'sealed');
+    try {
+      mkdirSync(sealed, { mode: 0o000 });
+      await withCredentials(async () => {
+        const dir = evidenceDir();
+        const { session } = await start({
+          scope: { allow: [] },
+          project: { reveal: ['.env.lab'] },
+          evidence: { dir },
+        });
+        await session.close();
+        expect(entriesOf(dir).entries[0]).toMatchObject({
+          type: 'session.started',
+          project: { hidden: ['.env', 'keys/id_ed25519'], covered: ['sealed'] },
+        });
+      });
+    } finally {
+      chmodSync(sealed, 0o700);
+      rmSync(sealed, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test('records the session whole: each call, its outputs as the worker hashed them, and its jobs', async () => {
     const ok = await listening();
     const dir = evidenceDir();

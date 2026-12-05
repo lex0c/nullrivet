@@ -689,6 +689,8 @@ export class SecuritySession implements EngagementWindow {
         scopeSha256: applied.sha256,
         names: resolved.value.names,
         proxied: resolved.value.proxied,
+        // What the tools do not see of the project; the engagement's copy holds what it revealed.
+        project: { hidden: secrets.hidden, covered: secrets.covered },
         ...(guest === null ? {} : { vm: guest.record }),
         warnings,
       });

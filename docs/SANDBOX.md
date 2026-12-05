@@ -927,7 +927,9 @@ the engagement file the parser read, and the copies of outputs.
 
 - `session.started`: the version and profile; the engagement file's path and the SHA-256 of the
   bytes parsed; the resolved scope and the SHA-256 of its canonical form; the names with their
-  addresses, those of the proxy, and the warnings; with `--vm`, the guest (see Virtual machine).
+  addresses, those of the proxy, and the warnings; what of the project is hidden from the tools,
+  `project.hidden` for the files and `project.covered` for the directories, relative to it; with
+  `--vm`, the guest (see Virtual machine).
   Written and synced before the worker exists, or the session does not start.
 - `tool.started`: written and synced before the call is dispatched, or it is not; a call the broker
   then refuses ends as `tool.refused` with the same id. It holds the call's `callId`, the provider's
