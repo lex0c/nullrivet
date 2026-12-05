@@ -137,7 +137,12 @@ Services
   ProtectSystem=strict with the ReadWritePaths= it needs, ProtectHome=yes,
   ProtectKernelModules=yes, ProtectKernelTunables=yes, ProtectKernelLogs=yes,
   ProtectControlGroups=yes, RestrictSUIDSGID=yes, RestrictNamespaces=yes, LockPersonality=yes,
-  and the narrowest CapabilityBoundingSet= and RestrictAddressFamilies= it works with.
+  ProtectProc=invisible (systemd 247 and Linux 5.8 or later), so that it sees no process of
+  another user, a monitoring agent's included, and the narrowest CapabilityBoundingSet= and
+  RestrictAddressFamilies= it works with; ProcSubset=pid too, where it works without the rest of
+  `/proc`. ProtectProc= hides nothing from a process that runs as root or holds CAP_SYS_PTRACE: it
+  covers the service's processes under a user of their own, such as the workers of a server whose
+  main process starts as root, and CapabilityBoundingSet= leaves CAP_SYS_PTRACE out.
 - Services and timers the host's role does not need are disabled.
 
 Access
@@ -483,7 +488,7 @@ sha256sum "$case-out/assessment.jsonl"
 - Exit code 0 is a task that ended by itself; 3, one that reached its time, steps or tokens, whose
   last step asked for the findings not recorded yet.
 - The task reads the files, and can run commands such as `grep` and `jq` on them in the sandbox;
-  it reaches neither the host nor the provider.
+  it reaches neither the host nor its cloud provider.
 
 ### Applying the changes
 
@@ -550,7 +555,7 @@ The operator exports the findings, removes from `accepted.jsonl` those declined 
 copies it, `host.txt` and a copy of this runbook to the session's directory on the host:
 
 ```sh
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' \
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding' \
   "$case-out/assessment.jsonl" > "$case-out/accepted.jsonl"
 ssh web01 'mkdir -m 700 agent-window'
 scp "$case-out/accepted.jsonl" "$case/host.txt" linux-host-hardening.md web01:agent-window/
@@ -592,7 +597,7 @@ same `baseline.txt`, the updated `host.txt`, and the earlier findings:
 ```sh
 previous=/srv/hardening/web01-2026-12-04
 case=/srv/hardening/web01-2026-12-11
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' \
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding' \
   "$previous-out/assessment.jsonl" > "$case/previous-findings.jsonl"
 ```
 
@@ -602,7 +607,7 @@ assessment. For each, say whether this collection shows it closed, still open, o
 ## Review
 
 ```sh
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' "$case-out/assessment.jsonl"
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding' "$case-out/assessment.jsonl"
 jq -r 'select(.type == "text:delta") | .text' "$case-out/assessment.jsonl"
 jq -c 'select(.type == "tool:start") | .args' "$case-out/assessment.jsonl"
 ```

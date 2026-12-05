@@ -25,11 +25,29 @@ const NTFY_MAX_CHARS = 1024;
 // An answer is read for its retry_after only, within this.
 const MAX_ANSWER_BYTES = 64 * 1024;
 
-interface Request {
+export interface PostRequest {
   url: string;
   headers: Record<string, string>;
   body: string;
 }
+
+// The headers that sign `body` with `key`. The signature covers the time it was made, so a receiver
+// can refuse one replayed later; `delivery` stays the same in every attempt, so a receiver can drop
+// a repeat by it.
+export const signatureHeaders = (
+  key: string,
+  delivery: string,
+  body: string,
+  now: number,
+): Record<string, string> => {
+  const timestamp = String(Math.floor(now / 1000));
+  const signature = createHmac('sha256', key).update(`${timestamp}.${body}`).digest('hex');
+  return {
+    'x-nullrivet-delivery': delivery,
+    'x-nullrivet-timestamp': timestamp,
+    'x-nullrivet-signature': `sha256=${signature}`,
+  };
+};
 
 // The notification as `channel` may get it: without the model's title when it is kept from it.
 const forChannel = (channel: DaemonChannel, notification: Notification): Notification => {
@@ -46,22 +64,15 @@ const requestOf = (
   given: Notification,
   record: string,
   now: number,
-): Request => {
+): PostRequest => {
   const notification = forChannel(channel, given);
   if (channel.type === 'webhook') {
     const body = JSON.stringify({ v: 1, ...notification, record });
-    // The signature covers the time it was made, so a receiver can refuse one replayed later.
-    const timestamp = String(Math.floor(now / 1000));
-    const signature = createHmac('sha256', channel.secret ?? '')
-      .update(`${timestamp}.${body}`)
-      .digest('hex');
     return {
       url: channel.url,
       headers: {
         'content-type': 'application/json',
-        'x-nullrivet-delivery': notification.id,
-        'x-nullrivet-timestamp': timestamp,
-        'x-nullrivet-signature': `sha256=${signature}`,
+        ...signatureHeaders(channel.secret ?? '', notification.id, body, now),
       },
       body,
     };
@@ -160,10 +171,31 @@ export interface SendDeps {
   secrets?: readonly Secret[];
 }
 
+// Posts `request` once, and resolves with the answer, or why there was none. A redirect is an
+// answer, not followed, so a request goes nowhere the configuration does not name.
+export const post = async (
+  request: PostRequest,
+  signal: AbortSignal,
+  deps: SendDeps,
+): Promise<Response | string> => {
+  try {
+    return await (deps.fetch ?? fetch)(request.url, {
+      method: 'POST',
+      headers: request.headers,
+      body: request.body,
+      redirect: 'manual',
+      signal,
+    });
+  } catch (error) {
+    return signal.aborted
+      ? 'the server did not answer in time'
+      : `the request failed: ${networkProblem(error, deps.secrets ?? [])}`;
+  }
+};
+
 // Sends `notification` to `channel` once. `record` says where the full record is. An answer of
 // 408, 429 or 5xx, and a request with no answer, may be tried again; any other answer is final,
-// a redirect among them: it is not followed, so a notification goes nowhere the configuration
-// does not name.
+// a redirect among them.
 export const sendNotification = async (
   channel: DaemonChannel,
   notification: Notification,
@@ -172,25 +204,8 @@ export const sendNotification = async (
   deps: SendDeps = {},
 ): Promise<Attempt> => {
   const now = (deps.now ?? Date.now)();
-  const request = requestOf(channel, notification, record, now);
-  let response: Response;
-  try {
-    response = await (deps.fetch ?? fetch)(request.url, {
-      method: 'POST',
-      headers: request.headers,
-      body: request.body,
-      redirect: 'manual',
-      signal,
-    });
-  } catch (error) {
-    return {
-      ok: false,
-      retry: true,
-      error: signal.aborted
-        ? 'the server did not answer in time'
-        : `the request failed: ${networkProblem(error, deps.secrets ?? [])}`,
-    };
-  }
+  const response = await post(requestOf(channel, notification, record, now), signal, deps);
+  if (typeof response === 'string') return { ok: false, retry: true, error: response };
   if (response.ok) {
     await response.body?.cancel().catch(() => undefined);
     return { ok: true };

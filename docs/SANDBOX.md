@@ -450,7 +450,11 @@ each run, and it is a usage error without the `workspace` profile.
   the line and paragraph separators escaped, a C1 control as a code point and a byte that is not
   UTF-8 as `\xNN`, so two names never look the same.
   With `--json`, `changes:preview`, then `changes:discarded`, `changes:applied` or
-  `changes:failed`, carry the same lists with line counts and no file content.
+  `changes:failed`, carry the same lists with line counts and no file content. The `reason` of
+  `changes:discarded` is `not-requested` without `--apply`, `task-not-done` when the task did not
+  end with `done`, and, only for a task that ended with `done` under `--apply`, `interrupted` or
+  `output-lost` when an interrupt or a lost stdout came before the application, as described
+  below.
 - **Exit codes.** With `--apply` and a finished task: 0 when everything was applied, 4 when some or
   all of it was not (conflicts found before writing, refusals, or changes that could not be read),
   and 5 when the application stopped part-way. The refusal of the project's own `.git` does not
@@ -458,9 +462,16 @@ each run, and it is a usage error without the `workspace` profile.
   the project does. Without `--apply`, a finished task whose changes cannot be read exits with 1.
   Otherwise the code is the task's own.
 - **Interrupts.** `Ctrl+C` after the task finished and before the application starts discards the
-  changes and exits with 130. Once started, the application runs to its end, and its exit code and
-  report are the ones given. SIGTERM ends the process after an application under way; SIGKILL ends
-  it at once, with the result described above.
+  changes and exits with 130. The application starts only once every write to stdout has
+  completed, the summary of the changes included with `--json`. A pipe completes a write once its
+  buffer holds the bytes, not once its reader has read them: a reader that falls behind by more
+  than the buffer holds the application back, and one that leaves after the buffer took the output
+  does not stop it. A stdout that can no longer be written before the application starts, such as
+  a reader that closed early, discards the changes with the reason `output-lost`, and the run
+  exits with 1. Once started, the application
+  runs to its end, and its exit code and report are the ones given, except that a stdout lost
+  during it turns a success into 1: the changes stay applied. SIGTERM ends the process after an
+  application under way; SIGKILL ends it at once, with the result described above.
 
 ### The interactive session
 
@@ -913,7 +924,8 @@ line at a time, an entry past 64 MiB taken as corrupted, and checks:
   of the form the host gives, never through a link, and worked out again against its record.
 
 It exits 0 when the session is complete; 1 when it is corrupted, or its final hash is not the one
-expected, naming the first entry that is; and 4 when it is consistent but incomplete, with a line
+expected, naming the first entry that is, and when it is complete but its verdict cannot be written
+to stdout; and 4 when it is consistent but incomplete, with a line
 cut short, no end, operations without an outcome, or outputs not saved or preserved whole. Without
 `--expected-hash`, it says that only the consistency was checked. A changed log can hold anything,
 and the verdict quotes ids from it: each reason stays on one line, and the verdict is printed

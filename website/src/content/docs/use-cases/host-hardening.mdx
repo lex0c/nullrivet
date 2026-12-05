@@ -188,9 +188,9 @@ Escalate to a person when:
 ## Limits
 
 What the runtime enforces: for the assessment, the `inspect` sandbox, with the case directory
-read-only and no network for commands, so the task reaches neither the host nor the provider; for
-the application, the `readonly` mode while the plan is made, and nothing beyond the account's own
-permissions once the operator switches to `auto`.
+read-only and no network for commands, so the task reaches neither the host nor its cloud
+provider; for the application, the `readonly` mode while the plan is made, and nothing beyond the
+account's own permissions once the operator switches to `auto`.
 
 What is only asked of the model: to count a missing observation as missing, never as a control in
 place; to propose changes that fit what `host.txt` says the host must keep doing; and, when it

@@ -37,22 +37,34 @@ import { createJsonSink, createPlainSink, type NoticeCode } from './output.ts';
 import { PromptHistory } from './prompt-history.ts';
 import { runRepl } from './repl.ts';
 import { mcpToolsCalled, type SessionData, SessionFile, SessionLink } from './session-file.ts';
+import type { PipedInput } from './stdin.ts';
 import { finishWorkspace } from './workspace-changes.ts';
 import { sessionFileError, WorkspaceSession } from './workspace-session.ts';
 
 // Piped input can be arbitrarily large; it is reduced like tool output before entering the prompt.
 const STDIN_MAX_BYTES = 128 * 1024;
+// Piped input is read in bounded memory, which keeps the first and the last half of this. The
+// reduction keeps at most STDIN_MAX_BYTES from their start and end, so the marker the capture puts
+// between its halves is always among what the reduction drops, and is never counted twice.
+export const STDIN_CAPTURE_BYTES = 8 * STDIN_MAX_BYTES;
 
 export interface CliIO {
   argv: readonly string[];
   env: Record<string, string | undefined>;
   cwd: string;
-  // Null when stdin is a terminal, so nothing is read from it.
-  readStdin: (() => Promise<string>) | null;
+  // Null when stdin is a terminal, so nothing is read from it. Rejects when stdin cannot be read.
+  readStdin: (() => Promise<PipedInput>) | null;
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   color: boolean;
   signal: AbortSignal;
+  // True when the signal was aborted because stdout could no longer be written, rather than by an
+  // interrupt.
+  outputLost: () => boolean;
+  // Resolves once every write to stdout so far has completed or failed, or the signal was
+  // aborted. A pipe completes a write once its buffer holds the bytes, before its reader reads
+  // them: a reader that lets the buffer fill keeps this waiting.
+  outputWritten: () => Promise<void>;
   // Present when both stdin and stdout are terminals, which enables the interactive mode.
   terminal: { stdin: NodeJS.ReadStream; stdout: NodeJS.WriteStream } | null;
   fetch?: FetchLike;
@@ -62,12 +74,13 @@ export interface CliIO {
 // is about (a diff, a log), sent as data rather than as further requests.
 export const composePrompt = (
   prompt: string,
-  piped: string,
+  piped: PipedInput,
 ): { prompt: string; input?: string } => {
-  const reduced = headTailSummary(piped, {
+  const reduced = headTailSummary(piped.text, {
     maxBytes: STDIN_MAX_BYTES,
     headLines: 400,
     tailLines: 400,
+    whole: piped.whole,
   }).text;
   if (reduced.trim().length === 0) return { prompt };
   if (prompt.length === 0) return { prompt: reduced };
@@ -145,11 +158,19 @@ export const runCli = async (io: CliIO): Promise<number> => {
     return code;
   };
 
-  const { prompt, input } =
-    io.readStdin === null
-      ? { prompt: config.prompt, input: undefined }
-      : composePrompt(config.prompt, await io.readStdin());
+  let piped: PipedInput | null = null;
+  if (io.readStdin !== null) {
+    try {
+      piped = await io.readStdin();
+    } catch (error) {
+      return fail(`stdin cannot be read: ${errorMessage(error)}`, 'stdin', EXIT_CODES.error);
+    }
+  }
   if (io.signal.aborted) return fail('aborted while reading stdin', 'aborted', EXIT_CODES.aborted);
+  const { prompt, input } =
+    piped === null
+      ? { prompt: config.prompt, input: undefined }
+      : composePrompt(config.prompt, piped);
   const interactive = prompt.length === 0 && io.terminal !== null && !config.json;
   const jobSession: JobSession = interactive ? 'interactive' : 'one-shot';
   if (prompt.length === 0 && !interactive) {
@@ -483,14 +504,19 @@ export const runCli = async (io: CliIO): Promise<number> => {
     if (sandbox?.workspace !== undefined) {
       // The worker and its jobs stop first: the changes are read once nothing writes them.
       await sandbox.backend.close();
-      // An interrupt that came after the task finished, while the worker stopped, still keeps the
-      // changes out of the project.
-      const interrupted = config.apply && result.reason === 'done' && io.signal.aborted;
-      code = finishWorkspace(sandbox.workspace, {
+      code = await finishWorkspace(sandbox.workspace, {
         apply: config.apply,
         done: result.reason === 'done',
-        interrupted,
-        code: interrupted ? EXIT_CODES.aborted : code,
+        // Nothing is applied before every write to stdout has completed, the summary of the
+        // changes included with --json: a stdout lost by then keeps them out of the project, as
+        // an interrupt since the task finished does. A completed write to a pipe is in its buffer,
+        // which does not tell that the reader read it.
+        stopped: async () => {
+          await io.outputWritten();
+          if (!io.signal.aborted) return null;
+          return io.outputLost() ? 'output-lost' : 'interrupted';
+        },
+        code,
         report: (event) => sink.changes(event),
       });
       // The application runs to its end, and an interrupt sent during it is handled only after

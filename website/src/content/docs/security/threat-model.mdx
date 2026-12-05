@@ -16,6 +16,32 @@ less likely.
   repositories, samples or targets, use a [sandbox profile](/security/sandbox-profiles/).
 </Aside>
 
+## Trust assumptions
+
+The protections on this page hold while the following, nullrivet's trusted computing base, are
+sound. When one is compromised, the protections that rest on it no longer hold.
+
+| Trusted | What rests on it |
+|---|---|
+| The host's kernel and operating system | The sandbox: the kernel enforces its namespaces, its views of the file system and its network rules. Root on the host can read the agent's memory and keys, change what it runs and alter its records. |
+| Your account | nullrivet runs with its privileges and reads its keys and configuration from it. Whoever controls the account controls the agent. |
+| The nullrivet executable | Every check on this page is in it. Releases are not signed: the checksum shows that a download is intact, not who published it. |
+| The programs the sandbox runs | Bubblewrap and, for the network scope and the virtual machine, nftables, passt and QEMU. nullrivet runs them only from directories that root owns and no other user can write, so that no other user can put a program in their place. |
+| Your configuration | The execution mode, the sandbox profile, the engagement file, the MCP file and the daemon's rules are enforced as written: a scope that is too wide is enforced as wide, and an MCP tool does what its server does, whatever effect you declared for it. |
+| The host's clock | The engagement's window is checked against it. |
+
+Not trusted, and the protections are built for them:
+
+- **The model.** Each call it makes is checked before it runs, and nothing it decides widens the
+  mode, the profile or the scope.
+- **What it reads.** Files, command output, piped input, the daemon's events and what MCP servers
+  return can be written to steer it.
+- **The sandbox's worker.** The host validates every message it sends and stops the sandbox on a
+  violation.
+
+The model provider, MCP servers and notification channels receive what is sent to them and keep it
+under their own policies; see [What stays outside](#what-stays-outside).
+
 ## Data and instructions
 
 Text from outside the agent never takes the place of the rules or of your requests. Each kind of

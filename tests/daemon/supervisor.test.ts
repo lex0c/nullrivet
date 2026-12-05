@@ -131,6 +131,45 @@ describe('Supervisor', () => {
     });
   });
 
+  test("passes a canary's events to the canaries with their data, never to a rule, and counts them without", () => {
+    const taken: unknown[] = [];
+    // A rule of a canary's source, which the configuration refuses, would still not take them.
+    const canaryRule = rule({ source: 'canary.tetragon' });
+    const supervisor = new Supervisor({
+      config: config([canaryRule]),
+      start: () => {
+        throw new Error('a canary started a session');
+      },
+      write: () => {},
+      canary: (event, data) => taken.push({ event, data }),
+      canaryStats: () => ({ sent: 0 }),
+    });
+    const canary = line({
+      source: 'canary.tetragon',
+      key: 'vm-prod-01',
+      data: { at: '2026-01-31T12:00:00Z' },
+    });
+    supervisor.event(canary);
+    expect(taken).toEqual([
+      {
+        event: {
+          source: 'canary.tetragon',
+          key: 'vm-prod-01',
+          line: '{"source":"canary.tetragon","key":"vm-prod-01","data":{"at":"2026-01-31T12:00:00Z"}}',
+        },
+        data: { at: '2026-01-31T12:00:00Z' },
+      },
+    ]);
+    expect(supervisor.stats()).toMatchObject({
+      events: { received: 1, dropped: { unrouted: 0 } },
+      canaries: { sent: 0 },
+    });
+    const without = harness(config([rule()]));
+    without.supervisor.event(canary);
+    expect(without.started).toEqual([]);
+    expect(without.supervisor.stats()).toMatchObject({ events: { dropped: { unrouted: 1 } } });
+  });
+
   test('runs as many sessions as its concurrency, the others waiting in a bounded queue', async () => {
     const h = harness(config([rule()], { concurrency: 2, queue: 1 }));
     for (let i = 0; i < 4; i += 1) h.supervisor.event(line({ data: i }));
@@ -172,6 +211,51 @@ describe('Supervisor', () => {
     h.started[0]?.end(100);
     await h.settle();
     expect(h.started).toHaveLength(2);
+  });
+
+  test('tells the heartbeat whether the hourly budget holds back a batch that could start', async () => {
+    const h = harness(
+      config([rule({ maxTokens: 600 })], {
+        concurrency: 2,
+        budget: { sessionsPerHour: 100, tokensPerHour: 1_000 },
+      }),
+    );
+    h.supervisor.invalidLine();
+    expect(h.supervisor.health()).toEqual({
+      running: 0,
+      queued: 0,
+      started: 0,
+      failed: 0,
+      dropped: 1,
+      budgetHeld: false,
+    });
+    h.supervisor.event(line({ data: 1 }));
+    h.supervisor.event(line({ data: 2 }));
+    expect(h.supervisor.health()).toMatchObject({
+      running: 1,
+      queued: 1,
+      started: 1,
+      budgetHeld: true,
+    });
+    h.started[0]?.end(100);
+    await h.settle();
+    expect(h.supervisor.health()).toMatchObject({
+      running: 1,
+      queued: 0,
+      started: 2,
+      budgetHeld: false,
+    });
+  });
+
+  test('does not tell the budget as holding a batch back while every session runs', () => {
+    const h = harness(
+      config([rule({ maxTokens: 600 })], {
+        budget: { sessionsPerHour: 100, tokensPerHour: 1_000 },
+      }),
+    );
+    h.supervisor.event(line({ data: 1 }));
+    h.supervisor.event(line({ data: 2 }));
+    expect(h.supervisor.health()).toMatchObject({ running: 1, queued: 1, budgetHeld: false });
   });
 
   test('holds a session the hourly MCP calls cannot reserve, and settles at the calls that left', async () => {

@@ -21,6 +21,7 @@ export type NoticeCode =
   | 'sandbox.start'
   | 'mcp.config'
   | 'mcp.start'
+  | 'stdin'
   | 'aborted'
   | SecurityNoticeCode;
 
@@ -208,7 +209,9 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
                 ? 'The task did not finish: its changes are discarded.'
                 : event.reason === 'interrupted'
                   ? 'Interrupted before the changes were applied: they are discarded.'
-                  : 'The changes are discarded: run the task with --apply to apply them.',
+                  : event.reason === 'output-lost'
+                    ? 'stdout could no longer be written before the changes were applied: they are discarded.'
+                    : 'The changes are discarded: run the task with --apply to apply them.',
             ),
           );
           return;

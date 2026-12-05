@@ -44,7 +44,7 @@ unprivileged user.
 
 ```bash
 nullrivet --daemon daemon.json --check                 # validate the configuration and exit
-nullrivet --daemon daemon.json --test-notifications    # send one test message to each channel
+nullrivet --daemon daemon.json --test-notifications    # send one test message to each channel, and a test beat
 journalctl -u ssh -f -o json \
   | jq -c --unbuffered '{source: "sshd", data: .MESSAGE}' \
   | nullrivet --daemon daemon.json
@@ -58,7 +58,7 @@ would wait in its buffer.
 | Code | Meaning |
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
-| `1` | The socket or the records failed, or sessions had to be killed. With `--test-notifications`, a channel did not take its message. |
+| `1` | The socket or the records failed, or sessions had to be killed. With `--test-notifications`, a channel did not take its message, or the check its beat. |
 | `2` | Invalid usage or configuration, a system other than Linux, or no input at all. |
 
 ## Events
@@ -148,6 +148,8 @@ run on a schedule of its own, wrote in the project beforehand.
 | `rules[].mcp` | With `monitor` or `defensive`: an MCP file and the calls a session may make. |
 | `rules[].engagement`, `rules[].environment`, `rules[].vm` | With `offensive` only, which requires an engagement with a `window` and `"environment": "lab"`. |
 | `notifications` | Channels and routes; see [Notifications](/automation/notifications/). |
+| `heartbeat` | A beat sent to a check outside the host while the daemon works; see [Heartbeat](#heartbeat). |
+| `canaries` | The checks your collectors' canaries renew; see [Canaries](#canaries). |
 
 The full list of fields and their ranges is in
 [DAEMON.md](https://github.com/lex0c/nullrivet/blob/main/docs/DAEMON.md#configuration).
@@ -214,12 +216,130 @@ Each record is one NDJSON line with `v: 1`, on stdout and, with `output`, append
 | `input.closed` | An input ended. |
 | `events.dropped` | Once a minute, the events dropped and why. |
 | `notification.failed` | A notification that was not sent. |
-| `stats` | Every 15 minutes and at the end: events, sessions, findings, budget and notifications. |
+| `heartbeat.withheld`, `heartbeat.failed`, `heartbeat.restored` | The daemon began to withhold its beats, with why; the check did not take one; the check takes them again. |
+| `canary.refused`, `canary.failed`, `canary.restored` | A canary renewed nothing, with why; its check did not take a post; the check takes them again. |
+| `stats` | Every 15 minutes and at the end: events, sessions, findings, budget, notifications, beats and canaries. |
 
 In a `session` record, each finding carries `modelSeverity`, the model's, `sourceSeverity`, the
 shim's floor, and `severity`, the higher of the two: an event cannot talk the model into lowering an
 alert below what the shim said. The `report` is the model's text, not a fact of the runtime. A
 failure to write a record stops the daemon, which does not go on without its records.
+
+## What each check shows
+
+Four signals tell a check outside the host about the daemon. Each shows one part of the path, and
+none shows the rest:
+
+| Signal | Sent by | Shows | Does not show |
+|---|---|---|---|
+| [Host timer](#as-a-systemd-unit) | Root, every 5 minutes | The host is up, reaches the check, and the daemon's unit is active | That the daemon works: a daemon that hangs keeps its unit active |
+| [Heartbeat](#heartbeat) | The daemon, every minute by default | The daemon runs, no input it reads has closed, no channel failed its last notification, and the budget does not hold sessions back | That events still reach it, or that a channel idle since its last notification still delivers |
+| [Canary](#canaries) | Your timer, through one collector | One event went through that collector's path in time | That every event does: a filter can drop real events and let canaries through |
+| [Periodic rule](#canaries) | A session of the daemon, at the rule's interval | The provider, the key and the sandbox work, and the model answers; a session that fails is recorded, and notified where a route takes its record | How well the model investigates |
+
+Root on the host can send or withhold each of these signals: none of them shows that the host is
+not compromised.
+
+## Heartbeat
+
+A daemon that hangs, or whose host loses its network, cannot tell you so. With `heartbeat`, the
+daemon sends a beat to a check outside the host once a minute, such as the ping URL of an uptime
+service, and the check alerts you when the beats stop.
+
+```json title="daemon.json (excerpt)"
+"heartbeat": { "urlEnv": "NULLRIVET_HEARTBEAT_URL", "secretEnv": "HEARTBEAT_HMAC", "intervalSeconds": 60 }
+```
+
+- `urlEnv` names the variable that holds the check's URL, which is the check's credential: put it
+  in `daemon.env`, never in the configuration. It must be `https://`, or `http://` on the same host,
+  and not a channel's URL, which every notification would renew.
+- `secretEnv`, optional, signs each beat as a [webhook](/automation/notifications/#verifying-a-webhook)
+  is signed, for a receiver of your own.
+- `intervalSeconds` is 30 to 3600, 60 by default. Each beat is tried once; the next beat is the
+  next attempt.
+
+The daemon also withholds its beats when it cannot vouch for its work: an input it read closed, a
+channel's last notification failed, or the hourly budget holds sessions back. The check alerts
+then too, and a `heartbeat.withheld` record says why. A closed input withholds them until the
+daemon restarts, a failed channel until it delivers again.
+
+Set the check to expect a beat every interval, with a grace of a few, and test it once: stop the
+daemon past the grace and see the check alert. `--test-notifications` sends a test beat to the same
+check, which most checks count as a beat of the daemon: sent while the daemon is stopped, it puts
+the alert off until an interval and its grace after the test. The beat carries counts of sessions,
+dropped events and failed notifications, and no text of the model or of the events.
+
+<Aside type="caution">
+The beats are sent by the daemon's user, who holds the URL: that user, or root, can send them from
+any program. Use a different check, and URL, from the systemd timer below: the timer needs root to
+send, but cannot tell a daemon that hangs.
+</Aside>
+
+## Canaries
+
+The heartbeat tells you the daemon works, not that events still reach it. A sensor that stops, or
+a manager hours behind its queue, sends nothing, and nothing fails. Canaries check the path itself:
+a timer of yours makes a harmless event through each collector, such as running a program the
+sensor watches or changing a label the cloud's audit log records, and the collector delivers it as
+any other event. Its shim gives it a source that begins with `canary.` and a key that names the host
+or the account. Each canary that arrives in time renews a check outside the host, and the check
+alerts you when they stop.
+
+```json title="daemon.json (excerpt)"
+"canaries": [
+  { "source": "canary.tetragon", "key": "vm-prod-01", "urlEnv": "NULLRIVET_CANARY_TETRAGON_URL" },
+  { "source": "canary.gcp", "key": "example-prod", "urlEnv": "NULLRIVET_CANARY_GCP_URL", "maxAgeSeconds": 3600 }
+]
+```
+
+```json title="A canary, as its shim writes it"
+{"source":"canary.tetragon","key":"vm-prod-01","data":{"at":"2026-01-31T12:00:00Z"}}
+```
+
+- Each entry is one collector on one host or account, with a check and a URL of its own, which no
+  other check and no channel has, held in a variable as the heartbeat's is, and optionally
+  `secretEnv` to sign the posts.
+- `data.at` is when your timer made the canary, in UTC. A canary older than `maxAgeSeconds`, 600 by
+  default, renews nothing, so a path that delivers late still makes its check alert. Neither does
+  one no later than the last that did, as a canary replayed or delivered twice is. Keep the hosts'
+  clocks in time.
+- A canary never starts a session or uses the budget, and no rule may take a `canary.` source. A
+  check gets at most one post a minute.
+- `--test-notifications` posts nothing to these checks: run the generator once and see the check
+  turn green.
+
+Set each check to expect a post at your timer's interval, with a grace that covers the path's delay:
+some minutes for a host's sensors, half an hour or more for a cloud's audit log. A `canary.refused` record
+tells why a canary renewed nothing, such as a clock that drifted, and the `stats` record counts as
+`unknown` the canaries whose source and key no entry names.
+
+<Aside type="caution">
+A canary tells that one event went through the path, not that every event does: a filter that drops
+real events can still let canaries through. Whoever can write to the daemon's socket can send
+canaries without the path.
+</Aside>
+
+Canaries never start a session, so they say nothing of the model: its provider, its key or the
+sandbox. A rule with `every` does. Its sessions run whether or not events arrive, and one that
+fails reaches you as `session.failed` or `sandbox.failed`, before a real alert needs them:
+
+```json title="daemon.json (a rule)"
+{
+  "id": "self-test",
+  "every": "6h",
+  "preset": "monitor",
+  "cwd": "/home/secops/monitor/self-test",
+  "model": "anthropic/claude-sonnet-5-5",
+  "objective": "Answer with the word ready. Record no finding.",
+  "timeout": "5m",
+  "maxTokens": 50000,
+  "maxSeverity": "info"
+}
+```
+
+Give it an empty working directory. With `maxSeverity` `info`, a finding the model records anyway
+stays off your routes whose `minSeverity` is higher. A session that ends shows that the provider,
+the key and the sandbox work and that the model answers, not how well it investigates.
 
 ## Stopping
 
@@ -247,10 +367,35 @@ loginctl enable-linger "$USER"
 - A unit's stdin is `/dev/null`, so the daemon reads its events on its socket and runs its periodic
   rules.
 - It is restarted after a failure, and starts at most three times an hour, since each start begins
-  the hourly budget again. An invalid configuration is not restarted.
+  the hourly budget again. A start you make counts too: a fourth within the hour fails, and reports
+  a failure, until `systemctl --user reset-failed nullrivet-daemon`. An invalid configuration is
+  not restarted.
 - `systemctl --user stop nullrivet-daemon` drains the sessions. `loginctl enable-linger` keeps your
   service manager running when you are not logged in.
 - The daemon rotates nothing: its records file grows until you rotate it.
+
+The failure unit runs as your user, who can stop it along with the daemon, and it needs the
+network. A check outside the host that expects a regular signal notices what it cannot: the
+daemon's unit stopped, the host stopped, or its outbound traffic blocked.
+`nullrivet-heartbeat@.timer` runs as root and sends that signal every 5 minutes while the daemon's
+unit is active; the instance names the daemon's user:
+
+```bash
+sudo install -m 0644 docs/systemd/nullrivet-heartbeat@.service docs/systemd/nullrivet-heartbeat@.timer /etc/systemd/system/
+sudo install -d -m 0700 /etc/nullrivet
+# /etc/nullrivet/heartbeat-secops.curl, mode 0600: where to send the signal
+sudo systemctl daemon-reload
+sudo systemctl enable --now nullrivet-heartbeat@secops.timer
+```
+
+`/etc/nullrivet/heartbeat-secops.curl` holds the check's address and any credential, as
+`failed.curl` does. Either unit fails when the server answers with anything other than a 2xx
+status, a redirect included, which it does not follow. Set the check to expect a signal every 5 minutes, with a grace of 10, and test it once: stop the daemon's unit past
+the grace, see the check alert, and start it again. The signal says that the daemon's unit is
+active, not that the daemon works: a daemon that hangs keeps its unit active, and so can your user,
+who owns the unit and the program. The `session.failed` and `sandbox.failed` notifications tell a
+session that failed. Root on the host can stop the timer; the signal stops then as well. The
+daemon's [heartbeat](#heartbeat), sent to a second check, tells what the timer cannot.
 
 ## Where to read more
 

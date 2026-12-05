@@ -57,7 +57,10 @@ describe('report_finding', () => {
       [{ ...valid, evidence: ['a:1', ' '] }, "'evidence[1]' is empty"],
       [{ ...valid, evidence: ['a\nb'] }, "'evidence[0]' must be a single line"],
       [{ ...valid, actionRequired: true }, "'action' must say what to do"],
-      [{ ...valid, action: 'Block it.' }, "'action' is given only with 'actionRequired': true"],
+      [
+        { ...valid, actionRequired: false, action: 'Block it.' },
+        "'action' is given with 'actionRequired': false",
+      ],
       [{ ...valid, actionRequired: 'yes' }, "'actionRequired' must be a boolean"],
     ];
     for (const [input, message] of cases) {
@@ -89,6 +92,55 @@ describe('report_finding', () => {
     }
     // A refused call records nothing.
     expect((await tool.execute(valid, ctx)).content).toBe('Finding 1 recorded.');
+  });
+
+  test('states in its schema the limits its validation enforces', async () => {
+    const tool = createReportFindingTool();
+    const properties = tool.inputSchema.properties as Record<
+      string,
+      { maxLength: number; maxItems: number; items: { maxLength: number }; description: string }
+    >;
+    const outcome = (input: Record<string, unknown>): Promise<string> =>
+      tool.execute(input, ctx).then(
+        () => 'recorded',
+        () => 'refused',
+      );
+    const at = (max: number | undefined): string => 'x'.repeat(max ?? 0);
+    for (const key of ['title', 'category', 'summary']) {
+      const max = properties[key]?.maxLength;
+      expect(max).toBeGreaterThan(0);
+      expect(await outcome({ ...valid, [key]: at(max) })).toBe('recorded');
+      expect(await outcome({ ...valid, [key]: `${at(max)}x` })).toBe('refused');
+    }
+    const action = properties.action?.maxLength;
+    expect(await outcome({ ...valid, actionRequired: true, action: at(action) })).toBe('recorded');
+    expect(await outcome({ ...valid, actionRequired: true, action: `${at(action)}x` })).toBe(
+      'refused',
+    );
+    const item = properties.evidence?.items.maxLength;
+    expect(await outcome({ ...valid, evidence: [at(item)] })).toBe('recorded');
+    expect(await outcome({ ...valid, evidence: [`${at(item)}x`] })).toBe('refused');
+    const items = properties.evidence?.maxItems ?? 0;
+    expect(await outcome({ ...valid, evidence: Array(items).fill('a:1') })).toBe('recorded');
+    expect(await outcome({ ...valid, evidence: Array(items + 1).fill('a:1') })).toBe('refused');
+    expect(properties.action?.description).toContain('Required when actionRequired is true');
+    expect(properties.actionRequired?.description).toContain('true when action is given');
+  });
+
+  test('takes an action given without actionRequired as one a person needs to take', async () => {
+    const tool = createReportFindingTool();
+    const result = await tool.execute({ ...valid, action: 'Block it.' }, ctx);
+    expect((result.meta as { finding: Record<string, unknown> }).finding).toMatchObject({
+      actionRequired: true,
+      action: 'Block it.',
+    });
+    const blank = await tool.execute({ ...valid, action: ' ' }, ctx);
+    expect((blank.meta as { finding: Record<string, unknown> }).finding).toEqual({
+      ...valid,
+      title: valid.title.trim(),
+      evidence: [],
+      actionRequired: false,
+    });
   });
 
   test('trims the severity, as every other field', async () => {

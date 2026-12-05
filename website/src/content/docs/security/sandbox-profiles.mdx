@@ -93,7 +93,8 @@ and nothing reaches the project until you apply it.
 
 - **A one-shot task** decides before it starts: without `--apply`, the changes are shown on stderr
   and discarded; with it, they are applied if the task finishes with `done`. With `--apply`, the
-  exit code is 4 when some changes were not applied, and 5 when applying them stopped part-way.
+  exit code is 4 when some or all of the changes were not applied, and 5 when applying them stopped
+  part-way.
 - **The interactive session** reviews them while it goes on: `/changes` shows them, `/apply` and
   `/discard` ask for a confirmation code first. Leaving with changes to apply asks whether to apply
   or discard them. Each application or discard starts a new sandbox over the project as it is then.

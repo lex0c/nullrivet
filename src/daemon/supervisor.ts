@@ -1,9 +1,10 @@
 import type { FindingSeverity } from '../tools/report-finding.ts';
 import { HourlyBudget } from './budget.ts';
-import type { DaemonConfig, DaemonRule } from './config.ts';
+import { CANARY_PREFIX, type DaemonConfig, type DaemonRule } from './config.ts';
 import {
   type Batch,
   batchBytes,
+  type Envelope,
   eventBytes,
   MAX_HELD_KEYS,
   parseEnvelope,
@@ -28,9 +29,28 @@ export interface SupervisorDeps {
   notificationStats?: () => Record<string, unknown>;
   // What the inputs other than stdin came to, for the statistics.
   inputStats?: () => Record<string, unknown>;
+  // What the heartbeat came to, for the statistics.
+  heartbeatStats?: () => Record<string, unknown>;
+  // Takes the events of a canary's source, with their data, when the configuration has canaries;
+  // without them, those events are of a source no rule takes.
+  canary?: (event: Envelope, data: unknown) => void;
+  // What the canaries came to, for the statistics.
+  canaryStats?: () => Record<string, unknown>;
   now?: () => number;
   // For tests: a smaller limit of the bytes held than MAX_RETAINED_BYTES.
   retainedLimit?: number;
+}
+
+// What the heartbeat tells of the sessions and events, since the daemon started.
+export interface SupervisorHealth {
+  running: number;
+  queued: number;
+  started: number;
+  failed: number;
+  dropped: number;
+  // The hourly budget holds back a batch that could start now: its window is open and the
+  // concurrency has room.
+  budgetHeld: boolean;
 }
 
 const MINUTE_MS = 60_000;
@@ -153,6 +173,10 @@ export class Supervisor {
     const parsed = parseEnvelope(line);
     if (!parsed.ok) {
       this.drop('invalid');
+      return;
+    }
+    if (this.deps.canary !== undefined && parsed.value.source.startsWith(CANARY_PREFIX)) {
+      this.deps.canary(parsed.value, parsed.data);
       return;
     }
     const batchers = this.batchers.get(parsed.value.source);
@@ -440,6 +464,27 @@ export class Supervisor {
     }
   }
 
+  health(): SupervisorHealth {
+    const now = this.now();
+    // The flag stays set until a session starts, so it is taken with what it says: a batch that
+    // could start waits while a session could run.
+    const budgetHeld =
+      this.budgetHeld &&
+      this.running.size < this.deps.config.concurrency &&
+      this.queue.some(
+        (batch) =>
+          batch.rule.engagement === undefined || now >= batch.rule.engagement.from.getTime(),
+      );
+    return {
+      running: this.running.size,
+      queued: this.queue.length,
+      started: this.totals.sessions,
+      failed: this.totals.failed,
+      dropped: Object.values(this.totals.dropped).reduce((sum, count) => sum + count, 0),
+      budgetHeld,
+    };
+  }
+
   stats(): OutputRecord {
     return {
       type: 'stats',
@@ -462,6 +507,8 @@ export class Supervisor {
       ...(this.deps.notificationStats === undefined
         ? {}
         : { notifications: this.deps.notificationStats() }),
+      ...(this.deps.heartbeatStats === undefined ? {} : { heartbeat: this.deps.heartbeatStats() }),
+      ...(this.deps.canaryStats === undefined ? {} : { canaries: this.deps.canaryStats() }),
     };
   }
 

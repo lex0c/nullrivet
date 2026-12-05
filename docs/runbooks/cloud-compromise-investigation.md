@@ -592,7 +592,7 @@ observed. Repeat only while new evidence can change a decision.
 Extract structured findings and the model report from the one-shot NDJSON:
 
 ```sh
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' "$run"
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding' "$run"
 jq -r 'select(.type == "text:delta") | .text' "$run"
 jq -c 'select(.type == "tool:start") | .args' "$run"
 jq -c 'select(.type == "error" or .type == "warning")' "$run"

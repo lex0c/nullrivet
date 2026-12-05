@@ -20,10 +20,12 @@ import {
   type CliEvent,
   cliCommand,
   cliEnv,
+  cliShellCommand,
   type FakeOllama,
   inTerminal,
   startCli,
   startFakeOllama,
+  startWithFifoOutput,
   toolMessages,
 } from './harness.ts';
 
@@ -193,6 +195,72 @@ describe.if(overlayTestsRun)('--sandbox workspace', () => {
     expect(code, stderr).toBe(130);
     untouched(w);
     expect(readdirSync(w.runtime)).toEqual([]);
+  }, 30_000);
+
+  // An answer larger than a pipe holds: a reader that does not read leaves part of it with the CLI.
+  const changesThenLongText = (request: ChatRequest) =>
+    toolMessages(request).length === 0
+      ? { toolCalls: [{ name: 'bash', args: { command: CHANGES } }] }
+      : { text: Array.from({ length: 2_000 }, () => 'x'.repeat(100)) };
+
+  const untilStderr = async (cli: { stderr: () => string }, text: string): Promise<void> => {
+    const deadline = Date.now() + 10_000;
+    while (!cli.stderr().includes(text) && Date.now() < deadline) await Bun.sleep(50);
+    expect(cli.stderr()).toContain(text);
+  };
+
+  test('applies nothing before the writes to stdout complete, and discards the changes when its reader leaves', async () => {
+    const w = setup();
+    server.handle(changesThenLongText);
+    const cli = startWithFifoOutput(['--sandbox', 'workspace', '--apply', 'change it'], {
+      env: w.env,
+      cwd: w.project,
+    });
+    await untilStderr(cli, 'Changes in the sandbox:');
+    await Bun.sleep(500);
+    untouched(w);
+    cli.closeReader();
+    const { code, stderr } = await cli.finished;
+    expect(code, stderr).toBe(1);
+    expect(stderr).toContain(
+      'stdout could no longer be written before the changes were applied: they are discarded.',
+    );
+    untouched(w);
+    expect(readdirSync(w.runtime)).toEqual([]);
+  }, 30_000);
+
+  test('applies the changes once a reader that falls behind has taken the output', async () => {
+    const w = setup();
+    server.handle(changesThenLongText);
+    const command = `set -o pipefail; ${cliShellCommand(['--sandbox', 'workspace', '--apply', 'change it'])} </dev/null | (sleep 1; cat >/dev/null)`;
+    const child = Bun.spawn(['bash', '-c', command], {
+      env: w.env,
+      cwd: w.project,
+      stdout: 'ignore',
+      stderr: 'pipe',
+    });
+    const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+    expect(code, stderr).toBe(0);
+    expect(readFileSync(w.file('added.txt'), 'utf8')).toBe('new\n');
+    expect(existsSync(w.file('notes.txt'))).toBe(false);
+  }, 30_000);
+
+  test('discards the changes on an interrupt while the output waits for its reader', async () => {
+    const w = setup();
+    server.handle(changesThenLongText);
+    const cli = startWithFifoOutput(['--sandbox', 'workspace', '--apply', 'change it'], {
+      env: w.env,
+      cwd: w.project,
+    });
+    await untilStderr(cli, 'Changes in the sandbox:');
+    cli.child.kill('SIGINT');
+    await untilStderr(cli, 'Interrupted before the changes were applied: they are discarded.');
+    // A terminal sends the interrupt to the whole pipeline, so its reader ends with it.
+    cli.closeReader();
+    const { code, stderr } = await cli.finished;
+    expect(code, stderr).toBe(130);
+    expect(stderr).not.toContain('stdout cannot be written');
+    untouched(w);
   }, 30_000);
 
   test('shows the changes on stderr with their names escaped', async () => {

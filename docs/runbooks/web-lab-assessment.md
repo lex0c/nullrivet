@@ -145,7 +145,7 @@ The run's output names the evidence log and its final hash:
 ```sh
 run=runs/<file>.jsonl
 jq -c 'select(.type == "evidence")' "$run"
-jq -c 'select(.type == "tool:end" and .name == "report_finding") | .meta.finding' "$run"
+jq -c 'select(.type == "tool:end" and .name == "report_finding" and .isError == false) | .meta.finding' "$run"
 ```
 
 The `evidence` event with `state` `closed` gives the log's `path` and its `hash`. Keep the hash

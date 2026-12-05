@@ -366,6 +366,24 @@ describe('Notifier', () => {
     expect(notifier.stats().channels.flaky).toMatchObject({ sent: 1, failed: 0 });
   });
 
+  test('counts a channel as failing from a notification given up until one is delivered', async () => {
+    let up = false;
+    const flaky = receiver(() => new Response('', { status: up ? 200 : 403 }));
+    const { notifier } = notifierOf(
+      [webhook(flaky.url)],
+      [{ events: ['finding'], channels: ['siem'] }],
+    );
+    expect(notifier.failing()).toEqual([]);
+    notifier.observe(findingRecord('high'));
+    await until(() => notifier.stats().channels.siem?.failed === 1);
+    expect(notifier.failing()).toEqual(['siem']);
+    up = true;
+    notifier.observe(findingRecord('high', 'other'));
+    await until(() => notifier.stats().channels.siem?.sent === 1);
+    expect(notifier.failing()).toEqual([]);
+    await notifier.drain(1_000);
+  });
+
   test("tells what a minute held back past a channel's limit as one message at its end", async () => {
     let now = 0;
     const { url, received } = receiver();
@@ -493,6 +511,8 @@ describe('Notifier at its end', () => {
           'the daemon stopped before it was sent; its last attempt: the server answered HTTP 502',
       }),
     ]);
+    // A notification the stop kept from being sent says nothing of the channel.
+    expect(notifier.failing()).toEqual([]);
   });
 });
 

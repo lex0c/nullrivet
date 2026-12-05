@@ -1,54 +1,100 @@
 ---
 title: Overview
-description: Ephemeral AI agent for the terminal, designed for infrastructure operations and authorized security work.
+description: Ephemeral AI agent for the terminal, for software engineering, infrastructure operations and authorized security work.
 ---
 
 import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import BoundaryDiagram from '../../components/diagrams/BoundaryDiagram.astro';
 
-<p class="lead">
-  Ephemeral AI agent for the terminal, designed for infrastructure operations and authorized
-  security work.
-</p>
+<div class="not-content">
+  <p class="hero-tagline">An ephemeral AI agent for infrastructure and security</p>
+  <p class="hero-subline">
+    Model-agnostic. Runtime-enforced permissions. Sandboxed execution on demand. Autonomous
+    investigations.
+  </p>
+</div>
 
-```console title="Terminal"
-$ nullrivet --help
-Usage: nullrivet [options] [prompt...]
+nullrivet reads and edits files, runs commands and inspects git repositories, using the model of
+your choice. Run it [interactively](/using/interactive-mode/),
+[compose it](/using/one-shot-tasks/) with pipes and scripts, or deploy it as a
+[daemon](/automation/daemon/) that investigates events and reports structured findings.
+
+```sh title="Terminal"
+journalctl -u ssh --since today -o cat |
+  nullrivet --unattended monitor "Classify the authentication events"
 ```
 
-nullrivet reads and edits files, runs commands and inspects git repositories, driven by a model of
-your choice: Anthropic, OpenAI, Google, xAI, OpenRouter or Ollama. It runs as an
-[interactive session](/using/interactive-mode/) in the terminal, or as a
-[single task](/using/one-shot-tasks/) that prints its answer and exits, so it fits in
-pipes and scripts.
-
-The conversation lives in memory and is saved only to a session file you name. nullrivet keeps no
-database, history, cache or configuration of its own, and writes a file only where you ask for one,
-such as a session file, the evidence log of an engagement or the file the daemon appends its
-records to. While it runs, the complete output of tool results shortened for the model is kept in
-private temporary files, and the `workspace` and `security` sandboxes keep their files in
-`$XDG_RUNTIME_DIR`. They are removed when nullrivet exits; a process killed with `SIGKILL` can leave
-them behind. The files the agent writes, and what its commands do, persist as any other change.
+The [`--unattended monitor`](/automation/unattended-tasks/) preset analyzes incoming data in a
+read-only, network-isolated sandbox, and reports findings without operator intervention. Linux
+only.
 
 ## What you can do
 
 <CardGrid>
-  <Card title="Software engineering" icon="laptop">
-    Read and change code, run builds and tests, review diffs and history.
-    [Quickstart](/getting-started/quickstart/)
-  </Card>
   <Card title="Infrastructure operations" icon="server">
-    Find the cause of an operational problem from its symptoms and from observations of the host
-    and its dependencies.
-    [Infrastructure troubleshooting](/use-cases/infrastructure-troubleshooting/)
+    Diagnose failures, investigate anomalies and understand how a system behaves.
+
+    <a class="more" href="/use-cases/infrastructure-troubleshooting/">Infrastructure troubleshooting</a>
   </Card>
   <Card title="Security assessment" icon="padlock">
-    Test laboratory hosts within an authorized engagement, in a sandbox that reaches only its
-    scope and can keep an evidence log. Linux only.
-    [Security assessment](/use-cases/security-assessment/)
+    Conduct authorized security work within enforced engagement boundaries. Linux only.
+
+    <a class="more" href="/use-cases/security-assessment/">Security assessment</a>
   </Card>
   <Card title="Autonomous investigation" icon="magnifier">
-    Run tasks without a user, from events or on an interval, and record their findings. Linux
-    only. [Unattended tasks](/automation/unattended-tasks/)
+    Investigate alerts, external events and scheduled tasks autonomously, producing structured
+    findings. Linux only.
+
+    <a class="more" href="/automation/unattended-tasks/">Unattended tasks</a>
+  </Card>
+  <Card title="Software engineering" icon="laptop">
+    Read and change code, run builds and tests, review diffs and history.
+
+    <a class="more" href="/getting-started/quickstart/">Quickstart</a>
+  </Card>
+</CardGrid>
+
+## Designed around boundaries
+
+The model chooses the tool calls. The runtime, outside the model, decides which of them run and
+what they can reach; a refused call returns to the model as an error.
+
+<BoundaryDiagram />
+
+<CardGrid>
+  <Card title="Ephemeral by design">
+    The conversation lives in memory. nullrivet writes only what you ask for: a session file, an
+    evidence log, the daemon's records.
+
+    <a class="more" href="/architecture/state-and-persistence/">State and persistence</a>
+  </Card>
+  <Card title="Runtime-enforced permissions">
+    The execution mode you set decides which tools the model is offered, and the tool broker
+    refuses any other call, whatever the model asks.
+
+    <a class="more" href="/security/execution-modes/">Execution modes</a>
+  </Card>
+  <Card title="Isolated execution">
+    Opt-in Linux sandboxes limit what commands see, reach on the network and consume. For security
+    work, a KVM virtual machine gives them a kernel of their own.
+
+    <a class="more" href="/security/sandbox-profiles/">Sandbox profiles</a>
+  </Card>
+  <Card title="Model-agnostic">
+    Anthropic, OpenAI, Google, xAI and OpenRouter, or a local Ollama server.
+
+    <a class="more" href="/using/models-and-providers/">Models and providers</a>
+  </Card>
+  <Card title="Composable automation">
+    Plain answers on stdout or NDJSON events, unattended tasks, a daemon that turns events into
+    sessions, and the tools of MCP servers.
+
+    <a class="more" href="/automation/events/">Events</a>
+  </Card>
+  <Card title="Verifiable evidence">
+    In a security engagement, a hash-chained log of what ran and of what the sandbox could reach.
+
+    <a class="more" href="/security/evidence-log/">Evidence log</a>
   </Card>
 </CardGrid>
 
@@ -66,12 +112,17 @@ them behind. The files the agent writes, and what its commands do, persist as an
 - **Sandboxes** are opt-in and Linux only: `--sandbox inspect`, `workspace` or `security` run the
   tools in Bubblewrap. A sandbox that cannot start stops the session; nullrivet never falls back to
   running the tools without it.
-- **The model provider** receives the conversation, tool results included, and may keep its own
-  records.
+- **What persists.** The files the agent writes, and what its commands do, persist as any other
+  change. The model provider receives the conversation, tool results included, and may keep its
+  own records. [State and persistence](/architecture/state-and-persistence/) lists what nullrivet
+  itself writes, and the [threat model](/security/threat-model/) what stays outside its
+  guarantees.
 
 ## Next steps
 
 <CardGrid>
   <LinkCard title="Installation" href="/getting-started/installation/" description="Download a release or run from source." />
   <LinkCard title="Quickstart" href="/getting-started/quickstart/" description="Choose a model and run the first tasks." />
+  <LinkCard title="Runtime" href="/architecture/runtime/" description="The parts of the process, and what crosses their boundaries." />
+  <LinkCard title="Threat model" href="/security/threat-model/" description="What nullrivet protects against, and what stays outside its guarantees." />
 </CardGrid>
