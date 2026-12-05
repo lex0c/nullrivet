@@ -801,12 +801,17 @@ export const resolveEngagement = async (
       error: `names reached through the proxy must resolve to public addresses the scope does not deny: ${listed([...new Set(beyond)])}`,
     };
   }
+  // The networks split around the ranges they leave out, each with the number of its parts, which
+  // the error names: 0.0.0.0/0 alone is dozens of networks, each counted once per port.
+  const split: string[] = [];
   const allow: AllowedDestination[] = engagement.allow.flatMap((entry) => {
     const withPorts = (network: Network): AllowedDestination =>
       entry.ports === undefined ? { network } : { network, ports: entry.ports };
     if (entry.kind === 'network') {
       const ranges = leftOut(entry.network).map((range) => range.network);
-      return without(entry.network, ranges).map(withPorts);
+      const parts = without(entry.network, ranges);
+      if (parts.length > 1) split.push(`${shown(entry.network)} is ${parts.length} networks`);
+      return parts.map(withPorts);
     }
     if (entry.via === 'proxy') return [];
     return (addresses.get(entry.host) ?? []).map((address) =>
@@ -816,9 +821,13 @@ export const resolveEngagement = async (
   const destinations =
     allow.reduce((sum, entry) => sum + (entry.ports?.length ?? 1), 0) + engagement.deny.length;
   if (destinations > MAX_DESTINATIONS) {
+    const parts =
+      split.length === 0
+        ? ''
+        : `; a network that leaves out ranges off the public internet counts as the networks that remain of it (${split.slice(0, 10).join(', ')}${split.length > 10 ? ` and ${split.length - 10} more` : ''})`;
     return {
       ok: false,
-      error: `the scope holds ${destinations} destinations, more than ${MAX_DESTINATIONS}: each network or address counts once per port, a network that leaves out ranges off the public internet once per port for each part that remains of it, and each denied network once`,
+      error: `the scope holds ${destinations} destinations, more than ${MAX_DESTINATIONS}: each network or address counts once per port, and each denied network once${parts}`,
     };
   }
   const scope: Scope = {

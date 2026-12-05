@@ -79,7 +79,8 @@ The file is checked whole before anything starts, and an error names the item th
 
 A file holds at most 4 MiB and 1,000 host entries, and the scope, once resolved, 20,000
 destinations, a network split around the internal ranges it leaves out counting once for each
-part.
+part: `0.0.0.0/0` is 73 parts and `::/0` 312, each counted once per port. When a scope exceeds the
+bound, the error says how many parts each such network is.
 
 ## Host names
 

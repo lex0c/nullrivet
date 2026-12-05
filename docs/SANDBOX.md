@@ -871,7 +871,9 @@ the targets, with or without `--vm`.
 - The file is opened without blocking, and anything but a regular file is refused. It may hold
   4 MiB and 1,000 host names, and the scope, once resolved, 20,000 destinations: each network or
   address once per port, or once without ports, a network that leaves out ranges off the public
-  internet so for each part that remains of it, and each denied network.
+  internet so for each part that remains of it, and each denied network. `0.0.0.0/0` is 73 parts
+  and `::/0` 312, so both on 52 ports exceed the bound; the error names the parts of each network
+  split.
 - Host names are compared in lower case, without a final dot, and resolved by the host's resolver
   when the session starts, every address of both families, sixteen at a time, ten seconds at most
   each and thirty for all of them. A name that resolves to nothing, or not in time, stops the

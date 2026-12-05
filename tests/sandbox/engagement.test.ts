@@ -384,6 +384,24 @@ describe('resolving the engagement', () => {
     expect(fits.ok).toBe(true);
   });
 
+  test('names the parts a network that leaves out internal ranges counts as', async () => {
+    const ports = Array.from({ length: 52 }, (_, i) => 1000 + i);
+    const result = await resolveEngagement(
+      parsed({
+        scope: {
+          allow: [
+            { cidr: '0.0.0.0/0', ports },
+            { cidr: '::/0', ports },
+            { cidr: '203.0.113.0/24', ports },
+          ],
+        },
+      }),
+    );
+    expect(result.ok ? 'resolved' : result.error).toBe(
+      'the scope holds 20072 destinations, more than 20000: each network or address counts once per port, and each denied network once; a network that leaves out ranges off the public internet counts as the networks that remain of it (0.0.0.0/0 is 73 networks, ::/0 is 312 networks)',
+    );
+  });
+
   test('stops at a name that resolves off the public internet, unless a cidr of the file holds it', async () => {
     const answers = {
       'metadata.example': ['169.254.169.254'],
