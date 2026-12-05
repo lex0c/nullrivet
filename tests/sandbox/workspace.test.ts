@@ -58,7 +58,7 @@ import {
   removeWorkspaceDirectory,
 } from '../../src/sandbox/workspace.ts';
 import { lineDiff } from '../../src/tools/line-diff.ts';
-import { tmpfsDirectory } from '../helpers/sandbox.ts';
+import { tmpfsDirectory, workspaceDirectoryTestsRun } from '../helpers/sandbox.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -84,200 +84,229 @@ const runtimeDir = (): string => {
 };
 
 describe.if(process.platform === 'linux')('the workspace directory', () => {
-  test('is made in the runtime directory, named by the process, and removed whole', () => {
-    const runtime = runtimeDir();
-    const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
-    if ('error' in created) throw new Error(created.error);
-    const { directory } = created;
-    // Counted, for a session that starts several sandboxes.
-    expect(directory.path).toStartWith(
-      join(runtime, `nullrivet-${process.pid}-${processStart(process.pid)}-`),
-    );
-    expect(directory.path).toMatch(/-\d+$/);
-    expect(statSync(directory.path).mode & 0o777).toBe(0o700);
-    expect(readdirSync(directory.path).sort()).toEqual(['lock', 'upper', 'work']);
-    // What an overlay and a sandbox leave: a directory without permissions, and a tree deeper
-    // than a recursive walk can go, whose paths are longer than the system accepts.
-    mkdirSync(join(directory.work, 'work'));
-    chmodSync(join(directory.work, 'work'), 0o000);
-    const made = Bun.spawnSync([
-      'python3',
-      '-I',
-      '-c',
-      'import os, sys\nos.chdir(sys.argv[1])\nfor _ in range(30000):\n    os.mkdir("d"); os.chdir("d")\nopen("leaf", "w").write("x")\nos.chmod(".", 0)',
-      directory.upper,
-    ]);
-    expect(made.exitCode).toBe(0);
-    // Directories of more names than the removal reads at once.
-    const wide = Bun.spawnSync([
-      'python3',
-      '-I',
-      '-c',
-      'import os, sys\nfor d in (sys.argv[1], os.path.join(sys.argv[1], "wide")):\n    os.makedirs(d, exist_ok=True)\n    for i in range(9000): open(os.path.join(d, f"f{i}"), "w").close()',
-      directory.upper,
-    ]);
-    expect(wide.exitCode).toBe(0);
-    removeWorkspaceDirectory(directory);
-    expect(readdirSync(runtime)).toEqual([]);
-  }, 30_000);
-
-  test("removes the network's script folders a gone process left, and no other", () => {
-    const runtime = runtimeDir();
-    const old = new Date(Date.now() - 120_000);
-    const folder = (name: string, at?: Date) => {
-      mkdirSync(join(runtime, name));
-      writeFileSync(join(runtime, name, '0.nft'), 'add table inet nullrivet_a\n');
-      if (at !== undefined) utimesSync(join(runtime, name), at, at);
-      return name;
-    };
-    const gone = folder('nullrivet-nft-999999999-1-AbC123', old);
-    const recent = folder('nullrivet-nft-999999998-1-AbC124');
-    const live = folder(`nullrivet-nft-${process.pid}-${processStart(process.pid)}-AbC125`, old);
-    const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
-    if ('error' in created) throw new Error(created.error);
-    const left = readdirSync(runtime);
-    expect(left).not.toContain(gone);
-    expect(left).toContain(recent);
-    expect(left).toContain(live);
-  });
-
-  test('removes the directories of sessions whose process is gone, and only those', () => {
-    const runtime = runtimeDir();
-    const ownStart = processStart(process.pid);
-    // A process id with another start time: the id was reused, the session is gone.
-    const gone = join(runtime, `nullrivet-${process.pid}-${Number(ownStart) + 1}`);
-    const live = join(runtime, `nullrivet-${process.ppid}-${processStart(process.ppid)}`);
-    const other = join(runtime, 'nullrivet-notes');
-    // One that was being made when its process ended.
-    const staging = `${gone}.new`;
-    for (const dir of [gone, live, other, staging]) mkdirSync(dir);
-    mkdirSync(join(gone, 'work'));
-    writeFileSync(join(gone, 'work', 'file'), 'x');
-    chmodSync(join(gone, 'work'), 0o000);
-    // Left without a lock for longer than a session takes to make one.
-    const past = new Date(Date.now() - 120_000);
-    for (const dir of [gone, staging]) utimesSync(dir, past, past);
-    // One a session of another PID namespace is making right now.
-    const making = join(runtime, `nullrivet-${process.pid}-${Number(ownStart) + 2}-1.new`);
-    mkdirSync(making);
-    const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
-    if ('error' in created) throw new Error(created.error);
-    expect(created.warnings).toEqual([]);
-    expect(existsSync(gone)).toBe(false);
-    expect(existsSync(staging)).toBe(false);
-    expect(existsSync(live)).toBe(true);
-    expect(existsSync(other)).toBe(true);
-    expect(existsSync(making)).toBe(true);
-  });
-
-  test('keeps the directory of a session that holds its lock, whatever its process id says', () => {
-    const runtime = runtimeDir();
-    // A process id that names nothing here, as one of another PID namespace would.
-    const other = join(
-      runtime,
-      `nullrivet-${process.pid}-${Number(processStart(process.pid)) + 1}`,
-    );
-    mkdirSync(other);
-    const dir = openDirectory(other);
-    const lock = openBeneath(dir, Buffer.from('lock'), constants.O_RDWR | constants.O_CREAT, 0o600);
-    close(dir);
-    try {
-      expect(tryLock(lock)).toBe(true);
+  test.if(workspaceDirectoryTestsRun)(
+    'is made in the runtime directory, named by the process, and removed whole',
+    () => {
+      const runtime = runtimeDir();
       const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
       if ('error' in created) throw new Error(created.error);
+      const { directory } = created;
+      // Counted, for a session that starts several sandboxes.
+      expect(directory.path).toStartWith(
+        join(runtime, `nullrivet-${process.pid}-${processStart(process.pid)}-`),
+      );
+      expect(directory.path).toMatch(/-\d+$/);
+      expect(statSync(directory.path).mode & 0o777).toBe(0o700);
+      expect(readdirSync(directory.path).sort()).toEqual(['lock', 'upper', 'work']);
+      // What an overlay and a sandbox leave: a directory without permissions, and a tree deeper
+      // than a recursive walk can go, whose paths are longer than the system accepts.
+      mkdirSync(join(directory.work, 'work'));
+      chmodSync(join(directory.work, 'work'), 0o000);
+      const made = Bun.spawnSync([
+        'python3',
+        '-I',
+        '-c',
+        'import os, sys\nos.chdir(sys.argv[1])\nfor _ in range(30000):\n    os.mkdir("d"); os.chdir("d")\nopen("leaf", "w").write("x")\nos.chmod(".", 0)',
+        directory.upper,
+      ]);
+      expect(made.exitCode).toBe(0);
+      // Directories of more names than the removal reads at once.
+      const wide = Bun.spawnSync([
+        'python3',
+        '-I',
+        '-c',
+        'import os, sys\nfor d in (sys.argv[1], os.path.join(sys.argv[1], "wide")):\n    os.makedirs(d, exist_ok=True)\n    for i in range(9000): open(os.path.join(d, f"f{i}"), "w").close()',
+        directory.upper,
+      ]);
+      expect(wide.exitCode).toBe(0);
+      removeWorkspaceDirectory(directory);
+      expect(readdirSync(runtime)).toEqual([]);
+    },
+    30_000,
+  );
+
+  test.if(workspaceDirectoryTestsRun)(
+    "removes the network's script folders a gone process left, and no other",
+    () => {
+      const runtime = runtimeDir();
+      const old = new Date(Date.now() - 120_000);
+      const folder = (name: string, at?: Date) => {
+        mkdirSync(join(runtime, name));
+        writeFileSync(join(runtime, name, '0.nft'), 'add table inet nullrivet_a\n');
+        if (at !== undefined) utimesSync(join(runtime, name), at, at);
+        return name;
+      };
+      const gone = folder('nullrivet-nft-999999999-1-AbC123', old);
+      const recent = folder('nullrivet-nft-999999998-1-AbC124');
+      const live = folder(`nullrivet-nft-${process.pid}-${processStart(process.pid)}-AbC125`, old);
+      const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
+      if ('error' in created) throw new Error(created.error);
+      const left = readdirSync(runtime);
+      expect(left).not.toContain(gone);
+      expect(left).toContain(recent);
+      expect(left).toContain(live);
+    },
+  );
+
+  test.if(workspaceDirectoryTestsRun)(
+    'removes the directories of sessions whose process is gone, and only those',
+    () => {
+      const runtime = runtimeDir();
+      const ownStart = processStart(process.pid);
+      // A process id with another start time: the id was reused, the session is gone.
+      const gone = join(runtime, `nullrivet-${process.pid}-${Number(ownStart) + 1}`);
+      const live = join(runtime, `nullrivet-${process.ppid}-${processStart(process.ppid)}`);
+      const other = join(runtime, 'nullrivet-notes');
+      // One that was being made when its process ended.
+      const staging = `${gone}.new`;
+      for (const dir of [gone, live, other, staging]) mkdirSync(dir);
+      mkdirSync(join(gone, 'work'));
+      writeFileSync(join(gone, 'work', 'file'), 'x');
+      chmodSync(join(gone, 'work'), 0o000);
+      // Left without a lock for longer than a session takes to make one.
+      const past = new Date(Date.now() - 120_000);
+      for (const dir of [gone, staging]) utimesSync(dir, past, past);
+      // One a session of another PID namespace is making right now.
+      const making = join(runtime, `nullrivet-${process.pid}-${Number(ownStart) + 2}-1.new`);
+      mkdirSync(making);
+      const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
+      if ('error' in created) throw new Error(created.error);
+      expect(created.warnings).toEqual([]);
+      expect(existsSync(gone)).toBe(false);
+      expect(existsSync(staging)).toBe(false);
+      expect(existsSync(live)).toBe(true);
       expect(existsSync(other)).toBe(true);
-    } finally {
-      close(lock);
-    }
-    // Once the lock is released, the next session removes it.
-    removeLiveWorkspaceDirectories();
-    const again = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
-    if ('error' in again) throw new Error(again.error);
-    expect(existsSync(other)).toBe(false);
-  });
+      expect(existsSync(making)).toBe(true);
+    },
+  );
 
-  test('discards the changes of a finished task when the run stopped before applying', async () => {
-    const runtime = runtimeDir();
-    const project = join(runtime, 'project');
-    mkdirSync(project);
-    for (const stopped of ['interrupted', 'output-lost', null] as const) {
-      const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
-      if ('error' in created) throw new Error(created.error);
-      writeFileSync(join(created.directory.upper, 'new.txt'), 'new\n');
-      const since = referenceTime(created.directory, project);
-      const events: ChangesEvent[] = [];
-      // Asked after the summary of the changes is shown, and before any is applied.
-      const asked: string[][] = [];
-      const code = await finishWorkspace(
-        { directory: created.directory, root: project, since },
-        {
-          apply: true,
-          done: true,
-          stopped: async () => {
-            asked.push(events.map((e) => e.type));
-            expect(existsSync(join(project, 'new.txt'))).toBe(false);
-            return stopped;
-          },
-          code: 0,
-          report: (e) => events.push(e),
-        },
+  test.if(workspaceDirectoryTestsRun)(
+    'keeps the directory of a session that holds its lock, whatever its process id says',
+    () => {
+      const runtime = runtimeDir();
+      // A process id that names nothing here, as one of another PID namespace would.
+      const other = join(
+        runtime,
+        `nullrivet-${process.pid}-${Number(processStart(process.pid)) + 1}`,
       );
-      expect(asked).toEqual([['changes:preview']]);
-      if (stopped === null) {
-        expect(events.map((e) => e.type)).toEqual(['changes:preview', 'changes:applied']);
-      } else {
-        expect(events.at(-1)).toEqual({ type: 'changes:discarded', reason: stopped, count: 1 });
+      mkdirSync(other);
+      const dir = openDirectory(other);
+      const lock = openBeneath(
+        dir,
+        Buffer.from('lock'),
+        constants.O_RDWR | constants.O_CREAT,
+        0o600,
+      );
+      close(dir);
+      try {
+        expect(tryLock(lock)).toBe(true);
+        const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
+        if ('error' in created) throw new Error(created.error);
+        expect(existsSync(other)).toBe(true);
+      } finally {
+        close(lock);
       }
-      expect(code).toBe(stopped === null ? 0 : 130);
-      expect(existsSync(join(project, 'new.txt'))).toBe(stopped === null);
-      removeWorkspaceDirectory(created.directory);
-    }
-  });
+      // Once the lock is released, the next session removes it.
+      removeLiveWorkspaceDirectories();
+      const again = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
+      if ('error' in again) throw new Error(again.error);
+      expect(existsSync(other)).toBe(false);
+    },
+  );
 
-  test('does not ask why the run stopped when nothing is to be applied', async () => {
-    const runtime = runtimeDir();
-    const project = join(runtime, 'project');
-    mkdirSync(project);
-    for (const [apply, done, reason] of [
-      [false, true, 'not-requested'],
-      [true, false, 'task-not-done'],
-    ] as const) {
-      const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
-      if ('error' in created) throw new Error(created.error);
-      writeFileSync(join(created.directory.upper, 'new.txt'), 'new\n');
-      const since = referenceTime(created.directory, project);
-      const events: ChangesEvent[] = [];
-      const code = await finishWorkspace(
-        { directory: created.directory, root: project, since },
-        {
-          apply,
-          done,
-          stopped: () => Promise.reject(new Error('asked')),
-          code: 3,
-          report: (e) => events.push(e),
-        },
-      );
-      expect(events.at(-1)).toEqual({ type: 'changes:discarded', reason, count: 1 });
-      expect(code).toBe(3);
-      removeWorkspaceDirectory(created.directory);
-    }
-  });
+  test.if(workspaceDirectoryTestsRun)(
+    'discards the changes of a finished task when the run stopped before applying',
+    async () => {
+      const runtime = runtimeDir();
+      const project = join(runtime, 'project');
+      mkdirSync(project);
+      for (const stopped of ['interrupted', 'output-lost', null] as const) {
+        const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
+        if ('error' in created) throw new Error(created.error);
+        writeFileSync(join(created.directory.upper, 'new.txt'), 'new\n');
+        const since = referenceTime(created.directory, project);
+        const events: ChangesEvent[] = [];
+        // Asked after the summary of the changes is shown, and before any is applied.
+        const asked: string[][] = [];
+        const code = await finishWorkspace(
+          { directory: created.directory, root: project, since },
+          {
+            apply: true,
+            done: true,
+            stopped: async () => {
+              asked.push(events.map((e) => e.type));
+              expect(existsSync(join(project, 'new.txt'))).toBe(false);
+              return stopped;
+            },
+            code: 0,
+            report: (e) => events.push(e),
+          },
+        );
+        expect(asked).toEqual([['changes:preview']]);
+        if (stopped === null) {
+          expect(events.map((e) => e.type)).toEqual(['changes:preview', 'changes:applied']);
+        } else {
+          expect(events.at(-1)).toEqual({ type: 'changes:discarded', reason: stopped, count: 1 });
+        }
+        expect(code).toBe(stopped === null ? 0 : 130);
+        expect(existsSync(join(project, 'new.txt'))).toBe(stopped === null);
+        removeWorkspaceDirectory(created.directory);
+      }
+    },
+  );
 
-  test('puts every change made before it, within the same clock tick, before the reference', () => {
-    const runtime = runtimeDir();
-    const project = join(runtime, 'project');
-    mkdirSync(project);
-    for (let round = 0; round < 5; round++) {
-      const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
-      if ('error' in created) throw new Error(created.error);
-      // As the application of an earlier sandbox's changes does, right before the next starts.
-      writeFileSync(join(project, 'applied.txt'), String(round));
-      const since = referenceTime(created.directory, project);
-      expect(statSync(join(project, 'applied.txt'), { bigint: true }).ctimeNs).toBeLessThan(since);
-      expect(statSync(project, { bigint: true }).ctimeNs).toBeLessThan(since);
-      removeWorkspaceDirectory(created.directory);
-    }
-  });
+  test.if(workspaceDirectoryTestsRun)(
+    'does not ask why the run stopped when nothing is to be applied',
+    async () => {
+      const runtime = runtimeDir();
+      const project = join(runtime, 'project');
+      mkdirSync(project);
+      for (const [apply, done, reason] of [
+        [false, true, 'not-requested'],
+        [true, false, 'task-not-done'],
+      ] as const) {
+        const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
+        if ('error' in created) throw new Error(created.error);
+        writeFileSync(join(created.directory.upper, 'new.txt'), 'new\n');
+        const since = referenceTime(created.directory, project);
+        const events: ChangesEvent[] = [];
+        const code = await finishWorkspace(
+          { directory: created.directory, root: project, since },
+          {
+            apply,
+            done,
+            stopped: () => Promise.reject(new Error('asked')),
+            code: 3,
+            report: (e) => events.push(e),
+          },
+        );
+        expect(events.at(-1)).toEqual({ type: 'changes:discarded', reason, count: 1 });
+        expect(code).toBe(3);
+        removeWorkspaceDirectory(created.directory);
+      }
+    },
+  );
+
+  test.if(workspaceDirectoryTestsRun)(
+    'puts every change made before it, within the same clock tick, before the reference',
+    () => {
+      const runtime = runtimeDir();
+      const project = join(runtime, 'project');
+      mkdirSync(project);
+      for (let round = 0; round < 5; round++) {
+        const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
+        if ('error' in created) throw new Error(created.error);
+        // As the application of an earlier sandbox's changes does, right before the next starts.
+        writeFileSync(join(project, 'applied.txt'), String(round));
+        const since = referenceTime(created.directory, project);
+        expect(statSync(join(project, 'applied.txt'), { bigint: true }).ctimeNs).toBeLessThan(
+          since,
+        );
+        expect(statSync(project, { bigint: true }).ctimeNs).toBeLessThan(since);
+        removeWorkspaceDirectory(created.directory);
+      }
+    },
+  );
 
   test('refuses a runtime directory that is missing, relative or writable by others', () => {
     const open = runtimeDir();
@@ -549,98 +578,108 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
     }
   });
 
-  test('marks the configuration and the hooks of a git repository wherever it is', () => {
-    const runtime = runtimeDir();
-    const project = join(runtime, 'project');
-    const upper = join(runtime, 'upper');
-    // A repository the project already holds, one whose objects and refs another names in its
-    // commondir, and one whose refs the sandbox removes.
-    for (const dir of ['fixtures/bare', 'shared', 'old']) {
-      mkdirSync(join(project, dir, 'objects'), { recursive: true });
-      mkdirSync(join(project, dir, 'refs'));
-    }
-    writeFileSync(join(project, 'fixtures/bare/HEAD'), 'ref: refs/heads/main\n');
-    writeFileSync(join(project, 'fixtures/bare/config'), '[core]\n');
-    mkdirSync(join(project, 'src/hooks'), { recursive: true });
-    // A repository the sandbox makes.
-    mkdirSync(join(upper, 'vendor/repo/objects'), { recursive: true });
-    mkdirSync(join(upper, 'vendor/repo/refs'));
-    mkdirSync(join(upper, 'vendor/repo/hooks'));
-    writeFileSync(join(upper, 'vendor/repo/HEAD'), 'ref: refs/heads/main\n');
-    writeFileSync(join(upper, 'vendor/repo/config'), '[core]\n\tfsmonitor = ./run\n');
-    writeFileSync(join(upper, 'vendor/repo/hooks/post-checkout'), '#!/bin/sh\n');
-    mkdirSync(join(upper, 'fixtures/bare'), { recursive: true });
-    writeFileSync(join(upper, 'fixtures/bare/config'), '[core]\n\tpager = ./run\n');
-    mkdirSync(join(upper, 'shared'));
-    writeFileSync(join(upper, 'shared/config'), '[core]\n');
-    mkdirSync(join(upper, 'old'));
-    writeFileSync(join(upper, 'old/config'), '[core]\n');
-    // Removed, as the overlay records a removal.
-    writeFileSync(join(upper, 'old/refs'), '');
-    setXattr(join(upper, 'old/refs'), 'user.overlay.whiteout', Buffer.alloc(0));
-    // Names git gives meaning to only in a repository.
-    mkdirSync(join(upper, 'app'));
-    writeFileSync(join(upper, 'app/config'), 'key = value\n');
-    mkdirSync(join(upper, 'src/hooks'), { recursive: true });
-    writeFileSync(join(upper, 'src/hooks/useThing.ts'), 'export {};\n');
-    const root = openDirectory(project);
-    try {
-      const changes = classify(readUpper(upper), root);
-      expect(
-        changes.some((change) => change.op === 'remove' && displayPath(change.path) === 'old/refs'),
-      ).toBe(true);
-      const byPath = new Map(
-        describeChanges(changes, root, project).map((entry) => [entry.path, entry]),
-      );
-      const configuration = 'the configuration of a git repository, which can run commands';
-      expect(byPath.get('vendor/repo/config')?.attention).toBe(configuration);
-      expect(byPath.get('vendor/repo/hooks/post-checkout')?.attention).toBe('a git hook');
-      expect(byPath.get('fixtures/bare/config')).toMatchObject({
-        change: 'modified',
-        attention: configuration,
-      });
-      expect(byPath.get('shared/config')?.attention).toBe(configuration);
-      expect(byPath.get('old/config')?.attention).toBeUndefined();
-      expect(byPath.get('app/config')?.attention).toBeUndefined();
-      expect(byPath.get('src/hooks/useThing.ts')?.attention).toBeUndefined();
-    } finally {
-      close(root);
-    }
-  });
+  test.if(workspaceDirectoryTestsRun)(
+    'marks the configuration and the hooks of a git repository wherever it is',
+    () => {
+      const runtime = runtimeDir();
+      const project = join(runtime, 'project');
+      const upper = join(runtime, 'upper');
+      // A repository the project already holds, one whose objects and refs another names in its
+      // commondir, and one whose refs the sandbox removes.
+      for (const dir of ['fixtures/bare', 'shared', 'old']) {
+        mkdirSync(join(project, dir, 'objects'), { recursive: true });
+        mkdirSync(join(project, dir, 'refs'));
+      }
+      writeFileSync(join(project, 'fixtures/bare/HEAD'), 'ref: refs/heads/main\n');
+      writeFileSync(join(project, 'fixtures/bare/config'), '[core]\n');
+      mkdirSync(join(project, 'src/hooks'), { recursive: true });
+      // A repository the sandbox makes.
+      mkdirSync(join(upper, 'vendor/repo/objects'), { recursive: true });
+      mkdirSync(join(upper, 'vendor/repo/refs'));
+      mkdirSync(join(upper, 'vendor/repo/hooks'));
+      writeFileSync(join(upper, 'vendor/repo/HEAD'), 'ref: refs/heads/main\n');
+      writeFileSync(join(upper, 'vendor/repo/config'), '[core]\n\tfsmonitor = ./run\n');
+      writeFileSync(join(upper, 'vendor/repo/hooks/post-checkout'), '#!/bin/sh\n');
+      mkdirSync(join(upper, 'fixtures/bare'), { recursive: true });
+      writeFileSync(join(upper, 'fixtures/bare/config'), '[core]\n\tpager = ./run\n');
+      mkdirSync(join(upper, 'shared'));
+      writeFileSync(join(upper, 'shared/config'), '[core]\n');
+      mkdirSync(join(upper, 'old'));
+      writeFileSync(join(upper, 'old/config'), '[core]\n');
+      // Removed, as the overlay records a removal.
+      writeFileSync(join(upper, 'old/refs'), '');
+      setXattr(join(upper, 'old/refs'), 'user.overlay.whiteout', Buffer.alloc(0));
+      // Names git gives meaning to only in a repository.
+      mkdirSync(join(upper, 'app'));
+      writeFileSync(join(upper, 'app/config'), 'key = value\n');
+      mkdirSync(join(upper, 'src/hooks'), { recursive: true });
+      writeFileSync(join(upper, 'src/hooks/useThing.ts'), 'export {};\n');
+      const root = openDirectory(project);
+      try {
+        const changes = classify(readUpper(upper), root);
+        expect(
+          changes.some(
+            (change) => change.op === 'remove' && displayPath(change.path) === 'old/refs',
+          ),
+        ).toBe(true);
+        const byPath = new Map(
+          describeChanges(changes, root, project).map((entry) => [entry.path, entry]),
+        );
+        const configuration = 'the configuration of a git repository, which can run commands';
+        expect(byPath.get('vendor/repo/config')?.attention).toBe(configuration);
+        expect(byPath.get('vendor/repo/hooks/post-checkout')?.attention).toBe('a git hook');
+        expect(byPath.get('fixtures/bare/config')).toMatchObject({
+          change: 'modified',
+          attention: configuration,
+        });
+        expect(byPath.get('shared/config')?.attention).toBe(configuration);
+        expect(byPath.get('old/config')?.attention).toBeUndefined();
+        expect(byPath.get('app/config')?.attention).toBeUndefined();
+        expect(byPath.get('src/hooks/useThing.ts')?.attention).toBeUndefined();
+      } finally {
+        close(root);
+      }
+    },
+  );
 
-  test('names where the project entry is left when putting it back fails', () => {
-    const runtime = runtimeDir();
-    const project = join(runtime, 'project');
-    const upper = join(runtime, 'upper');
-    mkdirSync(project);
-    mkdirSync(upper);
-    writeFileSync(join(project, 'f'), 'project');
-    // A removal, as the overlay records it.
-    writeFileSync(join(upper, 'f'), '');
-    setXattr(join(upper, 'f'), 'user.overlay.whiteout', Buffer.alloc(0));
-    const root = openDirectory(project);
-    try {
-      const since = BigInt(Date.now() + 1_000) * 1_000_000n;
-      const outcome = applyChanges(classify(readUpper(upper), root), {
-        projectRoot: root,
-        projectPath: project,
-        upperPath: upper,
-        since,
-        step: (step) => {
-          if (step !== 'moved') return;
-          // The host changes the entry once it is out of its path, and makes another there.
-          const hidden = readdirSync(project).find((name) => name.startsWith('.nullrivet-trash-'));
-          chmodSync(join(project, hidden ?? ''), 0o600);
-          writeFileSync(join(project, 'f'), 'host');
-        },
-      });
-      const hidden = readdirSync(project).find((name) => name.startsWith('.nullrivet-trash-'));
-      expect(hidden).toBeDefined();
-      expect(outcome.stopped?.reason).toContain(`it is left as ${hidden} in the same directory`);
-    } finally {
-      close(root);
-    }
-  });
+  test.if(workspaceDirectoryTestsRun)(
+    'names where the project entry is left when putting it back fails',
+    () => {
+      const runtime = runtimeDir();
+      const project = join(runtime, 'project');
+      const upper = join(runtime, 'upper');
+      mkdirSync(project);
+      mkdirSync(upper);
+      writeFileSync(join(project, 'f'), 'project');
+      // A removal, as the overlay records it.
+      writeFileSync(join(upper, 'f'), '');
+      setXattr(join(upper, 'f'), 'user.overlay.whiteout', Buffer.alloc(0));
+      const root = openDirectory(project);
+      try {
+        const since = BigInt(Date.now() + 1_000) * 1_000_000n;
+        const outcome = applyChanges(classify(readUpper(upper), root), {
+          projectRoot: root,
+          projectPath: project,
+          upperPath: upper,
+          since,
+          step: (step) => {
+            if (step !== 'moved') return;
+            // The host changes the entry once it is out of its path, and makes another there.
+            const hidden = readdirSync(project).find((name) =>
+              name.startsWith('.nullrivet-trash-'),
+            );
+            chmodSync(join(project, hidden ?? ''), 0o600);
+            writeFileSync(join(project, 'f'), 'host');
+          },
+        });
+        const hidden = readdirSync(project).find((name) => name.startsWith('.nullrivet-trash-'));
+        expect(hidden).toBeDefined();
+        expect(outcome.stopped?.reason).toContain(`it is left as ${hidden} in the same directory`);
+      } finally {
+        close(root);
+      }
+    },
+  );
 
   test('stops at names whose files hold more than the storage, as the application would copy', () => {
     const upper = join(runtimeDir(), 'upper');
@@ -654,39 +693,42 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
     expect(() => readUpper(upper)).toThrow('counting each name of a file');
   }, 30_000);
 
-  test('fails a run whose changes cannot be read, with or without --apply', async () => {
-    const runtime = runtimeDir();
-    const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
-    if ('error' in created) throw new Error(created.error);
-    // A project that is gone: nothing can be compared with it.
-    const workspace = { directory: created.directory, root: join(runtime, 'gone'), since: 0n };
-    const finish = async (
-      apply: boolean,
-      done: boolean,
-      code: number,
-      stopped: 'interrupted' | 'output-lost' | null = null,
-    ) => {
-      const events: ChangesEvent[] = [];
-      const exit = await finishWorkspace(workspace, {
-        apply,
-        done,
-        // Asked only when the changes would have been applied.
-        stopped: async () => (apply && done ? stopped : Promise.reject(new Error('asked'))),
-        code,
-        report: (e) => events.push(e),
-      });
-      expect(events.map((e) => e.type)).toEqual(['changes:failed']);
-      return exit;
-    };
-    expect(await finish(false, true, 0)).toBe(1);
-    expect(await finish(true, true, 0)).toBe(4);
-    // A task that did not finish keeps its own code.
-    expect(await finish(false, false, 3)).toBe(3);
-    expect(await finish(true, false, 3)).toBe(3);
-    // A run stopped since the task finished ends as stopped, not as changes left unapplied.
-    expect(await finish(true, true, 0, 'interrupted')).toBe(130);
-    expect(await finish(true, true, 0, 'output-lost')).toBe(130);
-  });
+  test.if(workspaceDirectoryTestsRun)(
+    'fails a run whose changes cannot be read, with or without --apply',
+    async () => {
+      const runtime = runtimeDir();
+      const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: runtime });
+      if ('error' in created) throw new Error(created.error);
+      // A project that is gone: nothing can be compared with it.
+      const workspace = { directory: created.directory, root: join(runtime, 'gone'), since: 0n };
+      const finish = async (
+        apply: boolean,
+        done: boolean,
+        code: number,
+        stopped: 'interrupted' | 'output-lost' | null = null,
+      ) => {
+        const events: ChangesEvent[] = [];
+        const exit = await finishWorkspace(workspace, {
+          apply,
+          done,
+          // Asked only when the changes would have been applied.
+          stopped: async () => (apply && done ? stopped : Promise.reject(new Error('asked'))),
+          code,
+          report: (e) => events.push(e),
+        });
+        expect(events.map((e) => e.type)).toEqual(['changes:failed']);
+        return exit;
+      };
+      expect(await finish(false, true, 0)).toBe(1);
+      expect(await finish(true, true, 0)).toBe(4);
+      // A task that did not finish keeps its own code.
+      expect(await finish(false, false, 3)).toBe(3);
+      expect(await finish(true, false, 3)).toBe(3);
+      // A run stopped since the task finished ends as stopped, not as changes left unapplied.
+      expect(await finish(true, true, 0, 'interrupted')).toBe(130);
+      expect(await finish(true, true, 0, 'output-lost')).toBe(130);
+    },
+  );
 
   test('stops comparing files past its limit, and lists the rest with their size', () => {
     const before = 'one\ntwo\nthree\n';

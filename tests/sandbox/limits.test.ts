@@ -186,10 +186,62 @@ describe.if(cgroupTestsRun)('a scope of the service manager', () => {
 
   test("runs the sandbox's command as given: systemd-run expands nothing in it", async () => {
     const prefix = await started('/usr/bin/systemd-run');
-    expect(prefix).toContain('--expand-environment=no');
+    // systemd-run expands a command's variables from 254 on, which the option turns off; an older
+    // one expands nothing, and refuses the option.
+    const version = Number(
+      /^systemd (\d+)/.exec(
+        Bun.spawnSync(['/usr/bin/systemd-run', '--version']).stdout.toString(),
+      )?.[1],
+    );
+    expect(prefix.includes('--expand-environment=no')).toBe(version >= 254);
     const echoed = Bun.spawnSync([...prefix, '/bin/echo', '${HOME} ${p%/*} $HOME'], { env: bus });
     expect(echoed.stdout.toString()).toBe('${HOME} ${p%/*} $HOME\n');
   });
+
+  test("stops a helper's scope bound to the sandbox's once that one ends, and starts none after", async () => {
+    const limited = scoped as LimitedStart;
+    const helperScope = limited.scope as NonNullable<LimitedStart['scope']>;
+    made += 1;
+    const sandboxUnit = `nullrivet-test-sandbox-${process.pid}-${made}.scope`;
+    const helperUnit = `nullrivet-test-helper-${process.pid}-${made}.scope`;
+    const sandboxSleep = `3598.${process.pid % 1000}${made}`;
+    const helperSleep = `3597.${process.pid % 1000}${made}`;
+    const running = (seconds: string): boolean =>
+      Bun.spawnSync(['pgrep', '-f', `sleep ${seconds}$`]).exitCode === 0;
+    const active = (unit: string): boolean =>
+      Bun.spawnSync(['systemctl', '--user', 'is-active', unit], { env: bus })
+        .stdout.toString()
+        .trim() === 'active';
+    const within = async (done: () => boolean): Promise<boolean> => {
+      const deadline = Date.now() + 10_000;
+      while (!done() && Date.now() < deadline) await Bun.sleep(50);
+      return done();
+    };
+    const sandbox = Bun.spawn([...limited.prefix(sandboxUnit), '/bin/sleep', sandboxSleep], {
+      env: bus,
+    });
+    // A helper starts once the sandbox runs, in the scope systemd-run made before running it.
+    expect(await within(() => running(sandboxSleep))).toBe(true);
+    const helper = Bun.spawn(
+      [...helperScope(helperUnit, TEST_LIMITS, sandboxUnit), '/bin/sleep', helperSleep],
+      { env: bus },
+    );
+    try {
+      expect(await within(() => active(sandboxUnit) && running(helperSleep))).toBe(true);
+      sandbox.kill('SIGKILL');
+      expect(await within(() => !running(helperSleep))).toBe(true);
+      expect(active(helperUnit)).toBe(false);
+      const late = Bun.spawnSync(
+        [...helperScope(`${helperUnit}-late.scope`, TEST_LIMITS, sandboxUnit), '/bin/true'],
+        { env: bus },
+      );
+      expect(late.exitCode).not.toBe(0);
+      expect(late.stderr.toString()).toContain(`Unit ${sandboxUnit} not found`);
+    } finally {
+      sandbox.kill('SIGKILL');
+      helper.kill('SIGKILL');
+    }
+  }, 30_000);
 
   test('is started without what an older manager refuses, and with the rest', async () => {
     const before254 = await started(refusing('--expand-environment=*'));

@@ -1,6 +1,7 @@
 ---
 title: Evidence log
-description: How the security sandbox records a session, what the record shows, and how to verify it.
+searchTitle: "Evidence log of an AI agent's session"
+description: How the security sandbox records an AI agent's session in a hash-chained evidence log, what the record shows, and how to verify it.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -15,11 +16,11 @@ recorded.
 
 | Entry | When |
 |---|---|
-| `session.started` | Before the sandbox runs anything: the version and profile, the engagement file's SHA-256, the resolved scope, and with `--vm` what the guest runs. |
+| `session.started` | Before the sandbox runs anything: the version and profile, the engagement file's SHA-256, the resolved scope, the files and directories of the project hidden from the tools, whether [core scheduling](/security/sandbox-profiles/#core-scheduling) was applied to the sandbox's processes, and with `--vm` what the guest runs and the state of the host's processor. |
 | `tool.started` | Before each call is dispatched, written to disk first: the tool, its arguments with credentials taken out, the agent that made it, the main one or a subagent. |
 | `tool.finished`, `tool.refused` | The result, exit code and outputs of a call, or why the broker refused it. |
 | `job.started`, `job.finished`, `job.lost` | The background jobs and their ends, or the jobs whose end was never reported. |
-| `scope.refreshed`, `scope.refresh.failed`, `network.stopped`, `window.ended` | Changes of what the sandbox could reach, and refreshes that failed. |
+| `scope.refreshed`, `scope.refresh.failed`, `network.stopped`, `window.ended` | Changes of what the sandbox could reach, and refreshes that failed. `network.stopped` is written as the network stops, before the proxy has ended, not once every part of it has stopped. |
 | `proxy.authorized`, `proxy.refused`, `proxy.refused.omitted` | The proxy's decisions for names reached through it. Past 20 refusals in a second, the rest are counted, not recorded one by one. |
 | `preservation.incomplete` | Copies of outputs still under way 10 seconds after the session ended. |
 | `session.ended` | The calls started without an outcome and the jobs without an end. |

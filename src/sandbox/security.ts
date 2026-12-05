@@ -27,6 +27,7 @@ import {
   type SandboxHost,
   securityLaunch,
 } from './bwrap.ts';
+import { coreSchedulingProblem, separateCores } from './core-scheduling.ts';
 import {
   authorizedAmong,
   describeScope,
@@ -51,7 +52,14 @@ import {
 import { openEvidenceStore } from './evidence-store.ts';
 import { defaultLimits, type LimitedStart, limitedLaunch, prepareLimits } from './limits.ts';
 import { NetworkControl } from './network/control.ts';
-import { GIVEN_UP, type NetworkTools, networkTools, pinNamespaces } from './network/namespace.ts';
+import { namespaceEndpoint } from './network/endpoint.ts';
+import {
+  GIVEN_UP,
+  type NetworkTools,
+  networkTools,
+  pinNamespaces,
+  releaseNamespaces,
+} from './network/namespace.ts';
 import { PASTA_LIMITS, type PastaAddress } from './network/pasta.ts';
 import { PROXY_PORT, PROXY_USER, type ProxyEvent, type ProxyPolicy } from './network/proxy.ts';
 import {
@@ -61,10 +69,11 @@ import {
   type RunningProxy,
 } from './network/proxy-process.ts';
 import type { Scope } from './network/ruleset.ts';
+import { describeHidden, type HiddenPaths, projectSecrets } from './project-secrets.ts';
 import type { JobMessage } from './protocol.ts';
 import { hostSecrets } from './redaction.ts';
 import { ADVISORIES } from './vm/advisories.ts';
-import { type GuestLaunch, guestHost, guestLaunch } from './vm/launch.ts';
+import { type GuestLaunch, guestHost, guestLaunch, processorWarnings } from './vm/launch.ts';
 import { type GuestNetwork, guestOverlap } from './vm/qemu.ts';
 import { type Launched, WorkerBackend } from './worker-backend.ts';
 import { sandboxedWorker } from './worker-command.ts';
@@ -168,7 +177,7 @@ const GUEST_READY_TIMEOUT_MS = 30_000;
 // Checks that `pid` is the launcher that made the namespaces of the sandbox's process it reported:
 // its parent, in the same network namespace, in a user namespace of its own, the host's ones
 // excepted. Throws otherwise.
-export const verifyLauncher = (pid: number, status: string): void => {
+export const verifyLauncher = (pid: number, status: string): number => {
   let child: unknown;
   try {
     child = (JSON.parse(status) as Record<string, unknown>)['child-pid'];
@@ -194,6 +203,7 @@ export const verifyLauncher = (pid: number, status: string): void => {
     if (error instanceof Error && error.message.startsWith("the sandbox's namespaces")) throw error;
     wrong(errorMessage(error));
   }
+  return child;
 };
 
 const iso = (date: Date): string => date.toISOString();
@@ -331,6 +341,8 @@ export class SecuritySession implements EngagementWindow {
     sandboxLoss: { handle: (reason: string) => void },
     // The networks of the guest, when the commands run in a virtual machine.
     private readonly guestNetwork: GuestNetwork | null,
+    // What of the project is hidden from the tools, relative to it.
+    private readonly hidden: HiddenPaths,
   ) {
     // The commands running end with the window, or with the evidence log once it cannot be written.
     this.ended = AbortSignal.any([this.ending.signal, this.unrecorded.signal]);
@@ -353,9 +365,16 @@ export class SecuritySession implements EngagementWindow {
     sandboxLoss.handle = (reason) => this.sandboxLost(reason);
     const lost = backend.failure();
     if (lost !== null) this.sandboxLost(lost);
-    // A proxy that ends by itself frees its port of the host, where pasta still forwards the
-    // sandbox's: whatever listens there next would receive the sandbox's requests and its
-    // credential. The network closes, as when pasta ends, and the watch tells it.
+    // However the network stops for a failure, as when pasta ends by itself, the operator is told
+    // and the proxy stops with it at once rather than at the next tick: it is a way out of its own,
+    // which the table that closes the network refuses too.
+    void control.stopped.then((reason) => {
+      if (this.closing === null) this.reportNetworkFailure();
+      void this.closeNetwork(reason);
+    });
+    // A proxy that ends by itself leaves the names reached through it without a way: the network
+    // closes, as when pasta ends, and the watch tells it. Its socket stays held by the host until
+    // the proxy is stopped, so no command of the sandbox takes its port meanwhile.
     void proxy?.ended.then((reason) => {
       if (this.closing === null && reason !== 'the proxy was stopped') {
         void this.closeNetwork(`the proxy stopped: ${reason}`);
@@ -411,6 +430,10 @@ export class SecuritySession implements EngagementWindow {
     if (guestFor !== null && 'error' in guestFor) {
       return { error: `the virtual machine cannot start: ${guestFor.error}` };
     }
+    // Null when the sandbox's processes get a core scheduling cookie of their own, or why not.
+    const cores = coreSchedulingProblem();
+    const secrets = await projectSecrets(options.launch.root, engagement.reveal ?? []);
+    if ('error' in secrets) return secrets;
     // pasta's memory, and the proxy's, come out of the sandbox's, whatever limits it: the
     // session's budget stays three quarters.
     const limits = await prepareLimits(
@@ -484,7 +507,8 @@ export class SecuritySession implements EngagementWindow {
         const failure = errorMessage(error);
         if (failure !== GIVEN_UP && !why.includes(failure)) left.push(failure);
       });
-      // The network first: pasta must not forward to the proxy's port once it is free.
+      // The network first: the proxy, once stopped, frees its port in the sandbox's network, which
+      // a process of the sandbox could take while the network still lets requests out.
       const network = control?.dispose().catch((error: unknown) => {
         left.push(`the network did not end: ${errorMessage(error)}`);
       });
@@ -515,6 +539,19 @@ export class SecuritySession implements EngagementWindow {
     } catch (error) {
       return undo(`the directory of the project's writes cannot be made: ${errorMessage(error)}`);
     }
+    const hiddenFile = join(directory.path, 'hidden');
+    const hiddenDirectory = join(directory.path, 'covered');
+    const hides = secrets.hidden.length + secrets.covered.length > 0;
+    if (hides) {
+      try {
+        writeFileSync(hiddenFile, '', { mode: 0o444, flag: 'wx' });
+        mkdirSync(hiddenDirectory, { mode: 0o555 });
+      } catch (error) {
+        return undo(
+          `what covers the project's hidden files cannot be made: ${errorMessage(error)}`,
+        );
+      }
+    }
     let guest: GuestLaunch | null = null;
     const guestWarnings: string[] = [];
     if (guestFor !== null) {
@@ -539,6 +576,7 @@ export class SecuritySession implements EngagementWindow {
           `the operator says ${release} holds the fix of ${id}, which its release does not show`,
         );
       }
+      guestWarnings.push(...processorWarnings(guestFor.processor, cores));
       for (const network of made.shadowed) {
         guestWarnings.push(
           `the scope's ${network.address}/${network.prefix} holds the virtual machine's own network, ${network.family === 4 ? made.network.network : made.network.network6}, whose addresses the guest cannot reach`,
@@ -551,6 +589,7 @@ export class SecuritySession implements EngagementWindow {
     const jobFacts: { handle: (fact: JobMessage) => void } = { handle: () => undefined };
     const sandboxLoss: { handle: (reason: string) => void } = { handle: () => undefined };
     units += 1;
+    const sandboxUnit = `nullrivet-sandbox-${process.pid}-${units}.scope`;
     const unit = `nullrivet-pasta-${process.pid}-${units}.scope`;
     const proxyUnit = `nullrivet-proxy-${process.pid}-${units}.scope`;
     const scope = limits.scope;
@@ -588,43 +627,55 @@ export class SecuritySession implements EngagementWindow {
     let pid = 0;
     const prepare = (launched: Launched): Promise<void> => {
       preparing = (async () => {
-        verifyLauncher(launched.pid, launched.status);
+        const child = verifyLauncher(launched.pid, launched.status);
         pid = launched.pid;
+        // Everything the sandbox runs descends from its first process, held at the gate until
+        // released: given a cookie now, no command, and no thread of QEMU's, shares a core with
+        // the host's processes while it runs.
+        if (cores === null) separateCores(child);
         if (evidence !== null) {
-          const child = (JSON.parse(launched.status) as Record<string, number>)['child-pid'];
-          const started = typeof child === 'number' ? processStart(child) : null;
+          const started = processStart(child);
           if (started === null) throw new Error("the sandbox's first process cannot be found");
-          root.process = { pid: child as number, start: started };
+          root.process = { pid: child, start: started };
         }
+        // The network's control owns the namespaces once it is prepared; until then, a failure
+        // releases them here.
+        const namespaces = pinNamespaces(launched.pid);
         if (token !== null) {
-          proxy = await startProxy({
-            policy: proxyPolicy(token, resolved.value),
-            report,
-            signal: abandon.signal,
-          });
+          try {
+            // In the sandbox's network, before pasta gives it a way out: no process of the host
+            // reaches the proxy, and nothing of the sandbox runs yet to take its port.
+            const endpoint = await namespaceEndpoint(tools, namespaces, PROXY_PORT, abandon.signal);
+            proxy = await startProxy({
+              policy: proxyPolicy(token, resolved.value),
+              report,
+              endpoint,
+              signal: abandon.signal,
+            });
+          } catch (error) {
+            releaseNamespaces(namespaces);
+            throw error;
+          }
         }
         let proxyEnd: string | null = null;
         void proxy?.ended.then((reason) => {
           proxyEnd = reason;
         });
-        const forward = proxy === null ? {} : { forward: { port: PROXY_PORT, to: proxy.port } };
-        control = await NetworkControl.prepare(
-          tools,
-          pinNamespaces(launched.pid),
-          resolved.value.scope,
-          {
-            ...(options.address === undefined ? {} : { address: options.address }),
-            pasta: {
-              prefix: scope(unit, PASTA_LIMITS),
-              env: limits.env,
-              unit,
-              limits: PASTA_LIMITS,
-            },
-            ...forward,
-            ...(guest === null ? {} : { loopback: 'proxy-only' as const }),
-            signal: abandon.signal,
+        control = await NetworkControl.prepare(tools, namespaces, resolved.value.scope, {
+          ...(options.address === undefined ? {} : { address: options.address }),
+          pasta: {
+            // pasta holds the namespace by a file of its own, and does not end by itself with the
+            // sandbox: the manager stops it once the sandbox's scope ends, a host killed with
+            // SIGKILL included.
+            prefix: scope(unit, PASTA_LIMITS, sandboxUnit),
+            env: limits.env,
+            unit,
+            limits: PASTA_LIMITS,
           },
-        );
+          ...(proxy === null ? {} : { proxyPort: PROXY_PORT }),
+          ...(guest === null ? {} : { loopback: 'proxy-only' as const }),
+          signal: abandon.signal,
+        });
         // Checked again right before the release: the start can take longer than the window, and
         // the proxy can end while the network is prepared.
         const gone = ended();
@@ -638,6 +689,7 @@ export class SecuritySession implements EngagementWindow {
       ...guestWarnings,
       ...created.warnings,
       ...ownAddressesWarning(resolved.value.scope),
+      ...secrets.warnings,
       ...(environment?.warnings ?? []),
     ];
     // Written and synced before the worker exists: it runs nothing the log has not seen start.
@@ -656,6 +708,9 @@ export class SecuritySession implements EngagementWindow {
         scopeSha256: applied.sha256,
         names: resolved.value.names,
         proxied: resolved.value.proxied,
+        // What the tools do not see of the project; the engagement's copy holds what it revealed.
+        project: { hidden: secrets.hidden, covered: secrets.covered },
+        coreScheduling: cores === null ? { applied: true } : { applied: false, reason: cores },
         ...(guest === null ? {} : { vm: guest.record }),
         warnings,
       });
@@ -670,11 +725,22 @@ export class SecuritySession implements EngagementWindow {
             hostsDirectory: etc,
             writes: { directory: writes, bytes: projectWritesBytes(limits.memoryBytes) },
             ...(evidence === null ? {} : { hashOutputs: true }),
+            ...(hides
+              ? {
+                  hidden: {
+                    file: hiddenFile,
+                    files: secrets.hidden.map((path) => join(options.launch.root, path)),
+                    directory: hiddenDirectory,
+                    directories: secrets.covered.map((path) => join(options.launch.root, path)),
+                  },
+                }
+              : {}),
             ...(guest === null
               ? {}
               : { vm: { command: guest.command, binds: guest.binds, devices: guest.devices } }),
           }),
           limits as LimitedStart,
+          sandboxUnit,
         ),
         tools: options.launch.tools,
         jobs: true,
@@ -709,11 +775,13 @@ export class SecuritySession implements EngagementWindow {
       jobFacts,
       sandboxLoss,
       guest?.network ?? null,
+      { hidden: secrets.hidden, covered: secrets.covered },
     );
   }
 
   // The scope as lines of facts, for the operator and the system prompts, and what is in force of
-  // it: nothing, once the window ended or the network stopped.
+  // it: nothing, once the window ended or the network stopped. Then what is hidden from the tools,
+  // which stays hidden either way.
   scope(): string[] {
     const failure = this.control.failure();
     const stopped = this.ending.signal.aborted
@@ -724,6 +792,7 @@ export class SecuritySession implements EngagementWindow {
     return [
       ...describeScope(this.resolved),
       ...(stopped === null ? [] : [`None of it is in force: ${stopped}.`]),
+      ...describeHidden(this.hidden),
     ];
   }
 
@@ -934,8 +1003,9 @@ export class SecuritySession implements EngagementWindow {
     return this.closing;
   }
 
-  // Stops the proxy once the network is closed, pasta ended with the port it forwarded: stopped
-  // before, its port of the host would be free while pasta still led the sandbox there.
+  // Stops the proxy once the network is closed: stopped before, it would free its port in the
+  // sandbox's network while requests could still leave, and a command of the sandbox could take the
+  // port to receive what the others send to the proxy, their credential included.
   private afterNetwork(closed: Promise<void>): Promise<void> | undefined {
     const { proxy } = this;
     if (proxy === null) return undefined;
@@ -1075,16 +1145,16 @@ export class SecuritySession implements EngagementWindow {
   private tick(): void {
     if (this.closing !== null) return;
     if (windowState(this.engagement, this.now()) === 'after') this.endOnce();
+    this.reportNetworkFailure();
+  }
+
+  // Tells once that the network stopped for a failure, unless the window ended first.
+  private reportNetworkFailure(): void {
     const failure = this.control.failure();
-    if (failure !== null && !this.reportedFailure && !this.ending.signal.aborted) {
-      this.reportedFailure = true;
-      this.evidence?.networkStopped(failure);
-      this.options.notice(
-        'warning',
-        `the sandbox's network stopped: ${failure}`,
-        'network.stopped',
-      );
-    }
+    if (failure === null || this.reportedFailure || this.ending.signal.aborted) return;
+    this.reportedFailure = true;
+    this.evidence?.networkStopped(failure);
+    this.options.notice('warning', `the sandbox's network stopped: ${failure}`, 'network.stopped');
   }
 
   // The end of the window, once: the network closes for good, the commands running are cancelled

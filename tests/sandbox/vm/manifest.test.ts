@@ -174,6 +174,79 @@ describe("the guest's manifest", () => {
     }
   });
 
+  test('copies the trust store whole, its links unfollowed, and nothing else of /etc/ssl', () => {
+    const root = mkdtempSync(join(tmpdir(), 'nullrivet-host-'));
+    try {
+      mkdirSync(join(root, 'etc/ssl/certs/java'), { recursive: true });
+      mkdirSync(join(root, 'etc/ssl/private'), { recursive: true });
+      mkdirSync(join(root, 'etc/pki/ca-trust/extracted/pem'), { recursive: true });
+      writeFileSync(join(root, 'etc/ssl/certs/ca-certificates.crt'), 'BUNDLE');
+      writeFileSync(join(root, 'etc/ssl/certs/java/cacerts'), 'JKS');
+      symlinkSync('/usr/share/ca-certificates/a.crt', join(root, 'etc/ssl/certs/a.pem'));
+      symlinkSync('../private/host.key', join(root, 'etc/ssl/certs/key.pem'));
+      writeFileSync(join(root, 'etc/ssl/private/host.key'), 'PRIVATE KEY OF THE HOST');
+      writeFileSync(join(root, 'etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem'), 'PEM');
+      const host = hostEntries(root);
+      if ('error' in host) throw new Error(host.error);
+      expect(host.etc).toEqual(
+        expect.arrayContaining([
+          { path: '/etc/ssl/certs', kind: 'directory' },
+          { path: '/etc/ssl/certs/ca-certificates.crt', kind: 'file', data: Buffer.from('BUNDLE') },
+          { path: '/etc/ssl/certs/java', kind: 'directory' },
+          { path: '/etc/ssl/certs/java/cacerts', kind: 'file', data: Buffer.from('JKS') },
+          {
+            path: '/etc/ssl/certs/a.pem',
+            kind: 'link',
+            target: '/usr/share/ca-certificates/a.crt',
+          },
+          { path: '/etc/ssl/certs/key.pem', kind: 'link', target: '../private/host.key' },
+          {
+            path: '/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem',
+            kind: 'file',
+            data: Buffer.from('PEM'),
+          },
+        ]),
+      );
+      expect(host.etc.some(({ path }) => path.startsWith('/etc/ssl/private'))).toBe(false);
+      const paths = new Map(manifest({}, host).entries.map((entry) => [entry.path, entry.kind]));
+      // The directories above an entry, made for it in the guest's root.
+      for (const directory of ['etc/ssl', 'etc/pki', 'etc/pki/ca-trust', 'etc/ssl/certs/java']) {
+        expect(paths.get(directory)).toBe('directory');
+      }
+      expect(paths.get('etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem')).toBe('file');
+      expect(paths.has('etc/ssl/private/host.key')).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test.if(process.getuid?.() !== 0)(
+    'leaves out of the trust store what this user cannot read, as the sandbox cannot',
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'nullrivet-host-'));
+      const sealed = join(root, 'etc/pki/tls/certs/sealed');
+      try {
+        mkdirSync(sealed, { recursive: true });
+        writeFileSync(join(root, 'etc/pki/tls/certs/ca-bundle.crt'), 'BUNDLE');
+        writeFileSync(join(root, 'etc/pki/tls/certs/root-only.pem'), 'KEY', { mode: 0o600 });
+        chmodSync(join(root, 'etc/pki/tls/certs/root-only.pem'), 0o000);
+        writeFileSync(join(sealed, 'host.key'), 'KEY');
+        chmodSync(sealed, 0o000);
+        const host = hostEntries(root);
+        if ('error' in host) throw new Error(host.error);
+        const paths = host.etc.map(({ path }) => path);
+        expect(paths).toContain('/etc/pki/tls/certs/ca-bundle.crt');
+        // The directory is there, as the sandbox shows it, and nothing of it.
+        expect(paths).toContain('/etc/pki/tls/certs/sealed');
+        expect(paths).not.toContain('/etc/pki/tls/certs/root-only.pem');
+        expect(paths).not.toContain('/etc/pki/tls/certs/sealed/host.key');
+      } finally {
+        chmodSync(sealed, 0o755);
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   test.if(process.platform === 'linux')(
     "reads this host's root and /etc as the profile binds them",
     () => {
@@ -184,7 +257,11 @@ describe("the guest's manifest", () => {
           .map(({ path }) => path)
           .every((path) => ['/bin', '/sbin', '/lib', '/lib64', '/lib32'].includes(path)),
       ).toBe(true);
-      expect(host.etc.every(({ path }) => path.startsWith('/etc/'))).toBe(true);
+      expect(
+        host.etc.every(
+          ({ path }) => path.startsWith('/etc/') || path.startsWith('/var/lib/ca-certificates'),
+        ),
+      ).toBe(true);
       expect(() => cpioArchive(manifest({}, host).entries)).not.toThrow();
     },
   );
@@ -222,7 +299,7 @@ describe("the guest's QEMU", () => {
     ]);
     expect(line[line.indexOf('-sandbox') + 1]).toStartWith('on,');
     expect(line[line.indexOf('-machine') + 1]).toBe(
-      'q35,accel=kvm,vmport=off,smbus=off,sata=off,i8042=off,hpet=off,usb=off,smm=off',
+      'q35,accel=kvm,vmport=off,smbus=off,sata=off,i8042=off,hpet=off,usb=off,smm=off,mem-merge=off',
     );
     expect(line.find((arg) => arg.startsWith('virtio-net-pci'))).toEndWith(',romfile=');
     // No virtualization extensions: the guest runs no machine of its own.

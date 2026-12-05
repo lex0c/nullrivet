@@ -128,8 +128,8 @@ export const inNewNamespacesWithTmpfs = (
 
 // The user and network namespaces a sandbox's network is configured in, held open by this process
 // for as long as the network lives. A helper enters them by these descriptors, which name the same
-// namespaces whatever happens to the process they were taken from and to its id. pasta refuses
-// such a path, so it is given the process's own, checked against them right before it starts.
+// namespaces whatever happens to the process they were taken from and to its id; pasta opens the
+// network namespace by a file bound from its descriptor.
 export interface Namespaces {
   pid: number;
   user: number;
@@ -182,7 +182,7 @@ export const holdsNetwork = (namespaces: Namespaces): boolean => {
 // helper cannot open the host's descriptors there. The helper's program keeps them open; it runs
 // in those namespaces already.
 const USER_FD = 3;
-const NET_FD = 4;
+export const NET_FD = 4;
 
 // The descriptors to give a helper started with enterArgs, after its three standard streams.
 export const enterFds = (namespaces: Namespaces, net = true): number[] =>
@@ -225,13 +225,14 @@ const MAX_OUTPUT_CHARS = 64 * 1024 * 1024;
 
 // Runs a program in the namespaces, with `input` on its stdin, and resolves with its output; rejects
 // with its error output when it fails, does not end within the timeout, or `signal` gives it up, which
-// kills it at once.
+// kills it at once. `passed` are descriptors it takes after the namespaces', from 5 on.
 export const runInNamespaces = (
   tools: NetworkTools,
   namespaces: Namespaces,
   argv: readonly string[],
   input = '',
   signal?: AbortSignal,
+  passed: readonly number[] = [],
 ): Promise<string> =>
   new Promise((resolve, reject) => {
     if (signal?.aborted === true) {
@@ -241,7 +242,7 @@ export const runInNamespaces = (
     const [file, ...args] = [...enterArgs(tools), ...argv];
     // The standard streams are pipes; the descriptors after them make the typings drop that.
     const child = spawn(file as string, args, {
-      stdio: ['pipe', 'pipe', 'pipe', ...enterFds(namespaces)],
+      stdio: ['pipe', 'pipe', 'pipe', ...enterFds(namespaces), ...passed],
       env: HELPER_ENV,
       detached: true,
     }) as ChildProcessWithoutNullStreams;

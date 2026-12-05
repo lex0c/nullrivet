@@ -3,11 +3,12 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { dirname, resolve as resolvePath } from 'node:path';
+import { dirname, posix, resolve as resolvePath } from 'node:path';
 import { errorMessage } from '../errors.ts';
 import {
   type AllowedDestination,
   type Network,
+  networkOf,
   parseNetwork,
   type Scope,
 } from './network/ruleset.ts';
@@ -43,6 +44,9 @@ export interface Engagement {
   // Where the evidence log goes: as the file gives it, and absolute once read from a file, against
   // the file's directory.
   evidence?: { dir: string };
+  // Files of the project the security profile would hide for holding credentials, shown to the
+  // tools all the same: paths relative to the project, with '/' between their parts.
+  reveal?: string[];
   // The file the engagement was read from, and the very bytes parsed, which the evidence log keeps.
   source?: { path: string; bytes: Buffer };
 }
@@ -60,6 +64,7 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const READ_CHUNK_BYTES = 64 * 1024;
 const MAX_NAME_CHARS = 200;
 const MAX_HOSTS = 1000;
+const MAX_REVEALED = 1000;
 // Each network or address once per port, or once for every port, and each denied network. Twenty
 // thousand install in about a second; the ninety thousand that 4 MiB can hold pass the time a
 // helper has.
@@ -71,7 +76,8 @@ const FAILURES_SHOWN = 10;
 
 // Addresses that are not on the public internet. A name that resolves to one is a mistake, or an
 // answer meant to reach the inside: a cloud's metadata service answers at a link-local address. It
-// is authorized only when a cidr of the file holds it, allowed or denied.
+// is authorized only when a cidr of the file holds it, allowed or denied, and an allowed one holds
+// it only when it is the range, or inside it: a wider network leaves the range out.
 const INTERNAL: readonly { network: Network; what: string }[] = (
   [
     ['0.0.0.0/8', 'unspecified'],
@@ -157,6 +163,37 @@ const holds = (network: Network, address: Network): boolean =>
 
 // Whether two networks share an address.
 export const overlaps = (a: Network, b: Network): boolean => holds(a, b) || holds(b, a);
+
+// Whether `inner` lies inside `outer`, or is it.
+const within = (inner: Network, outer: Network): boolean =>
+  inner.prefix >= outer.prefix && holds(outer, inner);
+
+// The ranges off the public internet that `network` holds without being one of them or inside one,
+// each once: an allowed network leaves them out. 0.0.0.0/0 authorizes the public internet, not
+// 10.0.0.0/8 nor the metadata services at 169.254.169.254; a network of the file authorizes such a
+// range by naming it, or a network inside it.
+const leftOut = (network: Network): { network: Network; what: string }[] => {
+  const held = INTERNAL.filter(
+    (range) => range.network.prefix > network.prefix && within(range.network, network),
+  );
+  return held.filter(
+    (range) => !held.some((other) => other !== range && within(range.network, other.network)),
+  );
+};
+
+// `network` without the networks of `removed`, in as few networks as split halves allow: a half
+// that meets none of them is kept whole, one inside one of them is dropped, and any other is split
+// again. Networks either nest or do not meet.
+const without = (network: Network, removed: readonly Network[]): Network[] => {
+  if (removed.some((range) => within(network, range))) return [];
+  if (!removed.some((range) => overlaps(network, range))) return [network];
+  const prefix = network.prefix + 1;
+  const first = bits(network);
+  const second = first | (1n << BigInt((network.family === 4 ? 32 : 128) - prefix));
+  return [first, second].flatMap((start) =>
+    without(networkOf(network.family, start, prefix), removed),
+  );
+};
 
 // The range off the public internet that holds `network`, this host's addresses included.
 const internalRange = (
@@ -426,6 +463,18 @@ export const repeatedKey = (text: string): string | null => {
   return null;
 };
 
+// A path inside the project, relative to it, in the one form the project's walk gives it.
+const projectPath = (value: unknown): boolean =>
+  typeof value === 'string' &&
+  value !== '' &&
+  value !== '.' &&
+  value.length <= 4096 &&
+  !value.includes('\0') &&
+  !value.startsWith('/') &&
+  !value.endsWith('/') &&
+  posix.normalize(value) === value &&
+  !value.split('/').includes('..');
+
 export const parseEngagement = (text: string): Result<Engagement> => {
   let value: unknown;
   try {
@@ -438,7 +487,14 @@ export const parseEngagement = (text: string): Result<Engagement> => {
     return { ok: false, error: `the field "${repeated}" appears twice in one object` };
   }
   try {
-    const root = object(value, 'the file', ['name', 'scope', 'window', 'rate', 'evidence']);
+    const root = object(value, 'the file', [
+      'name',
+      'scope',
+      'window',
+      'rate',
+      'evidence',
+      'project',
+    ]);
     const engagement: Engagement = { allow: [], deny: [] };
     if (root.name !== undefined) {
       if (
@@ -461,6 +517,23 @@ export const parseEngagement = (text: string): Result<Engagement> => {
         fail('evidence.dir', 'must be the path of a directory, as "./evidence"');
       }
       engagement.evidence = { dir: dir as string };
+    }
+    if (root.project !== undefined) {
+      const project = object(root.project, 'project', ['reveal']);
+      const reveal = project.reveal === undefined ? [] : array(project.reveal, 'project.reveal');
+      if (reveal.length > MAX_REVEALED) {
+        fail('project.reveal', `names more than ${MAX_REVEALED} files`);
+      }
+      const seen = new Set<string>();
+      reveal.forEach((entry, index) => {
+        const at = `project.reveal[${index}]`;
+        if (!projectPath(entry)) {
+          fail(at, 'must be the path of a file of the project, relative to it, as ".env.lab"');
+        }
+        if (seen.has(entry as string)) fail(at, `names ${JSON.stringify(entry)} twice`);
+        seen.add(entry as string);
+      });
+      engagement.reveal = reveal as string[];
     }
     const scope = object(root.scope ?? fail('scope', 'is missing'), 'scope', ['allow', 'deny']);
     (scope.allow === undefined ? [] : array(scope.allow, 'scope.allow')).forEach((entry, index) => {
@@ -692,6 +765,7 @@ export const resolveEngagement = async (
           (cidr) =>
             cidr.kind === 'network' &&
             holds(cidr.network, network) &&
+            !leftOut(cidr.network).some((range) => holds(range.network, network)) &&
             covers(cidr.ports, entry.ports),
         );
       if (!named) refused.add(`${entry.host} resolves to ${address} (${internal.what})`);
@@ -727,22 +801,44 @@ export const resolveEngagement = async (
       error: `names reached through the proxy must resolve to public addresses the scope does not deny: ${listed([...new Set(beyond)])}`,
     };
   }
-  const allow: AllowedDestination[] = engagement.allow.flatMap((entry) => {
-    const withPorts = (network: Network): AllowedDestination =>
-      entry.ports === undefined ? { network } : { network, ports: entry.ports };
-    if (entry.kind === 'network') return [withPorts(entry.network)];
-    if (entry.via === 'proxy') return [];
-    return (addresses.get(entry.host) ?? []).map((address) =>
-      withPorts(parseNetwork(address) as Network),
-    );
-  });
-  const destinations =
-    allow.reduce((sum, entry) => sum + (entry.ports?.length ?? 1), 0) + engagement.deny.length;
-  if (destinations > MAX_DESTINATIONS) {
+  // The networks split around the ranges they leave out, each with the number of its parts, which
+  // the error names: 0.0.0.0/0 alone is dozens of networks, each counted once per port.
+  const split: string[] = [];
+  const tooLarge = () => {
+    const shownSplit = split.slice(0, 10).join(', ');
+    const more = split.length > 10 ? ` and ${split.length - 10} more` : '';
+    const parts =
+      split.length === 0
+        ? ''
+        : `; a network that leaves out ranges off the public internet counts as the networks that remain of it (${shownSplit}${more})`;
     return {
-      ok: false,
-      error: `the scope holds ${destinations} destinations, more than ${MAX_DESTINATIONS}: each network or address counts once per port, and each denied network once`,
+      ok: false as const,
+      error: `the scope holds more than ${MAX_DESTINATIONS} destinations: each network or address counts once per port, and each denied network once${parts}`,
     };
+  };
+  // Counted as the scope is made, which stops at the first entry past the bound: a file of many
+  // wide networks would otherwise make millions of networks before it is refused.
+  let destinations = engagement.deny.length;
+  if (destinations > MAX_DESTINATIONS) return tooLarge();
+  const allow: AllowedDestination[] = [];
+  for (const entry of engagement.allow) {
+    let networks: Network[];
+    if (entry.kind === 'network') {
+      const ranges = leftOut(entry.network).map((range) => range.network);
+      networks = without(entry.network, ranges);
+      if (networks.length > 1) split.push(`${shown(entry.network)} is ${networks.length} networks`);
+    } else if (entry.via === 'proxy') {
+      networks = [];
+    } else {
+      networks = (addresses.get(entry.host) ?? []).map(
+        (address) => parseNetwork(address) as Network,
+      );
+    }
+    destinations += networks.length * (entry.ports?.length ?? 1);
+    if (destinations > MAX_DESTINATIONS) return tooLarge();
+    for (const network of networks) {
+      allow.push(entry.ports === undefined ? { network } : { network, ports: entry.ports });
+    }
   }
   const scope: Scope = {
     allow,
@@ -796,6 +892,13 @@ export const windowState = (engagement: Engagement, now: Date): WindowState => {
 const portsText = (entryPorts: readonly number[] | undefined): string =>
   entryPorts === undefined ? 'every port' : `ports ${entryPorts.join(', ')}`;
 
+const leftOutText = (network: Network): string => {
+  const ranges = leftOut(network);
+  return ranges.length === 0
+    ? ''
+    : `, but not the ranges off the public internet it holds: ${ranges.map((range) => `${shown(range.network)} (${range.what})`).join(', ')}`;
+};
+
 // The scope as lines of facts, for the operator at the start and for the model's system prompt.
 // Every value is one this module validated or resolved: networks, host names, ports, times.
 export const describeScope = (resolved: ResolvedEngagement): string[] => {
@@ -813,7 +916,7 @@ export const describeScope = (resolved: ResolvedEngagement): string[] => {
     for (const entry of direct) {
       lines.push(
         entry.kind === 'network'
-          ? `- ${shown(entry.network)}, ${portsText(entry.ports)}`
+          ? `- ${shown(entry.network)}, ${portsText(entry.ports)}${leftOutText(entry.network)}`
           : `- ${entry.host}, ${portsText(entry.ports)}, at ${(addressesOf.get(entry.host) ?? []).join(', ')}`,
       );
     }

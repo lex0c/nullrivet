@@ -33,7 +33,7 @@ bun run build        # standalone executable in dist/
 Bun reads the repository's `.env` on its own. To see how nullrivet behaves without the variables
 it holds, run it with `bun --no-env-file src/main.ts`.
 
-The site in `website/` is built, and its links checked, with:
+The site in `website/` is built, and its links and what it tells search engines checked, with:
 
 ```bash
 cd website && bun install && bun run build
@@ -71,6 +71,24 @@ of its own.
 - A test is not weakened or removed to make a change pass.
 - The whole suite takes several minutes. While working, run the test files of the areas you
   changed; CI runs every test on Linux, on x86-64 and arm64, and on macOS.
+- The sandbox's fuzzing tests, `tests/sandbox/fuzz.test.ts`, take a new seed on each run and name
+  it in the test's name. `NULLRIVET_TEST_FUZZ_SEED` replays one; `NULLRIVET_TEST_FUZZ_CASES` sets
+  how many inputs the parsers are given, and `NULLRIVET_TEST_FUZZ_SESSIONS` how many hostile
+  workers the host's side of the worker's protocol meets. A weekly workflow runs them with many
+  more of both. The MCP client's, `tests/mcp/fuzz.test.ts`, keep a fixed seed, which `FUZZ_SEED`
+  changes.
+- The virtual machine tests boot the host's own kernel in the guest. `NULLRIVET_TEST_VM_KERNEL`
+  names another, as `--vm-kernel` would, whose modules must be installed under `/lib/modules`. A
+  weekly workflow runs them with the current kernels of Fedora, Arch, Debian 13 and Debian 12,
+  which `scripts/guest-kernel.sh` fetches from each distribution through its container.
+- Another weekly workflow runs the sandbox tests on Fedora 45, Debian 13 and Debian 12, in a virtual
+  machine of each one's cloud image: `scripts/distro-vm.sh` boots one on a host with KVM and runs a
+  command in a copy of the repository there. The copy holds the files git tracks or would track, as
+  the working tree has them, changes not committed included; what git ignores, such as `.env`, stays
+  on the host, and the machine installs the dependencies itself. git does not look for secrets: one
+  in a file it tracks, or in a new file it does not ignore, is copied. The tests expect umask 022:
+  under the 002 Debian gives a user with a group of its own, the files they write are writable by
+  the group, and refused.
 - A change to the prompts, the tools' descriptions or the agent loop is also measured with the
   evaluations in [docs/EVALS.md](docs/EVALS.md), which run against real models and are not part of
   CI.

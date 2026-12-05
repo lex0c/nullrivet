@@ -18,6 +18,9 @@ type Env = Record<string, string | undefined>;
 const SANDBOX_PATH = '/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin';
 export const TMP_BYTES = 1024 * 1024 * 1024;
 export const HOME_BYTES = 256 * 1024 * 1024;
+// /dev is otherwise a tmpfs of the kernel's default size, half the memory, that commands can
+// write to: its shared memory gets a size of its own, and the rest of /dev is read-only.
+export const SHM_BYTES = 256 * 1024 * 1024;
 
 // The security profile's writes to the project, a quarter of the sandbox's memory limit, in whole
 // MiB: memory of that limit, which they would otherwise take past it, for the kernel to end the
@@ -26,6 +29,23 @@ export const projectWritesBytes = (memoryBytes: number): number =>
   Math.floor(memoryBytes / 4 / (1024 * 1024)) * 1024 * 1024;
 export const ROOT_LINKS = ['/bin', '/sbin', '/lib', '/lib64', '/lib32'];
 export const ETC_FILES = ['/etc/ld.so.cache', '/etc/alternatives'];
+// The certificate authorities the system trusts, where the distributions keep them, so that a TLS
+// client in the sandbox can verify its peer instead of being run without the check. Only the
+// certificates: /etc/ssl/private and /etc/pki/tls/private, which can hold the host's keys, are
+// not bound.
+export const TRUST_STORE = [
+  // Debian, Ubuntu, Alpine and Arch; a link into /etc/pki on Fedora.
+  '/etc/ssl/certs',
+  // OpenSSL's default file on Arch and Alpine; openSUSE's bundle.
+  '/etc/ssl/cert.pem',
+  '/etc/ssl/ca-bundle.pem',
+  // What the links of Arch, Fedora and openSUSE lead to.
+  '/etc/ca-certificates/extracted',
+  '/etc/pki/tls/certs',
+  '/etc/pki/tls/cert.pem',
+  '/etc/pki/ca-trust/extracted',
+  '/var/lib/ca-certificates',
+];
 // Kernel keyring listings; the keys themselves are out of reach through the seccomp program.
 const MASKED_PROC_FILES = ['/proc/keys', '/proc/key-users'];
 // The launcher inputs follow the protocol descriptors.
@@ -423,6 +443,15 @@ export interface SecurityNetwork {
   writes: { directory: string; bytes: number };
   // With an evidence log: the worker hashes what each command writes, for the log.
   hashOutputs?: boolean;
+  // Files of the project that hold credentials, each covered by `file`, an empty file of the host
+  // bound read-only: reading one gives nothing, and writing it fails. Likewise its `directories`,
+  // each covered by `directory`, an empty directory of the host.
+  hidden?: {
+    file: string;
+    files: readonly string[];
+    directory: string;
+    directories: readonly string[];
+  };
   // A virtual machine runs in the worker's place: its command, the files bound read-only for it,
   // and the devices it is given. The worker's files stay bound, for the guest to reach.
   vm?: {
@@ -455,6 +484,7 @@ const launch = (
   network?: SecurityNetwork,
 ): WorkerLaunch => {
   const worker = sandboxedWorker(options.tools, options.jobs, network?.hashOutputs === true);
+  const hidden = network?.hidden;
   const env = sandboxEnv(options.hostEnv, options.home);
   const identity = identityFiles(options.home);
   const files = [
@@ -496,6 +526,7 @@ const launch = (
     '/usr',
     ...ROOT_LINKS.flatMap(hostEntryArgs),
     ...ETC_FILES.flatMap((path) => ['--ro-bind-try', path, path]),
+    ...TRUST_STORE.flatMap(hostEntryArgs),
     ...files.flatMap((file, index) => ['--ro-bind-data', fd(index), file.target]),
     ...(network === undefined
       ? []
@@ -514,6 +545,10 @@ const launch = (
     '--dev',
     '/dev',
     '--size',
+    String(SHM_BYTES),
+    '--tmpfs',
+    '/dev/shm',
+    '--size',
     String(TMP_BYTES),
     '--tmpfs',
     '/tmp',
@@ -522,6 +557,12 @@ const launch = (
     '--tmpfs',
     options.home,
     ...project,
+    ...(hidden === undefined
+      ? []
+      : [
+          ...hidden.files.flatMap((path) => ['--ro-bind', hidden.file, path]),
+          ...hidden.directories.flatMap((path) => ['--ro-bind', hidden.directory, path]),
+        ]),
     ...worker.mounts.flatMap(({ source, target }) => ['--ro-bind', source, target]),
     ...options.readOnlyDirs.flatMap((path) => ['--ro-bind', path, path]),
     ...(network?.vm === undefined
@@ -537,6 +578,9 @@ const launch = (
       : ['--json-status-fd', String(gate.status), '--block-fd', String(gate.gate)]),
     '--chdir',
     options.cwd,
+    // Once the devices are bound in it: a read-only mount still lets a device be written to.
+    '--remount-ro',
+    '/dev',
     '--remount-ro',
     '/',
   ];

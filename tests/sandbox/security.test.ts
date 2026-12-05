@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -15,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { connect, createServer, type Server } from 'node:net';
-import { networkInterfaces, release, tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeToolCall, type ToolExecutionContext } from '../../src/agent/tool-broker.ts';
 import {
@@ -25,6 +26,7 @@ import {
   sandboxHost,
   sandboxProject,
 } from '../../src/sandbox/bwrap.ts';
+import { coreCookie, coreSchedulingProblem } from '../../src/sandbox/core-scheduling.ts';
 import { sha256 } from '../../src/sandbox/evidence.ts';
 import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
 import {
@@ -37,9 +39,11 @@ import {
   releaseNamespaces,
   runInNamespaces,
 } from '../../src/sandbox/network/namespace.ts';
-import { ScopeProxy } from '../../src/sandbox/network/proxy.ts';
+import { namespaceFile } from '../../src/sandbox/network/pasta.ts';
+import { PROXY_LIMITS, ScopeProxy } from '../../src/sandbox/network/proxy.ts';
 import type { ProxyFactory } from '../../src/sandbox/network/proxy-process.ts';
 import { parseNetwork } from '../../src/sandbox/network/ruleset.ts';
+import { unitCgroup } from '../../src/sandbox/network/scoped.ts';
 import {
   type EvidenceFact,
   type SecurityOptions,
@@ -47,6 +51,7 @@ import {
   verifyLauncher,
 } from '../../src/sandbox/security.ts';
 import { ADVISORIES } from '../../src/sandbox/vm/advisories.ts';
+import { hostProcessor, processorWarnings } from '../../src/sandbox/vm/launch.ts';
 import { type GuestNetwork, guestNetwork, MACHINE } from '../../src/sandbox/vm/qemu.ts';
 import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
@@ -54,10 +59,12 @@ import type { Tool } from '../../src/tools/types.ts';
 import { captureClientHello, serverHelloRecord } from '../helpers/client-hello.ts';
 import {
   cgroupTestsRun,
+  GUEST_KERNEL,
   networkTestsRun,
   overlayTestsRun,
   QEMU_FIXED_FOR_TESTS,
   sandboxTestsRun,
+  VM_FOR_TESTS,
   vmTestsRun,
 } from '../helpers/sandbox.ts';
 
@@ -205,6 +212,30 @@ const endingIn = (seconds: number) => ({
   until: new Date((Math.ceil(Date.now() / 1000) + seconds) * 1000).toISOString(),
 });
 
+// Credentials in the project, for one test: every test shares the project, so they are removed
+// after it. `.env.lab` is the one an engagement reveals.
+const CREDENTIALS: Record<string, string> = {
+  '.env': 'TOKEN=secret\n',
+  '.env.example': 'TOKEN=\n',
+  '.env.lab': 'LAB=1\n',
+  'keys/id_ed25519':
+    '-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n-----END OPENSSH PRIVATE KEY-----\n',
+};
+const withCredentials = async (check: () => Promise<void>): Promise<void> => {
+  mkdirSync(join(project, 'keys'));
+  try {
+    for (const [path, content] of Object.entries(CREDENTIALS)) {
+      writeFileSync(join(project, path), content);
+    }
+    await check();
+  } finally {
+    for (const path of Object.keys(CREDENTIALS)) rmSync(join(project, path), { force: true });
+    rmSync(join(project, 'keys'), { recursive: true, force: true });
+  }
+};
+const HIDDEN_LINE =
+  'Hidden from the tools, since they hold credentials of the project, each an empty read-only file in the sandbox: ".env", "keys/id_ed25519".';
+
 const sandboxDirectories = (): string[] =>
   readdirSync(process.env.XDG_RUNTIME_DIR as string).filter((name) =>
     name.startsWith('nullrivet-'),
@@ -216,11 +247,54 @@ const activeUnits = (prefix: string): string[] =>
     .split('\n')
     .filter((line) => line.trim() !== '');
 
+// The manager's scopes of this process still active, once they have had a while to end: a scope is
+// active until the last thread in it has exited, and a thread of QEMU's can still be exiting once
+// its process has left, with no command line to be found by.
+const unitsLeft = async (): Promise<string[]> => {
+  const left = () => activeUnits('nullrivet-').filter((unit) => unit.includes(`-${process.pid}-`));
+  const deadline = Date.now() + 5_000;
+  while (left().length > 0 && Date.now() < deadline) await Bun.sleep(50);
+  return left();
+};
+
 describe.if(linux && runs)('a sandbox of the security profile', () => {
   const host = (): string => {
     if (hostAddress === undefined) throw new Error('the host has no IPv4 address to test with');
     return hostAddress;
   };
+
+  test.if(coreSchedulingProblem() === null)(
+    "keeps its processes off the cores where the host's run, each session apart from the others",
+    async () => {
+      const first = await start({ scope: { allow: [] } });
+      const second = await start({ scope: { allow: [] } });
+      const table = processTable();
+      const cookie = (session: SecuritySession, part: Part) =>
+        coreCookie(partOf(part, session.pid, table) as number);
+      const ours = cookie(first.session, 'worker');
+      expect(ours).not.toBe(0n);
+      expect(cookie(first.session, 'init')).toBe(ours);
+      expect(cookie(second.session, 'worker')).not.toBe(ours);
+      expect(cookie(second.session, 'worker')).not.toBe(0n);
+      // The host's processes hold none: this one, the launcher that waits outside, and pasta.
+      expect(coreCookie(0)).toBe(0n);
+      expect(cookie(first.session, 'bwrap')).toBe(0n);
+      expect(cookie(first.session, 'pasta')).toBe(0n);
+      // A command started after the gate inherits it, and cannot take another that the host's
+      // processes hold: those of the sandbox are all it sees.
+      const read = [
+        'import ctypes',
+        'libc = ctypes.CDLL(None, use_errno=True)',
+        'cookie = ctypes.c_ulonglong(0)',
+        'ok = libc.prctl(62, 0, 0, 0, ctypes.byref(cookie)) == 0',
+        'print(cookie.value if ok else "refused")',
+      ].join('\n');
+      const seen = await first.run('bash', { command: `python3 -I -c '${read}'` });
+      expect(seen.split('\n')[0]).toBe(String(ours));
+      await Promise.all([first.session.close(), second.session.close()]);
+    },
+    60_000,
+  );
 
   test('reaches its scope by address and by name, and nothing else', async () => {
     const [ok, other] = [await listening(), await listening()];
@@ -261,6 +335,79 @@ describe.if(linux && runs)('a sandbox of the security profile', () => {
     expect(readdirSync(directory).sort()).toEqual(['etc', 'lock', 'writes']);
     await run('bash', { command: 'echo written > written.txt' });
     expect(readdirSync(join(directory, 'writes'))).toEqual([]);
+  }, 60_000);
+
+  test("hides the project's credentials from the tools, but those the engagement reveals", async () => {
+    await withCredentials(async () => {
+      const { session, run } = await start({
+        scope: { allow: [] },
+        project: { reveal: ['.env.lab'] },
+      });
+      const seen = await run('bash', {
+        command: [
+          'echo "env $(wc -c < .env) key $(wc -c < keys/id_ed25519)"',
+          'cat .env.example .env.lab',
+          'echo x > .env',
+          'rm .env',
+          'mv keys/id_ed25519 keys/moved',
+          'true',
+        ].join('; '),
+      });
+      expect(seen).toContain('env 0 key 0');
+      expect(seen).toContain('TOKEN=\nLAB=1');
+      expect(seen).toContain('.env: Read-only file system');
+      expect(seen).toContain("cannot remove '.env': Device or resource busy");
+      expect(seen).toContain(
+        "cannot move 'keys/id_ed25519' to 'keys/moved': Device or resource busy",
+      );
+      expect(seen).not.toContain('secret');
+      expect(await run('read_file', { path: join(project, '.env') })).not.toContain('secret');
+      expect(session.scope()).toContain(HIDDEN_LINE);
+    });
+  }, 60_000);
+
+  test('hides what the user cannot read too, which the sandbox could make readable', async () => {
+    // Each is the user's: inside the sandbox, chmod would give the tools what the host refuses.
+    const sealed = join(project, 'sealed');
+    const blind = join(project, 'blind');
+    const key = join(project, 'deploy.pem');
+    try {
+      for (const directory of [sealed, blind]) {
+        mkdirSync(directory);
+        writeFileSync(join(directory, '.env'), 'TOKEN=secret\n');
+        writeFileSync(join(directory, 'notes.txt'), 'secret notes\n');
+      }
+      writeFileSync(key, CREDENTIALS['keys/id_ed25519'] as string, { mode: 0o000 });
+      chmodSync(sealed, 0o300);
+      chmodSync(blind, 0o600);
+      const { session, run } = await start({ scope: { allow: [] } });
+      const seen = await run('bash', {
+        command: [
+          'chmod 600 deploy.pem',
+          'chmod 700 sealed blind',
+          'cat deploy.pem sealed/.env blind/.env sealed/notes.txt blind/notes.txt',
+          'echo "entries $(ls -A sealed blind | grep -cv -e ":$" -e "^$")"',
+          'true',
+        ].join('; '),
+      });
+      expect(seen).not.toContain('secret');
+      expect(seen).toContain("chmod: changing permissions of 'deploy.pem': Read-only file system");
+      expect(seen).toContain("chmod: changing permissions of 'sealed': Read-only file system");
+      expect(seen).toContain("chmod: changing permissions of 'blind': Read-only file system");
+      expect(seen).toContain('entries 0\n');
+      expect(session.scope()).toContain(
+        'Hidden from the tools, since they hold credentials of the project, each an empty read-only file in the sandbox: "deploy.pem".',
+      );
+      expect(session.scope()).toContain(
+        'Hidden from the tools, since the user lacks the permission to list or search them, each an empty read-only directory in the sandbox: "blind", "sealed".',
+      );
+    } finally {
+      for (const directory of [sealed, blind]) {
+        if (existsSync(directory)) chmodSync(directory, 0o700);
+        rmSync(directory, { recursive: true, force: true });
+      }
+      rmSync(key, { force: true });
+    }
   }, 60_000);
 
   test('cannot widen, turn off or go around its network from inside', async () => {
@@ -705,20 +852,26 @@ const recorder = async (): Promise<{ port: number; received: Buffer[] }> => {
 // `dialed` keeps which address and port it was asked for. `die` ends it as a crash would.
 const inProcessProxy = (target: number, answers: Record<string, string[]>) => {
   const dialed: string[] = [];
-  const handles: { die: (reason: string) => Promise<void>; port: string }[] = [];
+  const handles: { die: (reason: string) => Promise<void> }[] = [];
   // Each direct scope the session gave the proxy, as the addresses it authorizes.
   const scopes: string[][] = [];
-  const factory: ProxyFactory = async ({ policy, report }) => {
-    const proxy = await ScopeProxy.listen(policy, {
-      resolve: async (name) => answers[name] ?? [],
-      connect: (address, port) => {
-        dialed.push(`${address} ${port}`);
-        return connect({ host: '127.0.0.1', port: target, allowHalfOpen: true });
+  // It listens on the socket the session made in the sandbox's network, which closing it closes.
+  const factory: ProxyFactory = async ({ policy, report, endpoint }) => {
+    const proxy = await ScopeProxy.listen(
+      policy,
+      {
+        resolve: async (name) => answers[name] ?? [],
+        connect: (address, port) => {
+          dialed.push(`${address} ${port}`);
+          return connect({ host: '127.0.0.1', port: target, allowHalfOpen: true });
+        },
+        now: Date.now,
+        ownAddresses: () => [],
+        report,
       },
-      now: Date.now,
-      ownAddresses: () => [],
-      report,
-    });
+      PROXY_LIMITS,
+      endpoint.fd,
+    );
     let end: (reason: string) => void = () => undefined;
     const ended = new Promise<string>((resolve) => {
       end = resolve;
@@ -727,7 +880,7 @@ const inProcessProxy = (target: number, answers: Record<string, string[]>) => {
       await proxy.close();
       end(reason);
     };
-    handles.push({ die, port: `127.0.0.1:${proxy.port}` });
+    handles.push({ die });
     return {
       port: proxy.port,
       ended,
@@ -958,27 +1111,18 @@ describe.if(linux && runs)('names reached through the proxy', () => {
     expect(rules).not.toContain('198.51.100.20');
   }, 60_000);
 
-  test('close the network when the proxy ends by itself, whose port another could take', async () => {
+  test('close the network when the proxy ends by itself', async () => {
     const target = await recorder();
     const answers = { 'svc.test': ['198.51.100.20'] };
     const proxy = inProcessProxy(target.port, answers);
-    const { session, notices, run } = await start(
+    const { session, notices } = await start(
       { scope: { allow: [{ host: 'svc.test', ports: [80], via: 'proxy' }] } },
       {
         resolve: async (name) => answers[name as keyof typeof answers] ?? [],
         proxy: proxy.factory,
       },
     );
-    const port = /127\.0\.0\.1:(\d+)/.exec(proxy.handles[0]?.port ?? '')?.[1];
     await proxy.handles[0]?.die('the proxy exited on SIGKILL');
-    // Something else takes the port the proxy left.
-    let taken = 0;
-    const squatter = createServer((socket) => {
-      taken += 1;
-      socket.destroy();
-    });
-    servers.push(squatter);
-    await new Promise<void>((resolve) => squatter.listen(Number(port), '127.0.0.1', resolve));
     await Bun.sleep(1_500);
     expect(notices).toContain(
       "warning: the sandbox's network stopped: the proxy stopped: the proxy exited on SIGKILL",
@@ -986,8 +1130,6 @@ describe.if(linux && runs)('names reached through the proxy', () => {
     expect(session.scope().at(-1)).toBe(
       "None of it is in force: the sandbox's network stopped: the proxy stopped: the proxy exited on SIGKILL.",
     );
-    await run('bash', { command: 'curl -s -m 3 http://svc.test/; true' });
-    expect(taken).toBe(0);
     await session.close();
 
     const directories = sandboxDirectories().length;
@@ -1025,7 +1167,10 @@ describe.if(linux && runs)('names reached through the proxy', () => {
       notice: () => undefined,
       address: ADDRESS,
       resolve: async (name) => answers[name as keyof typeof answers] ?? [],
-      proxy: () => Promise.reject(new Error('the proxy cannot listen')),
+      proxy: ({ endpoint }) => {
+        endpoint.close();
+        return Promise.reject(new Error('the proxy cannot listen'));
+      },
     });
     expect('error' in failed ? failed.error : 'started').toContain('the proxy cannot listen');
     expect(sandboxDirectories().length).toBe(directories);
@@ -1050,6 +1195,90 @@ describe.if(linux && runs)('the proxy of a security sandbox, as a process of its
     );
     await session.close();
     expect(activeUnits(`nullrivet-proxy-${process.pid}-`)).toEqual([]);
+  }, 60_000);
+
+  test('stops with the network when pasta ends by itself, whether the table that closes it goes in, fails or hangs', async () => {
+    const tools = networkTools() as NetworkTools;
+    // The proxy stops on pasta's end, not on that table: an nft that fails or hangs on it, which
+    // runs until the helper's timeout of 10 s, delays nothing of it.
+    const fakes = { fails: 'exit 1', hangs: 'sleep 30' };
+    const variants = [['goes in', tools.nft]] as [string, string][];
+    for (const [how, action] of Object.entries(fakes)) {
+      const nft = join(scratch, `closing-nft-${how}`);
+      writeFileSync(
+        nft,
+        `#!/bin/sh\nif [ "$1" = -f ] && grep -q nullrivet_closed "$2"; then ${action}; fi\nexec ${tools.nft} "$@"\n`,
+        { mode: 0o755 },
+      );
+      variants.push([how, nft]);
+    }
+    for (const [how, nft] of variants) {
+      const { session, run, notices } = await start(
+        { scope: { allow: [{ host: 'svc.test', ports: [80], via: 'proxy' }] } },
+        { tools: { ...tools, nft }, resolve: async () => ['198.51.100.20'] },
+      );
+      const proxyUnits = () => activeUnits(`nullrivet-proxy-${process.pid}-`);
+      expect(proxyUnits()).toHaveLength(1);
+      expect(await run('bash', { command: 'curl -s -m 10 http://svc.test/' })).toContain(
+        'nullrivet proxy: svc.test could not be resolved',
+      );
+      process.kill(partOf('pasta', session.pid, processTable()) as number, 'SIGKILL');
+      const deadline = Date.now() + 5_000;
+      while (proxyUnits().length > 0 && Date.now() < deadline) await Bun.sleep(100);
+      expect(`${how}: ${proxyUnits().length}`).toBe(`${how}: 0`);
+      expect(notices.join('\n')).toContain("the sandbox's network stopped");
+      // Refused by that table, or, without it, by a port nothing listens on any more. curl exits
+      // with 7 when it cannot connect; its message names the proxy's address and port, or, in
+      // later releases, the target and the proxy's address alone.
+      const refused = await run('bash', {
+        command: 'curl -sS -m 5 http://svc.test/ 2>&1; echo "curl exited with $?"',
+      });
+      expect(refused).toContain('curl exited with 7');
+      expect(refused).toMatch(
+        /Failed to connect to (127\.0\.0\.1(:| port )3128|svc\.test port 80 via 127\.0\.0\.1)/,
+      );
+      await session.close();
+    }
+  }, 120_000);
+
+  test("listens in the sandbox's network alone, out of reach of the host's processes", async () => {
+    const { session } = await start(
+      { scope: { allow: [{ host: 'svc.test', ports: [80], via: 'proxy' }] } },
+      { resolve: async () => ['198.51.100.20'] },
+    );
+    const [unit] = activeUnits(`nullrivet-proxy-${process.pid}-`).map(
+      (line) => line.trim().split(/\s+/)[0] as string,
+    );
+    const cgroup = unitCgroup(unit as string) as string;
+    const pids = readFileSync(`/sys/fs/cgroup${cgroup}/cgroup.procs`, 'utf8')
+      .split('\n')
+      .filter((line) => line !== '');
+    // The sockets the proxy's processes hold, by their inodes.
+    const held = new Set(
+      pids.flatMap((pid) =>
+        readdirSync(`/proc/${pid}/fd`).flatMap((fd) => {
+          const target = readlinkSync(`/proc/${pid}/fd/${fd}`);
+          return /^socket:\[(\d+)\]$/.exec(target)?.slice(1) ?? [];
+        }),
+      ),
+    );
+    // The listening sockets of a process's network namespace: its local address and inode.
+    const listeners = (pid: number) =>
+      ['tcp', 'tcp6'].flatMap((table) =>
+        readFileSync(`/proc/${pid}/net/${table}`, 'utf8')
+          .split('\n')
+          .slice(1)
+          .map((line) => line.trim().split(/\s+/))
+          .filter((fields) => fields[3] === '0A')
+          .map((fields) => ({ local: fields[1], inode: fields[9] as string })),
+      );
+    expect(
+      listeners(session.pid)
+        .filter(({ inode }) => held.has(inode))
+        .map(({ local }) => local),
+    ).toEqual(['0100007F:0C38']);
+    expect(listeners(process.pid).filter(({ inode }) => held.has(inode))).toEqual([]);
+    await session.close();
   }, 60_000);
 });
 
@@ -1078,6 +1307,31 @@ describe.if(linux && runs)('the evidence log of a security sandbox', () => {
     entries.find((entry) => entry.type === 'tool.finished' && entry.callId === callId) as {
       outputs?: Record<string, unknown>[];
     };
+
+  test('records at the start what of the project is hidden from the tools', async () => {
+    const sealed = join(project, 'sealed');
+    try {
+      mkdirSync(sealed, { mode: 0o000 });
+      await withCredentials(async () => {
+        const dir = evidenceDir();
+        const { session } = await start({
+          scope: { allow: [] },
+          project: { reveal: ['.env.lab'] },
+          evidence: { dir },
+        });
+        await session.close();
+        const cores = coreSchedulingProblem();
+        expect(entriesOf(dir).entries[0]).toMatchObject({
+          type: 'session.started',
+          project: { hidden: ['.env', 'keys/id_ed25519'], covered: ['sealed'] },
+          coreScheduling: cores === null ? { applied: true } : { applied: false, reason: cores },
+        });
+      });
+    } finally {
+      chmodSync(sealed, 0o700);
+      rmSync(sealed, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test('records the session whole: each call, its outputs as the worker hashed them, and its jobs', async () => {
     const ok = await listening();
@@ -1297,11 +1551,26 @@ describe.if(linux && runs && vmTestsRun)(
       if (hostAddress === undefined) throw new Error('the host has no IPv4 address to test with');
       return hostAddress;
     };
-    const VM = { qemuFixed: QEMU_FIXED_FOR_TESTS };
+    const VM = VM_FOR_TESTS;
     const inVm = (engagement: unknown) => start(engagement, { vm: VM });
 
     test("runs the commands in a guest of the host's kernel, as the user, without what it does not need", async () => {
-      const { run } = await inVm({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } });
+      const { session, run } = await inVm({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } });
+      // No area of QEMU's memory, the guest's included, is offered to same-page merging: smaps
+      // marks those that are with `mg`.
+      const qemu = partOf('qemu', session.pid, processTable());
+      expect(qemu).toBeNumber();
+      // QEMU's threads, the guest's processors among them, hold the sandbox's core scheduling
+      // cookie, given to its first process before QEMU started.
+      if (coreSchedulingProblem() === null) {
+        expect(coreCookie(qemu as number)).not.toBe(0n);
+        for (const thread of readdirSync(`/proc/${qemu}/task`)) {
+          expect(coreCookie(Number(thread))).toBe(coreCookie(qemu as number));
+        }
+      }
+      const smaps = readFileSync(`/proc/${qemu}/smaps`, 'utf8');
+      expect(smaps).toContain('VmFlags:');
+      expect(smaps.split('\n').filter((line) => /^VmFlags:.* mg\b/.test(line))).toEqual([]);
       const seen = await run('bash', {
         command:
           'id -u; uname -r; grep -cE "vmx|svm" /proc/cpuinfo; ls /proc/self/fd | tr "\\n" " "; echo; stat -c %a /; grep -E "^Cap(Prm|Eff|Bnd)" /proc/self/status | tr -s "\\t " " "',
@@ -1309,7 +1578,7 @@ describe.if(linux && runs && vmTestsRun)(
       expect(seen).toContain(
         [
           String(process.getuid?.()),
-          release(),
+          GUEST_KERNEL.release,
           '0',
           // The command's own descriptors, the directory ls reads included: none of the protocol's.
           '0 1 2 3 ',
@@ -1325,6 +1594,33 @@ describe.if(linux && runs && vmTestsRun)(
       expect(
         await run('bash', { command: 'touch /etc/planted 2>&1; touch /usr/planted 2>&1' }),
       ).toContain('Permission denied');
+    }, 60_000);
+
+    test("hides the project's credentials from the guest too", async () => {
+      const sealed = join(project, 'sealed');
+      try {
+        mkdirSync(sealed);
+        writeFileSync(join(sealed, '.env'), 'TOKEN=secret\n');
+        chmodSync(sealed, 0o300);
+        await withCredentials(async () => {
+          const { session, run } = await inVm({
+            scope: { allow: [] },
+            project: { reveal: ['.env.lab'] },
+          });
+          const seen = await run('bash', {
+            command:
+              'echo x > .env 2>/dev/null; echo "env $(wc -c < .env) key $(wc -c < keys/id_ed25519)"; cat .env.lab; chmod 700 sealed; echo "sealed [$(ls -A sealed)]"; cat sealed/.env',
+          });
+          expect(seen).toContain('env 0 key 0\nLAB=1');
+          expect(seen).toContain("chmod: changing permissions of 'sealed': Read-only file system");
+          expect(seen).toContain('sealed []');
+          expect(seen).not.toContain('secret');
+          expect(session.scope()).toContain(HIDDEN_LINE);
+        });
+      } finally {
+        chmodSync(sealed, 0o700);
+        rmSync(sealed, { recursive: true, force: true });
+      }
     }, 60_000);
 
     test("reaches the scope through the guest's network, and nothing of the namespace's loopback", async () => {
@@ -1361,11 +1657,18 @@ describe.if(linux && runs && vmTestsRun)(
 
     test("starts under a scope that holds the guest's own network, and says so", async () => {
       const ok = await listening();
+      // A network that holds each network the guest could have, named, since a wider one leaves
+      // out the ranges off the public internet they are in.
       const { session, run } = await inVm({
-        scope: { allow: [{ cidr: '0.0.0.0/0', ports: [ok] }] },
+        scope: {
+          allow: ['192.0.0.0/24', '198.18.0.0/15', '10.0.0.0/8', `${host()}/32`].map((cidr) => ({
+            cidr,
+            ports: [ok],
+          })),
+        },
       });
       expect(session.warnings.join('\n')).toContain(
-        "the scope's 0.0.0.0/0 holds the virtual machine's own network, 192.0.0.16/29, whose addresses the guest cannot reach",
+        "the scope's 192.0.0.0/24 holds the virtual machine's own network, 192.0.0.16/29, whose addresses the guest cannot reach",
       );
       expect(
         await run('bash', {
@@ -1550,11 +1853,19 @@ describe.if(linux && runs && vmTestsRun)(
           ],
         },
         qemuVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
-        kernelSource: 'distribution',
-        kernel: { release: release() },
+        kernelSource: GUEST_KERNEL.source,
+        kernel: { release: GUEST_KERNEL.release },
         machine: MACHINE,
+        processor: hostProcessor(),
         network: { ipv4: '192.0.0.16/29', ipv6: '100::/64' },
       });
+      // Warned of on a host with SMT on whose kernel reports a flaw open between the threads of a
+      // core, or one that cannot see the physical cores, and not otherwise.
+      const told = session.warnings.filter(
+        (warning) =>
+          warning.startsWith("the host's processor") || warning.startsWith('the kernel cannot see'),
+      );
+      expect(told).toEqual(processorWarnings(hostProcessor(), coreSchedulingProblem()));
       const finished = entries.find((entry) => entry.type === 'tool.finished') as {
         outputs: Record<string, unknown>[];
       };
@@ -1576,7 +1887,7 @@ describe.if(linux && runs && vmTestsRun)(
           .map((advisory) => advisory.id)
           .filter((id) => QEMU_FIXED_FOR_TESTS.includes(id));
         if (lacking.length === 0) continue;
-        const refused = await start(engagement, { vm: { qemuFixed: said } }).then(
+        const refused = await start(engagement, { vm: { ...VM_FOR_TESTS, qemuFixed: said } }).then(
           () => '',
           (error: unknown) => (error as Error).message,
         );
@@ -1588,8 +1899,10 @@ describe.if(linux && runs && vmTestsRun)(
         said = [...said, ...lacking];
       }
       expect(said).toEqual([...QEMU_FIXED_FOR_TESTS]);
-      const { session, run } = await start(engagement, { vm: { qemuFixed: said } });
-      expect(await run('bash', { command: 'uname -r' })).toContain(release());
+      const { session, run } = await start(engagement, {
+        vm: { ...VM_FOR_TESTS, qemuFixed: said },
+      });
+      expect(await run('bash', { command: 'uname -r' })).toContain(GUEST_KERNEL.release);
       await session.close();
       const name = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
       const started = JSON.parse(
@@ -1799,7 +2112,7 @@ describe.if(linux && runs)('the ways out, tried from inside', () => {
   test.if(vmTestsRun)(
     'in the virtual machine, every one is refused by the guest as by the sandbox',
     async () => {
-      expectNoWayOut(await probe({ vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } }), ['autofs']);
+      expectNoWayOut(await probe({ vm: VM_FOR_TESTS }), ['autofs']);
     },
     60_000,
   );
@@ -1844,15 +2157,15 @@ const descendants = (root: number, entries: Entry[]): Entry[] => {
 };
 
 // The parts: Bubblewrap's first process, the init of its namespaces, the worker or the virtual
-// machine it runs in, and pasta, which joins the namespaces by the first process's.
+// machine it runs in, and pasta, which opens the network namespace by a file named after the
+// first process.
 type Part = 'bwrap' | 'init' | 'worker' | 'qemu' | 'pasta';
 const LOSES_THE_SANDBOX: readonly Part[] = ['bwrap', 'init', 'worker', 'qemu'];
 const partOf = (part: Part, sandbox: number, entries: Entry[]): number | undefined => {
   if (part === 'bwrap') return entries.find((entry) => entry.pid === sandbox)?.pid;
   if (part === 'pasta') {
     return entries.find(
-      (entry) =>
-        entry.args[0]?.endsWith('/pasta') && entry.args.includes(`/proc/${sandbox}/ns/net`),
+      (entry) => entry.args[0]?.endsWith('/pasta') && entry.args.includes(namespaceFile(sandbox)),
     )?.pid;
   }
   const below = descendants(sandbox, entries);
@@ -1896,8 +2209,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
       scope: { allow: [{ cidr: `${host()}/32`, ports: [ok] }] },
       evidence: { dir },
     };
-    const startIt = () =>
-      start(engagement, fault.vm ? { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } } : {});
+    const startIt = () => start(engagement, fault.vm ? { vm: VM_FOR_TESTS } : {});
     // Whether the scope's listener is reached, `count` times, each bounded.
     const reach = (count: number) =>
       `for i in $(seq 1 ${count}); do if timeout 1 bash -c 'exec 3<>/dev/tcp/${host()}/${ok}' 2>/dev/null; then echo up; else echo down; fi; sleep 0.15; done; echo ended`;
@@ -1967,9 +2279,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
       const log = readdirSync(dir).find((entry) => entry.endsWith('.jsonl')) as string;
       expect(verifyEvidence(join(dir, log)).status).toBe('complete');
       expect(await nothingLeft()).toEqual([]);
-      expect(activeUnits('nullrivet-').filter((unit) => unit.includes(`-${process.pid}-`))).toEqual(
-        [],
-      );
+      expect(await unitsLeft()).toEqual([]);
       return 'closed while stopped';
     }
 
@@ -2062,9 +2372,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
     }
     // Nothing is left: no process this round started, no scope of the manager, no directory.
     expect(await nothingLeft()).toEqual([]);
-    expect(activeUnits('nullrivet-').filter((unit) => unit.includes(`-${process.pid}-`))).toEqual(
-      [],
-    );
+    expect(await unitsLeft()).toEqual([]);
     expect(
       sandboxDirectories().filter((name) => name.startsWith(`nullrivet-${process.pid}-`)),
     ).toEqual([]);
@@ -2146,7 +2454,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
   test.if(vmTestsRun)(
     "keeps the project's writes to a quarter of its memory in the virtual machine",
     async () => {
-      await projectWrites({ vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } });
+      await projectWrites({ vm: VM_FOR_TESTS });
     },
     60_000,
   );
@@ -2195,7 +2503,7 @@ describe.if(linux && runs)('a part of the sandbox killed from the host', () => {
     async () => {
       const { session, run } = await start(
         { scope: { allow: [{ cidr: '198.51.100.0/24' }] } },
-        { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } },
+        { vm: VM_FOR_TESTS },
       );
       const { home } = await launchOptions();
       const entries = processTable();
@@ -2340,7 +2648,7 @@ describe.if(linux && runs)('a long session of the security profile', () => {
       if (!/^\d+$/.test(name)) continue;
       try {
         const args = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0');
-        if (args[0]?.endsWith('/pasta') && args.includes(`/proc/${sandbox}/ns/net`))
+        if (args[0]?.endsWith('/pasta') && args.includes(namespaceFile(sandbox)))
           return Number(name);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -2445,7 +2753,7 @@ describe.if(linux && runs)('a long session of the security profile', () => {
     async () => {
       const calls = CALLS;
       const { reached, timedOut, samples } = await soak(calls, {
-        vm: { qemuFixed: QEMU_FIXED_FOR_TESTS },
+        vm: VM_FOR_TESTS,
       });
       console.log(`soak in the guest: ${JSON.stringify(samples)}`);
       expect(reached).toBeGreaterThan(calls / 2);
@@ -2464,7 +2772,7 @@ describe.if(linux && runs)('the jobs of a sandbox lost while they run', () => {
         const dir = join(scratch, `lost-jobs-${vm}`);
         const { session, run } = await start(
           { scope: { allow: [] }, evidence: { dir } },
-          vm ? { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } } : {},
+          vm ? { vm: VM_FOR_TESTS } : {},
         );
         const id = (output: string) => /Started background job (\S+) /.exec(output)?.[1];
         const ended = id(await run('bash_background', { command: 'true' }));
@@ -2624,7 +2932,7 @@ describe.if(linux && runs)('a session driven at random', () => {
         evidenceMaxBytes,
         // The guest's memory is what is left of the limit past QEMU's and the sandbox's storage.
         memoryBytes: (vm ? 3 : 1.5) * 1024 ** 3,
-        ...(vm ? { vm: { qemuFixed: QEMU_FIXED_FOR_TESTS } } : {}),
+        ...(vm ? { vm: VM_FOR_TESTS } : {}),
       },
     );
     const sandbox = session.pid;
@@ -2829,9 +3137,7 @@ describe.if(linux && runs)('a session driven at random', () => {
         .map((entry) => `${entry.pid} ${entry.args.join(' ').slice(0, 120)}`);
     await until(() => left().length === 0, 5_000);
     expect(left()).toEqual([]);
-    expect(activeUnits('nullrivet-').filter((unit) => unit.includes(`-${process.pid}-`))).toEqual(
-      [],
-    );
+    expect(await unitsLeft()).toEqual([]);
     expect(
       sandboxDirectories().filter((name) => name.startsWith(`nullrivet-${process.pid}-`)),
     ).toEqual([]);

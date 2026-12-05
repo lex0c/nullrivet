@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -15,9 +17,11 @@ import {
   findBwrap,
   inspectLaunch,
   parseBwrapVersion,
+  SHM_BYTES,
   sandboxEnv,
   sandboxHost,
   sandboxProject,
+  TRUST_STORE,
   trustedExecutable,
 } from '../../src/sandbox/bwrap.ts';
 import { seccompProgram } from '../../src/sandbox/seccomp.ts';
@@ -163,6 +167,46 @@ describe.if(runs)('the inspect sandbox', () => {
     expect(await sh(backend, 'test -e /tmp/evil-ran && echo ran || echo not-run')).toContain(
       'not-run',
     );
+  });
+
+  test('the shared memory has a size of its own, and the rest of /dev is read-only', async () => {
+    const out = await sh(
+      backend,
+      [
+        `stat -f -c 'size %b %S' /dev/shm`,
+        'dd if=/dev/zero of=/dev/shm/fill bs=1M count=300 2>/dev/null; echo "filled $?"',
+        'echo "kept $(du -k /dev/shm/fill | cut -f1)KiB"; rm -f /dev/shm/fill',
+        'touch /dev/planted 2>&1; mkdir /dev/planted 2>&1',
+        'echo x > /dev/null && echo null-written',
+      ].join('\n'),
+    );
+    const [, blocks, size] = /^size (\d+) (\d+)$/m.exec(out) ?? [];
+    expect(Number(blocks) * Number(size)).toBe(SHM_BYTES);
+    expect(out).toMatch(/^filled 1$/m);
+    const [, kib] = /^kept (\d+)KiB$/m.exec(out) ?? [];
+    expect(Number(kib) * 1024).toBeLessThanOrEqual(SHM_BYTES);
+    expect(out.match(/Read-only file system/g)?.length).toBe(2);
+    expect(out).toContain('null-written');
+  });
+
+  test("the system's certificate authorities are readable, and nothing else of /etc/ssl", async () => {
+    // As the host has them: a link with the same target, or the file or directory itself.
+    const present = TRUST_STORE.flatMap((path) => {
+      try {
+        const info = lstatSync(path);
+        return [{ path, link: info.isSymbolicLink() ? readlinkSync(path) : null }];
+      } catch {
+        return [];
+      }
+    });
+    for (const { path, link } of present) {
+      const seen = await sh(backend, `readlink '${path}' || test -r '${path}' && echo readable`);
+      expect(seen).toContain(link ?? 'readable');
+    }
+    const keys = await sh(backend, 'ls /etc/ssl/private /etc/pki/tls/private 2>&1');
+    for (const path of ['/etc/ssl/private', '/etc/pki/tls/private']) {
+      expect(keys).toContain(`cannot access '${path}': No such file or directory`);
+    }
   });
 
   test('the protocol descriptors are out of reach of commands', async () => {

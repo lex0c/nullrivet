@@ -62,8 +62,9 @@ const host = (candidate: Candidate, offset: number, hex = false): string =>
 
 // The guest's networks for a scope of `networks`: the first candidate of each family that no
 // network of the scope overlaps, or failing that the first no network of the scope lies inside, as
-// when the scope is the whole internet. `shadowed` lists the scope's networks that hold a guest's
-// network: its few addresses are then out of the guest's reach, which the operator is told.
+// when the scope names a network that holds each candidate. `shadowed` lists the scope's networks
+// that hold a guest's network: its few addresses are then out of the guest's reach, which the
+// operator is told.
 export const guestNetwork = (
   networks: readonly Network[],
 ): { network: GuestNetwork; shadowed: Network[] } | { error: string } => {
@@ -156,8 +157,11 @@ export const KERNEL_COMMAND_LINE =
 // controller with its keyboard and mouse, the HPET, USB, and the System Management Mode, whose
 // memory a flaw of the VAPIC let a guest write into. What is left: the chipset, the APIC, PIT, PIC
 // and RTC the kernel keeps time with, fw_cfg, which loads the kernel, and the virtio devices.
+// The guest's memory is not offered to the kernel's same-page merging (KSM): on a host that runs
+// it, a write to a page merged with one of another process takes longer, which tells the guest
+// what that process holds.
 export const MACHINE =
-  'q35,accel=kvm,vmport=off,smbus=off,sata=off,i8042=off,hpet=off,usb=off,smm=off';
+  'q35,accel=kvm,vmport=off,smbus=off,sata=off,i8042=off,hpet=off,usb=off,smm=off,mem-merge=off';
 
 export const qemuArgs = (options: QemuOptions): string[] => {
   if (!Number.isInteger(options.memoryMiB) || options.memoryMiB < 128) {

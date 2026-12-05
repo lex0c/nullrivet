@@ -1,9 +1,9 @@
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
-import { base, repository, site } from './site.ts';
+import { base, name, repository, site } from './site.ts';
 
 const description =
-  'Ephemeral AI agent for the terminal, for software engineering, infrastructure operations and authorized security work.';
+  'Open-source, ephemeral AI agent for infrastructure and security in the terminal, with runtime-enforced permissions, sandboxed commands and the model you choose.';
 
 export default defineConfig({
   site,
@@ -11,7 +11,7 @@ export default defineConfig({
   trailingSlash: 'always',
   integrations: [
     starlight({
-      title: 'nullrivet',
+      title: name,
       description,
       logo: {
         dark: './src/assets/mark-dark.svg',
@@ -25,10 +25,19 @@ export default defineConfig({
       components: {
         PageTitle: './src/components/PageTitle.astro',
       },
+      routeMiddleware: './src/route-data.ts',
       head: [
         { tag: 'meta', attrs: { property: 'og:image', content: `${site}${base}/og.png` } },
         { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
         { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image:alt',
+            content:
+              'The nullrivet logo: the NR monogram, with a crosshair around a terminal prompt, beside the name nullrivet',
+          },
+        },
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
       ],
       sidebar: [

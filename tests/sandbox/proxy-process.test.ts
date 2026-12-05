@@ -4,6 +4,7 @@ import { connect, createServer, type Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { findBwrap } from '../../src/sandbox/bwrap.ts';
 import { prepareLimits } from '../../src/sandbox/limits.ts';
+import { proxyEndpoint } from '../../src/sandbox/network/endpoint.ts';
 import { GIVEN_UP } from '../../src/sandbox/network/namespace.ts';
 import type { ProxyEvent } from '../../src/sandbox/network/proxy.ts';
 import {
@@ -45,6 +46,9 @@ const start = async (events: ProxyEvent[] = []) => {
       direct: { allow: [], deny: [] },
     },
     report: (event) => events.push(event),
+    // On the host's loopback, for the test to reach it: a session makes it in the sandbox's
+    // network.
+    endpoint: proxyEndpoint(),
   });
   running.push(proxy);
   return { proxy, unit };
@@ -131,7 +135,7 @@ describe.if(cgroupTestsRun)('the proxy as a process of its own', () => {
         squatter.listen(proxy.port, '127.0.0.1', () => squatter.close(() => resolve('taken')));
       });
     expect(await take()).toBe('EADDRINUSE');
-    // A connection meanwhile, as pasta would forward one, waits unanswered.
+    // A connection meanwhile, as a command of the sandbox would open one, waits unanswered.
     const answer = await new Promise<string>((resolve) => {
       const socket = connect({ host: '127.0.0.1', port: proxy.port });
       socket.on('data', () => resolve('answered'));
@@ -167,6 +171,7 @@ describe.if(cgroupTestsRun)('the proxy as a process of its own', () => {
       })({
         policy: { token: TOKEN, names: [{ host: 'localhost' }], direct: { allow: [], deny: [] } },
         report: () => undefined,
+        endpoint: proxyEndpoint(),
         signal: aborted.signal,
       }),
     ).rejects.toThrow(GIVEN_UP);
@@ -175,7 +180,10 @@ describe.if(cgroupTestsRun)('the proxy as a process of its own', () => {
 
   test('ends with its scope on the end of its input, and tells why when killed', async () => {
     const { proxy, unit } = await start();
-    await proxy.stop();
+    // Stopped once, however many ways of closing ask for it.
+    const stopping = proxy.stop();
+    expect(proxy.stop()).toBe(stopping);
+    await stopping;
     expect(await proxy.ended).toBe('the proxy was stopped');
     expect(pidsOf(unit)).toEqual([]);
     const other = await start();

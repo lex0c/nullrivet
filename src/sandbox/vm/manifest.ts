@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, readlinkSync, type Stats } from 'node:fs';
-import { isAbsolute, normalize } from 'node:path';
+import { dirname, isAbsolute, normalize } from 'node:path';
 import { errorMessage } from '../../errors.ts';
-import { ETC_FILES, HOSTS_DIRECTORY, NSSWITCH, ROOT_LINKS } from '../bwrap.ts';
+import { ETC_FILES, HOSTS_DIRECTORY, NSSWITCH, ROOT_LINKS, TRUST_STORE } from '../bwrap.ts';
 import type { CpioEntry } from './cpio.ts';
 import { readBounded } from './files.ts';
 
@@ -36,7 +36,7 @@ export type HostEntry =
   | { path: string; kind: 'file'; data: Buffer };
 
 // What the guest's root takes of the host: the root links, or directories on a host whose /usr is
-// not merged, and the files of /etc the profile binds.
+// not merged, and the files of /etc the profile binds, the trust store's included.
 export interface HostEntries {
   root: HostEntry[];
   etc: HostEntry[];
@@ -51,6 +51,9 @@ export interface GuestManifest {
 
 const MAX_ETC_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES = 4096;
+// The trust store is copied whole, its directories walked: a few megabytes on the distributions.
+const MAX_TRUST_STORE_BYTES = 64 * 1024 * 1024;
+const MAX_TRUST_STORE_DEPTH = 8;
 // The kernel's filesystems, the host's /etc, and what the initramfs keeps for itself: its init and
 // the kernel's modules.
 const NEVER_EXPORTED = ['/dev', '/proc', '/sys', '/etc', '/init', '/modules'];
@@ -107,7 +110,10 @@ export const guestManifest = (
   for (const entry of exports)
     for (const directory of ancestry(entry.path)) directories.add(directory);
   for (const entry of host.etc) {
-    if (entry.kind === 'directory') directories.add(entry.path.slice(1));
+    const path = entry.path.slice(1);
+    for (const directory of ancestry(entry.kind === 'directory' ? path : dirname(path))) {
+      directories.add(directory);
+    }
   }
   const links = new Map<string, string>();
   for (const entry of host.root) {
@@ -159,15 +165,32 @@ const hostEntry = (path: string, at: string): HostEntry | null => {
 };
 
 // What this host gives the guest's root: the root links and the files of /etc the profile binds,
-// with the links a directory of them holds, such as Debian's /etc/alternatives. `root` is where
-// the host's filesystem starts, for tests.
+// with the links a directory of them holds, such as Debian's /etc/alternatives, and the trust
+// store whole, without following its links. `root` is where the host's filesystem starts, for
+// tests.
 export const hostEntries = (root = ''): HostEntries | { error: string } => {
   const read = (path: string): HostEntry | null => {
     try {
       return hostEntry(path, `${root}${path}`);
     } catch (error) {
-      throw new Error(`${path} cannot be read for the guest: ${errorMessage(error)}`);
+      throw new Error(`${path} cannot be read for the guest: ${errorMessage(error)}`, {
+        cause: error,
+      });
     }
+  };
+  const list = (path: string): string[] => {
+    let names: string[];
+    try {
+      names = readdirSync(`${root}${path}`);
+    } catch (error) {
+      throw new Error(`${path} cannot be listed for the guest: ${errorMessage(error)}`, {
+        cause: error,
+      });
+    }
+    if (names.length > MAX_DIRECTORY_ENTRIES) {
+      throw new Error(`${path} holds more than ${MAX_DIRECTORY_ENTRIES} entries for the guest`);
+    }
+    return names;
   };
   try {
     const links = ROOT_LINKS.map(read).filter((entry): entry is HostEntry => entry !== null);
@@ -177,20 +200,45 @@ export const hostEntries = (root = ''): HostEntries | { error: string } => {
       if (entry === null) continue;
       etc.push(entry);
       if (entry.kind !== 'directory') continue;
-      let names: string[];
-      try {
-        names = readdirSync(`${root}${path}`);
-      } catch (error) {
-        throw new Error(`${path} cannot be listed for the guest: ${errorMessage(error)}`);
-      }
-      if (names.length > MAX_DIRECTORY_ENTRIES) {
-        throw new Error(`${path} holds more than ${MAX_DIRECTORY_ENTRIES} entries for the guest`);
-      }
-      for (const name of names) {
+      for (const name of list(path)) {
         const inner = read(`${path}/${name}`);
         if (inner?.kind === 'link') etc.push(inner);
       }
     }
+    // Of the trust store, what this user may not read is left out: the sandbox, which runs as this
+    // user, cannot read it either, and a store may keep a file or a directory for root alone.
+    const denied = (error: unknown): boolean => {
+      const code = ((error as Error).cause as NodeJS.ErrnoException | undefined)?.code;
+      return code === 'EACCES' || code === 'EPERM';
+    };
+    const readable = <T>(take: () => T): T | null => {
+      try {
+        return take();
+      } catch (error) {
+        if (denied(error)) return null;
+        throw error;
+      }
+    };
+    let bytes = 0;
+    const copy = (path: string, depth: number): void => {
+      const entry = readable(() => read(path));
+      if (entry === null) return;
+      etc.push(entry);
+      if (entry.kind === 'file') {
+        bytes += entry.data.length;
+        if (bytes > MAX_TRUST_STORE_BYTES) {
+          throw new Error(
+            `the trust store holds more than ${MAX_TRUST_STORE_BYTES} bytes for the guest`,
+          );
+        }
+      }
+      if (entry.kind !== 'directory') return;
+      if (depth === MAX_TRUST_STORE_DEPTH) {
+        throw new Error(`${path} lies deeper than the guest copies the trust store`);
+      }
+      for (const name of readable(() => list(path)) ?? []) copy(`${path}/${name}`, depth + 1);
+    };
+    for (const path of TRUST_STORE) copy(path, 0);
     return { root: links, etc };
   } catch (error) {
     return { error: errorMessage(error) };

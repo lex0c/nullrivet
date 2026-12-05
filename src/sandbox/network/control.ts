@@ -53,9 +53,9 @@ export interface NetworkOptions {
   address?: PastaAddress;
   // A scope of its own for pasta.
   pasta?: PastaScope;
-  // A port of the namespace's loopback that pasta forwards to a port of the host's, where the
-  // proxy listens.
-  forward?: Forward;
+  // The port of the namespace's loopback the proxy listens on, which the rulesets let through
+  // within the window.
+  proxyPort?: number;
   // Gives up the preparation: its helpers are killed, and what it made undone.
   signal?: AbortSignal;
   // The namespace's only process of the sandbox is a virtual machine's, whose user networking
@@ -65,11 +65,6 @@ export interface NetworkOptions {
 
 const GROUP_RANGE = '/proc/sys/net/ipv4/ping_group_range';
 
-export interface Forward {
-  port: number;
-  to: number;
-}
-
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
@@ -78,6 +73,13 @@ export class NetworkControl {
   private closing: Promise<void> | null = null;
   private released: Promise<void> | null = null;
   private queue: Promise<void> = Promise.resolve();
+  private reportStopped: (reason: string) => void = () => undefined;
+  // Settles with why, once the network closes for a failure: pasta that ended by itself, a scope
+  // that could not be installed, or a close given a reason. Those who hold a way out of their own,
+  // as the proxy, stop on it at once.
+  readonly stopped: Promise<string> = new Promise((resolve) => {
+    this.reportStopped = resolve;
+  });
 
   private constructor(
     private readonly tools: NetworkTools,
@@ -89,8 +91,10 @@ export class NetworkControl {
     // Tables installed once before any scope, which every installation's reference holds too.
     private readonly base: readonly string[],
   ) {
+    // A pasta that ends by itself closes the network, as a close does: the proxy, which listens in
+    // the namespace and reaches the host's network, would otherwise stay a way out.
     void pasta.ended.then((reason) => {
-      if (this.closing === null) this.failed = reason;
+      if (this.closing === null) void this.close(reason);
     });
   }
 
@@ -103,7 +107,7 @@ export class NetworkControl {
     options: NetworkOptions = {},
   ): Promise<NetworkControl> {
     const { signal } = options;
-    const base = options.loopback === 'proxy-only' ? [loopbackRuleset(options.forward?.port)] : [];
+    const base = options.loopback === 'proxy-only' ? [loopbackRuleset(options.proxyPort)] : [];
     let pasta: Pasta;
     try {
       const [first] = SCOPE_TABLES;
@@ -114,7 +118,7 @@ export class NetworkControl {
           await runInNamespaces(tools, namespaces, [tools.nft, '-f', path], '', signal);
         }
       });
-      await install(tools, namespaces, NOTHING, first, null, options.forward?.port, base, signal);
+      await install(tools, namespaces, NOTHING, first, null, options.proxyPort, base, signal);
       // Every group of the namespace, which maps only the user's: its processes may open ICMP
       // echo sockets. The range is read in the namespace's ids.
       await runInNamespaces(
@@ -124,14 +128,7 @@ export class NetworkControl {
         '',
         signal,
       );
-      pasta = await Pasta.start(
-        tools,
-        namespaces,
-        options.address,
-        options.pasta,
-        signal,
-        options.forward,
-      );
+      pasta = await Pasta.start(tools, namespaces, options.address, options.pasta, signal);
     } catch (error) {
       releaseNamespaces(namespaces);
       throw error;
@@ -141,7 +138,7 @@ export class NetworkControl {
       namespaces,
       pasta,
       SCOPE_TABLES[0],
-      options.forward?.port,
+      options.proxyPort,
       base,
     );
     try {
@@ -191,15 +188,18 @@ export class NetworkControl {
   }
 
   // Closes the network for good, at once, by two ways that wait for nothing else: pasta ends, and
-  // the table that stops everything goes in, ahead of the scope's. Resolves once pasta has ended: a
+  // the table that stops everything goes in, ahead of the scope's, the proxy's port included. Resolves once pasta has ended: a
   // helper that hangs installing the table holds nothing open meanwhile. The sandbox stays, and
   // its files can still be read. Idempotent.
   close(reason?: string): Promise<void> {
     // A close for a failure is one: the session tells it, as when pasta ends.
     if (reason !== undefined) this.failed ??= reason;
+    if (this.failed !== null) this.reportStopped(this.failed);
     if (this.closing === null) {
-      const closedTable = withScripts([closedRuleset(this.base.length === 0)], ([path]) =>
-        runInNamespaces(this.tools, this.namespaces, [this.tools.nft, '-f', path as string]),
+      const closedTable = withScripts(
+        [closedRuleset(this.base.length === 0, this.proxyPort)],
+        ([path]) =>
+          runInNamespaces(this.tools, this.namespaces, [this.tools.nft, '-f', path as string]),
       ).catch((error: unknown) => {
         this.failed ??= `the table that closes the network could not be installed: ${message(error)}`;
       });

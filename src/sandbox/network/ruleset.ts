@@ -75,6 +75,13 @@ const v6Text = (value: bigint): string =>
     ((value >> BigInt(112 - 16 * i)) & 0xffffn).toString(16),
   ).join(':');
 
+// The network of `family` whose first address is `value`, in the form this module writes.
+export const networkOf = (family: 4 | 6, value: bigint, prefix: number): Network => ({
+  family,
+  address: family === 4 ? v4Text(value) : v6Text(value),
+  prefix,
+});
+
 // A network written as an address with an optional prefix length, or null when it is not one.
 // Host bits past the prefix are cleared.
 export const parseNetwork = (text: string): Network | null => {
@@ -159,13 +166,27 @@ export const LOOPBACK_TABLE = 'nullrivet_loopback';
 // pass every base chain of its hook, so this one stops everything, whatever the scope's table
 // holds then or later. No installation of a scope touches it. The loopback is kept for the
 // sandbox's own processes, unless they are none, as when a virtual machine is the namespace's
-// only process: then nothing is kept, a listener that outlives the close included.
-export const closedRuleset = (keepLoopback: boolean): string =>
+// only process: then nothing is kept, a listener that outlives the close included. The proxy's
+// port is not kept, in either direction: the proxy listens in the namespace but reaches the host's
+// network, a way out that a close must stop at once, before the proxy itself is stopped, the
+// connections already open to it included.
+export const closedRuleset = (keepLoopback: boolean, proxyPort?: number): string =>
   [
     `table inet ${CLOSED_TABLE} {`,
     '  chain output {',
     '    type filter hook output priority -10; policy drop;',
-    ...(keepLoopback ? ['    oif "lo" accept'] : []),
+    ...(keepLoopback
+      ? [
+          ...(proxyPort === undefined
+            ? []
+            : [
+                `    oif "lo" tcp dport ${proxyPort} reject with tcp reset`,
+                // Not its resets, the refusals above among them, which end the connections.
+                `    oif "lo" tcp sport ${proxyPort} tcp flags & rst == 0 reject with tcp reset`,
+              ]),
+          '    oif "lo" accept',
+        ]
+      : []),
     ...REFUSE_RULES.map((rule) => `    ${rule}`),
     '  }',
     '  chain input {',
@@ -309,9 +330,10 @@ export const rulesetFor = (
   // With a rate, what the scope authorizes goes through the meter first, and only that: a
   // destination out of scope never takes a place in its sets, which a flood of them would fill.
   const pass = rate === undefined ? 'accept' : 'goto admit';
-  // pasta forwards the proxy's port of the loopback to the host's loopback at the address the
-  // connection was for: 127.0.0.2 or ::1 there would reach another service of the host. Only
-  // 127.0.0.1 passes, where the proxy listens, and only within the window, as for any destination.
+  // The proxy listens at 127.0.0.1 of the namespace's loopback. Its port at another address, as
+  // 127.0.0.2 or ::1, is free for a command of the sandbox to listen on, and a client sent there
+  // would give that command what it meant for the proxy: only 127.0.0.1 passes, and only within the
+  // window, as for any destination.
   const proxied =
     proxyPort === undefined
       ? []

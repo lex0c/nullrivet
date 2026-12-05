@@ -1,6 +1,8 @@
-import { mkdtempSync, realpathSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { release } from 'node:os';
 import { join } from 'node:path';
 import { atLeast, OVERLAY_BWRAP_VERSION, sandboxHost } from '../../src/sandbox/bwrap.ts';
+import { setXattr } from '../../src/sandbox/changeset/dirfd.ts';
 import { prepareLimits } from '../../src/sandbox/limits.ts';
 import { networkTools } from '../../src/sandbox/network/namespace.ts';
 import { ADVISORIES } from '../../src/sandbox/vm/advisories.ts';
@@ -33,6 +35,25 @@ export const overlayTestsRun =
 export const tmpfsDirectory = (prefix: string): string =>
   realpathSync(mkdtempSync(join('/dev/shm', prefix)));
 
+// The workspace sandbox keeps its overlay's markers in user.* extended attributes of a directory
+// on a tmpfs, which tmpfs holds from Linux 6.6 on. The tests of that directory are skipped on an
+// older kernel, unless NULLRIVET_TEST_REQUIRE_OVERLAY is set, as where the workspace sandbox runs.
+const tmpfsHoldsUserXattrs = (): boolean => {
+  if (process.platform !== 'linux') return false;
+  const dir = tmpfsDirectory('nullrivet-xattr-');
+  try {
+    setXattr(dir, 'user.nullrivet', Buffer.alloc(0));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+export const workspaceDirectoryTestsRun =
+  tmpfsHoldsUserXattrs() || process.env.NULLRIVET_TEST_REQUIRE_OVERLAY === '1';
+
 // The network tests need the sandbox, and nftables, util-linux and passt in system directories.
 // They are skipped where those are missing, unless NULLRIVET_TEST_REQUIRE_NETWORK is set, as in
 // CI, where a missing one must fail them instead.
@@ -48,13 +69,30 @@ export const cgroupTestsRun =
   ((await prepareLimits(process.env)).how === 'cgroup' ||
     process.env.NULLRIVET_TEST_REQUIRE_CGROUP === '1');
 
+// The virtual machine tests boot the host's own kernel, or the one NULLRIVET_TEST_VM_KERNEL names
+// with its modules installed, as --vm-kernel would: in CI, the kernels of other distributions.
+const vmKernel = process.env.NULLRIVET_TEST_VM_KERNEL || undefined;
+const kernelOption = vmKernel === undefined ? {} : { kernel: vmKernel };
+
 // The virtual machine tests run against whatever QEMU and libslirp the host has: they say fixed
 // the flaws those releases show no fix of, as an operator would, and those alone, so that the
 // check of every other flaw is the start's own. Where no guest can start, every flaw.
 const EVERY_FLAW = ADVISORIES.map((advisory) => advisory.id);
-const testHost = guestHost({ qemuFixed: EVERY_FLAW });
+const testHost = guestHost({ qemuFixed: EVERY_FLAW, ...kernelOption });
 export const QEMU_FIXED_FOR_TESTS: readonly string[] =
   'error' in testHost ? EVERY_FLAW : testHost.fixedByOperator;
+
+// The options of the tests' virtual machines.
+export const VM_FOR_TESTS: { kernel?: string; qemuFixed: readonly string[] } = {
+  qemuFixed: QEMU_FIXED_FOR_TESTS,
+  ...kernelOption,
+};
+
+// Where the guest's kernel comes from, and its release, which uname gives in the guest.
+export const GUEST_KERNEL = {
+  source: vmKernel === undefined ? 'distribution' : 'operator',
+  release: 'error' in testHost ? release() : testHost.kernel.release,
+} as const;
 
 // The virtual machine tests need the network tests' hosts, and KVM, QEMU and a readable kernel with
 // its modules. They are skipped where those are missing, unless NULLRIVET_TEST_REQUIRE_VM is set,

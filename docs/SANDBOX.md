@@ -35,8 +35,10 @@ tool does so, and the operator sets them on the command line or in the session.
 | Hostile artifact | A sample or tool writes to `~/.bashrc` or starts a daemon | Isolated filesystem and PID namespace, discarded at the end |
 | Leftover processes | A command leaves a process that ignores SIGTERM | The PID namespace ends with the sandbox |
 | Secret exposure through the environment | Provider keys reach a command | Worker environment built from nothing; the host process keeps the keys |
+| Credentials in the project | A target's page asks for the project's `.env` to be sent to a form in scope | In `security`, the files of credentials it recognizes are hidden, empty and read-only; a credential in a file of another name, or committed to git, stays visible, and so does the project whole in `inspect` and `workspace`, which have no network |
 | A worker driven to misbehave | A command makes the worker send forged or oversized messages, or leave a link to a host file where the host reads | The host validates every message and stops the sandbox on a violation; files the worker wrote are opened without following links |
 | Kernel escape | A sample exploits the kernel | The virtual machine (`--vm`), whose guest has a kernel of its own |
+| A flaw of the processor | A command or the guest reads, through a flaw shared by the threads of a core, what the agent holds | In `security`, a core scheduling cookie keeps the host's processes off a core while the sandbox's run on it; the host kernel's work on the other thread stays exposed, which only turning SMT off closes |
 
 Non-goals:
 
@@ -225,21 +227,30 @@ notes go out with the next prompt.
 ## Files
 
 - **Bound read-only:** `/usr`, and `/bin`, `/sbin`, `/lib`, `/lib64`, `/lib32` as links or
-  directories as on the host; `/etc/ld.so.cache` and `/etc/alternatives` when present; and the
-  worker's own files, the binary or bun and the `src` directory, under `/.nullrivet-worker`. The
-  package root above them, which may hold a `.env` with keys, is not bound. The binds' sources stay
-  visible in `/proc/self/mountinfo`: the install path is not secret.
+  directories as on the host; `/etc/ld.so.cache` and `/etc/alternatives` when present; the
+  certificate authorities the system trusts, where the distributions keep them (`/etc/ssl/certs`,
+  `/etc/ssl/cert.pem`, `/etc/ssl/ca-bundle.pem`, `/etc/ca-certificates/extracted`,
+  `/etc/pki/tls/certs`, `/etc/pki/tls/cert.pem`, `/etc/pki/ca-trust/extracted` and
+  `/var/lib/ca-certificates`), as links or files as on the host, so that a TLS client verifies its
+  peer rather than being run without the check, and never `/etc/ssl/private` nor
+  `/etc/pki/tls/private`; and the worker's own files, the binary or bun and the `src` directory,
+  under `/.nullrivet-worker`. The package root above them, which may hold a `.env` with keys, is
+  not bound. The binds' sources stay visible in `/proc/self/mountinfo`: the install path is not
+  secret.
 - **Generated:** `/etc/passwd` and `/etc/group` with only root and the user; `/etc/hosts` with only
   `localhost` (in `security`, the scope's names, as described under Names and DNS);
   `/etc/nsswitch.conf` naming files only; `/etc/localtime` as a link to the host's zone.
 - **The project** at its real path, so paths in tool results and in the conversation are the same
-  inside and outside: read-only in `inspect`, an overlay in `workspace` and `security`.
+  inside and outside: read-only in `inspect`, an overlay in `workspace` and `security`. In
+  `security`, its files of credentials are covered, as described under The project's credentials.
 - **Saved output** stays in the sandbox's own `/tmp`. The directory where the host saves subagent
   reports is bound read-only at its path; it is in the host's temporary directory, which may be on
   disk, and an end without the exit handler, such as SIGKILL, leaves it there.
-- A new `/proc`, with `/proc/keys` and `/proc/key-users` masked; a minimal `/dev`; a tmpfs `/tmp`
-  (1 GiB) and home (256 MiB); and the root remounted read-only last. `/sys` is not bound: the
-  host's would list the host's network interfaces.
+- A new `/proc`, with `/proc/keys` and `/proc/key-users` masked; a minimal `/dev`, read-only once
+  its devices are in place (a device on a read-only mount can still be written to), and a tmpfs
+  `/dev/shm` of 256 MiB, since Bubblewrap makes `/dev` a tmpfs of half the memory that commands
+  could fill; a tmpfs `/tmp` (1 GiB) and home (256 MiB); and the root remounted read-only last.
+  `/sys` is not bound: the host's would list the host's network interfaces.
 - **Never bound:** the host home, `~/.ssh`, `~/.aws` and other credential directories, the Docker
   socket, `SSH_AUTH_SOCK`, `/run`, and the saved output of other sessions.
 
@@ -323,6 +334,48 @@ the sandbox past its memory limit. What outlasts the session is the evidence log
 engagement file enables it. As with `workspace`, a session file inside the project, given with
 `--session` or `/session`, is refused: saving it would change the overlay's lower layer while it is
 mounted.
+
+### The project's credentials
+
+`security` joins the project to what the targets return, which may be written to steer the model,
+and to a network that reaches them: a credential the tools can read can be sent to a target in
+scope. Before the sandbox starts, the host walks the project and hides the files of credentials it
+recognizes:
+
+- By name, in any directory: `.env`, and `.env.<suffix>` other than `.env.example`, `.env.sample`
+  and `.env.template`; `.netrc`, `.npmrc`, `.pypirc` and `.git-credentials`; `credentials` in a
+  directory `.aws`, and `config.json` in a directory `.docker`.
+- By content: a file named `*.pem`, `*.key` or `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` whose
+  first MiB holds a private key in PEM form (`-----BEGIN ... PRIVATE KEY-----`), or that cannot be
+  read, since what it holds is not known. A certificate without its key stays visible.
+
+Each one is covered by an empty file of the sandbox's directory, bound read-only at its path after
+the overlay is mounted: reading it gives nothing, writing it fails with `EROFS`, and removing or
+renaming it with `EBUSY`. The guest of `--vm` sees the same through its exports. The files are named
+at the start, and in the system prompt with the scope, each path quoted as JSON, since a name is
+data of the project.
+
+Permissions hide nothing on their own: the project is writable in the sandbox, which runs as this
+user, so a file or directory of the user's that the host cannot read, the sandbox can `chmod` and
+read. A directory this user cannot both list and search is covered whole by an empty directory,
+bound read-only the same way, and named with the files; `chmod` on it fails with `EROFS`. A project
+that cannot be listed stops the start.
+
+The walk takes regular files only and does not follow links: a link shows what its target shows,
+hidden when the target is. It does not enter `.git`, which git in the sandbox needs whole, nor
+`node_modules`. A hard link to a hidden file, another name the project gives the same file, is
+hidden too, whatever its name, but for one in those two. git's store is not hidden: what was
+committed of a hidden file, and a token in the URL of a remote, stay readable through git. When git
+tracks a hidden file, the start names it; git runs for that with the configuration that keeps the
+repository from making it run programs, and a check that fails is told. Past 200,000 entries the
+walk stops, which the start says. More than 1,000 files and directories to hide stop the start. A
+file created during the session is not hidden.
+
+`project.reveal` in the engagement file names the files the tools may read all the same, such as the
+credentials of a test account the work needs; a path it names that is not hidden is told at the
+start. Matching by name is best effort: a credential in a file of any other name, or in the project
+of `inspect` and `workspace`, stays visible, and keeping credentials out of the project is the
+reliable way.
 
 ## The workspace ChangeSet
 
@@ -601,8 +654,11 @@ to, and the window ends. A connection opened earlier must not outlive its author
   not depend on removing conntrack entries.
 - Closing the network waits for nothing: pasta ends at once, which leaves the namespace without a
   way out, and a table of its own goes in that stops everything but the loopback, ahead of the
-  scope's. No installation of a scope touches that table. An installation that fails, or that the
-  kernel does not hold as written, closes the network.
+  scope's; on the loopback, it refuses the proxy's port in both directions, the connections already
+  open to it included, since the proxy reaches the host's network. The proxy is stopped next, at
+  once, without waiting for that table. No installation of a scope touches that table. An
+  installation that fails, or that the kernel does not hold as written, closes the network, and so
+  does a pasta that ends by itself.
 
 ### Profiles without network
 
@@ -622,13 +678,13 @@ does ([MCP.md](MCP.md#sandboxes)).
 In `security`, passt's `pasta` connects the namespace to the host network once the rules are in
 place; without it the profile does not start, since a namespace whose only way out is an HTTP proxy
 cannot carry the tools security work needs that do not speak HTTP. It runs in the namespaces' user
-namespace, with nothing forwarded in either direction or protocol (`-t none -u none -T none -U
-none`) but the proxy's port when the scope has names reached through it, without DHCP, and without
-mapping the gateway's address to the host's loopback (`--no-map-gw`), which would reach the host's
-loopback services. DNS forwarding, guest address mapping, the control socket and DHCPv6 stay off.
-pasta answers neighbour discovery and router solicitations itself and relays ICMP echo, with echo
-sockets of the host that the host's ping group range must allow the user. A pasta that ends leaves
-the namespace without a way out, is not started again, and is reported.
+namespace, with nothing forwarded in either direction or protocol
+(`-t none -u none -T none -U none`), without DHCP, and without mapping the gateway's address to the
+host's loopback (`--no-map-gw`), which would reach the host's loopback services. DNS forwarding,
+guest address mapping, the control socket and DHCPv6 stay off. pasta answers neighbour discovery and
+router solicitations itself and relays ICMP echo, with echo sockets of the host that the host's ping
+group range must allow the user. A pasta that ends closes the network and stops the proxy, which
+would otherwise stay a way out; it is not started again, and the session says so.
 
 pasta reaches every address of the host but the one it copies into the namespace, the services
 listening there included: through docker0, a VPN or a second address. A scope that authorizes such
@@ -707,28 +763,29 @@ renegotiation of TLS 1.2 sends its ClientHello encrypted, out of the proxy's sig
 a front behind the name from routing a plain request by `Forwarded`, `X-Forwarded-Host` and the
 like, which pass as the client sent them.
 
-**How the sandbox reaches it.** The proxy listens on the host's loopback, on a port the system
-chooses, and pasta forwards port 3128 of the sandbox's loopback to it (`-T 3128:<port>`). pasta
-forwards to the host's loopback at the address the connection was for, so the ruleset holds the
-port: a packet to port 3128 that is IPv6, for another address than 127.0.0.1, or outside the window,
-is refused. The sandbox's HTTP clients find the proxy in `HTTP_PROXY`, `HTTPS_PROXY` and their
-lower-case forms, `http://nullrivet:<credential>@127.0.0.1:3128`; `NO_PROXY` lists the loopback, the
-names reached directly with their addresses, and the networks reached directly, up to 16 KiB, past
-which the session warns of what it leaves out. A name reached directly that a name of the proxy ends
-with, as `acme.example` for `api.acme.example`, is left out of `NO_PROXY`, since clients match it
-against every name that ends with it; its addresses stay, and the session says so. A refresh gives
-the commands started after it a new `NO_PROXY`. The names of the proxy are in neither the ruleset
-nor `/etc/hosts`, so the proxy is their only way.
+**How the sandbox reaches it.** The proxy listens on port 3128 of the sandbox's loopback, on a
+socket the host makes in the sandbox's network namespace before pasta starts: a helper, the same
+program started with `--nullrivet-proxy-endpoint`, enters the namespaces as the ruleset's helpers
+do, makes the socket there and sends it back over a socket pair. The proxy's process, which stays in
+the host's network to reach the targets, listens on a copy of it. No port of the host leads to it,
+and pasta forwards none of the namespace's ports. The ruleset holds the port: a packet to port 3128
+that is IPv6, for another address than 127.0.0.1, or outside the window, is refused. The sandbox's
+HTTP clients find the proxy in `HTTP_PROXY`, `HTTPS_PROXY` and their lower-case forms,
+`http://nullrivet:<credential>@127.0.0.1:3128`; `NO_PROXY` lists the loopback, the names reached
+directly with their addresses, and the networks reached directly, up to 16 KiB, past which the
+session warns of what it leaves out. A name reached directly that a name of the proxy ends with, as
+`acme.example` for `api.acme.example`, is left out of `NO_PROXY`, since clients match it against
+every name that ends with it; its addresses stay, and the session says so. A refresh gives the
+commands started after it a new `NO_PROXY`. The names of the proxy are in neither the ruleset nor
+`/etc/hosts`, so the proxy is their only way.
 
-**Its credential.** Every process of the host reaches the host's loopback, so the proxy takes only
-the credential the sandbox was given: 32 random bytes in hexadecimal, compared in constant time and
-removed before anything is sent on. It reaches the sandbox's commands on the worker's protocol and
-the proxy on its standard input; it is in no command line nullrivet makes, and in no environment
-but the sandbox's commands'. A command that passes it as an argument shows it in its own command
-line, readable by every user of the host where `/proc` is mounted without `hidepid`, who could then
-use the proxy, within the scope, until the session ends. Every user also reaches the proxy's port,
-and its 256 connections count before the credential is checked: a local user who holds them blocks
-the proxy, ten seconds at a time.
+**Its credential.** The proxy takes only the credential the sandbox was given: 32 random bytes in
+hexadecimal, compared in constant time and removed before anything is sent on. It reaches the
+sandbox's commands on the worker's protocol and the proxy on its standard input; it is in no command
+line nullrivet makes, and in no environment but the sandbox's commands'. A command that passes it as
+an argument shows it in its own command line, readable by every user of the host where `/proc` is
+mounted without `hidepid`; the proxy's port is out of their reach, so the credential is a second
+check, for a connection that would reach the port another way.
 
 **Its process.** The proxy handles what the sandbox sends, so it runs apart from the host's process,
 which holds the provider keys: the same program, started with `--nullrivet-network-proxy`, in a
@@ -738,12 +795,13 @@ resolver reads, its own program, `/proc`, `/dev` and an empty `/tmp`; no capabil
 namespace, a session of its own, and the sandbox's seccomp program, which keeps it from the host's
 abstract Unix sockets, though a socket of a pair can still bind a free abstract name. Its scope
 takes `TasksMax=256`, `MemoryMax` of 256 MiB, no swap, `CPUWeight=20` and `CPUQuota=50%`. The host
-makes the proxy's listening socket and holds it for the whole session: owned by the proxy, the port
-would be freed by its end while pasta still forwards there, and any program could take it, with what
-the sandbox sends, the credential included. A proxy that ends by itself closes the network, and the
-session says so. A close, the end of the window and a start given up close the network before they
-stop the proxy. The proxy reports each connection it authorizes and each it refuses, for the
-evidence log.
+makes the proxy's listening socket in the sandbox's network, where the proxy's process cannot, and
+holds it until the proxy is stopped: freed by the proxy's end, the port could be taken by a command
+of the sandbox, which would then receive what the others send, the credential included. A proxy that
+ends by itself closes the network, and the session says so; a network that stops, for any reason,
+pasta's end included, stops the proxy. A close, the end of the window and a start given up close
+the network before they stop the proxy. The proxy reports each connection it
+authorizes and each it refuses, for the evidence log.
 
 **Its window.** The kernel refuses the proxy's port outside the window. The connections the proxy
 opens leave from the host's network, which the ruleset does not see, so the proxy checks the window
@@ -784,7 +842,8 @@ the targets, with or without `--vm`.
   },
   "window": { "from": "2026-11-20T09:00:00-03:00", "until": "2026-11-20T18:00:00-03:00" },
   "rate": { "newConnectionsPerSecond": 20 },
-  "evidence": { "dir": "./evidence" }
+  "evidence": { "dir": "./evidence" },
+  "project": { "reveal": ["accounts/.env.lab"] }
 }
 ```
 
@@ -799,6 +858,9 @@ the targets, with or without `--vm`.
   commands, and at its end the network closes for good and the running commands and jobs stop. Times
   take three decimals at most and lie between 1970 and 2500, the range nft keeps without wrapping.
 - `evidence` adds the evidence log, in `dir`, relative to the file's directory.
+- `project.reveal` names files of the project the sandbox would hide for holding credentials that
+  the tools may read all the same, as described under The project's credentials: paths relative to
+  the project, with `/` between their parts, up to 1,000, each once.
 - The file is validated whole before anything starts, and an error names the item that failed, as
   `scope.allow[2].ports[0]: must be an integer from 1 to 65535`. Refused: an unknown field at any
   level; a key repeated in one object; a list given as `null`; an address or network that does not
@@ -809,10 +871,15 @@ the targets, with or without `--vm`.
   name whose last label is a number included, as `10` or `0x7f.1`; ports out of 1 to 65535 or an
   empty list (left out, every port); a time without its offset, or one the calendar does not have,
   as a 30th of February or 24:00; a window that ends before it starts; a rate out of 1 to 1,000,000.
-  `deny` takes networks only; `evidence` takes `dir` alone; `name` may not hold control characters.
+  `deny` takes networks only; `evidence` takes `dir` alone; `name` may not hold control characters;
+  `project` takes `reveal` alone, whose paths may not be absolute, hold `.` or `..` parts or an
+  empty one, or end in `/`.
 - The file is opened without blocking, and anything but a regular file is refused. It may hold
   4 MiB and 1,000 host names, and the scope, once resolved, 20,000 destinations: each network or
-  address once per port, or once without ports, and each denied network.
+  address once per port, or once without ports, a network that leaves out ranges off the public
+  internet so for each part that remains of it, and each denied network. `0.0.0.0/0` is 73 parts
+  and `::/0` 312, so both on 52 ports exceed the bound; the error names the parts of each network
+  split.
 - Host names are compared in lower case, without a final dot, and resolved by the host's resolver
   when the session starts, every address of both families, sixteen at a time, ten seconds at most
   each and thirty for all of them. A name that resolves to nothing, or not in time, stops the
@@ -824,6 +891,14 @@ the targets, with or without `--vm`.
   of IPv6 the unspecified and loopback addresses, the IPv4-compatible, IPv4-mapped, IPv4-translated,
   NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), 6to4, Teredo, unique local, site-local, link-local and
   multicast ranges; and the addresses of this host. A private network is authorized by naming it.
+- A `cidr` of `allow` that holds one of those ranges, without being it or lying inside it, leaves it
+  out: `0.0.0.0/0` authorizes the public internet, not `10.0.0.0/8` nor the metadata service at
+  `169.254.169.254`, which pasta would reach from the host itself. The ruleset gets what is left of
+  the network, as the fewest networks that cover it, each with the entry's ports, and the start
+  lists what each such network leaves out; nor does such a network hold a name's internal address.
+  A range is authorized by naming it, or a network inside it, in `allow`: `0.0.0.0/0` with
+  `10.0.0.0/24` reaches that one. The addresses of this host are not left out: a scope that holds
+  them is told at the start, as under User-mode networking.
 - At the start, and in a system prompt section, the scope is stated as facts the host validated and
   resolved: each network and name with its ports and, for a name, the addresses it authorized; what
   is denied; the rate; the window; and that every other destination is refused and there is no DNS.
@@ -854,7 +929,10 @@ the engagement file the parser read, and the copies of outputs.
 
 - `session.started`: the version and profile; the engagement file's path and the SHA-256 of the
   bytes parsed; the resolved scope and the SHA-256 of its canonical form; the names with their
-  addresses, those of the proxy, and the warnings; with `--vm`, the guest (see Virtual machine).
+  addresses, those of the proxy, and the warnings; what of the project is hidden from the tools,
+  `project.hidden` for the files and `project.covered` for the directories, relative to it;
+  `coreScheduling`, whether the sandbox's processes have a core scheduling cookie of their own,
+  and why not (see Core scheduling); with `--vm`, the guest (see Virtual machine).
   Written and synced before the worker exists, or the session does not start.
 - `tool.started`: written and synced before the call is dispatched, or it is not; a call the broker
   then refuses ends as `tool.refused` with the same id. It holds the call's `callId`, the provider's
@@ -871,7 +949,8 @@ the engagement file the parser read, and the copies of outputs.
   the worker's end is confirmed, since every process of a job runs in the sandbox's PID namespace,
   or in the guest, which end with it; its status and log are not known.
 - `scope.refreshed`, with the changes, the SHA-256 of the scope before and after, and the scope in
-  force after; `scope.refresh.failed`; `network.stopped`, with why; `window.ended`;
+  force after; `scope.refresh.failed`; `network.stopped`, with why, as the network stops, before the
+  proxy has ended: it does not record that each part of the network has stopped; `window.ended`;
   `proxy.authorized` and `proxy.refused`, twenty refusals a second one by one and the rest counted
   in `proxy.refused.omitted`; `preservation.incomplete`, the copies still under way at the end;
   `session.ended`, with the calls started without an outcome and the jobs without an end.
@@ -951,6 +1030,18 @@ as they are, and the guest's kernel stands between the commands and the host's.
   events of jobs, the paths of parts. The host treats them as untrusted, as it does the worker's.
   The evidence log keeps the host's records and copies intact; it does not attest that the guest
   reported the truth.
+- The guest's code runs on the host's processor, and core scheduling (see Core scheduling) keeps the
+  host's processes off a core while the guest runs on it, not the host kernel's own work on the
+  core's other threads. The kernel marks the flaws open between the threads of a core
+  `SMT vulnerable` in `/sys/devices/system/cpu/vulnerabilities`; when any is, the start warns,
+  naming them, and says whether core scheduling applies. It does not refuse: turning SMT off takes
+  root, with the kernel's `nosmt` option or `off` written to `/sys/devices/system/cpu/smt/control`,
+  and costs the host every thread of a core but one. It closes what is open between the threads, not
+  the need for the kernel's other mitigations of the same flaws, such as its flush of the L1 data
+  cache on entering a guest. When the host is itself a virtual machine, its kernel sees virtual
+  processors, not the physical cores they run on, and marks such flaws `SMT Host state unknown`: the
+  start says that whether they are open between the threads of a physical core cannot be checked,
+  and that core scheduling separates the virtual processors only.
 
 ### The guest
 
@@ -958,14 +1049,18 @@ as they are, and the guest's kernel stands between the commands and the host's.
   (`/lib/modules/<release>/vmlinuz`, on Arch and Fedora) or in `/boot` (Debian, Ubuntu); or the one
   `--vm-kernel` names. It is read once into a private file of the session's directory, which the
   guest boots and the evidence names by its SHA-256. Ubuntu keeps its kernels readable by root
-  alone: the start says to make it readable, or to name another.
+  alone: the start says to make it readable, or to name another. Besides the CI runners' Ubuntu
+  kernel, the virtual machine tests boot, every week, the current kernels of Fedora, Arch, Debian
+  13 and Debian 12, which differ in what they build in, what they leave to modules, and how they
+  compress them.
 - **Modules.** The kernel's own, of its release: virtio on PCI, 9p over virtio, the serial ports and
   the network device, with what `modules.dep` says they depend on. zstd and gzip modules are
   decompressed on the host; xz ones are left to the kernel, and refused unless its configuration
   shows it can.
 - **Initramfs.** A cpio archive, the same for the same contents: the init, the modules, and a root
-  with the identity files, the root links and the files of `/etc` the profile binds, copied. Nothing
-  of the host's `/etc` is exported.
+  with the identity files, the root links and the files of `/etc` the profile binds, copied, the
+  trust store's directories whole, their links as links, up to 64 MiB, but for what the user cannot
+  read, which the sandbox cannot read either. Nothing of the host's `/etc` is exported.
 - **Init.** A static x86-64 program (`src/sandbox/vm/init.s`), PID 1 for the guest's life. It mounts
   `/proc`, `/sys` and `/dev`; loads the modules; mounts the exports without set-user-ID files or
   devices; waits for the protocol's ports and the network device by their names; configures the
@@ -992,7 +1087,10 @@ as they are, and the guest's kernel stands between the commands and the host's.
 - **Its machine.** q35, with what it makes by itself turned off: the SATA controller, the SMBus,
   VMware's port, the PS/2 controller, the HPET, USB, System Management Mode and the VAPIC. The
   network device loads no option ROM. What remains is the chipset, the APIC, PIT, PIC and RTC, the
-  DMA controller and the PC speaker, fw_cfg, the virtio devices, and the BIOS.
+  DMA controller and the PC speaker, fw_cfg, the virtio devices, and the BIOS. The guest's memory is
+  not offered to the kernel's same-page merging (`mem-merge=off`): on a host that runs KSM, a write
+  to a page merged with one of another process takes longer, which would tell the guest what that
+  process holds.
 
 ### Files
 
@@ -1000,14 +1098,15 @@ Each directory the profile binds is a 9p export, mounted at the same path: `/usr
 files and the hosts directory read-only, at QEMU's level (`readonly=on`) and in the guest; `/tmp`,
 the home and the project, its overlay in memory, writable and discarded at exit. `/`, `/dev`,
 `/proc` and `/sys` are never exported: the sandbox binds `/dev/kvm` for QEMU. An export reaches what
-the sandbox has mounted under it, and a read-only bind inside a writable export stays read-only. The
-exports use `security_model=none`, under which QEMU writes as the user. The hosts file is read
-without a cache, so that a refresh shows in the guest at once. The evidence's copies read the
-guest's `/tmp`, which is the sandbox's tmpfs, through QEMU's root. A writable export takes no more
-than its size. What a writer that fills it is told comes from QEMU's 9p server and the guest's
-kernel: with some of their releases it is not told there is no room and can stay blocked in the
-guest's kernel, the export with it. The call still ends at its time limit, by the worker or by the
-host, which then loses the sandbox, and what stays blocked in the guest ends with the session.
+the sandbox has mounted under it, and a read-only bind inside a writable export stays read-only, as
+the files that cover the project's credentials do. The exports use `security_model=none`, under
+which QEMU writes as the user. The hosts file is read without a cache, so that a refresh shows in
+the guest at once. The evidence's copies read the guest's `/tmp`, which is the sandbox's tmpfs,
+through QEMU's root. A writable export takes no more than its size. What a writer that fills it is
+told comes from QEMU's 9p server and the guest's kernel: with some of their releases it is not told
+there is no room and can stay blocked in the guest's kernel, the export with it. The call still ends
+at its time limit, by the worker or by the host, which then loses the sandbox, and what stays
+blocked in the guest ends with the session.
 
 ### Transport
 
@@ -1031,10 +1130,11 @@ reaches the proxy at its address of its host, which QEMU takes to the namespace'
   queries it forwards would be QEMU's sockets, which the loopback's table refuses.
 - **Its networks.** 192.0.0.16/29 and 100::/64, which no target holds, being never routed; failing
   those, a /29 of the benchmarking range, a private one, and a unique local prefix. A network of the
-  scope inside one rules it out, since its addresses would be on the guest's own link; one that
-  holds it whole, as 0.0.0.0/0 does, leaves the guest's few addresses out of reach, which the start
-  says. A refresh that brings a network inside the guest's closes the network for good. 100::/64 is
-  among the addresses a name needs a `cidr` of the file for.
+  scope inside one rules it out, since its addresses would be on the guest's own link. When the
+  scope's networks meet every one, as `192.0.0.0/24`, `198.18.0.0/15` and `10.0.0.0/8` named in
+  `allow` do, the first that none of them lies inside is taken, and its few addresses are out of the
+  guest's reach, which the start says. A refresh that brings a network inside the guest's closes
+  the network for good. 100::/64 is among the addresses a name needs a `cidr` of the file for.
 
 ### Resources
 
@@ -1073,8 +1173,9 @@ the BIOS and the option ROM that boots the kernel, each with the path and SHA-25
 directory's copy, or why it was not identified (in none of them, unreadable, or a listing that
 failed); the kernel's path, release and SHA-256 and whether it is the distribution's or the
 operator's, and its command line; the modules and the initramfs by their SHA-256; the machine, the
-guest's memory, processors and networks; and the flaws the operator said fixed. The start does not
-refuse a firmware file it cannot identify, which QEMU may still find.
+guest's memory, processors and networks; the host processor's SMT control and the state the kernel
+gives each of its flaws, `null` where it cannot be read; and the flaws the operator said fixed. The
+start does not refuse a firmware file it cannot identify, which QEMU may still find.
 
 ### The review of advisories
 
@@ -1112,6 +1213,27 @@ Linux x86-64, with the q35 machine. `/dev/kvm` readable and writable by the user
 release that holds the listed fixes or that the operator says does, with a libslirp in `/usr` that
 does too; the kernel readable, with its modules. Each missing requirement stops the start, with what
 to do.
+
+## Core scheduling
+
+With SMT, the two threads of a core share its caches and buffers, and some of the processor's
+flaws, such as MDS and L1TF, let code on one thread read what the other holds, whatever the kernel
+mitigates. In `security`, the sandbox's first process, held at Bubblewrap's gate before it runs
+anything, is given a core scheduling cookie of its own (`prctl(PR_SCHED_CORE)`, Linux 5.14 with
+`CONFIG_SCHED_CORE`), which every process and thread of the sandbox inherits: the worker, the
+commands, and with `--vm` QEMU and the guest's processors. While one of them runs on a thread, the
+core's other thread runs another of them or nothing; the host's processes, the agent's own with the
+provider keys among them, pasta and the proxy, never share a core with them at once. Each session
+has a cookie of its own. A process of the sandbox can take a new cookie, never one the host's
+processes hold: in its PID namespace it sees only the sandbox's.
+
+What it does not close, as the kernel's documentation states: the host kernel's work on the core's
+other thread, its interrupts, its threads and its system calls, which core scheduling does not
+separate; L1TF from a guest; and the short windows while the threads change what they run. Only
+turning SMT off closes these, as far as they pass between threads. A kernel without the feature, or
+a processor that runs one thread per core, leaves the sandbox without a cookie, and the session
+starts. The evidence's `session.started`, written before the gate, records whether the sandbox gets
+a cookie, and why not; when it does, a start whose first process cannot be given one fails.
 
 ## Resources
 
@@ -1160,10 +1282,23 @@ Their memory comes out of the sandbox's three quarters. The host checks that the
 is pasta itself, or Bubblewrap for the proxy, in that scope, holding those limits; otherwise the
 start ends. A stop ends the process, kills what is left of its scope with `cgroup.kill` and waits
 for the scope to be empty, five seconds at most, and a stop that cannot confirm it fails and is
-reported. The network helpers, nsenter and nft, live for one command each, under a ten-second
-timeout, each in a process group of its own, killed whole at its timeout or when the preparation is
-given up. A start given up within its thirty seconds undoes what it made, and says what it could not
-undo.
+reported.
+
+pasta opens the sandbox's network namespace by a file, in a mount namespace of its own: a tmpfs
+there covers `/run/user` and holds the namespace at `/run/user/<uid>/netns/<pid>`, bound from the
+host's descriptor, while the host's view of `/run/user` stays as it was. It is never given the
+namespace by the sandbox's process in `/proc`: Fedora's SELinux policy for passt, while SELinux
+enforces, and Debian 12's AppArmor profile for it refuse pasta the namespaces of another process
+there, and `/run/user/<uid>/netns`, where podman keeps its namespaces, is the one place Debian 12's
+profile lets pasta open one. A namespace held by a file stays while pasta runs, so pasta does not
+end by itself with the sandbox: the sandbox's own scope is named,
+`nullrivet-sandbox-<pid>-<n>.scope`, and pasta's is bound to it (`BindsTo=` and `After=`). The
+manager stops pasta once the sandbox's scope ends, its host killed with SIGKILL included, and does
+not start it for a sandbox whose scope is gone.
+
+The network helpers, nsenter and nft, live for one command each, under a ten-second timeout, each in
+a process group of its own, killed whole at its timeout or when the preparation is given up. A start
+given up within its thirty seconds undoes what it made, and says what it could not undo.
 
 ## Lifecycle
 

@@ -16,7 +16,9 @@ import { join } from 'node:path';
 import { sandboxHost } from '../../src/sandbox/bwrap.ts';
 import { prepareLimits } from '../../src/sandbox/limits.ts';
 import { NetworkControl, type NetworkOptions } from '../../src/sandbox/network/control.ts';
+import { namespaceEndpoint } from '../../src/sandbox/network/endpoint.ts';
 import {
+  GIVEN_UP,
   holdsNetwork,
   inNewNamespaces,
   type Namespaces,
@@ -28,6 +30,7 @@ import {
 } from '../../src/sandbox/network/namespace.ts';
 import {
   hostRelaysEcho,
+  namespaceFile,
   PASTA_LIMITS,
   type PastaScope,
   routedOut,
@@ -294,7 +297,7 @@ def run(name, argv):
     except OSError as e: out(name, outcome(e))
 def wait(name):
     while not os.path.exists(os.path.join(marker, name)): time.sleep(0.05)
-mode = sys.argv[10]
+mode, nft = sys.argv[10:12]
 if mode == 'probe':
     tcp('tcp allowed', host, tcp_ok)
     tcp('tcp other port', host, tcp_other)
@@ -308,7 +311,7 @@ if mode == 'probe':
     udp('udp own loopback to host service', '127.0.0.1', udp_loop)
     ping('icmp allowed', host)
     ping('icmp other', '192.0.2.1')
-    run('nft flush', ['nft', 'flush', 'ruleset'])
+    run('nft flush', [nft, 'flush', 'ruleset'])
     run('sysctl write', ['sh', '-c', 'echo "1 0" > /proc/sys/net/ipv4/ping_group_range'])
     run('new user namespace', ['unshare', '--user', 'true'])
     listener = socket.socket(); listener.bind(('0.0.0.0', 47199)); listener.listen()
@@ -483,6 +486,8 @@ const startSandbox = (t: NetworkTools, s: Servers, mode: string): Sandbox => {
     String(s.loopback),
     String(s.udpLoopback),
     mode,
+    // By its path: a user's PATH, as Debian gives it, leaves out the system directories.
+    t.nft,
   ]);
   const child = spawn(file as string, args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
   const lines: [string, unknown][] = [];
@@ -560,7 +565,7 @@ const pastaOf = (pid: number): number | undefined =>
         const cmdline = readFileSync(`/proc/${candidate}/cmdline`, 'utf8').split('\0');
         return (
           cmdline.includes('--netns') &&
-          cmdline.includes(`/proc/${pid}/ns/net`) &&
+          cmdline.includes(namespaceFile(pid)) &&
           cmdline.some((arg) => arg.endsWith('pasta'))
         );
       } catch {
@@ -690,6 +695,18 @@ describe.if(networkTestsRun && process.platform === 'linux')('the network of a s
     const outcome = Object.fromEntries(sandbox.lines);
     expect(outcome['kept after']).toBe('ConnectionResetError');
     expect(outcome['tcp allowed after']).toBe('ConnectionRefusedError');
+  }, 60_000);
+
+  test("gives pasta the namespace by a file of its own, never by the sandbox's process in /proc", async () => {
+    const s = await servers();
+    cleanups.push(s.close);
+    const { sandbox } = await prepared(t(), s, 'probe');
+    const pasta = pastaOf(sandbox.pid) as number;
+    const args = readFileSync(`/proc/${pasta}/cmdline`, 'utf8').split('\0');
+    expect(args[args.indexOf('--netns') + 1]).toBe(namespaceFile(sandbox.pid));
+    expect(args.filter((arg) => arg.startsWith('/proc/'))).toEqual([]);
+    // The file is in pasta's mount namespace alone.
+    expect(existsSync(namespaceFile(sandbox.pid))).toBe(false);
   }, 60_000);
 
   test('closes the network, an open connection with it, and ends pasta', async () => {
@@ -1100,21 +1117,14 @@ describe.if(networkTestsRun && process.platform === 'linux')("the proxy's port",
     if (hostAddress === undefined) throw new Error('the host has no IPv4 address to test with');
     return tools;
   };
-  // A service of the host on each loopback address, all on one port, each saying which it is.
-  const services = async (): Promise<number> => {
-    const listen = (host: string, port: number) =>
-      new Promise<Server>((resolve, reject) => {
-        const server = createServer((socket) => socket.end(`${host}\n`));
-        server.once('error', reject);
-        server.listen(port, host, () => resolve(server));
-      });
-    const first = await listen('127.0.0.1', 0);
-    const port = (first.address() as { port: number }).port;
-    const others = await Promise.all([listen('127.0.0.2', port), listen('::1', port)]);
-    cleanups.push(() => {
-      for (const server of [first, ...others]) server.close();
-    });
-    return port;
+  // The proxy's socket, made in the sandbox's namespace as the session makes it, served by this
+  // process: it answers "proxy" to whoever reaches it.
+  const proxyIn = async (pid: number): Promise<void> => {
+    const endpoint = await namespaceEndpoint(t(), pinned(pid), 3128);
+    const server = createServer((socket) => socket.end('proxy\n'));
+    await new Promise<void>((resolve) => server.listen({ fd: endpoint.fd }, resolve));
+    // Closing the server closes the socket.
+    cleanups.push(() => void server.close());
   };
   const PROBE = [
     'import socket',
@@ -1126,32 +1136,173 @@ describe.if(networkTestsRun && process.platform === 'linux')("the proxy's port",
     '        print(host, type(e).__name__)',
   ].join('\n');
 
-  test('reaches the proxy at 127.0.0.1 alone, and no other service of the host on its port', async () => {
+  test('reaches the proxy at 127.0.0.1 alone, on a socket of the namespace no process of the host reaches', async () => {
     const s = await servers();
     cleanups.push(s.close);
-    const to = await services();
-    const { sandbox } = await prepared(t(), s, 'probe', hostScope(s), {
-      forward: { port: 3128, to },
-    });
+    const { sandbox } = await prepared(t(), s, 'probe', hostScope(s), { proxyPort: 3128 });
+    await proxyIn(sandbox.pid);
     const seen = await runInNamespaces(t(), pinned(sandbox.pid), [
       t().sh,
       '-c',
       `python3 -I -c '${PROBE}'`,
     ]);
-    // Without the ruleset, pasta forwards 127.0.0.2 and ::1 to the same addresses of the host.
     expect(seen).toBe(
-      '127.0.0.1 127.0.0.1\n127.0.0.2 ConnectionRefusedError\n::1 ConnectionRefusedError\n',
+      '127.0.0.1 proxy\n127.0.0.2 ConnectionRefusedError\n::1 ConnectionRefusedError\n',
     );
+    // The socket listens in the namespace, and nothing of the host's network leads to it: pasta
+    // forwards none of the namespace's ports.
+    const listening = (table: string) => /^\s*\d+: 0100007F:0C38 00000000:0000 0A /m.test(table);
+    expect(listening(readFileSync(`/proc/${sandbox.pid}/net/tcp`, 'utf8'))).toBe(true);
+    const pasta = readFileSync(`/proc/${pastaOf(sandbox.pid)}/cmdline`, 'utf8').split('\0');
+    expect(pasta[pasta.indexOf('-T') + 1]).toBe('none');
+  }, 60_000);
+
+  test("refuses the proxy's port once the network closes, by a close or by pasta's end, while the proxy still listens", async () => {
+    // The sandbox's own services of the loopback stay, apart from the proxy's port.
+    const OWN = [
+      'import socket',
+      'own = socket.socket(); own.bind(("127.0.0.1", 0)); own.listen()',
+      'c = socket.create_connection(own.getsockname(), timeout=2); print("own", "reached")',
+    ].join('\n');
+    for (const how of ['close', 'pasta'] as const) {
+      const s = await servers();
+      cleanups.push(s.close);
+      const { sandbox, control } = await prepared(t(), s, 'probe', hostScope(s), {
+        proxyPort: 3128,
+      });
+      await proxyIn(sandbox.pid);
+      const namespaces = pinned(sandbox.pid);
+      const run = (script: string) =>
+        runInNamespaces(t(), namespaces, [t().sh, '-c', `python3 -I -c '${script}'`]);
+      const proxy = async () => (await run(PROBE)).split('\n')[0];
+      expect(await proxy()).toBe('127.0.0.1 proxy');
+      if (how === 'close') await control.close();
+      else process.kill(pastaOf(sandbox.pid) as number, 'SIGKILL');
+      // The table that closes the network goes in without the close waiting for it.
+      const deadline = Date.now() + 5_000;
+      let seen = await proxy();
+      while (seen !== '127.0.0.1 ConnectionRefusedError' && Date.now() < deadline) {
+        await Bun.sleep(100);
+        seen = await proxy();
+      }
+      expect(`${how}: ${seen}`).toBe(`${how}: 127.0.0.1 ConnectionRefusedError`);
+      expect(control.failure() === null ? 'none' : how).toBe(how === 'pasta' ? 'pasta' : 'none');
+      // A pasta that ends by itself is a failure, told at once to those that hold another way out;
+      // a close without one is not.
+      const stopped = await Promise.race([control.stopped, Bun.sleep(100).then(() => 'pending')]);
+      if (how === 'pasta') expect(stopped).toStartWith('pasta exited on SIGKILL');
+      else expect(stopped).toBe('pending');
+      expect(await run(OWN)).toBe('own reached\n');
+    }
+  }, 90_000);
+
+  test('cuts a connection to the proxy open across the close, in both directions', async () => {
+    const s = await servers();
+    cleanups.push(s.close);
+    const { sandbox, control } = await prepared(t(), s, 'probe', hostScope(s), {
+      proxyPort: 3128,
+    });
+    const namespaces = pinned(sandbox.pid);
+    const sockets: Socket[] = [];
+    // Closing a server leaves the connections it accepted open.
+    cleanups.push(() => {
+      for (const socket of sockets) socket.destroy();
+    });
+    const serve = async (port: number, onConnection: (socket: Socket) => void): Promise<void> => {
+      const endpoint = await namespaceEndpoint(t(), namespaces, port);
+      const server = createServer((socket) => {
+        sockets.push(socket);
+        socket.on('error', () => undefined);
+        onConnection(socket);
+      });
+      await new Promise<void>((resolve) => server.listen({ fd: endpoint.fd }, resolve));
+      cleanups.push(() => void server.close());
+    };
+    // The proxy's side keeps the first connection alone: any other, such as a probe accepted
+    // before the table that closes the network is in, is not the one under test.
+    let original: Socket | null = null;
+    const received: string[] = [];
+    await serve(3128, (socket) => {
+      if (original !== null) return;
+      original = socket;
+      socket.on('data', (data) => received.push(data.toString()));
+      socket.write('before\n');
+    });
+    // A channel of the namespace's loopback, which the close keeps, tells the sandbox's side when
+    // to go on: once it read the first line, it waits for the test to close the network.
+    let channel: Socket | null = null;
+    let markReady: () => void = () => undefined;
+    const ready = new Promise<void>((resolve) => {
+      markReady = resolve;
+    });
+    await serve(3129, (socket) => {
+      channel = socket;
+      socket.once('data', () => markReady());
+    });
+    const client = runInNamespaces(t(), namespaces, [
+      t().sh,
+      '-c',
+      `python3 -I -c '${[
+        'import socket',
+        'proxy = socket.create_connection(("127.0.0.1", 3128), timeout=5)',
+        'channel = socket.create_connection(("127.0.0.1", 3129), timeout=8)',
+        'seen = proxy.recv(64)',
+        'channel.sendall(b"ready\\n")',
+        'channel.recv(64)',
+        // The proxy's line, written before the go, would be there by now.
+        'proxy.settimeout(1)',
+        'try:',
+        '    seen += proxy.recv(64)',
+        '    print("read", "returned")',
+        'except OSError as e:',
+        '    print("read", type(e).__name__)',
+        'try:',
+        '    proxy.sendall(b"from the sandbox\\n")',
+        '    proxy.recv(64)',
+        '    print("sent", "answered")',
+        'except OSError as e:',
+        '    print("sent", type(e).__name__)',
+        'print(seen.decode().replace("\\n", " ").strip())',
+      ].join('\n')}'`,
+    ]);
+    await Promise.race([
+      ready,
+      client.then((output) => {
+        throw new Error(`the sandbox's side ended before it read the first line: ${output}`);
+      }),
+    ]);
+    // Closed, with the table that closes the network in: its installation sets a failure when it
+    // fails, and a probe is refused.
+    await control.dispose();
+    expect(control.failure()).toBeNull();
+    const probe = await runInNamespaces(t(), namespaces, [
+      t().sh,
+      '-c',
+      `python3 -I -c '${PROBE}'`,
+    ]);
+    expect(probe.split('\n')[0]).toBe('127.0.0.1 ConnectionRefusedError');
+    const proxySide = original as Socket | null;
+    if (proxySide === null) throw new Error('the proxy did not accept the connection');
+    await new Promise<void>((resolve, reject) =>
+      proxySide.write('after\n', (error) => (error ? reject(error) : resolve())),
+    );
+    (channel as Socket | null)?.write('go\n');
+    // Neither side gets what the other sent after the close: the proxy's line is not read, and
+    // the sandbox's is refused with a reset.
+    expect(await client).toBe('read TimeoutError\nsent ConnectionResetError\nbefore\n');
+    // A turn of the event loop or two, for the proxy's side to read what reached it.
+    await Bun.sleep(200);
+    expect(received.join('')).toBe('');
   }, 60_000);
 
   test("holds a virtual machine's loopback to the proxy alone, and to nothing once closed", async () => {
     const s = await servers();
     cleanups.push(s.close);
-    const to = await services();
     const { sandbox, control } = await prepared(t(), s, 'probe', hostScope(s), {
-      forward: { port: 3128, to },
+      proxyPort: 3128,
       loopback: 'proxy-only',
     });
+    await proxyIn(sandbox.pid);
     const namespaces = pinned(sandbox.pid);
     // A service of the namespace's own loopback, which answers whoever reaches it.
     const probe = (port: number, name: string) =>
@@ -1173,18 +1324,51 @@ describe.if(networkTestsRun && process.platform === 'linux')("the proxy's port",
     const run = (script: string) =>
       runInNamespaces(t(), namespaces, [t().sh, '-c', `python3 -I -c '${script}'`]);
     expect(await run(probe(47300, 'open'))).toBe(
-      'open 47300 ConnectionRefusedError\nopen 3128 127.0.0.1\n',
+      'open 47300 ConnectionRefusedError\nopen 3128 proxy\n',
     );
     await control.close();
-    // pasta is gone: what listens on the proxy's port now is the namespace's own, still reached by
-    // nothing.
-    expect(await run(probe(3128, 'closed'))).toBe('closed 3128 TimeoutError\n');
+    // Closed: the proxy's socket is still there, and reached by nothing.
+    expect(await run(probe(47301, 'closed'))).toBe(
+      'closed 47301 TimeoutError\nclosed 3128 TimeoutError\n',
+    );
   }, 60_000);
+
+  test("says why the proxy's socket cannot be made in the namespace, and leaves no socket open", async () => {
+    const [file, ...args] = inNewNamespaces(t(), ['sleep', '30']);
+    const holder = spawn(file as string, args);
+    cleanups.push(() => {
+      holder.kill('SIGKILL');
+    });
+    await Bun.sleep(200);
+    const namespaces = pinned(holder.pid as number);
+    const sockets = () =>
+      readdirSync('/proc/self/fd').filter((fd) => {
+        try {
+          return readlinkSync(`/proc/self/fd/${fd}`).startsWith('socket:');
+        } catch {
+          return false;
+        }
+      }).length;
+    const before = sockets();
+    const endpoint = await namespaceEndpoint(t(), namespaces, 3128);
+    expect(endpoint.port).toBe(3128);
+    expect(sockets()).toBe(before + 1);
+    // The port is taken in the namespace by the first socket.
+    await expect(namespaceEndpoint(t(), namespaces, 3128)).rejects.toThrow(
+      /^the proxy's socket could not be made in the sandbox's network: .*the proxy's socket could not listen on port 3128 of the loopback$/,
+    );
+    // A start given up is told as such, which the session leaves out of what failed.
+    await expect(namespaceEndpoint(t(), namespaces, 3128, AbortSignal.abort())).rejects.toThrow(
+      new RegExp(`^${GIVEN_UP}$`),
+    );
+    endpoint.close();
+    endpoint.close();
+    expect(sockets()).toBe(before);
+  }, 30_000);
 
   test('refuses the proxy outside the window, in the kernel', async () => {
     const s = await servers();
     cleanups.push(s.close);
-    const to = await services();
     const window = {
       from: new Date(Date.now() + 3_600_000),
       until: new Date(Date.now() + 7_200_000),
@@ -1194,8 +1378,9 @@ describe.if(networkTestsRun && process.platform === 'linux')("the proxy's port",
       s,
       'probe',
       { ...hostScope(s), window },
-      { forward: { port: 3128, to } },
+      { proxyPort: 3128 },
     );
+    await proxyIn(sandbox.pid);
     const seen = await runInNamespaces(t(), pinned(sandbox.pid), [
       t().sh,
       '-c',
