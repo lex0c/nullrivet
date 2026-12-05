@@ -70,8 +70,15 @@ describe("the host's processor", () => {
           meltdown: 'Mitigation: PTI',
         },
       });
-      expect(processorWarning(processor)).toBe(
-        "the host's processor runs two threads per core, and its kernel reports l1tf, mds open between them: the guest's code may read what another process holds on the same core; turning SMT off closes them, by the kernel's nosmt option or by writing off to /sys/devices/system/cpu/smt/control",
+      // With core scheduling, what stays open is the host kernel's work on the core's other thread;
+      // without it, every process that runs there.
+      const turnOff =
+        "turning SMT off closes them, by the kernel's nosmt option or by writing off to /sys/devices/system/cpu/smt/control";
+      expect(processorWarning(processor, null)).toBe(
+        `the host's processor runs two threads per core, and its kernel reports l1tf, mds open between them: core scheduling keeps every other process off a core while the guest runs on it, but the host kernel's own work on the core's other thread, such as its interrupts, stays open to the guest's code; ${turnOff}`,
+      );
+      expect(processorWarning(processor, 'the kernel was built without core scheduling')).toBe(
+        `the host's processor runs two threads per core, and its kernel reports l1tf, mds open between them: the guest's code may read what another process holds on the same core, which core scheduling would prevent, but the kernel was built without core scheduling; ${turnOff}`,
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -93,10 +100,10 @@ describe("the host's processor", () => {
       expect(processor.smt).toBe('off');
       // Root reads a file whatever its mode.
       if (process.getuid?.() !== 0) expect(processor.vulnerabilities?.sealed).toBeNull();
-      expect(processorWarning(processor)).toBeNull();
+      expect(processorWarning(processor, null)).toBeNull();
       const none = hostProcessor(join(off, 'none'));
       expect(none).toEqual({ smt: null, vulnerabilities: null });
-      expect(processorWarning(none)).toBeNull();
+      expect(processorWarning(none, 'core scheduling is a feature of Linux')).toBeNull();
     } finally {
       rmSync(off, { recursive: true, force: true });
     }

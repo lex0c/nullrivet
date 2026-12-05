@@ -27,6 +27,7 @@ import {
   type SandboxHost,
   securityLaunch,
 } from './bwrap.ts';
+import { coreSchedulingProblem, separateCores } from './core-scheduling.ts';
 import {
   authorizedAmong,
   describeScope,
@@ -176,7 +177,7 @@ const GUEST_READY_TIMEOUT_MS = 30_000;
 // Checks that `pid` is the launcher that made the namespaces of the sandbox's process it reported:
 // its parent, in the same network namespace, in a user namespace of its own, the host's ones
 // excepted. Throws otherwise.
-export const verifyLauncher = (pid: number, status: string): void => {
+export const verifyLauncher = (pid: number, status: string): number => {
   let child: unknown;
   try {
     child = (JSON.parse(status) as Record<string, unknown>)['child-pid'];
@@ -202,6 +203,7 @@ export const verifyLauncher = (pid: number, status: string): void => {
     if (error instanceof Error && error.message.startsWith("the sandbox's namespaces")) throw error;
     wrong(errorMessage(error));
   }
+  return child;
 };
 
 const iso = (date: Date): string => date.toISOString();
@@ -428,6 +430,8 @@ export class SecuritySession implements EngagementWindow {
     if (guestFor !== null && 'error' in guestFor) {
       return { error: `the virtual machine cannot start: ${guestFor.error}` };
     }
+    // Null when the sandbox's processes get a core scheduling cookie of their own, or why not.
+    const cores = coreSchedulingProblem();
     const secrets = await projectSecrets(options.launch.root, engagement.reveal ?? []);
     if ('error' in secrets) return secrets;
     // pasta's memory, and the proxy's, come out of the sandbox's, whatever limits it: the
@@ -572,7 +576,7 @@ export class SecuritySession implements EngagementWindow {
           `the operator says ${release} holds the fix of ${id}, which its release does not show`,
         );
       }
-      const shared = processorWarning(guestFor.processor);
+      const shared = processorWarning(guestFor.processor, cores);
       if (shared !== null) guestWarnings.push(shared);
       for (const network of made.shadowed) {
         guestWarnings.push(
@@ -623,13 +627,16 @@ export class SecuritySession implements EngagementWindow {
     let pid = 0;
     const prepare = (launched: Launched): Promise<void> => {
       preparing = (async () => {
-        verifyLauncher(launched.pid, launched.status);
+        const child = verifyLauncher(launched.pid, launched.status);
         pid = launched.pid;
+        // Everything the sandbox runs descends from its first process, held at the gate until
+        // released: given a cookie now, no command, and no thread of QEMU's, shares a core with
+        // the host's processes while it runs.
+        if (cores === null) separateCores(child);
         if (evidence !== null) {
-          const child = (JSON.parse(launched.status) as Record<string, number>)['child-pid'];
-          const started = typeof child === 'number' ? processStart(child) : null;
+          const started = processStart(child);
           if (started === null) throw new Error("the sandbox's first process cannot be found");
-          root.process = { pid: child as number, start: started };
+          root.process = { pid: child, start: started };
         }
         // The network's control owns the namespaces once it is prepared; until then, a failure
         // releases them here.
@@ -700,6 +707,7 @@ export class SecuritySession implements EngagementWindow {
         proxied: resolved.value.proxied,
         // What the tools do not see of the project; the engagement's copy holds what it revealed.
         project: { hidden: secrets.hidden, covered: secrets.covered },
+        coreScheduling: cores === null ? { applied: true } : { applied: false, reason: cores },
         ...(guest === null ? {} : { vm: guest.record }),
         warnings,
       });

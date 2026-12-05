@@ -26,6 +26,7 @@ import {
   sandboxHost,
   sandboxProject,
 } from '../../src/sandbox/bwrap.ts';
+import { coreCookie, coreSchedulingProblem } from '../../src/sandbox/core-scheduling.ts';
 import { sha256 } from '../../src/sandbox/evidence.ts';
 import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
 import {
@@ -248,6 +249,39 @@ describe.if(linux && runs)('a sandbox of the security profile', () => {
     if (hostAddress === undefined) throw new Error('the host has no IPv4 address to test with');
     return hostAddress;
   };
+
+  test.if(coreSchedulingProblem() === null)(
+    "keeps its processes off the cores where the host's run, each session apart from the others",
+    async () => {
+      const first = await start({ scope: { allow: [] } });
+      const second = await start({ scope: { allow: [] } });
+      const table = processTable();
+      const cookie = (session: SecuritySession, part: Part) =>
+        coreCookie(partOf(part, session.pid, table) as number);
+      const ours = cookie(first.session, 'worker');
+      expect(ours).not.toBe(0n);
+      expect(cookie(first.session, 'init')).toBe(ours);
+      expect(cookie(second.session, 'worker')).not.toBe(ours);
+      expect(cookie(second.session, 'worker')).not.toBe(0n);
+      // The host's processes hold none: this one, the launcher that waits outside, and pasta.
+      expect(coreCookie(0)).toBe(0n);
+      expect(cookie(first.session, 'bwrap')).toBe(0n);
+      expect(cookie(first.session, 'pasta')).toBe(0n);
+      // A command started after the gate inherits it, and cannot take another that the host's
+      // processes hold: those of the sandbox are all it sees.
+      const read = [
+        'import ctypes',
+        'libc = ctypes.CDLL(None, use_errno=True)',
+        'cookie = ctypes.c_ulonglong(0)',
+        'ok = libc.prctl(62, 0, 0, 0, ctypes.byref(cookie)) == 0',
+        'print(cookie.value if ok else "refused")',
+      ].join('\n');
+      const seen = await first.run('bash', { command: `python3 -I -c '${read}'` });
+      expect(seen.split('\n')[0]).toBe(String(ours));
+      await Promise.all([first.session.close(), second.session.close()]);
+    },
+    60_000,
+  );
 
   test('reaches its scope by address and by name, and nothing else', async () => {
     const [ok, other] = [await listening(), await listening()];
@@ -1267,9 +1301,11 @@ describe.if(linux && runs)('the evidence log of a security sandbox', () => {
           evidence: { dir },
         });
         await session.close();
+        const cores = coreSchedulingProblem();
         expect(entriesOf(dir).entries[0]).toMatchObject({
           type: 'session.started',
           project: { hidden: ['.env', 'keys/id_ed25519'], covered: ['sealed'] },
+          coreScheduling: cores === null ? { applied: true } : { applied: false, reason: cores },
         });
       });
     } finally {
@@ -1505,6 +1541,14 @@ describe.if(linux && runs && vmTestsRun)(
       // marks those that are with `mg`.
       const qemu = partOf('qemu', session.pid, processTable());
       expect(qemu).toBeNumber();
+      // QEMU's threads, the guest's processors among them, hold the sandbox's core scheduling
+      // cookie, given to its first process before QEMU started.
+      if (coreSchedulingProblem() === null) {
+        expect(coreCookie(qemu as number)).not.toBe(0n);
+        for (const thread of readdirSync(`/proc/${qemu}/task`)) {
+          expect(coreCookie(Number(thread))).toBe(coreCookie(qemu as number));
+        }
+      }
       const smaps = readFileSync(`/proc/${qemu}/smaps`, 'utf8');
       expect(smaps).toContain('VmFlags:');
       expect(smaps.split('\n').filter((line) => /^VmFlags:.* mg\b/.test(line))).toEqual([]);
@@ -1798,7 +1842,7 @@ describe.if(linux && runs && vmTestsRun)(
       });
       // Warned of on a host with SMT on whose kernel reports a flaw open between the threads of a
       // core, and not otherwise.
-      const shared = processorWarning(hostProcessor());
+      const shared = processorWarning(hostProcessor(), coreSchedulingProblem());
       expect(session.warnings.filter((warning) => warning.includes('threads per core'))).toEqual(
         shared === null ? [] : [shared],
       );

@@ -118,6 +118,13 @@ instead. Without the service manager, as over SSH without lingering, only the nu
 is limited, through `prlimit`, and without `prlimit` nothing is; the session says so. `security`
 does not start without the service manager's limits.
 
+In `security`, the sandbox's processes also get processor cores of their own while they run, where
+the kernel offers core scheduling (Linux 5.14 and later, on processors with SMT): none of your other
+processes, nullrivet's own with your provider keys among them, runs on the other thread of a core
+at the same time, which some processor flaws would let a command read. The kernel's own work on
+that thread is not covered; only turning SMT off covers it. The evidence log records whether the
+sandbox had them.
+
 ## Workspace changes
 
 In `workspace`, the agent works on an overlay of the project, kept in memory in `$XDG_RUNTIME_DIR`,

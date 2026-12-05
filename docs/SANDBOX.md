@@ -38,6 +38,7 @@ tool does so, and the operator sets them on the command line or in the session.
 | Credentials in the project | A target's page asks for the project's `.env` to be sent to a form in scope | In `security`, the files of credentials it recognizes are hidden, empty and read-only; a credential in a file of another name, or committed to git, stays visible, and so does the project whole in `inspect` and `workspace`, which have no network |
 | A worker driven to misbehave | A command makes the worker send forged or oversized messages, or leave a link to a host file where the host reads | The host validates every message and stops the sandbox on a violation; files the worker wrote are opened without following links |
 | Kernel escape | A sample exploits the kernel | The virtual machine (`--vm`), whose guest has a kernel of its own |
+| A flaw of the processor | A command or the guest reads, through a flaw shared by the threads of a core, what the agent holds | In `security`, a core scheduling cookie keeps the host's processes off a core while the sandbox's run on it; the host kernel's work on the other thread stays exposed, which only turning SMT off closes |
 
 Non-goals:
 
@@ -929,8 +930,9 @@ the engagement file the parser read, and the copies of outputs.
 - `session.started`: the version and profile; the engagement file's path and the SHA-256 of the
   bytes parsed; the resolved scope and the SHA-256 of its canonical form; the names with their
   addresses, those of the proxy, and the warnings; what of the project is hidden from the tools,
-  `project.hidden` for the files and `project.covered` for the directories, relative to it; with
-  `--vm`, the guest (see Virtual machine).
+  `project.hidden` for the files and `project.covered` for the directories, relative to it;
+  `coreScheduling`, whether the sandbox's processes have a core of their own while they run, and
+  why not (see Processor cores); with `--vm`, the guest (see Virtual machine).
   Written and synced before the worker exists, or the session does not start.
 - `tool.started`: written and synced before the call is dispatched, or it is not; a call the broker
   then refuses ends as `tool.refused` with the same id. It holds the call's `callId`, the provider's
@@ -1028,14 +1030,15 @@ as they are, and the guest's kernel stands between the commands and the host's.
   events of jobs, the paths of parts. The host treats them as untrusted, as it does the worker's.
   The evidence log keeps the host's records and copies intact; it does not attest that the guest
   reported the truth.
-- The guest's code runs on the host's processor. With SMT on, the two threads of a core share its
-  caches and buffers, and some of the processor's flaws, such as L1TF and MDS, stay open between
-  them whatever the kernel mitigates: code on one thread may read what the other holds. The kernel
-  marks each of them `SMT vulnerable` in `/sys/devices/system/cpu/vulnerabilities`; when any is,
-  the start warns, naming them. It does not refuse: turning SMT off takes root, with the kernel's
-  `nosmt` option or `off` written to `/sys/devices/system/cpu/smt/control`, and costs the host half
-  its threads. A flaw the kernel does not mark so, or one whose state on the host it cannot see, as
-  when the host is itself a virtual machine (`SMT Host state unknown`), is not warned of.
+- The guest's code runs on the host's processor, and core scheduling (see Processor cores) keeps
+  the host's processes off a core while the guest runs on it, not the host kernel's own work on the
+  core's other thread. The kernel marks the flaws open between the threads of a core
+  `SMT vulnerable` in `/sys/devices/system/cpu/vulnerabilities`; when any is, the start warns,
+  naming them, and says whether core scheduling applies. It does not refuse: turning SMT off takes
+  root, with the kernel's `nosmt` option or `off` written to `/sys/devices/system/cpu/smt/control`,
+  and costs the host half its threads. A flaw the kernel does not mark so, or one whose state on the
+  host it cannot see, as when the host is itself a virtual machine (`SMT Host state unknown`), is
+  not warned of.
 
 ### The guest
 
@@ -1204,6 +1207,27 @@ Linux x86-64, with the q35 machine. `/dev/kvm` readable and writable by the user
 release that holds the listed fixes or that the operator says does, with a libslirp in `/usr` that
 does too; the kernel readable, with its modules. Each missing requirement stops the start, with what
 to do.
+
+## Processor cores
+
+With SMT, the two threads of a core share its caches and buffers, and some of the processor's
+flaws, such as MDS and L1TF, let code on one thread read what the other holds, whatever the kernel
+mitigates. In `security`, the sandbox's first process, held at Bubblewrap's gate before it runs
+anything, is given a core scheduling cookie of its own (`prctl(PR_SCHED_CORE)`, Linux 5.14 with
+`CONFIG_SCHED_CORE`), which every process and thread of the sandbox inherits: the worker, the
+commands, and with `--vm` QEMU and the guest's processors. While one of them runs on a thread, the
+core's other thread runs another of them or nothing; the host's processes, the agent's own with the
+provider keys among them, pasta and the proxy, never share a core with them at once. Each session
+has a cookie of its own. A process of the sandbox can take a new cookie, never one the host's
+processes hold: in its PID namespace it sees only the sandbox's.
+
+What it does not close, as the kernel's documentation states: the host kernel's work on the core's
+other thread, its interrupts, its threads and its system calls, which core scheduling does not
+separate; L1TF from a guest; and the short windows while the threads change what they run. Only
+turning SMT off closes these. A kernel without the feature, or a processor that runs one thread per
+core, leaves the sandbox without a cookie, and the session starts. The evidence's `session.started`,
+written before the gate, records whether the sandbox gets a cookie, and why not; when it does, a
+start whose first process cannot be given one fails.
 
 ## Resources
 

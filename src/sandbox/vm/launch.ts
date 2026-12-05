@@ -144,11 +144,16 @@ const sharedCoreFlaws = (processor: HostProcessor): string[] =>
     .filter(([, state]) => state?.includes('SMT vulnerable') === true)
     .map(([name]) => name);
 
-// Not a refusal: turning SMT off takes root, and costs the host half its threads.
-export const processorWarning = (processor: HostProcessor): string | null => {
+// Not a refusal: turning SMT off takes root, and costs the host half its threads. `cores` is null
+// when the sandbox's processes have a core scheduling cookie of their own, or why they do not.
+export const processorWarning = (processor: HostProcessor, cores: string | null): string | null => {
   const flaws = sharedCoreFlaws(processor);
   if (flaws.length === 0) return null;
-  return `the host's processor runs two threads per core, and its kernel reports ${flaws.join(', ')} open between them: the guest's code may read what another process holds on the same core; turning SMT off closes them, by the kernel's nosmt option or by writing off to ${CPU_DIR}/smt/control`;
+  const exposed =
+    cores === null
+      ? "core scheduling keeps every other process off a core while the guest runs on it, but the host kernel's own work on the core's other thread, such as its interrupts, stays open to the guest's code"
+      : `the guest's code may read what another process holds on the same core, which core scheduling would prevent, but ${cores}`;
+  return `the host's processor runs two threads per core, and its kernel reports ${flaws.join(', ')} open between them: ${exposed}; turning SMT off closes them, by the kernel's nosmt option or by writing off to ${CPU_DIR}/smt/control`;
 };
 
 // A file's SHA-256, of one the start read whole.
