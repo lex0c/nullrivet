@@ -157,8 +157,11 @@ export const KERNEL_COMMAND_LINE =
 // controller with its keyboard and mouse, the HPET, USB, and the System Management Mode, whose
 // memory a flaw of the VAPIC let a guest write into. What is left: the chipset, the APIC, PIT, PIC
 // and RTC the kernel keeps time with, fw_cfg, which loads the kernel, and the virtio devices.
+// The guest's memory is not offered to the kernel's same-page merging (KSM): on a host that runs
+// it, a write to a page merged with one of another process takes longer, which tells the guest
+// what that process holds.
 export const MACHINE =
-  'q35,accel=kvm,vmport=off,smbus=off,sata=off,i8042=off,hpet=off,usb=off,smm=off';
+  'q35,accel=kvm,vmport=off,smbus=off,sata=off,i8042=off,hpet=off,usb=off,smm=off,mem-merge=off';
 
 export const qemuArgs = (options: QemuOptions): string[] => {
   if (!Number.isInteger(options.memoryMiB) || options.memoryMiB < 128) {

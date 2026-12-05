@@ -1052,7 +1052,10 @@ as they are, and the guest's kernel stands between the commands and the host's.
 - **Its machine.** q35, with what it makes by itself turned off: the SATA controller, the SMBus,
   VMware's port, the PS/2 controller, the HPET, USB, System Management Mode and the VAPIC. The
   network device loads no option ROM. What remains is the chipset, the APIC, PIT, PIC and RTC, the
-  DMA controller and the PC speaker, fw_cfg, the virtio devices, and the BIOS.
+  DMA controller and the PC speaker, fw_cfg, the virtio devices, and the BIOS. The guest's memory is
+  not offered to the kernel's same-page merging (`mem-merge=off`): on a host that runs KSM, a write
+  to a page merged with one of another process takes longer, which would tell the guest what that
+  process holds.
 
 ### Files
 

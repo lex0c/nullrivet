@@ -40,7 +40,8 @@ nullrivet --sandbox security --engagement engagement.json --vm
 - **Hardened by default:** no user namespaces, no module loading once its own are loaded, no access
   to the kernel's log, and never root: `--vm` refuses to run as uid or gid 0.
 - **A minimal machine,** with the devices QEMU would add on its own turned off: no USB, SATA, PS/2
-  or System Management Mode.
+  or System Management Mode. Its memory is never merged with identical pages of other processes,
+  which on a host that runs KSM would let the guest learn what they hold.
 
 ## Files and network
 

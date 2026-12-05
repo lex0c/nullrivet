@@ -1393,7 +1393,14 @@ describe.if(linux && runs && vmTestsRun)(
     const inVm = (engagement: unknown) => start(engagement, { vm: VM });
 
     test("runs the commands in a guest of the host's kernel, as the user, without what it does not need", async () => {
-      const { run } = await inVm({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } });
+      const { session, run } = await inVm({ scope: { allow: [{ cidr: '198.51.100.0/24' }] } });
+      // No area of QEMU's memory, the guest's included, is offered to same-page merging: smaps
+      // marks those that are with `mg`.
+      const qemu = partOf('qemu', session.pid, processTable());
+      expect(qemu).toBeNumber();
+      const smaps = readFileSync(`/proc/${qemu}/smaps`, 'utf8');
+      expect(smaps).toContain('VmFlags:');
+      expect(smaps.split('\n').filter((line) => /^VmFlags:.* mg\b/.test(line))).toEqual([]);
       const seen = await run('bash', {
         command:
           'id -u; uname -r; grep -cE "vmx|svm" /proc/cpuinfo; ls /proc/self/fd | tr "\\n" " "; echo; stat -c %a /; grep -E "^Cap(Prm|Eff|Bnd)" /proc/self/status | tr -s "\\t " " "',
