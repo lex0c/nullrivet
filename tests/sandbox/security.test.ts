@@ -1227,9 +1227,15 @@ describe.if(linux && runs)('the proxy of a security sandbox, as a process of its
       while (proxyUnits().length > 0 && Date.now() < deadline) await Bun.sleep(100);
       expect(`${how}: ${proxyUnits().length}`).toBe(`${how}: 0`);
       expect(notices.join('\n')).toContain("the sandbox's network stopped");
-      // Refused by that table, or, without it, by a port nothing listens on any more.
-      expect(await run('bash', { command: 'curl -sS -m 5 http://svc.test/ 2>&1; true' })).toMatch(
-        /Failed to connect to 127\.0\.0\.1(:| port )3128/,
+      // Refused by that table, or, without it, by a port nothing listens on any more. curl exits
+      // with 7 when it cannot connect; its message names the proxy's address and port, or, in
+      // later releases, the target and the proxy's address alone.
+      const refused = await run('bash', {
+        command: 'curl -sS -m 5 http://svc.test/ 2>&1; echo "curl exited with $?"',
+      });
+      expect(refused).toContain('curl exited with 7');
+      expect(refused).toMatch(
+        /Failed to connect to (127\.0\.0\.1(:| port )3128|svc\.test port 80 via 127\.0\.0\.1)/,
       );
       await session.close();
     }
