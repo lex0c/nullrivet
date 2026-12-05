@@ -1030,15 +1030,18 @@ as they are, and the guest's kernel stands between the commands and the host's.
   events of jobs, the paths of parts. The host treats them as untrusted, as it does the worker's.
   The evidence log keeps the host's records and copies intact; it does not attest that the guest
   reported the truth.
-- The guest's code runs on the host's processor, and core scheduling (see Processor cores) keeps
-  the host's processes off a core while the guest runs on it, not the host kernel's own work on the
-  core's other thread. The kernel marks the flaws open between the threads of a core
+- The guest's code runs on the host's processor, and core scheduling (see Processor cores) keeps the
+  host's processes off a core while the guest runs on it, not the host kernel's own work on the
+  core's other threads. The kernel marks the flaws open between the threads of a core
   `SMT vulnerable` in `/sys/devices/system/cpu/vulnerabilities`; when any is, the start warns,
   naming them, and says whether core scheduling applies. It does not refuse: turning SMT off takes
   root, with the kernel's `nosmt` option or `off` written to `/sys/devices/system/cpu/smt/control`,
-  and costs the host half its threads. A flaw the kernel does not mark so, or one whose state on the
-  host it cannot see, as when the host is itself a virtual machine (`SMT Host state unknown`), is
-  not warned of.
+  and costs the host every thread of a core but one. It closes what is open between the threads, not
+  the need for the kernel's other mitigations of the same flaws, such as its flush of the L1 data
+  cache on entering a guest. When the host is itself a virtual machine, its kernel sees virtual
+  processors, not the physical cores they run on, and marks such flaws `SMT Host state unknown`: the
+  start says that whether they are open between the threads of a physical core cannot be checked,
+  and that core scheduling separates the virtual processors only.
 
 ### The guest
 
@@ -1224,10 +1227,10 @@ processes hold: in its PID namespace it sees only the sandbox's.
 What it does not close, as the kernel's documentation states: the host kernel's work on the core's
 other thread, its interrupts, its threads and its system calls, which core scheduling does not
 separate; L1TF from a guest; and the short windows while the threads change what they run. Only
-turning SMT off closes these. A kernel without the feature, or a processor that runs one thread per
-core, leaves the sandbox without a cookie, and the session starts. The evidence's `session.started`,
-written before the gate, records whether the sandbox gets a cookie, and why not; when it does, a
-start whose first process cannot be given one fails.
+turning SMT off closes these, as far as they pass between threads. A kernel without the feature, or
+a processor that runs one thread per core, leaves the sandbox without a cookie, and the session
+starts. The evidence's `session.started`, written before the gate, records whether the sandbox gets
+a cookie, and why not; when it does, a start whose first process cannot be given one fails.
 
 ## Resources
 

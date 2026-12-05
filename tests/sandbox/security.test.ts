@@ -50,7 +50,7 @@ import {
   verifyLauncher,
 } from '../../src/sandbox/security.ts';
 import { ADVISORIES } from '../../src/sandbox/vm/advisories.ts';
-import { hostProcessor, processorWarning } from '../../src/sandbox/vm/launch.ts';
+import { hostProcessor, processorWarnings } from '../../src/sandbox/vm/launch.ts';
 import { type GuestNetwork, guestNetwork, MACHINE } from '../../src/sandbox/vm/qemu.ts';
 import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
@@ -1841,11 +1841,12 @@ describe.if(linux && runs && vmTestsRun)(
         network: { ipv4: '192.0.0.16/29', ipv6: '100::/64' },
       });
       // Warned of on a host with SMT on whose kernel reports a flaw open between the threads of a
-      // core, and not otherwise.
-      const shared = processorWarning(hostProcessor(), coreSchedulingProblem());
-      expect(session.warnings.filter((warning) => warning.includes('threads per core'))).toEqual(
-        shared === null ? [] : [shared],
+      // core, or one that cannot see the physical cores, and not otherwise.
+      const told = session.warnings.filter(
+        (warning) =>
+          warning.startsWith("the host's processor") || warning.startsWith('the kernel cannot see'),
       );
+      expect(told).toEqual(processorWarnings(hostProcessor(), coreSchedulingProblem()));
       const finished = entries.find((entry) => entry.type === 'tool.finished') as {
         outputs: Record<string, unknown>[];
       };

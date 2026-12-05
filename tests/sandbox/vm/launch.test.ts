@@ -17,7 +17,7 @@ import {
   guestResources,
   hostProcessor,
   linkedSlirp,
-  processorWarning,
+  processorWarnings,
 } from '../../../src/sandbox/vm/launch.ts';
 
 const MiB = 1024 * 1024;
@@ -70,18 +70,41 @@ describe("the host's processor", () => {
           meltdown: 'Mitigation: PTI',
         },
       });
-      // With core scheduling, what stays open is the host kernel's work on the core's other thread;
-      // without it, every process that runs there.
+      // With core scheduling, what stays open is the host kernel's work on the core's other
+      // threads; without it, every process that runs there.
+      const shared =
+        "the host's processor runs more than one thread per core, and its kernel reports l1tf, mds open between them";
       const turnOff =
-        "turning SMT off closes them, by the kernel's nosmt option or by writing off to /sys/devices/system/cpu/smt/control";
-      expect(processorWarning(processor, null)).toBe(
-        `the host's processor runs two threads per core, and its kernel reports l1tf, mds open between them: core scheduling keeps every other process off a core while the guest runs on it, but the host kernel's own work on the core's other thread, such as its interrupts, stays open to the guest's code; ${turnOff}`,
-      );
-      expect(processorWarning(processor, 'the kernel was built without core scheduling')).toBe(
-        `the host's processor runs two threads per core, and its kernel reports l1tf, mds open between them: the guest's code may read what another process holds on the same core, which core scheduling would prevent, but the kernel was built without core scheduling; ${turnOff}`,
-      );
+        "turning SMT off, by the kernel's nosmt option or by writing off to /sys/devices/system/cpu/smt/control, closes what is open between the threads, not the need for the kernel's other mitigations of these flaws";
+      expect(processorWarnings(processor, null)).toEqual([
+        `${shared}: core scheduling keeps every other process off a core while the guest runs on it, but the host kernel's own work on the core's other threads, such as its interrupts, stays open to the guest's code; ${turnOff}`,
+      ]);
+      expect(processorWarnings(processor, 'the kernel was built without core scheduling')).toEqual([
+        `${shared}: the guest's code may read what another process holds on the same core, which core scheduling would prevent, but the kernel was built without core scheduling; ${turnOff}`,
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("is warned of as unchecked where the kernel cannot see the physical cores, as a virtual machine's", () => {
+    const guest = sysfs({
+      'smt/control': 'notsupported\n',
+      'vulnerabilities/mds': 'Mitigation: Clear CPU buffers; SMT Host state unknown\n',
+      'vulnerabilities/mmio_stale_data': 'Mitigation: Clear CPU buffers; SMT Host state unknown\n',
+      'vulnerabilities/meltdown': 'Not affected\n',
+    });
+    try {
+      const unchecked =
+        'the kernel cannot see the processor of the host it runs on, as under another hypervisor: whether mds, mmio_stale_data are open between the threads of a physical core cannot be checked';
+      expect(processorWarnings(hostProcessor(guest), null)).toEqual([
+        `${unchecked}, and core scheduling separates the virtual processors, not the physical ones`,
+      ]);
+      expect(
+        processorWarnings(hostProcessor(guest), 'the processor runs one thread per core'),
+      ).toEqual([unchecked]);
+    } finally {
+      rmSync(guest, { recursive: true, force: true });
     }
   });
 
@@ -90,8 +113,6 @@ describe("the host's processor", () => {
       'smt/control': 'off\n',
       'vulnerabilities/mds': 'Mitigation: Clear CPU buffers; SMT disabled\n',
       'vulnerabilities/l1tf': 'Mitigation: PTE Inversion; VMX: cache flushes, SMT disabled\n',
-      // A host the kernel cannot see past, as when it is itself a virtual machine.
-      'vulnerabilities/mmio_stale_data': 'Mitigation: Clear CPU buffers; SMT Host state unknown\n',
       'vulnerabilities/sealed': 'Not affected\n',
     });
     try {
@@ -100,10 +121,10 @@ describe("the host's processor", () => {
       expect(processor.smt).toBe('off');
       // Root reads a file whatever its mode.
       if (process.getuid?.() !== 0) expect(processor.vulnerabilities?.sealed).toBeNull();
-      expect(processorWarning(processor, null)).toBeNull();
+      expect(processorWarnings(processor, null)).toEqual([]);
       const none = hostProcessor(join(off, 'none'));
       expect(none).toEqual({ smt: null, vulnerabilities: null });
-      expect(processorWarning(none, 'core scheduling is a feature of Linux')).toBeNull();
+      expect(processorWarnings(none, 'core scheduling is a feature of Linux')).toEqual([]);
     } finally {
       rmSync(off, { recursive: true, force: true });
     }
