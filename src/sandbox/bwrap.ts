@@ -18,6 +18,9 @@ type Env = Record<string, string | undefined>;
 const SANDBOX_PATH = '/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin';
 export const TMP_BYTES = 1024 * 1024 * 1024;
 export const HOME_BYTES = 256 * 1024 * 1024;
+// /dev is otherwise a tmpfs of the kernel's default size, half the memory, that commands can
+// write to: its shared memory gets a size of its own, and the rest of /dev is read-only.
+export const SHM_BYTES = 256 * 1024 * 1024;
 
 // The security profile's writes to the project, a quarter of the sandbox's memory limit, in whole
 // MiB: memory of that limit, which they would otherwise take past it, for the kernel to end the
@@ -532,6 +535,10 @@ const launch = (
     '--dev',
     '/dev',
     '--size',
+    String(SHM_BYTES),
+    '--tmpfs',
+    '/dev/shm',
+    '--size',
     String(TMP_BYTES),
     '--tmpfs',
     '/tmp',
@@ -555,6 +562,9 @@ const launch = (
       : ['--json-status-fd', String(gate.status), '--block-fd', String(gate.gate)]),
     '--chdir',
     options.cwd,
+    // Once the devices are bound in it: a read-only mount still lets a device be written to.
+    '--remount-ro',
+    '/dev',
     '--remount-ro',
     '/',
   ];

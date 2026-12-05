@@ -30,7 +30,8 @@ profiles are not available.
   `inspect`, an overlay in `workspace` and `security`.
 - **A private `/tmp` of 1 GiB and a home of 256 MiB**, both in memory.
 - **Generated files** for `/etc/passwd`, `/etc/group` and `/etc/hosts`, with only what the sandbox
-  needs, a new `/proc` and a minimal `/dev`. `/sys` is not there.
+  needs, a new `/proc` and a minimal, read-only `/dev`, whose shared memory, `/dev/shm`, holds
+  256 MiB. `/sys` is not there.
 - **Never:** the rest of your home directory, with `~/.ssh`, `~/.aws` and other credential
   directories, the Docker socket, the SSH agent, `/run`, and the saved output of other sessions.
 

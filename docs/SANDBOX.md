@@ -243,9 +243,11 @@ notes go out with the next prompt.
 - **Saved output** stays in the sandbox's own `/tmp`. The directory where the host saves subagent
   reports is bound read-only at its path; it is in the host's temporary directory, which may be on
   disk, and an end without the exit handler, such as SIGKILL, leaves it there.
-- A new `/proc`, with `/proc/keys` and `/proc/key-users` masked; a minimal `/dev`; a tmpfs `/tmp`
-  (1 GiB) and home (256 MiB); and the root remounted read-only last. `/sys` is not bound: the
-  host's would list the host's network interfaces.
+- A new `/proc`, with `/proc/keys` and `/proc/key-users` masked; a minimal `/dev`, read-only once
+  its devices are in place (a device on a read-only mount can still be written to), and a tmpfs
+  `/dev/shm` of 256 MiB, since Bubblewrap makes `/dev` a tmpfs of half the memory that commands
+  could fill; a tmpfs `/tmp` (1 GiB) and home (256 MiB); and the root remounted read-only last.
+  `/sys` is not bound: the host's would list the host's network interfaces.
 - **Never bound:** the host home, `~/.ssh`, `~/.aws` and other credential directories, the Docker
   socket, `SSH_AUTH_SOCK`, `/run`, and the saved output of other sessions.
 
