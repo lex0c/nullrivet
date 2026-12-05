@@ -118,6 +118,8 @@ interface Queued {
 
 class ChannelSender {
   readonly stats: ChannelStats = { sent: 0, failed: 0, dropped: 0, limited: 0, suppressed: 0 };
+  // The last notification it finished with was given up: none was delivered since.
+  failing = false;
   private readonly queue: Queued[] = [];
   // Per fingerprint, in the order of their last delivery, which is the order they expire in.
   private readonly holds = new Map<string, Hold>();
@@ -322,6 +324,8 @@ class ChannelSender {
     this.release(item);
     this.stats.failed += 1;
     const stopped = this.stopped.signal.aborted;
+    // One the stop kept from being sent says nothing of the channel.
+    if (!stopped) this.failing = true;
     this.deps.write({
       type: 'notification.failed',
       channel: this.channel.id,
@@ -353,6 +357,7 @@ class ChannelSender {
       );
       if (attempt.ok) {
         this.stats.sent += 1;
+        this.failing = false;
         this.delivered(item);
         return;
       }
@@ -474,6 +479,12 @@ export class Notifier {
       // An attempt that does not return on its signal does not hold the daemon's end.
       await Promise.race([idle, new Promise((resolve) => setTimeout(resolve, STOP_WAIT_MS))]);
     }
+  }
+
+  // The channels whose last notification was given up, with none delivered since: the daemon has
+  // no sign that they would deliver the next one.
+  failing(): string[] {
+    return [...this.senders].flatMap(([id, sender]) => (sender.failing ? [id] : []));
   }
 
   stats(): { channels: Record<string, ChannelStats> } {

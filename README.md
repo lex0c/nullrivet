@@ -27,7 +27,9 @@ Nullrivet investigates systems, analyzes code, executes commands, and automates 
 ## Installation
 
 Download the executable for your platform from the
-[latest release](https://github.com/lex0c/nullrivet/releases/latest):
+[latest release](https://github.com/lex0c/nullrivet/releases/latest), and check it against
+`SHA256SUMS`. The check finds a download that was corrupted or cut short; `SHA256SUMS` comes from
+the same release, and releases are not signed, so it does not show who published the release.
 
 | Platform | File |
 |---|---|
@@ -127,7 +129,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--context-window <n>` | Override the context window of the model chosen at start, in tokens. A model switched to with `/model` keeps its own. |
 | `--max-output <n>` | Override the output token limit of the model chosen at start. A model switched to with `/model` keeps its own. |
 | `--list-models` | List the models of the built-in catalog and exit. See [Models](#models). |
-| `--verify-evidence <file>` | Check an evidence log of `--sandbox security` and the copies beside it, print its final hash, and exit: 0 when complete, 4 when consistent but incomplete, 1 when corrupted. |
+| `--verify-evidence <file>` | Check an evidence log of `--sandbox security` and the copies beside it, print its final hash, and exit: 0 when complete, 4 when consistent but incomplete, 1 when corrupted or when a complete log's verdict cannot be written to stdout. |
 | `--expected-hash <sha256>` | With `--verify-evidence`: the final hash kept apart from the log, which the log's must be. |
 | `-h, --help` | Show help. |
 | `-v, --version` | Show the version. |
@@ -183,7 +185,7 @@ the Bun runtime reads when nullrivet starts:
 | Code | Meaning |
 |---|---|
 | `0` | The task finished. |
-| `1` | The task failed, or could not start (provider error, unrecoverable stream error, a sandbox or an MCP server that did not start). |
+| `1` | The task failed, or could not start (provider error, unrecoverable stream error, a sandbox or an MCP server that did not start, stdin that could not be read), or its output could not be written to stdout. |
 | `2` | Invalid usage or configuration (bad flag, unknown model, missing credentials). |
 | `3` | A limit was reached: step limit, time limit, token limit, output limit, or the conversation no longer fits the context window. |
 | `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied (a conflict with a change made on the host during the task, a refusal, or changes that could not be read); the project holds those reported as applied. |
@@ -356,7 +358,8 @@ time window, and an evidence directory. `dir` is relative to the file.
 
 Run a task against it, or open a session; `/scope refresh` resolves the names again, and the end of
 the session prints the evidence log's final hash. `--verify-evidence` checks a log afterwards,
-exit 0 when it is complete, 4 when consistent but incomplete, 1 when corrupted.
+exit 0 when it is complete, 4 when consistent but incomplete, 1 when corrupted, or when complete but
+the verdict cannot be written to stdout.
 
 ```sh
 nullrivet --sandbox security --engagement acme.json "scan the web server in scope"
@@ -414,10 +417,16 @@ socket, one NDJSON line each, and for rules that run at an interval. It routes t
 rules of the configuration, gathers them into batches, starts a `--unattended` task for each batch
 within a concurrency, a queue and an hourly budget of sessions and tokens, and writes a record of
 each session, with its findings, on stdout and to a file. It notifies webhooks, ntfy topics and
-Telegram chats of findings and failures, by routes of the configuration. `--check` validates the
-configuration, and `--test-notifications` sends a test message to each channel.
-[docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it. It runs
-on Linux only, where its tasks' sandboxes do. See [docs/DAEMON.md](docs/DAEMON.md).
+Telegram chats of findings and failures, by routes of the configuration, and with `heartbeat` it
+sends a beat to a check outside the host every minute, or at the interval it sets, and withholds
+it while an input it read closed, a channel failed or the budget holds sessions back. With
+`canaries`, each canary, an event a generator made through a collector's real path, renews a check
+of its own when it arrives in time, so that a collector that stops delivering, or delivers late,
+makes its check alert. `--check` validates the configuration, and `--test-notifications` sends a
+test message to each channel and a test beat to the check.
+[docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
+timer of the system's that tells a second check, every 5 minutes, that its unit is still active.
+It runs on Linux only, where its tasks' sandboxes do. See [docs/DAEMON.md](docs/DAEMON.md).
 
 ```sh
 journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", data: .MESSAGE}' | nullrivet --daemon daemon.json
@@ -508,6 +517,24 @@ Without `--json`, the answer is streamed to stdout and everything else (tool act
 errors) goes to stderr, so `nullrivet "..." > answer.md` captures only the answer. Both have
 terminal escape sequences, carriage returns and Unicode bidirectional controls removed.
 
+When stdout can no longer be written, because its reader closed it early as `head` does or the
+disk is full, the task stops as on an interrupt, its commands included, and nullrivet exits with
+code 1. A code that already tells something other than success, such as 3 for a limit or 5 for
+changes applied in part, is kept; so is 130 for `Ctrl+C`, which a terminal sends to the whole
+pipeline, its reader included. stderr carries only diagnostics: a stderr that cannot be written
+does not stop the task.
+
+The task does not slow down for a slow reader: output whose write to stdout has not completed is
+held in memory, at most the run's whole output, and nullrivet exits once every write has completed.
+A pipe completes a write once its buffer holds the bytes, not once its reader has read them.
+
+With `--sandbox workspace --apply`, the changes are applied only once every write to stdout has
+completed, and are discarded when stdout is lost by then. A reader that falls behind by more than
+the pipe's buffer delays the changes until it catches up; one that leaves after the buffer took the
+output does not stop them. With `--json` the summary of the changes is part of that output; without
+it the summary goes to stderr, which is not waited for. A stdout lost once the application has
+started does not undo it.
+
 With `--json`, stdout carries only NDJSON, one event per line, each with a `v` schema version:
 
 ```bash
@@ -529,7 +556,7 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `warning` | `message`; `code` on the notices that tell, as it happens, that the network of a `security` sandbox stopped (`network.stopped`), that its window ended (`window.ended`) or that its evidence log cannot be written (`evidence.failed`) |
 | `error` | `message`; `code` when the cause is known: `sandbox.lost` when the tool sandbox stopped during the task, and the causes of a task that did not start (below) |
 | `evidence` | The evidence log of a `security` sandbox: `state` `opened` with its `path`, once it is opened and before the sandbox runs anything; then `closed` with `path`, `entries`, `hash` (the final hash, as in the closing message) and `failure` when the log stopped early, also when the sandbox did not start. A process killed gives only `opened`. |
-| `changes:preview`, then `changes:discarded`, `changes:applied` or `changes:failed` | With `--sandbox workspace` and a task, when it ends: the changes, with line counts and no file content; then `reason` and `count` of discarded changes, the lists `applied` and `notApplied` and where the application `stopped`, or the `message` of a failure. See [docs/SANDBOX.md](docs/SANDBOX.md#the-workspace-changeset). |
+| `changes:preview`, then `changes:discarded`, `changes:applied` or `changes:failed` | With `--sandbox workspace` and a task, when it ends: the changes, with line counts and no file content; then `reason` and `count` of discarded changes (`not-requested` without `--apply`, `task-not-done` when the task did not end with `done`, `interrupted` or `output-lost` when the task ended with `done` under `--apply` and an interrupt or a stdout that could no longer be written came before the application), the lists `applied` and `notApplied` and where the application `stopped`, or the `message` of a failure. See [docs/SANDBOX.md](docs/SANDBOX.md#the-workspace-changeset). |
 | `agent:end` | `reason` (`done`, `aborted`, `error`, `budget`), `message`; `limit` when the reason is `budget`: `steps`, `time`, `tokens`, `output` or `context` |
 
 Configuration errors found before the task starts, such as an unknown model or missing
@@ -537,8 +564,8 @@ credentials, are reported as an `error` event as well, with a `code`: `usage` (n
 working directory that does not exist), `model` (no model, an unknown one, missing credentials),
 `session` (a session file that cannot be used), `sandbox.start` (a sandbox that could not start),
 `mcp.config` (an MCP file, or a tool definition other than the approved one), `mcp.start` (an MCP
-server that could not start) or `aborted`. Invalid options are reported on stderr, and with `--json` also as an `error` event
-with the code `usage`.
+server that could not start), `stdin` (piped input that could not be read) or `aborted`. Invalid
+options are reported on stderr, and with `--json` also as an `error` event with the code `usage`.
 
 ## Sessions
 

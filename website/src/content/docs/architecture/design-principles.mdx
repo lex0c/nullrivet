@@ -39,7 +39,9 @@ code are what bound it.
 ## Data is not instructions
 
 File contents, command output, piped input and what MCP servers return reach the model as data,
-in places that never carry the authority of the rules or of your requests. See
+in places that never carry the authority of the rules or of your requests. This makes an injection
+less likely to succeed; it does not stop one. What a successful injection can do is bounded by the
+execution mode and, when you ask for one, the sandbox. See
 [Threat model](/security/threat-model/#data-and-instructions).
 
 ## Not a sandbox by default

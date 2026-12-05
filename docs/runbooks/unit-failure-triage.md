@@ -77,7 +77,8 @@ postgresql.service
 
 ### Collector
 
-`/usr/local/libexec/unit-triage`, owned by root, mode 0755:
+`/usr/local/libexec/unit-triage`, owned by root, mode 0755; where `/usr/local/libexec` does not
+exist, create it first, with `sudo install -d /usr/local/libexec`:
 
 ```sh
 #!/bin/sh

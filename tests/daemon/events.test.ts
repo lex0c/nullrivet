@@ -36,6 +36,7 @@ describe('parseEnvelope', () => {
         severity: 'high',
         line: '{"source":"wazuh","key":"5710","severity":"high","data":{"ip":"10.0.0.7"}}',
       },
+      data: { ip: '10.0.0.7' },
     });
   });
 

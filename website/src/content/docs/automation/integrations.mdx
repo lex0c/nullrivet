@@ -1,0 +1,61 @@
+---
+title: Integrations
+description: The interfaces nullrivet offers to other programs, and the tools the runbooks connect to it through shims and scripts.
+---
+
+nullrivet connects to other systems in two ways:
+
+- **Native interfaces,** in the executable: a format, a protocol or a channel that any program can
+  use. They are tested and versioned with nullrivet.
+- **Shims, collectors and runbooks,** outside the executable: scripts and procedures in the
+  repository that read a tool's output and hand it to nullrivet, or run a tool for a task. You
+  install, adapt and maintain them, and they change with the tools they read.
+
+nullrivet has no plugin for any tool named on this page.
+
+## Native interfaces
+
+| Interface | What it connects | See |
+|---|---|---|
+| Model providers | Anthropic, OpenAI, Google Gemini, xAI, Ollama and OpenRouter, and a compatible server or gateway at another address | [Models and providers](/using/models-and-providers/) |
+| MCP servers | Tools of services you run or subscribe to, over stdio or HTTP, each definition approved by its hash | [MCP servers](/automation/mcp-servers/) |
+| Events of the daemon | NDJSON lines on stdin or on a Unix socket, with `source`, `key`, `severity` and `data`: any program that writes them is a source | [Daemon](/automation/daemon/#events) |
+| Notification channels | Webhooks signed with HMAC-SHA256, ntfy and Telegram | [Notifications](/automation/notifications/) |
+| Health checks | The daemon's heartbeat and canaries, posted to a check outside the host, such as an uptime service; units for systemd | [Daemon](/automation/daemon/#what-each-check-shows) |
+| Output for scripts | The NDJSON events of `--json`, and the exit codes | [Events and output](/automation/events/) |
+| Proxies | The HTTP proxy of your environment, for the providers, MCP servers and channels | [Proxies](/security/proxies/) |
+
+## Through shims and runbooks
+
+Each tool below reaches nullrivet through a script or a procedure of a runbook. nullrivet validates
+what it receives, as it does any input, but does not check that the script read the tool correctly.
+
+| Tool | How it reaches nullrivet | Runbook |
+|---|---|---|
+| Wazuh | A shim on the manager reads the alerts of level 7 and above and writes them to the daemon's socket. In continuous threat detection, it also sends the agents' disconnections and keeps an hourly history that the tasks search | [SIEM alert triage](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/siem-alert-triage.md), [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md) |
+| Tetragon, Suricata | Through Wazuh: its agent reads their events, and the same shim sends the alerts | [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md) |
+| Cloud audit logs | Google Cloud's through Pub/Sub and AWS CloudTrail through an S3 bucket, into Wazuh; for an investigation, the logs the operator exports with `gcloud` | [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md), [Cloud compromise investigation](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/cloud-compromise-investigation.md) |
+| systemd and its journal | Collectors on the host gather a failed unit's state, logins and `sudo`, changes to a baseline and the host's health, and write them to the daemon's socket | [Failed systemd unit](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/unit-failure-triage.md), [Monitoring a virtual machine](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/vm-monitoring.md), [Infrastructure troubleshooting](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/infrastructure-troubleshooting.md) |
+| Trivy | A script on a management VM runs it on each host's collected file system; the task reads its reports | [Known vulnerabilities](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/known-vulnerabilities.md) |
+| The Sleuth Kit | Installed on the workstation; the task runs it in the `inspect` sandbox on a disk image | [Compromised Linux host](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/compromised-linux-host.md) |
+| `gcloud`, `aws`, `kubectl` | The operator exports the settings and logs; the task reads the exports | [Linux host hardening](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/linux-host-hardening.md), [Cloud compromise investigation](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/cloud-compromise-investigation.md) |
+| Scanners, such as `nmap`, `ffuf` and `sqlmap` | Installed on the host; the task runs them in the `security` sandbox, within the engagement's scope | [Web application in a laboratory](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/web-lab-assessment.md) |
+| Ansible, cloud-init | They apply to the hosts the changes the agent wrote in a repository of the infrastructure | [Applying a runbook through the agent](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/README.md#applying-a-runbook-through-the-agent) |
+
+The [use cases](/use-cases/alert-triage/) describe these workflows for users; the runbooks hold the
+scripts, the configuration and the review commands in full.
+
+## Writing a shim
+
+A shim of your own writes the daemon's events: one JSON object per line. `source`, which a rule
+takes, and `data`, the material, are required; `key`, which names what repeats, and `severity`,
+when the tool gives one, are optional:
+
+```json
+{"source":"backup","data":"The nightly backup of db01 failed: no space left on device"}
+```
+
+`source`, `key` and `severity` are trusted for routing, deduplication and the severity floor, so
+the shim sets them from fields the tool controls, never from text an attacker could have written;
+`data` is given to the task as data. See [Events](/automation/daemon/#events) for the
+limits and [Canaries](/automation/daemon/#canaries) to check that the shim's path still delivers.

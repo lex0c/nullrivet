@@ -1,3 +1,5 @@
+import { closeSync, constants, mkdtempSync, openSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 // End-to-end tests run the real CLI as a separate process against a local stand-in for the
@@ -215,6 +217,47 @@ export const startCli = (
     return { code, stderr };
   })();
   return { child, events, waitFor, finished };
+};
+
+// Starts the CLI with its stdout on a FIFO whose reader reads nothing, as one that stopped
+// reading, until closeReader() closes it, as one that left. stderr is read while the CLI runs.
+// A CLI still running after `ms` is killed.
+export const startWithFifoOutput = (
+  args: readonly string[],
+  options: { env: Record<string, string>; cwd: string; ms?: number },
+) => {
+  const directory = mkdtempSync(join(tmpdir(), 'nullrivet-e2e-fifo-'));
+  const fifo = join(directory, 'out');
+  Bun.spawnSync(['mkfifo', fifo]);
+  let reader: number | null = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
+  const writer = openSync(fifo, constants.O_WRONLY);
+  const closeReader = (): void => {
+    if (reader === null) return;
+    closeSync(reader);
+    reader = null;
+  };
+  const child = Bun.spawn(cliCommand(args), {
+    env: options.env,
+    cwd: options.cwd,
+    stdin: 'ignore',
+    stdout: writer,
+    stderr: 'pipe',
+  });
+  closeSync(writer);
+  let stderr = '';
+  const reading = (async () => {
+    const decoder = new TextDecoder();
+    for await (const chunk of child.stderr) stderr += decoder.decode(chunk, { stream: true });
+  })();
+  const deadline = setTimeout(() => child.kill('SIGKILL'), options.ms ?? 15_000);
+  const finished = Promise.all([reading, child.exited])
+    .then(([, code]) => ({ stderr, code }))
+    .finally(() => {
+      clearTimeout(deadline);
+      closeReader();
+      rmSync(directory, { recursive: true, force: true });
+    });
+  return { child, closeReader, stderr: () => stderr, finished };
 };
 
 // Whether a process whose command line contains `marker` is still running.

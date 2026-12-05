@@ -62,7 +62,8 @@ and the notifications, is left out. The path, the model and the values are examp
 The working directory stays empty and lies outside any git repository: the sandbox shows it, or the
 whole repository around it, and the model reads what is there. `nullrivet --daemon <file> --check`
 validates the configuration and refuses a rule whose sandbox would show the configuration, the
-records or the socket. `--test-notifications` sends one message to each channel.
+records or the socket. `--test-notifications` sends one message to each channel, and a test beat
+to the [heartbeat](/automation/daemon/#heartbeat)'s check when the configuration has one.
 
 ## Severity
 
@@ -91,7 +92,7 @@ receives them all:
 | Wazuh agent, on each host | Files added, changed or deleted where access and startup are decided |
 | Tetragon, on each host | Programs started by the exposed services, from world-writable directories, or of a cloud provider's CLI; connections to the metadata service; writes to files that control access and startup; kernel modules |
 | Suricata, on collector VMs or on each host | Signatures of attacks and of known malicious infrastructure in the hosts' traffic |
-| The provider's audit log | Changes to identities and their keys, instance metadata, firewall rules, traffic mirroring and the audit log itself |
+| The provider's audit log | Changes to identities and their keys, instance metadata, firewall rules, network ACLs and routes, traffic mirroring and the audit log itself |
 
 A session sees its batch alone, so the shim also writes a summary of each alert to a history in the
 rule's working directory: one file per UTC hour, kept 7 days, with the time, the sensor, the host
@@ -175,6 +176,12 @@ Outside this use case:
   [MCP server](/automation/mcp-servers/) with read tools, opted in to `inspect`, can give
   it queries to the SIEM.
 - Alerts written while the shim is down are not sent. They remain in the SIEM.
+- The daemon's host and the monitored hosts can be cut off without root: a cloud identity of
+  theirs allowed to change firewall rules or routes, which any of their processes can use, is
+  enough. A notification the daemon cannot send is given up within about a minute and recorded on
+  its host only. A check from outside that expects a regular signal from the daemon's host notices
+  the silence, where one that probes it still finds it up. Give the hosts identities without
+  permissions over the network, the traffic mirroring or the audit log.
 
 ## Where to read more
 

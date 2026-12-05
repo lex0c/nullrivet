@@ -32,7 +32,8 @@ file.
 src/
   main.ts                  process entry: the CLI, the daemon, or the sandbox worker when started as one
   cli/
-    host-main.ts           the CLI process: signals, stdin, exit code
+    host-main.ts           the CLI process: signals, stdout failures, exit code
+    stdin.ts               piped input read in bounded memory, with the size of the whole input
     args.ts                flags, environment variables, defaults
     run.ts                 resolve the model, create the agent, run one task or the session
     repl.ts                interactive session controller
@@ -109,8 +110,12 @@ src/
     output.ts              the records, on stdout and in a file
     socket.ts              the Unix socket events are read on, its directory and its lock
     notifications.ts       the notifications a record makes, and their plain text
-    channels.ts            one attempt to send to a webhook, an ntfy topic or a Telegram chat
+    channels.ts            one attempt to send to a webhook, an ntfy topic or a Telegram chat,
+                           and the POST and signature the heartbeat shares
     notifier.ts            routes, repeats, each channel's limit, queue and attempts
+    heartbeat.ts           the beats to a check outside the host, withheld while the pipeline
+                           is broken, and the signal a beat and a canary share
+    canary.ts              the canaries passed on to their checks: their time, limit and posts
   mcp/
     config.ts              the MCP file: validation, credentials read from the environment
     client.ts              JSON-RPC messages, the transport contract, handshake, listing, calls

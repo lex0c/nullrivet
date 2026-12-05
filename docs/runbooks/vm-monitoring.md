@@ -27,6 +27,10 @@ past 85%. The tasks read each event as data, with the operator's description of 
 working directory, and record a finding for what needs a person: an access nobody expected, a
 change nothing explains, a failure and its cause. The daemon routes the findings.
 
+`auth-shim` and `vm-drift` also send [canaries](#canaries): events of their own, through their
+whole path, that the daemon passes on to checks outside the VM. A check alerts when its canaries
+stop arriving, whatever part of the collector's path broke. A canary opens no session.
+
 Nothing in this runbook changes the VM. In `readonly` mode the tasks run no commands; their sandbox
 shows none of the host's processes, journal or files beyond `/usr` and their working directory.
 Containing, restarting and approving are the operator's.
@@ -74,8 +78,14 @@ Use a provider whose data handling the organization accepts for this material.
   the daemon's socket under `/run/user/1001`, which exists while that manager runs.
 - Memory for one session at a time beside the VM's own work: the configuration runs one
   (`concurrency` 1), each a process with its sandbox.
-- A check of the VM from outside it, such as an uptime monitor, and its logs shipped off the VM when
-  the organization collects them. A root compromise of the VM can stop every part of this runbook.
+- Four checks of the VM from outside it, each with its own URL, that expect a signal the VM sends at
+  a regular interval and alert when one does not arrive: one for the signal
+  `nullrivet-heartbeat@.timer` sends while the daemon's unit is active (see
+  [As a unit](../DAEMON.md#as-a-unit)), one for the beats of the daemon's
+  [heartbeat](../DAEMON.md#heartbeat), and one for each collector's [canaries](#canaries). And the
+  VM's logs shipped off it when the organization collects them. A root compromise of the VM can stop
+  every part of this runbook. An uptime monitor that probes the VM is not enough: a VM whose
+  outbound traffic is blocked still answers it, and notifies nothing.
 
 ## Setup
 
@@ -122,7 +132,8 @@ Install the collector, its unit and a drop-in for each watched unit as
 
 ### Logins and sudo
 
-The filter, `/usr/local/lib/vm-monitor/auth.jq`, owned by root:
+The filter, `/usr/local/lib/vm-monitor/auth.jq`, owned by root, in a directory created with
+`sudo install -d /usr/local/lib/vm-monitor`:
 
 ```jq
 # An event past the limit has its data sent as text, marked and cut from its end until it fits. The
@@ -133,23 +144,32 @@ def fit($limit):
   elif (.data | length) > 0 then .data |= .[:(length / 2 | floor)] | fit($limit)
   else . end;
 
-(.MESSAGE | if type == "string" then . else "" end) as $message
-| (.SYSLOG_IDENTIFIER // "") as $program
-| select(
-    ($message | startswith("Accepted "))
-    or ($program == "sudo"
-        and ($message | test("COMMAND=|authentication failure|incorrect password attempt")))
-  )
-| (($message | capture("for (?<user>\\S+) from (?<address>\\S+) port")) // {user: "-", address: "-"})
-  as $from
-| {
-    source: "auth",
-    key: (if $program == "sudo" then "sudo/" + $message else "login/\($from.user)/\($from.address)" end
-          | .[0:256]),
-    severity: (if ($message | test("COMMAND=")) then "low" else "medium" end),
-    data: {host: ._HOSTNAME, time: .__REALTIME_TIMESTAMP, program: $program, message: $message}
-  }
-| fit(16383)
+# A canary: an entry the canary's timer writes as root, sent with the time the journal received it.
+# The journal sets _UID from the writer's credentials: another user's entry under that name is not
+# one, and is left out.
+if .SYSLOG_IDENTIFIER == "nullrivet-canary" then
+  select(._UID == "0")
+  | {source: "canary.auth", key: ._HOSTNAME,
+     data: {at: (.__REALTIME_TIMESTAMP | tonumber / 1000000 | floor | todate)}}
+else
+  (.MESSAGE | if type == "string" then . else "" end) as $message
+  | (.SYSLOG_IDENTIFIER // "") as $program
+  | select(
+      ($message | startswith("Accepted "))
+      or ($program == "sudo"
+          and ($message | test("COMMAND=|authentication failure|incorrect password attempt")))
+    )
+  | (($message | capture("for (?<user>\\S+) from (?<address>\\S+) port")) // {user: "-", address: "-"})
+    as $from
+  | {
+      source: "auth",
+      key: (if $program == "sudo" then "sudo/" + $message else "login/\($from.user)/\($from.address)" end
+            | .[0:256]),
+      severity: (if ($message | test("COMMAND=")) then "low" else "medium" end),
+      data: {host: ._HOSTNAME, time: .__REALTIME_TIMESTAMP, program: $program, message: $message}
+    }
+  | fit(16383)
+end
 ```
 
 - SSH logins that succeed, and `sudo` commands and failed authentications, are sent. Failed SSH
@@ -160,6 +180,8 @@ def fit($limit):
 - A journal message that is not text, which the journal gives as bytes, is left out. An event that
   would pass 16 KiB with its line break, as a long `sudo` command line makes, is sent with its data
   as text, marked and cut from its end.
+- An entry of `nullrivet-canary` written by root is sent as the [canary](#canaries)
+  `canary.auth`, with the host's name as its key and the time the journal received it.
 
 `/etc/systemd/system/auth-shim.service`:
 
@@ -171,7 +193,7 @@ After=user@1001.service
 [Service]
 User=secops
 SupplementaryGroups=systemd-journal
-ExecStart=/bin/sh -c 'journalctl -f -n 0 -o json SYSLOG_IDENTIFIER=sshd SYSLOG_IDENTIFIER=sshd-session SYSLOG_IDENTIFIER=sudo | jq -c --unbuffered -f /usr/local/lib/vm-monitor/auth.jq | socat -u - UNIX-CONNECT:/run/user/1001/nullrivet/daemon.sock'
+ExecStart=/bin/bash -c 'socat -u - UNIX-CONNECT:/run/user/1001/nullrivet/daemon.sock,retry=120,interval=1 < <(journalctl -f -n 0 -o json SYSLOG_IDENTIFIER=sshd SYSLOG_IDENTIFIER=sshd-session SYSLOG_IDENTIFIER=sudo SYSLOG_IDENTIFIER=nullrivet-canary | jq -c --unbuffered -f /usr/local/lib/vm-monitor/auth.jq)'
 Restart=always
 RestartSec=5
 
@@ -182,8 +204,15 @@ WantedBy=multi-user.target
 - `sshd-session` is the name OpenSSH 9.8 and later log a connection's messages under.
 - The shim reads the system journal through the `systemd-journal` group, which the unit gives it
   alone: the daemon's user is not a member.
-- `-n 0` starts at the end of the journal. When the daemon restarts, the shim ends and is started
-  again, and the entries written in between are not sent; the journal keeps them.
+- `socat` tries to connect once a second for two minutes, the longest the daemon's unit takes to
+  stop, so that a shim started before the daemon, or while it restarts, waits for its socket.
+- The shell waits for `socat` alone: when the daemon stops, `socat` ends at its next write, the
+  shim ends with it, and it is started again 5 seconds later. As the last command of a pipeline,
+  `socat` would end alone, and the commands before it would keep running without a reader, since
+  systemd ignores SIGPIPE in a unit by default: the shim would stay active while every entry is
+  lost.
+- The entry `socat` was writing is lost, and `-n 0` starts at the end of the journal: the entries
+  written until the shim starts again are not sent; the journal keeps them.
 
 ### Changes and health
 
@@ -372,7 +401,12 @@ added=$(comm -13 "$state/baseline" "$state/current")
 removed=$(comm -23 "$state/baseline" "$state/current")
 problems=$(health)
 problems=${problems:0:16384}
+# The canary of a run that compared the whole state, sent whether or not anything changed: its check
+# alerts when the runs stop, fail or cannot reach the daemon.
+canary=$(jq -cn --arg host "$(uname -n)" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{source: "canary.drift", key: $host, data: {at: $at}}')
 if [[ -z $added$removed$problems ]]; then
+  printf '%s\n' "$canary" | socat -u - "UNIX-CONNECT:$socket"
   exit 0
 fi
 
@@ -402,7 +436,7 @@ event=$(jq -cn --arg host "$(uname -n)" --arg key "drift/$key" --arg severity "$
     data: {host: $host, added: $added, removed: $removed, health: $health, packages: $packages}
   } | fit
   | if (tojson | utf8bytelength) > 131071 then error("the event exceeds 131,071 bytes") else . end')
-printf '%s\n' "$event" | socat -u - "UNIX-CONNECT:$socket"
+printf '%s\n%s\n' "$event" "$canary" | socat -u - "UNIX-CONNECT:$socket"
 ```
 
 - **The state.** Each line holds its section and a fact: a listening socket with its process, an
@@ -434,6 +468,9 @@ printf '%s\n' "$event" | socat -u - "UNIX-CONNECT:$socket"
   them reads a state another is replacing.
 - **Size.** The changes are cut to 40,000 bytes each and halved while the event passes 120,000
   bytes; an event that would still pass the batch's 128 KiB is not sent, and the run fails.
+- **The canary.** Each run that collects and compares the whole state sends the
+  [canary](#canaries) `canary.drift`, with the host's name as its key, after its event when it has
+  one. A run that fails, or finds no baseline, sends none.
 
 `/etc/systemd/system/vm-drift.service` and `/etc/systemd/system/vm-drift.timer`:
 
@@ -472,6 +509,50 @@ sudo vm-drift approve <the SHA-256 on the last line of show>
 
 The first command records the state and says there is no baseline. Review it as it is: an account,
 a key or a set-user-ID file that should not be there is approved with it otherwise.
+
+### Canaries
+
+A canary is an event a collector sends through its whole path, at a regular interval, that the
+daemon passes on to a check of its own outside the VM. The check alerts when its canaries stop
+arriving in time: the collector, its unit or timer, the journal or the daemon stopped, or the
+collector failed. See [Canaries](../DAEMON.md#canaries) for what the daemon does with them.
+
+| Canary | Made by | Through | Check |
+|---|---|---|---|
+| `canary.auth` | A journal entry `auth-canary.timer` writes as root, every 5 minutes | The journal, `auth-shim` and its filter | Every 5 minutes, a grace of 10 |
+| `canary.drift` | Each run of `vm-drift` that compares the whole state | `vm-drift.timer` and the collection | Every hour, a grace of 30 minutes |
+
+`/etc/systemd/system/auth-canary.service` writes the entry through the syslog socket, as `sshd` and
+`sudo` write theirs:
+
+```ini
+[Unit]
+Description=A canary through the journal to auth-shim
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/logger -t nullrivet-canary "a canary of auth-shim"
+```
+
+and `/etc/systemd/system/auth-canary.timer` runs it:
+
+```ini
+[Unit]
+Description=A canary through the journal to auth-shim every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+```
+
+`vm-drift`'s grace covers the timer's random delay of 5 minutes and a run of up to 15. The failure
+collector has no canary: a unit made to fail on purpose would be listed by `systemctl --failed` and
+reported by `vm-drift`'s health. The unit that fails on purpose in
+[Failed systemd unit](unit-failure-triage.md#run) checks its path once.
 
 ### Daemon configuration
 
@@ -536,7 +617,12 @@ a key or a set-user-ID file that should not be there is approved with it otherwi
         "channels": ["oncall"]
       }
     ]
-  }
+  },
+  "heartbeat": { "urlEnv": "NULLRIVET_HEARTBEAT_URL" },
+  "canaries": [
+    { "source": "canary.auth", "key": "vm01", "urlEnv": "NULLRIVET_CANARY_AUTH_URL" },
+    { "source": "canary.drift", "key": "vm01", "urlEnv": "NULLRIVET_CANARY_DRIFT_URL" }
+  ]
 }
 ```
 
@@ -547,12 +633,22 @@ a key or a set-user-ID file that should not be there is approved with it otherwi
 - **`drift`.** One event an hour, of up to 120,000 bytes, each its own session.
 - **Routes.** Every finding of `medium` or higher reaches the channel: a `sudo` command is `low`,
   and reaches it when the model finds it graver.
+- **Heartbeat.** A beat a minute to the second check, withheld while the channel's last
+  notification failed or the budget holds sessions back. It tells a daemon that hangs, which the
+  timer's signal does not.
+- **Canaries.** Each collector's canaries go to their own check; the key is the host's name, as
+  `uname -n` and the journal give it. A canary older than 10 minutes when it reaches the daemon
+  renews nothing.
 
-`~/.config/nullrivet/daemon.env`, mode 0600, holds the credentials:
+`~/.config/nullrivet/daemon.env`, mode 0600, holds the credentials, the URLs of the checks the
+daemon signals among them:
 
 ```sh
 ANTHROPIC_API_KEY=...
 NTFY_TOKEN=...
+NULLRIVET_HEARTBEAT_URL=https://...
+NULLRIVET_CANARY_AUTH_URL=https://...
+NULLRIVET_CANARY_DRIFT_URL=https://...
 ```
 
 ## Run
@@ -572,13 +668,21 @@ systemctl --user enable --now nullrivet-daemon
 ```
 
 Both commands read the credentials the configuration names from the environment, which `daemon.env`
-gives them as it gives the unit: `--check` refuses a channel whose variable is not set. The failure
-unit needs `~/.config/nullrivet/failed.curl`; see [As a unit](../DAEMON.md#as-a-unit). Then, as
-root:
+gives them as it gives the unit: `--check` refuses a channel or a heartbeat whose variable is not
+set. The failure unit needs `~/.config/nullrivet/failed.curl`; see
+[As a unit](../DAEMON.md#as-a-unit). Then, as root:
 
 ```sh
 systemctl daemon-reload
-systemctl enable --now auth-shim.service vm-drift.timer
+systemctl enable --now auth-shim.service vm-drift.timer auth-canary.timer
+```
+
+and the signal of the external check, with `/etc/nullrivet/heartbeat-secops.curl` written first:
+
+```sh
+install -m 0644 docs/systemd/nullrivet-heartbeat@.service docs/systemd/nullrivet-heartbeat@.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now nullrivet-heartbeat@secops.timer
 ```
 
 An account added and removed shows two paths at once:
@@ -614,13 +718,21 @@ journalctl -u auth-shim -u vm-drift -u 'unit-triage@*' --since today
 
 The monitoring runs continuously. It is in place when:
 
-- `--check` passes and `--test-notifications` delivers to every channel;
+- `--check` passes and `--test-notifications` delivers to every channel and to the heartbeat's
+  check;
 - the baseline is approved after a review, and `vm-drift.timer` is active;
 - the account added and removed above gave a `drift` finding on the channel and an `access`
   session record, and the unit that fails on purpose in
   [Failed systemd unit](unit-failure-triage.md#run) gave a finding of `unit-failures`;
-- after a day, `systemctl --failed` lists no collector, and the `stats` records show no events
-  dropped.
+- both checks outside the VM receive their signals; each alerted once
+  `systemctl --user stop nullrivet-daemon`, run as `secops`, had left it without one past its
+  grace, and the signals came back after `systemctl --user start nullrivet-daemon`.
+  `journalctl -u nullrivet-heartbeat@secops.service` shows each run, sent or skipped, and a signal
+  the check does not answer with a 2xx, as with a wrong address or a redirect, fails the unit;
+- each canary's check receives its posts: `canary.auth` within a minute of
+  `sudo systemctl start auth-canary.service`, and `canary.drift` after a run of `vm-drift`;
+- after a day, `systemctl --failed` lists no collector and no heartbeat, and the `stats` records
+  show no events dropped and no canary `refused` or `unknown`.
 
 ## Escalation
 
@@ -636,12 +748,41 @@ The monitoring runs continuously. It is in place when:
   `sudo vm-drift show`.
 - **No notification at all for a day** on a VM that normally has some, or the external check
   failing: the monitoring itself is in question, from the VM's console or from outside.
+- **A canary's check alerting** while the heartbeat's does not: that collector's path is broken.
+  `systemctl status auth-shim auth-canary.timer` or `systemctl status vm-drift.service` says
+  whether it runs and why it failed, and a `canary.refused` or `canary.failed` record in the
+  daemon's records whether the daemon refused the canary or could not reach the check.
 
 ## Limitations
 
 - **Root on the VM.** A root compromise can stop the daemon, change the collectors and approve its
   own changes. The external check and the logs shipped off the VM are what remains; this runbook
   sees what happens before that, and what an intruder without root does.
+- **A full disk.** A failure to write a record stops the daemon. A service that can fill the file
+  system of `~/.local/state/nullrivet`, through its uploads, logs or temporary files, stops it
+  without root: the failure unit reports it, and `Restart=on-failure` gives up after three starts
+  in the hour. Keep the records on a file system the exposed services do not write to, such as a
+  volume of its own, or bound what they write with a quota.
+- **Who sees the daemon.** Every user of the VM sees its process unless `/proc` hides it; stopping
+  it takes root, its own user or a process that holds `CAP_KILL` in the daemon's user namespace.
+  `ProtectProc=invisible` in the exposed services' units, which
+  [Linux host hardening](linux-host-hardening.md) asks for, hides the processes of other users from
+  those of their processes that neither run as root nor hold `CAP_SYS_PTRACE`. No setting hides it
+  from root, who can also stop it, change what it reads or send its signals itself. A check outside
+  the VM notices signals that stop, not signals that root keeps sending: against root, rely on
+  records kept where root on the VM cannot write, such as the provider's audit log.
+- **The network.** Blocking the VM's outbound traffic needs no root on it: the VM's cloud identity,
+  whose token any of its processes reads from the metadata service, may be allowed to change the
+  provider's firewall rules, and traffic that fills the link has the same effect. The daemon gives
+  up a notification after four attempts, within about a minute when nothing answers, and records
+  it on the VM as `notification.failed`, without sending it later; the tasks cannot reach the
+  model's provider either. The external check's missing signal is what tells it. Give the VM an
+  identity that cannot change firewall rules or routes.
+- **Canaries** tell that a collector's path works, not that every event takes it: a filter changed
+  to leave out logins, or a section dropped from `vm-drift`'s state, lets the canaries through.
+  Root on the VM can keep them going while it blinds the rest. A canary opens no session: the
+  model's path is told by the failures of the sessions, and a periodic rule makes some when no
+  event does; see [Canaries](../DAEMON.md#canaries).
 - **An hour between runs.** A change made and undone between two runs of `vm-drift` is not seen.
   Its `sudo` command, if one made it, is.
 - **What the state covers.** The sections listed, on the root file system: SSH keys outside

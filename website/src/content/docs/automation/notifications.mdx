@@ -25,7 +25,8 @@ and the format; the model chooses no channel, no recipient and no format.
 ```
 
 The URLs, the chat and the variable names are examples. `nullrivet --daemon daemon.json
---test-notifications` sends one test message to each channel and says whether it was delivered.
+--test-notifications` sends one test message to each channel, and a test beat to the
+[heartbeat](/automation/daemon/#heartbeat)'s check, and says whether each was delivered.
 
 <NotificationDiagram />
 
@@ -102,7 +103,9 @@ the records.
   to 60 seconds: four attempts in all. Any other answer is final. When the daemon stops, the
   notifications still waiting get 10 seconds to be sent.
 - **Failures** are written as `notification.failed` records and are never routed. The daemon cannot
-  notify of its own death; the systemd unit's `OnFailure=` can.
+  notify of its own death; the systemd unit's `OnFailure=` can, and the check of its
+  [heartbeat](/automation/daemon/#heartbeat) alerts when the beats stop. A channel whose last
+  notification failed also withholds the beats, until it delivers again.
 
 ## Verifying a webhook
 

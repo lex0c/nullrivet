@@ -93,15 +93,19 @@ export const parseFinding = (input: Record<string, unknown>): Finding => {
     if (item.length === 0) throw new InvalidArgumentError(`'evidence[${index}]' is empty`);
     checked(item, `evidence[${index}]`, EVIDENCE_ITEM_MAX_CHARS, NOT_ONE_LINE);
   });
-  const actionRequired = optionalBoolean(input, 'actionRequired') ?? false;
   // Models often fill an optional field they have nothing for with an empty string.
   const given = optionalString(input, 'action');
   const blank = given === undefined || given.trim().length === 0;
+  // Models often give an action and leave actionRequired out: the action says that a person needs
+  // to act, and only an explicit false contradicts it.
+  const actionRequired = optionalBoolean(input, 'actionRequired') ?? !blank;
   if (actionRequired && blank) {
     throw new InvalidArgumentError("'action' must say what to do when 'actionRequired' is true");
   }
   if (!actionRequired && !blank) {
-    throw new InvalidArgumentError("'action' is given only with 'actionRequired': true");
+    throw new InvalidArgumentError(
+      "'action' is given with 'actionRequired': false; set it to true, or leave it out",
+    );
   }
   return {
     title,
@@ -124,10 +128,17 @@ export const createReportFindingTool = (): Tool => {
       'Record each finding once, when it is confirmed, with the references that support it; your final reply does not record findings.',
       `At most ${MAX_FINDINGS} findings per task.`,
     ].join(' '),
+    // The schema states the limits and which field holds what, since the model reads nothing else of
+    // the tool: a refused call is repeated in a new step, which sends the whole context again, and a
+    // model that writes the change in the summary leaves action out.
     inputSchema: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: 'One line that states the finding.' },
+        title: {
+          type: 'string',
+          maxLength: TITLE_MAX_CHARS,
+          description: 'One line that states the finding.',
+        },
         severity: {
           type: 'string',
           enum: [...FINDING_SEVERITIES],
@@ -135,25 +146,31 @@ export const createReportFindingTool = (): Tool => {
         },
         category: {
           type: 'string',
+          maxLength: CATEGORY_MAX_CHARS,
           description: 'A short kind, such as authentication, injection or misconfiguration.',
         },
         summary: {
           type: 'string',
-          description: 'What was found, where, and why it matters.',
+          maxLength: SUMMARY_MAX_CHARS,
+          description:
+            'What was found, where, and why it matters. What a person needs to do goes in action.',
         },
         evidence: {
           type: 'array',
-          items: { type: 'string' },
+          maxItems: EVIDENCE_MAX_ITEMS,
+          items: { type: 'string', maxLength: EVIDENCE_ITEM_MAX_CHARS },
           description:
-            'References that support it: file:line, commands and what they showed, events of the input.',
+            'References that support it, one line each: file:line, commands and what they showed, events of the input.',
         },
         actionRequired: {
           type: 'boolean',
-          description: 'Whether a person needs to act on it.',
+          description:
+            'Whether a person needs to act on it, such as to apply a change. When true, action is required; when false, action is refused. Left out, it is true when action is given.',
         },
         action: {
           type: 'string',
-          description: 'What a person needs to do, when actionRequired is true.',
+          maxLength: ACTION_MAX_CHARS,
+          description: `What a person needs to do, such as the change and how to verify it, at most ${ACTION_MAX_CHARS} characters. Required when actionRequired is true, and refused when it is false; an empty one counts as none.`,
         },
       },
       required: ['title', 'severity', 'category', 'summary'],

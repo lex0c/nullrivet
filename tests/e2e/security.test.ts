@@ -32,8 +32,10 @@ import {
   type FakeOllama,
   inTerminal,
   processGone,
+  processRunning,
   startCli,
   startFakeOllama,
+  startWithFifoOutput,
   toolMessages,
 } from './harness.ts';
 
@@ -389,6 +391,31 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun)(
       expect(checked.stdout).toStartWith('complete: ');
       expect(checked.stdout).toContain('the final hash is the one expected');
       expect(verify([log, '--expected-hash', '0'.repeat(64)]).code).toBe(1);
+    }, 60_000);
+
+    test('ends the log when stdout is lost during the task', async () => {
+      const { home, project, file } = setUp({
+        scope: { allow: [{ cidr: '198.51.100.0/24', ports: [443] }] },
+        evidence: { dir: './evidence' },
+      });
+      const sleep = uniqueSleep();
+      server.handle(toolsThenText([{ name: 'bash', args: { command: sleep } }]));
+      const cli = startWithFifoOutput(
+        ['--json', '--sandbox', 'security', '--engagement', file, 'look'],
+        { env: cliEnv(server, { HOME: home, ...bus() }), cwd: project, ms: 45_000 },
+      );
+      const started = Date.now();
+      while (!processRunning(sleep) && Date.now() - started < 20_000) await Bun.sleep(50);
+      expect(processRunning(sleep)).toBe(true);
+      // The reader leaves while the command runs; the end of the command is the next output.
+      cli.closeReader();
+      Bun.spawnSync(['pkill', '-x', '-f', sleep]);
+      const { code, stderr } = await cli.finished;
+      expect(code, stderr).toBe(1);
+      expect(stderr).toContain('error: stdout cannot be written: EPIPE');
+      const checked = verify([logOf(join(file, '..', 'evidence'))]);
+      expect(checked.code, checked.stdout).toBe(0);
+      expect(checked.stdout).toStartWith('complete: ');
     }, 60_000);
 
     test('keeps a call whose host was killed during it, as one without an outcome', async () => {

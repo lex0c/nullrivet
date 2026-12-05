@@ -71,6 +71,7 @@ A task that does not start is reported as an `error` event too, with a `code`:
 | `session` | A session file that cannot be used. |
 | `sandbox.start` | A sandbox that could not start. |
 | `mcp.config`, `mcp.start` | An MCP file or approval that is not valid, or a server that could not start. |
+| `stdin` | Piped input that could not be read. |
 | `aborted` | An interrupt before the task started. |
 
 ## Exit codes
@@ -78,17 +79,19 @@ A task that does not start is reported as an `error` event too, with a `code`:
 | Code | Meaning |
 |---|---|
 | `0` | The task finished. |
-| `1` | The task failed, or could not start: a provider error, an unrecoverable stream error, a sandbox or an MCP server that did not start. |
+| `1` | The task failed, or could not start: a provider error, an unrecoverable stream error, a sandbox or an MCP server that did not start, piped input that could not be read. Or its output could not be written to stdout. |
 | `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials. |
 | `3` | A limit was reached: steps, time, tokens, the output limit, or a conversation that no longer fits the context window. |
-| `4` | With `--sandbox workspace --apply`: the task finished, and some of its changes were not applied. |
+| `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied. |
 | `5` | With `--sandbox workspace --apply`: applying the changes stopped part-way. |
 | `130` | Interrupted. |
 | `143`, `129` | Ended by `SIGTERM` or `SIGHUP`. The process exits at once, without an `agent:end` event. |
 
 Otherwise the exit code agrees with the `reason` of `agent:end`: 0 for `done`, 1 for `error`, 3 for `budget`
 and 130 for `aborted`, which is how the daemon tells a session that ended cleanly from one that did
-not.
+not. The exception is a lost stdout: it turns 0, or the 130 of the abort it caused, into 1, even
+after the reader received an `agent:end` with `done`, since it did not take all of the output. A
+script checks the exit code as well as the events.
 
 ## Where to read more
 

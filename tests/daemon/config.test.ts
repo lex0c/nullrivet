@@ -504,6 +504,217 @@ describe.if(process.platform === 'linux')('loadConfig notifications', () => {
   });
 });
 
+describe.if(process.platform === 'linux')('loadConfig heartbeat', () => {
+  // A ping URL: its path is the check's credential, and no error may show it.
+  const CHECK = '0f8e7d6c-id-of-the-check';
+  const env = {
+    HEARTBEAT_URL: `https://checks.example/ping/${CHECK}`,
+    HEARTBEAT_HMAC: 'h'.repeat(32),
+    SHORT_KEY: 'short-key',
+  };
+  const load = (heartbeat: unknown, given: Record<string, string> = env) =>
+    loadConfig(setUp(valid([rule()], { heartbeat })).path, given);
+
+  test('reads the URL and the key from their variables, with a beat a minute by default', async () => {
+    const signed = await load({ urlEnv: 'HEARTBEAT_URL', secretEnv: 'HEARTBEAT_HMAC' });
+    expect(signed.ok ? signed.value.heartbeat : signed.error).toEqual({
+      url: env.HEARTBEAT_URL,
+      secret: env.HEARTBEAT_HMAC,
+      intervalMs: 60_000,
+    });
+    const plain = await load({ urlEnv: 'HEARTBEAT_URL', intervalSeconds: 300 });
+    expect(plain.ok ? plain.value.heartbeat : plain.error).toEqual({
+      url: env.HEARTBEAT_URL,
+      intervalMs: 300_000,
+    });
+  });
+
+  test('refuses a heartbeat it cannot send safely, naming the item and never the URL', async () => {
+    const at = (url: string) => ({ ...env, HEARTBEAT_URL: url });
+    const cases: [unknown, Record<string, string>, string][] = [
+      [{}, env, 'heartbeat.urlEnv: is required'],
+      [
+        { urlEnv: 'UNSET_VARIABLE' },
+        env,
+        'heartbeat.urlEnv: the variable UNSET_VARIABLE is not set',
+      ],
+      [
+        { urlEnv: 'HEARTBEAT_URL' },
+        at(`http://checks.example/ping/${CHECK}`),
+        'heartbeat.urlEnv (HEARTBEAT_URL): must be an https:// URL, or an http:// one of this host',
+      ],
+      [
+        { urlEnv: 'HEARTBEAT_URL' },
+        at(`https://user:${CHECK}@checks.example/`),
+        "heartbeat.urlEnv (HEARTBEAT_URL): must not hold a user or a password: the URL is the check's credential, and basic authentication is not supported",
+      ],
+      [{ urlEnv: 'HEARTBEAT_URL' }, at(CHECK), 'heartbeat.urlEnv (HEARTBEAT_URL): must be a URL'],
+      [
+        { urlEnv: 'HEARTBEAT_URL' },
+        at(`https://checks.example/ping/${CHECK}#x`),
+        'heartbeat.urlEnv (HEARTBEAT_URL): must not hold a fragment',
+      ],
+      // A variable the daemon gives its tasks would take the check's credential to them.
+      [
+        { urlEnv: 'ANTHROPIC_API_KEY' },
+        { ...env, ANTHROPIC_API_KEY: env.HEARTBEAT_URL },
+        'heartbeat.urlEnv: names ANTHROPIC_API_KEY, which the daemon gives its tasks',
+      ],
+      [
+        { urlEnv: 'HEARTBEAT_URL', secretEnv: 'SHORT_KEY' },
+        env,
+        'heartbeat.secretEnv: must name a key of at least 16 characters',
+      ],
+      [
+        { urlEnv: 'HEARTBEAT_URL', intervalSeconds: 10 },
+        env,
+        'heartbeat.intervalSeconds: must be an integer from 30 to 3600',
+      ],
+      [{ urlEnv: 'HEARTBEAT_URL', url: env.HEARTBEAT_URL }, env, 'heartbeat: unknown field "url"'],
+    ];
+    for (const [heartbeat, given, expected] of cases) {
+      const loaded = await load(heartbeat, given);
+      const problem = loaded.ok ? 'accepted' : loaded.error;
+      expect(problem).toContain(expected);
+      expect(problem).not.toContain(CHECK);
+    }
+  });
+
+  test("counts the heartbeat's URL and key among the secrets kept out of what the daemon tells", async () => {
+    const loaded = await load({ urlEnv: 'HEARTBEAT_URL', secretEnv: 'HEARTBEAT_HMAC' });
+    if (!loaded.ok) throw new Error(loaded.error);
+    const secrets = daemonSecrets(loaded.value, env);
+    expect(secrets).toContainEqual({ value: env.HEARTBEAT_URL, what: 'URL of the heartbeat' });
+    expect(secrets).toContainEqual({ value: env.HEARTBEAT_HMAC, what: 'key of the heartbeat' });
+  });
+});
+
+describe.if(process.platform === 'linux')('loadConfig canaries', () => {
+  // Ping URLs: their paths are the checks' credentials, and no error may show them.
+  const CHECK = '5a4b3c2d-id-of-the-check';
+  const env = {
+    TETRAGON_URL: `https://checks.example/ping/${CHECK}`,
+    FIM_URL: 'https://checks.example/ping/fim-check',
+    CANARY_HMAC: 'c'.repeat(32),
+    SHORT_KEY: 'short-key',
+  };
+  const tetragon = (extra: Record<string, unknown> = {}) => ({
+    source: 'canary.tetragon',
+    key: 'vm-prod-01',
+    urlEnv: 'TETRAGON_URL',
+    ...extra,
+  });
+  const load = (
+    canaries: unknown,
+    extra: Record<string, unknown> = {},
+    given: Record<string, string> = env,
+  ) => loadConfig(setUp(valid([rule()], { canaries, ...extra })).path, given);
+
+  test('reads each check, its URL and key from their variables, and its age limit', async () => {
+    const loaded = await load([
+      tetragon({ secretEnv: 'CANARY_HMAC' }),
+      { source: 'canary.fim', key: 'vm-prod-01', urlEnv: 'FIM_URL', maxAgeSeconds: 3600 },
+    ]);
+    expect(loaded.ok ? loaded.value.canaries : loaded.error).toEqual([
+      {
+        source: 'canary.tetragon',
+        key: 'vm-prod-01',
+        url: env.TETRAGON_URL,
+        secret: env.CANARY_HMAC,
+        maxAgeMs: 600_000,
+      },
+      { source: 'canary.fim', key: 'vm-prod-01', url: env.FIM_URL, maxAgeMs: 3_600_000 },
+    ]);
+  });
+
+  test('refuses a check it cannot tell apart or send to safely, naming the item and never the URL', async () => {
+    const cases: [unknown, string][] = [
+      [[], 'canaries: must list 1 to 256 checks'],
+      [{}, 'canaries: must list 1 to 256 checks'],
+      [
+        [tetragon({ source: 'tetragon' })],
+        'canaries[0].source: must be canary. followed by 1 to 57 lower-case letters',
+      ],
+      [[tetragon({ key: '' })], 'canaries[0].key: must be a non-empty text'],
+      [[tetragon({ key: undefined })], 'canaries[0].key: must be a non-empty text'],
+      [
+        [tetragon(), tetragon({ urlEnv: 'FIM_URL' })],
+        'canaries[1]: repeats the source and the key of canaries[0]',
+      ],
+      [[tetragon({ urlEnv: undefined })], 'canaries[0].urlEnv: is required'],
+      [
+        [tetragon({ secretEnv: 'SHORT_KEY' })],
+        'canaries[0].secretEnv: must name a key of at least 16 characters',
+      ],
+      [
+        [tetragon({ maxAgeSeconds: 30 })],
+        'canaries[0].maxAgeSeconds: must be an integer from 60 to 86400',
+      ],
+      [[tetragon({ url: env.TETRAGON_URL })], 'canaries[0]: unknown field "url"'],
+      // Through one URL, the canaries of one host would renew the check of another.
+      [
+        [tetragon(), tetragon({ key: 'vm-prod-02' })],
+        'canaries[1].urlEnv: holds the URL of canaries[0].urlEnv: each check needs a URL of its own',
+      ],
+    ];
+    for (const [canaries, expected] of cases) {
+      const loaded = await load(canaries);
+      const problem = loaded.ok ? 'accepted' : loaded.error;
+      expect(problem).toContain(expected);
+      expect(problem).not.toContain(CHECK);
+    }
+  });
+
+  test("refuses a check whose URL is the heartbeat's, which would renew it", async () => {
+    const loaded = await load([tetragon()], { heartbeat: { urlEnv: 'TETRAGON_URL' } });
+    expect(loaded.ok ? 'accepted' : loaded.error).toContain(
+      'canaries[0].urlEnv: holds the URL of heartbeat.urlEnv: each check needs a URL of its own',
+    );
+  });
+
+  test("refuses a check, the heartbeat's too, whose URL is a channel's, without showing it", async () => {
+    const notifications = {
+      channels: [{ id: 'siem', type: 'webhook', url: env.TETRAGON_URL, secretEnv: 'CANARY_HMAC' }],
+      routes: [{ events: ['finding'], channels: ['siem'] }],
+    };
+    for (const [canaries, extra, expected] of [
+      [[tetragon()], {}, 'canaries[0].urlEnv'],
+      [
+        [tetragon({ urlEnv: 'FIM_URL' })],
+        { heartbeat: { urlEnv: 'TETRAGON_URL' } },
+        'heartbeat.urlEnv',
+      ],
+    ] as const) {
+      const loaded = await load(canaries, { notifications, ...extra });
+      const problem = loaded.ok ? 'accepted' : loaded.error;
+      expect(problem).toContain(
+        `${expected}: holds the URL of the channel siem: its notifications would renew the check`,
+      );
+      expect(problem).not.toContain(CHECK);
+    }
+  });
+
+  test("refuses a rule of a canary's source: the daemon takes those events as canaries", async () => {
+    expect(await refusal(valid([rule({ source: 'canary.tetragon' })]))).toBe(
+      'rules[0].source: must not begin with canary.: the daemon takes those as canaries',
+    );
+  });
+
+  test("counts each check's URL and key among the secrets kept out of what the daemon tells", async () => {
+    const loaded = await load([tetragon({ secretEnv: 'CANARY_HMAC' })]);
+    if (!loaded.ok) throw new Error(loaded.error);
+    const secrets = daemonSecrets(loaded.value, env);
+    expect(secrets).toContainEqual({
+      value: env.TETRAGON_URL,
+      what: 'URL of the check of canary.tetragon vm-prod-01',
+    });
+    expect(secrets).toContainEqual({
+      value: env.CANARY_HMAC,
+      what: 'key of the check of canary.tetragon vm-prod-01',
+    });
+  });
+});
+
 describe.if(process.platform === 'linux')('loadConfig inputs', () => {
   test('reads a socket and a periodic rule', async () => {
     const { dir, path } = setUp(null, '{}');
@@ -686,6 +897,18 @@ describe.if(process.platform === 'linux')('loadConfig MCP', () => {
     });
     expect(inertText('Token records-token-1 found in config.yml', secrets)).not.toContain(
       'records-token-1',
+    );
+  });
+
+  test('refuses a heartbeat variable that a rule gives its tasks', async () => {
+    const made = setUp(
+      valid([rule({ mcp: { file: './mcp.json' } })], { heartbeat: { urlEnv: 'RECORDS_TOKEN' } }),
+    );
+    writeFileSync(join(made.dir, 'mcp.json'), JSON.stringify({ servers: { records } }), {
+      mode: 0o600,
+    });
+    expect(await refused(made)).toBe(
+      'heartbeat.urlEnv: names RECORDS_TOKEN, which the MCP file of a rule gives its tasks; name a variable of its own',
     );
   });
 
