@@ -1142,6 +1142,40 @@ describe.if(networkTestsRun && process.platform === 'linux')("the proxy's port",
     expect(pasta[pasta.indexOf('-T') + 1]).toBe('none');
   }, 60_000);
 
+  test("refuses the proxy's port once the network closes, by a close or by pasta's end, while the proxy still listens", async () => {
+    // The sandbox's own services of the loopback stay, apart from the proxy's port.
+    const OWN = [
+      'import socket',
+      'own = socket.socket(); own.bind(("127.0.0.1", 0)); own.listen()',
+      'c = socket.create_connection(own.getsockname(), timeout=2); print("own", "reached")',
+    ].join('\n');
+    for (const how of ['close', 'pasta'] as const) {
+      const s = await servers();
+      cleanups.push(s.close);
+      const { sandbox, control } = await prepared(t(), s, 'probe', hostScope(s), {
+        proxyPort: 3128,
+      });
+      await proxyIn(sandbox.pid);
+      const namespaces = pinned(sandbox.pid);
+      const run = (script: string) =>
+        runInNamespaces(t(), namespaces, [t().sh, '-c', `python3 -I -c '${script}'`]);
+      const proxy = async () => (await run(PROBE)).split('\n')[0];
+      expect(await proxy()).toBe('127.0.0.1 proxy');
+      if (how === 'close') await control.close();
+      else process.kill(pastaOf(sandbox.pid) as number, 'SIGKILL');
+      // The table that closes the network goes in without the close waiting for it.
+      const deadline = Date.now() + 5_000;
+      let seen = await proxy();
+      while (seen !== '127.0.0.1 ConnectionRefusedError' && Date.now() < deadline) {
+        await Bun.sleep(100);
+        seen = await proxy();
+      }
+      expect(`${how}: ${seen}`).toBe(`${how}: 127.0.0.1 ConnectionRefusedError`);
+      expect(control.failure() === null ? 'none' : how).toBe(how === 'pasta' ? 'pasta' : 'none');
+      expect(await run(OWN)).toBe('own reached\n');
+    }
+  }, 90_000);
+
   test("holds a virtual machine's loopback to the proxy alone, and to nothing once closed", async () => {
     const s = await servers();
     cleanups.push(s.close);

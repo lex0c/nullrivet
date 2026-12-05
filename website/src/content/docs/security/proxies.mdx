@@ -166,8 +166,9 @@ resolve names and connect, without capabilities, and with limited memory and pro
 starts without your environment, and connects to the targets directly.
 
 - **When it ends,** by a failure or by exhausting its memory, the sandbox's network closes, and the
-  session says so. Closing the session and the end of the window close the network before they stop
-  the proxy.
+  session says so. The other way round too: when the network stops for any reason, as when passt
+  ends, the proxy stops with it, and its port is refused at once. Closing the session and the end of
+  the window close the network before they stop the proxy.
 - **Its limits.** 256 connections at once; ten seconds for a request's head, for each lookup and for
   each step of a connection; five minutes without a byte in either direction closes a connection. A
   sandbox that holds many connections without reading them can exhaust the proxy's memory, and so

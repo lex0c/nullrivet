@@ -1149,6 +1149,27 @@ describe.if(linux && runs)('the proxy of a security sandbox, as a process of its
     expect(activeUnits(`nullrivet-proxy-${process.pid}-`)).toEqual([]);
   }, 60_000);
 
+  test('stops with the network when pasta ends by itself, and is refused from the sandbox', async () => {
+    const { session, run, notices } = await start(
+      { scope: { allow: [{ host: 'svc.test', ports: [80], via: 'proxy' }] } },
+      { resolve: async () => ['198.51.100.20'] },
+    );
+    const proxyUnits = () => activeUnits(`nullrivet-proxy-${process.pid}-`);
+    expect(proxyUnits()).toHaveLength(1);
+    expect(await run('bash', { command: 'curl -s -m 10 http://svc.test/' })).toContain(
+      'nullrivet proxy: svc.test could not be resolved',
+    );
+    process.kill(partOf('pasta', session.pid, processTable()) as number, 'SIGKILL');
+    const deadline = Date.now() + 10_000;
+    while (proxyUnits().length > 0 && Date.now() < deadline) await Bun.sleep(100);
+    expect(proxyUnits()).toEqual([]);
+    expect(notices.join('\n')).toContain("the sandbox's network stopped");
+    expect(await run('bash', { command: 'curl -sS -m 5 http://svc.test/ 2>&1; true' })).toMatch(
+      /Failed to connect to 127\.0\.0\.1(:| port )3128/,
+    );
+    await session.close();
+  }, 60_000);
+
   test("listens in the sandbox's network alone, out of reach of the host's processes", async () => {
     const { session } = await start(
       { scope: { allow: [{ host: 'svc.test', ports: [80], via: 'proxy' }] } },

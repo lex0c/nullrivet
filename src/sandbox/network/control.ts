@@ -84,8 +84,10 @@ export class NetworkControl {
     // Tables installed once before any scope, which every installation's reference holds too.
     private readonly base: readonly string[],
   ) {
+    // A pasta that ends by itself closes the network, as a close does: the proxy, which listens in
+    // the namespace and reaches the host's network, would otherwise stay a way out.
     void pasta.ended.then((reason) => {
-      if (this.closing === null) this.failed = reason;
+      if (this.closing === null) void this.close(reason);
     });
   }
 
@@ -179,15 +181,17 @@ export class NetworkControl {
   }
 
   // Closes the network for good, at once, by two ways that wait for nothing else: pasta ends, and
-  // the table that stops everything goes in, ahead of the scope's. Resolves once pasta has ended: a
+  // the table that stops everything goes in, ahead of the scope's, the proxy's port included. Resolves once pasta has ended: a
   // helper that hangs installing the table holds nothing open meanwhile. The sandbox stays, and
   // its files can still be read. Idempotent.
   close(reason?: string): Promise<void> {
     // A close for a failure is one: the session tells it, as when pasta ends.
     if (reason !== undefined) this.failed ??= reason;
     if (this.closing === null) {
-      const closedTable = withScripts([closedRuleset(this.base.length === 0)], ([path]) =>
-        runInNamespaces(this.tools, this.namespaces, [this.tools.nft, '-f', path as string]),
+      const closedTable = withScripts(
+        [closedRuleset(this.base.length === 0, this.proxyPort)],
+        ([path]) =>
+          runInNamespaces(this.tools, this.namespaces, [this.tools.nft, '-f', path as string]),
       ).catch((error: unknown) => {
         this.failed ??= `the table that closes the network could not be installed: ${message(error)}`;
       });

@@ -1131,6 +1131,9 @@ export class SecuritySession implements EngagementWindow {
         `the sandbox's network stopped: ${failure}`,
         'network.stopped',
       );
+      // However the network stopped, as when pasta ended by itself, the proxy stops with it: it is
+      // a way out of its own.
+      void this.closeNetwork(failure);
     }
   }
 

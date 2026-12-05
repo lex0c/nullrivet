@@ -166,13 +166,22 @@ export const LOOPBACK_TABLE = 'nullrivet_loopback';
 // pass every base chain of its hook, so this one stops everything, whatever the scope's table
 // holds then or later. No installation of a scope touches it. The loopback is kept for the
 // sandbox's own processes, unless they are none, as when a virtual machine is the namespace's
-// only process: then nothing is kept, a listener that outlives the close included.
-export const closedRuleset = (keepLoopback: boolean): string =>
+// only process: then nothing is kept, a listener that outlives the close included. The proxy's
+// port is not kept: the proxy listens in the namespace but reaches the host's network, a way out
+// that a close must stop at once, before the proxy itself is stopped.
+export const closedRuleset = (keepLoopback: boolean, proxyPort?: number): string =>
   [
     `table inet ${CLOSED_TABLE} {`,
     '  chain output {',
     '    type filter hook output priority -10; policy drop;',
-    ...(keepLoopback ? ['    oif "lo" accept'] : []),
+    ...(keepLoopback
+      ? [
+          ...(proxyPort === undefined
+            ? []
+            : [`    oif "lo" tcp dport ${proxyPort} reject with tcp reset`]),
+          '    oif "lo" accept',
+        ]
+      : []),
     ...REFUSE_RULES.map((rule) => `    ${rule}`),
     '  }',
     '  chain input {',

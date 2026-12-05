@@ -652,8 +652,10 @@ to, and the window ends. A connection opened earlier must not outlive its author
   not depend on removing conntrack entries.
 - Closing the network waits for nothing: pasta ends at once, which leaves the namespace without a
   way out, and a table of its own goes in that stops everything but the loopback, ahead of the
-  scope's. No installation of a scope touches that table. An installation that fails, or that the
-  kernel does not hold as written, closes the network.
+  scope's; on the loopback, it refuses the proxy's port, since the proxy reaches the host's
+  network. The proxy is stopped next. No installation of a scope touches that table. An
+  installation that fails, or that the kernel does not hold as written, closes the network, and so
+  does a pasta that ends by itself.
 
 ### Profiles without network
 
@@ -678,8 +680,8 @@ namespace, with nothing forwarded in either direction or protocol
 host's loopback (`--no-map-gw`), which would reach the host's loopback services. DNS forwarding,
 guest address mapping, the control socket and DHCPv6 stay off. pasta answers neighbour discovery and
 router solicitations itself and relays ICMP echo, with echo sockets of the host that the host's ping
-group range must allow the user. A pasta that ends leaves the namespace without a way out, is not
-started again, and is reported.
+group range must allow the user. A pasta that ends closes the network and stops the proxy, which
+would otherwise stay a way out; it is not started again, and the session says so.
 
 pasta reaches every address of the host but the one it copies into the namespace, the services
 listening there included: through docker0, a VPN or a second address. A scope that authorizes such
@@ -793,8 +795,9 @@ takes `TasksMax=256`, `MemoryMax` of 256 MiB, no swap, `CPUWeight=20` and `CPUQu
 makes the proxy's listening socket in the sandbox's network, where the proxy's process cannot, and
 holds it until the proxy is stopped: freed by the proxy's end, the port could be taken by a command
 of the sandbox, which would then receive what the others send, the credential included. A proxy that
-ends by itself closes the network, and the session says so. A close, the end of the window and a
-start given up close the network before they stop the proxy. The proxy reports each connection it
+ends by itself closes the network, and the session says so; a network that stops, for any reason,
+pasta's end included, stops the proxy. A close, the end of the window and a start given up close
+the network before they stop the proxy. The proxy reports each connection it
 authorizes and each it refuses, for the evidence log.
 
 **Its window.** The kernel refuses the proxy's port outside the window. The connections the proxy
