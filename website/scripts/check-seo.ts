@@ -1,9 +1,10 @@
 // Checks what the built site tells search engines. Every page but the one served for a missing
 // address has one title, one description and one canonical link, to its own address; no two pages
 // share a title or a description; a page's title and og:title are the search title its source
-// gives, or else its title, the site's name following in the first; its Open Graph image is a file
-// of the site; the home page alone holds structured data, which parses and names the site; and
-// robots.txt names the sitemap, which lists every page and nothing else.
+// gives, or else its title, the site's name following in the first; its description and
+// og:description are the description its source gives; its Open Graph image is a file of the site;
+// every source has its page; the home page alone holds structured data, which parses and names the
+// site and the program; and robots.txt names the sitemap, which lists every page and nothing else.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -24,8 +25,10 @@ export interface SeoProblem {
   reason: string;
 }
 
-// The page served for an address the site does not have, which search engines get with status 404.
+// The page served for an address the site does not have, which search engines get with status 404,
+// and the address path of its source.
 const NOT_FOUND = '404.html';
+const NOT_FOUND_SOURCE = '404/';
 
 type Attributes = Record<string, string>;
 
@@ -59,27 +62,45 @@ const pagePathOf = (distDir: string, file: string): string =>
     .join('/')
     .replace(/index\.html$/, '');
 
-// The titles a page's source gives, by its address path: docs/a/b.mdx is a/b/, docs/index.mdx ''.
-const sourceTitles = (contentDir: string): Map<string, { title: string; search?: string }> => {
-  const titles = new Map<string, { title: string; search?: string }>();
+interface Source {
+  title: string;
+  search?: string;
+  description?: string;
+}
+
+// What a page's source gives, by its address path: docs/a/b.mdx is a/b/, docs/index.mdx ''.
+const sourcePages = (contentDir: string): Map<string, Source> => {
+  const sources = new Map<string, Source>();
   for (const entry of readdirSync(contentDir, { recursive: true, encoding: 'utf8' })) {
     if (!/\.mdx?$/.test(entry)) continue;
     const source = readFileSync(join(contentDir, entry), 'utf8');
     const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(source)?.[1];
     if (frontmatter === undefined) continue;
-    const data = Bun.YAML.parse(frontmatter) as { title?: string; searchTitle?: string };
+    const data = Bun.YAML.parse(frontmatter) as {
+      title?: string;
+      searchTitle?: string;
+      description?: string;
+    };
     if (typeof data.title !== 'string') continue;
     const slug = entry
       .split(sep)
       .join('/')
       .replace(/\.mdx?$/, '');
-    titles.set(slug === 'index' ? '' : `${slug}/`, {
+    sources.set(slug === 'index' ? '' : `${slug}/`, {
       title: data.title,
       ...(data.searchTitle === undefined ? {} : { search: data.searchTitle }),
+      ...(typeof data.description === 'string' ? { description: data.description } : {}),
     });
   }
-  return titles;
+  return sources;
 };
+
+interface GraphNode {
+  '@type'?: string;
+  name?: string;
+  url?: string;
+  applicationCategory?: string;
+}
 
 const one = <T>(values: T[], what: string, problems: string[]): T | undefined => {
   if (values.length !== 1) {
@@ -92,7 +113,7 @@ const one = <T>(values: T[], what: string, problems: string[]): T | undefined =>
 export const checkSeo = (options: SeoOptions): { checked: number; problems: SeoProblem[] } => {
   const problems: SeoProblem[] = [];
   const home = `${options.origin}${options.base}/`;
-  const sources = sourceTitles(options.contentDir);
+  const sources = sourcePages(options.contentDir);
   const byTitle = new Map<string, string>();
   const byDescription = new Map<string, string>();
   const pages = new Set<string>();
@@ -133,6 +154,19 @@ export const checkSeo = (options: SeoOptions): { checked: number; problems: SeoP
       if (ogTitle !== undefined && ogTitle !== expected) {
         found.push(`its og:title is "${ogTitle}" instead of "${expected}"`);
       }
+      const ogDescription = one(property('og:description'), 'og:description', found);
+      if (source.description === undefined) {
+        found.push('its source gives no description');
+      } else {
+        for (const [value, what] of [
+          [description, 'description'],
+          [ogDescription, 'og:description'],
+        ] as const) {
+          if (value !== undefined && value !== source.description) {
+            found.push(`its ${what} is "${value}" instead of "${source.description}"`);
+          }
+        }
+      }
     }
     const image = one(property('og:image'), 'og:image', found);
     if (image !== undefined) {
@@ -157,11 +191,23 @@ export const checkSeo = (options: SeoOptions): { checked: number; problems: SeoP
       const data = one(structured, 'structured data blocks', found);
       if (data !== undefined) {
         try {
-          const graph = (JSON.parse(data) as { '@graph'?: { '@type'?: string; url?: string }[] })[
-            '@graph'
-          ];
-          if (!graph?.some((node) => node['@type'] === 'WebSite' && node.url === home)) {
+          const graph = (JSON.parse(data) as { '@graph'?: GraphNode[] })['@graph'] ?? [];
+          if (!graph.some((node) => node['@type'] === 'WebSite' && node.url === home)) {
             found.push(`its structured data names no WebSite at ${home}`);
+          }
+          if (
+            !graph.some(
+              (node) =>
+                node['@type'] === 'SoftwareApplication' &&
+                node.name === options.name &&
+                node.url === home &&
+                typeof node.applicationCategory === 'string' &&
+                node.applicationCategory !== '',
+            )
+          ) {
+            found.push(
+              `its structured data names no SoftwareApplication ${options.name} at ${home}, with its category`,
+            );
           }
         } catch (error) {
           found.push(`its structured data does not parse: ${(error as Error).message}`);
@@ -169,6 +215,12 @@ export const checkSeo = (options: SeoOptions): { checked: number; problems: SeoP
       }
     }
     for (const reason of found) problems.push({ page, reason });
+  }
+  // A page whose source was not built is in no sitemap either, and no other check sees it missing.
+  for (const page of sources.keys()) {
+    if (page !== NOT_FOUND_SOURCE && !pages.has(page)) {
+      problems.push({ page, reason: 'its source gives it, and the build made no page of it' });
+    }
   }
   problems.push(...checkSitemap(options, home, pages));
   return { checked: pages.size, problems };
