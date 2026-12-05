@@ -1312,6 +1312,13 @@ undo.
   passt, `mount` and `mkdir` in a system directory, a kernel with `meta time`, and the user's
   service manager. Some distributions restrict unprivileged user namespaces through AppArmor; the
   check at start says which requirement is missing.
+- **pasta's own confinement.** Some distributions confine pasta with a policy that refuses what the
+  security sandbox asks of it: to open the network namespace of the sandbox's process by its path
+  in `/proc`. Fedora's SELinux policy for passt (`passt-selinux`) refuses it while SELinux enforces,
+  and so does Debian 12's AppArmor profile for passt (passt 0.0~git20230309), which matters only
+  with a Bubblewrap from backports: the one Debian 12 ships lacks the overlays. pasta then exits at
+  once, and the security sandbox does not start: `pasta exited with code 1`, followed on
+  Debian 12 by `Couldn't open network namespace`. Debian 13's profile allows it.
 - Bubblewrap sets the boundary up with the user's access, so it is never looked up on `PATH`, where
   an entry can be a directory the project controls, such as its `node_modules/.bin`. It is taken
   from `/usr/bin`, `/usr/local/bin`, `/bin` or NixOS's `/run/current-system/sw/bin`, only when the

@@ -1,0 +1,95 @@
+name: Distributions
+
+# The sandbox tests on distributions the CI's runners do not run, each in a virtual machine of its
+# cloud image: their kernels, systemd, Bubblewrap, passt and security modules differ from Ubuntu's.
+# Debian 12 has the oldest the sandbox supports of some of them (Bubblewrap 0.8, systemd 252), and
+# Fedora enforces SELinux. Every week, since their packages change without a change here. They run
+# as the distributions install them: Fedora's SELinux policy for passt, and Debian 12's AppArmor
+# profile for it, keep pasta from opening the sandbox's network namespace, and the network's tests
+# fail there until it can.
+on:
+  schedule:
+    - cron: "11 6 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REQUIRE: >-
+    NULLRIVET_TEST_REQUIRE_SANDBOX=1 NULLRIVET_TEST_REQUIRE_NETWORK=1
+    NULLRIVET_TEST_REQUIRE_OPENSSL=1 NULLRIVET_TEST_REQUIRE_CGROUP=1
+
+jobs:
+  sandbox:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distribution: fedora-45
+            require: NULLRIVET_TEST_REQUIRE_OVERLAY=1
+          - distribution: debian-13
+            require: NULLRIVET_TEST_REQUIRE_OVERLAY=1
+          # Bubblewrap 0.8, without the overlays: the inspect profile is tested there.
+          - distribution: debian-12
+            require: ""
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # Actions are pinned to commits because a tag can be moved to different code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: KVM for the distribution's machine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
+          echo 'KERNEL=="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: scripts/distro-vm.sh "$DISTRIBUTION" "$RUNNER_TEMP/distro" "$REQUIRE $EXTRA bun test tests/sandbox tests/e2e"
+        env:
+          DISTRIBUTION: ${{ matrix.distribution }}
+          EXTRA: ${{ matrix.require }}
+
+  # An experiment: the virtual machine tests in the distribution's machine, which is itself a guest
+  # of the runner, a virtual machine: the sandbox's guests run two levels of nesting down. Whether
+  # the runners allow it, and the tests' times hold there, is what it shows; its failure does not
+  # fail the workflow. Debian 13 alone: on Fedora, SELinux keeps pasta from the sandbox's network
+  # before the guest starts.
+  nested:
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        distribution: [debian-13]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: KVM for the distribution's machine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
+          echo 'KERNEL=="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "nested: $(cat /sys/module/kvm_intel/parameters/nested /sys/module/kvm_amd/parameters/nested 2> /dev/null)"
+      - run: >-
+          scripts/distro-vm.sh --kvm "$DISTRIBUTION" "$RUNNER_TEMP/distro"
+          "$REQUIRE NULLRIVET_TEST_REQUIRE_OVERLAY=1 NULLRIVET_TEST_REQUIRE_VM=1
+          bun test tests/sandbox/vm
+          && $REQUIRE NULLRIVET_TEST_REQUIRE_OVERLAY=1 NULLRIVET_TEST_REQUIRE_VM=1
+          bun test tests/sandbox/security.test.ts -t 'virtual machine|guest|QEMU'"
+        env:
+          DISTRIBUTION: ${{ matrix.distribution }}
