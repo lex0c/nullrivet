@@ -1188,55 +1188,96 @@ describe.if(networkTestsRun && process.platform === 'linux')("the proxy's port",
       proxyPort: 3128,
     });
     const namespaces = pinned(sandbox.pid);
-    const endpoint = await namespaceEndpoint(t(), namespaces, 3128);
-    // The proxy's side of the connection, which writes when the test says.
-    let open: Socket | null = null;
+    const sockets: Socket[] = [];
+    // Closing a server leaves the connections it accepted open.
+    cleanups.push(() => {
+      for (const socket of sockets) socket.destroy();
+    });
+    const serve = async (port: number, onConnection: (socket: Socket) => void): Promise<void> => {
+      const endpoint = await namespaceEndpoint(t(), namespaces, port);
+      const server = createServer((socket) => {
+        sockets.push(socket);
+        socket.on('error', () => undefined);
+        onConnection(socket);
+      });
+      await new Promise<void>((resolve) => server.listen({ fd: endpoint.fd }, resolve));
+      cleanups.push(() => void server.close());
+    };
+    // The proxy's side keeps the first connection alone: any other, such as a probe accepted
+    // before the table that closes the network is in, is not the one under test.
+    let original: Socket | null = null;
     const received: string[] = [];
-    const server = createServer((socket) => {
-      open = socket;
-      socket.on('error', () => undefined);
+    await serve(3128, (socket) => {
+      if (original !== null) return;
+      original = socket;
       socket.on('data', (data) => received.push(data.toString()));
       socket.write('before\n');
     });
-    await new Promise<void>((resolve) => server.listen({ fd: endpoint.fd }, resolve));
-    cleanups.push(() => void server.close());
-    // The sandbox's side reads all it is sent, and sends once it read the first line.
+    // A channel of the namespace's loopback, which the close keeps, tells the sandbox's side when
+    // to go on: once it read the first line, it waits for the test to close the network.
+    let channel: Socket | null = null;
+    let markReady: () => void = () => undefined;
+    const ready = new Promise<void>((resolve) => {
+      markReady = resolve;
+    });
+    await serve(3129, (socket) => {
+      channel = socket;
+      socket.once('data', () => markReady());
+    });
     const client = runInNamespaces(t(), namespaces, [
       t().sh,
       '-c',
       `python3 -I -c '${[
-        'import socket, time',
-        's = socket.create_connection(("127.0.0.1", 3128), timeout=4)',
-        'seen = b""',
+        'import socket',
+        'proxy = socket.create_connection(("127.0.0.1", 3128), timeout=5)',
+        'channel = socket.create_connection(("127.0.0.1", 3129), timeout=8)',
+        'seen = proxy.recv(64)',
+        'channel.sendall(b"ready\\n")',
+        'channel.recv(64)',
+        // The proxy's line, written before the go, would be there by now.
+        'proxy.settimeout(1)',
         'try:',
-        '    seen += s.recv(64)',
-        '    time.sleep(1.5)',
-        '    s.sendall(b"from the sandbox\\n")',
-        '    while True:',
-        '        got = s.recv(64)',
-        '        if not got: break',
-        '        seen += got',
+        '    seen += proxy.recv(64)',
+        '    print("read", "returned")',
         'except OSError as e:',
-        '    print(type(e).__name__)',
+        '    print("read", type(e).__name__)',
+        'try:',
+        '    proxy.sendall(b"from the sandbox\\n")',
+        '    proxy.recv(64)',
+        '    print("sent", "answered")',
+        'except OSError as e:',
+        '    print("sent", type(e).__name__)',
         'print(seen.decode().replace("\\n", " ").strip())',
       ].join('\n')}'`,
     ]);
-    const deadline = Date.now() + 5_000;
-    while (open === null && Date.now() < deadline) await Bun.sleep(20);
-    await control.close();
-    // Once the table that closes the network is in, a new connection is refused.
-    const probe = async () =>
-      (await runInNamespaces(t(), namespaces, [t().sh, '-c', `python3 -I -c '${PROBE}'`])).split(
-        '\n',
-      )[0];
-    while ((await probe()) !== '127.0.0.1 ConnectionRefusedError' && Date.now() < deadline) {
-      await Bun.sleep(50);
-    }
-    (open as Socket | null)?.write('after\n');
-    const seen = await client;
-    expect(seen).not.toContain('after');
-    expect(seen).toContain('before');
-    expect(received.join('')).not.toContain('from the sandbox');
+    await Promise.race([
+      ready,
+      client.then((output) => {
+        throw new Error(`the sandbox's side ended before it read the first line: ${output}`);
+      }),
+    ]);
+    // Closed, with the table that closes the network in: its installation sets a failure when it
+    // fails, and a probe is refused.
+    await control.dispose();
+    expect(control.failure()).toBeNull();
+    const probe = await runInNamespaces(t(), namespaces, [
+      t().sh,
+      '-c',
+      `python3 -I -c '${PROBE}'`,
+    ]);
+    expect(probe.split('\n')[0]).toBe('127.0.0.1 ConnectionRefusedError');
+    const proxySide = original as Socket | null;
+    if (proxySide === null) throw new Error('the proxy did not accept the connection');
+    await new Promise<void>((resolve, reject) =>
+      proxySide.write('after\n', (error) => (error ? reject(error) : resolve())),
+    );
+    (channel as Socket | null)?.write('go\n');
+    // Neither side gets what the other sent after the close: the proxy's line is not read, and
+    // the sandbox's is refused with a reset.
+    expect(await client).toBe('read TimeoutError\nsent ConnectionResetError\nbefore\n');
+    // A turn of the event loop or two, for the proxy's side to read what reached it.
+    await Bun.sleep(200);
+    expect(received.join('')).toBe('');
   }, 60_000);
 
   test("holds a virtual machine's loopback to the proxy alone, and to nothing once closed", async () => {

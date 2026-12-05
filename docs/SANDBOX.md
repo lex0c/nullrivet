@@ -947,7 +947,8 @@ the engagement file the parser read, and the copies of outputs.
   the worker's end is confirmed, since every process of a job runs in the sandbox's PID namespace,
   or in the guest, which end with it; its status and log are not known.
 - `scope.refreshed`, with the changes, the SHA-256 of the scope before and after, and the scope in
-  force after; `scope.refresh.failed`; `network.stopped`, with why; `window.ended`;
+  force after; `scope.refresh.failed`; `network.stopped`, with why, as the network stops, before the
+  proxy has ended: it does not record that each part of the network has stopped; `window.ended`;
   `proxy.authorized` and `proxy.refused`, twenty refusals a second one by one and the rest counted
   in `proxy.refused.omitted`; `preservation.incomplete`, the copies still under way at the end;
   `session.ended`, with the calls started without an outcome and the jobs without an end.

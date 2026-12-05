@@ -19,7 +19,7 @@ recorded.
 | `tool.started` | Before each call is dispatched, written to disk first: the tool, its arguments with credentials taken out, the agent that made it, the main one or a subagent. |
 | `tool.finished`, `tool.refused` | The result, exit code and outputs of a call, or why the broker refused it. |
 | `job.started`, `job.finished`, `job.lost` | The background jobs and their ends, or the jobs whose end was never reported. |
-| `scope.refreshed`, `scope.refresh.failed`, `network.stopped`, `window.ended` | Changes of what the sandbox could reach, and refreshes that failed. |
+| `scope.refreshed`, `scope.refresh.failed`, `network.stopped`, `window.ended` | Changes of what the sandbox could reach, and refreshes that failed. `network.stopped` is written as the network stops, before the proxy has ended, not once every part of it has stopped. |
 | `proxy.authorized`, `proxy.refused`, `proxy.refused.omitted` | The proxy's decisions for names reached through it. Past 20 refusals in a second, the rest are counted, not recorded one by one. |
 | `preservation.incomplete` | Copies of outputs still under way 10 seconds after the session ended. |
 | `session.ended` | The calls started without an outcome and the jobs without an end. |
