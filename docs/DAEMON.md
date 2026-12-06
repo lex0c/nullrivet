@@ -371,7 +371,10 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
 - **The queue.** Closed batches wait in a queue of `queue` places, each rule at most its share of
   them, so that a rule flooded with events, or whose batches wait for their window, does not take
   the places of the others. Sessions start `concurrency` at a time, the batch of the gravest floor
-  first and, among equal floors, the first to arrive. A batch that finds the queue or its rule's
+  first. Among equal floors, the batch of the rule whose last session started longest ago goes
+  first, a rule that has had none before any, and of one rule the first to arrive: a rule whose
+  source floods it takes turns with the others for the sessions the hourly budget allows, rather
+  than spending them before the others' first batch. A batch that finds the queue or its rule's
   share full takes the place of its rule's least grave batch, the newest among equals, when that one
   is less grave than itself; otherwise it is dropped. A dropped batch's events are counted. The
   events held in open batches and in the queue take at most 64 MiB, whatever the queue's count, each

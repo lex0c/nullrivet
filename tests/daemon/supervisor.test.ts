@@ -445,6 +445,32 @@ describe('Supervisor', () => {
     expect(h.started.map((session) => session.batch.rule.id)).toEqual(['web', 'ids']);
   });
 
+  test('among batches equally grave, starts the one of the rule whose last session is the oldest', async () => {
+    const h = harness(
+      config([rule({ id: 'scans', source: 'ids' }), rule({ id: 'logins', source: 'sshd' })], {
+        queue: 20,
+        budget: { sessionsPerHour: 4, tokensPerHour: 1_000_000 },
+      }),
+    );
+    for (let i = 0; i < 6; i += 1)
+      h.supervisor.event(line({ source: 'ids', severity: 'high', data: `scan ${i}` }));
+    h.supervisor.event(line({ source: 'sshd', severity: 'high', data: 'root login' }));
+    h.supervisor.event(line({ source: 'sshd', severity: 'high', data: 'second login' }));
+    // A batch less grave waits for every graver one, whatever its rule's turn.
+    h.supervisor.event(line({ source: 'sshd', severity: 'low', data: 'a low one' }));
+    for (let i = 0; i < 3; i += 1) {
+      h.started[i]?.end();
+      await h.settle();
+    }
+    // The flood of one rule does not take the hour's sessions before the other rule's first one.
+    expect(h.started.map((session) => session.batch.events[0]?.line)).toEqual([
+      expect.stringContaining('scan 0'),
+      expect.stringContaining('root login'),
+      expect.stringContaining('scan 1'),
+      expect.stringContaining('second login'),
+    ]);
+  });
+
   test('lets a graver batch take the place of the least grave and newest of its rule', async () => {
     const h = harness(config([rule({ dedupSeconds: 3_600 })], { queue: 3 }));
     h.supervisor.event(line({ key: 'running' }));

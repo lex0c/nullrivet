@@ -134,6 +134,9 @@ export class Supervisor {
   private stopping = false;
   // Set while the budget holds a session back, so its exhaustion is told once per episode.
   private budgetHeld = false;
+  // The number of each rule's last session, counted from the daemon's start: its turn among the
+  // rules.
+  private readonly lastStarted = new Map<string, number>();
   private retry: ReturnType<typeof setTimeout> | undefined;
   private droppedSinceReport = noneDropped();
   // The highest severity the shims gave the events dropped since the last report: a count alone
@@ -320,25 +323,55 @@ export class Supervisor {
     this.pump();
   }
 
-  // Starts the sessions the queue, the concurrency, the windows and the budget allow, in the
-  // queue's order. A batch whose window has not opened waits without holding back the ones behind
-  // it; one the budget cannot hold does, so a large batch is not passed over without end.
-  private pump(): void {
-    if (this.stopping) return;
-    const now = this.now();
+  // The number of the rule's last session among the daemon's, or -1 for a rule that has had none.
+  private turnOf(rule: DaemonRule): number {
+    return this.lastStarted.get(rule.id) ?? -1;
+  }
+
+  // The index of the batch to start next, or null when no batch's window is open. Of the batches of
+  // the gravest floor whose window is open, the one of the rule whose last session started longest
+  // ago, and the first to arrive among those of one rule: a rule whose source floods it takes turns
+  // with the others, rather than the hourly budget before them. Batches whose window ended are
+  // dropped on the way.
+  private nextIndex(now: number): number | null {
+    let chosen: number | null = null;
     for (let index = 0; index < this.queue.length; ) {
-      if (this.running.size >= this.deps.config.concurrency) return;
       const batch = this.queue[index] as Batch;
-      const window = batch.rule.engagement;
       if (windowEnded(batch.rule, now)) {
         this.takeAt(index);
         this.drop('window', batch.events.length, batch.floor);
         continue;
       }
+      const window = batch.rule.engagement;
       if (window !== undefined && now < window.from.getTime()) {
         index += 1;
         continue;
       }
+      if (chosen !== null) {
+        const first = this.queue[chosen] as Batch;
+        // The queue is ordered by floor: past the gravest one, no batch is chosen.
+        if (rankOf(batch.floor) < rankOf(first.floor)) break;
+        if (this.turnOf(batch.rule) >= this.turnOf(first.rule)) {
+          index += 1;
+          continue;
+        }
+      }
+      chosen = index;
+      index += 1;
+    }
+    return chosen;
+  }
+
+  // Starts the sessions the queue, the concurrency, the windows and the budget allow, in the order
+  // nextIndex gives. A batch whose window has not opened waits without holding back the others;
+  // one the budget cannot hold does, so a large batch is not passed over without end.
+  private pump(): void {
+    if (this.stopping) return;
+    const now = this.now();
+    while (this.running.size < this.deps.config.concurrency) {
+      const index = this.nextIndex(now);
+      if (index === null) return;
+      const batch = this.queue[index] as Batch;
       const settle = this.budget.reserve(batch.rule.maxTokens, batch.rule.mcp?.maxCalls ?? 0);
       if (settle === null) {
         if (!this.budgetHeld) {
@@ -364,6 +397,7 @@ export class Supervisor {
       this.budgetHeld = false;
       this.takeAt(index);
       this.run(batch, settle);
+      this.lastStarted.set(batch.rule.id, this.totals.sessions);
     }
   }
 

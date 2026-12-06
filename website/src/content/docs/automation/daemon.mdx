@@ -185,10 +185,11 @@ The full list of fields and their ranges is in
 
 - **Batches.** A rule gathers its events until `batch.events` of them, `batch.bytes` of their lines,
   or `batch.seconds` after the first. A batch over `batch.bytes` keeps its first and last lines.
-- **Queue.** Sessions start `concurrency` at a time, the batch with the gravest severity first. Each
-  rule holds at most its share of the queue, so a flooded rule does not take the places of the
-  others; a batch that finds no place replaces a less grave one of its rule, or is dropped and
-  counted.
+- **Queue.** Sessions start `concurrency` at a time, the batch with the gravest severity first;
+  among batches equally grave, the rules take turns, so a flooded rule does not spend the hourly
+  budget before the others' alerts. Each rule holds at most its share of the queue, so a flooded
+  rule does not take the places of the others; a batch that finds no place replaces a less grave
+  one of its rule, or is dropped and counted.
 - **Hourly budget.** A session reserves its rule's `maxTokens` and one session against the last
   hour's budget, and its MCP calls with `mcpCallsPerHour`, and starts only when they fit; when it
   ends, the reservation is settled at what it spent, or kept whole when its usage could not be
