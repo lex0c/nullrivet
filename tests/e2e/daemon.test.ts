@@ -7,7 +7,9 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createConnection } from 'node:net';
@@ -149,6 +151,75 @@ describe.if(process.platform === 'linux')('--daemon input', () => {
   }, 30_000);
 });
 
+describe.if(process.platform === 'linux')('--daemon records', () => {
+  test('on SIGHUP, goes on and writes its next records to a new file at their path', async () => {
+    const { base, config, home } = setUp();
+    const records = join(base, 'records.jsonl');
+    const { child, finished } = startDaemon([config], home);
+    const until = async (done: () => boolean): Promise<void> => {
+      const deadline = Date.now() + 20_000;
+      while (!done() && Date.now() < deadline) await Bun.sleep(50);
+    };
+    await until(
+      () => existsSync(records) && readFileSync(records, 'utf8').includes('daemon.started'),
+    );
+    renameSync(records, `${records}.1`);
+    child.kill('SIGHUP');
+    await until(() => existsSync(records));
+    child.kill('SIGTERM');
+    const { code, records: written } = await finished;
+    expect(code).toBe(0);
+    expect(written.find((record) => record.type === 'daemon.stopping')).toMatchObject({
+      reason: 'signal SIGTERM',
+    });
+    const types = (file: string) =>
+      readFileSync(file, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => (JSON.parse(line) as { type: string }).type);
+    expect(types(`${records}.1`)).toEqual(['daemon.started']);
+    expect(types(records)).toEqual(['daemon.stopping', 'stats']);
+  }, 30_000);
+
+  test('refuses to start while another daemon keeps the same hourly budget', async () => {
+    const { config, home } = setUp(
+      {},
+      { budget: { sessionsPerHour: 10, tokensPerHour: 1_000_000, file: './budget.json' } },
+    );
+    const first = startDaemon([config], home);
+    const deadline = Date.now() + 20_000;
+    while (!existsSync(join(config, '..', 'budget.json.lock')) && Date.now() < deadline)
+      await Bun.sleep(50);
+    await Bun.sleep(200);
+    const second = await startDaemon([config], home, events([{ source: 'other', data: 1 }]))
+      .finished;
+    expect(second.stderr).toContain('another daemon keeps its hourly budget in');
+    expect(second.code).toBe(1);
+    first.child.kill('SIGTERM');
+    expect((await first.finished).code).toBe(0);
+  }, 30_000);
+
+  test('refuses to run as a systemd service without a budget file, which each restart would begin again', async () => {
+    const unit = { INVOCATION_ID: '0123456789abcdef0123456789abcdef' };
+    const { config, home } = setUp();
+    for (const args of [[config], [config, '--check']]) {
+      const refused = await startDaemon(args, home, '', unit).finished;
+      expect(refused.stderr).toContain(
+        'budget.file: is required when systemd runs the daemon, which INVOCATION_ID says',
+      );
+      expect(refused.code).toBe(2);
+    }
+    expect((await startDaemon([config, '--check'], home, '').finished).code).toBe(0);
+    const kept = setUp(
+      {},
+      { budget: { sessionsPerHour: 10, tokensPerHour: 1_000_000, file: './budget.json' } },
+    );
+    expect((await startDaemon([kept.config, '--check'], kept.home, '', unit).finished).code).toBe(
+      0,
+    );
+  });
+});
+
 describe.if(sandboxTestsRun)('--daemon with a monitor rule', () => {
   test('runs a task for a batch of events, records its findings, and ends when its input does', async () => {
     const { base, config, home } = setUp();
@@ -265,6 +336,38 @@ describe.if(sandboxTestsRun)('--daemon with a monitor rule', () => {
     expect(result).toContain('Read-only file system');
     expect(result).toContain('project notes');
     expect(readFileSync(join(base, 'project', 'notes.txt'), 'utf8')).toBe('project notes\n');
+  }, 60_000);
+
+  test('keeps its hourly budget across a restart in its budget file', async () => {
+    const { base, config, home } = setUp(
+      {},
+      { budget: { sessionsPerHour: 1, tokensPerHour: 1_000_000, file: './budget.json' } },
+    );
+    server.handle(() => ({ text: 'Nothing to record.' }));
+    const failures = events([
+      { source: 'sshd', data: 'Failed password for root' },
+      { source: 'sshd', data: 'Failed password for admin' },
+    ]);
+    const first = await startDaemon([config], home, failures).finished;
+    expect(first.code).toBe(0);
+    expect(first.records.filter((record) => record.type === 'session')).toHaveLength(1);
+    expect(statSync(join(base, 'budget.json')).mode & 0o777).toBe(0o600);
+    // Started again within the hour, the daemon holds the session the hour has no room for.
+    const { child, finished } = startDaemon([config], home);
+    const stdin = child.stdin as Bun.FileSink;
+    stdin.write(failures);
+    stdin.flush();
+    const deadline = Date.now() + 20_000;
+    const held = () =>
+      readFileSync(join(base, 'records.jsonl'), 'utf8').includes('budget.exceeded');
+    while (!held() && Date.now() < deadline) await Bun.sleep(50);
+    child.kill('SIGTERM');
+    const second = await finished;
+    expect(second.code).toBe(0);
+    expect(second.records.find((record) => record.type === 'budget.exceeded')).toMatchObject({
+      sessions: 1,
+    });
+    expect(second.records.filter((record) => record.type === 'session')).toHaveLength(0);
   }, 60_000);
 
   test('when stopped by a signal, cancels its sessions and drains', async () => {
@@ -978,6 +1081,120 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun)(
       const declared = session.evidence?.declared?.hash;
       expect(declared).toMatch(/^[0-9a-f]{64}$/);
       expect(verifyEvidence(session.evidence?.path ?? '', declared).status).toBe('complete');
+    }, 60_000);
+  },
+);
+
+// A fault is injected by preloading a module into the daemon, which a compiled executable does
+// not take.
+describe.if(process.platform === 'linux' && process.env.NULLRIVET_EXECUTABLE === undefined)(
+  '--daemon fault',
+  () => {
+    const MAIN = join(import.meta.dir, '../../src/main.ts');
+    const FAULT = join(import.meta.dir, '../helpers/daemon-fault.ts');
+
+    // `kind`: the fault the module makes, as DAEMON_TEST_FAULT takes it.
+    const startFaulty = (
+      kind: string,
+      config: string,
+      home: string,
+      extraEnv: Record<string, string> = {},
+    ) => {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          '--no-env-file',
+          '--config=/dev/null',
+          '--preload',
+          FAULT,
+          MAIN,
+          '--daemon',
+          config,
+        ],
+        {
+          env: { ...env(home), ...extraEnv, DAEMON_TEST_FAULT: kind },
+          stdin: 'ignore',
+          stdout: 'pipe',
+          stderr: 'pipe',
+        },
+      );
+      const finished = (async () => {
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        const records = stdout
+          .split('\n')
+          .filter((line) => line.startsWith('{'))
+          .map((line) => JSON.parse(line) as Record<string, unknown> & { type: string });
+        return { code, stderr, records };
+      })();
+      return { child, finished };
+    };
+
+    // The daemon's end, or null when it has not ended within `ms`, which kills it.
+    const endedWithin = async (
+      started: ReturnType<typeof startFaulty>,
+      ms: number,
+    ): Promise<Awaited<ReturnType<typeof startFaulty>['finished']> | null> => {
+      const late = Symbol('late');
+      const end = await Promise.race([started.finished, Bun.sleep(ms).then(() => late)]);
+      if (end !== late) return end as Awaited<ReturnType<typeof startFaulty>['finished']>;
+      started.child.kill('SIGKILL');
+      await started.finished;
+      return null;
+    };
+
+    test('on an internal error, drains, writes its last records, and exits with 1', async () => {
+      for (const kind of ['exception', 'rejection']) {
+        const { base, config, home } = setUp({}, { socket: './run/daemon.sock' });
+        const { code, stderr, records } = await startFaulty(kind, config, home).finished;
+        expect(`${kind}: ${code}`).toBe(`${kind}: 1`);
+        expect(stderr).toContain('error: an internal error of the daemon: Error: a');
+        expect(stderr).toContain(`${kind} the test injected`);
+        expect(records.find((record) => record.type === 'daemon.stopping')).toMatchObject({
+          reason: 'internal error',
+        });
+        expect(records.at(-1)?.type).toBe('stats');
+        expect(existsSync(join(base, 'run', 'daemon.sock'))).toBe(false);
+      }
+    }, 60_000);
+
+    test('exits with 1 when its own code fails as it stops', async () => {
+      const { base, config, home } = setUp({}, { socket: './run/daemon.sock' });
+      const started = startFaulty('stop', config, home);
+      await waitFor(() => existsSync(join(base, 'run', 'daemon.sock')));
+      started.child.kill('SIGTERM');
+      const end = await endedWithin(started, 20_000);
+      expect(end).not.toBeNull();
+      expect(end?.code).toBe(1);
+      expect(end?.stderr).toContain(
+        'error: an internal error of the daemon: Error: a stop the test injected',
+      );
+    }, 60_000);
+
+    test('takes the first signal after an internal error as the second, and ends at once', async () => {
+      // A channel that answers late holds the drain's last notifications for their time.
+      const siem = receiver(30_000);
+      const { config, home } = setUp(
+        {},
+        {
+          socket: './run/daemon.sock',
+          notifications: {
+            channels: [{ id: 'siem', type: 'webhook', url: siem.url, secretEnv: 'SIEM_HMAC' }],
+            routes: [{ events: ['daemon.stopping'], channels: ['siem'] }],
+          },
+        },
+      );
+      const started = startFaulty('exception', config, home, CHANNEL_ENV);
+      await waitFor(() => siem.received.length === 1);
+      started.child.kill('SIGTERM');
+      const end = await endedWithin(started, 5_000);
+      expect(end).not.toBeNull();
+      expect(end?.code).toBe(1);
+      // Ended before the drain wrote its last stats.
+      expect(end?.records.some((record) => record.type === 'stats')).toBe(false);
     }, 60_000);
   },
 );

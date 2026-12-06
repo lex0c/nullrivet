@@ -3,7 +3,7 @@ import { HourlyBudget } from '../../src/daemon/budget.ts';
 import type { DaemonConfig, DaemonRule } from '../../src/daemon/config.ts';
 import type { Batch } from '../../src/daemon/events.ts';
 import type { RunningSession, SessionRecord } from '../../src/daemon/session.ts';
-import { type OutputRecord, Supervisor } from '../../src/daemon/supervisor.ts';
+import { type OutputRecord, Supervisor, type SupervisorDeps } from '../../src/daemon/supervisor.ts';
 import { LineSplitter } from '../../src/sandbox/lines.ts';
 
 const rule = (extra: Partial<DaemonRule> = {}): DaemonRule => ({
@@ -33,9 +33,19 @@ const config = (rules: DaemonRule[], extra: Partial<DaemonConfig> = {}): DaemonC
 const line = (fields: Record<string, unknown> = {}) =>
   JSON.stringify({ source: 'wazuh', data: 'x', ...fields });
 
+// A fault where none is expected fails the test that met it.
+const unexpected = (error: unknown): never => {
+  throw error;
+};
+
+// When a session of the harness has passed every limit it holds, after its start.
+const OVERDUE_AFTER_MS = 3_600_000;
+
 // Sessions the test ends by hand, with the tokens they report.
 const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
   let clock = 0;
+  // How far the date was moved from the monotonic clock.
+  let dateShift = 0;
   const written: OutputRecord[] = [];
   const started: {
     batch: Batch;
@@ -46,16 +56,23 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
       extra?: Partial<SessionRecord>,
     ) => void;
     cancelled: boolean;
+    // Ends the session without its record, as a fault of the daemon would.
+    lose: (error: Error) => void;
   }[] = [];
+  const faults: unknown[] = [];
   const supervisor = new Supervisor({
     config: cfg,
-    now: () => clock,
+    now: () => clock + dateShift,
+    monotonic: () => clock,
+    fault: (error) => faults.push(error),
     ...(retainedLimit === undefined ? {} : { retainedLimit }),
     write: (record) => written.push(record),
     start: (batch) => {
       let finish: (record: SessionRecord) => void = () => {};
-      const record = new Promise<SessionRecord>((resolve) => {
+      let lose: (error: Error) => void = () => {};
+      const record = new Promise<SessionRecord>((resolve, reject) => {
         finish = resolve;
+        lose = reject;
       });
       const entry = {
         batch,
@@ -66,6 +83,7 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
           ____?: Partial<SessionRecord>,
         ) => {},
         cancelled: false,
+        lose,
       };
       entry.end = (tokens = 0, accounting = 'complete', mcp = undefined, extra = {}) =>
         finish({
@@ -93,6 +111,7 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
       const session: RunningSession = {
         id: `s${started.length}`,
         batch,
+        overdueAt: clock + OVERDUE_AFTER_MS,
         cancel: () => {
           entry.cancelled = true;
           entry.end();
@@ -108,9 +127,13 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
     supervisor,
     written,
     started,
+    faults,
     settle,
     advance: (ms: number) => {
       clock += ms;
+    },
+    shiftDate: (ms: number) => {
+      dateShift += ms;
     },
   };
 };
@@ -141,6 +164,7 @@ describe('Supervisor', () => {
         throw new Error('a canary started a session');
       },
       write: () => {},
+      fault: unexpected,
       canary: (event, data) => taken.push({ event, data }),
       canaryStats: () => ({ sent: 0 }),
     });
@@ -228,6 +252,8 @@ describe('Supervisor', () => {
       failed: 0,
       dropped: 1,
       budgetHeld: false,
+      overdue: 0,
+      stalledChecks: 0,
     });
     h.supervisor.event(line({ data: 1 }));
     h.supervisor.event(line({ data: 2 }));
@@ -245,6 +271,83 @@ describe('Supervisor', () => {
       started: 2,
       budgetHeld: false,
     });
+  });
+
+  test('tells the heartbeat of a session that runs past every limit it holds', async () => {
+    const h = harness(config([rule()], { concurrency: 2 }));
+    h.supervisor.event(line({ data: 1 }));
+    h.advance(1_000);
+    h.supervisor.event(line({ data: 2 }));
+    h.advance(OVERDUE_AFTER_MS - 1_000);
+    expect(h.supervisor.health()).toMatchObject({ running: 2, overdue: 1 });
+    h.advance(1_000);
+    expect(h.supervisor.health()).toMatchObject({ running: 2, overdue: 2 });
+    h.started[0]?.end();
+    await h.settle();
+    expect(h.supervisor.health()).toMatchObject({ running: 1, overdue: 1 });
+  });
+
+  test('tells a session as overdue by the monotonic clock, which a change of the date does not move', () => {
+    let wall = 1_000_000;
+    let monotonic = 0;
+    const supervisor = new Supervisor({
+      config: config([rule()]),
+      now: () => wall,
+      monotonic: () => monotonic,
+      write: () => {},
+      fault: unexpected,
+      start: (batch) => ({
+        id: 's',
+        batch,
+        overdueAt: monotonic + OVERDUE_AFTER_MS,
+        cancel: () => {},
+        kill: () => {},
+        record: new Promise<SessionRecord>(() => {}),
+      }),
+    });
+    supervisor.event(line());
+    // The clock is set two hours ahead, as by a first synchronization or a resume.
+    wall += 2 * OVERDUE_AFTER_MS;
+    expect(supervisor.health()).toMatchObject({ running: 1, overdue: 0 });
+    monotonic += OVERDUE_AFTER_MS;
+    expect(supervisor.health()).toMatchObject({ running: 1, overdue: 1 });
+  });
+
+  test("measures the budget's hour by the monotonic clock, which a change of the date does not move", async () => {
+    const h = harness(
+      config([rule()], { budget: { sessionsPerHour: 1, tokensPerHour: 1_000_000 } }),
+    );
+    h.supervisor.event(line({ data: 1 }));
+    h.started[0]?.end(100);
+    await h.settle();
+    h.supervisor.event(line({ data: 2 }));
+    expect(h.started).toHaveLength(1);
+    // The date moves two hours ahead: the session still counts against the hour.
+    h.shiftDate(2 * 3_600_000);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(1);
+    expect(h.supervisor.stats()).toMatchObject({ budget: { sessions: 1, tokens: 100 } });
+    h.advance(3_600_001);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(2);
+    await h.supervisor.stop();
+  });
+
+  test('tells the heartbeat of the rules whose checks still run past their time', () => {
+    let stalled = 2;
+    const supervisor = new Supervisor({
+      config: config([rule()]),
+      now: () => 0,
+      write: () => {},
+      fault: unexpected,
+      stalledChecks: () => stalled,
+      start: () => {
+        throw new Error('no session starts');
+      },
+    });
+    expect(supervisor.health()).toMatchObject({ stalledChecks: 2 });
+    stalled = 0;
+    expect(supervisor.health()).toMatchObject({ stalledChecks: 0 });
   });
 
   test('does not tell the budget as holding a batch back while every session runs', () => {
@@ -412,6 +515,32 @@ describe('Supervisor', () => {
     expect(h.started.map((session) => session.batch.rule.id)).toEqual(['web', 'ids']);
   });
 
+  test('among batches equally grave, starts the one of the rule whose last session is the oldest', async () => {
+    const h = harness(
+      config([rule({ id: 'scans', source: 'ids' }), rule({ id: 'logins', source: 'sshd' })], {
+        queue: 20,
+        budget: { sessionsPerHour: 4, tokensPerHour: 1_000_000 },
+      }),
+    );
+    for (let i = 0; i < 6; i += 1)
+      h.supervisor.event(line({ source: 'ids', severity: 'high', data: `scan ${i}` }));
+    h.supervisor.event(line({ source: 'sshd', severity: 'high', data: 'root login' }));
+    h.supervisor.event(line({ source: 'sshd', severity: 'high', data: 'second login' }));
+    // A batch less grave waits for every graver one, whatever its rule's turn.
+    h.supervisor.event(line({ source: 'sshd', severity: 'low', data: 'a low one' }));
+    for (let i = 0; i < 3; i += 1) {
+      h.started[i]?.end();
+      await h.settle();
+    }
+    // The flood of one rule does not take the hour's sessions before the other rule's first one.
+    expect(h.started.map((session) => session.batch.events[0]?.line)).toEqual([
+      expect.stringContaining('scan 0'),
+      expect.stringContaining('root login'),
+      expect.stringContaining('scan 1'),
+      expect.stringContaining('second login'),
+    ]);
+  });
+
   test('lets a graver batch take the place of the least grave and newest of its rule', async () => {
     const h = harness(config([rule({ dedupSeconds: 3_600 })], { queue: 3 }));
     h.supervisor.event(line({ key: 'running' }));
@@ -474,9 +603,64 @@ describe('Supervisor', () => {
     const window = { path: '/e.json', from: new Date(0), until: new Date(1_000), sha256: '' };
     const h = harness(config([rule({ preset: 'offensive', engagement: window })]));
     h.advance(1_500);
-    h.supervisor.event(line());
+    h.supervisor.event(line({ severity: 'critical' }));
     expect(h.started).toHaveLength(0);
     expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { window: 1 } } });
+    // Dropped as the engagement's end planned: not routed at the shim's severity.
+    expect(h.supervisor.pendingDropped()).toEqual(
+      expect.not.objectContaining({ severity: expect.anything() }),
+    );
+  });
+
+  test("drops a rule's queued batches once its window ends, without their severity", async () => {
+    const window = { path: '/e.json', from: new Date(0), until: new Date(1_000), sha256: '' };
+    const h = harness(config([rule({ preset: 'offensive', engagement: window })]));
+    h.supervisor.event(line({ data: 'runs' }));
+    h.supervisor.event(line({ data: 'waits', severity: 'critical' }));
+    expect(h.supervisor.stats()).toMatchObject({ sessions: { queued: 1 } });
+    h.advance(1_500);
+    h.started[0]?.end();
+    await h.settle();
+    expect(h.supervisor.stats()).toMatchObject({
+      sessions: { queued: 0 },
+      events: { dropped: { window: 1 } },
+    });
+    expect(h.supervisor.pendingDropped()).toEqual(
+      expect.not.objectContaining({ severity: expect.anything() }),
+    );
+  });
+
+  test("drops a rule's batches waiting and open when its window ends, without their severity", () => {
+    const window = { path: '/e.json', from: new Date(0), until: new Date(1_000), sha256: '' };
+    const h = harness(
+      config(
+        [
+          rule({
+            preset: 'offensive',
+            engagement: window,
+            batch: { events: 2, seconds: 60, bytes: 65_536 },
+          }),
+        ],
+        { concurrency: 1 },
+      ),
+    );
+    // One session runs, one batch waits for its place and one is still open.
+    h.supervisor.event(line({ data: 'a', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'b', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'c', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'd', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'e', severity: 'critical' }));
+    expect(h.supervisor.stats()).toMatchObject({ sessions: { running: 1, queued: 1 } });
+    h.advance(1_500);
+    h.supervisor.tick();
+    expect(h.written).toContainEqual(expect.objectContaining({ type: 'scope.expired' }));
+    expect(h.supervisor.stats()).toMatchObject({
+      sessions: { queued: 0 },
+      events: { dropped: { window: 3 } },
+    });
+    expect(h.supervisor.pendingDropped()).toEqual(
+      expect.not.objectContaining({ severity: expect.anything() }),
+    );
   });
 
   test('settles a session whose usage may not count every request at no less than it reserved', async () => {
@@ -552,6 +736,93 @@ describe('Supervisor', () => {
     expect(h.written.map((record) => record.type)).toEqual(['session']);
   });
 
+  test('takes back the place and the reservation of a session without its record, and tells the fault', async () => {
+    const h = harness(
+      config([rule({ maxTokens: 600, dedupSeconds: 60 })], {
+        budget: { sessionsPerHour: 100, tokensPerHour: 1_000 },
+      }),
+    );
+    h.supervisor.event(line({ data: 1, key: 'k', severity: 'critical' }));
+    h.started[0]?.lose(new Error('the record could not be made'));
+    await h.settle();
+    expect(h.faults).toEqual([new Error('the record could not be made')]);
+    expect(h.supervisor.health()).toMatchObject({ running: 0, started: 1, failed: 1 });
+    // Its events are dropped at their severity: the alert lost with it is told as one.
+    expect(h.supervisor.pendingDropped()).toMatchObject({ unrecorded: 1, severity: 'critical' });
+    // Its reservation is kept whole: what it spent is not known.
+    expect(h.supervisor.stats()).toMatchObject({ budget: { sessions: 1, tokens: 600 } });
+    // Its events were not seen through: a repeat is taken.
+    h.supervisor.event(line({ data: 2, key: 'k' }));
+    expect(h.started).toHaveLength(1);
+    expect(h.supervisor.stats()).toMatchObject({ events: { deduplicated: 0 } });
+    await h.supervisor.stop();
+  });
+
+  test('takes back the reservation of a session that could not be started, tells the fault and starts no other', () => {
+    const window = { path: '/e.json', from: new Date(1_000), until: new Date(9_000), sha256: '' };
+    let clock = 0;
+    const faults: unknown[] = [];
+    const starts: Batch[] = [];
+    const supervisor = new Supervisor({
+      config: config(
+        [rule({ preset: 'offensive', engagement: window, maxTokens: 600, dedupSeconds: 60 })],
+        { concurrency: 2, budget: { sessionsPerHour: 100, tokensPerHour: 10_000 } },
+      ),
+      now: () => clock,
+      monotonic: () => clock,
+      fault: (error) => faults.push(error),
+      write: () => {},
+      start: (batch) => {
+        starts.push(batch);
+        throw new Error('the session could not be started');
+      },
+    });
+    // Two batches wait for the window, which opens for both at once.
+    supervisor.event(line({ data: 1, key: 'k', severity: 'critical' }));
+    supervisor.event(line({ data: 2, key: 'other' }));
+    clock = 1_000;
+    supervisor.tick();
+    expect(faults).toEqual([new Error('the session could not be started')]);
+    // The daemon stops on the fault: the other batch waits, to be dropped as the drain drops it.
+    expect(starts).toHaveLength(1);
+    expect(supervisor.health()).toMatchObject({ running: 0, queued: 1, started: 1, failed: 1 });
+    // Its events are dropped at their severity: the alert lost with it is told as one.
+    expect(supervisor.pendingDropped()).toMatchObject({ unrecorded: 1, severity: 'critical' });
+    // Its reservation is kept whole, never left as one running.
+    expect(supervisor.stats()).toMatchObject({ budget: { sessions: 1, tokens: 600 } });
+    // Its events were not seen through: a repeat is taken.
+    supervisor.event(line({ data: 3, key: 'k' }));
+    expect(supervisor.stats()).toMatchObject({ events: { deduplicated: 0 } });
+  });
+
+  test('a drain ends with a session that loses its record as it is cancelled', async () => {
+    const faults: unknown[] = [];
+    const supervisor = new Supervisor({
+      config: config([rule()]),
+      now: () => 0,
+      write: () => {},
+      fault: (error) => faults.push(error),
+      start: (batch) => {
+        let lose: (error: Error) => void = () => {};
+        const record = new Promise<SessionRecord>((_, reject) => {
+          lose = reject;
+        });
+        return {
+          id: 's',
+          batch,
+          overdueAt: Number.POSITIVE_INFINITY,
+          cancel: () => lose(new Error('lost as it was cancelled')),
+          kill: () => {},
+          record,
+        };
+      },
+    });
+    supervisor.event(line());
+    await supervisor.stop();
+    expect(faults).toEqual([new Error('lost as it was cancelled')]);
+    expect(supervisor.health()).toMatchObject({ running: 0, failed: 1 });
+  });
+
   test('when stopped, drops what waits and cancels what runs', async () => {
     const h = harness(config([rule()], { queue: 5 }));
     for (let i = 0; i < 3; i += 1) h.supervisor.event(line({ data: i }));
@@ -561,6 +832,41 @@ describe('Supervisor', () => {
     expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { stopped: 2 } } });
     h.supervisor.event(line());
     expect(h.supervisor.stats()).toMatchObject({ events: { received: 3 } });
+  });
+
+  test('tells the highest severity among the events it dropped, at the end and once a minute', async () => {
+    const h = harness(config([rule()], { queue: 5 }));
+    h.supervisor.event(line({ data: 'runs', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'waits', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'waits too', severity: 'low' }));
+    h.supervisor.invalidLine();
+    await h.supervisor.stop();
+    expect(h.supervisor.pendingDropped()).toEqual({
+      type: 'events.dropped',
+      invalid: 1,
+      unrouted: 0,
+      queue: 0,
+      window: 0,
+      stopped: 2,
+      memory: 0,
+      unrecorded: 0,
+      severity: 'critical',
+    });
+
+    // Lines that are not events, and events without a severity, have none to tell.
+    const minute = harness(config([rule()]));
+    minute.supervisor.invalidLine();
+    minute.supervisor.event(line({ source: 'nobody' }));
+    minute.advance(60_000);
+    minute.supervisor.tick();
+    minute.supervisor.event(line({ source: 'nobody', severity: 'high' }));
+    minute.advance(60_000);
+    minute.supervisor.tick();
+    const reports = minute.written.filter((record) => record.type === 'events.dropped');
+    expect(reports).toEqual([
+      expect.not.objectContaining({ severity: expect.anything() }),
+      expect.objectContaining({ unrouted: 1, invalid: 0, severity: 'high' }),
+    ]);
   });
 });
 
@@ -576,7 +882,7 @@ describe('HourlyBudget', () => {
     expect(budget.usage()).toEqual({ sessions: 1, tokens: 100, mcpCalls: 50 });
     // Fifty reserved leave ten: a rule that may make twenty waits.
     expect(budget.reserve(100, 20)).toBeNull();
-    first?.(80, 12);
+    first?.settle(80, 12);
     expect(budget.usage()).toEqual({ sessions: 1, tokens: 80, mcpCalls: 12 });
     expect(budget.reserve(100, 20)).not.toBeNull();
     // An hour after they were spent, they leave the budget.
@@ -595,10 +901,10 @@ describe('HourlyBudget', () => {
     const long = budget.reserve(1_000_000);
     // Two hours later the session ends, having spent its limit: those tokens are of this hour.
     now = 7_200_000;
-    long?.(1_000_000);
+    long?.settle(1_000_000);
     expect(budget.usage()).toEqual({ sessions: 0, tokens: 1_000_000 });
     expect(budget.reserve(1)).toBeNull();
-    expect(budget.retryAt()).toBe(7_200_000 + 3_600_000);
+    expect(budget.retryIn()).toBe(3_600_000);
     now = 7_200_000 + 3_600_001;
     expect(budget.reserve(1)).not.toBeNull();
   });
@@ -611,17 +917,198 @@ describe('HourlyBudget', () => {
     expect(budget.reserve(600)).toBeNull();
     const second = budget.reserve(400);
     expect(budget.reserve(1)).toBeNull();
-    first?.(100);
+    first?.settle(100);
     expect(budget.usage()).toEqual({ sessions: 2, tokens: 500 });
     // Past the hour, the session settled at 0 leaves it; the running one stays, however old.
     now = 3_600_001;
     expect(budget.usage()).toEqual({ sessions: 1, tokens: 400 });
-    expect(budget.retryAt()).toBeNull();
+    expect(budget.retryIn()).toBeNull();
     // Settled now, its tokens count for an hour from now; it started too long ago to count as a
     // session of this hour.
-    second?.(50);
+    second?.settle(50);
     expect(budget.usage()).toEqual({ sessions: 0, tokens: 50 });
-    expect(budget.retryAt()).toBe(3_600_001 + 3_600_000);
+    expect(budget.retryIn()).toBe(3_600_000);
+  });
+
+  test('takes a released reservation back whole, and tells each change', () => {
+    let changes = 0;
+    const budget = new HourlyBudget(
+      { sessionsPerHour: 1, tokensPerHour: 1_000 },
+      () => 0,
+      () => {
+        changes += 1;
+      },
+    );
+    budget.reserve(600)?.release();
+    expect(budget.usage()).toEqual({ sessions: 0, tokens: 0 });
+    budget.reserve(1_000)?.settle(10);
+    expect(changes).toBe(4);
+  });
+});
+
+describe('Supervisor with its budget kept in a file', () => {
+  // A supervisor whose writes of the budget the test answers.
+  const kept = (cfg: DaemonConfig, extra: Partial<SupervisorDeps> = {}) => {
+    let clock = 0;
+    // How far the date was moved from the monotonic clock.
+    let shift = 0;
+    const answers: ((problem: string | null) => void)[] = [];
+    const started: Batch[] = [];
+    const budget = new HourlyBudget(cfg.budget, () => clock);
+    const supervisor = new Supervisor({
+      config: cfg,
+      now: () => clock + shift,
+      monotonic: () => clock,
+      fault: unexpected,
+      write: () => {},
+      budget,
+      persist: () => new Promise((resolve) => answers.push(resolve)),
+      start: (batch) => {
+        started.push(batch);
+        return {
+          id: `s${started.length}`,
+          batch,
+          overdueAt: Number.POSITIVE_INFINITY,
+          cancel: () => {},
+          kill: () => {},
+          record: new Promise<SessionRecord>(() => {}),
+        };
+      },
+      ...extra,
+    });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    return {
+      supervisor,
+      budget,
+      answers,
+      started,
+      settle,
+      advance: (ms: number) => (clock += ms),
+      shiftDate: (ms: number) => (shift += ms),
+    };
+  };
+
+  test('starts no other session once one could not be started, of the reservations written with it', async () => {
+    const faults: unknown[] = [];
+    let starts = 0;
+    const k = kept(
+      config([rule({ id: 'a', source: 'a' }), rule({ id: 'b', source: 'b' })], { concurrency: 2 }),
+      {
+        fault: (error) => faults.push(error),
+        start: () => {
+          starts += 1;
+          throw new Error('the session could not be spawned');
+        },
+      },
+    );
+    k.supervisor.event(line({ source: 'a' }));
+    k.supervisor.event(line({ source: 'b' }));
+    expect(k.answers).toHaveLength(2);
+    // One write answers both.
+    for (const answer of k.answers) answer(null);
+    await k.settle();
+    expect(starts).toBe(1);
+    expect(faults).toHaveLength(1);
+    // The session that could not start keeps its reservation whole; the other's is released.
+    expect(k.budget.usage()).toEqual({ sessions: 1, tokens: 10_000 });
+    k.supervisor.event(line({ source: 'b', data: 2 }));
+    expect(k.answers).toHaveLength(2);
+  });
+
+  test('starts no session for a window that ended while its reservation was written', async () => {
+    const window = { path: '/e.json', from: new Date(0), until: new Date(1_000), sha256: '' };
+    const k = kept(config([rule({ preset: 'offensive', engagement: window })]));
+    k.supervisor.event(line({ severity: 'high' }));
+    expect(k.answers).toHaveLength(1);
+    k.advance(1_500);
+    k.answers[0]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(0);
+    expect(k.budget.usage()).toEqual({ sessions: 0, tokens: 0 });
+    expect(k.supervisor.stats()).toMatchObject({ events: { dropped: { window: 1 } } });
+  });
+
+  test('starts no session for a window the date was set back before while its reservation was written', async () => {
+    const window = { path: '/e.json', from: new Date(1_000), until: new Date(60_000), sha256: '' };
+    const k = kept(config([rule({ preset: 'offensive', engagement: window })]));
+    k.advance(2_000);
+    k.supervisor.event(line({ severity: 'high' }));
+    expect(k.answers).toHaveLength(1);
+    k.shiftDate(-1_500);
+    k.answers[0]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(0);
+    expect(k.budget.usage()).toEqual({ sessions: 0, tokens: 0 });
+    // It waits for its window, and starts once it opens.
+    expect(k.supervisor.health()).toMatchObject({ queued: 1 });
+    k.shiftDate(1_500);
+    k.supervisor.tick();
+    k.answers[1]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(1);
+  });
+
+  test("counts a reservation being written as its rule's turn", async () => {
+    const k = kept(
+      config([rule({ id: 'a', source: 'a' }), rule({ id: 'b', source: 'b' })], { concurrency: 2 }),
+    );
+    // A failed write holds the reservations back while the batches gather.
+    k.supervisor.event(line({ source: 'a', data: 1 }));
+    k.answers[0]?.('the budget file /b.json cannot be written: ENOSPC');
+    await k.settle();
+    k.supervisor.event(line({ source: 'a', data: 2 }));
+    k.supervisor.event(line({ source: 'b', data: 3 }));
+    k.advance(5_000);
+    k.supervisor.tick();
+    // Both places are reserved at once: the second goes to the other rule, not to a's next batch.
+    expect(k.answers).toHaveLength(3);
+    for (const answer of k.answers.slice(1)) answer(null);
+    await k.settle();
+    expect(k.started.map((batch) => batch.rule.id).sort()).toEqual(['a', 'b']);
+  });
+
+  test('starts a session only once its reservation is written, and holds its place meanwhile', async () => {
+    const k = kept(config([rule()], { concurrency: 1 }));
+    k.supervisor.event(line({ data: 1 }));
+    k.supervisor.event(line({ data: 2 }));
+    expect(k.started).toHaveLength(0);
+    // The second batch waits for the place the first holds while its reservation is written.
+    expect(k.answers).toHaveLength(1);
+    expect(k.budget.usage()).toEqual({ sessions: 1, tokens: 10_000 });
+    k.answers[0]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(1);
+    expect(k.answers).toHaveLength(1);
+  });
+
+  test('releases the reservation when the budget file cannot be written, and tries again later', async () => {
+    const k = kept(config([rule()]));
+    k.supervisor.event(line({ severity: 'critical' }));
+    k.answers[0]?.('the budget file /b.json cannot be written: ENOSPC');
+    await k.settle();
+    expect(k.started).toHaveLength(0);
+    expect(k.budget.usage()).toEqual({ sessions: 0, tokens: 0 });
+    expect(k.supervisor.health()).toMatchObject({ queued: 1 });
+    k.advance(1_000);
+    k.supervisor.tick();
+    expect(k.answers).toHaveLength(1);
+    k.advance(5_000);
+    k.supervisor.tick();
+    expect(k.answers).toHaveLength(2);
+    k.answers[1]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(1);
+  });
+
+  test('releases the reservation of a batch dropped while it was written, as when the daemon stops', async () => {
+    const k = kept(config([rule()]));
+    k.supervisor.event(line({ severity: 'high' }));
+    await k.supervisor.stop();
+    k.answers[0]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(0);
+    expect(k.budget.usage()).toEqual({ sessions: 0, tokens: 0 });
+    expect(k.supervisor.pendingDropped()).toMatchObject({ stopped: 1, severity: 'high' });
   });
 });
 
@@ -680,10 +1167,12 @@ describe('Supervisor and its notifications', () => {
       config: config([rule({ dedupSeconds: 60 })]),
       now: () => 0,
       write: (record, batch) => written.push([record, batch]),
+      fault: unexpected,
       notificationStats: () => ({ suppressed: 2 }),
       start: (batch) => ({
         id: 's',
         batch,
+        overdueAt: Number.POSITIVE_INFINITY,
         cancel: () => {},
         kill: () => {},
         record: Promise.resolve({
@@ -811,9 +1300,11 @@ describe('Supervisor statistics', () => {
       config: config([rule()], { concurrency: 3 }),
       now: () => 0,
       write: () => {},
+      fault: unexpected,
       start: (batch) => ({
         id: 's',
         batch,
+        overdueAt: Number.POSITIVE_INFINITY,
         cancel: () => {},
         kill: () => {},
         record: Promise.resolve({

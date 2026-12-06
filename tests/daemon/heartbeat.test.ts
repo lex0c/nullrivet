@@ -228,6 +228,8 @@ describe('heartbeatStatus', () => {
     failed: 1,
     dropped: 3,
     budgetHeld: false,
+    overdue: 0,
+    stalledChecks: 0,
     ...extra,
   });
   const channel = (failed: number): ChannelStats => ({
@@ -263,5 +265,29 @@ describe('heartbeatStatus', () => {
       'the input stdin closed; the channel tg failed its last notification; the channel siem failed its last notification; the hourly budget holds sessions back',
     );
     expect(status.facts.notifications).toEqual({ failed: 3 });
+  });
+
+  test('withholds while a session runs past every limit it holds', () => {
+    const one = heartbeatStatus('1.2.3', { health: () => health({ overdue: 1 }) }, null, []);
+    expect(one.problem).toBe('a session runs past every limit it holds');
+    const two = heartbeatStatus('1.2.3', { health: () => health({ overdue: 2 }) }, null, []);
+    expect(two.problem).toBe('2 sessions run past every limit they hold');
+  });
+
+  test('withholds while the budget file cannot be written', () => {
+    const unsaved = 'the budget file /b.json cannot be written: EACCES: permission denied';
+    const status = heartbeatStatus('1.2.3', { health: () => health() }, null, [], unsaved);
+    expect(status.problem).toBe(unsaved);
+  });
+
+  test('withholds while the checks of a rule are held by its filesystem', () => {
+    const one = heartbeatStatus('1.2.3', { health: () => health({ stalledChecks: 1 }) }, null, []);
+    expect(one.problem).toBe(
+      'the checks before a session of a rule did not end in time and still run',
+    );
+    const two = heartbeatStatus('1.2.3', { health: () => health({ stalledChecks: 2 }) }, null, []);
+    expect(two.problem).toBe(
+      'the checks before a session of 2 rules did not end in time and still run',
+    );
   });
 });

@@ -75,24 +75,6 @@ export interface NotifierDeps {
 export const recordLocation = (config: Pick<DaemonConfig, 'output'>): string =>
   config.output ?? "the daemon's stdout";
 
-// Resolves true after `ms`, or false at once when `signal` aborts.
-const pause = (ms: number, signal: AbortSignal): Promise<boolean> =>
-  new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve(false);
-      return;
-    }
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve(true);
-    }, ms);
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-
 interface SenderDeps {
   record: string;
   timing: NotifierTiming;
@@ -114,7 +96,20 @@ interface Hold {
 interface Queued {
   notification: Notification;
   fingerprint: string | null;
+  // What its attempts came to: their count, the error of the last, and the wait before the next,
+  // kept while it gives its turn to a graver notification.
+  attempts: number;
+  error: string;
+  wait: number | null;
 }
+
+const queued = (notification: Notification, fingerprint: string | null): Queued => ({
+  notification,
+  fingerprint,
+  attempts: 0,
+  error: '',
+  wait: null,
+});
 
 class ChannelSender {
   readonly stats: ChannelStats = { sent: 0, failed: 0, dropped: 0, limited: 0, suppressed: 0 };
@@ -128,6 +123,13 @@ class ChannelSender {
   // What this minute held back, per rule, '' for the daemon's own notifications.
   private readonly limited = new Map<string, { count: number; severity: FindingSeverity }>();
   private sending = false;
+  // Set while the notification under way waits for its next attempt: told the severity of each
+  // notification that comes to wait.
+  private arrived: ((rank: number) => void) | null = null;
+  // Until when, by the monotonic clock, the server asked the channel to wait: no notification is
+  // tried before it, graver ones included, since such a request holds for the client, not for the
+  // notification it answered.
+  private heldUntil = Number.NEGATIVE_INFINITY;
   private readonly stopped = new AbortController();
   private readonly idleWaiters: (() => void)[] = [];
 
@@ -169,7 +171,7 @@ class ChannelSender {
         : this.channel.perMinute - criticalReserve(this.channel.perMinute);
     if (this.sentInWindow < room) {
       this.sentInWindow += 1;
-      this.enqueue({ notification, fingerprint });
+      this.enqueue(queued(notification, fingerprint));
       return;
     }
     this.stats.limited += 1;
@@ -217,7 +219,7 @@ class ChannelSender {
           : `+${total} notifications: ${held.map(([rule, { count }]) => `${count} from ${from(rule)}`).join(', ')}`,
       at: new Date(now).toISOString(),
     };
-    this.enqueue({ notification: summary, fingerprint: null });
+    this.enqueue(queued(summary, null));
     this.limited.clear();
   }
 
@@ -277,35 +279,48 @@ class ChannelSender {
     this.bound();
   }
 
+  private rankAt(index: number): number {
+    return severityRank((this.queue[index] as Queued).notification.routeSeverity);
+  }
+
   // A full queue drops its least severe notification, the oldest of them, for a more severe one,
   // and drops the new one otherwise: a critical one never leaves for a less severe one.
   private enqueue(item: Queued): void {
     if (this.stopped.signal.aborted) {
-      this.fail(item, 0, '');
+      this.fail(item);
       return;
     }
-    const rankOf = (index: number): number =>
-      severityRank((this.queue[index] as Queued).notification.routeSeverity);
     if (this.queue.length >= MAX_QUEUED) {
       let lowest = 0;
       for (let index = 1; index < this.queue.length; index += 1) {
-        if (rankOf(index) < rankOf(lowest)) lowest = index;
+        if (this.rankAt(index) < this.rankAt(lowest)) lowest = index;
       }
       this.stats.dropped += 1;
-      if (severityRank(item.notification.routeSeverity) <= rankOf(lowest)) return;
+      if (severityRank(item.notification.routeSeverity) <= this.rankAt(lowest)) return;
       const [evicted] = this.queue.splice(lowest, 1);
       if (evicted !== undefined) this.release(evicted);
     }
     this.queue.push(item);
     this.pending(item);
+    this.arrived?.(severityRank(item.notification.routeSeverity));
     void this.sendAll();
+  }
+
+  // The gravest notification waiting, the first of them to arrive. One that gave its turn is put
+  // back first: it came before every notification as grave as itself still waiting.
+  private next(): Queued {
+    let gravest = 0;
+    for (let index = 1; index < this.queue.length; index += 1) {
+      if (this.rankAt(index) > this.rankAt(gravest)) gravest = index;
+    }
+    return this.queue.splice(gravest, 1)[0] as Queued;
   }
 
   private async sendAll(): Promise<void> {
     if (this.sending) return;
     this.sending = true;
     while (this.queue.length > 0 && !this.stopped.signal.aborted) {
-      await this.deliver(this.queue.shift() as Queued);
+      await this.deliver(this.next());
     }
     this.sending = false;
     this.failWaiting();
@@ -314,13 +329,13 @@ class ChannelSender {
 
   private failWaiting(): void {
     if (!this.stopped.signal.aborted) return;
-    for (const item of this.queue.splice(0)) this.fail(item, 0, '');
+    for (const item of this.queue.splice(0)) this.fail(item);
   }
 
   // Tells a notification not sent. One the daemon stopped before it was sent says so, with the
   // error of its last attempt, if it had one.
-  private fail(item: Queued, attempts: number, error: string): void {
-    const { notification } = item;
+  private fail(item: Queued): void {
+    const { notification, attempts, error } = item;
     this.release(item);
     this.stats.failed += 1;
     const stopped = this.stopped.signal.aborted;
@@ -341,13 +356,34 @@ class ChannelSender {
     });
   }
 
+  // Tries a notification until it is delivered or given up. Between its attempts it gives its turn
+  // to a graver notification that came to wait, which would otherwise wait for all of them, a
+  // minute or more on a channel that does not answer, and takes it back with the attempts it made
+  // and its whole wait still to come. An attempt under way is never cut short for it: the server
+  // may have acted on its request. The graver one still waits for the time the server asked for.
   private async deliver(item: Queued): Promise<void> {
     const { notification } = item;
     const { timing } = this.deps;
-    let attempts = 0;
-    let error = '';
     for (;;) {
-      attempts += 1;
+      if (item.wait !== null) {
+        const waited = await this.pause(item, item.wait);
+        if (waited === 'graver') {
+          this.queue.unshift(item);
+          return;
+        }
+        if (waited === 'stopped') break;
+        item.wait = null;
+      }
+      const held = this.heldUntil - performance.now();
+      if (held > 0) {
+        const waited = await this.pause(item, held);
+        if (waited === 'graver') {
+          this.queue.unshift(item);
+          return;
+        }
+        if (waited === 'stopped') break;
+      }
+      item.attempts += 1;
       const attempt = await sendNotification(
         this.channel,
         notification,
@@ -363,18 +399,45 @@ class ChannelSender {
       }
       // An attempt the stop cut short is not one.
       if (this.stopped.signal.aborted) {
-        this.fail(item, attempts - 1, error);
-        return;
+        item.attempts -= 1;
+        break;
       }
-      error = attempt.error;
-      if (!attempt.retry || attempts > timing.backoffMs.length) break;
-      const wait = Math.min(
-        attempt.retryAfterMs ?? (timing.backoffMs[attempts - 1] as number),
+      item.error = attempt.error;
+      if (attempt.retryAfterMs !== undefined) {
+        this.heldUntil = performance.now() + Math.min(attempt.retryAfterMs, timing.maxRetryAfterMs);
+      }
+      if (!attempt.retry || item.attempts > timing.backoffMs.length) break;
+      item.wait = Math.min(
+        attempt.retryAfterMs ?? (timing.backoffMs[item.attempts - 1] as number),
         timing.maxRetryAfterMs,
       );
-      if (!(await pause(wait, this.stopped.signal))) break;
     }
-    this.fail(item, attempts, error);
+    this.fail(item);
+  }
+
+  // Waits `ms` before the item's next attempt: 'due' once they passed, 'graver' as soon as a
+  // notification graver than the item waits, 'stopped' when the daemon stops.
+  private pause(item: Queued, ms: number): Promise<'due' | 'graver' | 'stopped'> {
+    const rank = severityRank(item.notification.routeSeverity);
+    const { signal } = this.stopped;
+    if (signal.aborted) return Promise.resolve('stopped');
+    for (let index = 0; index < this.queue.length; index += 1) {
+      if (this.rankAt(index) > rank) return Promise.resolve('graver');
+    }
+    return new Promise((resolve) => {
+      const end = (outcome: 'due' | 'graver' | 'stopped'): void => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        this.arrived = null;
+        resolve(outcome);
+      };
+      const onAbort = (): void => end('stopped');
+      const timer = setTimeout(() => end('due'), ms);
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.arrived = (arrivedRank) => {
+        if (arrivedRank > rank) end('graver');
+      };
+    });
   }
 
   idle(): Promise<void> {

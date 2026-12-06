@@ -52,9 +52,11 @@ credential never reaches a task.
 | `session.failed` | A task ended with an error, or its session failed. | `medium` |
 | `sandbox.failed` | A sandbox did not start or stopped, or the network of a `security` sandbox was stopped. | `high` |
 | `evidence.corrupted` | The daemon's check found a session's evidence log corrupted. | `high` |
-| `budget.exceeded`, `events.dropped` | The records of those types. | `medium` |
+| `budget.exceeded` | The record of that type. | `medium` |
+| `events.dropped` | The record of that type. | `medium`, or the highest severity among the events dropped when it is higher, those of an engagement window that ended aside |
 | `input.closed` | The input ended. | `low` |
-| `scope.expired`, `daemon.started`, `daemon.stopping` | The records of those types. | `info` |
+| `scope.expired`, `daemon.started` | The records of those types. | `info` |
+| `daemon.stopping` | The record of that type. | `info`, or `high` when the daemon stops because its records, its socket or its own code failed |
 
 A notification goes to every channel of every route that lists its type and whose `minSeverity` it
 reaches, once to each channel. Without a route, nothing is sent.
@@ -97,10 +99,14 @@ the records.
 - **Rate.** A channel sends `perMinute` notifications a minute, 10 by default, with a fifth of them
   kept for `critical` ones. What a minute held back is summarized in one message at its end.
 - **Queue.** Each channel sends from a queue of its own, so a channel that does not answer holds back
-  neither the others nor the sessions. A full queue drops its least severe notification.
+  neither the others nor the sessions. The gravest notification waiting goes first, and one being
+  tried again gives its turn to a graver one between its attempts: a `critical` notification waits
+  for the attempt under way, not for the retries of less severe ones. A full queue drops its least
+  severe notification.
 - **Attempts.** Each attempt waits 10 seconds for its answer. A request without an answer, a 408, a
   429 or a 5xx is tried again after 1, 4 and 16 seconds, or after the wait the server asks for, up
-  to 60 seconds: four attempts in all. Any other answer is final. When the daemon stops, the
+  to 60 seconds: four attempts in all. The wait a server asks for applies to every notification of
+  that channel, the more severe ones too. Any other answer is final. When the daemon stops, the
   notifications still waiting get 10 seconds to be sent.
 - **Failures** are written as `notification.failed` records and are never routed. The daemon cannot
   notify of its own death; the systemd unit's `OnFailure=` can, and the check of its

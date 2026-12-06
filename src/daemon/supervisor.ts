@@ -1,5 +1,5 @@
 import type { FindingSeverity } from '../tools/report-finding.ts';
-import { HourlyBudget } from './budget.ts';
+import { HourlyBudget, type Reservation } from './budget.ts';
 import { CANARY_PREFIX, type DaemonConfig, type DaemonRule } from './config.ts';
 import {
   type Batch,
@@ -36,7 +36,19 @@ export interface SupervisorDeps {
   canary?: (event: Envelope, data: unknown) => void;
   // What the canaries came to, for the statistics.
   canaryStats?: () => Record<string, unknown>;
+  // A fault of the daemon, which stops it: a session that could not be started, or whose record
+  // could not be made, or a record the daemon could not take.
+  fault: (error: unknown) => void;
+  // The rules whose checks before a session did not end in time and still run.
+  stalledChecks?: () => number;
+  // The hourly budget, when it is kept in a file; otherwise one in memory, on `monotonic`.
+  budget?: HourlyBudget;
+  // With a budget kept in a file: writes it as it is now, and resolves null once it is written, or
+  // with why it could not be.
+  persist?: () => Promise<string | null>;
   now?: () => number;
+  // The monotonic clock of the sessions' overdueAt.
+  monotonic?: () => number;
   // For tests: a smaller limit of the bytes held than MAX_RETAINED_BYTES.
   retainedLimit?: number;
 }
@@ -51,6 +63,12 @@ export interface SupervisorHealth {
   // The hourly budget holds back a batch that could start now: its window is open and the
   // concurrency has room.
   budgetHeld: boolean;
+  // Sessions still running past every limit they hold: something kept them from ending, and they
+  // hold their places of the concurrency.
+  overdue: number;
+  // Rules whose checks before a session did not end in time and still run, as on a mount that
+  // stopped answering: no session of theirs starts until they end.
+  stalledChecks: number;
 }
 
 const MINUTE_MS = 60_000;
@@ -63,18 +81,40 @@ export const MAX_RETAINED_BYTES = 64 * 1024 * 1024;
 const rankOf = (severity: FindingSeverity | undefined): number =>
   severity === undefined ? -1 : severityRank(severity);
 
+const graver = (
+  a: FindingSeverity | undefined,
+  b: FindingSeverity | undefined,
+): FindingSeverity | undefined => (rankOf(b) > rankOf(a) ? b : a);
+
+// The highest floor of `batches`, or undefined when none has one.
+const gravest = (batches: readonly Batch[]): FindingSeverity | undefined =>
+  batches.reduce<FindingSeverity | undefined>(
+    (highest, batch) => graver(highest, batch.floor),
+    undefined,
+  );
+
 // Whether an offensive rule's window has ended by `now`: its tasks could do nothing.
 const windowEnded = (rule: DaemonRule, now: number): boolean =>
   rule.engagement !== undefined && now >= rule.engagement.until.getTime();
 const STATS_EVERY_MS = 15 * MINUTE_MS;
 // A periodic rule's first run waits its interval, and an hour at most: a daemon restarted more
-// often than a rule's interval would otherwise never run it, and restarts in a row, which a
-// unit's StartLimitBurst bounds, do not each start a session.
+// often than a rule's interval would otherwise never run it, and restarts in a row do not each
+// start a session.
 const FIRST_RUN_MAX_MS = 60 * MINUTE_MS;
+// After the budget file could not be written, how long until a session's reservation is tried
+// again.
+const PERSIST_RETRY_MS = 5_000;
+
+// The severity of events dropped because their rule's engagement window ended: none. Those drops
+// follow the end of the engagement as planned, which scope.expired tells; routed at the shims'
+// severity, a scanner's events would page for an engagement that is over.
+const WINDOW_ENDED = undefined;
 
 // Events dropped, by why: lines that are not events, events of a source no rule takes, events
-// that came when the queue was full, events of a rule whose engagement window ended, and events
-// waiting when the daemon stopped.
+// that came when the queue was full, events of a rule whose engagement window ended, events
+// waiting when the daemon stopped, events past the bytes held, and events of a session that could
+// not be started, or whose record could not be made, whose findings were neither written nor
+// notified.
 interface Dropped {
   invalid: number;
   unrouted: number;
@@ -82,6 +122,7 @@ interface Dropped {
   window: number;
   stopped: number;
   memory: number;
+  unrecorded: number;
 }
 
 const noneDropped = (): Dropped => ({
@@ -91,6 +132,7 @@ const noneDropped = (): Dropped => ({
   window: 0,
   stopped: 0,
   memory: 0,
+  unrecorded: 0,
 });
 
 // Routes the daemon's events to its rules, gathers them into batches, and runs a session for each
@@ -100,7 +142,13 @@ export class Supervisor {
   private readonly queue: Batch[] = [];
   private readonly running = new Set<RunningSession>();
   private readonly budget: HourlyBudget;
+  // Batches whose reservation is being written to the budget file: they keep their places in the
+  // queue, and hold a place of the concurrency.
+  private readonly persisting = new Set<Batch>();
+  // While the budget file could not be written, no reservation is tried before this.
+  private persistRetryAt = Number.NEGATIVE_INFINITY;
   private readonly now: () => number;
+  private readonly monotonic: () => number;
   // Rules whose engagement window ended: they take no more events.
   private readonly expired = new Set<string>();
   // The rules that run every so often, and when each runs next.
@@ -114,10 +162,21 @@ export class Supervisor {
   private readonly queued = new Map<string, number>();
   private readonly retained = new Map<string, number>();
   private stopping = false;
+  // Set at a fault of the daemon, which drains only once its stop is reached: no session starts from
+  // then on, those whose reservations were written meanwhile included.
+  private faulted = false;
   // Set while the budget holds a session back, so its exhaustion is told once per episode.
   private budgetHeld = false;
+  // The number of each rule's last reservation, counted from the daemon's start: its turn among
+  // the rules. Taken at the reservation, so that a batch whose reservation is being written counts
+  // as its rule's turn.
+  private readonly lastReserved = new Map<string, number>();
+  private reservations = 0;
   private retry: ReturnType<typeof setTimeout> | undefined;
   private droppedSinceReport = noneDropped();
+  // The highest severity the shims gave the events dropped since the last report: a count alone
+  // would tell a critical alert dropped at the severity of a dropped line that is not an event.
+  private droppedSeverity: FindingSeverity | undefined;
   private lastDroppedReport: number;
   private lastStats: number;
   private readonly totals = {
@@ -137,7 +196,8 @@ export class Supervisor {
 
   constructor(private readonly deps: SupervisorDeps) {
     this.now = deps.now ?? Date.now;
-    this.budget = new HourlyBudget(deps.config.budget, this.now);
+    this.monotonic = deps.monotonic ?? (() => performance.now());
+    this.budget = deps.budget ?? new HourlyBudget(deps.config.budget, this.monotonic);
     // Every rule of a source holds its share of the daemon's deduplication keys.
     const sources = deps.config.rules.filter((rule) => rule.source !== undefined).length;
     const keysPerRule = Math.max(1, Math.floor(MAX_HELD_KEYS / Math.max(1, sources)));
@@ -161,9 +221,19 @@ export class Supervisor {
     });
   }
 
-  private drop(why: keyof Dropped, count = 1): void {
+  private drop(why: keyof Dropped, count: number, severity: FindingSeverity | undefined): void {
     this.droppedSinceReport[why] += count;
     this.totals.dropped[why] += count;
+    if (count > 0) this.droppedSeverity = graver(this.droppedSeverity, severity);
+  }
+
+  // The events dropped since the last report, with the highest severity among them.
+  private droppedReport(): OutputRecord {
+    return {
+      type: 'events.dropped',
+      ...this.droppedSinceReport,
+      ...(this.droppedSeverity === undefined ? {} : { severity: this.droppedSeverity }),
+    };
   }
 
   // One line of the input.
@@ -172,7 +242,7 @@ export class Supervisor {
     this.totals.received += 1;
     const parsed = parseEnvelope(line);
     if (!parsed.ok) {
-      this.drop('invalid');
+      this.drop('invalid', 1, undefined);
       return;
     }
     if (this.deps.canary !== undefined && parsed.value.source.startsWith(CANARY_PREFIX)) {
@@ -181,13 +251,13 @@ export class Supervisor {
     }
     const batchers = this.batchers.get(parsed.value.source);
     if (batchers === undefined) {
-      this.drop('unrouted');
+      this.drop('unrouted', 1, parsed.value.severity);
       return;
     }
     const now = this.now();
     for (const batcher of batchers) {
       if (this.expired.has(batcher.rule.id) || windowEnded(batcher.rule, now)) {
-        this.drop('window');
+        this.drop('window', 1, WINDOW_ENDED);
         continue;
       }
       if (batcher.isRepeat(parsed.value, now)) {
@@ -196,7 +266,7 @@ export class Supervisor {
       }
       const bytes = eventBytes(parsed.value);
       if (!this.makeRoom(batcher.rule, bytes, rankOf(parsed.value.severity))) {
-        this.drop('memory');
+        this.drop('memory', 1, parsed.value.severity);
         continue;
       }
       batcher.remember(parsed.value, now);
@@ -210,7 +280,7 @@ export class Supervisor {
   invalidLine(): void {
     if (this.stopping) return;
     this.totals.received += 1;
-    this.drop('invalid');
+    this.drop('invalid', 1, undefined);
   }
 
   private batcherOf(rule: DaemonRule): RuleBatcher | undefined {
@@ -241,7 +311,7 @@ export class Supervisor {
   // A batch dropped before any session ran it: its events are counted, and their keys forgotten,
   // so that events that never reached a session do not hold their repeats back.
   private discard(batch: Batch, why: 'queue' | 'memory'): void {
-    this.drop(why, batch.events.length);
+    this.drop(why, batch.events.length, batch.floor);
     this.batcherOf(batch.rule)?.forget(batch.events);
   }
 
@@ -289,27 +359,58 @@ export class Supervisor {
     this.pump();
   }
 
-  // Starts the sessions the queue, the concurrency, the windows and the budget allow, in the
-  // queue's order. A batch whose window has not opened waits without holding back the ones behind
-  // it; one the budget cannot hold does, so a large batch is not passed over without end.
-  private pump(): void {
-    if (this.stopping) return;
-    const now = this.now();
+  // The number of the rule's last reservation among the daemon's, or -1 for a rule that has had
+  // none.
+  private turnOf(rule: DaemonRule): number {
+    return this.lastReserved.get(rule.id) ?? -1;
+  }
+
+  // The index of the batch to start next, or null when no batch's window is open. Of the batches of
+  // the gravest floor whose window is open, the one of the rule whose last session started longest
+  // ago, and the first to arrive among those of one rule: a rule whose source floods it takes turns
+  // with the others, rather than the hourly budget before them. Batches whose window ended are
+  // dropped on the way.
+  private nextIndex(now: number): number | null {
+    let chosen: number | null = null;
     for (let index = 0; index < this.queue.length; ) {
-      if (this.running.size >= this.deps.config.concurrency) return;
       const batch = this.queue[index] as Batch;
-      const window = batch.rule.engagement;
       if (windowEnded(batch.rule, now)) {
         this.takeAt(index);
-        this.drop('window', batch.events.length);
+        this.drop('window', batch.events.length, WINDOW_ENDED);
         continue;
       }
-      if (window !== undefined && now < window.from.getTime()) {
+      const window = batch.rule.engagement;
+      if (this.persisting.has(batch) || (window !== undefined && now < window.from.getTime())) {
         index += 1;
         continue;
       }
-      const settle = this.budget.reserve(batch.rule.maxTokens, batch.rule.mcp?.maxCalls ?? 0);
-      if (settle === null) {
+      if (chosen !== null) {
+        const first = this.queue[chosen] as Batch;
+        // The queue is ordered by floor: past the gravest one, no batch is chosen.
+        if (rankOf(batch.floor) < rankOf(first.floor)) break;
+        if (this.turnOf(batch.rule) >= this.turnOf(first.rule)) {
+          index += 1;
+          continue;
+        }
+      }
+      chosen = index;
+      index += 1;
+    }
+    return chosen;
+  }
+
+  // Starts the sessions the queue, the concurrency, the windows and the budget allow, in the order
+  // nextIndex gives. A batch whose window has not opened waits without holding back the others;
+  // one the budget cannot hold does, so a large batch is not passed over without end.
+  private pump(): void {
+    if (this.stopping || this.faulted || this.monotonic() < this.persistRetryAt) return;
+    const now = this.now();
+    while (this.running.size + this.persisting.size < this.deps.config.concurrency) {
+      const index = this.nextIndex(now);
+      if (index === null) return;
+      const batch = this.queue[index] as Batch;
+      const reservation = this.budget.reserve(batch.rule.maxTokens, batch.rule.mcp?.maxCalls ?? 0);
+      if (reservation === null) {
         if (!this.budgetHeld) {
           this.budgetHeld = true;
           this.deps.write({
@@ -318,51 +419,124 @@ export class Supervisor {
             limits: this.deps.config.budget,
           });
         }
-        const retryAt = this.budget.retryAt();
-        if (retryAt !== null && this.retry === undefined) {
+        const retryIn = this.budget.retryIn();
+        if (retryIn !== null && this.retry === undefined) {
           this.retry = setTimeout(
             () => {
               this.retry = undefined;
               this.pump();
             },
-            Math.max(0, retryAt - now),
+            Math.max(0, retryIn),
           );
         }
         return;
       }
       this.budgetHeld = false;
-      this.takeAt(index);
-      this.run(batch, settle);
+      this.reservations += 1;
+      this.lastReserved.set(batch.rule.id, this.reservations);
+      const { persist } = this.deps;
+      if (persist === undefined) {
+        // The daemon stops on the fault: no other session is started.
+        if (!this.startAt(index, reservation)) return;
+        continue;
+      }
+      this.persisting.add(batch);
+      void persist().then((problem) => this.persisted(batch, reservation, problem));
     }
   }
 
-  private run(batch: Batch, settle: (spent: number, spentCalls?: number) => void): void {
-    const session = this.deps.start(batch);
-    this.running.add(session);
+  // Starts the session of the batch at `index`; false when it could not be started.
+  private startAt(index: number, reservation: Reservation): boolean {
+    return this.run(this.takeAt(index), reservation.settle);
+  }
+
+  // A batch's session starts only once its reservation is written: a daemon restarted after it
+  // started finds it spent. When the file could not be written, the reservation is released, the
+  // batch waits, and reservations are tried again a while later. One dropped meanwhile, as when
+  // the daemon stopped, has its reservation released, and so has one whose window is no longer
+  // open: the write takes time, and the date may have been set back meanwhile. The pump then drops
+  // it, or leaves it to wait for its window.
+  private persisted(batch: Batch, reservation: Reservation, problem: string | null): void {
+    this.persisting.delete(batch);
+    const index = this.queue.indexOf(batch);
+    const now = this.now();
+    const window = batch.rule.engagement;
+    const open =
+      !windowEnded(batch.rule, now) && (window === undefined || now >= window.from.getTime());
+    if (problem === null && index !== -1 && !this.stopping && !this.faulted && open) {
+      if (this.startAt(index, reservation)) this.pump();
+      return;
+    }
+    reservation.release();
+    if (problem !== null) this.persistRetryAt = this.monotonic() + PERSIST_RETRY_MS;
+    else this.pump();
+    this.checkIdle();
+  }
+
+  // Starts a session of the batch; false when it could not be started, a fault of the daemon.
+  private run(batch: Batch, settle: (spent: number, spentCalls?: number) => void): boolean {
     this.totals.sessions += 1;
-    void session.record.then((record: SessionRecord) => {
-      this.running.delete(session);
-      // A session whose usage events may not count every request settles at no less than it
-      // reserved: what it spent unseen is not given back.
-      const spent = sessionTokens(record);
-      // The MCP calls the servers may have acted on, as the runtime marked them.
-      const calls = record.mcp?.charged ?? 0;
-      const complete = record.accounting === 'complete';
-      settle(
-        complete ? spent : Math.max(spent, batch.rule.maxTokens),
-        complete ? calls : Math.max(calls, batch.rule.mcp?.maxCalls ?? 0),
-      );
-      if (sessionFailed(record)) {
-        this.totals.failed += 1;
-        // Events a session failed on were not seen through, and a model can make its session
-        // fail: their repeats are taken, as those of a batch the queue dropped.
-        this.batcherOf(batch.rule)?.forget(batch.events);
-      } else if (record.failure === 'cancelled') this.totals.cancelled += 1;
-      this.totals.findings += record.findings.length;
-      this.deps.write(record as unknown as OutputRecord, batch);
-      this.pump();
-      this.checkIdle();
-    });
+    let session: RunningSession;
+    try {
+      session = this.deps.start(batch);
+    } catch (error) {
+      this.lost(batch, settle);
+      this.fault(error);
+      return false;
+    }
+    this.running.add(session);
+    session.record
+      .then((record: SessionRecord) => this.ended(session, batch, settle, record))
+      .catch((error: unknown) => {
+        if (this.running.delete(session)) this.lost(batch, settle);
+        this.fault(error);
+      });
+    return true;
+  }
+
+  private fault(error: unknown): void {
+    this.faulted = true;
+    this.deps.fault(error);
+  }
+
+  // A session without its record, or that could not be started: what it spent is not known, and
+  // its events were not seen through. Its reservation is kept whole, as a failed session's, and
+  // its events are counted as dropped at the batch's severity, so that a grave alert lost with it
+  // reaches the routes of its severity.
+  private lost(batch: Batch, settle: (spent: number, spentCalls?: number) => void): void {
+    settle(batch.rule.maxTokens, batch.rule.mcp?.maxCalls ?? 0);
+    this.totals.failed += 1;
+    this.drop('unrecorded', batch.events.length, batch.floor);
+    this.batcherOf(batch.rule)?.forget(batch.events);
+  }
+
+  private ended(
+    session: RunningSession,
+    batch: Batch,
+    settle: (spent: number, spentCalls?: number) => void,
+    record: SessionRecord,
+  ): void {
+    this.running.delete(session);
+    // A session whose usage events may not count every request settles at no less than it
+    // reserved: what it spent unseen is not given back.
+    const spent = sessionTokens(record);
+    // The MCP calls the servers may have acted on, as the runtime marked them.
+    const calls = record.mcp?.charged ?? 0;
+    const complete = record.accounting === 'complete';
+    settle(
+      complete ? spent : Math.max(spent, batch.rule.maxTokens),
+      complete ? calls : Math.max(calls, batch.rule.mcp?.maxCalls ?? 0),
+    );
+    if (sessionFailed(record)) {
+      this.totals.failed += 1;
+      // Events a session failed on were not seen through, and a model can make its session
+      // fail: their repeats are taken, as those of a batch the queue dropped.
+      this.batcherOf(batch.rule)?.forget(batch.events);
+    } else if (record.failure === 'cancelled') this.totals.cancelled += 1;
+    this.totals.findings += record.findings.length;
+    this.deps.write(record as unknown as OutputRecord, batch);
+    this.pump();
+    this.checkIdle();
   }
 
   // Every input ended: the batches still open are closed and run, and the daemon ends once they
@@ -447,6 +621,7 @@ export class Supervisor {
       this.drop(
         'window',
         left.reduce((sum, batch) => sum + batch.events.length, 0),
+        WINDOW_ENDED,
       );
     }
     this.pump();
@@ -454,8 +629,9 @@ export class Supervisor {
     if (now - this.lastDroppedReport >= MINUTE_MS) {
       this.lastDroppedReport = now;
       if (Object.values(this.droppedSinceReport).some((count) => count > 0)) {
-        this.deps.write({ type: 'events.dropped', ...this.droppedSinceReport });
+        this.deps.write(this.droppedReport());
         this.droppedSinceReport = noneDropped();
+        this.droppedSeverity = undefined;
       }
     }
     if (now - this.lastStats >= STATS_EVERY_MS) {
@@ -482,6 +658,8 @@ export class Supervisor {
       failed: this.totals.failed,
       dropped: Object.values(this.totals.dropped).reduce((sum, count) => sum + count, 0),
       budgetHeld,
+      overdue: [...this.running].filter((session) => this.monotonic() >= session.overdueAt).length,
+      stalledChecks: this.deps.stalledChecks?.() ?? 0,
     };
   }
 
@@ -530,10 +708,12 @@ export class Supervisor {
       this.drop(
         'stopped',
         waiting.reduce((sum, batch) => sum + batch.events.length, 0),
+        gravest(waiting),
       );
       for (const session of this.running) session.cancel();
     }
-    await Promise.all([...this.running].map((session) => session.record));
+    // A session without its record is told as a fault, and ends the wait as one that ended.
+    await Promise.allSettled([...this.running].map((session) => session.record));
   }
 
   // Ends every session now, when the daemon cannot wait for them.
@@ -544,7 +724,7 @@ export class Supervisor {
   // What was dropped since the last report, written once at the end.
   pendingDropped(): OutputRecord | null {
     return Object.values(this.droppedSinceReport).some((count) => count > 0)
-      ? { type: 'events.dropped', ...this.droppedSinceReport }
+      ? this.droppedReport()
       : null;
   }
 }

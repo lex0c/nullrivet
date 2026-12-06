@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { VerdictStatus } from '../sandbox/evidence-verify.ts';
 import { redactText, type Secret } from '../sandbox/redaction.ts';
-import type { FindingSeverity } from '../tools/report-finding.ts';
+import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
 import type { DaemonConfig, NotificationType } from './config.ts';
 import { type Batch, severityRank } from './events.ts';
 import { type SessionRecord, sessionFailed } from './session.ts';
@@ -62,7 +62,7 @@ const SEVERITY: Record<Exclude<NotificationType, 'finding'>, FindingSeverity> = 
 const SANDBOX_CODES = ['sandbox.start', 'sandbox.lost', 'network.stopped'];
 
 const FAILURES: Record<NonNullable<SessionRecord['failure']>, string> = {
-  unsafe: 'was not started: the directory its sandbox would expose is not safe',
+  unsafe: 'was not started: its checks before the task did not pass',
   spawn: 'could not be started',
   protocol: 'broke the output protocol',
   deadline: 'ran past its deadline',
@@ -129,6 +129,29 @@ const counts = (record: OutputRecord): string =>
     .map(([key, value]) => `${key} ${value}`)
     .join(', ');
 
+// The highest severity among the events an events.dropped record counts, when one had one.
+const droppedSeverity = (record: OutputRecord): FindingSeverity | undefined =>
+  (FINDING_SEVERITIES as readonly unknown[]).includes(record.severity)
+    ? (record.severity as FindingSeverity)
+    : undefined;
+
+// The reasons the daemon stops for a failure, which leaves it without its records, its socket or
+// its own code: an operator hears of them as of a sandbox that failed. A stop asked for, by a
+// signal or the end of the input, is told at its type's severity.
+const FAILED_STOPS: readonly unknown[] = ['output failed', 'socket failed', 'internal error'];
+
+// The severity a notification of the daemon is routed at: its type's, for dropped events the
+// highest severity among them when it is higher, so that a dropped critical alert reaches the
+// routes that take critical ones, and for a stop for a failure `high`.
+const operationalSeverity = (
+  type: Exclude<NotificationType, 'finding'>,
+  record: OutputRecord,
+): FindingSeverity => {
+  if (type === 'daemon.stopping' && FAILED_STOPS.includes(record.reason)) return 'high';
+  const dropped = type === 'events.dropped' ? droppedSeverity(record) : undefined;
+  return dropped === undefined ? SEVERITY[type] : higher(SEVERITY[type], dropped);
+};
+
 // The runtime's words of an operational record, or null for one no notification is made of.
 const operationalTitle = (record: OutputRecord): string | null => {
   switch (record.type) {
@@ -147,8 +170,10 @@ const operationalTitle = (record: OutputRecord): string | null => {
     }
     case 'scope.expired':
       return `the engagement window of the rule ${record.rule} ended at ${record.until}`;
-    case 'events.dropped':
-      return `events were dropped: ${counts(record)}`;
+    case 'events.dropped': {
+      const gravest = droppedSeverity(record);
+      return `events were dropped: ${counts(record)}${gravest === undefined ? '' : `; the gravest was ${gravest}`}`;
+    }
     case 'input.closed':
       return `the daemon's input ${record.input} closed`;
     case 'daemon.started':
@@ -174,6 +199,7 @@ export const notificationsOf = (
     const title = operationalTitle(record);
     if (title === null) return [];
     const type = record.type as Exclude<NotificationType, 'finding'>;
+    const severity = operationalSeverity(type, record);
     const rule =
       typeof record.rule === 'string'
         ? config.rules.find((candidate) => candidate.id === record.rule)
@@ -183,8 +209,8 @@ export const notificationsOf = (
         notification: {
           id: notificationId(),
           type,
-          severity: SEVERITY[type],
-          routeSeverity: SEVERITY[type],
+          severity,
+          routeSeverity: severity,
           ...(rule === undefined ? {} : { rule: rule.id, preset: rule.preset }),
           title: plainText(title, secrets),
           at,
@@ -254,7 +280,15 @@ export const notificationsOf = (
     });
   }
   if (sessionFailed(session)) {
-    const how = session.failure === undefined ? 'ended with an error' : FAILURES[session.failure];
+    // The checks that keep a task from starting look at the exposed directory, the engagement and
+    // MCP files, and the time their reads take: their problem says which, as a mount that stopped
+    // answering, which an operator would otherwise look for as an unsafe directory.
+    const how =
+      session.failure === undefined
+        ? 'ended with an error'
+        : session.failure === 'unsafe' && session.problem !== undefined
+          ? `was not started: ${session.problem}`
+          : FAILURES[session.failure];
     const ended =
       session.exit !== null
         ? `, exit ${session.exit}`

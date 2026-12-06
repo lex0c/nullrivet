@@ -4,6 +4,7 @@ import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
+import { type KeptBudget, keptBudget, WRITE_MS } from './budget-file.ts';
 import { Canaries } from './canary.ts';
 import {
   type DaemonConfig,
@@ -17,7 +18,7 @@ import { type Batch, MAX_EVENT_LINE_BYTES } from './events.ts';
 import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendSignal } from './heartbeat.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
-import { evidenceVerifier, startSession } from './session.ts';
+import { DEFAULT_TIMING, evidenceVerifier, StalledChecks, startSession } from './session.ts';
 import { EventSocket } from './socket.ts';
 import { type OutputRecord, Supervisor } from './supervisor.ts';
 import { DAEMON_USAGE } from './usage.ts';
@@ -31,13 +32,16 @@ import { DAEMON_USAGE } from './usage.ts';
 // each closes its sandbox and its evidence log.
 
 const EXIT = { drained: 0, failure: 1, usage: 2 } as const;
-// How long a drain waits for the sessions it cancelled: longer than their steps of ending.
-const DRAIN_MS = 60_000;
+// How long a drain waits for the sessions it cancelled: longer than the time a cancelled session is
+// given to end.
+const DRAIN_MS = DEFAULT_TIMING.cancelMs + 5_000;
 // How long, after a late drain sent SIGKILL, the records of those sessions are waited for.
 const KILL_WAIT_MS = 10_000;
 // How long the notifications still waiting at the end, and the canaries' posts under way, are given
 // to be sent.
 const NOTIFY_DRAIN_MS = 10_000;
+// How long the budget file's last writes are given at the end: as long as one write is.
+const BUDGET_CLOSE_MS = WRITE_MS;
 
 const USAGE = `usage: ${DAEMON_USAGE}`;
 
@@ -77,6 +81,11 @@ const testNotifications = async (config: DaemonConfig): Promise<number> => {
     : EXIT.failure;
 };
 
+const tellFault = (error: unknown): void => {
+  const told = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  process.stderr.write(`error: an internal error of the daemon: ${told}\n`);
+};
+
 const run = async (args: readonly string[]): Promise<number> => {
   const [path, ...options] = args;
   if (
@@ -109,6 +118,19 @@ const run = async (args: readonly string[]): Promise<number> => {
     return EXIT.usage;
   }
   const config = loaded.value;
+  // A service manager starts the daemon again after each failure, seventeen times an hour with the
+  // unit's delays, and each start would begin an hourly budget kept in memory again. systemd sets
+  // INVOCATION_ID for every process of a service. Exit code 2 is one the unit does not restart.
+  if (
+    (process.env.INVOCATION_ID ?? '') !== '' &&
+    config.budget.file === undefined &&
+    !options.includes('--test-notifications')
+  ) {
+    process.stderr.write(
+      `error: the daemon configuration ${config.path}: budget.file: is required when systemd runs the daemon, which INVOCATION_ID says: each restart would otherwise begin the hourly budget again\n`,
+    );
+    return EXIT.usage;
+  }
   if (options.includes('--check')) {
     process.stdout.write(
       `the configuration ${config.path} is valid: ${config.rules.length} rule(s), ${config.notifications?.channels.length ?? 0} notification channel(s)\n`,
@@ -142,6 +164,21 @@ const run = async (args: readonly string[]): Promise<number> => {
   });
   let outputFailed: string | null = null;
   let socketFailed: string | null = null;
+  // The first signal drains; a second one ends the sessions at once.
+  let signals = 0;
+  // A fault of the daemon, an exception nothing else handled: the daemon stops as the first signal
+  // stops it, ending its sessions by their steps and writing its last records, and exits with 1.
+  // Ending at once, as the runtime does by default, would leave neither. The next signal is the
+  // second.
+  let faulted = false;
+  const fault = (error: unknown): void => {
+    tellFault(error);
+    faulted = true;
+    signals = Math.max(signals, 1);
+    stopping('internal error');
+  };
+  process.on('uncaughtException', fault);
+  process.on('unhandledRejection', fault);
   let output: RecordOutput;
   try {
     output = RecordOutput.open(config.output, (why) => {
@@ -170,6 +207,18 @@ const run = async (args: readonly string[]): Promise<number> => {
     notifier?.observe(written, batch);
   };
 
+  let kept: KeptBudget | null = null;
+  if (config.budget.file !== undefined) {
+    try {
+      kept = await keptBudget(config.budget, config.budget.file, {
+        tell: (problem) => process.stderr.write(`error: ${problem}\n`),
+      });
+    } catch (error) {
+      process.stderr.write(`error: ${errorMessage(error)}\n`);
+      output.close();
+      return EXIT.failure;
+    }
+  }
   let socket: EventSocket | null = null;
   // The inputs that closed while the daemon ran: the events they brought reach it no more.
   const closedInputs: string[] = [];
@@ -178,7 +227,14 @@ const run = async (args: readonly string[]): Promise<number> => {
       ? null
       : new Heartbeat({
           heartbeat: config.heartbeat,
-          status: () => heartbeatStatus(packageJson.version, supervisor, notifier, closedInputs),
+          status: () =>
+            heartbeatStatus(
+              packageJson.version,
+              supervisor,
+              notifier,
+              closedInputs,
+              kept?.unsaved() ?? null,
+            ),
           // A beat withheld or failed goes to the records only, never to a channel.
           write: (record) => output.write(record),
           secrets,
@@ -192,8 +248,10 @@ const run = async (args: readonly string[]): Promise<number> => {
           write: (record) => output.write(record),
           secrets,
         });
+  const stalled = new StalledChecks();
   const supervisor = new Supervisor({
     config,
+    ...(kept === null ? {} : { budget: kept.budget, persist: kept.persist }),
     start: (batch) =>
       startSession(batch, {
         command: nullrivetCommand,
@@ -202,9 +260,12 @@ const run = async (args: readonly string[]): Promise<number> => {
           (await engagementChanged(rule)) ??
           (await mcpChanged(rule, process.env)) ??
           (await exposureProblem(rule, config, process.env)),
+        stalled,
         verify: evidenceVerifier(nullrivetCommand, process.env),
       }),
     write: record,
+    fault,
+    stalledChecks: () => stalled.rules(),
     ...(notifier === null ? {} : { notificationStats: () => notifier.stats() }),
     ...(config.socket === undefined
       ? {}
@@ -272,8 +333,6 @@ const run = async (args: readonly string[]): Promise<number> => {
     heartbeat?.tick();
   }, 1000);
 
-  // The first signal drains; a second one ends the sessions at once.
-  let signals = 0;
   const onSignal = (name: NodeJS.Signals): void => {
     signals += 1;
     if (signals === 1) {
@@ -283,8 +342,10 @@ const run = async (args: readonly string[]): Promise<number> => {
     supervisor.kill();
     process.exit(EXIT.failure);
   };
-  for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
-    process.on(name, () => onSignal(name));
+  for (const name of ['SIGINT', 'SIGTERM'] as const) process.on(name, () => onSignal(name));
+  // SIGHUP, which a log rotation sends once it has moved the records file, opens the file again:
+  // the next records go to a new one at its path.
+  process.on('SIGHUP', () => output.reopen());
 
   if (stdinIsInput) {
     const splitter = new LineSplitter(
@@ -338,10 +399,16 @@ const run = async (args: readonly string[]): Promise<number> => {
   clearInterval(ticker);
   const dropped = supervisor.pendingDropped();
   if (dropped !== null) record(dropped);
-  await Promise.all([notifier?.drain(NOTIFY_DRAIN_MS), canariesDrained]);
+  // The budget's last writes end, or are given up, while the notifications are sent: the lock is
+  // let go only once no write runs, so a daemon started meanwhile cannot take the file before.
+  await Promise.all([
+    notifier?.drain(NOTIFY_DRAIN_MS),
+    canariesDrained,
+    kept?.close(BUDGET_CLOSE_MS),
+  ]);
   output.write(supervisor.stats());
   output.close();
-  return outputFailed === null && socketFailed === null && drainedInTime
+  return outputFailed === null && socketFailed === null && drainedInTime && !faulted
     ? EXIT.drained
     : EXIT.failure;
 };
@@ -349,7 +416,13 @@ const run = async (args: readonly string[]): Promise<number> => {
 // How long the last records may wait for stdout's reader before the daemon exits without it.
 const STDOUT_END_MS = 10_000;
 
-const code = await run(process.argv.slice(3));
+// A failure of run itself, past the handlers it installs, is a fault too: it reaches them as an
+// exception nothing handled, after the stop they would start, and the daemon would end with 0, or
+// not end. Its sessions are left to end by their own limits, as when the daemon is killed.
+const code = await run(process.argv.slice(3)).catch((error: unknown) => {
+  tellFault(error);
+  return EXIT.failure;
+});
 // Ends stdout before exiting, so the last records reach a slow reader, within a time: a reader
 // that takes nothing must not hold the daemon open. Records that did not reach it are records
 // lost, which the exit code says.

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_UNREAD_BYTES, RecordOutput } from '../../src/daemon/output.ts';
@@ -37,5 +37,47 @@ describe('RecordOutput', () => {
     for (let i = 0; i < 40; i += 1)
       output.write({ type: 'session', report: 'x'.repeat(1024 * 1024) });
     expect(failures).toEqual([]);
+  });
+
+  test('writes to a new file at its path once asked to open it again, as after a rotation', () => {
+    const path = join(dir, 'rotated.jsonl');
+    const failures: string[] = [];
+    const output = RecordOutput.open(path, (why) => failures.push(why), {
+      write: (_line, written) => written(),
+      on: () => undefined,
+    });
+    output.write({ type: 'daemon.started' });
+    renameSync(path, `${path}.1`);
+    output.reopen();
+    output.write({ type: 'stats' });
+    output.close();
+    expect(failures).toEqual([]);
+    const types = (file: string) =>
+      readFileSync(file, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => (JSON.parse(line) as { type: string }).type);
+    expect(types(`${path}.1`)).toEqual(['daemon.started']);
+    expect(types(path)).toEqual(['stats']);
+  });
+
+  test('stops its records when the file at its path cannot be opened again', () => {
+    const path = join(dir, 'refused.jsonl');
+    const failures: string[] = [];
+    const output = RecordOutput.open(path, (why) => failures.push(why), {
+      write: (_line, written) => written(),
+      on: () => undefined,
+    });
+    renameSync(path, `${path}.1`);
+    // A file others can read, made at its path by a rotation.
+    writeFileSync(path, '', { mode: 0o644 });
+    chmodSync(path, 0o644);
+    output.reopen();
+    output.write({ type: 'stats' });
+    output.close();
+    expect(failures).toEqual([
+      `the output file cannot be opened again: the output file ${path} can be read or written by its group or by others`,
+    ]);
+    expect(readFileSync(path, 'utf8')).toBe('');
   });
 });

@@ -191,6 +191,23 @@ describe('notificationsOf', () => {
     expect(derive(session())).toEqual([]);
   });
 
+  test('says why a session was not started', () => {
+    const late = derive(
+      session({
+        exit: null,
+        failure: 'unsafe',
+        problem: 'the checks before the task starts did not end within 30 seconds',
+      }),
+    );
+    expect(late[0]?.notification.title).toBe(
+      'the session a1b2c3d4e5f6 was not started: the checks before the task starts did not end within 30 seconds',
+    );
+    const unsaid = derive(session({ exit: null, failure: 'unsafe' }));
+    expect(unsaid[0]?.notification.title).toBe(
+      'the session a1b2c3d4e5f6 was not started: its checks before the task did not pass',
+    );
+  });
+
   test('tells a grave alert a session ended on without a finding, at the severity its source gave', () => {
     const quiet = (extra: Partial<SessionRecord>, rules = [rule()]) =>
       derive(session({ sourceSeverity: 'critical', ...extra }), batchOf(['10.0.0.7']), rules).map(
@@ -284,6 +301,30 @@ describe('notificationsOf', () => {
       severity: 'medium',
       title: 'events were dropped: invalid 2, queue 1',
     });
+    // Routed at the highest severity among the events dropped, when it is above its type's.
+    expect(of({ type: 'events.dropped', stopped: 3, severity: 'critical' })[0]).toMatchObject({
+      severity: 'critical',
+      routeSeverity: 'critical',
+      title: 'events were dropped: stopped 3; the gravest was critical',
+    });
+    expect(of({ type: 'events.dropped', queue: 1, severity: 'low' })[0]).toMatchObject({
+      severity: 'medium',
+      routeSeverity: 'medium',
+    });
+    // A stop for a failure is told above a stop asked for.
+    for (const reason of ['output failed', 'socket failed', 'internal error']) {
+      expect(of({ type: 'daemon.stopping', reason })[0]).toMatchObject({
+        severity: 'high',
+        routeSeverity: 'high',
+        title: `the daemon is stopping: ${reason}`,
+      });
+    }
+    for (const reason of ['signal SIGTERM', 'input closed']) {
+      expect(of({ type: 'daemon.stopping', reason })[0]).toMatchObject({
+        severity: 'info',
+        routeSeverity: 'info',
+      });
+    }
     expect(
       of({ type: 'scope.expired', rule: 'ssh', until: '2026-12-02T00:00:00.000Z' })[0],
     ).toMatchObject({

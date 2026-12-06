@@ -30,8 +30,8 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A task reaching the daemon | A command reads the daemon's environment, configuration or records, or writes events to its socket | The sandbox shows none of them, checked when the configuration is read and before each session; the socket's directory is the user's alone |
 | A flood of events | A source sends thousands of events a second, or holds every connection of the socket | Deduplication, batches, a bounded queue and bytes held, the hourly budget, a limit of connections and a time to end a line |
 | A channel that misbehaves | A webhook that never answers, or answers with a redirect | A queue per channel, a time for each attempt, no redirect followed |
-| A daemon that keeps failing | Each restart begins the hourly budget again | The unit's start limit: three starts an hour |
-| A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification or the budget holds sessions back |
+| A daemon that keeps failing | Each restart begins the hourly budget again | `budget.file` keeps the budget across restarts, and the daemon refuses to run under systemd without it; the unit starts the daemon again at longer and longer delays |
+| A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back, a session runs past every limit it holds, a rule's checks are held by its filesystem, or the budget file cannot be written |
 | A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
 
 Non-goals:
@@ -76,8 +76,8 @@ heartbeat's check, and says for each whether it was delivered.
 | Code | Meaning |
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
-| `1` | The socket could not be opened, failed, or could not be removed at the end, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, or a second signal ended them at once. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
-| `2` | Invalid usage or configuration, a system other than Linux, or no input: stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule. |
+| `1` | The socket could not be opened, failed, or could not be removed at the end, another daemon holds the budget file's lock, a budget file the daemon could not have written could not be kept aside, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, a second signal ended them at once, or an internal error of the daemon stopped it. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
+| `2` | Invalid usage or configuration, a system other than Linux, no input (stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule), or no `budget.file` while systemd runs the daemon. |
 
 The daemon runs on Linux only, where its tasks' sandboxes do, and refuses to start elsewhere. It
 refuses to run as root: the sandboxes need an unprivileged user, and a daemon of root would hold
@@ -106,7 +106,13 @@ A process per session keeps them per session, and reuses the one-shot run as it 
   reaches the model more readily than one in an event. The task runs `--no-agents`.
 - **Before it starts**, the directory the rule's sandbox would expose is checked again (see
   [Paths](#paths-and-what-the-sandboxes-see)): a `.git` created since in an ancestor moves it up.
-  A session that fails the check does not start, and its record says why (`unsafe`).
+  A session that fails the check does not start, and its record says why (`unsafe`). So does one
+  whose checks fail or do not end within 30 seconds, as on a network or FUSE mount that stopped
+  answering: the daemon cannot interrupt the read the filesystem holds, but the session does not
+  wait for it. Each read the filesystem holds takes one of the few threads the runtime reads files
+  with, so while a rule's checks that did not end in time still run, its next sessions do not
+  start and do not check again, and the daemon withholds its heartbeat. A session cancelled
+  meanwhile ends at once.
 - **What is kept** of the task's NDJSON is what the record needs: the usage events, the findings,
   the end, the codes of errors and notices, the evidence log's facts and the text of the model's
   last response that had text, at most 64 KiB. Tool arguments and results, and reasoning, are
@@ -129,7 +135,10 @@ A process per session keeps them per session, and reuses the one-shot run as it 
   large log does not hold the daemon's events back: against the hash the task declared when it
   closed the log, and alone for a log it never closed, as when it was killed. The record keeps what
   the task declared apart from what the verifier found. The verifier is part of the session: it is
-  given 60 seconds, and a session killed while it runs ends it; the log is then left unverified.
+  given 60 seconds, and a session killed while it runs ends it; the log is then left unverified. A
+  session cancelled, as a drain cancels it, is given 55 seconds from the cancel to end, its steps
+  of ending and its verifier included: past them its verifier is ended and the log left
+  unverified, so that the drain ends in its time, as a stop that went as planned.
 
 ## Configuration
 
@@ -142,7 +151,7 @@ the file's directory.
 {
   "concurrency": 2,
   "queue": 256,
-  "budget": { "sessionsPerHour": 30, "tokensPerHour": 2000000 },
+  "budget": { "sessionsPerHour": 30, "tokensPerHour": 2000000, "file": "./budget.json" },
   "output": "./records.jsonl",
   "rules": [
     {
@@ -192,6 +201,7 @@ the file's directory.
 | `queue` | Batches waiting to start, 1 to 10,000; default 256. Each rule holds at most its share, `queue` divided by the number of rules, at least 1. |
 | `budget.sessionsPerHour`, `budget.tokensPerHour` | Required. |
 | `budget.mcpCallsPerHour` | Optional, 1 to 1,000,000: the MCP calls the sessions of the last hour may make, all rules together. At least each rule's `mcp.maxCalls`, or its sessions could never start. |
+| `budget.file` | The file the hourly budget is kept in across restarts. Required when systemd runs the daemon, which systemd's `INVOCATION_ID` variable tells: the daemon and `--check` refuse a configuration without it there, since each restart would begin the budget again; optional otherwise. Created with mode 0600, created with mode 0600, beside its lock `<file>.lock`; see [the hourly budget](#from-events-to-sessions). Its directory must exist and be the user's, writable by no one else. No rule's sandbox may show it, and neither it nor its lock may be the configuration, the records file, the socket or its lock, or a rule's engagement or MCP file. A file already there that the daemon could not have written is kept aside and replaced when it starts. |
 | `output` | A file the records are appended to, besides stdout. |
 | `socket` | A Unix socket events are read on, besides stdin; see [Input](#input). At most 107 bytes, in a directory of at most 94: the socket is made at a longer name of its directory first. |
 | `rules` | 1 to 100. |
@@ -346,8 +356,7 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
 
 - **Periodic rules.** A rule with `every` runs a session without events, its objective alone: the
   first after its interval or an hour, whichever is shorter, and then every interval. The wait
-  keeps restarts in a row, which a unit's `StartLimitBurst` bounds, from each starting one; its
-  bound keeps a daemon restarted more often than the interval, as daily, from never running a
+  keeps restarts in a row from each starting one; its bound keeps a daemon restarted more often than the interval, as daily, from never running a
   daily rule. A run due while the rule's last session is still waiting or running, or while the
   queue is full, is passed over and counted (`skipped`). An offensive rule runs only within its
   window. Periodic sessions go through the queue, the concurrency and the budget as any other. The
@@ -368,7 +377,10 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
 - **The queue.** Closed batches wait in a queue of `queue` places, each rule at most its share of
   them, so that a rule flooded with events, or whose batches wait for their window, does not take
   the places of the others. Sessions start `concurrency` at a time, the batch of the gravest floor
-  first and, among equal floors, the first to arrive. A batch that finds the queue or its rule's
+  first. Among equal floors, the batch of the rule whose last session was reserved longest ago
+  goes first, a rule that has had none before any, and of one rule the first to arrive: a rule whose
+  source floods it takes turns with the others for the sessions the hourly budget allows, rather
+  than spending them before the others' first batch. A batch that finds the queue or its rule's
   share full takes the place of its rule's least grave batch, the newest among equals, when that one
   is less grave than itself; otherwise it is dropped. A dropped batch's events are counted. The
   events held in open batches and in the queue take at most 64 MiB, whatever the queue's count, each
@@ -385,7 +397,33 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   tokens and calls for an hour from its end, when they are known to have been spent. A session still
   running keeps its reservation, however long ago it started. When the budget holds a session back,
   a `budget.exceeded` record says so once, the session waits, and the ones behind it wait with it.
-  The budget lives in memory: a restart starts it again.
+  The hour is measured by the monotonic clock, which a change of the date does not move.
+- **The budget across restarts.** With `budget.file`, the budget is written to that file whole at
+  each reservation, settling and release, and read when the daemon starts: a restart does not
+  begin it again. A session starts only once its reservation is written, so a daemon restarted
+  after it started finds it spent; once written, its engagement window is checked again, as the
+  write took time and the date may have changed. Each write goes to a new file beside it, synced,
+  renamed over it, and the directory is synced; one write runs at a time, given 10 seconds. The
+  file's times are of the wall clock, the only one a restart keeps; an entry dated ahead of now,
+  written before the date was set back, counts for an hour from the start. A session that ran when
+  the daemon ended counts its whole reservation, for an hour from the start.
+  - *A file the daemon could not have written*, as one cut short or changed by hand, or one its
+    group or others can read, is kept by a second link, `<file>.invalid-<ms>`, and stderr says why.
+    What the hour before it last changed spent is unknown: the budget is taken as spent until an
+    hour after that change, and written in its place before the daemon goes on. The path is never
+    without a file: a daemon that ends before that write, or whose write fails, leaves the file it
+    found, which the next start takes as spent again. When it cannot be kept aside, as a
+    directory, the daemon exits with 1.
+  - *A write that fails, or does not end in 10 seconds*, is told on stderr, once until one
+    succeeds, and withholds the heartbeat. The session it was for does not start: its reservation
+    is released, and the batch waits, its place kept, for another try 5 seconds later. While a
+    write past its time still runs, no other starts.
+  - *One daemon at a time.* The daemon holds a lock on `<file>.lock` while it runs; another started
+    with the same file exits with 1, since two would write over each other's entries. At the end,
+    the writes under way are given 10 seconds, while the notifications are sent; the daemon then
+    writes no more, and lets the lock go only once no write runs.
+
+  Without `budget.file`, the budget lives in memory, and each start begins it again.
 - **Engagement windows.** A batch of an offensive rule waits until its window opens, without holding
   back the batches of other rules. Once the window has ended, no session of the rule starts, a
   `scope.expired` record says so within a second, and the rule's waiting batches and later events
@@ -403,8 +441,8 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `input.closed` | An input ended | `input`: `stdin` |
 | `budget.exceeded` | The budget began to hold a session back | `sessions`, `tokens`, `mcpCalls` when the budget limits them, `limits` |
 | `scope.expired` | An offensive rule's window ended | `rule`, `until` |
-| `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory` |
-| `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed` |
+| `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory`, `unrecorded` (the events of a session that could not be started, or whose record could not be made), and `severity`, the highest severity the shims gave the events dropped, when one gave one; the events of an engagement window that ended, which `scope.expired` tells, give none |
+| `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed`, `internal error` |
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
 | `heartbeat.withheld` | The daemon began to withhold its beats, or their reasons changed | `reason`: every reason, separated by `; ` |
 | `heartbeat.failed` | The check did not take a beat, after beats it took or withheld ones | `error` |
@@ -458,9 +496,10 @@ recipient and no format.
 | `alert.unconfirmed` | A session that ended, failed or not, with no finding for events its shim marked `high` or `critical`; not one the daemon cancelled | The shim's |
 | `budget.exceeded` | The record of that type | `medium` |
 | `scope.expired` | The record of that type | `info` |
-| `events.dropped` | The record of that type | `medium` |
+| `events.dropped` | The record of that type | `medium`, or the record's `severity` when it is higher: a dropped critical alert reaches the routes of critical notifications |
 | `input.closed` | The record of that type | `low` |
-| `daemon.started`, `daemon.stopping` | The records of those types | `info` |
+| `daemon.started` | The record of that type | `info` |
+| `daemon.stopping` | The record of that type | `info`, or `high` when the daemon stops for a failure: `output failed`, `socket failed` or `internal error` |
 
 A failed notification is told in the records only, as `notification.failed`, and never routed: a
 failing channel does not notify of itself. The daemon cannot notify of its own death; a unit's
@@ -497,13 +536,20 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
   `+N notifications from the rule <id>`, or `+N notifications: 3 from the rule <id>, ...` when they
   came from several, at the highest severity they stand for.
 - **Queue.** Each channel sends in turn from a queue of its own, of 100: a channel that does not
-  answer holds back neither the others nor the sessions. A full queue drops its least severe
-  notification for a more severe one, and the new one otherwise, and counts it: a `critical` one
-  never leaves for a less severe one.
+  answer holds back neither the others nor the sessions. It sends the gravest notification waiting
+  first, and equal ones in the order they came. Between its attempts, a notification gives its turn
+  to a graver one that came to wait, and takes it back afterwards with the attempts it made and its
+  whole wait before the next: a `critical` one waits for the attempt under way, never cut short
+  since the server may have acted on it, not for the retries of less severe ones, a minute or more
+  on a channel that does not answer. A full queue drops its least severe notification for a more
+  severe one, and the new one otherwise, and counts it: a `critical` one never leaves for a less
+  severe one.
 - **Attempts.** Each attempt waits 10 seconds for its answer. An answer of 408, 429 or 5xx, or none,
   is tried again after 1, 4 and 16 seconds, or after the time the server asks for (`Retry-After`,
   Telegram's `retry_after`), up to 60 seconds, four attempts in all; any other answer is final, a
-  redirect among them, which is not followed. A notification given up is told as
+  redirect among them, which is not followed. The time a server asks for holds for the whole
+  channel: no notification is sent to it before then, graver ones included, since a server that
+  limits its client limits every request of it. A notification given up is told as
   `notification.failed`, with the last error.
 - **Requests.** Every request is an HTTP POST to an `https://` URL, or an `http://` one of this
   host. The proxy variables of the environment apply, to this host's addresses too: an `http://`
@@ -579,9 +625,15 @@ within the period and its grace.
 - **Withheld.** The daemon withholds its beats while an input it read closed, since its events no
   longer arrive, as stdin that ended while the socket stays open; while a channel's last
   notification was given up, with none delivered since, since the daemon has no sign that an alert
-  would reach it; and while the hourly budget holds back a session that could start, since events
-  wait unread. A closed input withholds them until the daemon starts again; a failing channel until
-  it delivers a notification, or the daemon starts again. `--test-notifications` runs apart from the
+  would reach it; while the hourly budget holds back a session that could start, since events
+  wait unread; while a session runs past every limit it holds, its checks, its deadline, its
+  steps of ending and its verifier, with a minute more for its processes to be reaped, since it
+  keeps its place of the concurrency and the events behind it wait; and while a rule's checks
+  before a session did not end in time and still run, since no session of the rule starts until
+  they end; and while the budget file cannot be written, since a restart would spend again what
+  the hour spent. A closed input withholds them
+  until the daemon starts again; a failing channel until it delivers a notification, or the daemon
+  starts again. `--test-notifications` runs apart from the
   daemon, and its delivery does not count.
 - **Records.** `heartbeat.withheld` tells the reasons when the daemon begins to withhold its beats,
   and again when they change. `heartbeat.failed` tells a beat the check did not take, with its error,
@@ -732,12 +784,29 @@ the heartbeat.
 
 ## Signals and stopping
 
-The first SIGINT, SIGTERM or SIGHUP drains: the daemon stops reading events, drops and counts the
+The first SIGINT or SIGTERM drains: the daemon stops reading events, drops and counts the
 batches waiting, cancels the sessions running by their steps of ending, waits for them up to 60
 seconds, and exits with 0. Sessions still running then are sent SIGKILL, their records are waited
 for 10 seconds more, and the daemon exits with 1. A second signal sends SIGKILL to every session and
 exits with 1; a session's sandbox ends with it. A daemon killed by SIGKILL leaves its sessions to
 end by their own limits, since they run in process groups of their own.
+
+An internal error of the daemon, an exception that nothing else handled, stops it as the first
+signal does: it is written on stderr, the daemon drains, writes its last records with the reason
+`internal error`, and exits with 1, which a unit's `Restart=on-failure` starts again. The runtime
+would otherwise end the process at once, without its sessions' steps of ending or its last records.
+A signal after it is the second, which ends the sessions at once. An error in the daemon's own
+steps of stopping is written on stderr and ends it with 1 without its last records, its sessions
+left to end by their own limits.
+A session that could not be started, or whose record could not be made, is a fault too: it is
+counted as failed, its reservation of the hourly budget is kept whole, and its events are counted in
+`events.dropped` as `unrecorded`, at the batch's severity: its findings were neither written nor
+notified.
+
+SIGHUP does not stop the daemon: it opens the records file again, at its path, with the checks of
+the first open, and writes the next records to it. A rotation that moved the file is followed by a
+new one, which the daemon creates with mode 0600. A file it cannot open then, as one its group can
+read, stops its records, and the daemon drains as when a write fails.
 
 Before it exits, after a drain or once the input ended and every session ran, the daemon gives the
 notifications still waiting, and the canaries' posts under way, 10 seconds; a notification not sent
@@ -763,11 +832,15 @@ loginctl enable-linger "$USER"
 - The daemon reads `~/.config/nullrivet/daemon.json`, and its environment from
   `~/.config/nullrivet/daemon.env`. The configuration names a socket under the user's runtime
   directory, as `/run/user/1000/nullrivet/daemon.sock`, written to by the shims.
-- `Restart=on-failure` starts it again after a failure, at most three times in an hour
-  (`StartLimitIntervalSec=3600`, `StartLimitBurst=3`): each start begins the hourly budget again, so
-  a daemon that keeps failing, however slowly, spends three budgets an hour at most. The limit
-  counts every start, one made by hand included: a fourth start within the hour, as after a change
-  to the configuration, fails with `start-limit-hit` and starts the failure unit, until
+- `Restart=on-failure` starts it again after a failure: 10 seconds later, then after longer and
+  longer delays, 20, 39, 77 and 151 seconds, and 5 minutes from then on (`RestartSteps=5`,
+  `RestartMaxDelaySec=300`, systemd 254 and later): seventeen starts in an hour at most, and a
+  passing failure, as a disk full for a while, does not leave the host without its daemon. Each
+  start would begin an hourly budget kept in memory again: run by systemd, the daemon refuses a
+  configuration without `budget.file`, with exit code 2, which the unit does not restart. An older
+  service manager ignores the delays and starts the daemon every 10 seconds; `StartLimitBurst=20`
+  in an hour stops it then. The limit counts every start, one made by hand included: a start past
+  it fails with `start-limit-hit` and starts the failure unit, until
   `systemctl --user reset-failed nullrivet-daemon`. An invalid configuration, exit code 2, is not
   started again. `daemon.env` is required, empty if nothing is to
   be in it. On a failure, `nullrivet-daemon-failed.service` sends a message with `curl`, whose
@@ -778,6 +851,11 @@ loginctl enable-linger "$USER"
   the failure unit reports: a session was killed, and an offensive one's evidence log may be
   incomplete. A daemon killed outright is started again, and the unit's cgroup ends its
   sessions with it; the new daemon removes the socket the old one left.
+- `NoNewPrivileges=yes` keeps every program the daemon and its tasks start from gaining
+  privileges by a set-user-ID bit or a file capability; Bubblewrap without its set-user-ID bit,
+  pasta and QEMU need none. `RestrictNamespaces=`, `RestrictSUIDSGID=` and
+  `SystemCallFilter=@system-service` are not set: each keeps Bubblewrap from creating a sandbox.
+  `UMask=` is not set either, since the files a task writes in its project take the daemon's.
 
 The failure unit runs under the daemon's user, who can stop it along with the daemon, and it needs
 the network. A check outside the host that expects a regular signal tells what it cannot: a
@@ -822,9 +900,11 @@ whose pipeline is broken. It goes to a second check, with a URL of its own.
   SIGKILL, 10 and 1 for the notifications, 10 for stdout's reader. `TimeoutStopSec=120` lets it
   finish. A unit's stdin is `/dev/null`, which is no input: a daemon run as a unit reads its events
   on its socket, under `$XDG_RUNTIME_DIR`, written by the shims, and runs its periodic rules.
-- The daemon rotates nothing. Its stdout under the journal keeps the journal's retention; a records
-  file rotated by `logrotate` with `copytruncate` loses what is written between the copy and the
-  truncation. The evidence logs are the engagement's, apart from both.
+- The daemon rotates nothing. Its stdout under the journal keeps the journal's retention. A records
+  file is rotated by moving it and sending SIGHUP, which the unit's `ExecReload=` sends:
+  `logrotate` with `nocreate`, so that the daemon creates the new file with its own mode, and
+  `systemctl --user reload nullrivet-daemon` in `postrotate`. `copytruncate` loses what is written
+  between the copy and the truncation. The evidence logs are the engagement's, apart from both.
 - A failure to write the records, such as a full disk, can leave the records file's last line cut
   short where the write stopped: a program that reads the file skips a last line that is not JSON.
 - The channels' credentials, the URLs and keys of the heartbeat and the canaries' checks, and the

@@ -8,6 +8,7 @@ import {
   DEFAULT_TIMING,
   type SessionDeps,
   type SessionTiming,
+  StalledChecks,
   sessionArgs,
   sessionEnv,
   startSession,
@@ -346,6 +347,43 @@ describe('startSession', () => {
     expect(killed.evidence?.verified).toBeNull();
   });
 
+  test("ends a cancelled session's verifier within the time a cancel gives the session to end", async () => {
+    const hanging: SessionDeps['verify'] = (_path, _hash, signal) =>
+      new Promise((resolve) => {
+        if (signal.aborted) resolve(null);
+        signal.addEventListener('abort', () => resolve(null));
+      });
+    const { session } = run('open-log', rule(), { cancelMs: 1_000 }, { verify: hanging });
+    // Cancelled while its task runs, with its evidence log open.
+    await Bun.sleep(1_000);
+    const cancelledAt = performance.now();
+    session.cancel();
+    const record = await session.record;
+    expect(record.failure).toBe('cancelled');
+    expect(record.evidence?.verified).toBeNull();
+    expect(performance.now() - cancelledAt).toBeLessThan(3_000);
+  });
+
+  test('lets the verifier of a session cancelled while it verifies end in its time', async () => {
+    let verifierStarted: () => void = () => {};
+    const verifying = new Promise<void>((resolve) => {
+      verifierStarted = resolve;
+    });
+    const slow: SessionDeps['verify'] = (_path, _hash, signal) =>
+      new Promise((resolve) => {
+        verifierStarted();
+        const timer = setTimeout(() => resolve('incomplete'), 300);
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          resolve(null);
+        });
+      });
+    const { session } = run('no-end', rule(), { cancelMs: 5_000 }, { verify: slow });
+    await verifying;
+    session.cancel();
+    expect((await session.record).evidence?.verified).toBe('incomplete');
+  });
+
   test('starts no task when the directory its sandbox would expose is not safe', async () => {
     const { session } = run('complete', rule(), undefined, {
       check: async () => 'the directory its sandbox exposes holds the records file',
@@ -357,5 +395,95 @@ describe('startSession', () => {
       exit: null,
       accounting: 'complete',
     });
+  });
+
+  test('starts no task when its checks do not end in time, as on a filesystem that stopped answering', async () => {
+    const { session, given } = run(
+      'complete',
+      rule(),
+      { checkMs: 200 },
+      { check: () => new Promise(() => {}) },
+    );
+    const record = await session.record;
+    expect(record).toMatchObject({
+      failure: 'unsafe',
+      problem: 'the checks before the task starts did not end within 0.2 seconds',
+      exit: null,
+    });
+    expect(given).toThrow();
+  });
+
+  test("starts no other check of a rule while one past its time runs, nor holds another rule's", async () => {
+    const stalled = new StalledChecks();
+    let calls = 0;
+    let answer: (problem: string | null) => void = () => {};
+    const hung = (): Promise<string | null> => {
+      calls += 1;
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    };
+    const first = run('complete', rule(), { checkMs: 100 }, { check: hung, stalled });
+    expect(await first.session.record).toMatchObject({ failure: 'unsafe' });
+    expect(stalled.rules()).toBe(1);
+    const second = run('complete', rule(), { checkMs: 100 }, { check: hung, stalled });
+    expect(await second.session.record).toMatchObject({
+      failure: 'unsafe',
+      problem: 'the checks before an earlier task of the rule did not end in time and still run',
+    });
+    expect(calls).toBe(1);
+    // Another rule's checks run.
+    const other = run('complete', rule({ id: 'other' }), undefined, {
+      check: async () => 'checked',
+      stalled,
+    });
+    expect(await other.session.record).toMatchObject({ problem: 'checked' });
+    // Once the check held by the filesystem ends, the rule checks again.
+    answer(null);
+    await Bun.sleep(0);
+    expect(stalled.rules()).toBe(0);
+    const third = run('complete', rule(), undefined, { check: async () => 'checked', stalled });
+    expect(await third.session.record).toMatchObject({ problem: 'checked' });
+  });
+
+  test('starts no task when its checks fail', async () => {
+    const { session } = run('complete', rule(), undefined, {
+      check: async () => {
+        throw new Error('EIO: i/o error, realpath');
+      },
+    });
+    expect(await session.record).toMatchObject({
+      failure: 'unsafe',
+      problem: 'the checks before the task starts failed: EIO: i/o error, realpath',
+      exit: null,
+    });
+  });
+
+  test('a session cancelled while its checks run ends without waiting for them', async () => {
+    const { session, given } = run('complete', rule(), undefined, {
+      check: () => new Promise(() => {}),
+    });
+    session.cancel();
+    expect(await session.record).toMatchObject({ failure: 'cancelled', exit: null });
+    expect(given).toThrow();
+  });
+
+  test('is overdue once past its checks, its deadline, its steps of ending and its verifier', async () => {
+    const timing: SessionTiming = {
+      checkMs: 1,
+      marginMs: 10,
+      interruptMs: 100,
+      terminateMs: 1_000,
+      verifyMs: 10_000,
+      cancelMs: 1_000,
+    };
+    // By the monotonic clock, not the date.
+    const { session } = run('complete', rule({ timeoutMs: 100_000 }), timing, {
+      now: () => 9_000_000_000,
+      monotonic: () => 5_000_000,
+    });
+    // The time a killed task is given to be reaped comes last.
+    expect(session.overdueAt).toBe(5_000_000 + 111_111 + 60_000);
+    await session.record;
   });
 });

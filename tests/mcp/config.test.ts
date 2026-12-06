@@ -33,15 +33,18 @@ const parse = (value: unknown, env: Record<string, string | undefined> = ENV) =>
     '/etc/mcp/file.json',
   );
 
-const errorOf = (value: unknown, env?: Record<string, string | undefined>): string => {
-  const result = parse(value, env);
+const errorOf = async (
+  value: unknown,
+  env?: Record<string, string | undefined>,
+): Promise<string> => {
+  const result = await parse(value, env);
   if (result.ok) throw new Error('the file was accepted');
   return result.error;
 };
 
 describe('parseMcpConfig', () => {
-  test('reads servers of both transports in the order of the file', () => {
-    const result = parse({
+  test('reads servers of both transports in the order of the file', async () => {
+    const result = await parse({
       servers: {
         github: http({ tokenEnv: 'SERVER_TOKEN', timeout: '30s' }),
         pg: {
@@ -188,14 +191,14 @@ describe('parseMcpConfig', () => {
       { servers: { a: http({ tokenEnv: 'HOME' }) } },
       'servers.a.tokenEnv: names HOME, which commands must keep and every stdio server is given',
     ],
-  ])('refuses %j', (value, message) => {
-    expect(errorOf(value)).toContain(message);
+  ])('refuses %j', async (value, message) => {
+    expect(await errorOf(value)).toContain(message);
   });
 
-  test('refuses a tool whose full name providers would not accept', () => {
+  test('refuses a tool whose full name providers would not accept', async () => {
     const long = 'x'.repeat(50);
     expect(
-      errorOf({
+      await errorOf({
         servers: {
           'server-name-16ch': http({ tools: { [long]: { effect: 'read', sha256: HASH } } }),
         },
@@ -203,23 +206,23 @@ describe('parseMcpConfig', () => {
     ).toContain(`mcp__server-name-16ch__${long} is longer than the 64 characters`);
   });
 
-  test('refuses more than 64 tools in all', () => {
+  test('refuses more than 64 tools in all', async () => {
     const tools = Object.fromEntries(
       Array.from({ length: 32 }, (_, i) => [`t${i}`, { effect: 'read', sha256: HASH }]),
     );
     const servers = Object.fromEntries(['a', 'b', 'c'].map((name) => [name, http({ tools })]));
-    expect(errorOf({ servers })).toBe('servers: allow 96 tools, more than 64 in all');
+    expect(await errorOf({ servers })).toBe('servers: allow 96 tools, more than 64 in all');
   });
 
-  test('refuses a key given twice and text that is not JSON', () => {
-    expect(errorOf('{"servers": {}, "servers": {}}')).toBe(
+  test('refuses a key given twice and text that is not JSON', async () => {
+    expect(await errorOf('{"servers": {}, "servers": {}}')).toBe(
       'the field "servers" appears twice in one object',
     );
-    expect(errorOf('{servers')).toContain('not JSON');
+    expect(await errorOf('{servers')).toContain('not JSON');
   });
 
-  test('a credential is never part of an error', () => {
-    const error = errorOf(
+  test('a credential is never part of an error', async () => {
+    const error = await errorOf(
       { servers: { a: http({ tokenEnv: 'SPACED' }) } },
       { SPACED: 'secret with spaces' },
     );
@@ -228,14 +231,18 @@ describe('parseMcpConfig', () => {
     );
   });
 
-  test('a local server over http needs NO_PROXY when a proxy would take it', () => {
+  test('a local server over http needs NO_PROXY when a proxy would take it', async () => {
     const local = { servers: { a: http({ url: 'http://127.0.0.1:8080/mcp' }) } };
-    expect(parse(local).ok).toBe(true);
-    expect(errorOf(local, { HTTP_PROXY: 'http://proxy:3128' })).toBe(
+    expect((await parse(local)).ok).toBe(true);
+    expect(await errorOf(local, { HTTP_PROXY: 'http://proxy:3128' })).toBe(
       'servers.a.url: goes through the proxy of HTTP_PROXY in clear; add 127.0.0.1 to NO_PROXY',
     );
-    expect(errorOf(local, { all_proxy: 'http://proxy:3128' })).toContain('of all_proxy in clear');
-    expect(parse(local, { HTTP_PROXY: 'http://proxy:3128', NO_PROXY: '127.0.0.1' }).ok).toBe(true);
+    expect(await errorOf(local, { all_proxy: 'http://proxy:3128' })).toContain(
+      'of all_proxy in clear',
+    );
+    expect(
+      (await parse(local, { HTTP_PROXY: 'http://proxy:3128', NO_PROXY: '127.0.0.1' })).ok,
+    ).toBe(true);
   });
 });
 
@@ -308,29 +315,29 @@ describe('mcpServerOf', () => {
 });
 
 describe('mcpSandboxProblem', () => {
-  const parsed = (servers: Record<string, unknown>) => {
-    const result = parseMcpConfig(JSON.stringify({ servers }), ENV, '/etc/mcp/file.json');
+  const parsed = async (servers: Record<string, unknown>) => {
+    const result = await parseMcpConfig(JSON.stringify({ servers }), ENV, '/etc/mcp/file.json');
     if (!result.ok) throw new Error(result.error);
     return result.value;
   };
 
-  test('takes the servers opted in to the profile, and nothing else', () => {
-    const both = parsed({ a: http({ sandboxes: ['inspect', 'workspace'] }) });
+  test('takes the servers opted in to the profile, and nothing else', async () => {
+    const both = await parsed({ a: http({ sandboxes: ['inspect', 'workspace'] }) });
     expect(both.servers[0]?.sandboxes).toEqual(['inspect', 'workspace']);
     expect(mcpSandboxProblem(both, 'inspect')).toBeNull();
     expect(mcpSandboxProblem(both, 'workspace')).toBeNull();
-    const inspectOnly = parsed({ a: http({ sandboxes: ['inspect'] }), b: http() });
+    const inspectOnly = await parsed({ a: http({ sandboxes: ['inspect'] }), b: http() });
     expect(mcpSandboxProblem(inspectOnly, 'workspace')).toBe(
       'servers.a: is not opted in to the workspace sandbox; add "workspace" to its "sandboxes" for its tools to be called from a session of that sandbox',
     );
     expect(mcpSandboxProblem(inspectOnly, 'inspect')).toStartWith(
       'servers.b: is not opted in to the inspect sandbox',
     );
-    expect(parsed({ a: http() }).servers[0]?.sandboxes).toEqual([]);
+    expect((await parsed({ a: http() })).servers[0]?.sandboxes).toEqual([]);
   });
 
-  test('refuses a server with no read tool, which a sandbox would start for nothing', () => {
-    const writing = parsed({
+  test('refuses a server with no read tool, which a sandbox would start for nothing', async () => {
+    const writing = await parsed({
       a: http({
         sandboxes: ['workspace'],
         tools: { create_issue: { effect: 'write', sha256: HASH } },
@@ -341,8 +348,8 @@ describe('mcpSandboxProblem', () => {
     );
   });
 
-  test('refuses a stdio server with any sandbox', () => {
-    const local = parsed({ a: { command: [PROGRAM], tools: http().tools } });
+  test('refuses a stdio server with any sandbox', async () => {
+    const local = await parsed({ a: { command: [PROGRAM], tools: http().tools } });
     expect(mcpSandboxProblem(local, 'inspect')).toBe(
       'servers.a: a stdio server runs on this machine, outside the sandbox: it is refused in the inspect sandbox',
     );

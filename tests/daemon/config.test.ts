@@ -246,6 +246,58 @@ describe.if(process.platform === 'linux')('loadConfig', () => {
     );
   });
 
+  test('takes a budget file beside the configuration, and refuses one a task or another user could change', async () => {
+    const budget = (file: string) => ({
+      budget: { sessionsPerHour: 30, tokensPerHour: 2_000_000, file },
+    });
+    const { path } = setUp(valid([rule()], budget('./budget.json')));
+    const loaded = await loadConfig(path);
+    expect(loaded.ok ? loaded.value.budget.file : loaded.error).toBe(
+      join(path, '..', 'budget.json'),
+    );
+    const cases: [Record<string, unknown>, string][] = [
+      [valid([rule()], budget('./project/budget.json')), 'holds the budget file'],
+      [valid([rule()], budget('/usr/budget.json')), 'budget.file: is under /usr'],
+      [valid([rule()], budget('./missing/budget.json')), 'budget.file: its directory'],
+      [valid([rule()], budget('./daemon.json')), 'budget.file: is the configuration'],
+      [
+        valid([rule()], { ...budget('./records.jsonl'), output: './records.jsonl' }),
+        'budget.file: is the records file',
+      ],
+    ];
+    for (const [config, expected] of cases) {
+      expect(await refusal(config)).toContain(expected);
+    }
+    const shared = setUp(valid([rule()], budget('./shared/budget.json')));
+    mkdirSync(join(shared.dir, 'shared'), { mode: 0o777 });
+    chmodSync(join(shared.dir, 'shared'), 0o777);
+    const open = await loadConfig(shared.path);
+    expect(open.ok ? 'accepted' : open.error).toContain('can be written by its group or by others');
+    // A file the daemon could not have written is kept aside when it starts, not refused here.
+    const readable = setUp(valid([rule()], budget('./budget.json')));
+    writeFileSync(join(readable.dir, 'budget.json'), '', { mode: 0o644 });
+    chmodSync(join(readable.dir, 'budget.json'), 0o644);
+    expect((await loadConfig(readable.path)).ok).toBe(true);
+    // Nor may it be a rule's engagement file, which the daemon would replace.
+    const lab = setUp(
+      valid([rule({ preset: 'offensive', environment: 'lab', engagement: './lab.json' })], {
+        ...budget('./lab.json'),
+      }),
+    );
+    const window = { from: '2026-01-01T00:00:00Z', until: '2026-01-02T00:00:00Z' };
+    writeFileSync(join(lab.dir, 'lab.json'), JSON.stringify({ scope: {}, window }), {
+      mode: 0o600,
+    });
+    const engagement = await loadConfig(lab.path);
+    expect(engagement.ok ? 'accepted' : engagement.error).toContain(
+      'budget.file: is the engagement file of rules[0]',
+    );
+    // Its lock neither.
+    expect(
+      await refusal(valid([rule()], { ...budget('./events.sock'), socket: './events.sock.lock' })),
+    ).toContain('budget.file: its lock ');
+  });
+
   test('refuses a configuration file others can change, a link to one, or one with two names', async () => {
     const writable = setUp(valid());
     chmodSync(writable.path, 0o620);
@@ -797,6 +849,18 @@ describe.if(process.platform === 'linux')('loadConfig MCP', () => {
     const loaded = await loadConfig(made.path, env);
     return loaded.ok ? 'accepted' : loaded.error.slice(loaded.error.indexOf(': ') + 2);
   };
+
+  test('refuses a budget file that is the MCP file of a rule', async () => {
+    const made = setUp(
+      valid([rule({ mcp: { file: './mcp.json' } })], {
+        budget: { sessionsPerHour: 30, tokensPerHour: 2_000_000, file: './mcp.json' },
+      }),
+    );
+    writeFileSync(join(made.dir, 'mcp.json'), JSON.stringify({ servers: { records } }), {
+      mode: 0o600,
+    });
+    expect(await refused(made)).toContain('budget.file: is the MCP file of rules[0]');
+  });
 
   test('reads the file of a rule, the credentials it names and the calls a session may make', async () => {
     const made = withMcp();

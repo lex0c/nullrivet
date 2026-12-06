@@ -75,7 +75,8 @@ to the [heartbeat](/automation/daemon/#heartbeat)'s check when the configuration
 - **Silence.** A batch the shim marked `high` or `critical` that ends without a finding, a failed
   session included, is sent as `alert.unconfirmed`, at the shim's severity, unless the daemon
   cancelled the session while stopping. A batch dropped before any session ran it, because the
-  queue was full or the daemon stopped, is counted in `events.dropped` only.
+  queue was full or the daemon stopped, is counted in `events.dropped`, which is sent at the
+  highest severity the shim gave its events, `medium` at least.
 - **The batch, not the alert.** The floor and the silence are worked out per batch. A grave alert
   in a batch whose only finding is about another activity raises that finding's severity, and no
   notice names the grave alert. Where each grave alert must receive an answer of its own, the shim
