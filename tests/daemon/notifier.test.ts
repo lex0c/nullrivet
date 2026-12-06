@@ -453,6 +453,24 @@ describe('Notifier', () => {
     expect(titles).not.toContain('too late');
   }, 20_000);
 
+  test('sends the gravest notification waiting first, and equal ones in the order they came', async () => {
+    let failures = 0;
+    // The first notification is tried again and again: what queues behind it waits.
+    const { url, received } = receiver(() =>
+      failures++ < 3 ? new Response('down', { status: 503 }) : new Response('ok'),
+    );
+    const { notifier } = notifierOf([webhook(url)], [{ events: ['finding'], channels: ['siem'] }]);
+    notifier.observe(findingRecord('low', 'c', 'under way'));
+    await until(() => received.length === 1);
+    notifier.observe(findingRecord('medium', 'c', 'medium first'));
+    notifier.observe(findingRecord('low', 'c', 'low'));
+    notifier.observe(findingRecord('critical', 'c', 'critical'));
+    notifier.observe(findingRecord('medium', 'c', 'medium second'));
+    await notifier.drain(10_000);
+    const delivered = received.slice(3).map((request) => JSON.parse(request.body).title);
+    expect(delivered).toEqual(['under way', 'critical', 'medium first', 'medium second', 'low']);
+  });
+
   test('a channel that does not answer holds back neither another nor the end past its time', async () => {
     const stuck = receiver(() => new Promise<Response>(() => {}));
     const quick = receiver();
@@ -701,8 +719,9 @@ describe('Notifier, repeats by channel', () => {
     notifier.observe(findingRecord('critical', 'c', 'too many'));
     await until(() => received.length === 5);
     const titles = received.map((request) => JSON.parse(request.body).title);
-    // Four of five places for the others; the last for the critical one, within the limit.
-    expect(titles).toEqual(['high 0', 'high 1', 'high 2', 'high 3', 'critical']);
+    // Four of five places for the others; the last for the critical one, within the limit. The
+    // critical one is sent as soon as the first is, before the others that waited.
+    expect(titles).toEqual(['high 0', 'critical', 'high 1', 'high 2', 'high 3']);
     expect(notifier.stats().channels.siem?.limited).toBe(3);
     await notifier.drain(5_000);
   });

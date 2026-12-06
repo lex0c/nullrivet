@@ -500,9 +500,11 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
   `+N notifications from the rule <id>`, or `+N notifications: 3 from the rule <id>, ...` when they
   came from several, at the highest severity they stand for.
 - **Queue.** Each channel sends in turn from a queue of its own, of 100: a channel that does not
-  answer holds back neither the others nor the sessions. A full queue drops its least severe
-  notification for a more severe one, and the new one otherwise, and counts it: a `critical` one
-  never leaves for a less severe one.
+  answer holds back neither the others nor the sessions. It sends the gravest notification waiting
+  first, and equal ones in the order they came, so that a `critical` one waits for the attempts of
+  the notification under way, not for those of every less severe one queued before it. A full
+  queue drops its least severe notification for a more severe one, and the new one otherwise, and
+  counts it: a `critical` one never leaves for a less severe one.
 - **Attempts.** Each attempt waits 10 seconds for its answer. An answer of 408, 429 or 5xx, or none,
   is tried again after 1, 4 and 16 seconds, or after the time the server asks for (`Retry-After`,
   Telegram's `retry_after`), up to 60 seconds, four attempts in all; any other answer is final, a

@@ -277,6 +277,10 @@ class ChannelSender {
     this.bound();
   }
 
+  private rankAt(index: number): number {
+    return severityRank((this.queue[index] as Queued).notification.routeSeverity);
+  }
+
   // A full queue drops its least severe notification, the oldest of them, for a more severe one,
   // and drops the new one otherwise: a critical one never leaves for a less severe one.
   private enqueue(item: Queued): void {
@@ -284,15 +288,13 @@ class ChannelSender {
       this.fail(item, 0, '');
       return;
     }
-    const rankOf = (index: number): number =>
-      severityRank((this.queue[index] as Queued).notification.routeSeverity);
     if (this.queue.length >= MAX_QUEUED) {
       let lowest = 0;
       for (let index = 1; index < this.queue.length; index += 1) {
-        if (rankOf(index) < rankOf(lowest)) lowest = index;
+        if (this.rankAt(index) < this.rankAt(lowest)) lowest = index;
       }
       this.stats.dropped += 1;
-      if (severityRank(item.notification.routeSeverity) <= rankOf(lowest)) return;
+      if (severityRank(item.notification.routeSeverity) <= this.rankAt(lowest)) return;
       const [evicted] = this.queue.splice(lowest, 1);
       if (evicted !== undefined) this.release(evicted);
     }
@@ -301,11 +303,22 @@ class ChannelSender {
     void this.sendAll();
   }
 
+  // The gravest notification waiting, the first of them to arrive: a critical one waits for the
+  // attempts of the notification under way, not for those of every less severe one queued before
+  // it, which a channel that does not answer makes minutes each.
+  private next(): Queued {
+    let gravest = 0;
+    for (let index = 1; index < this.queue.length; index += 1) {
+      if (this.rankAt(index) > this.rankAt(gravest)) gravest = index;
+    }
+    return this.queue.splice(gravest, 1)[0] as Queued;
+  }
+
   private async sendAll(): Promise<void> {
     if (this.sending) return;
     this.sending = true;
     while (this.queue.length > 0 && !this.stopped.signal.aborted) {
-      await this.deliver(this.queue.shift() as Queued);
+      await this.deliver(this.next());
     }
     this.sending = false;
     this.failWaiting();
