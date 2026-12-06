@@ -32,6 +32,11 @@ Restart=on-failure
 RestartSec=10
 # An invalid configuration stays invalid however often the daemon starts.
 RestartPreventExitStatus=2
+# No program the daemon or its tasks start gains privileges, by a set-user-ID bit or a file
+# capability; Bubblewrap, pasta and QEMU need none. Other hardening keeps the sandboxes from
+# starting: RestrictNamespaces=, RestrictSUIDSGID= and SystemCallFilter=@system-service refuse what
+# Bubblewrap needs. UMask= is left as it is: the files a task creates in its project take it.
+NoNewPrivileges=yes
 
 [Install]
 WantedBy=default.target

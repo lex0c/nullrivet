@@ -796,6 +796,11 @@ loginctl enable-linger "$USER"
   the failure unit reports: a session was killed, and an offensive one's evidence log may be
   incomplete. A daemon killed outright is started again, and the unit's cgroup ends its
   sessions with it; the new daemon removes the socket the old one left.
+- `NoNewPrivileges=yes` keeps every program the daemon and its tasks start from gaining
+  privileges by a set-user-ID bit or a file capability; Bubblewrap without its set-user-ID bit,
+  pasta and QEMU need none. `RestrictNamespaces=`, `RestrictSUIDSGID=` and
+  `SystemCallFilter=@system-service` are not set: each keeps Bubblewrap from creating a sandbox.
+  `UMask=` is not set either, since the files a task writes in its project take the daemon's.
 
 The failure unit runs under the daemon's user, who can stop it along with the daemon, and it needs
 the network. A check outside the host that expects a regular signal tells what it cannot: a

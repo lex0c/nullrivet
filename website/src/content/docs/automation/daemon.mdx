@@ -378,6 +378,8 @@ loginctl enable-linger "$USER"
   not restarted.
 - `systemctl --user stop nullrivet-daemon` drains the sessions. `loginctl enable-linger` keeps your
   service manager running when you are not logged in.
+- No program the daemon or its tasks start can gain privileges (`NoNewPrivileges=yes`). Restricting
+  namespaces or system calls in the unit keeps the sandboxes from starting, so the unit does not.
 - The daemon rotates nothing: its records file grows until you rotate it.
 
 The failure unit runs as your user, who can stop it along with the daemon, and it needs the
