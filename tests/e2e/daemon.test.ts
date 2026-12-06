@@ -982,6 +982,57 @@ describe.if(overlayTestsRun && networkTestsRun && cgroupTestsRun)(
   },
 );
 
+// A fault is injected by preloading a module into the daemon, which a compiled executable does
+// not take.
+describe.if(process.platform === 'linux' && process.env.NULLRIVET_EXECUTABLE === undefined)(
+  '--daemon fault',
+  () => {
+    const MAIN = join(import.meta.dir, '../../src/main.ts');
+    const FAULT = join(import.meta.dir, '../helpers/daemon-fault.ts');
+
+    test('on an internal error, drains, writes its last records, and exits with 1', async () => {
+      for (const kind of ['exception', 'rejection']) {
+        const { base, config, home } = setUp({}, { socket: './run/daemon.sock' });
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            '--no-env-file',
+            '--config=/dev/null',
+            '--preload',
+            FAULT,
+            MAIN,
+            '--daemon',
+            config,
+          ],
+          {
+            env: { ...env(home), DAEMON_TEST_FAULT: kind },
+            stdin: 'ignore',
+            stdout: 'pipe',
+            stderr: 'pipe',
+          },
+        );
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        const records = stdout
+          .split('\n')
+          .filter((line) => line.startsWith('{'))
+          .map((line) => JSON.parse(line) as { type: string });
+        expect(`${kind}: ${code}`).toBe(`${kind}: 1`);
+        expect(stderr).toContain('error: an internal error of the daemon: Error: a');
+        expect(stderr).toContain(`${kind} the test injected`);
+        expect(records.find((record) => record.type === 'daemon.stopping')).toMatchObject({
+          reason: 'internal error',
+        });
+        expect(records.at(-1)?.type).toBe('stats');
+        expect(existsSync(join(base, 'run', 'daemon.sock'))).toBe(false);
+      }
+    }, 60_000);
+  },
+);
+
 describe.if(process.platform !== 'linux')('--daemon off Linux', () => {
   test('refuses to start, saying why', async () => {
     const { config, home } = setUp();

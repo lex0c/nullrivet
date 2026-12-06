@@ -36,6 +36,9 @@ export interface SupervisorDeps {
   canary?: (event: Envelope, data: unknown) => void;
   // What the canaries came to, for the statistics.
   canaryStats?: () => Record<string, unknown>;
+  // A fault of the daemon, which stops it: a session whose record could not be made, or a record
+  // the daemon could not take.
+  fault: (error: unknown) => void;
   now?: () => number;
   // For tests: a smaller limit of the bytes held than MAX_RETAINED_BYTES.
   retainedLimit?: number;
@@ -368,29 +371,47 @@ export class Supervisor {
     const session = this.deps.start(batch);
     this.running.add(session);
     this.totals.sessions += 1;
-    void session.record.then((record: SessionRecord) => {
-      this.running.delete(session);
-      // A session whose usage events may not count every request settles at no less than it
-      // reserved: what it spent unseen is not given back.
-      const spent = sessionTokens(record);
-      // The MCP calls the servers may have acted on, as the runtime marked them.
-      const calls = record.mcp?.charged ?? 0;
-      const complete = record.accounting === 'complete';
-      settle(
-        complete ? spent : Math.max(spent, batch.rule.maxTokens),
-        complete ? calls : Math.max(calls, batch.rule.mcp?.maxCalls ?? 0),
-      );
-      if (sessionFailed(record)) {
-        this.totals.failed += 1;
-        // Events a session failed on were not seen through, and a model can make its session
-        // fail: their repeats are taken, as those of a batch the queue dropped.
-        this.batcherOf(batch.rule)?.forget(batch.events);
-      } else if (record.failure === 'cancelled') this.totals.cancelled += 1;
-      this.totals.findings += record.findings.length;
-      this.deps.write(record as unknown as OutputRecord, batch);
-      this.pump();
-      this.checkIdle();
-    });
+    session.record
+      .then((record: SessionRecord) => this.ended(session, batch, settle, record))
+      .catch((error: unknown) => {
+        // A session without its record: what it spent is not known, and its events were not seen
+        // through. Its place and its reservation are taken back as a failed session's.
+        if (this.running.delete(session)) {
+          settle(batch.rule.maxTokens, batch.rule.mcp?.maxCalls ?? 0);
+          this.totals.failed += 1;
+          this.batcherOf(batch.rule)?.forget(batch.events);
+        }
+        this.deps.fault(error);
+      });
+  }
+
+  private ended(
+    session: RunningSession,
+    batch: Batch,
+    settle: (spent: number, spentCalls?: number) => void,
+    record: SessionRecord,
+  ): void {
+    this.running.delete(session);
+    // A session whose usage events may not count every request settles at no less than it
+    // reserved: what it spent unseen is not given back.
+    const spent = sessionTokens(record);
+    // The MCP calls the servers may have acted on, as the runtime marked them.
+    const calls = record.mcp?.charged ?? 0;
+    const complete = record.accounting === 'complete';
+    settle(
+      complete ? spent : Math.max(spent, batch.rule.maxTokens),
+      complete ? calls : Math.max(calls, batch.rule.mcp?.maxCalls ?? 0),
+    );
+    if (sessionFailed(record)) {
+      this.totals.failed += 1;
+      // Events a session failed on were not seen through, and a model can make its session
+      // fail: their repeats are taken, as those of a batch the queue dropped.
+      this.batcherOf(batch.rule)?.forget(batch.events);
+    } else if (record.failure === 'cancelled') this.totals.cancelled += 1;
+    this.totals.findings += record.findings.length;
+    this.deps.write(record as unknown as OutputRecord, batch);
+    this.pump();
+    this.checkIdle();
   }
 
   // Every input ended: the batches still open are closed and run, and the daemon ends once they
@@ -565,7 +586,8 @@ export class Supervisor {
       );
       for (const session of this.running) session.cancel();
     }
-    await Promise.all([...this.running].map((session) => session.record));
+    // A session without its record is told as a fault, and ends the wait as one that ended.
+    await Promise.allSettled([...this.running].map((session) => session.record));
   }
 
   // Ends every session now, when the daemon cannot wait for them.

@@ -76,7 +76,7 @@ heartbeat's check, and says for each whether it was delivered.
 | Code | Meaning |
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
-| `1` | The socket could not be opened, failed, or could not be removed at the end, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, or a second signal ended them at once. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
+| `1` | The socket could not be opened, failed, or could not be removed at the end, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, a second signal ended them at once, or an internal error of the daemon stopped it. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
 | `2` | Invalid usage or configuration, a system other than Linux, or no input: stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule. |
 
 The daemon runs on Linux only, where its tasks' sandboxes do, and refuses to start elsewhere. It
@@ -407,7 +407,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `budget.exceeded` | The budget began to hold a session back | `sessions`, `tokens`, `mcpCalls` when the budget limits them, `limits` |
 | `scope.expired` | An offensive rule's window ended | `rule`, `until` |
 | `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory`, and `severity`, the highest severity the shims gave the events dropped, when one gave one |
-| `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed` |
+| `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed`, `internal error` |
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
 | `heartbeat.withheld` | The daemon began to withhold its beats, or their reasons changed | `reason`: every reason, separated by `; ` |
 | `heartbeat.failed` | The check did not take a beat, after beats it took or withheld ones | `error` |
@@ -744,6 +744,13 @@ seconds, and exits with 0. Sessions still running then are sent SIGKILL, their r
 for 10 seconds more, and the daemon exits with 1. A second signal sends SIGKILL to every session and
 exits with 1; a session's sandbox ends with it. A daemon killed by SIGKILL leaves its sessions to
 end by their own limits, since they run in process groups of their own.
+
+An internal error of the daemon, an exception that nothing else handled, stops it as the first
+signal does: it is written on stderr, the daemon drains, writes its last records with the reason
+`internal error`, and exits with 1, which a unit's `Restart=on-failure` starts again. The runtime
+would otherwise end the process at once, without its sessions' steps of ending or its last records.
+A session whose record could not be made is counted as failed, and its reservation of the hourly
+budget is kept whole.
 
 Before it exits, after a drain or once the input ended and every session ran, the daemon gives the
 notifications still waiting, and the canaries' posts under way, 10 seconds; a notification not sent

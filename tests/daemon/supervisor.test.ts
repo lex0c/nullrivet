@@ -33,6 +33,11 @@ const config = (rules: DaemonRule[], extra: Partial<DaemonConfig> = {}): DaemonC
 const line = (fields: Record<string, unknown> = {}) =>
   JSON.stringify({ source: 'wazuh', data: 'x', ...fields });
 
+// A fault where none is expected fails the test that met it.
+const unexpected = (error: unknown): never => {
+  throw error;
+};
+
 // When a session of the harness has passed every limit it holds, after its start.
 const OVERDUE_AFTER_MS = 3_600_000;
 
@@ -49,16 +54,22 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
       extra?: Partial<SessionRecord>,
     ) => void;
     cancelled: boolean;
+    // Ends the session without its record, as a fault of the daemon would.
+    lose: (error: Error) => void;
   }[] = [];
+  const faults: unknown[] = [];
   const supervisor = new Supervisor({
     config: cfg,
     now: () => clock,
+    fault: (error) => faults.push(error),
     ...(retainedLimit === undefined ? {} : { retainedLimit }),
     write: (record) => written.push(record),
     start: (batch) => {
       let finish: (record: SessionRecord) => void = () => {};
-      const record = new Promise<SessionRecord>((resolve) => {
+      let lose: (error: Error) => void = () => {};
+      const record = new Promise<SessionRecord>((resolve, reject) => {
         finish = resolve;
+        lose = reject;
       });
       const entry = {
         batch,
@@ -69,6 +80,7 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
           ____?: Partial<SessionRecord>,
         ) => {},
         cancelled: false,
+        lose,
       };
       entry.end = (tokens = 0, accounting = 'complete', mcp = undefined, extra = {}) =>
         finish({
@@ -112,6 +124,7 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
     supervisor,
     written,
     started,
+    faults,
     settle,
     advance: (ms: number) => {
       clock += ms;
@@ -145,6 +158,7 @@ describe('Supervisor', () => {
         throw new Error('a canary started a session');
       },
       write: () => {},
+      fault: unexpected,
       canary: (event, data) => taken.push({ event, data }),
       canaryStats: () => ({ sent: 0 }),
     });
@@ -571,6 +585,54 @@ describe('Supervisor', () => {
     expect(h.written.map((record) => record.type)).toEqual(['session']);
   });
 
+  test('takes back the place and the reservation of a session without its record, and tells the fault', async () => {
+    const h = harness(
+      config([rule({ maxTokens: 600, dedupSeconds: 60 })], {
+        budget: { sessionsPerHour: 100, tokensPerHour: 1_000 },
+      }),
+    );
+    h.supervisor.event(line({ data: 1, key: 'k' }));
+    h.started[0]?.lose(new Error('the record could not be made'));
+    await h.settle();
+    expect(h.faults).toEqual([new Error('the record could not be made')]);
+    expect(h.supervisor.health()).toMatchObject({ running: 0, started: 1, failed: 1 });
+    // Its reservation is kept whole: what it spent is not known.
+    expect(h.supervisor.stats()).toMatchObject({ budget: { sessions: 1, tokens: 600 } });
+    // Its events were not seen through: a repeat is taken.
+    h.supervisor.event(line({ data: 2, key: 'k' }));
+    expect(h.started).toHaveLength(1);
+    expect(h.supervisor.stats()).toMatchObject({ events: { deduplicated: 0 } });
+    await h.supervisor.stop();
+  });
+
+  test('a drain ends with a session that loses its record as it is cancelled', async () => {
+    const faults: unknown[] = [];
+    const supervisor = new Supervisor({
+      config: config([rule()]),
+      now: () => 0,
+      write: () => {},
+      fault: (error) => faults.push(error),
+      start: (batch) => {
+        let lose: (error: Error) => void = () => {};
+        const record = new Promise<SessionRecord>((_, reject) => {
+          lose = reject;
+        });
+        return {
+          id: 's',
+          batch,
+          overdueAt: Number.POSITIVE_INFINITY,
+          cancel: () => lose(new Error('lost as it was cancelled')),
+          kill: () => {},
+          record,
+        };
+      },
+    });
+    supervisor.event(line());
+    await supervisor.stop();
+    expect(faults).toEqual([new Error('lost as it was cancelled')]);
+    expect(supervisor.health()).toMatchObject({ running: 0, failed: 1 });
+  });
+
   test('when stopped, drops what waits and cancels what runs', async () => {
     const h = harness(config([rule()], { queue: 5 }));
     for (let i = 0; i < 3; i += 1) h.supervisor.event(line({ data: i }));
@@ -733,6 +795,7 @@ describe('Supervisor and its notifications', () => {
       config: config([rule({ dedupSeconds: 60 })]),
       now: () => 0,
       write: (record, batch) => written.push([record, batch]),
+      fault: unexpected,
       notificationStats: () => ({ suppressed: 2 }),
       start: (batch) => ({
         id: 's',
@@ -865,6 +928,7 @@ describe('Supervisor statistics', () => {
       config: config([rule()], { concurrency: 3 }),
       now: () => 0,
       write: () => {},
+      fault: unexpected,
       start: (batch) => ({
         id: 's',
         batch,

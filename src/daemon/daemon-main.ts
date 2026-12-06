@@ -142,6 +142,18 @@ const run = async (args: readonly string[]): Promise<number> => {
   });
   let outputFailed: string | null = null;
   let socketFailed: string | null = null;
+  // A fault of the daemon, an exception nothing else handled: the daemon stops as a signal stops
+  // it, ending its sessions by their steps and writing its last records, and exits with 1. Ending
+  // at once, as the runtime does by default, would leave neither.
+  let faulted = false;
+  const fault = (error: unknown): void => {
+    const told = error instanceof Error ? (error.stack ?? error.message) : String(error);
+    process.stderr.write(`error: an internal error of the daemon: ${told}\n`);
+    faulted = true;
+    stopping('internal error');
+  };
+  process.on('uncaughtException', fault);
+  process.on('unhandledRejection', fault);
   let output: RecordOutput;
   try {
     output = RecordOutput.open(config.output, (why) => {
@@ -205,6 +217,7 @@ const run = async (args: readonly string[]): Promise<number> => {
         verify: evidenceVerifier(nullrivetCommand, process.env),
       }),
     write: record,
+    fault,
     ...(notifier === null ? {} : { notificationStats: () => notifier.stats() }),
     ...(config.socket === undefined
       ? {}
@@ -341,7 +354,7 @@ const run = async (args: readonly string[]): Promise<number> => {
   await Promise.all([notifier?.drain(NOTIFY_DRAIN_MS), canariesDrained]);
   output.write(supervisor.stats());
   output.close();
-  return outputFailed === null && socketFailed === null && drainedInTime
+  return outputFailed === null && socketFailed === null && drainedInTime && !faulted
     ? EXIT.drained
     : EXIT.failure;
 };
