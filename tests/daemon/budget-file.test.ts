@@ -73,7 +73,8 @@ const keep = async (
 
 const START = Date.parse('2026-12-06T10:00:00Z');
 
-describe('keptBudget', () => {
+// The lock is taken by flock through Linux's C library, as the daemon runs on Linux only.
+describe.if(process.platform === 'linux')('keptBudget', () => {
   test('keeps what the hour spent across a restart', async () => {
     const path = fileIn();
     const first = clocks(START);
