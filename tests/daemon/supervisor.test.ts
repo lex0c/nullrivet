@@ -605,6 +605,39 @@ describe('Supervisor', () => {
     );
   });
 
+  test("drops a rule's batches waiting and open when its window ends, without their severity", () => {
+    const window = { path: '/e.json', from: new Date(0), until: new Date(1_000), sha256: '' };
+    const h = harness(
+      config(
+        [
+          rule({
+            preset: 'offensive',
+            engagement: window,
+            batch: { events: 2, seconds: 60, bytes: 65_536 },
+          }),
+        ],
+        { concurrency: 1 },
+      ),
+    );
+    // One session runs, one batch waits for its place and one is still open.
+    h.supervisor.event(line({ data: 'a', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'b', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'c', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'd', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'e', severity: 'critical' }));
+    expect(h.supervisor.stats()).toMatchObject({ sessions: { running: 1, queued: 1 } });
+    h.advance(1_500);
+    h.supervisor.tick();
+    expect(h.written).toContainEqual(expect.objectContaining({ type: 'scope.expired' }));
+    expect(h.supervisor.stats()).toMatchObject({
+      sessions: { queued: 0 },
+      events: { dropped: { window: 3 } },
+    });
+    expect(h.supervisor.pendingDropped()).toEqual(
+      expect.not.objectContaining({ severity: expect.anything() }),
+    );
+  });
+
   test('settles a session whose usage may not count every request at no less than it reserved', async () => {
     const h = harness(
       config([rule({ maxTokens: 600 })], {
@@ -698,6 +731,43 @@ describe('Supervisor', () => {
     expect(h.started).toHaveLength(1);
     expect(h.supervisor.stats()).toMatchObject({ events: { deduplicated: 0 } });
     await h.supervisor.stop();
+  });
+
+  test('takes back the reservation of a session that could not be started, tells the fault and starts no other', () => {
+    const window = { path: '/e.json', from: new Date(1_000), until: new Date(9_000), sha256: '' };
+    let clock = 0;
+    const faults: unknown[] = [];
+    const starts: Batch[] = [];
+    const supervisor = new Supervisor({
+      config: config(
+        [rule({ preset: 'offensive', engagement: window, maxTokens: 600, dedupSeconds: 60 })],
+        { concurrency: 2, budget: { sessionsPerHour: 100, tokensPerHour: 10_000 } },
+      ),
+      now: () => clock,
+      monotonic: () => clock,
+      fault: (error) => faults.push(error),
+      write: () => {},
+      start: (batch) => {
+        starts.push(batch);
+        throw new Error('the session could not be started');
+      },
+    });
+    // Two batches wait for the window, which opens for both at once.
+    supervisor.event(line({ data: 1, key: 'k', severity: 'critical' }));
+    supervisor.event(line({ data: 2, key: 'other' }));
+    clock = 1_000;
+    supervisor.tick();
+    expect(faults).toEqual([new Error('the session could not be started')]);
+    // The daemon stops on the fault: the other batch waits, to be dropped as the drain drops it.
+    expect(starts).toHaveLength(1);
+    expect(supervisor.health()).toMatchObject({ running: 0, queued: 1, started: 1, failed: 1 });
+    // Its events are dropped at their severity: the alert lost with it is told as one.
+    expect(supervisor.pendingDropped()).toMatchObject({ unrecorded: 1, severity: 'critical' });
+    // Its reservation is kept whole, never left as one running.
+    expect(supervisor.stats()).toMatchObject({ budget: { sessions: 1, tokens: 600 } });
+    // Its events were not seen through: a repeat is taken.
+    supervisor.event(line({ data: 3, key: 'k' }));
+    expect(supervisor.stats()).toMatchObject({ events: { deduplicated: 0 } });
   });
 
   test('a drain ends with a session that loses its record as it is cancelled', async () => {

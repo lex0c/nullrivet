@@ -412,7 +412,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `input.closed` | An input ended | `input`: `stdin` |
 | `budget.exceeded` | The budget began to hold a session back | `sessions`, `tokens`, `mcpCalls` when the budget limits them, `limits` |
 | `scope.expired` | An offensive rule's window ended | `rule`, `until` |
-| `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory`, `unrecorded` (the events of a session whose record could not be made), and `severity`, the highest severity the shims gave the events dropped, when one gave one; the events of an engagement window that ended, which `scope.expired` tells, give none |
+| `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory`, `unrecorded` (the events of a session that could not be started, or whose record could not be made), and `severity`, the highest severity the shims gave the events dropped, when one gave one; the events of an engagement window that ended, which `scope.expired` tells, give none |
 | `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed`, `internal error` |
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
 | `heartbeat.withheld` | The daemon began to withhold its beats, or their reasons changed | `reason`: every reason, separated by `; ` |
@@ -763,9 +763,10 @@ would otherwise end the process at once, without its sessions' steps of ending o
 A signal after it is the second, which ends the sessions at once. An error in the daemon's own
 steps of stopping is written on stderr and ends it with 1 without its last records, its sessions
 left to end by their own limits.
-A session whose record could not be made is counted as failed, its reservation of the hourly
-budget is kept whole, and its events are counted in `events.dropped` as `unrecorded`, at the
-batch's severity: its findings were neither written nor notified.
+A session that could not be started, or whose record could not be made, is a fault too: it is
+counted as failed, its reservation of the hourly budget is kept whole, and its events are counted in
+`events.dropped` as `unrecorded`, at the batch's severity: its findings were neither written nor
+notified.
 
 Before it exits, after a drain or once the input ended and every session ran, the daemon gives the
 notifications still waiting, and the canaries' posts under way, 10 seconds; a notification not sent

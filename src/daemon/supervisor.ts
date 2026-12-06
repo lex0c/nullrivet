@@ -36,8 +36,8 @@ export interface SupervisorDeps {
   canary?: (event: Envelope, data: unknown) => void;
   // What the canaries came to, for the statistics.
   canaryStats?: () => Record<string, unknown>;
-  // A fault of the daemon, which stops it: a session whose record could not be made, or a record
-  // the daemon could not take.
+  // A fault of the daemon, which stops it: a session that could not be started, or whose record
+  // could not be made, or a record the daemon could not take.
   fault: (error: unknown) => void;
   // The rules whose checks before a session did not end in time and still run.
   stalledChecks?: () => number;
@@ -104,8 +104,9 @@ const WINDOW_ENDED = undefined;
 
 // Events dropped, by why: lines that are not events, events of a source no rule takes, events
 // that came when the queue was full, events of a rule whose engagement window ended, events
-// waiting when the daemon stopped, events past the bytes held, and events of a session whose
-// record could not be made, whose findings were neither written nor notified.
+// waiting when the daemon stopped, events past the bytes held, and events of a session that could
+// not be started, or whose record could not be made, whose findings were neither written nor
+// notified.
 interface Dropped {
   invalid: number;
   unrouted: number;
@@ -413,30 +414,43 @@ export class Supervisor {
       }
       this.budgetHeld = false;
       this.takeAt(index);
-      this.run(batch, settle);
+      const started = this.run(batch, settle);
       this.lastStarted.set(batch.rule.id, this.totals.sessions);
+      // The daemon stops on the fault: no other session is started.
+      if (!started) return;
     }
   }
 
-  private run(batch: Batch, settle: (spent: number, spentCalls?: number) => void): void {
-    const session = this.deps.start(batch);
-    this.running.add(session);
+  // Starts a session of the batch; false when it could not be started, a fault of the daemon.
+  private run(batch: Batch, settle: (spent: number, spentCalls?: number) => void): boolean {
     this.totals.sessions += 1;
+    let session: RunningSession;
+    try {
+      session = this.deps.start(batch);
+    } catch (error) {
+      this.lost(batch, settle);
+      this.deps.fault(error);
+      return false;
+    }
+    this.running.add(session);
     session.record
       .then((record: SessionRecord) => this.ended(session, batch, settle, record))
       .catch((error: unknown) => {
-        // A session without its record: what it spent is not known, and its events were not seen
-        // through. Its place and its reservation are taken back as a failed session's, and its
-        // events are counted as dropped at the batch's severity, so that a grave alert lost with
-        // it reaches the routes of its severity.
-        if (this.running.delete(session)) {
-          settle(batch.rule.maxTokens, batch.rule.mcp?.maxCalls ?? 0);
-          this.totals.failed += 1;
-          this.drop('unrecorded', batch.events.length, batch.floor);
-          this.batcherOf(batch.rule)?.forget(batch.events);
-        }
+        if (this.running.delete(session)) this.lost(batch, settle);
         this.deps.fault(error);
       });
+    return true;
+  }
+
+  // A session without its record, or that could not be started: what it spent is not known, and
+  // its events were not seen through. Its reservation is kept whole, as a failed session's, and
+  // its events are counted as dropped at the batch's severity, so that a grave alert lost with it
+  // reaches the routes of its severity.
+  private lost(batch: Batch, settle: (spent: number, spentCalls?: number) => void): void {
+    settle(batch.rule.maxTokens, batch.rule.mcp?.maxCalls ?? 0);
+    this.totals.failed += 1;
+    this.drop('unrecorded', batch.events.length, batch.floor);
+    this.batcherOf(batch.rule)?.forget(batch.events);
   }
 
   private ended(
@@ -550,7 +564,7 @@ export class Supervisor {
       this.drop(
         'window',
         left.reduce((sum, batch) => sum + batch.events.length, 0),
-        gravest(left),
+        WINDOW_ENDED,
       );
     }
     this.pump();
