@@ -135,7 +135,10 @@ A process per session keeps them per session, and reuses the one-shot run as it 
   large log does not hold the daemon's events back: against the hash the task declared when it
   closed the log, and alone for a log it never closed, as when it was killed. The record keeps what
   the task declared apart from what the verifier found. The verifier is part of the session: it is
-  given 60 seconds, and a session killed while it runs ends it; the log is then left unverified.
+  given 60 seconds, and a session killed while it runs ends it; the log is then left unverified. A
+  session cancelled, as a drain cancels it, is given 55 seconds from the cancel to end, its steps
+  of ending and its verifier included: past them its verifier is ended and the log left
+  unverified, so that the drain ends in its time, as a stop that went as planned.
 
 ## Configuration
 

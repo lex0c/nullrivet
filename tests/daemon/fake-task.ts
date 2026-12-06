@@ -175,6 +175,11 @@ switch (scenario) {
     emit({ type: 'agent:start' });
     await Bun.sleep(30_000);
     break;
+  case 'open-log':
+    emit({ type: 'agent:start' });
+    emit({ type: 'evidence', state: 'opened', path: '/nonexistent/log.jsonl' });
+    await Bun.sleep(30_000);
+    break;
   case 'no-end':
     emit({ type: 'agent:start' });
     emit({ type: 'evidence', state: 'opened', path: '/nonexistent/log.jsonl' });

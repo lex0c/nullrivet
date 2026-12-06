@@ -18,7 +18,7 @@ import { type Batch, MAX_EVENT_LINE_BYTES } from './events.ts';
 import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendSignal } from './heartbeat.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
-import { evidenceVerifier, StalledChecks, startSession } from './session.ts';
+import { DEFAULT_TIMING, evidenceVerifier, StalledChecks, startSession } from './session.ts';
 import { EventSocket } from './socket.ts';
 import { type OutputRecord, Supervisor } from './supervisor.ts';
 import { DAEMON_USAGE } from './usage.ts';
@@ -32,8 +32,9 @@ import { DAEMON_USAGE } from './usage.ts';
 // each closes its sandbox and its evidence log.
 
 const EXIT = { drained: 0, failure: 1, usage: 2 } as const;
-// How long a drain waits for the sessions it cancelled: longer than their steps of ending.
-const DRAIN_MS = 60_000;
+// How long a drain waits for the sessions it cancelled: longer than the time a cancelled session is
+// given to end.
+const DRAIN_MS = DEFAULT_TIMING.cancelMs + 5_000;
 // How long, after a late drain sent SIGKILL, the records of those sessions are waited for.
 const KILL_WAIT_MS = 10_000;
 // How long the notifications still waiting at the end, and the canaries' posts under way, are given

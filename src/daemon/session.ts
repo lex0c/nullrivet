@@ -117,6 +117,9 @@ export interface SessionTiming {
   terminateMs: number;
   // The evidence verifier, after the task ended: past this it is killed and the log left unverified.
   verifyMs: number;
+  // After a cancel, which a drain makes, how long the session is given to end, its verifier
+  // included, which is then killed and the log left unverified: the drain waits no longer.
+  cancelMs: number;
 }
 
 export const DEFAULT_TIMING: SessionTiming = {
@@ -125,6 +128,8 @@ export const DEFAULT_TIMING: SessionTiming = {
   interruptMs: 30_000,
   terminateMs: 5_000,
   verifyMs: 60_000,
+  // The task's steps of ending, and 20 seconds for its verifier.
+  cancelMs: 55_000,
 };
 
 // Past every limit a session holds, the time its task and verifier are given to be reaped and to
@@ -367,6 +372,8 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   let stopChecking: () => void = () => {};
   // Ends the verification of the evidence log, the last part of a session.
   const verifying = new AbortController();
+  // Ends it once a cancelled session has had its time to end.
+  let cancelTimer: ReturnType<typeof setTimeout> | undefined;
   const timers: ReturnType<typeof setTimeout>[] = [];
   const signal = (name: NodeJS.Signals): void => {
     if (exited || child === null) return;
@@ -541,6 +548,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   };
 
   const finish = (): SessionRecord => {
+    clearTimeout(cancelTimer);
     record.endedAt = new Date(now()).toISOString();
     return record;
   };
@@ -668,7 +676,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
       OVERDUE_GRACE_MS,
     cancel: () => {
       cancel('cancelled');
-      if (exited) verifying.abort();
+      cancelTimer ??= setTimeout(() => verifying.abort(), timing.cancelMs);
     },
     kill: () => {
       signal('SIGKILL');

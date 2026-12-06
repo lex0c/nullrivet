@@ -347,6 +347,43 @@ describe('startSession', () => {
     expect(killed.evidence?.verified).toBeNull();
   });
 
+  test("ends a cancelled session's verifier within the time a cancel gives the session to end", async () => {
+    const hanging: SessionDeps['verify'] = (_path, _hash, signal) =>
+      new Promise((resolve) => {
+        if (signal.aborted) resolve(null);
+        signal.addEventListener('abort', () => resolve(null));
+      });
+    const { session } = run('open-log', rule(), { cancelMs: 1_000 }, { verify: hanging });
+    // Cancelled while its task runs, with its evidence log open.
+    await Bun.sleep(1_000);
+    const cancelledAt = performance.now();
+    session.cancel();
+    const record = await session.record;
+    expect(record.failure).toBe('cancelled');
+    expect(record.evidence?.verified).toBeNull();
+    expect(performance.now() - cancelledAt).toBeLessThan(3_000);
+  });
+
+  test('lets the verifier of a session cancelled while it verifies end in its time', async () => {
+    let verifierStarted: () => void = () => {};
+    const verifying = new Promise<void>((resolve) => {
+      verifierStarted = resolve;
+    });
+    const slow: SessionDeps['verify'] = (_path, _hash, signal) =>
+      new Promise((resolve) => {
+        verifierStarted();
+        const timer = setTimeout(() => resolve('incomplete'), 300);
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          resolve(null);
+        });
+      });
+    const { session } = run('no-end', rule(), { cancelMs: 5_000 }, { verify: slow });
+    await verifying;
+    session.cancel();
+    expect((await session.record).evidence?.verified).toBe('incomplete');
+  });
+
   test('starts no task when the directory its sandbox would expose is not safe', async () => {
     const { session } = run('complete', rule(), undefined, {
       check: async () => 'the directory its sandbox exposes holds the records file',
@@ -438,6 +475,7 @@ describe('startSession', () => {
       interruptMs: 100,
       terminateMs: 1_000,
       verifyMs: 10_000,
+      cancelMs: 1_000,
     };
     // By the monotonic clock, not the date.
     const { session } = run('complete', rule({ timeoutMs: 100_000 }), timing, {
