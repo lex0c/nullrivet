@@ -321,8 +321,10 @@ const run = async (args: readonly string[]): Promise<number> => {
     supervisor.kill();
     process.exit(EXIT.failure);
   };
-  for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
-    process.on(name, () => onSignal(name));
+  for (const name of ['SIGINT', 'SIGTERM'] as const) process.on(name, () => onSignal(name));
+  // SIGHUP, which a log rotation sends once it has moved the records file, opens the file again:
+  // the next records go to a new one at its path.
+  process.on('SIGHUP', () => output.reopen());
 
   if (stdinIsInput) {
     const splitter = new LineSplitter(

@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -147,6 +148,37 @@ describe.if(process.platform === 'linux')('--daemon input', () => {
     expect(records.find((record) => record.type === 'stats')).toMatchObject({
       events: { received: 2, dropped: { unrouted: 2 } },
     });
+  }, 30_000);
+});
+
+describe.if(process.platform === 'linux')('--daemon records', () => {
+  test('on SIGHUP, goes on and writes its next records to a new file at their path', async () => {
+    const { base, config, home } = setUp();
+    const records = join(base, 'records.jsonl');
+    const { child, finished } = startDaemon([config], home);
+    const until = async (done: () => boolean): Promise<void> => {
+      const deadline = Date.now() + 20_000;
+      while (!done() && Date.now() < deadline) await Bun.sleep(50);
+    };
+    await until(
+      () => existsSync(records) && readFileSync(records, 'utf8').includes('daemon.started'),
+    );
+    renameSync(records, `${records}.1`);
+    child.kill('SIGHUP');
+    await until(() => existsSync(records));
+    child.kill('SIGTERM');
+    const { code, records: written } = await finished;
+    expect(code).toBe(0);
+    expect(written.find((record) => record.type === 'daemon.stopping')).toMatchObject({
+      reason: 'signal SIGTERM',
+    });
+    const types = (file: string) =>
+      readFileSync(file, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => (JSON.parse(line) as { type: string }).type);
+    expect(types(`${records}.1`)).toEqual(['daemon.started']);
+    expect(types(records)).toEqual(['daemon.stopping', 'stats']);
   }, 30_000);
 });
 

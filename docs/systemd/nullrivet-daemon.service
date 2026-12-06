@@ -32,6 +32,8 @@ EnvironmentFile=%h/.config/nullrivet/daemon.env
 # passed, the whole cgroup is killed. The daemon's longest end takes 91 seconds.
 KillMode=mixed
 TimeoutStopSec=120
+# SIGHUP opens the records file again, after a rotation moved it: `systemctl --user reload`.
+ExecReload=kill -HUP $MAINPID
 # A daemon that keeps failing is started again after 10 seconds, then after longer and longer
 # delays, up to 5 minutes: a passing failure, as a disk full for a while, does not leave the host
 # without its daemon.

@@ -767,7 +767,7 @@ the heartbeat.
 
 ## Signals and stopping
 
-The first SIGINT, SIGTERM or SIGHUP drains: the daemon stops reading events, drops and counts the
+The first SIGINT or SIGTERM drains: the daemon stops reading events, drops and counts the
 batches waiting, cancels the sessions running by their steps of ending, waits for them up to 60
 seconds, and exits with 0. Sessions still running then are sent SIGKILL, their records are waited
 for 10 seconds more, and the daemon exits with 1. A second signal sends SIGKILL to every session and
@@ -785,6 +785,11 @@ A session that could not be started, or whose record could not be made, is a fau
 counted as failed, its reservation of the hourly budget is kept whole, and its events are counted in
 `events.dropped` as `unrecorded`, at the batch's severity: its findings were neither written nor
 notified.
+
+SIGHUP does not stop the daemon: it opens the records file again, at its path, with the checks of
+the first open, and writes the next records to it. A rotation that moved the file is followed by a
+new one, which the daemon creates with mode 0600. A file it cannot open then, as one its group can
+read, stops its records, and the daemon drains as when a write fails.
 
 Before it exits, after a drain or once the input ended and every session ran, the daemon gives the
 notifications still waiting, and the canaries' posts under way, 10 seconds; a notification not sent
@@ -877,9 +882,11 @@ whose pipeline is broken. It goes to a second check, with a URL of its own.
   SIGKILL, 10 and 1 for the notifications, 10 for stdout's reader. `TimeoutStopSec=120` lets it
   finish. A unit's stdin is `/dev/null`, which is no input: a daemon run as a unit reads its events
   on its socket, under `$XDG_RUNTIME_DIR`, written by the shims, and runs its periodic rules.
-- The daemon rotates nothing. Its stdout under the journal keeps the journal's retention; a records
-  file rotated by `logrotate` with `copytruncate` loses what is written between the copy and the
-  truncation. The evidence logs are the engagement's, apart from both.
+- The daemon rotates nothing. Its stdout under the journal keeps the journal's retention. A records
+  file is rotated by moving it and sending SIGHUP, which the unit's `ExecReload=` sends:
+  `logrotate` with `nocreate`, so that the daemon creates the new file with its own mode, and
+  `systemctl --user reload nullrivet-daemon` in `postrotate`. `copytruncate` loses what is written
+  between the copy and the truncation. The evidence logs are the engagement's, apart from both.
 - A failure to write the records, such as a full disk, can leave the records file's last line cut
   short where the write stopped: a program that reads the file skips a last line that is not JSON.
 - The channels' credentials, the URLs and keys of the heartbeat and the canaries' checks, and the

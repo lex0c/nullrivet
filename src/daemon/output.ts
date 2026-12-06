@@ -12,57 +12,84 @@ export interface RecordStream {
   on(event: 'error', listener: (error: Error) => void): unknown;
 }
 
+// Opens the records file of `path`, creating it with mode 0600, without following a link. It must
+// be a regular file of this user, which neither the group nor others can read, with one link:
+// records hold findings.
+const openRecordsFile = (path: string): number => {
+  // Without blocking: a FIFO with no reader would hold the open, before it could be refused.
+  const fd = openSync(
+    path,
+    constants.O_WRONLY |
+      constants.O_APPEND |
+      constants.O_CREAT |
+      constants.O_NOFOLLOW |
+      constants.O_NONBLOCK,
+    0o600,
+  );
+  try {
+    const info = fstatSync(fd);
+    const refused = !info.isFile()
+      ? 'is not a regular file'
+      : info.uid !== process.getuid?.()
+        ? 'belongs to another user'
+        : (info.mode & 0o077) !== 0
+          ? 'can be read or written by its group or by others'
+          : info.nlink !== 1
+            ? 'has more than one link'
+            : null;
+    if (refused !== null) throw new Error(`the output file ${path} ${refused}`);
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  return fd;
+};
+
 // The daemon's records, one NDJSON line each with a schema version, on stdout and, when the
-// configuration names one, appended to a file. The file is opened once, at the start, without
-// following a link; a path changed after that does not redirect the records.
+// configuration names one, appended to a file. The file is opened at the start, and again when
+// the daemon is asked to, as after a rotation moved it; a path changed in between does not
+// redirect the records.
 export class RecordOutput {
   private failed: string | null = null;
   private closed = false;
   private unread = 0;
 
   private constructor(
-    private readonly fd: number | null,
+    private readonly path: string | undefined,
+    private fd: number | null,
     private readonly onFailure: (why: string) => void,
     private readonly out: RecordStream,
   ) {
     out.on('error', (error) => this.fail(`stdout: ${errorMessage(error)}`));
   }
 
-  // Opens the file of `path`, creating it with mode 0600. It must be a regular file of this user,
-  // which neither the group nor others can read, with one link: records hold findings.
   static open(
     path: string | undefined,
     onFailure: (why: string) => void,
     out: RecordStream = process.stdout,
   ): RecordOutput {
-    if (path === undefined) return new RecordOutput(null, onFailure, out);
-    // Without blocking: a FIFO with no reader would hold the open, before it could be refused.
-    const fd = openSync(
+    return new RecordOutput(
       path,
-      constants.O_WRONLY |
-        constants.O_APPEND |
-        constants.O_CREAT |
-        constants.O_NOFOLLOW |
-        constants.O_NONBLOCK,
-      0o600,
+      path === undefined ? null : openRecordsFile(path),
+      onFailure,
+      out,
     );
+  }
+
+  // Opens the file of its path again, with the checks of the first open, and writes the records
+  // that follow to it: a rotation that moved the file, or removed it, is followed by a new one. A
+  // file that cannot be opened stops the records, as a write that fails does.
+  reopen(): void {
+    if (this.path === undefined || this.fd === null || this.failed !== null || this.closed) return;
+    let fd: number;
     try {
-      const info = fstatSync(fd);
-      const refused = !info.isFile()
-        ? 'is not a regular file'
-        : info.uid !== process.getuid?.()
-          ? 'belongs to another user'
-          : (info.mode & 0o077) !== 0
-            ? 'can be read or written by its group or by others'
-            : info.nlink !== 1
-              ? 'has more than one link'
-              : null;
-      if (refused !== null) throw new Error(`the output file ${path} ${refused}`);
+      fd = openRecordsFile(this.path);
     } catch (error) {
-      closeSync(fd);
-      throw error;
+      this.fail(`the output file cannot be opened again: ${errorMessage(error)}`);
+      return;
     }
-    return new RecordOutput(fd, onFailure, out);
+    closeSync(this.fd);
+    this.fd = fd;
   }
 
   private fail(why: string): void {

@@ -355,7 +355,7 @@ the key and the sandbox work and that the model answers, not how well it investi
 
 ## Stopping
 
-The first `SIGINT`, `SIGTERM` or `SIGHUP` drains: the daemon stops reading events, drops and counts
+The first `SIGINT` or `SIGTERM` drains: the daemon stops reading events, drops and counts
 the batches not yet started, cancels the running sessions so that they close their sandboxes and evidence logs, waits up to 60 seconds for
 them, and exits with 0. A cancelled session whose evidence log is not verified within that time
 leaves it unverified in its record. Sessions still running then are killed, and the daemon exits with 1. A
@@ -391,7 +391,10 @@ loginctl enable-linger "$USER"
   service manager running when you are not logged in.
 - No program the daemon or its tasks start can gain privileges (`NoNewPrivileges=yes`). Restricting
   namespaces or system calls in the unit keeps the sandboxes from starting, so the unit does not.
-- The daemon rotates nothing: its records file grows until you rotate it.
+- The daemon rotates nothing: its records file grows until you rotate it. Move the file, then run
+  `systemctl --user reload nullrivet-daemon`, which sends `SIGHUP`: the daemon opens a new file at
+  the same path, with mode 0600, and goes on. With `logrotate`, use `nocreate` and put the reload in
+  `postrotate`.
 
 The failure unit runs as your user, who can stop it along with the daemon, and it needs the
 network. A check outside the host that expects a regular signal notices what it cannot: the
