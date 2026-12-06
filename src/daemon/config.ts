@@ -1,5 +1,5 @@
 import { constants, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import {
   EFFORT_LEVELS,
@@ -270,13 +270,15 @@ const ruleDirectory = (path: string, at: string): string => {
   return real;
 };
 
-// The real path of a file, or of its directory and its name when it does not exist yet.
-const realOrPlanned = (path: string): string | null => {
+// The real path of a file, or of its directory and its name when it does not exist yet. Read
+// without holding the thread: it is checked before each session, and a mount that stopped
+// answering would otherwise stop the daemon with it.
+const realOrPlanned = async (path: string): Promise<string | null> => {
   try {
-    return realpathSync(path);
+    return await realpath(path);
   } catch {
     try {
-      return resolve(realpathSync(dirname(path)), path.slice(dirname(path).length + 1));
+      return resolve(await realpath(dirname(path)), path.slice(dirname(path).length + 1));
     } catch {
       return null;
     }
@@ -336,7 +338,7 @@ export const exposureProblem = async (
   ];
   for (const [what, path] of kept) {
     if (path === undefined) continue;
-    const real = realOrPlanned(path);
+    const real = await realOrPlanned(path);
     if (real === null) return `the directory of ${what}, ${path}, cannot be resolved`;
     if (await holdsPath(exposed, real)) {
       return `the directory its sandbox exposes, ${exposed}, holds ${what}, ${path}`;
@@ -988,8 +990,8 @@ const readConfigFile = async (path: string): Promise<Result<{ text: string; real
 };
 
 // A path every sandbox would show: under the system directories they all expose read-only.
-const outsideSystem = (path: string, at: string): void => {
-  const real = realOrPlanned(path);
+const outsideSystem = async (path: string, at: string): Promise<void> => {
+  const real = await realOrPlanned(path);
   if (real === null) {
     fail(at, 'its directory cannot be resolved');
     return;
@@ -1143,9 +1145,9 @@ export const loadConfig = async (
         );
       }
     }
-    outsideSystem(config.path, 'the configuration');
+    await outsideSystem(config.path, 'the configuration');
     if (config.output !== undefined) {
-      outsideSystem(config.output, 'output');
+      await outsideSystem(config.output, 'output');
       existingOutput(config.output);
     }
     if (config.socket !== undefined) {
@@ -1159,15 +1161,15 @@ export const loadConfig = async (
         );
       }
       // The daemon makes the socket's directory, which may not exist yet: its parent must.
-      outsideSystem(dirname(config.socket), 'socket');
+      await outsideSystem(dirname(config.socket), 'socket');
       const problem = socketDirectoryProblem(dirname(config.socket));
       if (problem !== null) fail('socket', problem);
     }
     for (const [index, rule] of rules.entries()) {
       const evidence = rule.engagement?.evidence;
       if (evidence !== undefined)
-        outsideSystem(evidence, `rules[${index}].engagement: its evidence directory`);
-      if (rule.mcp !== undefined) outsideSystem(rule.mcp.path, `rules[${index}].mcp.file`);
+        await outsideSystem(evidence, `rules[${index}].engagement: its evidence directory`);
+      if (rule.mcp !== undefined) await outsideSystem(rule.mcp.path, `rules[${index}].mcp.file`);
     }
     // A rule's evidence logs hold the commands and outputs of its sessions, and the records hold
     // every session's findings: no rule's sandbox may show them, nor the configuration.

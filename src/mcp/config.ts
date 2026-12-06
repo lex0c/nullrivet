@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { accessSync, constants, realpathSync, statSync } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { constants, type Stats } from 'node:fs';
+import { access, open, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import { errorMessage } from '../errors.ts';
 import { isLoopback, plainProxyProblem } from '../http-proxy.ts';
@@ -232,19 +232,26 @@ const program = (value: unknown, at: string): string[] => {
   if (file === undefined || !isAbsolute(file)) {
     return fail(`${at}[0]`, 'must be an absolute path: nullrivet does not search PATH');
   }
+  return value as string[];
+};
+
+// Why the program of a stdio server cannot be run, or null. Read without holding the thread: the
+// daemon reads the file again before each session, and a mount that stopped answering would
+// otherwise stop the daemon with it.
+const programProblem = async (file: string, at: string): Promise<string | null> => {
   let real: string;
   try {
-    real = realpathSync(file);
+    real = await realpath(file);
   } catch (error) {
-    return fail(`${at}[0]`, `cannot be resolved: ${errorMessage(error)}`);
+    return `${at}: cannot be resolved: ${errorMessage(error)}`;
   }
-  if (!statSync(real).isFile()) fail(`${at}[0]`, `is not a regular file: ${real}`);
+  if (!(await stat(real)).isFile()) return `${at}: is not a regular file: ${real}`;
   try {
-    accessSync(real, constants.X_OK);
+    await access(real, constants.X_OK);
   } catch {
-    fail(`${at}[0]`, `is not executable: ${real}`);
+    return `${at}: is not executable: ${real}`;
   }
-  return value as string[];
+  return null;
 };
 
 const toolOf = (value: unknown, name: string, at: string, server: string): McpToolConfig => {
@@ -400,11 +407,11 @@ export const mcpSandboxProblem = (config: McpConfig, profile: McpSandbox): strin
 };
 
 // Validates the text of an MCP file; `directory` is where its stdio servers start.
-export const parseMcpConfig = (
+export const parseMcpConfig = async (
   text: string,
   env: Readonly<Record<string, string | undefined>>,
   path: string,
-): Result<McpConfig> => {
+): Promise<Result<McpConfig>> => {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -425,6 +432,14 @@ export const parseMcpConfig = (
     ).map(([name, server]) => serverOf(server, name, `servers.${name}`, env));
     const total = servers.reduce((sum, server) => sum + server.tools.length, 0);
     if (total > MAX_TOOLS) fail('servers', `allow ${total} tools, more than ${MAX_TOOLS} in all`);
+    for (const server of servers) {
+      if (server.transport.kind !== 'stdio') continue;
+      const problem = await programProblem(
+        server.transport.command[0] as string,
+        `servers.${server.name}.command[0]`,
+      );
+      if (problem !== null) return { ok: false, error: problem };
+    }
     return {
       ok: true,
       value: {
@@ -478,8 +493,8 @@ export const readMcpConfig = async (
       text = bytes.toString('utf8');
       // The stdio servers start in the directory of the path, resolved after the file was opened:
       // it must still name the file read, not one put in its place since.
-      real = realpathSync(path);
-      const named = statSync(real);
+      real = await realpath(path);
+      const named = await stat(real);
       if (named.dev !== info.dev || named.ino !== info.ino) {
         return { ok: false, error: `the MCP file ${path} was replaced while it was read` };
       }
@@ -489,10 +504,10 @@ export const readMcpConfig = async (
   } catch (error) {
     return { ok: false, error: `cannot read the MCP file ${path}: ${errorMessage(error)}` };
   }
-  const parsed = parseMcpConfig(text, env, real);
+  const parsed = await parseMcpConfig(text, env, real);
   if (!parsed.ok) return { ok: false, error: `the MCP file ${path}: ${parsed.error}` };
   if (parsed.value.servers.some((server) => server.transport.kind === 'stdio')) {
-    const problem = startDirectoryProblem(parsed.value.directory);
+    const problem = await startDirectoryProblem(parsed.value.directory);
     if (problem !== null) return { ok: false, error: `the MCP file ${path}: ${problem}` };
   }
   return parsed;
@@ -501,10 +516,10 @@ export const readMcpConfig = async (
 // A stdio server starts in the file's directory, and interpreters load code from the directory
 // they start in: one another user can write to would let that user run code as this one, with the
 // server's credentials.
-const startDirectoryProblem = (directory: string): string | null => {
-  let info: ReturnType<typeof statSync>;
+const startDirectoryProblem = async (directory: string): Promise<string | null> => {
+  let info: Stats;
   try {
-    info = statSync(directory);
+    info = await stat(directory);
   } catch (error) {
     return `its directory ${directory}, where its stdio servers start, cannot be read: ${errorMessage(error)}`;
   }
