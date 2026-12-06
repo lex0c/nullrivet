@@ -3,7 +3,7 @@ import { HourlyBudget } from '../../src/daemon/budget.ts';
 import type { DaemonConfig, DaemonRule } from '../../src/daemon/config.ts';
 import type { Batch } from '../../src/daemon/events.ts';
 import type { RunningSession, SessionRecord } from '../../src/daemon/session.ts';
-import { type OutputRecord, Supervisor } from '../../src/daemon/supervisor.ts';
+import { type OutputRecord, Supervisor, type SupervisorDeps } from '../../src/daemon/supervisor.ts';
 import { LineSplitter } from '../../src/sandbox/lines.ts';
 
 const rule = (extra: Partial<DaemonRule> = {}): DaemonRule => ({
@@ -948,7 +948,7 @@ describe('HourlyBudget', () => {
 
 describe('Supervisor with its budget kept in a file', () => {
   // A supervisor whose writes of the budget the test answers.
-  const kept = (cfg: DaemonConfig) => {
+  const kept = (cfg: DaemonConfig, extra: Partial<SupervisorDeps> = {}) => {
     let clock = 0;
     // How far the date was moved from the monotonic clock.
     let shift = 0;
@@ -974,6 +974,7 @@ describe('Supervisor with its budget kept in a file', () => {
           record: new Promise<SessionRecord>(() => {}),
         };
       },
+      ...extra,
     });
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
     return {
@@ -986,6 +987,33 @@ describe('Supervisor with its budget kept in a file', () => {
       shiftDate: (ms: number) => (shift += ms),
     };
   };
+
+  test('starts no other session once one could not be started, of the reservations written with it', async () => {
+    const faults: unknown[] = [];
+    let starts = 0;
+    const k = kept(
+      config([rule({ id: 'a', source: 'a' }), rule({ id: 'b', source: 'b' })], { concurrency: 2 }),
+      {
+        fault: (error) => faults.push(error),
+        start: () => {
+          starts += 1;
+          throw new Error('the session could not be spawned');
+        },
+      },
+    );
+    k.supervisor.event(line({ source: 'a' }));
+    k.supervisor.event(line({ source: 'b' }));
+    expect(k.answers).toHaveLength(2);
+    // One write answers both.
+    for (const answer of k.answers) answer(null);
+    await k.settle();
+    expect(starts).toBe(1);
+    expect(faults).toHaveLength(1);
+    // The session that could not start keeps its reservation whole; the other's is released.
+    expect(k.budget.usage()).toEqual({ sessions: 1, tokens: 10_000 });
+    k.supervisor.event(line({ source: 'b', data: 2 }));
+    expect(k.answers).toHaveLength(2);
+  });
 
   test('starts no session for a window that ended while its reservation was written', async () => {
     const window = { path: '/e.json', from: new Date(0), until: new Date(1_000), sha256: '' };

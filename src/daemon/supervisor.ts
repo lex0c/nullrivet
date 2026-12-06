@@ -162,6 +162,9 @@ export class Supervisor {
   private readonly queued = new Map<string, number>();
   private readonly retained = new Map<string, number>();
   private stopping = false;
+  // Set at a fault of the daemon, which drains only once its stop is reached: no session starts from
+  // then on, those whose reservations were written meanwhile included.
+  private faulted = false;
   // Set while the budget holds a session back, so its exhaustion is told once per episode.
   private budgetHeld = false;
   // The number of each rule's last reservation, counted from the daemon's start: its turn among
@@ -400,7 +403,7 @@ export class Supervisor {
   // nextIndex gives. A batch whose window has not opened waits without holding back the others;
   // one the budget cannot hold does, so a large batch is not passed over without end.
   private pump(): void {
-    if (this.stopping || this.monotonic() < this.persistRetryAt) return;
+    if (this.stopping || this.faulted || this.monotonic() < this.persistRetryAt) return;
     const now = this.now();
     while (this.running.size + this.persisting.size < this.deps.config.concurrency) {
       const index = this.nextIndex(now);
@@ -460,7 +463,7 @@ export class Supervisor {
     const window = batch.rule.engagement;
     const open =
       !windowEnded(batch.rule, now) && (window === undefined || now >= window.from.getTime());
-    if (problem === null && index !== -1 && !this.stopping && open) {
+    if (problem === null && index !== -1 && !this.stopping && !this.faulted && open) {
       if (this.startAt(index, reservation)) this.pump();
       return;
     }
@@ -478,7 +481,7 @@ export class Supervisor {
       session = this.deps.start(batch);
     } catch (error) {
       this.lost(batch, settle);
-      this.deps.fault(error);
+      this.fault(error);
       return false;
     }
     this.running.add(session);
@@ -486,9 +489,14 @@ export class Supervisor {
       .then((record: SessionRecord) => this.ended(session, batch, settle, record))
       .catch((error: unknown) => {
         if (this.running.delete(session)) this.lost(batch, settle);
-        this.deps.fault(error);
+        this.fault(error);
       });
     return true;
+  }
+
+  private fault(error: unknown): void {
+    this.faulted = true;
+    this.deps.fault(error);
   }
 
   // A session without its record, or that could not be started: what it spent is not known, and
