@@ -191,6 +191,23 @@ describe('notificationsOf', () => {
     expect(derive(session())).toEqual([]);
   });
 
+  test('says why a session was not started', () => {
+    const late = derive(
+      session({
+        exit: null,
+        failure: 'unsafe',
+        problem: 'the checks before the task starts did not end within 30 seconds',
+      }),
+    );
+    expect(late[0]?.notification.title).toBe(
+      'the session a1b2c3d4e5f6 was not started: the checks before the task starts did not end within 30 seconds',
+    );
+    const unsaid = derive(session({ exit: null, failure: 'unsafe' }));
+    expect(unsaid[0]?.notification.title).toBe(
+      'the session a1b2c3d4e5f6 was not started: its checks before the task did not pass',
+    );
+  });
+
   test('tells a grave alert a session ended on without a finding, at the severity its source gave', () => {
     const quiet = (extra: Partial<SessionRecord>, rules = [rule()]) =>
       derive(session({ sourceSeverity: 'critical', ...extra }), batchOf(['10.0.0.7']), rules).map(

@@ -62,7 +62,7 @@ const SEVERITY: Record<Exclude<NotificationType, 'finding'>, FindingSeverity> = 
 const SANDBOX_CODES = ['sandbox.start', 'sandbox.lost', 'network.stopped'];
 
 const FAILURES: Record<NonNullable<SessionRecord['failure']>, string> = {
-  unsafe: 'was not started: the directory its sandbox would expose is not safe',
+  unsafe: 'was not started: its checks before the task did not pass',
   spawn: 'could not be started',
   protocol: 'broke the output protocol',
   deadline: 'ran past its deadline',
@@ -280,7 +280,15 @@ export const notificationsOf = (
     });
   }
   if (sessionFailed(session)) {
-    const how = session.failure === undefined ? 'ended with an error' : FAILURES[session.failure];
+    // The checks that keep a task from starting look at the exposed directory, the engagement and
+    // MCP files, and the time their reads take: their problem says which, as a mount that stopped
+    // answering, which an operator would otherwise look for as an unsafe directory.
+    const how =
+      session.failure === undefined
+        ? 'ended with an error'
+        : session.failure === 'unsafe' && session.problem !== undefined
+          ? `was not started: ${session.problem}`
+          : FAILURES[session.failure];
     const ended =
       session.exit !== null
         ? `, exit ${session.exit}`
