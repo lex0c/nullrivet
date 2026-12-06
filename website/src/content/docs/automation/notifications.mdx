@@ -105,7 +105,8 @@ the records.
   severe notification.
 - **Attempts.** Each attempt waits 10 seconds for its answer. A request without an answer, a 408, a
   429 or a 5xx is tried again after 1, 4 and 16 seconds, or after the wait the server asks for, up
-  to 60 seconds: four attempts in all. Any other answer is final. When the daemon stops, the
+  to 60 seconds: four attempts in all. The wait a server asks for applies to every notification of
+  that channel, the more severe ones too. Any other answer is final. When the daemon stops, the
   notifications still waiting get 10 seconds to be sent.
 - **Failures** are written as `notification.failed` records and are never routed. The daemon cannot
   notify of its own death; the systemd unit's `OnFailure=` can, and the check of its

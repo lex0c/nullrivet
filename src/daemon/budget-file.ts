@@ -1,28 +1,23 @@
 import { randomBytes } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  fsyncSync,
-  openSync,
-  readSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from 'node:fs';
+import { closeSync, constants, fstatSync, openSync } from 'node:fs';
+import { lstat, open, rename, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { errorMessage } from '../errors.ts';
+import { tryLock } from '../sandbox/changeset/dirfd.ts';
 import { type BudgetLimits, HourlyBudget, type SavedEntry } from './budget.ts';
 
-// The budget file: the entries of the hourly budget, written at each reservation and each
-// settling, and read when the daemon starts, so that a restart does not begin the budget again.
+// The budget file: the entries of the hourly budget, written at each reservation, settling and
+// release, and read when the daemon starts, so that a restart does not begin the budget again.
 // Without it, a daemon that keeps failing would spend a whole budget at each start.
 
 // Past this, the file is not one the daemon wrote: an hour holds at most 100,000 sessions.
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
+// How long a write of the file is given. One past it is told as failed, and no other starts until
+// it ends: a write that ended late would otherwise put an older budget in place of a newer one.
+export const WRITE_MS = 10_000;
 
-// Why the file at the descriptor cannot be the budget file, or null: a regular file of this user,
-// unreadable by its group and others, with one link, as the configuration's check requires.
+// Why the file at the descriptor is not one the daemon could have written, or null: the daemon
+// writes a regular file of its user, which its group and others cannot read, with one link.
 const refusal = (fd: number): string | null => {
   const info = fstatSync(fd);
   return !info.isFile()
@@ -51,126 +46,228 @@ const entryOf = (value: unknown): SavedEntry | null => {
   return { startedAt, spentAt, tokens, mcpCalls };
 };
 
-// The entries of the budget file: none when there is no file, or why it cannot be taken, said of
-// the file.
-export const readBudgetFile = (path: string): { entries: SavedEntry[] } | { error: string } => {
-  let fd: number;
-  try {
-    // Without blocking: a FIFO in its place would hold the open.
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { entries: [] };
-    return { error: `cannot be opened: ${errorMessage(error)}` };
-  }
-  let text: string;
-  try {
-    const refused = refusal(fd);
-    if (refused !== null) return { error: refused };
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for (;;) {
-      const chunk = Buffer.alloc(64 * 1024);
-      const read = readSync(fd, chunk, 0, chunk.length, null);
-      if (read === 0) break;
-      total += read;
-      if (total > MAX_FILE_BYTES) return { error: `is larger than ${MAX_FILE_BYTES} bytes` };
-      chunks.push(chunk.subarray(0, read));
-    }
-    text = Buffer.concat(chunks).toString('utf8');
-  } catch (error) {
-    return { error: `cannot be read: ${errorMessage(error)}` };
-  } finally {
-    closeSync(fd);
-  }
+// The entries of a budget file's text, or why it is not one, said of the file.
+const entriesOf = (text: string): SavedEntry[] | string => {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    return { error: 'is not JSON' };
+    return 'is not JSON';
   }
   const file = value as { v?: unknown; entries?: unknown } | null;
   if (typeof file !== 'object' || file === null || file.v !== 1 || !Array.isArray(file.entries)) {
-    return { error: 'is not a budget file of version 1' };
+    return 'is not a budget file of version 1';
   }
   const entries: SavedEntry[] = [];
   for (const [index, item] of file.entries.entries()) {
     const entry = entryOf(item);
-    if (entry === null)
-      return { error: `has an entry, entries[${index}], that is not one of a budget` };
+    if (entry === null) return `has an entry, entries[${index}], that is not one of a budget`;
     entries.push(entry);
   }
-  return { entries };
+  return entries;
 };
 
-// Replaces the budget file whole: a new file beside it, synced, then renamed over it, so that a
-// failure at any point leaves the last one whole.
-export const writeBudgetFile = (path: string, entries: readonly SavedEntry[]): void => {
-  const temporary = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString('hex')}`);
-  const bytes = Buffer.from(`${JSON.stringify({ v: 1, entries })}\n`);
-  const fd = openSync(
+// The entries of the budget file: none when there is no file. A file that is there but is not one
+// the daemon could have written is told by why, said of the file, with when it last changed.
+export const readBudgetFile = async (
+  path: string,
+): Promise<{ entries: SavedEntry[] } | { error: string; changedAt: number }> => {
+  const bad = async (error: string): Promise<{ error: string; changedAt: number }> => {
+    try {
+      return { error, changedAt: (await lstat(path)).ctimeMs };
+    } catch {
+      return { error, changedAt: Date.now() };
+    }
+  };
+  let text: string;
+  try {
+    // Without blocking: a FIFO in its place would hold the open.
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const refused = refusal(file.fd);
+      if (refused !== null) return await bad(refused);
+      text = await file.readFile('utf8');
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { entries: [] };
+    return bad(`cannot be read: ${errorMessage(error)}`);
+  }
+  const entries = entriesOf(text);
+  return typeof entries === 'string' ? bad(entries) : { entries };
+};
+
+// Replaces the budget file whole: a new file beside it, synced, renamed over it, and the directory
+// synced, so that a failure at any point leaves the last one whole, and a power loss does not bring
+// it back once the write has ended.
+export const writeBudgetFile = async (
+  path: string,
+  entries: readonly SavedEntry[],
+): Promise<void> => {
+  const directory = dirname(path);
+  const temporary = join(directory, `.${basename(path)}.${randomBytes(6).toString('hex')}`);
+  const file = await open(
     temporary,
     constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
     0o600,
   );
   try {
     try {
-      let written = 0;
-      while (written < bytes.length) written += writeSync(fd, bytes, written);
-      fsyncSync(fd);
+      await file.writeFile(`${JSON.stringify({ v: 1, entries })}\n`);
+      await file.sync();
     } finally {
-      closeSync(fd);
+      await file.close();
     }
-    renameSync(temporary, path);
+    await rename(temporary, path);
   } catch (error) {
-    try {
-      unlinkSync(temporary);
-    } catch {
-      // Not made, or renamed already.
-    }
+    await unlink(temporary).catch(() => {});
     throw error;
   }
+  const parent = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    await parent.sync();
+  } finally {
+    await parent.close();
+  }
+};
+
+// Takes the lock of the budget file, `<path>.lock`, until its descriptor is closed, or the process
+// ends: two daemons keeping the same budget would each write over the other's entries.
+const lockBudget = (path: string): number => {
+  const lock = `${path}.lock`;
+  const fd = openSync(
+    lock,
+    constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    0o600,
+  );
+  let held = false;
+  try {
+    const refused = refusal(fd);
+    if (refused !== null) throw new Error(`the lock ${lock} ${refused}`);
+    if (!tryLock(fd)) throw new Error(`another daemon keeps its hourly budget in ${path}`);
+    held = true;
+  } finally {
+    if (!held) closeSync(fd);
+  }
+  return fd;
 };
 
 export interface KeptBudget {
   budget: HourlyBudget;
-  // Why the budget's last change could not be written, or null.
+  // Resolves once the budget as it is now is written: null, or why it could not be.
+  persist: () => Promise<string | null>;
+  // Why the last write failed, or did not end in time, or null.
   unsaved: () => string | null;
+  // Lets the lock go.
+  close: () => void;
 }
 
-// The hourly budget kept in `path`. A file that cannot be read leaves what the last hour spent
-// unknown: the budget is taken as spent for the hour to come, which errs towards spending nothing,
-// and the file is written again. A change that cannot be written is told once, until one is
-// written, and the budget goes on in memory: only a restart would lose it.
-export const keptBudget = (
+export interface KeptBudgetDeps {
+  // Told of a problem once, until a write succeeds again.
+  tell: (problem: string) => void;
+  monotonic?: () => number;
+  wall?: () => number;
+  write?: typeof writeBudgetFile;
+  writeMs?: number;
+}
+
+// The hourly budget kept in `path`, of which the daemon takes the lock. A file there that is not
+// one the daemon could have written, as one changed by hand, is moved aside, never written over,
+// and the budget is taken as spent until an hour after it last changed, since what that hour spent
+// cannot be known. Throws when the lock is held, or such a file cannot be moved aside.
+export const keptBudget = async (
   limits: BudgetLimits,
   path: string,
-  tell: (problem: string) => void,
-  clocks: { monotonic: () => number; wall: () => number } = {
-    monotonic: () => performance.now(),
-    wall: Date.now,
-  },
-): KeptBudget => {
-  let unsaved: string | null = null;
-  const save = (): void => {
-    try {
-      writeBudgetFile(path, budget.saved(clocks.wall()));
-      unsaved = null;
-    } catch (error) {
-      const why = `the budget file ${path} cannot be written: ${errorMessage(error)}`;
-      if (unsaved === null) tell(why);
-      unsaved = why;
-    }
+  deps: KeptBudgetDeps,
+): Promise<KeptBudget> => {
+  const wall = deps.wall ?? Date.now;
+  const write = deps.write ?? writeBudgetFile;
+  const writeMs = deps.writeMs ?? WRITE_MS;
+  const lock = lockBudget(path);
+
+  let problem: string | null = null;
+  const told = (outcome: string | null): void => {
+    if (outcome !== null && problem === null) deps.tell(outcome);
+    problem = outcome;
   };
-  const budget = new HourlyBudget(limits, clocks.monotonic, save);
-  const read = readBudgetFile(path);
+  // One write at a time, of the budget as it is when it starts; the changes made meanwhile go in
+  // the next.
+  let writing = false;
+  let late = false;
+  let dirty = false;
+  let waiting: ((outcome: string | null) => void)[] = [];
+  const writeAll = async (): Promise<void> => {
+    writing = true;
+    // The changes of the same turn go in one write.
+    await Promise.resolve();
+    while (dirty) {
+      dirty = false;
+      const waiters = waiting;
+      waiting = [];
+      const written = write(path, budget.saved(wall())).then(
+        () => null,
+        (error: unknown) => `the budget file ${path} cannot be written: ${errorMessage(error)}`,
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const outcome = await Promise.race([
+        written,
+        new Promise<'late'>((resolve) => {
+          timer = setTimeout(() => resolve('late'), writeMs);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (outcome === 'late') {
+        late = true;
+        told(`the budget file ${path} was not written within ${writeMs / 1000} seconds`);
+        for (const resolve of [...waiters, ...waiting.splice(0)]) resolve(problem);
+        told(await written);
+        late = false;
+        // What changed while it ran is written next.
+        dirty = true;
+        continue;
+      }
+      told(outcome);
+      for (const resolve of waiters) resolve(outcome);
+    }
+    writing = false;
+  };
+  const persist = (): Promise<string | null> => {
+    dirty = true;
+    if (late) return Promise.resolve(problem);
+    const done = new Promise<string | null>((resolve) => waiting.push(resolve));
+    if (!writing) void writeAll();
+    return done;
+  };
+
+  const budget = new HourlyBudget(limits, deps.monotonic ?? (() => performance.now()), () => {
+    void persist();
+  });
+  const read = await readBudgetFile(path);
   if ('error' in read) {
-    tell(
-      `the budget file ${path} ${read.error}; the hourly budget is taken as spent for the hour to come`,
+    const aside = `${path}.invalid-${wall()}`;
+    try {
+      await rename(path, aside);
+    } catch (error) {
+      closeSync(lock);
+      throw new Error(
+        `the budget file ${path} ${read.error}, and cannot be moved aside: ${errorMessage(error)}`,
+      );
+    }
+    budget.exhaust(read.changedAt, wall());
+    deps.tell(
+      `the budget file ${path} ${read.error}; it was moved to ${aside}, and the hourly budget is taken as spent until an hour after it last changed, ${new Date(Math.min(read.changedAt, wall()) + 3_600_000).toISOString()}`,
     );
-    budget.exhaust();
-    save();
+    // A restart within that hour finds it spent too.
+    void persist();
   } else {
-    budget.restore(read.entries, clocks.wall());
+    budget.restore(read.entries, wall());
   }
-  return { budget, unsaved: () => unsaved };
+  let closed = false;
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    closeSync(lock);
+  };
+  return { budget, persist, unsaved: () => problem, close };
 };

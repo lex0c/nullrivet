@@ -1,5 +1,5 @@
 import type { FindingSeverity } from '../tools/report-finding.ts';
-import { HourlyBudget } from './budget.ts';
+import { HourlyBudget, type Reservation } from './budget.ts';
 import { CANARY_PREFIX, type DaemonConfig, type DaemonRule } from './config.ts';
 import {
   type Batch,
@@ -43,6 +43,9 @@ export interface SupervisorDeps {
   stalledChecks?: () => number;
   // The hourly budget, when it is kept in a file; otherwise one in memory, on `monotonic`.
   budget?: HourlyBudget;
+  // With a budget kept in a file: writes it as it is now, and resolves null once it is written, or
+  // with why it could not be.
+  persist?: () => Promise<string | null>;
   now?: () => number;
   // The monotonic clock of the sessions' overdueAt.
   monotonic?: () => number;
@@ -98,6 +101,9 @@ const STATS_EVERY_MS = 15 * MINUTE_MS;
 // often than a rule's interval would otherwise never run it, and restarts in a row do not each
 // start a session.
 const FIRST_RUN_MAX_MS = 60 * MINUTE_MS;
+// After the budget file could not be written, how long until a session's reservation is tried
+// again.
+const PERSIST_RETRY_MS = 5_000;
 
 // The severity of events dropped because their rule's engagement window ended: none. Those drops
 // follow the end of the engagement as planned, which scope.expired tells; routed at the shims'
@@ -136,6 +142,11 @@ export class Supervisor {
   private readonly queue: Batch[] = [];
   private readonly running = new Set<RunningSession>();
   private readonly budget: HourlyBudget;
+  // Batches whose reservation is being written to the budget file: they keep their places in the
+  // queue, and hold a place of the concurrency.
+  private readonly persisting = new Set<Batch>();
+  // While the budget file could not be written, no reservation is tried before this.
+  private persistRetryAt = Number.NEGATIVE_INFINITY;
   private readonly now: () => number;
   private readonly monotonic: () => number;
   // Rules whose engagement window ended: they take no more events.
@@ -363,7 +374,7 @@ export class Supervisor {
         continue;
       }
       const window = batch.rule.engagement;
-      if (window !== undefined && now < window.from.getTime()) {
+      if (this.persisting.has(batch) || (window !== undefined && now < window.from.getTime())) {
         index += 1;
         continue;
       }
@@ -386,14 +397,14 @@ export class Supervisor {
   // nextIndex gives. A batch whose window has not opened waits without holding back the others;
   // one the budget cannot hold does, so a large batch is not passed over without end.
   private pump(): void {
-    if (this.stopping) return;
+    if (this.stopping || this.monotonic() < this.persistRetryAt) return;
     const now = this.now();
-    while (this.running.size < this.deps.config.concurrency) {
+    while (this.running.size + this.persisting.size < this.deps.config.concurrency) {
       const index = this.nextIndex(now);
       if (index === null) return;
       const batch = this.queue[index] as Batch;
-      const settle = this.budget.reserve(batch.rule.maxTokens, batch.rule.mcp?.maxCalls ?? 0);
-      if (settle === null) {
+      const reservation = this.budget.reserve(batch.rule.maxTokens, batch.rule.mcp?.maxCalls ?? 0);
+      if (reservation === null) {
         if (!this.budgetHeld) {
           this.budgetHeld = true;
           this.deps.write({
@@ -415,12 +426,40 @@ export class Supervisor {
         return;
       }
       this.budgetHeld = false;
-      this.takeAt(index);
-      const started = this.run(batch, settle);
-      this.lastStarted.set(batch.rule.id, this.totals.sessions);
-      // The daemon stops on the fault: no other session is started.
-      if (!started) return;
+      const { persist } = this.deps;
+      if (persist === undefined) {
+        // The daemon stops on the fault: no other session is started.
+        if (!this.startAt(index, reservation)) return;
+        continue;
+      }
+      this.persisting.add(batch);
+      void persist().then((problem) => this.persisted(batch, reservation, problem));
     }
+  }
+
+  // Starts the session of the batch at `index`; false when it could not be started.
+  private startAt(index: number, reservation: Reservation): boolean {
+    const batch = this.takeAt(index);
+    const started = this.run(batch, reservation.settle);
+    this.lastStarted.set(batch.rule.id, this.totals.sessions);
+    return started;
+  }
+
+  // A batch's session starts only once its reservation is written: a daemon restarted after it
+  // started finds it spent. When the file could not be written, the reservation is released, the
+  // batch waits, and reservations are tried again a while later. One dropped meanwhile, as when
+  // the daemon stopped, has its reservation released.
+  private persisted(batch: Batch, reservation: Reservation, problem: string | null): void {
+    this.persisting.delete(batch);
+    const index = this.queue.indexOf(batch);
+    if (problem !== null || index === -1 || this.stopping) {
+      reservation.release();
+      if (problem !== null) this.persistRetryAt = this.monotonic() + PERSIST_RETRY_MS;
+      else this.pump();
+      this.checkIdle();
+      return;
+    }
+    if (this.startAt(index, reservation)) this.pump();
   }
 
   // Starts a session of the batch; false when it could not be started, a fault of the daemon.

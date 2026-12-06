@@ -1,6 +1,8 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
   chmodSync,
+  existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -12,11 +14,18 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { keptBudget, readBudgetFile, writeBudgetFile } from '../../src/daemon/budget-file.ts';
+import {
+  type KeptBudget,
+  type KeptBudgetDeps,
+  keptBudget,
+  readBudgetFile,
+  writeBudgetFile,
+} from '../../src/daemon/budget-file.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'nullrivet-daemon-budget-'));
+const opened: KeptBudget[] = [];
 afterAll(() => {
-  chmodSync(root, 0o700);
+  for (const kept of opened) kept.close();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -45,21 +54,38 @@ const clocks = (wall: number) => {
   };
 };
 
+// A daemon's budget, whose lock a later one of the test takes once it is closed.
+const keep = async (
+  path: string,
+  reading: { monotonic: () => number; wall: () => number },
+  extra: Partial<KeptBudgetDeps> = {},
+): Promise<KeptBudget & { told: string[] }> => {
+  const told: string[] = [];
+  const kept = await keptBudget(LIMITS, path, {
+    tell: (problem) => told.push(problem),
+    ...reading,
+    ...extra,
+  });
+  opened.push(kept);
+  return { ...kept, told };
+};
+
 const START = Date.parse('2026-12-06T10:00:00Z');
 
 describe('keptBudget', () => {
-  test('keeps what the hour spent across a restart', () => {
+  test('keeps what the hour spent across a restart', async () => {
     const path = fileIn();
-    const told: string[] = [];
     const first = clocks(START);
-    const before = keptBudget(LIMITS, path, (problem) => told.push(problem), first.reading);
-    before.budget.reserve(300)?.(200);
+    const before = await keep(path, first.reading);
+    before.budget.reserve(300)?.settle(200);
     first.advance(60_000);
-    before.budget.reserve(300)?.(100);
+    before.budget.reserve(300)?.settle(100);
+    expect(await before.persist()).toBeNull();
+    before.close();
     expect(statSync(path).mode & 0o777).toBe(0o600);
     // A new daemon, ten minutes later, with a monotonic clock of its own.
     const second = clocks(first.clock.wall + 600_000);
-    const after = keptBudget(LIMITS, path, (problem) => told.push(problem), second.reading);
+    const after = await keep(path, second.reading);
     expect(after.budget.usage()).toEqual({ sessions: 2, tokens: 300 });
     expect(after.budget.reserve(1)).toBeNull();
     // The first session leaves the hour an hour after it started, by the wall clock it was saved
@@ -67,112 +93,204 @@ describe('keptBudget', () => {
     second.advance(HOUR_MS - 600_000 - 60_000 + 1);
     expect(after.budget.usage()).toEqual({ sessions: 1, tokens: 100 });
     expect(after.budget.reserve(1)).not.toBeNull();
-    expect(told).toEqual([]);
+    expect([...before.told, ...after.told]).toEqual([]);
     expect(after.unsaved()).toBeNull();
   });
 
-  test('counts a session that ran when the daemon ended at its reservation, from the restart', () => {
+  test('counts a session that ran when the daemon ended at its reservation, from the restart', async () => {
     const path = fileIn();
-    const first = clocks(START);
-    keptBudget(LIMITS, path, () => {}, first.reading).budget.reserve(700);
+    const before = await keep(path, clocks(START).reading);
+    before.budget.reserve(700);
+    await before.persist();
+    before.close();
     // The daemon ends without the session's end; two hours later it starts again.
     const second = clocks(START + 2 * HOUR_MS);
-    const after = keptBudget(LIMITS, path, () => {}, second.reading);
+    const after = await keep(path, second.reading);
     expect(after.budget.usage()).toEqual({ sessions: 0, tokens: 700 });
     expect(after.budget.reserve(400)).toBeNull();
     second.advance(HOUR_MS + 1);
     expect(after.budget.usage()).toEqual({ sessions: 0, tokens: 0 });
   });
 
-  test('counts an entry dated ahead of now, written before the date was set back, for an hour from now', () => {
+  test('counts an entry dated ahead of now, written before the date was set back, for an hour from now', async () => {
     const path = fileIn();
-    keptBudget(LIMITS, path, () => {}, clocks(START + 24 * HOUR_MS).reading).budget.reserve(500)?.(
-      500,
-    );
+    const before = await keep(path, clocks(START + 24 * HOUR_MS).reading);
+    before.budget.reserve(500)?.settle(500);
+    await before.persist();
+    before.close();
     const later = clocks(START);
-    const after = keptBudget(LIMITS, path, () => {}, later.reading);
+    const after = await keep(path, later.reading);
     expect(after.budget.usage()).toEqual({ sessions: 1, tokens: 500 });
     later.advance(HOUR_MS + 1);
     expect(after.budget.usage()).toEqual({ sessions: 0, tokens: 0 });
   });
 
-  test('begins with an empty budget when there is no file yet', () => {
-    const path = fileIn();
-    const kept = keptBudget(LIMITS, path, () => {}, clocks(START).reading);
+  test('begins with an empty budget when there is no file yet', async () => {
+    const kept = await keep(fileIn(), clocks(START).reading);
     expect(kept.budget.usage()).toEqual({ sessions: 0, tokens: 0 });
   });
 
-  test('takes the hour to come as spent when the file cannot be read, says so, and writes it again', () => {
+  test('refuses a budget file another daemon keeps', async () => {
+    const path = fileIn();
+    await keep(path, clocks(START).reading);
+    await expect(keep(path, clocks(START).reading)).rejects.toThrow(
+      `another daemon keeps its hourly budget in ${path}`,
+    );
+  });
+
+  test('moves aside a file it cannot read, and takes the budget as spent until an hour after it changed', async () => {
     const path = fileIn();
     writeFileSync(path, '{"v":1,"entries":[{"startedAt":', { mode: 0o600 });
-    const told: string[] = [];
-    const first = clocks(START);
-    const kept = keptBudget(LIMITS, path, (problem) => told.push(problem), first.reading);
-    expect(told).toEqual([
-      `the budget file ${path} is not JSON; the hourly budget is taken as spent for the hour to come`,
+    const changedAt = statSync(path).ctimeMs;
+    const now = clocks(Date.now());
+    const kept = await keep(path, now.reading);
+    const aside = `${path}.invalid-${now.clock.wall}`;
+    expect(kept.told).toEqual([
+      `the budget file ${path} is not JSON; it was moved to ${aside}, and the hourly budget is taken as spent until an hour after it last changed, ${new Date(changedAt + HOUR_MS).toISOString()}`,
     ]);
+    // Kept, never written over.
+    expect(readFileSync(aside, 'utf8')).toBe('{"v":1,"entries":[{"startedAt":');
     expect(kept.budget.reserve(1)).toBeNull();
-    // Written again: a restart within the hour finds it spent too.
-    const again = keptBudget(LIMITS, path, (problem) => told.push(problem), clocks(START).reading);
-    expect(told).toHaveLength(1);
-    expect(again.budget.reserve(1)).toBeNull();
-    first.advance(HOUR_MS + 1);
+    // Written spent: a restart within the hour finds it so.
+    expect(await kept.persist()).toBeNull();
+    expect(await readBudgetFile(path)).toMatchObject({ entries: [{ tokens: 1_000 }] });
+    now.advance(HOUR_MS + 1);
     expect(kept.budget.reserve(1)).not.toBeNull();
   });
 
-  test('tells a change it cannot write once, goes on in memory, and writes again when it can', () => {
+  test('takes nothing as spent for a file that changed more than an hour ago', async () => {
     const path = fileIn();
-    const directory = join(path, '..');
-    const told: string[] = [];
-    const kept = keptBudget(LIMITS, path, (problem) => told.push(problem), clocks(START).reading);
-    chmodSync(directory, 0o500);
-    try {
-      const settle = kept.budget.reserve(100);
-      settle?.(50);
-      expect(told).toHaveLength(1);
-      expect(told[0]).toStartWith(`the budget file ${path} cannot be written: `);
-      expect(kept.unsaved()).toStartWith(`the budget file ${path} cannot be written: `);
-      expect(kept.budget.usage()).toEqual({ sessions: 1, tokens: 50 });
-    } finally {
-      chmodSync(directory, 0o700);
+    writeFileSync(path, 'not a budget', { mode: 0o600 });
+    const kept = await keep(path, clocks(Date.now() + 2 * HOUR_MS).reading);
+    expect(kept.told).toHaveLength(1);
+    expect(kept.budget.reserve(1)).not.toBeNull();
+  });
+
+  test('moves aside, without refusing to start, a file the daemon could not have written', async () => {
+    const cases: [string, (path: string) => void][] = [
+      [
+        'can be read or written by its group or by others',
+        (path) => {
+          writeFileSync(path, '{"v":1,"entries":[]}', { mode: 0o644 });
+          chmodSync(path, 0o644);
+        },
+      ],
+      [
+        'has more than one link',
+        (path) => {
+          writeFileSync(path, '{"v":1,"entries":[]}', { mode: 0o600 });
+          linkSync(path, `${path}.backup`);
+        },
+      ],
+      ['is not a regular file', (path) => Bun.spawnSync(['mkfifo', path])],
+      ['cannot be read: ', (path) => symlinkSync('/etc/hostname', path)],
+    ];
+    for (const [why, make] of cases) {
+      const path = fileIn();
+      make(path);
+      const kept = await keep(path, clocks(Date.now()).reading);
+      expect(kept.told[0]).toStartWith(`the budget file ${path} ${why}`);
+      expect(existsSync(path)).toBe(false);
     }
+  });
+
+  test('refuses to start when a file it cannot read cannot be moved aside', async () => {
+    const path = fileIn();
+    (await keep(path, clocks(START).reading)).close();
+    writeFileSync(path, 'not a budget', { mode: 0o600 });
+    chmodSync(join(path, '..'), 0o500);
+    try {
+      await expect(keep(path, clocks(START).reading)).rejects.toThrow(
+        `the budget file ${path} is not JSON, and cannot be moved aside`,
+      );
+    } finally {
+      chmodSync(join(path, '..'), 0o700);
+    }
+    expect(readFileSync(path, 'utf8')).toBe('not a budget');
+  });
+
+  test('tells a write that failed once, until one succeeds', async () => {
+    const path = fileIn();
+    let failing = true;
+    const kept = await keep(path, clocks(START).reading, {
+      write: async (at, entries) => {
+        if (failing) throw new Error('ENOSPC: no space left on device');
+        await writeBudgetFile(at, entries);
+      },
+    });
     kept.budget.reserve(100);
+    expect(await kept.persist()).toBe(
+      `the budget file ${path} cannot be written: ENOSPC: no space left on device`,
+    );
+    expect(await kept.persist()).not.toBeNull();
+    expect(kept.told).toHaveLength(1);
+    expect(kept.unsaved()).not.toBeNull();
+    failing = false;
+    expect(await kept.persist()).toBeNull();
     expect(kept.unsaved()).toBeNull();
-    expect(readBudgetFile(path)).toMatchObject({ entries: [{ tokens: 50 }, { tokens: 100 }] });
-    // No file of a failed write is left beside it.
-    expect(readdirSync(directory)).toEqual(['budget.json']);
+    expect(await readBudgetFile(path)).toMatchObject({ entries: [{ tokens: 100 }] });
+  });
+
+  test('starts no other write while one past its time runs, then writes the budget as it is', async () => {
+    const path = fileIn();
+    const written: number[] = [];
+    let release: () => void = () => {};
+    let held = true;
+    const kept = await keep(path, clocks(START).reading, {
+      writeMs: 50,
+      write: async (at, entries) => {
+        written.push(entries.length);
+        if (held) {
+          held = false;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        await writeBudgetFile(at, entries);
+      },
+    });
+    kept.budget.reserve(100);
+    expect(await kept.persist()).toBe(
+      `the budget file ${path} was not written within 0.05 seconds`,
+    );
+    // While it runs, a write is told as failed at once, and none starts.
+    kept.budget.reserve(200);
+    expect(await kept.persist()).not.toBeNull();
+    expect(written).toEqual([1]);
+    release();
+    const deadline = Date.now() + 5_000;
+    while (kept.unsaved() !== null && Date.now() < deadline) await Bun.sleep(10);
+    expect(written).toEqual([1, 2]);
+    expect(await readBudgetFile(path)).toMatchObject({
+      entries: [{ tokens: 100 }, { tokens: 200 }],
+    });
   });
 });
 
 describe('readBudgetFile', () => {
-  test('reads what writeBudgetFile wrote', () => {
+  test('reads what writeBudgetFile wrote, and leaves nothing beside it', async () => {
     const path = fileIn();
     const entries = [
       { startedAt: START, spentAt: START + 1_000, tokens: 10, mcpCalls: 2 },
       { startedAt: START + 2_000, spentAt: null, tokens: 20, mcpCalls: 0 },
     ];
-    writeBudgetFile(path, entries);
-    expect(readBudgetFile(path)).toEqual({ entries });
+    await writeBudgetFile(path, entries);
+    expect(await readBudgetFile(path)).toEqual({ entries });
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ v: 1, entries });
+    expect(readdirSync(join(path, '..'))).toEqual(['budget.json']);
   });
 
-  test('refuses a file that is not one the daemon writes', () => {
+  test('tells a file that is not a budget file by why', async () => {
     const path = fileIn();
-    writeFileSync(path, '{"v":1,"entries":[]}', { mode: 0o644 });
-    expect(readBudgetFile(path)).toEqual({
-      error: 'can be read or written by its group or by others',
+    writeFileSync(path, '{"v":2,"entries":[]}', { mode: 0o600 });
+    expect(await readBudgetFile(path)).toMatchObject({
+      error: 'is not a budget file of version 1',
     });
-    const link = `${path}.link`;
-    chmodSync(path, 0o600);
-    symlinkSync(path, link);
-    expect(readBudgetFile(link)).toMatchObject({ error: expect.stringContaining('ELOOP') });
-    writeFileSync(path, '{"v":2,"entries":[]}');
-    expect(readBudgetFile(path)).toEqual({ error: 'is not a budget file of version 1' });
     writeFileSync(
       path,
       '{"v":1,"entries":[{"startedAt":1,"spentAt":null,"tokens":-5,"mcpCalls":0}]}',
     );
-    expect(readBudgetFile(path)).toEqual({
+    expect(await readBudgetFile(path)).toMatchObject({
       error: 'has an entry, entries[0], that is not one of a budget',
     });
   });

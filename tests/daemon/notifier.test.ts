@@ -535,6 +535,37 @@ describe('Notifier', () => {
     expect(notifier.stats().channels.siem).toMatchObject({ sent: 1, failed: 1 });
   });
 
+  test('holds the whole channel for the time a server asked it to wait, graver notifications included', async () => {
+    const at: number[] = [];
+    const channel = receiver((index) => {
+      at.push(performance.now());
+      return titleOf(channel.received[index]) === 'medium'
+        ? new Response('', { status: 429, headers: { 'Retry-After': '1' } })
+        : new Response('ok');
+    });
+    const notifier = new Notifier({
+      config: {
+        rules: [rule()],
+        notifications: {
+          channels: [webhook(channel.url)],
+          routes: [{ events: ['finding'], channels: ['siem'] }],
+        },
+      },
+      write: () => {},
+      secrets: [],
+      timing: { attemptMs: 1_000, backoffMs: [60_000, 60_000, 60_000], maxRetryAfterMs: 60_000 },
+    });
+    notifier.observe(findingRecord('medium', 'c', 'medium'));
+    await until(() => channel.received.length === 1);
+    await Bun.sleep(100);
+    notifier.observe(findingRecord('critical', 'c', 'critical'));
+    await until(() => channel.received.length === 2, 3_000);
+    expect(channel.received.map(titleOf)).toEqual(['medium', 'critical']);
+    // The critical one went first, but not before the second the server asked for.
+    expect((at[1] as number) - (at[0] as number)).toBeGreaterThanOrEqual(900);
+    await notifier.drain(100);
+  });
+
   test('a channel that does not answer holds back neither another nor the end past its time', async () => {
     const stuck = receiver(() => new Promise<Response>(() => {}));
     const quick = receiver();

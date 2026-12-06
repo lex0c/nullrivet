@@ -180,6 +180,24 @@ describe.if(process.platform === 'linux')('--daemon records', () => {
     expect(types(`${records}.1`)).toEqual(['daemon.started']);
     expect(types(records)).toEqual(['daemon.stopping', 'stats']);
   }, 30_000);
+
+  test('refuses to start while another daemon keeps the same hourly budget', async () => {
+    const { config, home } = setUp(
+      {},
+      { budget: { sessionsPerHour: 10, tokensPerHour: 1_000_000, file: './budget.json' } },
+    );
+    const first = startDaemon([config], home);
+    const deadline = Date.now() + 20_000;
+    while (!existsSync(join(config, '..', 'budget.json.lock')) && Date.now() < deadline)
+      await Bun.sleep(50);
+    await Bun.sleep(200);
+    const second = await startDaemon([config], home, events([{ source: 'other', data: 1 }]))
+      .finished;
+    expect(second.stderr).toContain('another daemon keeps its hourly budget in');
+    expect(second.code).toBe(1);
+    first.child.kill('SIGTERM');
+    expect((await first.finished).code).toBe(0);
+  }, 30_000);
 });
 
 describe.if(sandboxTestsRun)('--daemon with a monitor rule', () => {

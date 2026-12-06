@@ -126,6 +126,10 @@ class ChannelSender {
   // Set while the notification under way waits for its next attempt: told the severity of each
   // notification that comes to wait.
   private arrived: ((rank: number) => void) | null = null;
+  // Until when, by the monotonic clock, the server asked the channel to wait: no notification is
+  // tried before it, graver ones included, since such a request holds for the client, not for the
+  // notification it answered.
+  private heldUntil = Number.NEGATIVE_INFINITY;
   private readonly stopped = new AbortController();
   private readonly idleWaiters: (() => void)[] = [];
 
@@ -356,7 +360,7 @@ class ChannelSender {
   // to a graver notification that came to wait, which would otherwise wait for all of them, a
   // minute or more on a channel that does not answer, and takes it back with the attempts it made
   // and its whole wait still to come. An attempt under way is never cut short for it: the server
-  // may have acted on its request.
+  // may have acted on its request. The graver one still waits for the time the server asked for.
   private async deliver(item: Queued): Promise<void> {
     const { notification } = item;
     const { timing } = this.deps;
@@ -369,6 +373,15 @@ class ChannelSender {
         }
         if (waited === 'stopped') break;
         item.wait = null;
+      }
+      const held = this.heldUntil - performance.now();
+      if (held > 0) {
+        const waited = await this.pause(item, held);
+        if (waited === 'graver') {
+          this.queue.unshift(item);
+          return;
+        }
+        if (waited === 'stopped') break;
       }
       item.attempts += 1;
       const attempt = await sendNotification(
@@ -390,6 +403,9 @@ class ChannelSender {
         break;
       }
       item.error = attempt.error;
+      if (attempt.retryAfterMs !== undefined) {
+        this.heldUntil = performance.now() + Math.min(attempt.retryAfterMs, timing.maxRetryAfterMs);
+      }
       if (!attempt.retry || item.attempts > timing.backoffMs.length) break;
       item.wait = Math.min(
         attempt.retryAfterMs ?? (timing.backoffMs[item.attempts - 1] as number),

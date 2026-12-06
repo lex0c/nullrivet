@@ -26,6 +26,14 @@ export interface BudgetLimits {
   mcpCallsPerHour?: number;
 }
 
+// A session's place in the budget: settled at what it spent once it ends, or released, as if it
+// had never been reserved, when its session does not start.
+export interface Reservation {
+  // Calls not given stay at their reservation.
+  settle(spent: number, spentCalls?: number): void;
+  release(): void;
+}
+
 export interface BudgetUsage {
   sessions: number;
   tokens: number;
@@ -39,7 +47,7 @@ export class HourlyBudget {
   constructor(
     private readonly limits: BudgetLimits,
     private readonly now: () => number = () => performance.now(),
-    // Told of each reservation and each settling, to keep the budget.
+    // Told of each reservation, settling and release, to keep the budget.
     private readonly changed: () => void = () => {},
   ) {}
 
@@ -63,9 +71,8 @@ export class HourlyBudget {
     return { sessions, tokens, mcpCalls };
   }
 
-  // Reserves a session of `tokens` and `mcpCalls` when the hour holds it; returns how to settle it,
-  // with what it spent, or null. Calls not given at the settling stay at their reservation.
-  reserve(tokens: number, mcpCalls = 0): ((spent: number, spentCalls?: number) => void) | null {
+  // Reserves a session of `tokens` and `mcpCalls` when the hour holds it, or returns null.
+  reserve(tokens: number, mcpCalls = 0): Reservation | null {
     const used = this.counted();
     if (used.sessions + 1 > this.limits.sessionsPerHour) return null;
     if (used.tokens + tokens > this.limits.tokensPerHour) return null;
@@ -74,11 +81,17 @@ export class HourlyBudget {
     const entry: Entry = { startedAt: this.now(), spentAt: null, tokens, mcpCalls };
     this.entries.push(entry);
     this.changed();
-    return (spent, spentCalls) => {
-      entry.tokens = spent;
-      if (spentCalls !== undefined) entry.mcpCalls = spentCalls;
-      entry.spentAt = this.now();
-      this.changed();
+    return {
+      settle: (spent, spentCalls) => {
+        entry.tokens = spent;
+        if (spentCalls !== undefined) entry.mcpCalls = spentCalls;
+        entry.spentAt = this.now();
+        this.changed();
+      },
+      release: () => {
+        this.entries = this.entries.filter((kept) => kept !== entry);
+        this.changed();
+      },
     };
   }
 
@@ -139,13 +152,14 @@ export class HourlyBudget {
     }
   }
 
-  // Takes the hour to come as spent whole, when what was spent cannot be known: no session starts
-  // until it has passed, since every session reserves at least one token.
-  exhaust(): void {
-    const now = this.now();
+  // Takes the hour after `wallAt`, by the wall clock reading `wallNow` now, as spent whole, when
+  // what was spent in it cannot be known: no session starts until it has passed, since every
+  // session reserves at least one token. A time ahead of now is taken as now.
+  exhaust(wallAt: number, wallNow: number): void {
+    const at = this.now() - Math.max(0, wallNow - wallAt);
     this.entries.push({
-      startedAt: now,
-      spentAt: now,
+      startedAt: at,
+      spentAt: at,
       tokens: this.limits.tokensPerHour,
       mcpCalls: this.limits.mcpCallsPerHour ?? 0,
     });

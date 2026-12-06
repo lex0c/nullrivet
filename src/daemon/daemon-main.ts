@@ -4,7 +4,7 @@ import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
-import { keptBudget } from './budget-file.ts';
+import { type KeptBudget, keptBudget } from './budget-file.ts';
 import { Canaries } from './canary.ts';
 import {
   type DaemonConfig,
@@ -192,12 +192,18 @@ const run = async (args: readonly string[]): Promise<number> => {
     notifier?.observe(written, batch);
   };
 
-  const kept =
-    config.budget.file === undefined
-      ? null
-      : keptBudget(config.budget, config.budget.file, (problem) =>
-          process.stderr.write(`error: ${problem}\n`),
-        );
+  let kept: KeptBudget | null = null;
+  if (config.budget.file !== undefined) {
+    try {
+      kept = await keptBudget(config.budget, config.budget.file, {
+        tell: (problem) => process.stderr.write(`error: ${problem}\n`),
+      });
+    } catch (error) {
+      process.stderr.write(`error: ${errorMessage(error)}\n`);
+      output.close();
+      return EXIT.failure;
+    }
+  }
   let socket: EventSocket | null = null;
   // The inputs that closed while the daemon ran: the events they brought reach it no more.
   const closedInputs: string[] = [];
@@ -230,7 +236,7 @@ const run = async (args: readonly string[]): Promise<number> => {
   const stalled = new StalledChecks();
   const supervisor = new Supervisor({
     config,
-    ...(kept === null ? {} : { budget: kept.budget }),
+    ...(kept === null ? {} : { budget: kept.budget, persist: kept.persist }),
     start: (batch) =>
       startSession(batch, {
         command: nullrivetCommand,
@@ -381,6 +387,7 @@ const run = async (args: readonly string[]): Promise<number> => {
   await Promise.all([notifier?.drain(NOTIFY_DRAIN_MS), canariesDrained]);
   output.write(supervisor.stats());
   output.close();
+  kept?.close();
   return outputFailed === null && socketFailed === null && drainedInTime && !faulted
     ? EXIT.drained
     : EXIT.failure;

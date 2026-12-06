@@ -1010,9 +1010,9 @@ const outsideSystem = async (path: string, at: string): Promise<void> => {
   }
 };
 
-// A records file, or a budget file, that exists already is checked as the daemon opens it, so
-// that --check refuses what a run would: a regular file of this user, unreadable by its group and
-// others, with one link. The daemon checks it again on the descriptor it opens.
+// A records file that exists already is checked as the daemon opens it, so that --check refuses
+// what a run would: a regular file of this user, unreadable by its group and others, with one
+// link. The daemon checks it again on the descriptor it opens.
 const existingFile = (path: string, at: string): void => {
   let info: ReturnType<typeof lstatSync>;
   try {
@@ -1185,17 +1185,34 @@ export const loadConfig = async (
     if (config.budget.file !== undefined) {
       await outsideSystem(config.budget.file, 'budget.file');
       budgetDirectory(config.budget.file);
-      existingFile(config.budget.file, 'budget.file');
-      // The daemon replaces the budget file whole.
-      const real = await realOrPlanned(config.budget.file);
+      // The daemon replaces the budget file whole, and moves aside one it cannot read: neither it
+      // nor its lock may be a file of the configuration.
       const others: [string, string | undefined][] = [
         ['the configuration', config.path],
         ['the records file', config.output],
         ['the socket', config.socket],
+        ["the socket's lock", config.socket === undefined ? undefined : `${config.socket}.lock`],
+        ...rules.map((rule, index): [string, string | undefined] => [
+          `the engagement file of rules[${index}]`,
+          rule.engagement?.path,
+        ]),
+        ...rules.map((rule, index): [string, string | undefined] => [
+          `the MCP file of rules[${index}]`,
+          rule.mcp?.path,
+        ]),
       ];
-      for (const [what, other] of others) {
-        if (real !== null && other !== undefined && real === (await realOrPlanned(other)))
-          fail('budget.file', `is ${what}`);
+      const lock = `${config.budget.file}.lock`;
+      const own: [string, string][] = [
+        ['', config.budget.file],
+        [`its lock ${lock} `, lock],
+      ];
+      for (const [which, path] of own) {
+        const real = await realOrPlanned(path);
+        if (real === null) continue;
+        for (const [what, other] of others) {
+          if (other !== undefined && real === (await realOrPlanned(other)))
+            fail('budget.file', `${which}is ${what}`);
+        }
       }
     }
     if (config.socket !== undefined) {

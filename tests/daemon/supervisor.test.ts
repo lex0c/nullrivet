@@ -882,7 +882,7 @@ describe('HourlyBudget', () => {
     expect(budget.usage()).toEqual({ sessions: 1, tokens: 100, mcpCalls: 50 });
     // Fifty reserved leave ten: a rule that may make twenty waits.
     expect(budget.reserve(100, 20)).toBeNull();
-    first?.(80, 12);
+    first?.settle(80, 12);
     expect(budget.usage()).toEqual({ sessions: 1, tokens: 80, mcpCalls: 12 });
     expect(budget.reserve(100, 20)).not.toBeNull();
     // An hour after they were spent, they leave the budget.
@@ -901,7 +901,7 @@ describe('HourlyBudget', () => {
     const long = budget.reserve(1_000_000);
     // Two hours later the session ends, having spent its limit: those tokens are of this hour.
     now = 7_200_000;
-    long?.(1_000_000);
+    long?.settle(1_000_000);
     expect(budget.usage()).toEqual({ sessions: 0, tokens: 1_000_000 });
     expect(budget.reserve(1)).toBeNull();
     expect(budget.retryIn()).toBe(3_600_000);
@@ -917,7 +917,7 @@ describe('HourlyBudget', () => {
     expect(budget.reserve(600)).toBeNull();
     const second = budget.reserve(400);
     expect(budget.reserve(1)).toBeNull();
-    first?.(100);
+    first?.settle(100);
     expect(budget.usage()).toEqual({ sessions: 2, tokens: 500 });
     // Past the hour, the session settled at 0 leaves it; the running one stays, however old.
     now = 3_600_001;
@@ -925,9 +925,100 @@ describe('HourlyBudget', () => {
     expect(budget.retryIn()).toBeNull();
     // Settled now, its tokens count for an hour from now; it started too long ago to count as a
     // session of this hour.
-    second?.(50);
+    second?.settle(50);
     expect(budget.usage()).toEqual({ sessions: 0, tokens: 50 });
     expect(budget.retryIn()).toBe(3_600_000);
+  });
+
+  test('takes a released reservation back whole, and tells each change', () => {
+    let changes = 0;
+    const budget = new HourlyBudget(
+      { sessionsPerHour: 1, tokensPerHour: 1_000 },
+      () => 0,
+      () => {
+        changes += 1;
+      },
+    );
+    budget.reserve(600)?.release();
+    expect(budget.usage()).toEqual({ sessions: 0, tokens: 0 });
+    budget.reserve(1_000)?.settle(10);
+    expect(changes).toBe(4);
+  });
+});
+
+describe('Supervisor with its budget kept in a file', () => {
+  // A supervisor whose writes of the budget the test answers.
+  const kept = (cfg: DaemonConfig) => {
+    let clock = 0;
+    const answers: ((problem: string | null) => void)[] = [];
+    const started: Batch[] = [];
+    const budget = new HourlyBudget(cfg.budget, () => clock);
+    const supervisor = new Supervisor({
+      config: cfg,
+      now: () => clock,
+      monotonic: () => clock,
+      fault: unexpected,
+      write: () => {},
+      budget,
+      persist: () => new Promise((resolve) => answers.push(resolve)),
+      start: (batch) => {
+        started.push(batch);
+        return {
+          id: `s${started.length}`,
+          batch,
+          overdueAt: Number.POSITIVE_INFINITY,
+          cancel: () => {},
+          kill: () => {},
+          record: new Promise<SessionRecord>(() => {}),
+        };
+      },
+    });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    return { supervisor, budget, answers, started, settle, advance: (ms: number) => (clock += ms) };
+  };
+
+  test('starts a session only once its reservation is written, and holds its place meanwhile', async () => {
+    const k = kept(config([rule()], { concurrency: 1 }));
+    k.supervisor.event(line({ data: 1 }));
+    k.supervisor.event(line({ data: 2 }));
+    expect(k.started).toHaveLength(0);
+    // The second batch waits for the place the first holds while its reservation is written.
+    expect(k.answers).toHaveLength(1);
+    expect(k.budget.usage()).toEqual({ sessions: 1, tokens: 10_000 });
+    k.answers[0]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(1);
+    expect(k.answers).toHaveLength(1);
+  });
+
+  test('releases the reservation when the budget file cannot be written, and tries again later', async () => {
+    const k = kept(config([rule()]));
+    k.supervisor.event(line({ severity: 'critical' }));
+    k.answers[0]?.('the budget file /b.json cannot be written: ENOSPC');
+    await k.settle();
+    expect(k.started).toHaveLength(0);
+    expect(k.budget.usage()).toEqual({ sessions: 0, tokens: 0 });
+    expect(k.supervisor.health()).toMatchObject({ queued: 1 });
+    k.advance(1_000);
+    k.supervisor.tick();
+    expect(k.answers).toHaveLength(1);
+    k.advance(5_000);
+    k.supervisor.tick();
+    expect(k.answers).toHaveLength(2);
+    k.answers[1]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(1);
+  });
+
+  test('releases the reservation of a batch dropped while it was written, as when the daemon stops', async () => {
+    const k = kept(config([rule()]));
+    k.supervisor.event(line({ severity: 'high' }));
+    await k.supervisor.stop();
+    k.answers[0]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(0);
+    expect(k.budget.usage()).toEqual({ sessions: 0, tokens: 0 });
+    expect(k.supervisor.pendingDropped()).toMatchObject({ stopped: 1, severity: 'high' });
   });
 });
 

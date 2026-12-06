@@ -76,7 +76,7 @@ heartbeat's check, and says for each whether it was delivered.
 | Code | Meaning |
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
-| `1` | The socket could not be opened, failed, or could not be removed at the end, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, a second signal ended them at once, or an internal error of the daemon stopped it. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
+| `1` | The socket could not be opened, failed, or could not be removed at the end, another daemon holds the budget file's lock, a budget file the daemon could not have written could not be moved aside, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, a second signal ended them at once, or an internal error of the daemon stopped it. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
 | `2` | Invalid usage or configuration, a system other than Linux, or no input: stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule. |
 
 The daemon runs on Linux only, where its tasks' sandboxes do, and refuses to start elsewhere. It
@@ -201,7 +201,7 @@ the file's directory.
 | `queue` | Batches waiting to start, 1 to 10,000; default 256. Each rule holds at most its share, `queue` divided by the number of rules, at least 1. |
 | `budget.sessionsPerHour`, `budget.tokensPerHour` | Required. |
 | `budget.mcpCallsPerHour` | Optional, 1 to 1,000,000: the MCP calls the sessions of the last hour may make, all rules together. At least each rule's `mcp.maxCalls`, or its sessions could never start. |
-| `budget.file` | Optional: the file the hourly budget is kept in across restarts, created with mode 0600; see [the hourly budget](#from-events-to-sessions). Its directory must exist and be the user's, writable by no one else. A file already there must be a regular file of the user that its group and others cannot read, with one link. No rule's sandbox may show it, and it may not be the configuration, the records file or the socket. |
+| `budget.file` | Optional: the file the hourly budget is kept in across restarts, created with mode 0600, beside its lock `<file>.lock`; see [the hourly budget](#from-events-to-sessions). Its directory must exist and be the user's, writable by no one else. No rule's sandbox may show it, and neither it nor its lock may be the configuration, the records file, the socket or its lock, or a rule's engagement or MCP file. A file already there that the daemon could not have written is moved aside when it starts. |
 | `output` | A file the records are appended to, besides stdout. |
 | `socket` | A Unix socket events are read on, besides stdin; see [Input](#input). At most 107 bytes, in a directory of at most 94: the socket is made at a longer name of its directory first. |
 | `rules` | 1 to 100. |
@@ -399,16 +399,26 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   a `budget.exceeded` record says so once, the session waits, and the ones behind it wait with it.
   The hour is measured by the monotonic clock, which a change of the date does not move.
 - **The budget across restarts.** With `budget.file`, the budget is written to that file whole at
-  each reservation and each settling, and read when the daemon starts: a restart does not begin it
-  again. The file's times are of the wall clock, the only one a restart keeps; an entry dated ahead
-  of now, written before the date was set back, counts for an hour from the start. A session that
-  ran when the daemon ended counts its whole reservation, for an hour from the start. A file the
-  daemon cannot read, as one cut short or changed by hand, leaves what the hour spent unknown: the
-  hour to come is taken as spent, so no session starts within it, stderr says why, and the file is
-  written again. A change the daemon cannot write is told on stderr, once until one is written, and
-  withholds the heartbeat; the budget goes on in memory, which only a restart would lose. One
-  daemon uses a budget file at a time: two would write over each other's entries. Without
-  `budget.file`, the budget lives in memory, and each start begins it again.
+  each reservation, settling and release, and read when the daemon starts: a restart does not
+  begin it again. A session starts only once its reservation is written, so a daemon restarted
+  after it started finds it spent. Each write goes to a new file beside it, synced, renamed over
+  it, and the directory is synced; one write runs at a time, given 10 seconds. The file's times
+  are of the wall clock, the only one a restart keeps; an entry dated ahead of now, written before
+  the date was set back, counts for an hour from the start. A session that ran when the daemon
+  ended counts its whole reservation, for an hour from the start.
+  - *A file the daemon could not have written*, as one cut short or changed by hand, or one its
+    group or others can read, is moved aside to `<file>.invalid-<ms>`, never written over, and
+    stderr says why. What the hour before it last changed spent is unknown: the budget is taken as
+    spent until an hour after that change, and written so. When it cannot be moved aside, the
+    daemon exits with 1.
+  - *A write that fails, or does not end in 10 seconds*, is told on stderr, once until one
+    succeeds, and withholds the heartbeat. The session it was for does not start: its reservation
+    is released, and the batch waits, its place kept, for another try 5 seconds later. While a
+    write past its time still runs, no other starts.
+  - *One daemon at a time.* The daemon holds a lock on `<file>.lock` while it runs; another started
+    with the same file exits with 1, since two would write over each other's entries.
+
+  Without `budget.file`, the budget lives in memory, and each start begins it again.
 - **Engagement windows.** A batch of an offensive rule waits until its window opens, without holding
   back the batches of other rules. Once the window has ended, no session of the rule starts, a
   `scope.expired` record says so within a second, and the rule's waiting batches and later events
@@ -532,7 +542,9 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
 - **Attempts.** Each attempt waits 10 seconds for its answer. An answer of 408, 429 or 5xx, or none,
   is tried again after 1, 4 and 16 seconds, or after the time the server asks for (`Retry-After`,
   Telegram's `retry_after`), up to 60 seconds, four attempts in all; any other answer is final, a
-  redirect among them, which is not followed. A notification given up is told as
+  redirect among them, which is not followed. The time a server asks for holds for the whole
+  channel: no notification is sent to it before then, graver ones included, since a server that
+  limits its client limits every request of it. A notification given up is told as
   `notification.failed`, with the last error.
 - **Requests.** Every request is an HTTP POST to an `https://` URL, or an `http://` one of this
   host. The proxy variables of the environment apply, to this host's addresses too: an `http://`
