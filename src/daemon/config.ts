@@ -141,7 +141,13 @@ export interface DaemonConfig {
   concurrency: number;
   // Sessions waiting to start.
   queue: number;
-  budget: { sessionsPerHour: number; tokensPerHour: number; mcpCallsPerHour?: number };
+  budget: {
+    sessionsPerHour: number;
+    tokensPerHour: number;
+    mcpCallsPerHour?: number;
+    // Where the budget is kept across restarts; without it, each start begins it again.
+    file?: string;
+  };
   // Where each session's record is appended, besides stdout.
   output?: string;
   // The Unix socket events are read on, besides stdin.
@@ -304,12 +310,13 @@ export const engagementChanged = async (rule: DaemonRule): Promise<string | null
 // rule's working directory but the project around it, as the sandbox finds it: the nearest
 // ancestor with a .git entry, or the directory itself. That directory must have no mount point
 // below it, since Bubblewrap binds a directory with the mounts below it and their source can be any
-// path of the host, and it must not hold the configuration, the records or an evidence directory.
+// path of the host, and it must not hold the configuration, the records, the budget file or an
+// evidence directory.
 // Checked when the configuration is read and again before each session, since a .git created
 // later in an ancestor moves the directory up.
 export const exposureProblem = async (
   rule: DaemonRule,
-  config: Pick<DaemonConfig, 'path' | 'output' | 'socket' | 'rules'>,
+  config: Pick<DaemonConfig, 'path' | 'output' | 'socket' | 'rules' | 'budget'>,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<string | null> => {
   const project = await sandboxProject(rule.cwd, env);
@@ -324,6 +331,8 @@ export const exposureProblem = async (
   const kept: [string, string | undefined][] = [
     ['the configuration', config.path],
     ['the records file', config.output],
+    // A task that could write it could begin the budget again.
+    ['the budget file', config.budget.file],
     // A task that could reach the socket could give the daemon events.
     ["the socket's directory", config.socket === undefined ? undefined : dirname(config.socket)],
     ...config.rules.map((other): [string, string | undefined] => [
@@ -1001,10 +1010,10 @@ const outsideSystem = async (path: string, at: string): Promise<void> => {
   }
 };
 
-// A records file that exists already is checked as the daemon opens it, so that --check refuses
-// what a run would: a regular file of this user, unreadable by its group and others, with one
-// link. The daemon checks it again on the descriptor it opens.
-const existingOutput = (path: string): void => {
+// A records file, or a budget file, that exists already is checked as the daemon opens it, so
+// that --check refuses what a run would: a regular file of this user, unreadable by its group and
+// others, with one link. The daemon checks it again on the descriptor it opens.
+const existingFile = (path: string, at: string): void => {
   let info: ReturnType<typeof lstatSync>;
   try {
     info = lstatSync(path);
@@ -1020,7 +1029,28 @@ const existingOutput = (path: string): void => {
         : info.nlink !== 1
           ? 'has more than one link'
           : null;
-  if (refused !== null) fail('output', `${path} ${refused}`);
+  if (refused !== null) fail(at, `${path} ${refused}`);
+};
+
+// The directory of the budget file, where the daemon replaces it: one of this user that neither
+// its group nor others can write, who could otherwise put a budget of their own in its place.
+const budgetDirectory = (path: string): void => {
+  const directory = dirname(path);
+  let info: ReturnType<typeof statSync>;
+  try {
+    info = statSync(realpathSync(directory));
+  } catch (error) {
+    fail('budget.file', `its directory ${directory} cannot be resolved: ${errorMessage(error)}`);
+    return;
+  }
+  const refused = !info.isDirectory()
+    ? 'is not a directory'
+    : info.uid !== process.getuid?.()
+      ? 'belongs to another user'
+      : (info.mode & 0o022) !== 0
+        ? 'can be written by its group or by others'
+        : null;
+  if (refused !== null) fail('budget.file', `its directory ${directory} ${refused}`);
 };
 
 // Why the directory of the socket cannot hold it, or null; one that does not exist yet is made by
@@ -1081,6 +1111,7 @@ export const loadConfig = async (
       'sessionsPerHour',
       'tokensPerHour',
       'mcpCallsPerHour',
+      'file',
     ]);
     if (!Array.isArray(root.rules) || root.rules.length === 0 || root.rules.length > MAX_RULES) {
       fail('rules', `must list 1 to ${MAX_RULES} rules`);
@@ -1112,6 +1143,7 @@ export const loadConfig = async (
           Number.MAX_SAFE_INTEGER,
         ),
         ...(mcpCallsPerHour === undefined ? {} : { mcpCallsPerHour }),
+        ...(budget.file === undefined ? {} : { file: pathIn(base, budget.file, 'budget.file') }),
       },
       rules,
       ...(root.output === undefined ? {} : { output: pathIn(base, root.output, 'output') }),
@@ -1148,7 +1180,23 @@ export const loadConfig = async (
     await outsideSystem(config.path, 'the configuration');
     if (config.output !== undefined) {
       await outsideSystem(config.output, 'output');
-      existingOutput(config.output);
+      existingFile(config.output, 'output');
+    }
+    if (config.budget.file !== undefined) {
+      await outsideSystem(config.budget.file, 'budget.file');
+      budgetDirectory(config.budget.file);
+      existingFile(config.budget.file, 'budget.file');
+      // The daemon replaces the budget file whole.
+      const real = await realOrPlanned(config.budget.file);
+      const others: [string, string | undefined][] = [
+        ['the configuration', config.path],
+        ['the records file', config.output],
+        ['the socket', config.socket],
+      ];
+      for (const [what, other] of others) {
+        if (real !== null && other !== undefined && real === (await realOrPlanned(other)))
+          fail('budget.file', `is ${what}`);
+      }
     }
     if (config.socket !== undefined) {
       if (

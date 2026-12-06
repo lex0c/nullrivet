@@ -32,12 +32,14 @@ export interface HeartbeatStats {
 // given up gives no sign that it would deliver the next; a budget that holds sessions back leaves
 // events unread; a session that runs past every limit it holds keeps its place of the
 // concurrency, and the events behind it wait; a rule whose checks are held by its filesystem runs
-// no session until they end. `notifier` is null without channels.
+// no session until they end; a budget file that cannot be written would let a restart spend the
+// budget again. `notifier` is null without channels.
 export const heartbeatStatus = (
   version: string,
   supervisor: Pick<Supervisor, 'health'>,
   notifier: Pick<Notifier, 'failing' | 'stats'> | null,
   closedInputs: readonly string[],
+  budgetUnsaved: string | null = null,
 ): HeartbeatStatus => {
   const health = supervisor.health();
   const problems = [
@@ -60,6 +62,7 @@ export const heartbeatStatus = (
             ? 'the checks before a session of a rule did not end in time and still run'
             : `the checks before a session of ${health.stalledChecks} rules did not end in time and still run`,
         ]),
+    ...(budgetUnsaved === null ? [] : [budgetUnsaved]),
   ];
   return {
     problem: problems.length === 0 ? null : problems.join('; '),

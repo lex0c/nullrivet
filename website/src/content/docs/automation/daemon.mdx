@@ -96,7 +96,7 @@ the file's directory.
 ```json title="daemon.json"
 {
   "concurrency": 2,
-  "budget": { "sessionsPerHour": 30, "tokensPerHour": 2000000 },
+  "budget": { "sessionsPerHour": 30, "tokensPerHour": 2000000, "file": "./budget.json" },
   "output": "./records.jsonl",
   "socket": "/run/user/1000/nullrivet/daemon.sock",
   "rules": [
@@ -133,7 +133,7 @@ run on a schedule of its own, wrote in the project beforehand.
 |---|---|
 | `concurrency` | Sessions running at once, 1 to 16; 1 by default. |
 | `queue` | Batches waiting to start, 256 by default, shared among the rules. |
-| `budget` | Required: `sessionsPerHour` and `tokensPerHour`, and optionally `mcpCallsPerHour`. |
+| `budget` | Required: `sessionsPerHour` and `tokensPerHour`, and optionally `mcpCallsPerHour`, and `file`, where the budget is kept across restarts. |
 | `output` | A file the records are appended to, besides stdout. |
 | `socket` | A Unix socket events are read on, besides stdin. |
 | `rules[].id` | Required. A unique name: lower-case letters, digits and hyphens. |
@@ -193,8 +193,14 @@ The full list of fields and their ranges is in
 - **Hourly budget.** A session reserves its rule's `maxTokens` and one session against the last
   hour's budget, and its MCP calls with `mcpCallsPerHour`, and starts only when they fit; when it
   ends, the reservation is settled at what it spent, or kept whole when its usage could not be
-  fully counted. When the budget holds sessions back, a `budget.exceeded` record says so once. The budget
-  lives in memory, and a restart starts it again.
+  fully counted. When the budget holds sessions back, a `budget.exceeded` record says so once.
+  Changing the date does not move the hour.
+- **Budget across restarts.** With `budget.file`, the daemon keeps the budget in that file, so a
+  restart does not start it again. The file's directory must be yours and writable by no one else,
+  and no rule's sandbox may show it. If the file cannot be read, as after a change by hand, the
+  daemon takes the hour to come as spent and starts no session in it. If it cannot write the file,
+  it says so and withholds its heartbeat. Without `file`, the budget lives in memory, and a restart
+  starts it again.
 - **Periodic rules.** A rule with `every` runs its objective alone, the first time after its interval
   or an hour, whichever is shorter. A run due while the previous one still waits or runs is skipped
   and counted.
@@ -264,8 +270,8 @@ service, and the check alerts you when the beats stop.
 
 The daemon also withholds its beats when it cannot vouch for its work: an input it read closed, a
 channel's last notification failed, the hourly budget holds sessions back, a session runs past
-every limit it holds and keeps its place while events wait, or a rule's checks are held by a
-filesystem that stopped answering. The check alerts
+every limit it holds and keeps its place while events wait, a rule's checks are held by a
+filesystem that stopped answering, or the budget file cannot be written. The check alerts
 then too, and a `heartbeat.withheld` record says why. A closed input withholds them until the
 daemon restarts, a failed channel until it delivers again.
 
@@ -374,10 +380,12 @@ loginctl enable-linger "$USER"
   `~/.config/nullrivet/daemon.env`, which must exist, empty if nothing goes in it.
 - A unit's stdin is `/dev/null`, so the daemon reads its events on its socket and runs its periodic
   rules.
-- It is restarted after a failure, and starts at most three times an hour, since each start begins
-  the hourly budget again. A start you make counts too: a fourth within the hour fails, and reports
-  a failure, until `systemctl --user reset-failed nullrivet-daemon`. An invalid configuration is
-  not restarted.
+- It is restarted after a failure, 10 seconds later and then after longer and longer delays, up to
+  5 minutes, so a passing failure does not leave the host without its daemon. Set `budget.file` in
+  the configuration: without it, each restart starts the hourly budget again. Before systemd 254
+  the delays are ignored, and the daemon is restarted every 10 seconds, 20 times an hour at most;
+  past them a start fails, and reports a failure, until
+  `systemctl --user reset-failed nullrivet-daemon`. An invalid configuration is not restarted.
 - `systemctl --user stop nullrivet-daemon` drains the sessions. `loginctl enable-linger` keeps your
   service manager running when you are not logged in.
 - No program the daemon or its tasks start can gain privileges (`NoNewPrivileges=yes`). Restricting

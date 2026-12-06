@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createConnection } from 'node:net';
@@ -265,6 +266,38 @@ describe.if(sandboxTestsRun)('--daemon with a monitor rule', () => {
     expect(result).toContain('Read-only file system');
     expect(result).toContain('project notes');
     expect(readFileSync(join(base, 'project', 'notes.txt'), 'utf8')).toBe('project notes\n');
+  }, 60_000);
+
+  test('keeps its hourly budget across a restart in its budget file', async () => {
+    const { base, config, home } = setUp(
+      {},
+      { budget: { sessionsPerHour: 1, tokensPerHour: 1_000_000, file: './budget.json' } },
+    );
+    server.handle(() => ({ text: 'Nothing to record.' }));
+    const failures = events([
+      { source: 'sshd', data: 'Failed password for root' },
+      { source: 'sshd', data: 'Failed password for admin' },
+    ]);
+    const first = await startDaemon([config], home, failures).finished;
+    expect(first.code).toBe(0);
+    expect(first.records.filter((record) => record.type === 'session')).toHaveLength(1);
+    expect(statSync(join(base, 'budget.json')).mode & 0o777).toBe(0o600);
+    // Started again within the hour, the daemon holds the session the hour has no room for.
+    const { child, finished } = startDaemon([config], home);
+    const stdin = child.stdin as Bun.FileSink;
+    stdin.write(failures);
+    stdin.flush();
+    const deadline = Date.now() + 20_000;
+    const held = () =>
+      readFileSync(join(base, 'records.jsonl'), 'utf8').includes('budget.exceeded');
+    while (!held() && Date.now() < deadline) await Bun.sleep(50);
+    child.kill('SIGTERM');
+    const second = await finished;
+    expect(second.code).toBe(0);
+    expect(second.records.find((record) => record.type === 'budget.exceeded')).toMatchObject({
+      sessions: 1,
+    });
+    expect(second.records.filter((record) => record.type === 'session')).toHaveLength(0);
   }, 60_000);
 
   test('when stopped by a signal, cancels its sessions and drains', async () => {

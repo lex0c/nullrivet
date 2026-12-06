@@ -4,6 +4,7 @@ import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
+import { keptBudget } from './budget-file.ts';
 import { Canaries } from './canary.ts';
 import {
   type DaemonConfig,
@@ -190,6 +191,12 @@ const run = async (args: readonly string[]): Promise<number> => {
     notifier?.observe(written, batch);
   };
 
+  const kept =
+    config.budget.file === undefined
+      ? null
+      : keptBudget(config.budget, config.budget.file, (problem) =>
+          process.stderr.write(`error: ${problem}\n`),
+        );
   let socket: EventSocket | null = null;
   // The inputs that closed while the daemon ran: the events they brought reach it no more.
   const closedInputs: string[] = [];
@@ -198,7 +205,14 @@ const run = async (args: readonly string[]): Promise<number> => {
       ? null
       : new Heartbeat({
           heartbeat: config.heartbeat,
-          status: () => heartbeatStatus(packageJson.version, supervisor, notifier, closedInputs),
+          status: () =>
+            heartbeatStatus(
+              packageJson.version,
+              supervisor,
+              notifier,
+              closedInputs,
+              kept?.unsaved() ?? null,
+            ),
           // A beat withheld or failed goes to the records only, never to a channel.
           write: (record) => output.write(record),
           secrets,
@@ -215,6 +229,7 @@ const run = async (args: readonly string[]): Promise<number> => {
   const stalled = new StalledChecks();
   const supervisor = new Supervisor({
     config,
+    ...(kept === null ? {} : { budget: kept.budget }),
     start: (batch) =>
       startSession(batch, {
         command: nullrivetCommand,

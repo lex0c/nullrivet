@@ -30,8 +30,8 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A task reaching the daemon | A command reads the daemon's environment, configuration or records, or writes events to its socket | The sandbox shows none of them, checked when the configuration is read and before each session; the socket's directory is the user's alone |
 | A flood of events | A source sends thousands of events a second, or holds every connection of the socket | Deduplication, batches, a bounded queue and bytes held, the hourly budget, a limit of connections and a time to end a line |
 | A channel that misbehaves | A webhook that never answers, or answers with a redirect | A queue per channel, a time for each attempt, no redirect followed |
-| A daemon that keeps failing | Each restart begins the hourly budget again | The unit's start limit: three starts an hour |
-| A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back, a session runs past every limit it holds, or a rule's checks are held by its filesystem |
+| A daemon that keeps failing | Each restart begins the hourly budget again | `budget.file` keeps the budget across restarts; the unit starts the daemon again at longer and longer delays |
+| A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back, a session runs past every limit it holds, a rule's checks are held by its filesystem, or the budget file cannot be written |
 | A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
 
 Non-goals:
@@ -148,7 +148,7 @@ the file's directory.
 {
   "concurrency": 2,
   "queue": 256,
-  "budget": { "sessionsPerHour": 30, "tokensPerHour": 2000000 },
+  "budget": { "sessionsPerHour": 30, "tokensPerHour": 2000000, "file": "./budget.json" },
   "output": "./records.jsonl",
   "rules": [
     {
@@ -198,6 +198,7 @@ the file's directory.
 | `queue` | Batches waiting to start, 1 to 10,000; default 256. Each rule holds at most its share, `queue` divided by the number of rules, at least 1. |
 | `budget.sessionsPerHour`, `budget.tokensPerHour` | Required. |
 | `budget.mcpCallsPerHour` | Optional, 1 to 1,000,000: the MCP calls the sessions of the last hour may make, all rules together. At least each rule's `mcp.maxCalls`, or its sessions could never start. |
+| `budget.file` | Optional: the file the hourly budget is kept in across restarts, created with mode 0600; see [the hourly budget](#from-events-to-sessions). Its directory must exist and be the user's, writable by no one else. A file already there must be a regular file of the user that its group and others cannot read, with one link. No rule's sandbox may show it, and it may not be the configuration, the records file or the socket. |
 | `output` | A file the records are appended to, besides stdout. |
 | `socket` | A Unix socket events are read on, besides stdin; see [Input](#input). At most 107 bytes, in a directory of at most 94: the socket is made at a longer name of its directory first. |
 | `rules` | 1 to 100. |
@@ -352,8 +353,7 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
 
 - **Periodic rules.** A rule with `every` runs a session without events, its objective alone: the
   first after its interval or an hour, whichever is shorter, and then every interval. The wait
-  keeps restarts in a row, which a unit's `StartLimitBurst` bounds, from each starting one; its
-  bound keeps a daemon restarted more often than the interval, as daily, from never running a
+  keeps restarts in a row from each starting one; its bound keeps a daemon restarted more often than the interval, as daily, from never running a
   daily rule. A run due while the rule's last session is still waiting or running, or while the
   queue is full, is passed over and counted (`skipped`). An offensive rule runs only within its
   window. Periodic sessions go through the queue, the concurrency and the budget as any other. The
@@ -394,7 +394,18 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   tokens and calls for an hour from its end, when they are known to have been spent. A session still
   running keeps its reservation, however long ago it started. When the budget holds a session back,
   a `budget.exceeded` record says so once, the session waits, and the ones behind it wait with it.
-  The budget lives in memory: a restart starts it again.
+  The hour is measured by the monotonic clock, which a change of the date does not move.
+- **The budget across restarts.** With `budget.file`, the budget is written to that file whole at
+  each reservation and each settling, and read when the daemon starts: a restart does not begin it
+  again. The file's times are of the wall clock, the only one a restart keeps; an entry dated ahead
+  of now, written before the date was set back, counts for an hour from the start. A session that
+  ran when the daemon ended counts its whole reservation, for an hour from the start. A file the
+  daemon cannot read, as one cut short or changed by hand, leaves what the hour spent unknown: the
+  hour to come is taken as spent, so no session starts within it, stderr says why, and the file is
+  written again. A change the daemon cannot write is told on stderr, once until one is written, and
+  withholds the heartbeat; the budget goes on in memory, which only a restart would lose. One
+  daemon uses a budget file at a time: two would write over each other's entries. Without
+  `budget.file`, the budget lives in memory, and each start begins it again.
 - **Engagement windows.** A batch of an offensive rule waits until its window opens, without holding
   back the batches of other rules. Once the window has ended, no session of the rule starts, a
   `scope.expired` record says so within a second, and the rule's waiting batches and later events
@@ -599,7 +610,8 @@ within the period and its grace.
   steps of ending and its verifier, with a minute more for its processes to be reaped, since it
   keeps its place of the concurrency and the events behind it wait; and while a rule's checks
   before a session did not end in time and still run, since no session of the rule starts until
-  they end. A closed input withholds them
+  they end; and while the budget file cannot be written, since a restart would spend again what
+  the hour spent. A closed input withholds them
   until the daemon starts again; a failing channel until it delivers a notification, or the daemon
   starts again. `--test-notifications` runs apart from the
   daemon, and its delivery does not count.
@@ -795,11 +807,14 @@ loginctl enable-linger "$USER"
 - The daemon reads `~/.config/nullrivet/daemon.json`, and its environment from
   `~/.config/nullrivet/daemon.env`. The configuration names a socket under the user's runtime
   directory, as `/run/user/1000/nullrivet/daemon.sock`, written to by the shims.
-- `Restart=on-failure` starts it again after a failure, at most three times in an hour
-  (`StartLimitIntervalSec=3600`, `StartLimitBurst=3`): each start begins the hourly budget again, so
-  a daemon that keeps failing, however slowly, spends three budgets an hour at most. The limit
-  counts every start, one made by hand included: a fourth start within the hour, as after a change
-  to the configuration, fails with `start-limit-hit` and starts the failure unit, until
+- `Restart=on-failure` starts it again after a failure: 10 seconds later, then after longer and
+  longer delays, 20, 39, 77 and 151 seconds, and 5 minutes from then on (`RestartSteps=5`,
+  `RestartMaxDelaySec=300`, systemd 254 and later): seventeen starts in an hour at most, and a
+  passing failure, as a disk full for a while, does not leave the host without its daemon. The
+  configuration must set `budget.file`, or each start would begin the hourly budget again. An older
+  service manager ignores the delays and starts the daemon every 10 seconds; `StartLimitBurst=20`
+  in an hour stops it then. The limit counts every start, one made by hand included: a start past
+  it fails with `start-limit-hit` and starts the failure unit, until
   `systemctl --user reset-failed nullrivet-daemon`. An invalid configuration, exit code 2, is not
   started again. `daemon.env` is required, empty if nothing is to
   be in it. On a failure, `nullrivet-daemon-failed.service` sends a message with `curl`, whose

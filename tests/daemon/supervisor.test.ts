@@ -44,6 +44,8 @@ const OVERDUE_AFTER_MS = 3_600_000;
 // Sessions the test ends by hand, with the tokens they report.
 const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
   let clock = 0;
+  // How far the date was moved from the monotonic clock.
+  let dateShift = 0;
   const written: OutputRecord[] = [];
   const started: {
     batch: Batch;
@@ -60,7 +62,7 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
   const faults: unknown[] = [];
   const supervisor = new Supervisor({
     config: cfg,
-    now: () => clock,
+    now: () => clock + dateShift,
     monotonic: () => clock,
     fault: (error) => faults.push(error),
     ...(retainedLimit === undefined ? {} : { retainedLimit }),
@@ -129,6 +131,9 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
     settle,
     advance: (ms: number) => {
       clock += ms;
+    },
+    shiftDate: (ms: number) => {
+      dateShift += ms;
     },
   };
 };
@@ -306,6 +311,26 @@ describe('Supervisor', () => {
     expect(supervisor.health()).toMatchObject({ running: 1, overdue: 0 });
     monotonic += OVERDUE_AFTER_MS;
     expect(supervisor.health()).toMatchObject({ running: 1, overdue: 1 });
+  });
+
+  test("measures the budget's hour by the monotonic clock, which a change of the date does not move", async () => {
+    const h = harness(
+      config([rule()], { budget: { sessionsPerHour: 1, tokensPerHour: 1_000_000 } }),
+    );
+    h.supervisor.event(line({ data: 1 }));
+    h.started[0]?.end(100);
+    await h.settle();
+    h.supervisor.event(line({ data: 2 }));
+    expect(h.started).toHaveLength(1);
+    // The date moves two hours ahead: the session still counts against the hour.
+    h.shiftDate(2 * 3_600_000);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(1);
+    expect(h.supervisor.stats()).toMatchObject({ budget: { sessions: 1, tokens: 100 } });
+    h.advance(3_600_001);
+    h.supervisor.tick();
+    expect(h.started).toHaveLength(2);
+    await h.supervisor.stop();
   });
 
   test('tells the heartbeat of the rules whose checks still run past their time', () => {
@@ -879,7 +904,7 @@ describe('HourlyBudget', () => {
     long?.(1_000_000);
     expect(budget.usage()).toEqual({ sessions: 0, tokens: 1_000_000 });
     expect(budget.reserve(1)).toBeNull();
-    expect(budget.retryAt()).toBe(7_200_000 + 3_600_000);
+    expect(budget.retryIn()).toBe(3_600_000);
     now = 7_200_000 + 3_600_001;
     expect(budget.reserve(1)).not.toBeNull();
   });
@@ -897,12 +922,12 @@ describe('HourlyBudget', () => {
     // Past the hour, the session settled at 0 leaves it; the running one stays, however old.
     now = 3_600_001;
     expect(budget.usage()).toEqual({ sessions: 1, tokens: 400 });
-    expect(budget.retryAt()).toBeNull();
+    expect(budget.retryIn()).toBeNull();
     // Settled now, its tokens count for an hour from now; it started too long ago to count as a
     // session of this hour.
     second?.(50);
     expect(budget.usage()).toEqual({ sessions: 0, tokens: 50 });
-    expect(budget.retryAt()).toBe(3_600_001 + 3_600_000);
+    expect(budget.retryIn()).toBe(3_600_000);
   });
 });
 

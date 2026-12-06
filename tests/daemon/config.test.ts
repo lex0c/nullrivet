@@ -246,6 +246,42 @@ describe.if(process.platform === 'linux')('loadConfig', () => {
     );
   });
 
+  test('takes a budget file beside the configuration, and refuses one a task or another user could change', async () => {
+    const budget = (file: string) => ({
+      budget: { sessionsPerHour: 30, tokensPerHour: 2_000_000, file },
+    });
+    const { path } = setUp(valid([rule()], budget('./budget.json')));
+    const loaded = await loadConfig(path);
+    expect(loaded.ok ? loaded.value.budget.file : loaded.error).toBe(
+      join(path, '..', 'budget.json'),
+    );
+    const cases: [Record<string, unknown>, string][] = [
+      [valid([rule()], budget('./project/budget.json')), 'holds the budget file'],
+      [valid([rule()], budget('/usr/budget.json')), 'budget.file: is under /usr'],
+      [valid([rule()], budget('./missing/budget.json')), 'budget.file: its directory'],
+      [valid([rule()], budget('./daemon.json')), 'budget.file: is the configuration'],
+      [
+        valid([rule()], { ...budget('./records.jsonl'), output: './records.jsonl' }),
+        'budget.file: is the records file',
+      ],
+    ];
+    for (const [config, expected] of cases) {
+      expect(await refusal(config)).toContain(expected);
+    }
+    const shared = setUp(valid([rule()], budget('./shared/budget.json')));
+    mkdirSync(join(shared.dir, 'shared'), { mode: 0o777 });
+    chmodSync(join(shared.dir, 'shared'), 0o777);
+    const open = await loadConfig(shared.path);
+    expect(open.ok ? 'accepted' : open.error).toContain('can be written by its group or by others');
+    const readable = setUp(valid([rule()], budget('./budget.json')));
+    writeFileSync(join(readable.dir, 'budget.json'), '', { mode: 0o644 });
+    chmodSync(join(readable.dir, 'budget.json'), 0o644);
+    const exposed = await loadConfig(readable.path);
+    expect(exposed.ok ? 'accepted' : exposed.error).toContain(
+      'can be read or written by its group or by others',
+    );
+  });
+
   test('refuses a configuration file others can change, a link to one, or one with two names', async () => {
     const writable = setUp(valid());
     chmodSync(writable.path, 0o620);

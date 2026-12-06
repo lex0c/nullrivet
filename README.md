@@ -425,7 +425,8 @@ each session, with its findings, on stdout and to a file. It notifies webhooks, 
 Telegram chats of findings and failures, by routes of the configuration, and with `heartbeat` it
 sends a beat to a check outside the host every minute, or at the interval it sets, and withholds
 it while an input it read closed, a channel failed, the budget holds sessions back, a session
-runs past every limit it holds, or a rule's checks before a session are held by its filesystem.
+runs past every limit it holds, a rule's checks before a session are held by its filesystem, or
+the file it keeps its hourly budget in across restarts cannot be written.
 With `canaries`, each canary, an event a generator made through a
 collector's real path, renews a check of its own when it arrives in time, so that a collector that
 stops delivering, or delivers late, makes its check alert. `--check` validates the configuration, and `--test-notifications` sends a

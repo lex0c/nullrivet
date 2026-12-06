@@ -8,13 +8,17 @@
 #
 # stdin is /dev/null, which is no input to the daemon: it reads its events on the socket its
 # configuration names, under %t, the user's runtime directory, which no sandbox shows.
+#
+# The configuration must keep the hourly budget in a file, `budget.file`: the restarts below would
+# otherwise each begin the budget again.
 
 [Unit]
 Description=nullrivet daemon
-# Each start begins the hourly budget again: three starts in an hour at most bound the spending of
-# a daemon that keeps failing to three budgets an hour, however slowly it fails.
+# The restart delays below allow seventeen starts in an hour at most. A service manager older than
+# systemd 254 ignores them and restarts every 10 seconds: this limit then stops a daemon that keeps
+# failing, until `systemctl --user reset-failed nullrivet-daemon`.
 StartLimitIntervalSec=3600
-StartLimitBurst=3
+StartLimitBurst=20
 # The daemon cannot tell of its own death.
 OnFailure=nullrivet-daemon-failed.service
 
@@ -28,8 +32,13 @@ EnvironmentFile=%h/.config/nullrivet/daemon.env
 # passed, the whole cgroup is killed. The daemon's longest end takes 91 seconds.
 KillMode=mixed
 TimeoutStopSec=120
+# A daemon that keeps failing is started again after 10 seconds, then after longer and longer
+# delays, up to 5 minutes: a passing failure, as a disk full for a while, does not leave the host
+# without its daemon.
 Restart=on-failure
 RestartSec=10
+RestartSteps=5
+RestartMaxDelaySec=300
 # An invalid configuration stays invalid however often the daemon starts.
 RestartPreventExitStatus=2
 # No program the daemon or its tasks start gains privileges, by a set-user-ID bit or a file

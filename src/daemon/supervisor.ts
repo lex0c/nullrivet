@@ -41,6 +41,8 @@ export interface SupervisorDeps {
   fault: (error: unknown) => void;
   // The rules whose checks before a session did not end in time and still run.
   stalledChecks?: () => number;
+  // The hourly budget, when it is kept in a file; otherwise one in memory, on `monotonic`.
+  budget?: HourlyBudget;
   now?: () => number;
   // The monotonic clock of the sessions' overdueAt.
   monotonic?: () => number;
@@ -93,8 +95,8 @@ const windowEnded = (rule: DaemonRule, now: number): boolean =>
   rule.engagement !== undefined && now >= rule.engagement.until.getTime();
 const STATS_EVERY_MS = 15 * MINUTE_MS;
 // A periodic rule's first run waits its interval, and an hour at most: a daemon restarted more
-// often than a rule's interval would otherwise never run it, and restarts in a row, which a
-// unit's StartLimitBurst bounds, do not each start a session.
+// often than a rule's interval would otherwise never run it, and restarts in a row do not each
+// start a session.
 const FIRST_RUN_MAX_MS = 60 * MINUTE_MS;
 
 // The severity of events dropped because their rule's engagement window ended: none. Those drops
@@ -179,7 +181,7 @@ export class Supervisor {
   constructor(private readonly deps: SupervisorDeps) {
     this.now = deps.now ?? Date.now;
     this.monotonic = deps.monotonic ?? (() => performance.now());
-    this.budget = new HourlyBudget(deps.config.budget, this.now);
+    this.budget = deps.budget ?? new HourlyBudget(deps.config.budget, this.monotonic);
     // Every rule of a source holds its share of the daemon's deduplication keys.
     const sources = deps.config.rules.filter((rule) => rule.source !== undefined).length;
     const keysPerRule = Math.max(1, Math.floor(MAX_HELD_KEYS / Math.max(1, sources)));
@@ -400,14 +402,14 @@ export class Supervisor {
             limits: this.deps.config.budget,
           });
         }
-        const retryAt = this.budget.retryAt();
-        if (retryAt !== null && this.retry === undefined) {
+        const retryIn = this.budget.retryIn();
+        if (retryIn !== null && this.retry === undefined) {
           this.retry = setTimeout(
             () => {
               this.retry = undefined;
               this.pump();
             },
-            Math.max(0, retryAt - now),
+            Math.max(0, retryIn),
           );
         }
         return;
