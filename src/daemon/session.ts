@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { AgentEndReason, TurnLimit } from '../agent/events.ts';
 import { EVIDENCE_EXIT_CODES, EXIT_CODES } from '../cli/exit-codes.ts';
+import { errorMessage } from '../errors.ts';
 import { MAX_SERVERS, SERVER_NAME } from '../mcp/config.ts';
 import type { ProviderFamily } from '../providers/types.ts';
 import type { VerdictStatus } from '../sandbox/evidence-verify.ts';
@@ -105,6 +106,9 @@ const REASONS: readonly AgentEndReason[] = ['done', 'aborted', 'error', 'budget'
 const LIMITS: readonly TurnLimit[] = ['steps', 'time', 'context', 'output', 'tokens'];
 
 export interface SessionTiming {
+  // The checks before the task starts. They read the filesystem, which can stop answering, as a
+  // network or FUSE mount does: past this the task is not started.
+  checkMs: number;
   // The task's time limit is its turn's; its sandbox's start and close come before and after.
   marginMs: number;
   // After SIGINT, which ends the task cleanly, closing its sandbox and evidence log.
@@ -116,11 +120,16 @@ export interface SessionTiming {
 }
 
 export const DEFAULT_TIMING: SessionTiming = {
+  checkMs: 30_000,
   marginMs: 120_000,
   interruptMs: 30_000,
   terminateMs: 5_000,
   verifyMs: 60_000,
 };
+
+// Past every limit a session holds, the time its task and verifier are given to be reaped and to
+// close their pipes once killed.
+const OVERDUE_GRACE_MS = 60_000;
 
 // The task's arguments. The objective comes after `--`, so it is never read as an option, and it
 // is never empty: without it, the task's stdin would become the task.
@@ -268,6 +277,9 @@ export interface RunningSession {
   cancel(): void;
   // Sends SIGKILL now, when the daemon cannot wait.
   kill(): void;
+  // When the session has passed every limit it holds, one after the other: its checks, its
+  // deadline, the steps of ending and the verifier. One still running then was kept from ending.
+  overdueAt: number;
   record: Promise<SessionRecord>;
 }
 
@@ -319,6 +331,8 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   let exited = false;
   let cancelling = false;
   let cancelledBeforeStart = false;
+  // Ends the wait for the checks once the session is cancelled before its task started.
+  let stopChecking: () => void = () => {};
   // Ends the verification of the evidence log, the last part of a session.
   const verifying = new AbortController();
   const timers: ReturnType<typeof setTimeout>[] = [];
@@ -333,6 +347,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   const cancel = (failure: NonNullable<SessionRecord['failure']>): void => {
     if (child === null) {
       cancelledBeforeStart = true;
+      stopChecking();
       return;
     }
     if (cancelling || exited) return;
@@ -498,10 +513,40 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     return record;
   };
 
+  // Why the task may not start, or null. The directory the rule's sandbox would expose is checked
+  // again: it may have changed since the configuration was read. A check that fails, or that does
+  // not end in time, keeps the task from starting: the daemon cannot interrupt a read the
+  // filesystem holds, but the session does not wait for it. A cancel ends the wait too.
+  const checked = async (): Promise<string | null> => {
+    if (deps.check === undefined) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        deps
+          .check(rule)
+          .catch(
+            (error: unknown) => `the checks before the task starts failed: ${errorMessage(error)}`,
+          ),
+        new Promise<string>((resolveLate) => {
+          timer = setTimeout(
+            () =>
+              resolveLate(
+                `the checks before the task starts did not end within ${timing.checkMs / 1000} seconds`,
+              ),
+            timing.checkMs,
+          );
+        }),
+        new Promise<null>((resolveCancelled) => {
+          stopChecking = () => resolveCancelled(null);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const run = async (): Promise<SessionRecord> => {
-    // The directory the rule's sandbox would expose is checked again: it may have changed since
-    // the configuration was read.
-    const problem = (await deps.check?.(rule)) ?? null;
+    const problem = await checked();
     if (problem !== null) {
       record.failure = 'unsafe';
       record.problem = problem;
@@ -577,6 +622,15 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   return {
     id,
     batch,
+    overdueAt:
+      now() +
+      timing.checkMs +
+      rule.timeoutMs +
+      timing.marginMs +
+      timing.interruptMs +
+      timing.terminateMs +
+      timing.verifyMs +
+      OVERDUE_GRACE_MS,
     cancel: () => {
       cancel('cancelled');
       if (exited) verifying.abort();

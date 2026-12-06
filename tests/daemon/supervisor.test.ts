@@ -33,6 +33,9 @@ const config = (rules: DaemonRule[], extra: Partial<DaemonConfig> = {}): DaemonC
 const line = (fields: Record<string, unknown> = {}) =>
   JSON.stringify({ source: 'wazuh', data: 'x', ...fields });
 
+// When a session of the harness has passed every limit it holds, after its start.
+const OVERDUE_AFTER_MS = 3_600_000;
+
 // Sessions the test ends by hand, with the tokens they report.
 const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
   let clock = 0;
@@ -93,6 +96,7 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
       const session: RunningSession = {
         id: `s${started.length}`,
         batch,
+        overdueAt: clock + OVERDUE_AFTER_MS,
         cancel: () => {
           entry.cancelled = true;
           entry.end();
@@ -228,6 +232,7 @@ describe('Supervisor', () => {
       failed: 0,
       dropped: 1,
       budgetHeld: false,
+      overdue: 0,
     });
     h.supervisor.event(line({ data: 1 }));
     h.supervisor.event(line({ data: 2 }));
@@ -245,6 +250,20 @@ describe('Supervisor', () => {
       started: 2,
       budgetHeld: false,
     });
+  });
+
+  test('tells the heartbeat of a session that runs past every limit it holds', async () => {
+    const h = harness(config([rule()], { concurrency: 2 }));
+    h.supervisor.event(line({ data: 1 }));
+    h.advance(1_000);
+    h.supervisor.event(line({ data: 2 }));
+    h.advance(OVERDUE_AFTER_MS - 1_000);
+    expect(h.supervisor.health()).toMatchObject({ running: 2, overdue: 1 });
+    h.advance(1_000);
+    expect(h.supervisor.health()).toMatchObject({ running: 2, overdue: 2 });
+    h.started[0]?.end();
+    await h.settle();
+    expect(h.supervisor.health()).toMatchObject({ running: 1, overdue: 1 });
   });
 
   test('does not tell the budget as holding a batch back while every session runs', () => {
@@ -684,6 +703,7 @@ describe('Supervisor and its notifications', () => {
       start: (batch) => ({
         id: 's',
         batch,
+        overdueAt: Number.POSITIVE_INFINITY,
         cancel: () => {},
         kill: () => {},
         record: Promise.resolve({
@@ -814,6 +834,7 @@ describe('Supervisor statistics', () => {
       start: (batch) => ({
         id: 's',
         batch,
+        overdueAt: Number.POSITIVE_INFINITY,
         cancel: () => {},
         kill: () => {},
         record: Promise.resolve({

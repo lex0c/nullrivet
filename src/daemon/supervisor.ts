@@ -51,6 +51,9 @@ export interface SupervisorHealth {
   // The hourly budget holds back a batch that could start now: its window is open and the
   // concurrency has room.
   budgetHeld: boolean;
+  // Sessions still running past every limit they hold: something kept them from ending, and they
+  // hold their places of the concurrency.
+  overdue: number;
 }
 
 const MINUTE_MS = 60_000;
@@ -482,6 +485,7 @@ export class Supervisor {
       failed: this.totals.failed,
       dropped: Object.values(this.totals.dropped).reduce((sum, count) => sum + count, 0),
       budgetHeld,
+      overdue: [...this.running].filter((session) => now >= session.overdueAt).length,
     };
   }
 

@@ -228,6 +228,7 @@ describe('heartbeatStatus', () => {
     failed: 1,
     dropped: 3,
     budgetHeld: false,
+    overdue: 0,
     ...extra,
   });
   const channel = (failed: number): ChannelStats => ({
@@ -263,5 +264,12 @@ describe('heartbeatStatus', () => {
       'the input stdin closed; the channel tg failed its last notification; the channel siem failed its last notification; the hourly budget holds sessions back',
     );
     expect(status.facts.notifications).toEqual({ failed: 3 });
+  });
+
+  test('withholds while a session runs past every limit it holds', () => {
+    const one = heartbeatStatus('1.2.3', { health: () => health({ overdue: 1 }) }, null, []);
+    expect(one.problem).toBe('a session runs past every limit it holds');
+    const two = heartbeatStatus('1.2.3', { health: () => health({ overdue: 2 }) }, null, []);
+    expect(two.problem).toBe('2 sessions run past every limit they hold');
   });
 });

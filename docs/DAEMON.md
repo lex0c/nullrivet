@@ -31,7 +31,7 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A flood of events | A source sends thousands of events a second, or holds every connection of the socket | Deduplication, batches, a bounded queue and bytes held, the hourly budget, a limit of connections and a time to end a line |
 | A channel that misbehaves | A webhook that never answers, or answers with a redirect | A queue per channel, a time for each attempt, no redirect followed |
 | A daemon that keeps failing | Each restart begins the hourly budget again | The unit's start limit: three starts an hour |
-| A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification or the budget holds sessions back |
+| A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back or a session runs past every limit it holds |
 | A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
 
 Non-goals:
@@ -106,7 +106,10 @@ A process per session keeps them per session, and reuses the one-shot run as it 
   reaches the model more readily than one in an event. The task runs `--no-agents`.
 - **Before it starts**, the directory the rule's sandbox would expose is checked again (see
   [Paths](#paths-and-what-the-sandboxes-see)): a `.git` created since in an ancestor moves it up.
-  A session that fails the check does not start, and its record says why (`unsafe`).
+  A session that fails the check does not start, and its record says why (`unsafe`). So does one
+  whose checks fail or do not end within 30 seconds, as on a network or FUSE mount that stopped
+  answering: the daemon cannot interrupt the read the filesystem holds, but the session does not
+  wait for it. A session cancelled meanwhile ends at once.
 - **What is kept** of the task's NDJSON is what the record needs: the usage events, the findings,
   the end, the codes of errors and notices, the evidence log's facts and the text of the model's
   last response that had text, at most 64 KiB. Tool arguments and results, and reasoning, are
@@ -579,9 +582,12 @@ within the period and its grace.
 - **Withheld.** The daemon withholds its beats while an input it read closed, since its events no
   longer arrive, as stdin that ended while the socket stays open; while a channel's last
   notification was given up, with none delivered since, since the daemon has no sign that an alert
-  would reach it; and while the hourly budget holds back a session that could start, since events
-  wait unread. A closed input withholds them until the daemon starts again; a failing channel until
-  it delivers a notification, or the daemon starts again. `--test-notifications` runs apart from the
+  would reach it; while the hourly budget holds back a session that could start, since events
+  wait unread; and while a session runs past every limit it holds, its checks, its deadline, its
+  steps of ending and its verifier, with a minute more for its processes to be reaped, since it
+  keeps its place of the concurrency and the events behind it wait. A closed input withholds them
+  until the daemon starts again; a failing channel until it delivers a notification, or the daemon
+  starts again. `--test-notifications` runs apart from the
   daemon, and its delivery does not count.
 - **Records.** `heartbeat.withheld` tells the reasons when the daemon begins to withhold its beats,
   and again when they change. `heartbeat.failed` tells a beat the check did not take, with its error,

@@ -358,4 +358,58 @@ describe('startSession', () => {
       accounting: 'complete',
     });
   });
+
+  test('starts no task when its checks do not end in time, as on a filesystem that stopped answering', async () => {
+    const { session, given } = run(
+      'complete',
+      rule(),
+      { checkMs: 200 },
+      { check: () => new Promise(() => {}) },
+    );
+    const record = await session.record;
+    expect(record).toMatchObject({
+      failure: 'unsafe',
+      problem: 'the checks before the task starts did not end within 0.2 seconds',
+      exit: null,
+    });
+    expect(given).toThrow();
+  });
+
+  test('starts no task when its checks fail', async () => {
+    const { session } = run('complete', rule(), undefined, {
+      check: async () => {
+        throw new Error('EIO: i/o error, realpath');
+      },
+    });
+    expect(await session.record).toMatchObject({
+      failure: 'unsafe',
+      problem: 'the checks before the task starts failed: EIO: i/o error, realpath',
+      exit: null,
+    });
+  });
+
+  test('a session cancelled while its checks run ends without waiting for them', async () => {
+    const { session, given } = run('complete', rule(), undefined, {
+      check: () => new Promise(() => {}),
+    });
+    session.cancel();
+    expect(await session.record).toMatchObject({ failure: 'cancelled', exit: null });
+    expect(given).toThrow();
+  });
+
+  test('is overdue once past its checks, its deadline, its steps of ending and its verifier', async () => {
+    const timing: SessionTiming = {
+      checkMs: 1,
+      marginMs: 10,
+      interruptMs: 100,
+      terminateMs: 1_000,
+      verifyMs: 10_000,
+    };
+    const { session } = run('complete', rule({ timeoutMs: 100_000 }), timing, {
+      now: () => 5_000_000,
+    });
+    // The time a killed task is given to be reaped comes last.
+    expect(session.overdueAt).toBe(5_000_000 + 111_111 + 60_000);
+    await session.record;
+  });
 });

@@ -30,7 +30,8 @@ export interface HeartbeatStats {
 // What a beat of the daemon says now. Its problem names every reason the daemon cannot vouch for
 // its pipeline: an input that closed brings no more events; a channel whose last notification was
 // given up gives no sign that it would deliver the next; a budget that holds sessions back leaves
-// events unread. `notifier` is null without channels.
+// events unread; a session that runs past every limit it holds keeps its place of the
+// concurrency, and the events behind it wait. `notifier` is null without channels.
 export const heartbeatStatus = (
   version: string,
   supervisor: Pick<Supervisor, 'health'>,
@@ -44,6 +45,13 @@ export const heartbeatStatus = (
       (channel) => `the channel ${channel} failed its last notification`,
     ),
     ...(health.budgetHeld ? ['the hourly budget holds sessions back'] : []),
+    ...(health.overdue === 0
+      ? []
+      : [
+          health.overdue === 1
+            ? 'a session runs past every limit it holds'
+            : `${health.overdue} sessions run past every limit they hold`,
+        ]),
   ];
   return {
     problem: problems.length === 0 ? null : problems.join('; '),
