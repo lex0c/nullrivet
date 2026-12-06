@@ -77,6 +77,11 @@ const testNotifications = async (config: DaemonConfig): Promise<number> => {
     : EXIT.failure;
 };
 
+const tellFault = (error: unknown): void => {
+  const told = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  process.stderr.write(`error: an internal error of the daemon: ${told}\n`);
+};
+
 const run = async (args: readonly string[]): Promise<number> => {
   const [path, ...options] = args;
   if (
@@ -142,14 +147,17 @@ const run = async (args: readonly string[]): Promise<number> => {
   });
   let outputFailed: string | null = null;
   let socketFailed: string | null = null;
-  // A fault of the daemon, an exception nothing else handled: the daemon stops as a signal stops
-  // it, ending its sessions by their steps and writing its last records, and exits with 1. Ending
-  // at once, as the runtime does by default, would leave neither.
+  // The first signal drains; a second one ends the sessions at once.
+  let signals = 0;
+  // A fault of the daemon, an exception nothing else handled: the daemon stops as the first signal
+  // stops it, ending its sessions by their steps and writing its last records, and exits with 1.
+  // Ending at once, as the runtime does by default, would leave neither. The next signal is the
+  // second.
   let faulted = false;
   const fault = (error: unknown): void => {
-    const told = error instanceof Error ? (error.stack ?? error.message) : String(error);
-    process.stderr.write(`error: an internal error of the daemon: ${told}\n`);
+    tellFault(error);
     faulted = true;
+    signals = Math.max(signals, 1);
     stopping('internal error');
   };
   process.on('uncaughtException', fault);
@@ -285,8 +293,6 @@ const run = async (args: readonly string[]): Promise<number> => {
     heartbeat?.tick();
   }, 1000);
 
-  // The first signal drains; a second one ends the sessions at once.
-  let signals = 0;
   const onSignal = (name: NodeJS.Signals): void => {
     signals += 1;
     if (signals === 1) {
@@ -362,7 +368,13 @@ const run = async (args: readonly string[]): Promise<number> => {
 // How long the last records may wait for stdout's reader before the daemon exits without it.
 const STDOUT_END_MS = 10_000;
 
-const code = await run(process.argv.slice(3));
+// A failure of run itself, past the handlers it installs, is a fault too: it reaches them as an
+// exception nothing handled, after the stop they would start, and the daemon would end with 0, or
+// not end. Its sessions are left to end by their own limits, as when the daemon is killed.
+const code = await run(process.argv.slice(3)).catch((error: unknown) => {
+  tellFault(error);
+  return EXIT.failure;
+});
 // Ends stdout before exiting, so the last records reach a slow reader, within a time: a reader
 // that takes nothing must not hold the daemon open. Records that did not reach it are records
 // lost, which the exit code says.

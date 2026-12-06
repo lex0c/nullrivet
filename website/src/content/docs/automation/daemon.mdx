@@ -351,8 +351,9 @@ the key and the sandbox work and that the model answers, not how well it investi
 The first `SIGINT`, `SIGTERM` or `SIGHUP` drains: the daemon stops reading events, drops and counts
 the batches not yet started, cancels the running sessions so that they close their sandboxes and evidence logs, waits up to 60 seconds for
 them, and exits with 0. Sessions still running then are killed, and the daemon exits with 1. A
-second signal kills every session at once. An internal error of the daemon stops it the same way,
-with the reason `internal error` and its details on stderr, and it exits with 1.
+second signal kills every session at once. An internal error of the daemon stops it as the first
+signal does, with the reason `internal error` and its details on stderr, and it exits with 1; the
+next signal kills every session at once.
 
 ## As a systemd unit
 

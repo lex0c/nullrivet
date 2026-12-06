@@ -754,6 +754,9 @@ An internal error of the daemon, an exception that nothing else handled, stops i
 signal does: it is written on stderr, the daemon drains, writes its last records with the reason
 `internal error`, and exits with 1, which a unit's `Restart=on-failure` starts again. The runtime
 would otherwise end the process at once, without its sessions' steps of ending or its last records.
+A signal after it is the second, which ends the sessions at once. An error in the daemon's own
+steps of stopping is written on stderr and ends it with 1 without its last records, its sessions
+left to end by their own limits.
 A session whose record could not be made is counted as failed, and its reservation of the hourly
 budget is kept whole.
 

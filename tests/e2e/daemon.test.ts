@@ -990,27 +990,32 @@ describe.if(process.platform === 'linux' && process.env.NULLRIVET_EXECUTABLE ===
     const MAIN = join(import.meta.dir, '../../src/main.ts');
     const FAULT = join(import.meta.dir, '../helpers/daemon-fault.ts');
 
-    test('on an internal error, drains, writes its last records, and exits with 1', async () => {
-      for (const kind of ['exception', 'rejection']) {
-        const { base, config, home } = setUp({}, { socket: './run/daemon.sock' });
-        const child = Bun.spawn(
-          [
-            process.execPath,
-            '--no-env-file',
-            '--config=/dev/null',
-            '--preload',
-            FAULT,
-            MAIN,
-            '--daemon',
-            config,
-          ],
-          {
-            env: { ...env(home), DAEMON_TEST_FAULT: kind },
-            stdin: 'ignore',
-            stdout: 'pipe',
-            stderr: 'pipe',
-          },
-        );
+    // `kind`: the fault the module makes, as DAEMON_TEST_FAULT takes it.
+    const startFaulty = (
+      kind: string,
+      config: string,
+      home: string,
+      extraEnv: Record<string, string> = {},
+    ) => {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          '--no-env-file',
+          '--config=/dev/null',
+          '--preload',
+          FAULT,
+          MAIN,
+          '--daemon',
+          config,
+        ],
+        {
+          env: { ...env(home), ...extraEnv, DAEMON_TEST_FAULT: kind },
+          stdin: 'ignore',
+          stdout: 'pipe',
+          stderr: 'pipe',
+        },
+      );
+      const finished = (async () => {
         const [stdout, stderr, code] = await Promise.all([
           new Response(child.stdout).text(),
           new Response(child.stderr).text(),
@@ -1019,7 +1024,29 @@ describe.if(process.platform === 'linux' && process.env.NULLRIVET_EXECUTABLE ===
         const records = stdout
           .split('\n')
           .filter((line) => line.startsWith('{'))
-          .map((line) => JSON.parse(line) as { type: string });
+          .map((line) => JSON.parse(line) as Record<string, unknown> & { type: string });
+        return { code, stderr, records };
+      })();
+      return { child, finished };
+    };
+
+    // The daemon's end, or null when it has not ended within `ms`, which kills it.
+    const endedWithin = async (
+      started: ReturnType<typeof startFaulty>,
+      ms: number,
+    ): Promise<Awaited<ReturnType<typeof startFaulty>['finished']> | null> => {
+      const late = Symbol('late');
+      const end = await Promise.race([started.finished, Bun.sleep(ms).then(() => late)]);
+      if (end !== late) return end as Awaited<ReturnType<typeof startFaulty>['finished']>;
+      started.child.kill('SIGKILL');
+      await started.finished;
+      return null;
+    };
+
+    test('on an internal error, drains, writes its last records, and exits with 1', async () => {
+      for (const kind of ['exception', 'rejection']) {
+        const { base, config, home } = setUp({}, { socket: './run/daemon.sock' });
+        const { code, stderr, records } = await startFaulty(kind, config, home).finished;
         expect(`${kind}: ${code}`).toBe(`${kind}: 1`);
         expect(stderr).toContain('error: an internal error of the daemon: Error: a');
         expect(stderr).toContain(`${kind} the test injected`);
@@ -1029,6 +1056,42 @@ describe.if(process.platform === 'linux' && process.env.NULLRIVET_EXECUTABLE ===
         expect(records.at(-1)?.type).toBe('stats');
         expect(existsSync(join(base, 'run', 'daemon.sock'))).toBe(false);
       }
+    }, 60_000);
+
+    test('exits with 1 when its own code fails as it stops', async () => {
+      const { base, config, home } = setUp({}, { socket: './run/daemon.sock' });
+      const started = startFaulty('stop', config, home);
+      await waitFor(() => existsSync(join(base, 'run', 'daemon.sock')));
+      started.child.kill('SIGTERM');
+      const end = await endedWithin(started, 20_000);
+      expect(end).not.toBeNull();
+      expect(end?.code).toBe(1);
+      expect(end?.stderr).toContain(
+        'error: an internal error of the daemon: Error: a stop the test injected',
+      );
+    }, 60_000);
+
+    test('takes the first signal after an internal error as the second, and ends at once', async () => {
+      // A channel that answers late holds the drain's last notifications for their time.
+      const siem = receiver(30_000);
+      const { config, home } = setUp(
+        {},
+        {
+          socket: './run/daemon.sock',
+          notifications: {
+            channels: [{ id: 'siem', type: 'webhook', url: siem.url, secretEnv: 'SIEM_HMAC' }],
+            routes: [{ events: ['daemon.stopping'], channels: ['siem'] }],
+          },
+        },
+      );
+      const started = startFaulty('exception', config, home, CHANNEL_ENV);
+      await waitFor(() => siem.received.length === 1);
+      started.child.kill('SIGTERM');
+      const end = await endedWithin(started, 5_000);
+      expect(end).not.toBeNull();
+      expect(end?.code).toBe(1);
+      // Ended before the drain wrote its last stats.
+      expect(end?.records.some((record) => record.type === 'stats')).toBe(false);
     }, 60_000);
   },
 );
