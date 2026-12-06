@@ -229,6 +229,7 @@ describe('heartbeatStatus', () => {
     dropped: 3,
     budgetHeld: false,
     overdue: 0,
+    stalledChecks: 0,
     ...extra,
   });
   const channel = (failed: number): ChannelStats => ({
@@ -271,5 +272,16 @@ describe('heartbeatStatus', () => {
     expect(one.problem).toBe('a session runs past every limit it holds');
     const two = heartbeatStatus('1.2.3', { health: () => health({ overdue: 2 }) }, null, []);
     expect(two.problem).toBe('2 sessions run past every limit they hold');
+  });
+
+  test('withholds while the checks of a rule are held by its filesystem', () => {
+    const one = heartbeatStatus('1.2.3', { health: () => health({ stalledChecks: 1 }) }, null, []);
+    expect(one.problem).toBe(
+      'the checks before a session of a rule did not end in time and still run',
+    );
+    const two = heartbeatStatus('1.2.3', { health: () => health({ stalledChecks: 2 }) }, null, []);
+    expect(two.problem).toBe(
+      'the checks before a session of 2 rules did not end in time and still run',
+    );
   });
 });

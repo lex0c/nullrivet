@@ -247,6 +247,7 @@ describe('Supervisor', () => {
       dropped: 1,
       budgetHeld: false,
       overdue: 0,
+      stalledChecks: 0,
     });
     h.supervisor.event(line({ data: 1 }));
     h.supervisor.event(line({ data: 2 }));
@@ -278,6 +279,23 @@ describe('Supervisor', () => {
     h.started[0]?.end();
     await h.settle();
     expect(h.supervisor.health()).toMatchObject({ running: 1, overdue: 1 });
+  });
+
+  test('tells the heartbeat of the rules whose checks still run past their time', () => {
+    let stalled = 2;
+    const supervisor = new Supervisor({
+      config: config([rule()]),
+      now: () => 0,
+      write: () => {},
+      fault: unexpected,
+      stalledChecks: () => stalled,
+      start: () => {
+        throw new Error('no session starts');
+      },
+    });
+    expect(supervisor.health()).toMatchObject({ stalledChecks: 2 });
+    stalled = 0;
+    expect(supervisor.health()).toMatchObject({ stalledChecks: 0 });
   });
 
   test('does not tell the budget as holding a batch back while every session runs', () => {

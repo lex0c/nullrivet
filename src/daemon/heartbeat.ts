@@ -31,7 +31,8 @@ export interface HeartbeatStats {
 // its pipeline: an input that closed brings no more events; a channel whose last notification was
 // given up gives no sign that it would deliver the next; a budget that holds sessions back leaves
 // events unread; a session that runs past every limit it holds keeps its place of the
-// concurrency, and the events behind it wait. `notifier` is null without channels.
+// concurrency, and the events behind it wait; a rule whose checks are held by its filesystem runs
+// no session until they end. `notifier` is null without channels.
 export const heartbeatStatus = (
   version: string,
   supervisor: Pick<Supervisor, 'health'>,
@@ -51,6 +52,13 @@ export const heartbeatStatus = (
           health.overdue === 1
             ? 'a session runs past every limit it holds'
             : `${health.overdue} sessions run past every limit they hold`,
+        ]),
+    ...(health.stalledChecks === 0
+      ? []
+      : [
+          health.stalledChecks === 1
+            ? 'the checks before a session of a rule did not end in time and still run'
+            : `the checks before a session of ${health.stalledChecks} rules did not end in time and still run`,
         ]),
   ];
   return {

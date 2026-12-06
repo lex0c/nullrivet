@@ -17,7 +17,7 @@ import { type Batch, MAX_EVENT_LINE_BYTES } from './events.ts';
 import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendSignal } from './heartbeat.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
-import { evidenceVerifier, startSession } from './session.ts';
+import { evidenceVerifier, StalledChecks, startSession } from './session.ts';
 import { EventSocket } from './socket.ts';
 import { type OutputRecord, Supervisor } from './supervisor.ts';
 import { DAEMON_USAGE } from './usage.ts';
@@ -212,6 +212,7 @@ const run = async (args: readonly string[]): Promise<number> => {
           write: (record) => output.write(record),
           secrets,
         });
+  const stalled = new StalledChecks();
   const supervisor = new Supervisor({
     config,
     start: (batch) =>
@@ -222,10 +223,12 @@ const run = async (args: readonly string[]): Promise<number> => {
           (await engagementChanged(rule)) ??
           (await mcpChanged(rule, process.env)) ??
           (await exposureProblem(rule, config, process.env)),
+        stalled,
         verify: evidenceVerifier(nullrivetCommand, process.env),
       }),
     write: record,
     fault,
+    stalledChecks: () => stalled.rules(),
     ...(notifier === null ? {} : { notificationStats: () => notifier.stats() }),
     ...(config.socket === undefined
       ? {}

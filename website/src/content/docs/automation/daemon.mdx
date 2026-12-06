@@ -168,7 +168,7 @@ The full list of fields and their ranges is in
   the evidence directories and the MCP files must be outside every directory a rule's sandbox
   exposes, checked when the configuration is read and again before each session. A session whose
   checks fail, or do not end within 30 seconds, as on a network mount that stopped answering, does
-  not start.
+  not start, and the rule starts no other session until those checks end.
 - **An engagement or MCP file cannot change** between the daemon's check and the task's reading: the
   task is given its hash and refuses other bytes.
 - **A deadline** of the rule's timeout plus 2 minutes holds the whole process, the sandbox's start
@@ -263,8 +263,9 @@ service, and the check alerts you when the beats stop.
   next attempt.
 
 The daemon also withholds its beats when it cannot vouch for its work: an input it read closed, a
-channel's last notification failed, the hourly budget holds sessions back, or a session runs past
-every limit it holds and keeps its place while events wait. The check alerts
+channel's last notification failed, the hourly budget holds sessions back, a session runs past
+every limit it holds and keeps its place while events wait, or a rule's checks are held by a
+filesystem that stopped answering. The check alerts
 then too, and a `heartbeat.withheld` record says why. A closed input withholds them until the
 daemon restarts, a failed channel until it delivers again.
 

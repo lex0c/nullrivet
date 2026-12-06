@@ -283,11 +283,40 @@ export interface RunningSession {
   record: Promise<SessionRecord>;
 }
 
+// The checks before a session that did not end in time, by rule: the filesystem still holds their
+// reads, each one a thread of the few the runtime reads files with. A rule with one starts no other
+// check until it ends, so that a mount that stopped answering does not take them all, one session
+// after another, from every rule.
+export class StalledChecks {
+  private readonly byRule = new Map<string, number>();
+
+  holds(rule: string): boolean {
+    return this.byRule.has(rule);
+  }
+
+  // `check` never rejects.
+  add(rule: string, check: Promise<unknown>): void {
+    this.byRule.set(rule, (this.byRule.get(rule) ?? 0) + 1);
+    void check.then(() => {
+      const left = (this.byRule.get(rule) ?? 1) - 1;
+      if (left === 0) this.byRule.delete(rule);
+      else this.byRule.set(rule, left);
+    });
+  }
+
+  // The rules that have one.
+  rules(): number {
+    return this.byRule.size;
+  }
+}
+
 export interface SessionDeps {
   command: (args: readonly string[]) => string[];
   env: Readonly<Record<string, string | undefined>>;
   // Why the rule's sandbox may not run now, checked before the task starts; see exposureProblem.
   check?: (rule: DaemonRule) => Promise<string | null>;
+  // The checks that did not end in time, shared by the daemon's sessions.
+  stalled?: StalledChecks;
   // Runs the evidence verifier on a log, against the hash the task gave; null when it cannot.
   verify?: (
     path: string,
@@ -519,22 +548,25 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   // filesystem holds, but the session does not wait for it. A cancel ends the wait too.
   const checked = async (): Promise<string | null> => {
     if (deps.check === undefined) return null;
+    if (deps.stalled?.holds(rule.id) === true) {
+      return 'the checks before an earlier task of the rule did not end in time and still run';
+    }
+    const check = deps
+      .check(rule)
+      .catch(
+        (error: unknown) => `the checks before the task starts failed: ${errorMessage(error)}`,
+      );
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        deps
-          .check(rule)
-          .catch(
-            (error: unknown) => `the checks before the task starts failed: ${errorMessage(error)}`,
-          ),
+        check,
         new Promise<string>((resolveLate) => {
-          timer = setTimeout(
-            () =>
-              resolveLate(
-                `the checks before the task starts did not end within ${timing.checkMs / 1000} seconds`,
-              ),
-            timing.checkMs,
-          );
+          timer = setTimeout(() => {
+            deps.stalled?.add(rule.id, check);
+            resolveLate(
+              `the checks before the task starts did not end within ${timing.checkMs / 1000} seconds`,
+            );
+          }, timing.checkMs);
         }),
         new Promise<null>((resolveCancelled) => {
           stopChecking = () => resolveCancelled(null);

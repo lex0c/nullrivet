@@ -8,6 +8,7 @@ import {
   DEFAULT_TIMING,
   type SessionDeps,
   type SessionTiming,
+  StalledChecks,
   sessionArgs,
   sessionEnv,
   startSession,
@@ -373,6 +374,39 @@ describe('startSession', () => {
       exit: null,
     });
     expect(given).toThrow();
+  });
+
+  test("starts no other check of a rule while one past its time runs, nor holds another rule's", async () => {
+    const stalled = new StalledChecks();
+    let calls = 0;
+    let answer: (problem: string | null) => void = () => {};
+    const hung = (): Promise<string | null> => {
+      calls += 1;
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    };
+    const first = run('complete', rule(), { checkMs: 100 }, { check: hung, stalled });
+    expect(await first.session.record).toMatchObject({ failure: 'unsafe' });
+    expect(stalled.rules()).toBe(1);
+    const second = run('complete', rule(), { checkMs: 100 }, { check: hung, stalled });
+    expect(await second.session.record).toMatchObject({
+      failure: 'unsafe',
+      problem: 'the checks before an earlier task of the rule did not end in time and still run',
+    });
+    expect(calls).toBe(1);
+    // Another rule's checks run.
+    const other = run('complete', rule({ id: 'other' }), undefined, {
+      check: async () => 'checked',
+      stalled,
+    });
+    expect(await other.session.record).toMatchObject({ problem: 'checked' });
+    // Once the check held by the filesystem ends, the rule checks again.
+    answer(null);
+    await Bun.sleep(0);
+    expect(stalled.rules()).toBe(0);
+    const third = run('complete', rule(), undefined, { check: async () => 'checked', stalled });
+    expect(await third.session.record).toMatchObject({ problem: 'checked' });
   });
 
   test('starts no task when its checks fail', async () => {

@@ -39,6 +39,8 @@ export interface SupervisorDeps {
   // A fault of the daemon, which stops it: a session whose record could not be made, or a record
   // the daemon could not take.
   fault: (error: unknown) => void;
+  // The rules whose checks before a session did not end in time and still run.
+  stalledChecks?: () => number;
   now?: () => number;
   // For tests: a smaller limit of the bytes held than MAX_RETAINED_BYTES.
   retainedLimit?: number;
@@ -57,6 +59,9 @@ export interface SupervisorHealth {
   // Sessions still running past every limit they hold: something kept them from ending, and they
   // hold their places of the concurrency.
   overdue: number;
+  // Rules whose checks before a session did not end in time and still run, as on a mount that
+  // stopped answering: no session of theirs starts until they end.
+  stalledChecks: number;
 }
 
 const MINUTE_MS = 60_000;
@@ -568,6 +573,7 @@ export class Supervisor {
       dropped: Object.values(this.totals.dropped).reduce((sum, count) => sum + count, 0),
       budgetHeld,
       overdue: [...this.running].filter((session) => now >= session.overdueAt).length,
+      stalledChecks: this.deps.stalledChecks?.() ?? 0,
     };
   }
 
