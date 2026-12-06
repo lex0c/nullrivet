@@ -662,11 +662,13 @@ describe('Supervisor', () => {
         budget: { sessionsPerHour: 100, tokensPerHour: 1_000 },
       }),
     );
-    h.supervisor.event(line({ data: 1, key: 'k' }));
+    h.supervisor.event(line({ data: 1, key: 'k', severity: 'critical' }));
     h.started[0]?.lose(new Error('the record could not be made'));
     await h.settle();
     expect(h.faults).toEqual([new Error('the record could not be made')]);
     expect(h.supervisor.health()).toMatchObject({ running: 0, started: 1, failed: 1 });
+    // Its events are dropped at their severity: the alert lost with it is told as one.
+    expect(h.supervisor.pendingDropped()).toMatchObject({ unrecorded: 1, severity: 'critical' });
     // Its reservation is kept whole: what it spent is not known.
     expect(h.supervisor.stats()).toMatchObject({ budget: { sessions: 1, tokens: 600 } });
     // Its events were not seen through: a repeat is taken.
@@ -730,6 +732,7 @@ describe('Supervisor', () => {
       window: 0,
       stopped: 2,
       memory: 0,
+      unrecorded: 0,
       severity: 'critical',
     });
 

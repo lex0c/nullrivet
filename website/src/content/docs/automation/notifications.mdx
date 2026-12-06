@@ -55,7 +55,8 @@ credential never reaches a task.
 | `budget.exceeded` | The record of that type. | `medium` |
 | `events.dropped` | The record of that type. | `medium`, or the highest severity among the events dropped when it is higher |
 | `input.closed` | The input ended. | `low` |
-| `scope.expired`, `daemon.started`, `daemon.stopping` | The records of those types. | `info` |
+| `scope.expired`, `daemon.started` | The records of those types. | `info` |
+| `daemon.stopping` | The record of that type. | `info`, or `high` when the daemon stops because its records, its socket or its own code failed |
 
 A notification goes to every channel of every route that lists its type and whose `minSeverity` it
 reaches, once to each channel. Without a route, nothing is sent.

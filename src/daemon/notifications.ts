@@ -135,13 +135,19 @@ const droppedSeverity = (record: OutputRecord): FindingSeverity | undefined =>
     ? (record.severity as FindingSeverity)
     : undefined;
 
-// The severity a notification of the daemon is routed at: its type's, and for dropped events the
+// The reasons the daemon stops for a failure, which leaves it without its records, its socket or
+// its own code: an operator hears of them as of a sandbox that failed. A stop asked for, by a
+// signal or the end of the input, is told at its type's severity.
+const FAILED_STOPS: readonly unknown[] = ['output failed', 'socket failed', 'internal error'];
+
+// The severity a notification of the daemon is routed at: its type's, for dropped events the
 // highest severity among them when it is higher, so that a dropped critical alert reaches the
-// routes that take critical ones.
+// routes that take critical ones, and for a stop for a failure `high`.
 const operationalSeverity = (
   type: Exclude<NotificationType, 'finding'>,
   record: OutputRecord,
 ): FindingSeverity => {
+  if (type === 'daemon.stopping' && FAILED_STOPS.includes(record.reason)) return 'high';
   const dropped = type === 'events.dropped' ? droppedSeverity(record) : undefined;
   return dropped === undefined ? SEVERITY[type] : higher(SEVERITY[type], dropped);
 };

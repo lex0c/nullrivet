@@ -98,8 +98,9 @@ const STATS_EVERY_MS = 15 * MINUTE_MS;
 const FIRST_RUN_MAX_MS = 60 * MINUTE_MS;
 
 // Events dropped, by why: lines that are not events, events of a source no rule takes, events
-// that came when the queue was full, events of a rule whose engagement window ended, and events
-// waiting when the daemon stopped.
+// that came when the queue was full, events of a rule whose engagement window ended, events
+// waiting when the daemon stopped, events past the bytes held, and events of a session whose
+// record could not be made, whose findings were neither written nor notified.
 interface Dropped {
   invalid: number;
   unrouted: number;
@@ -107,6 +108,7 @@ interface Dropped {
   window: number;
   stopped: number;
   memory: number;
+  unrecorded: number;
 }
 
 const noneDropped = (): Dropped => ({
@@ -116,6 +118,7 @@ const noneDropped = (): Dropped => ({
   window: 0,
   stopped: 0,
   memory: 0,
+  unrecorded: 0,
 });
 
 // Routes the daemon's events to its rules, gathers them into batches, and runs a session for each
@@ -418,10 +421,13 @@ export class Supervisor {
       .then((record: SessionRecord) => this.ended(session, batch, settle, record))
       .catch((error: unknown) => {
         // A session without its record: what it spent is not known, and its events were not seen
-        // through. Its place and its reservation are taken back as a failed session's.
+        // through. Its place and its reservation are taken back as a failed session's, and its
+        // events are counted as dropped at the batch's severity, so that a grave alert lost with
+        // it reaches the routes of its severity.
         if (this.running.delete(session)) {
           settle(batch.rule.maxTokens, batch.rule.mcp?.maxCalls ?? 0);
           this.totals.failed += 1;
+          this.drop('unrecorded', batch.events.length, batch.floor);
           this.batcherOf(batch.rule)?.forget(batch.events);
         }
         this.deps.fault(error);

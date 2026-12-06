@@ -294,6 +294,20 @@ describe('notificationsOf', () => {
       severity: 'medium',
       routeSeverity: 'medium',
     });
+    // A stop for a failure is told above a stop asked for.
+    for (const reason of ['output failed', 'socket failed', 'internal error']) {
+      expect(of({ type: 'daemon.stopping', reason })[0]).toMatchObject({
+        severity: 'high',
+        routeSeverity: 'high',
+        title: `the daemon is stopping: ${reason}`,
+      });
+    }
+    for (const reason of ['signal SIGTERM', 'input closed']) {
+      expect(of({ type: 'daemon.stopping', reason })[0]).toMatchObject({
+        severity: 'info',
+        routeSeverity: 'info',
+      });
+    }
     expect(
       of({ type: 'scope.expired', rule: 'ssh', until: '2026-12-02T00:00:00.000Z' })[0],
     ).toMatchObject({
