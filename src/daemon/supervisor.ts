@@ -164,9 +164,11 @@ export class Supervisor {
   private stopping = false;
   // Set while the budget holds a session back, so its exhaustion is told once per episode.
   private budgetHeld = false;
-  // The number of each rule's last session, counted from the daemon's start: its turn among the
-  // rules.
-  private readonly lastStarted = new Map<string, number>();
+  // The number of each rule's last reservation, counted from the daemon's start: its turn among
+  // the rules. Taken at the reservation, so that a batch whose reservation is being written counts
+  // as its rule's turn.
+  private readonly lastReserved = new Map<string, number>();
+  private reservations = 0;
   private retry: ReturnType<typeof setTimeout> | undefined;
   private droppedSinceReport = noneDropped();
   // The highest severity the shims gave the events dropped since the last report: a count alone
@@ -354,9 +356,10 @@ export class Supervisor {
     this.pump();
   }
 
-  // The number of the rule's last session among the daemon's, or -1 for a rule that has had none.
+  // The number of the rule's last reservation among the daemon's, or -1 for a rule that has had
+  // none.
   private turnOf(rule: DaemonRule): number {
-    return this.lastStarted.get(rule.id) ?? -1;
+    return this.lastReserved.get(rule.id) ?? -1;
   }
 
   // The index of the batch to start next, or null when no batch's window is open. Of the batches of
@@ -426,6 +429,8 @@ export class Supervisor {
         return;
       }
       this.budgetHeld = false;
+      this.reservations += 1;
+      this.lastReserved.set(batch.rule.id, this.reservations);
       const { persist } = this.deps;
       if (persist === undefined) {
         // The daemon stops on the fault: no other session is started.
@@ -439,27 +444,30 @@ export class Supervisor {
 
   // Starts the session of the batch at `index`; false when it could not be started.
   private startAt(index: number, reservation: Reservation): boolean {
-    const batch = this.takeAt(index);
-    const started = this.run(batch, reservation.settle);
-    this.lastStarted.set(batch.rule.id, this.totals.sessions);
-    return started;
+    return this.run(this.takeAt(index), reservation.settle);
   }
 
   // A batch's session starts only once its reservation is written: a daemon restarted after it
   // started finds it spent. When the file could not be written, the reservation is released, the
   // batch waits, and reservations are tried again a while later. One dropped meanwhile, as when
-  // the daemon stopped, has its reservation released.
+  // the daemon stopped, has its reservation released, and so has one whose window is no longer
+  // open: the write takes time, and the date may have been set back meanwhile. The pump then drops
+  // it, or leaves it to wait for its window.
   private persisted(batch: Batch, reservation: Reservation, problem: string | null): void {
     this.persisting.delete(batch);
     const index = this.queue.indexOf(batch);
-    if (problem !== null || index === -1 || this.stopping) {
-      reservation.release();
-      if (problem !== null) this.persistRetryAt = this.monotonic() + PERSIST_RETRY_MS;
-      else this.pump();
-      this.checkIdle();
+    const now = this.now();
+    const window = batch.rule.engagement;
+    const open =
+      !windowEnded(batch.rule, now) && (window === undefined || now >= window.from.getTime());
+    if (problem === null && index !== -1 && !this.stopping && open) {
+      if (this.startAt(index, reservation)) this.pump();
       return;
     }
-    if (this.startAt(index, reservation)) this.pump();
+    reservation.release();
+    if (problem !== null) this.persistRetryAt = this.monotonic() + PERSIST_RETRY_MS;
+    else this.pump();
+    this.checkIdle();
   }
 
   // Starts a session of the batch; false when it could not be started, a fault of the daemon.

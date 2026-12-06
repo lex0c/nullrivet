@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync } from 'node:fs';
-import { lstat, open, rename, unlink } from 'node:fs/promises';
+import { link, lstat, open, rename, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { errorMessage } from '../errors.ts';
 import { tryLock } from '../sandbox/changeset/dirfd.ts';
@@ -159,8 +159,10 @@ export interface KeptBudget {
   persist: () => Promise<string | null>;
   // Why the last write failed, or did not end in time, or null.
   unsaved: () => string | null;
-  // Lets the lock go.
-  close: () => void;
+  // Waits up to `ms` for the writes under way and asked for to end, then writes no more, and lets
+  // the lock go once no write runs. A write past that time keeps the lock until it ends, or the
+  // process does: another daemon must not take the file while this one may still replace it.
+  close: (ms: number) => Promise<void>;
 }
 
 export interface KeptBudgetDeps {
@@ -173,9 +175,11 @@ export interface KeptBudgetDeps {
 }
 
 // The hourly budget kept in `path`, of which the daemon takes the lock. A file there that is not
-// one the daemon could have written, as one changed by hand, is moved aside, never written over,
-// and the budget is taken as spent until an hour after it last changed, since what that hour spent
-// cannot be known. Throws when the lock is held, or such a file cannot be moved aside.
+// one the daemon could have written, as one changed by hand, is kept aside by a second link, and
+// the budget is taken as spent until an hour after it last changed, since what that hour spent
+// cannot be known, and written in its place. The path is never without a file: a daemon that ends
+// before the write, or whose write fails, leaves the file it found, which the next start takes as
+// spent again. Throws when the lock is held, or such a file cannot be kept aside.
 export const keptBudget = async (
   limits: BudgetLimits,
   path: string,
@@ -185,6 +189,13 @@ export const keptBudget = async (
   const write = deps.write ?? writeBudgetFile;
   const writeMs = deps.writeMs ?? WRITE_MS;
   const lock = lockBudget(path);
+  let closed = false;
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    closeSync(lock);
+  };
 
   let problem: string | null = null;
   const told = (outcome: string | null): void => {
@@ -197,11 +208,13 @@ export const keptBudget = async (
   let late = false;
   let dirty = false;
   let waiting: ((outcome: string | null) => void)[] = [];
+  let current: Promise<void> = Promise.resolve();
+  const stopped = `the budget file ${path} is no longer written: the daemon is stopping`;
   const writeAll = async (): Promise<void> => {
     writing = true;
     // The changes of the same turn go in one write.
     await Promise.resolve();
-    while (dirty) {
+    while (dirty && !closed) {
       dirty = false;
       const waiters = waiting;
       waiting = [];
@@ -230,14 +243,30 @@ export const keptBudget = async (
       told(outcome);
       for (const resolve of waiters) resolve(outcome);
     }
+    for (const resolve of waiting.splice(0)) resolve(stopped);
     writing = false;
+    if (closed) release();
   };
   const persist = (): Promise<string | null> => {
+    if (closed) return Promise.resolve(stopped);
     dirty = true;
     if (late) return Promise.resolve(problem);
     const done = new Promise<string | null>((resolve) => waiting.push(resolve));
-    if (!writing) void writeAll();
+    if (!writing) current = writeAll();
     return done;
+  };
+  const close = async (ms: number): Promise<void> => {
+    if (closed) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<'late'>((resolve) => {
+      timer = setTimeout(() => resolve('late'), ms);
+    });
+    // A change told as the last write ended starts another, which is waited for too.
+    let expired = false;
+    while (writing && !expired) expired = (await Promise.race([current, deadline])) === 'late';
+    clearTimeout(timer);
+    closed = true;
+    if (!writing) release();
   };
 
   const budget = new HourlyBudget(limits, deps.monotonic ?? (() => performance.now()), () => {
@@ -247,27 +276,20 @@ export const keptBudget = async (
   if ('error' in read) {
     const aside = `${path}.invalid-${wall()}`;
     try {
-      await rename(path, aside);
+      await link(path, aside);
     } catch (error) {
-      closeSync(lock);
+      release();
       throw new Error(
-        `the budget file ${path} ${read.error}, and cannot be moved aside: ${errorMessage(error)}`,
+        `the budget file ${path} ${read.error}, and cannot be kept aside: ${errorMessage(error)}`,
       );
     }
     budget.exhaust(read.changedAt, wall());
     deps.tell(
-      `the budget file ${path} ${read.error}; it was moved to ${aside}, and the hourly budget is taken as spent until an hour after it last changed, ${new Date(Math.min(read.changedAt, wall()) + 3_600_000).toISOString()}`,
+      `the budget file ${path} ${read.error}; it was kept as ${aside}, and the hourly budget is taken as spent until an hour after it last changed, ${new Date(Math.min(read.changedAt, wall()) + 3_600_000).toISOString()}`,
     );
-    // A restart within that hour finds it spent too.
-    void persist();
+    await persist();
   } else {
     budget.restore(read.entries, wall());
   }
-  let closed = false;
-  const close = (): void => {
-    if (closed) return;
-    closed = true;
-    closeSync(lock);
-  };
   return { budget, persist, unsaved: () => problem, close };
 };

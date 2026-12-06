@@ -198,11 +198,12 @@ The full list of fields and their ranges is in
 - **Budget across restarts.** With `budget.file`, the daemon keeps the budget in that file, so a
   restart does not start it again. A session starts only once its share of the budget is written.
   The file's directory must be yours and writable by no one else, and no rule's sandbox may show
-  it. If the file is not one the daemon wrote, as after a change by hand, the daemon moves it aside
-  to `<file>.invalid-<ms>`, says so, and starts no session until an hour after the file last
+  it. If the file is not one the daemon wrote, as after a change by hand, the daemon keeps a copy
+  as `<file>.invalid-<ms>`, says so, and starts no session until an hour after the file last
   changed. If it cannot write the file, it says so, withholds its heartbeat and starts no session
   until a write succeeds. Only one daemon can use a budget file at a time: a second one exits with
-  1. Without `file`, the budget lives in memory, and a restart starts it again.
+  1, also while the first is still finishing its last writes. Without `file`, the budget lives in
+  memory, and a restart starts it again.
 - **Periodic rules.** A rule with `every` runs its objective alone, the first time after its interval
   or an hour, whichever is shorter. A run due while the previous one still waits or runs is skipped
   and counted.

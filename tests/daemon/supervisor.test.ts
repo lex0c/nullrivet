@@ -950,12 +950,14 @@ describe('Supervisor with its budget kept in a file', () => {
   // A supervisor whose writes of the budget the test answers.
   const kept = (cfg: DaemonConfig) => {
     let clock = 0;
+    // How far the date was moved from the monotonic clock.
+    let shift = 0;
     const answers: ((problem: string | null) => void)[] = [];
     const started: Batch[] = [];
     const budget = new HourlyBudget(cfg.budget, () => clock);
     const supervisor = new Supervisor({
       config: cfg,
-      now: () => clock,
+      now: () => clock + shift,
       monotonic: () => clock,
       fault: unexpected,
       write: () => {},
@@ -974,8 +976,68 @@ describe('Supervisor with its budget kept in a file', () => {
       },
     });
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-    return { supervisor, budget, answers, started, settle, advance: (ms: number) => (clock += ms) };
+    return {
+      supervisor,
+      budget,
+      answers,
+      started,
+      settle,
+      advance: (ms: number) => (clock += ms),
+      shiftDate: (ms: number) => (shift += ms),
+    };
   };
+
+  test('starts no session for a window that ended while its reservation was written', async () => {
+    const window = { path: '/e.json', from: new Date(0), until: new Date(1_000), sha256: '' };
+    const k = kept(config([rule({ preset: 'offensive', engagement: window })]));
+    k.supervisor.event(line({ severity: 'high' }));
+    expect(k.answers).toHaveLength(1);
+    k.advance(1_500);
+    k.answers[0]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(0);
+    expect(k.budget.usage()).toEqual({ sessions: 0, tokens: 0 });
+    expect(k.supervisor.stats()).toMatchObject({ events: { dropped: { window: 1 } } });
+  });
+
+  test('starts no session for a window the date was set back before while its reservation was written', async () => {
+    const window = { path: '/e.json', from: new Date(1_000), until: new Date(60_000), sha256: '' };
+    const k = kept(config([rule({ preset: 'offensive', engagement: window })]));
+    k.advance(2_000);
+    k.supervisor.event(line({ severity: 'high' }));
+    expect(k.answers).toHaveLength(1);
+    k.shiftDate(-1_500);
+    k.answers[0]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(0);
+    expect(k.budget.usage()).toEqual({ sessions: 0, tokens: 0 });
+    // It waits for its window, and starts once it opens.
+    expect(k.supervisor.health()).toMatchObject({ queued: 1 });
+    k.shiftDate(1_500);
+    k.supervisor.tick();
+    k.answers[1]?.(null);
+    await k.settle();
+    expect(k.started).toHaveLength(1);
+  });
+
+  test("counts a reservation being written as its rule's turn", async () => {
+    const k = kept(
+      config([rule({ id: 'a', source: 'a' }), rule({ id: 'b', source: 'b' })], { concurrency: 2 }),
+    );
+    // A failed write holds the reservations back while the batches gather.
+    k.supervisor.event(line({ source: 'a', data: 1 }));
+    k.answers[0]?.('the budget file /b.json cannot be written: ENOSPC');
+    await k.settle();
+    k.supervisor.event(line({ source: 'a', data: 2 }));
+    k.supervisor.event(line({ source: 'b', data: 3 }));
+    k.advance(5_000);
+    k.supervisor.tick();
+    // Both places are reserved at once: the second goes to the other rule, not to a's next batch.
+    expect(k.answers).toHaveLength(3);
+    for (const answer of k.answers.slice(1)) answer(null);
+    await k.settle();
+    expect(k.started.map((batch) => batch.rule.id).sort()).toEqual(['a', 'b']);
+  });
 
   test('starts a session only once its reservation is written, and holds its place meanwhile', async () => {
     const k = kept(config([rule()], { concurrency: 1 }));

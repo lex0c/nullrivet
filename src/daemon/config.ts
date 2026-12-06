@@ -1185,8 +1185,8 @@ export const loadConfig = async (
     if (config.budget.file !== undefined) {
       await outsideSystem(config.budget.file, 'budget.file');
       budgetDirectory(config.budget.file);
-      // The daemon replaces the budget file whole, and moves aside one it cannot read: neither it
-      // nor its lock may be a file of the configuration.
+      // The daemon replaces the budget file whole, one it cannot read included: neither it nor its
+      // lock may be a file of the configuration.
       const others: [string, string | undefined][] = [
         ['the configuration', config.path],
         ['the records file', config.output],

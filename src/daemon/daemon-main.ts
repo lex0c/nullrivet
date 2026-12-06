@@ -4,7 +4,7 @@ import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
-import { type KeptBudget, keptBudget } from './budget-file.ts';
+import { type KeptBudget, keptBudget, WRITE_MS } from './budget-file.ts';
 import { Canaries } from './canary.ts';
 import {
   type DaemonConfig,
@@ -40,6 +40,8 @@ const KILL_WAIT_MS = 10_000;
 // How long the notifications still waiting at the end, and the canaries' posts under way, are given
 // to be sent.
 const NOTIFY_DRAIN_MS = 10_000;
+// How long the budget file's last writes are given at the end: as long as one write is.
+const BUDGET_CLOSE_MS = WRITE_MS;
 
 const USAGE = `usage: ${DAEMON_USAGE}`;
 
@@ -384,10 +386,15 @@ const run = async (args: readonly string[]): Promise<number> => {
   clearInterval(ticker);
   const dropped = supervisor.pendingDropped();
   if (dropped !== null) record(dropped);
-  await Promise.all([notifier?.drain(NOTIFY_DRAIN_MS), canariesDrained]);
+  // The budget's last writes end, or are given up, while the notifications are sent: the lock is
+  // let go only once no write runs, so a daemon started meanwhile cannot take the file before.
+  await Promise.all([
+    notifier?.drain(NOTIFY_DRAIN_MS),
+    canariesDrained,
+    kept?.close(BUDGET_CLOSE_MS),
+  ]);
   output.write(supervisor.stats());
   output.close();
-  kept?.close();
   return outputFailed === null && socketFailed === null && drainedInTime && !faulted
     ? EXIT.drained
     : EXIT.failure;

@@ -273,12 +273,12 @@ describe.if(process.platform === 'linux')('loadConfig', () => {
     chmodSync(join(shared.dir, 'shared'), 0o777);
     const open = await loadConfig(shared.path);
     expect(open.ok ? 'accepted' : open.error).toContain('can be written by its group or by others');
-    // A file the daemon could not have written is moved aside when it starts, not refused here.
+    // A file the daemon could not have written is kept aside when it starts, not refused here.
     const readable = setUp(valid([rule()], budget('./budget.json')));
     writeFileSync(join(readable.dir, 'budget.json'), '', { mode: 0o644 });
     chmodSync(join(readable.dir, 'budget.json'), 0o644);
     expect((await loadConfig(readable.path)).ok).toBe(true);
-    // Nor may it be a rule's engagement file, which the daemon would move aside.
+    // Nor may it be a rule's engagement file, which the daemon would replace.
     const lab = setUp(
       valid([rule({ preset: 'offensive', environment: 'lab', engagement: './lab.json' })], {
         ...budget('./lab.json'),

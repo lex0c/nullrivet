@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -24,8 +25,8 @@ import {
 
 const root = mkdtempSync(join(tmpdir(), 'nullrivet-daemon-budget-'));
 const opened: KeptBudget[] = [];
-afterAll(() => {
-  for (const kept of opened) kept.close();
+afterAll(async () => {
+  for (const kept of opened) await kept.close(0);
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -81,7 +82,7 @@ describe('keptBudget', () => {
     first.advance(60_000);
     before.budget.reserve(300)?.settle(100);
     expect(await before.persist()).toBeNull();
-    before.close();
+    await before.close(1_000);
     expect(statSync(path).mode & 0o777).toBe(0o600);
     // A new daemon, ten minutes later, with a monotonic clock of its own.
     const second = clocks(first.clock.wall + 600_000);
@@ -102,7 +103,7 @@ describe('keptBudget', () => {
     const before = await keep(path, clocks(START).reading);
     before.budget.reserve(700);
     await before.persist();
-    before.close();
+    await before.close(1_000);
     // The daemon ends without the session's end; two hours later it starts again.
     const second = clocks(START + 2 * HOUR_MS);
     const after = await keep(path, second.reading);
@@ -117,7 +118,7 @@ describe('keptBudget', () => {
     const before = await keep(path, clocks(START + 24 * HOUR_MS).reading);
     before.budget.reserve(500)?.settle(500);
     await before.persist();
-    before.close();
+    await before.close(1_000);
     const later = clocks(START);
     const after = await keep(path, later.reading);
     expect(after.budget.usage()).toEqual({ sessions: 1, tokens: 500 });
@@ -138,7 +139,7 @@ describe('keptBudget', () => {
     );
   });
 
-  test('moves aside a file it cannot read, and takes the budget as spent until an hour after it changed', async () => {
+  test('keeps aside a file it cannot read, and writes in its place the budget spent until an hour after it changed', async () => {
     const path = fileIn();
     writeFileSync(path, '{"v":1,"entries":[{"startedAt":', { mode: 0o600 });
     const changedAt = statSync(path).ctimeMs;
@@ -146,13 +147,12 @@ describe('keptBudget', () => {
     const kept = await keep(path, now.reading);
     const aside = `${path}.invalid-${now.clock.wall}`;
     expect(kept.told).toEqual([
-      `the budget file ${path} is not JSON; it was moved to ${aside}, and the hourly budget is taken as spent until an hour after it last changed, ${new Date(changedAt + HOUR_MS).toISOString()}`,
+      `the budget file ${path} is not JSON; it was kept as ${aside}, and the hourly budget is taken as spent until an hour after it last changed, ${new Date(changedAt + HOUR_MS).toISOString()}`,
     ]);
     // Kept, never written over.
     expect(readFileSync(aside, 'utf8')).toBe('{"v":1,"entries":[{"startedAt":');
     expect(kept.budget.reserve(1)).toBeNull();
-    // Written spent: a restart within the hour finds it so.
-    expect(await kept.persist()).toBeNull();
+    // Written spent before the daemon goes on: a restart within the hour finds it so.
     expect(await readBudgetFile(path)).toMatchObject({ entries: [{ tokens: 1_000 }] });
     now.advance(HOUR_MS + 1);
     expect(kept.budget.reserve(1)).not.toBeNull();
@@ -166,7 +166,7 @@ describe('keptBudget', () => {
     expect(kept.budget.reserve(1)).not.toBeNull();
   });
 
-  test('moves aside, without refusing to start, a file the daemon could not have written', async () => {
+  test('keeps aside, without refusing to start, a file the daemon could not have written', async () => {
     const cases: [string, (path: string) => void][] = [
       [
         'can be read or written by its group or by others',
@@ -188,25 +188,98 @@ describe('keptBudget', () => {
     for (const [why, make] of cases) {
       const path = fileIn();
       make(path);
-      const kept = await keep(path, clocks(Date.now()).reading);
+      const now = clocks(Date.now());
+      const kept = await keep(path, now.reading);
       expect(kept.told[0]).toStartWith(`the budget file ${path} ${why}`);
-      expect(existsSync(path)).toBe(false);
+      expect(() => lstatSync(`${path}.invalid-${now.clock.wall}`)).not.toThrow();
+      expect(await readBudgetFile(path)).toMatchObject({ entries: [{ tokens: 1_000 }] });
     }
   });
 
-  test('refuses to start when a file it cannot read cannot be moved aside', async () => {
+  test('leaves the file it found when the write in its place fails, so that a restart takes the budget as spent again', async () => {
     const path = fileIn();
-    (await keep(path, clocks(START).reading)).close();
+    writeFileSync(path, 'not a budget', { mode: 0o600 });
+    const failed = await keep(path, clocks(Date.now()).reading, {
+      write: async () => {
+        throw new Error('EIO: i/o error');
+      },
+    });
+    expect(failed.told[1]).toBe(`the budget file ${path} cannot be written: EIO: i/o error`);
+    expect(readFileSync(path, 'utf8')).toBe('not a budget');
+    await failed.close(1_000);
+    const restarted = await keep(path, clocks(Date.now() + 1_000).reading);
+    expect(restarted.told[0]).toStartWith(`the budget file ${path} has more than one link`);
+    expect(restarted.budget.reserve(1)).toBeNull();
+  });
+
+  test('refuses to start when a file it cannot read cannot be kept aside', async () => {
+    const path = fileIn();
+    await (await keep(path, clocks(START).reading)).close(1_000);
     writeFileSync(path, 'not a budget', { mode: 0o600 });
     chmodSync(join(path, '..'), 0o500);
     try {
       await expect(keep(path, clocks(START).reading)).rejects.toThrow(
-        `the budget file ${path} is not JSON, and cannot be moved aside`,
+        `the budget file ${path} is not JSON, and cannot be kept aside`,
       );
     } finally {
       chmodSync(join(path, '..'), 0o700);
     }
     expect(readFileSync(path, 'utf8')).toBe('not a budget');
+    // A directory has no second link.
+    const directory = fileIn();
+    mkdirSync(directory);
+    await expect(keep(directory, clocks(START).reading)).rejects.toThrow(
+      `the budget file ${directory} is not a regular file, and cannot be kept aside`,
+    );
+  });
+
+  test('ends the writes under way before letting the lock go', async () => {
+    const path = fileIn();
+    const kept = await keep(path, clocks(START).reading, {
+      write: async (at, entries) => {
+        await Bun.sleep(100);
+        await writeBudgetFile(at, entries);
+      },
+    });
+    kept.budget.reserve(100);
+    await kept.close(5_000);
+    expect(await readBudgetFile(path)).toMatchObject({ entries: [{ tokens: 100 }] });
+    // Closed, it writes no more.
+    kept.budget.reserve(200);
+    expect(await kept.persist()).toBe(
+      `the budget file ${path} is no longer written: the daemon is stopping`,
+    );
+    expect(await readBudgetFile(path)).toMatchObject({ entries: [{ tokens: 100 }] });
+    expect((await keep(path, clocks(START).reading)).budget.usage()).toEqual({
+      sessions: 1,
+      tokens: 100,
+    });
+  });
+
+  test('keeps the lock while a write runs past the time given at the end, until it ends', async () => {
+    const path = fileIn();
+    let release: () => void = () => {};
+    const kept = await keep(path, clocks(START).reading, {
+      write: async (at, entries) => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await writeBudgetFile(at, entries);
+      },
+    });
+    kept.budget.reserve(100);
+    await kept.close(50);
+    await expect(keep(path, clocks(START).reading)).rejects.toThrow(
+      `another daemon keeps its hourly budget in ${path}`,
+    );
+    release();
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(path) && Date.now() < deadline) await Bun.sleep(10);
+    await Bun.sleep(50);
+    expect((await keep(path, clocks(START).reading)).budget.usage()).toEqual({
+      sessions: 1,
+      tokens: 100,
+    });
   });
 
   test('tells a write that failed once, until one succeeds', async () => {

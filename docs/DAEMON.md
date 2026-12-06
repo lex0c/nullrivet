@@ -76,7 +76,7 @@ heartbeat's check, and says for each whether it was delivered.
 | Code | Meaning |
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
-| `1` | The socket could not be opened, failed, or could not be removed at the end, another daemon holds the budget file's lock, a budget file the daemon could not have written could not be moved aside, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, a second signal ended them at once, or an internal error of the daemon stopped it. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
+| `1` | The socket could not be opened, failed, or could not be removed at the end, another daemon holds the budget file's lock, a budget file the daemon could not have written could not be kept aside, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, a second signal ended them at once, or an internal error of the daemon stopped it. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
 | `2` | Invalid usage or configuration, a system other than Linux, or no input: stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule. |
 
 The daemon runs on Linux only, where its tasks' sandboxes do, and refuses to start elsewhere. It
@@ -201,7 +201,7 @@ the file's directory.
 | `queue` | Batches waiting to start, 1 to 10,000; default 256. Each rule holds at most its share, `queue` divided by the number of rules, at least 1. |
 | `budget.sessionsPerHour`, `budget.tokensPerHour` | Required. |
 | `budget.mcpCallsPerHour` | Optional, 1 to 1,000,000: the MCP calls the sessions of the last hour may make, all rules together. At least each rule's `mcp.maxCalls`, or its sessions could never start. |
-| `budget.file` | Optional: the file the hourly budget is kept in across restarts, created with mode 0600, beside its lock `<file>.lock`; see [the hourly budget](#from-events-to-sessions). Its directory must exist and be the user's, writable by no one else. No rule's sandbox may show it, and neither it nor its lock may be the configuration, the records file, the socket or its lock, or a rule's engagement or MCP file. A file already there that the daemon could not have written is moved aside when it starts. |
+| `budget.file` | Optional: the file the hourly budget is kept in across restarts, created with mode 0600, beside its lock `<file>.lock`; see [the hourly budget](#from-events-to-sessions). Its directory must exist and be the user's, writable by no one else. No rule's sandbox may show it, and neither it nor its lock may be the configuration, the records file, the socket or its lock, or a rule's engagement or MCP file. A file already there that the daemon could not have written is kept aside and replaced when it starts. |
 | `output` | A file the records are appended to, besides stdout. |
 | `socket` | A Unix socket events are read on, besides stdin; see [Input](#input). At most 107 bytes, in a directory of at most 94: the socket is made at a longer name of its directory first. |
 | `rules` | 1 to 100. |
@@ -377,8 +377,8 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
 - **The queue.** Closed batches wait in a queue of `queue` places, each rule at most its share of
   them, so that a rule flooded with events, or whose batches wait for their window, does not take
   the places of the others. Sessions start `concurrency` at a time, the batch of the gravest floor
-  first. Among equal floors, the batch of the rule whose last session started longest ago goes
-  first, a rule that has had none before any, and of one rule the first to arrive: a rule whose
+  first. Among equal floors, the batch of the rule whose last session was reserved longest ago
+  goes first, a rule that has had none before any, and of one rule the first to arrive: a rule whose
   source floods it takes turns with the others for the sessions the hourly budget allows, rather
   than spending them before the others' first batch. A batch that finds the queue or its rule's
   share full takes the place of its rule's least grave batch, the newest among equals, when that one
@@ -401,22 +401,27 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
 - **The budget across restarts.** With `budget.file`, the budget is written to that file whole at
   each reservation, settling and release, and read when the daemon starts: a restart does not
   begin it again. A session starts only once its reservation is written, so a daemon restarted
-  after it started finds it spent. Each write goes to a new file beside it, synced, renamed over
-  it, and the directory is synced; one write runs at a time, given 10 seconds. The file's times
-  are of the wall clock, the only one a restart keeps; an entry dated ahead of now, written before
-  the date was set back, counts for an hour from the start. A session that ran when the daemon
-  ended counts its whole reservation, for an hour from the start.
+  after it started finds it spent; once written, its engagement window is checked again, as the
+  write took time and the date may have changed. Each write goes to a new file beside it, synced,
+  renamed over it, and the directory is synced; one write runs at a time, given 10 seconds. The
+  file's times are of the wall clock, the only one a restart keeps; an entry dated ahead of now,
+  written before the date was set back, counts for an hour from the start. A session that ran when
+  the daemon ended counts its whole reservation, for an hour from the start.
   - *A file the daemon could not have written*, as one cut short or changed by hand, or one its
-    group or others can read, is moved aside to `<file>.invalid-<ms>`, never written over, and
-    stderr says why. What the hour before it last changed spent is unknown: the budget is taken as
-    spent until an hour after that change, and written so. When it cannot be moved aside, the
-    daemon exits with 1.
+    group or others can read, is kept by a second link, `<file>.invalid-<ms>`, and stderr says why.
+    What the hour before it last changed spent is unknown: the budget is taken as spent until an
+    hour after that change, and written in its place before the daemon goes on. The path is never
+    without a file: a daemon that ends before that write, or whose write fails, leaves the file it
+    found, which the next start takes as spent again. When it cannot be kept aside, as a
+    directory, the daemon exits with 1.
   - *A write that fails, or does not end in 10 seconds*, is told on stderr, once until one
     succeeds, and withholds the heartbeat. The session it was for does not start: its reservation
     is released, and the batch waits, its place kept, for another try 5 seconds later. While a
     write past its time still runs, no other starts.
   - *One daemon at a time.* The daemon holds a lock on `<file>.lock` while it runs; another started
-    with the same file exits with 1, since two would write over each other's entries.
+    with the same file exits with 1, since two would write over each other's entries. At the end,
+    the writes under way are given 10 seconds, while the notifications are sent; the daemon then
+    writes no more, and lets the lock go only once no write runs.
 
   Without `budget.file`, the budget lives in memory, and each start begins it again.
 - **Engagement windows.** A batch of an offensive rule waits until its window opens, without holding
