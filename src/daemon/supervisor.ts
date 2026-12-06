@@ -97,6 +97,11 @@ const STATS_EVERY_MS = 15 * MINUTE_MS;
 // unit's StartLimitBurst bounds, do not each start a session.
 const FIRST_RUN_MAX_MS = 60 * MINUTE_MS;
 
+// The severity of events dropped because their rule's engagement window ended: none. Those drops
+// follow the end of the engagement as planned, which scope.expired tells; routed at the shims'
+// severity, a scanner's events would page for an engagement that is over.
+const WINDOW_ENDED = undefined;
+
 // Events dropped, by why: lines that are not events, events of a source no rule takes, events
 // that came when the queue was full, events of a rule whose engagement window ended, events
 // waiting when the daemon stopped, events past the bytes held, and events of a session whose
@@ -233,7 +238,7 @@ export class Supervisor {
     const now = this.now();
     for (const batcher of batchers) {
       if (this.expired.has(batcher.rule.id) || windowEnded(batcher.rule, now)) {
-        this.drop('window', 1, parsed.value.severity);
+        this.drop('window', 1, WINDOW_ENDED);
         continue;
       }
       if (batcher.isRepeat(parsed.value, now)) {
@@ -351,7 +356,7 @@ export class Supervisor {
       const batch = this.queue[index] as Batch;
       if (windowEnded(batch.rule, now)) {
         this.takeAt(index);
-        this.drop('window', batch.events.length, batch.floor);
+        this.drop('window', batch.events.length, WINDOW_ENDED);
         continue;
       }
       const window = batch.rule.engagement;

@@ -412,7 +412,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `input.closed` | An input ended | `input`: `stdin` |
 | `budget.exceeded` | The budget began to hold a session back | `sessions`, `tokens`, `mcpCalls` when the budget limits them, `limits` |
 | `scope.expired` | An offensive rule's window ended | `rule`, `until` |
-| `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory`, `unrecorded` (the events of a session whose record could not be made), and `severity`, the highest severity the shims gave the events dropped, when one gave one |
+| `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory`, `unrecorded` (the events of a session whose record could not be made), and `severity`, the highest severity the shims gave the events dropped, when one gave one; the events of an engagement window that ended, which `scope.expired` tells, give none |
 | `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed`, `internal error` |
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
 | `heartbeat.withheld` | The daemon began to withhold its beats, or their reasons changed | `reason`: every reason, separated by `; ` |

@@ -53,7 +53,7 @@ credential never reaches a task.
 | `sandbox.failed` | A sandbox did not start or stopped, or the network of a `security` sandbox was stopped. | `high` |
 | `evidence.corrupted` | The daemon's check found a session's evidence log corrupted. | `high` |
 | `budget.exceeded` | The record of that type. | `medium` |
-| `events.dropped` | The record of that type. | `medium`, or the highest severity among the events dropped when it is higher |
+| `events.dropped` | The record of that type. | `medium`, or the highest severity among the events dropped when it is higher, those of an engagement window that ended aside |
 | `input.closed` | The input ended. | `low` |
 | `scope.expired`, `daemon.started` | The records of those types. | `info` |
 | `daemon.stopping` | The record of that type. | `info`, or `high` when the daemon stops because its records, its socket or its own code failed |

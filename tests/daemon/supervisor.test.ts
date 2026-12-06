@@ -578,9 +578,31 @@ describe('Supervisor', () => {
     const window = { path: '/e.json', from: new Date(0), until: new Date(1_000), sha256: '' };
     const h = harness(config([rule({ preset: 'offensive', engagement: window })]));
     h.advance(1_500);
-    h.supervisor.event(line());
+    h.supervisor.event(line({ severity: 'critical' }));
     expect(h.started).toHaveLength(0);
     expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { window: 1 } } });
+    // Dropped as the engagement's end planned: not routed at the shim's severity.
+    expect(h.supervisor.pendingDropped()).toEqual(
+      expect.not.objectContaining({ severity: expect.anything() }),
+    );
+  });
+
+  test("drops a rule's queued batches once its window ends, without their severity", async () => {
+    const window = { path: '/e.json', from: new Date(0), until: new Date(1_000), sha256: '' };
+    const h = harness(config([rule({ preset: 'offensive', engagement: window })]));
+    h.supervisor.event(line({ data: 'runs' }));
+    h.supervisor.event(line({ data: 'waits', severity: 'critical' }));
+    expect(h.supervisor.stats()).toMatchObject({ sessions: { queued: 1 } });
+    h.advance(1_500);
+    h.started[0]?.end();
+    await h.settle();
+    expect(h.supervisor.stats()).toMatchObject({
+      sessions: { queued: 0 },
+      events: { dropped: { window: 1 } },
+    });
+    expect(h.supervisor.pendingDropped()).toEqual(
+      expect.not.objectContaining({ severity: expect.anything() }),
+    );
   });
 
   test('settles a session whose usage may not count every request at no less than it reserved', async () => {
