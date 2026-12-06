@@ -242,6 +242,9 @@ const keyed = (key: string): Batch => ({
   events: [{ source: 'wazuh', key, line: '{}' }],
 });
 
+const titleOf = (request: Received | undefined): string =>
+  (JSON.parse(request?.body ?? '{}') as { title?: string }).title ?? '';
+
 const TIMING = { attemptMs: 1_000, backoffMs: [10, 10, 10], maxRetryAfterMs: 50 };
 
 const notifierOf = (
@@ -454,21 +457,82 @@ describe('Notifier', () => {
   }, 20_000);
 
   test('sends the gravest notification waiting first, and equal ones in the order they came', async () => {
-    let failures = 0;
-    // The first notification is tried again and again: what queues behind it waits.
-    const { url, received } = receiver(() =>
-      failures++ < 3 ? new Response('down', { status: 503 }) : new Response('ok'),
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    // The first notification never goes through; its first attempt is answered once the others
+    // wait.
+    const channel = receiver((index) => {
+      const down = titleOf(channel.received[index]) === 'under way';
+      const response = down ? new Response('down', { status: 503 }) : new Response('ok');
+      return index === 0 ? gate.then(() => response) : response;
+    });
+    const { notifier, failed } = notifierOf(
+      [webhook(channel.url)],
+      [{ events: ['finding'], channels: ['siem'] }],
     );
-    const { notifier } = notifierOf([webhook(url)], [{ events: ['finding'], channels: ['siem'] }]);
     notifier.observe(findingRecord('low', 'c', 'under way'));
-    await until(() => received.length === 1);
+    await until(() => channel.received.length === 1);
     notifier.observe(findingRecord('medium', 'c', 'medium first'));
     notifier.observe(findingRecord('low', 'c', 'low'));
     notifier.observe(findingRecord('critical', 'c', 'critical'));
     notifier.observe(findingRecord('medium', 'c', 'medium second'));
+    open();
     await notifier.drain(10_000);
-    const delivered = received.slice(3).map((request) => JSON.parse(request.body).title);
-    expect(delivered).toEqual(['under way', 'critical', 'medium first', 'medium second', 'low']);
+    // The one under way gives its turn to the graver ones between its attempts, not to one as
+    // grave as itself, and takes it back with the attempts it made.
+    expect(channel.received.map(titleOf)).toEqual([
+      'under way',
+      'critical',
+      'medium first',
+      'medium second',
+      'under way',
+      'under way',
+      'under way',
+      'low',
+    ]);
+    expect(failed).toEqual([
+      expect.objectContaining({ attempts: 4, error: 'the server answered HTTP 503' }),
+    ]);
+  });
+
+  test('a notification waiting for its next attempt gives its turn to a graver one at once', async () => {
+    const channel = receiver((index) =>
+      titleOf(channel.received[index]) === 'medium'
+        ? new Response('down', { status: 503 })
+        : new Response('ok'),
+    );
+    const failed: OutputRecord[] = [];
+    const notifier = new Notifier({
+      config: {
+        rules: [rule()],
+        notifications: {
+          channels: [webhook(channel.url)],
+          routes: [{ events: ['finding'], channels: ['siem'] }],
+        },
+      },
+      write: (record) => failed.push(record),
+      secrets: [],
+      timing: { attemptMs: 1_000, backoffMs: [60_000, 60_000, 60_000], maxRetryAfterMs: 60_000 },
+    });
+    notifier.observe(findingRecord('medium', 'c', 'medium'));
+    await until(() => channel.received.length === 1);
+    // Its attempt failed, and it waits a minute for the next.
+    await Bun.sleep(100);
+    notifier.observe(findingRecord('critical', 'c', 'critical'));
+    await until(() => channel.received.length === 2, 2_000);
+    expect(channel.received.map(titleOf)).toEqual(['medium', 'critical']);
+    // At the end, the one that gave its turn is told with the attempt it made.
+    await notifier.drain(100);
+    expect(failed).toEqual([
+      expect.objectContaining({
+        attempts: 1,
+        error:
+          'the daemon stopped before it was sent; its last attempt: the server answered HTTP 503',
+      }),
+    ]);
+    expect(notifier.stats().channels.siem).toMatchObject({ sent: 1, failed: 1 });
   });
 
   test('a channel that does not answer holds back neither another nor the end past its time', async () => {

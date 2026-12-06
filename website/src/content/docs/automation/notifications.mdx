@@ -99,8 +99,10 @@ the records.
 - **Rate.** A channel sends `perMinute` notifications a minute, 10 by default, with a fifth of them
   kept for `critical` ones. What a minute held back is summarized in one message at its end.
 - **Queue.** Each channel sends from a queue of its own, so a channel that does not answer holds back
-  neither the others nor the sessions. The gravest notification waiting goes first. A full queue
-  drops its least severe notification.
+  neither the others nor the sessions. The gravest notification waiting goes first, and one being
+  tried again gives its turn to a graver one between its attempts: a `critical` notification waits
+  for the attempt under way, not for the retries of less severe ones. A full queue drops its least
+  severe notification.
 - **Attempts.** Each attempt waits 10 seconds for its answer. A request without an answer, a 408, a
   429 or a 5xx is tried again after 1, 4 and 16 seconds, or after the wait the server asks for, up
   to 60 seconds: four attempts in all. Any other answer is final. When the daemon stops, the
