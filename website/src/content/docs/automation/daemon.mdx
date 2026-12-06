@@ -60,7 +60,7 @@ would wait in its buffer.
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
 | `1` | The socket or the records failed, another daemon uses the same budget file, sessions had to be killed, or an internal error stopped the daemon. With `--test-notifications`, a channel did not take its message, or the check its beat. |
-| `2` | Invalid usage or configuration, a system other than Linux, or no input at all. |
+| `2` | Invalid usage or configuration, a system other than Linux, no input at all, or no `budget.file` while systemd runs the daemon. |
 
 ## Events
 
@@ -133,7 +133,7 @@ run on a schedule of its own, wrote in the project beforehand.
 |---|---|
 | `concurrency` | Sessions running at once, 1 to 16; 1 by default. |
 | `queue` | Batches waiting to start, 256 by default, shared among the rules. |
-| `budget` | Required: `sessionsPerHour` and `tokensPerHour`, and optionally `mcpCallsPerHour`, and `file`, where the budget is kept across restarts. |
+| `budget` | Required: `sessionsPerHour` and `tokensPerHour`, and optionally `mcpCallsPerHour`, and `file`, where the budget is kept across restarts. `file` is required when systemd runs the daemon. |
 | `output` | A file the records are appended to, besides stdout. |
 | `socket` | A Unix socket events are read on, besides stdin. |
 | `rules[].id` | Required. A unique name: lower-case letters, digits and hyphens. |
@@ -386,10 +386,11 @@ loginctl enable-linger "$USER"
   rules.
 - It is restarted after a failure, 10 seconds later and then after longer and longer delays, up to
   5 minutes, so a passing failure does not leave the host without its daemon. Set `budget.file` in
-  the configuration: without it, each restart starts the hourly budget again. Before systemd 254
-  the delays are ignored, and the daemon is restarted every 10 seconds, 20 times an hour at most;
-  past them a start fails, and reports a failure, until
-  `systemctl --user reset-failed nullrivet-daemon`. An invalid configuration is not restarted.
+  the configuration: without it, each restart would start the hourly budget again, so under
+  systemd the daemon refuses to start, with exit code 2. Before systemd 254 the delays are ignored,
+  and the daemon is restarted every 10 seconds, 20 times an hour at most; past them a start fails,
+  and reports a failure, until `systemctl --user reset-failed nullrivet-daemon`. An invalid
+  configuration is not restarted.
 - `systemctl --user stop nullrivet-daemon` drains the sessions. `loginctl enable-linger` keeps your
   service manager running when you are not logged in.
 - No program the daemon or its tasks start can gain privileges (`NoNewPrivileges=yes`). Restricting

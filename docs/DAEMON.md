@@ -30,7 +30,7 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A task reaching the daemon | A command reads the daemon's environment, configuration or records, or writes events to its socket | The sandbox shows none of them, checked when the configuration is read and before each session; the socket's directory is the user's alone |
 | A flood of events | A source sends thousands of events a second, or holds every connection of the socket | Deduplication, batches, a bounded queue and bytes held, the hourly budget, a limit of connections and a time to end a line |
 | A channel that misbehaves | A webhook that never answers, or answers with a redirect | A queue per channel, a time for each attempt, no redirect followed |
-| A daemon that keeps failing | Each restart begins the hourly budget again | `budget.file` keeps the budget across restarts; the unit starts the daemon again at longer and longer delays |
+| A daemon that keeps failing | Each restart begins the hourly budget again | `budget.file` keeps the budget across restarts, and the daemon refuses to run under systemd without it; the unit starts the daemon again at longer and longer delays |
 | A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back, a session runs past every limit it holds, a rule's checks are held by its filesystem, or the budget file cannot be written |
 | A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
 
@@ -77,7 +77,7 @@ heartbeat's check, and says for each whether it was delivered.
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
 | `1` | The socket could not be opened, failed, or could not be removed at the end, another daemon holds the budget file's lock, a budget file the daemon could not have written could not be kept aside, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, a second signal ended them at once, or an internal error of the daemon stopped it. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
-| `2` | Invalid usage or configuration, a system other than Linux, or no input: stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule. |
+| `2` | Invalid usage or configuration, a system other than Linux, no input (stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule), or no `budget.file` while systemd runs the daemon. |
 
 The daemon runs on Linux only, where its tasks' sandboxes do, and refuses to start elsewhere. It
 refuses to run as root: the sandboxes need an unprivileged user, and a daemon of root would hold
@@ -201,7 +201,7 @@ the file's directory.
 | `queue` | Batches waiting to start, 1 to 10,000; default 256. Each rule holds at most its share, `queue` divided by the number of rules, at least 1. |
 | `budget.sessionsPerHour`, `budget.tokensPerHour` | Required. |
 | `budget.mcpCallsPerHour` | Optional, 1 to 1,000,000: the MCP calls the sessions of the last hour may make, all rules together. At least each rule's `mcp.maxCalls`, or its sessions could never start. |
-| `budget.file` | Optional: the file the hourly budget is kept in across restarts, created with mode 0600, beside its lock `<file>.lock`; see [the hourly budget](#from-events-to-sessions). Its directory must exist and be the user's, writable by no one else. No rule's sandbox may show it, and neither it nor its lock may be the configuration, the records file, the socket or its lock, or a rule's engagement or MCP file. A file already there that the daemon could not have written is kept aside and replaced when it starts. |
+| `budget.file` | The file the hourly budget is kept in across restarts. Required when systemd runs the daemon, which systemd's `INVOCATION_ID` variable tells: the daemon and `--check` refuse a configuration without it there, since each restart would begin the budget again; optional otherwise. Created with mode 0600, created with mode 0600, beside its lock `<file>.lock`; see [the hourly budget](#from-events-to-sessions). Its directory must exist and be the user's, writable by no one else. No rule's sandbox may show it, and neither it nor its lock may be the configuration, the records file, the socket or its lock, or a rule's engagement or MCP file. A file already there that the daemon could not have written is kept aside and replaced when it starts. |
 | `output` | A file the records are appended to, besides stdout. |
 | `socket` | A Unix socket events are read on, besides stdin; see [Input](#input). At most 107 bytes, in a directory of at most 94: the socket is made at a longer name of its directory first. |
 | `rules` | 1 to 100. |
@@ -835,8 +835,9 @@ loginctl enable-linger "$USER"
 - `Restart=on-failure` starts it again after a failure: 10 seconds later, then after longer and
   longer delays, 20, 39, 77 and 151 seconds, and 5 minutes from then on (`RestartSteps=5`,
   `RestartMaxDelaySec=300`, systemd 254 and later): seventeen starts in an hour at most, and a
-  passing failure, as a disk full for a while, does not leave the host without its daemon. The
-  configuration must set `budget.file`, or each start would begin the hourly budget again. An older
+  passing failure, as a disk full for a while, does not leave the host without its daemon. Each
+  start would begin an hourly budget kept in memory again: run by systemd, the daemon refuses a
+  configuration without `budget.file`, with exit code 2, which the unit does not restart. An older
   service manager ignores the delays and starts the daemon every 10 seconds; `StartLimitBurst=20`
   in an hour stops it then. The limit counts every start, one made by hand included: a start past
   it fails with `start-limit-hit` and starts the failure unit, until

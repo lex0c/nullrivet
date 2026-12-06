@@ -433,6 +433,8 @@ stops delivering, or delivers late, makes its check alert. `--check` validates t
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
 timer of the system's that tells a second check, every 5 minutes, that its unit is still active.
+Run by systemd, the daemon refuses to start without `budget.file`, the file it keeps its hourly
+budget in: the unit restarts it after a failure, and each start would begin the budget again.
 It runs on Linux only, where its tasks' sandboxes do. See [docs/DAEMON.md](docs/DAEMON.md).
 
 ```sh

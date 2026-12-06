@@ -118,6 +118,19 @@ const run = async (args: readonly string[]): Promise<number> => {
     return EXIT.usage;
   }
   const config = loaded.value;
+  // A service manager starts the daemon again after each failure, seventeen times an hour with the
+  // unit's delays, and each start would begin an hourly budget kept in memory again. systemd sets
+  // INVOCATION_ID for every process of a service. Exit code 2 is one the unit does not restart.
+  if (
+    (process.env.INVOCATION_ID ?? '') !== '' &&
+    config.budget.file === undefined &&
+    !options.includes('--test-notifications')
+  ) {
+    process.stderr.write(
+      `error: the daemon configuration ${config.path}: budget.file: is required when systemd runs the daemon, which INVOCATION_ID says: each restart would otherwise begin the hourly budget again\n`,
+    );
+    return EXIT.usage;
+  }
   if (options.includes('--check')) {
     process.stdout.write(
       `the configuration ${config.path} is valid: ${config.rules.length} rule(s), ${config.notifications?.channels.length ?? 0} notification channel(s)\n`,

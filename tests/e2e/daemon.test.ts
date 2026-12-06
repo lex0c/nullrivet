@@ -198,6 +198,26 @@ describe.if(process.platform === 'linux')('--daemon records', () => {
     first.child.kill('SIGTERM');
     expect((await first.finished).code).toBe(0);
   }, 30_000);
+
+  test('refuses to run as a systemd service without a budget file, which each restart would begin again', async () => {
+    const unit = { INVOCATION_ID: '0123456789abcdef0123456789abcdef' };
+    const { config, home } = setUp();
+    for (const args of [[config], [config, '--check']]) {
+      const refused = await startDaemon(args, home, '', unit).finished;
+      expect(refused.stderr).toContain(
+        'budget.file: is required when systemd runs the daemon, which INVOCATION_ID says',
+      );
+      expect(refused.code).toBe(2);
+    }
+    expect((await startDaemon([config, '--check'], home, '').finished).code).toBe(0);
+    const kept = setUp(
+      {},
+      { budget: { sessionsPerHour: 10, tokensPerHour: 1_000_000, file: './budget.json' } },
+    );
+    expect((await startDaemon([kept.config, '--check'], kept.home, '', unit).finished).code).toBe(
+      0,
+    );
+  });
 });
 
 describe.if(sandboxTestsRun)('--daemon with a monitor rule', () => {

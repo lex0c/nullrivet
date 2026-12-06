@@ -10,7 +10,8 @@
 # configuration names, under %t, the user's runtime directory, which no sandbox shows.
 #
 # The configuration must keep the hourly budget in a file, `budget.file`: the restarts below would
-# otherwise each begin the budget again.
+# otherwise each begin the budget again. Run by systemd, the daemon refuses to start without it,
+# with exit code 2, which RestartPreventExitStatus= keeps from being restarted.
 
 [Unit]
 Description=nullrivet daemon
