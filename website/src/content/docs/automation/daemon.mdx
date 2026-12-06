@@ -217,7 +217,7 @@ Each record is one NDJSON line with `v: 1`, on stdout and, with `output`, append
 | `session` | A session ended: its rule, preset, events, exit code and end, tokens, findings, the model's last report, MCP calls and the evidence log, verified. |
 | `budget.exceeded`, `scope.expired` | The budget held a session back, or an `offensive` rule's window ended. |
 | `input.closed` | An input ended. |
-| `events.dropped` | Once a minute, the events dropped and why. |
+| `events.dropped` | Once a minute, the events dropped, why, and the highest severity among them. |
 | `notification.failed` | A notification that was not sent. |
 | `heartbeat.withheld`, `heartbeat.failed`, `heartbeat.restored` | The daemon began to withhold its beats, with why; the check did not take one; the check takes them again. |
 | `canary.refused`, `canary.failed`, `canary.restored` | A canary renewed nothing, with why; its check did not take a post; the check takes them again. |

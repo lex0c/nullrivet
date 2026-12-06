@@ -52,7 +52,8 @@ credential never reaches a task.
 | `session.failed` | A task ended with an error, or its session failed. | `medium` |
 | `sandbox.failed` | A sandbox did not start or stopped, or the network of a `security` sandbox was stopped. | `high` |
 | `evidence.corrupted` | The daemon's check found a session's evidence log corrupted. | `high` |
-| `budget.exceeded`, `events.dropped` | The records of those types. | `medium` |
+| `budget.exceeded` | The record of that type. | `medium` |
+| `events.dropped` | The record of that type. | `medium`, or the highest severity among the events dropped when it is higher |
 | `input.closed` | The input ended. | `low` |
 | `scope.expired`, `daemon.started`, `daemon.stopping` | The records of those types. | `info` |
 

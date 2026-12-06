@@ -284,6 +284,16 @@ describe('notificationsOf', () => {
       severity: 'medium',
       title: 'events were dropped: invalid 2, queue 1',
     });
+    // Routed at the highest severity among the events dropped, when it is above its type's.
+    expect(of({ type: 'events.dropped', stopped: 3, severity: 'critical' })[0]).toMatchObject({
+      severity: 'critical',
+      routeSeverity: 'critical',
+      title: 'events were dropped: stopped 3; the gravest was critical',
+    });
+    expect(of({ type: 'events.dropped', queue: 1, severity: 'low' })[0]).toMatchObject({
+      severity: 'medium',
+      routeSeverity: 'medium',
+    });
     expect(
       of({ type: 'scope.expired', rule: 'ssh', until: '2026-12-02T00:00:00.000Z' })[0],
     ).toMatchObject({

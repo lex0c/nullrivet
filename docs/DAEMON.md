@@ -406,7 +406,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `input.closed` | An input ended | `input`: `stdin` |
 | `budget.exceeded` | The budget began to hold a session back | `sessions`, `tokens`, `mcpCalls` when the budget limits them, `limits` |
 | `scope.expired` | An offensive rule's window ended | `rule`, `until` |
-| `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory` |
+| `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory`, and `severity`, the highest severity the shims gave the events dropped, when one gave one |
 | `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed` |
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
 | `heartbeat.withheld` | The daemon began to withhold its beats, or their reasons changed | `reason`: every reason, separated by `; ` |
@@ -461,7 +461,7 @@ recipient and no format.
 | `alert.unconfirmed` | A session that ended, failed or not, with no finding for events its shim marked `high` or `critical`; not one the daemon cancelled | The shim's |
 | `budget.exceeded` | The record of that type | `medium` |
 | `scope.expired` | The record of that type | `info` |
-| `events.dropped` | The record of that type | `medium` |
+| `events.dropped` | The record of that type | `medium`, or the record's `severity` when it is higher: a dropped critical alert reaches the routes of critical notifications |
 | `input.closed` | The record of that type | `low` |
 | `daemon.started`, `daemon.stopping` | The records of those types | `info` |
 

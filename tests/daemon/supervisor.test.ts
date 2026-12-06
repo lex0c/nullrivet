@@ -581,6 +581,40 @@ describe('Supervisor', () => {
     h.supervisor.event(line());
     expect(h.supervisor.stats()).toMatchObject({ events: { received: 3 } });
   });
+
+  test('tells the highest severity among the events it dropped, at the end and once a minute', async () => {
+    const h = harness(config([rule()], { queue: 5 }));
+    h.supervisor.event(line({ data: 'runs', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'waits', severity: 'critical' }));
+    h.supervisor.event(line({ data: 'waits too', severity: 'low' }));
+    h.supervisor.invalidLine();
+    await h.supervisor.stop();
+    expect(h.supervisor.pendingDropped()).toEqual({
+      type: 'events.dropped',
+      invalid: 1,
+      unrouted: 0,
+      queue: 0,
+      window: 0,
+      stopped: 2,
+      memory: 0,
+      severity: 'critical',
+    });
+
+    // Lines that are not events, and events without a severity, have none to tell.
+    const minute = harness(config([rule()]));
+    minute.supervisor.invalidLine();
+    minute.supervisor.event(line({ source: 'nobody' }));
+    minute.advance(60_000);
+    minute.supervisor.tick();
+    minute.supervisor.event(line({ source: 'nobody', severity: 'high' }));
+    minute.advance(60_000);
+    minute.supervisor.tick();
+    const reports = minute.written.filter((record) => record.type === 'events.dropped');
+    expect(reports).toEqual([
+      expect.not.objectContaining({ severity: expect.anything() }),
+      expect.objectContaining({ unrouted: 1, invalid: 0, severity: 'high' }),
+    ]);
+  });
 });
 
 describe('HourlyBudget', () => {

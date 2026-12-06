@@ -66,6 +66,18 @@ export const MAX_RETAINED_BYTES = 64 * 1024 * 1024;
 const rankOf = (severity: FindingSeverity | undefined): number =>
   severity === undefined ? -1 : severityRank(severity);
 
+const graver = (
+  a: FindingSeverity | undefined,
+  b: FindingSeverity | undefined,
+): FindingSeverity | undefined => (rankOf(b) > rankOf(a) ? b : a);
+
+// The highest floor of `batches`, or undefined when none has one.
+const gravest = (batches: readonly Batch[]): FindingSeverity | undefined =>
+  batches.reduce<FindingSeverity | undefined>(
+    (highest, batch) => graver(highest, batch.floor),
+    undefined,
+  );
+
 // Whether an offensive rule's window has ended by `now`: its tasks could do nothing.
 const windowEnded = (rule: DaemonRule, now: number): boolean =>
   rule.engagement !== undefined && now >= rule.engagement.until.getTime();
@@ -121,6 +133,9 @@ export class Supervisor {
   private budgetHeld = false;
   private retry: ReturnType<typeof setTimeout> | undefined;
   private droppedSinceReport = noneDropped();
+  // The highest severity the shims gave the events dropped since the last report: a count alone
+  // would tell a critical alert dropped at the severity of a dropped line that is not an event.
+  private droppedSeverity: FindingSeverity | undefined;
   private lastDroppedReport: number;
   private lastStats: number;
   private readonly totals = {
@@ -164,9 +179,19 @@ export class Supervisor {
     });
   }
 
-  private drop(why: keyof Dropped, count = 1): void {
+  private drop(why: keyof Dropped, count: number, severity: FindingSeverity | undefined): void {
     this.droppedSinceReport[why] += count;
     this.totals.dropped[why] += count;
+    if (count > 0) this.droppedSeverity = graver(this.droppedSeverity, severity);
+  }
+
+  // The events dropped since the last report, with the highest severity among them.
+  private droppedReport(): OutputRecord {
+    return {
+      type: 'events.dropped',
+      ...this.droppedSinceReport,
+      ...(this.droppedSeverity === undefined ? {} : { severity: this.droppedSeverity }),
+    };
   }
 
   // One line of the input.
@@ -175,7 +200,7 @@ export class Supervisor {
     this.totals.received += 1;
     const parsed = parseEnvelope(line);
     if (!parsed.ok) {
-      this.drop('invalid');
+      this.drop('invalid', 1, undefined);
       return;
     }
     if (this.deps.canary !== undefined && parsed.value.source.startsWith(CANARY_PREFIX)) {
@@ -184,13 +209,13 @@ export class Supervisor {
     }
     const batchers = this.batchers.get(parsed.value.source);
     if (batchers === undefined) {
-      this.drop('unrouted');
+      this.drop('unrouted', 1, parsed.value.severity);
       return;
     }
     const now = this.now();
     for (const batcher of batchers) {
       if (this.expired.has(batcher.rule.id) || windowEnded(batcher.rule, now)) {
-        this.drop('window');
+        this.drop('window', 1, parsed.value.severity);
         continue;
       }
       if (batcher.isRepeat(parsed.value, now)) {
@@ -199,7 +224,7 @@ export class Supervisor {
       }
       const bytes = eventBytes(parsed.value);
       if (!this.makeRoom(batcher.rule, bytes, rankOf(parsed.value.severity))) {
-        this.drop('memory');
+        this.drop('memory', 1, parsed.value.severity);
         continue;
       }
       batcher.remember(parsed.value, now);
@@ -213,7 +238,7 @@ export class Supervisor {
   invalidLine(): void {
     if (this.stopping) return;
     this.totals.received += 1;
-    this.drop('invalid');
+    this.drop('invalid', 1, undefined);
   }
 
   private batcherOf(rule: DaemonRule): RuleBatcher | undefined {
@@ -244,7 +269,7 @@ export class Supervisor {
   // A batch dropped before any session ran it: its events are counted, and their keys forgotten,
   // so that events that never reached a session do not hold their repeats back.
   private discard(batch: Batch, why: 'queue' | 'memory'): void {
-    this.drop(why, batch.events.length);
+    this.drop(why, batch.events.length, batch.floor);
     this.batcherOf(batch.rule)?.forget(batch.events);
   }
 
@@ -304,7 +329,7 @@ export class Supervisor {
       const window = batch.rule.engagement;
       if (windowEnded(batch.rule, now)) {
         this.takeAt(index);
-        this.drop('window', batch.events.length);
+        this.drop('window', batch.events.length, batch.floor);
         continue;
       }
       if (window !== undefined && now < window.from.getTime()) {
@@ -450,6 +475,7 @@ export class Supervisor {
       this.drop(
         'window',
         left.reduce((sum, batch) => sum + batch.events.length, 0),
+        gravest(left),
       );
     }
     this.pump();
@@ -457,8 +483,9 @@ export class Supervisor {
     if (now - this.lastDroppedReport >= MINUTE_MS) {
       this.lastDroppedReport = now;
       if (Object.values(this.droppedSinceReport).some((count) => count > 0)) {
-        this.deps.write({ type: 'events.dropped', ...this.droppedSinceReport });
+        this.deps.write(this.droppedReport());
         this.droppedSinceReport = noneDropped();
+        this.droppedSeverity = undefined;
       }
     }
     if (now - this.lastStats >= STATS_EVERY_MS) {
@@ -534,6 +561,7 @@ export class Supervisor {
       this.drop(
         'stopped',
         waiting.reduce((sum, batch) => sum + batch.events.length, 0),
+        gravest(waiting),
       );
       for (const session of this.running) session.cancel();
     }
@@ -548,7 +576,7 @@ export class Supervisor {
   // What was dropped since the last report, written once at the end.
   pendingDropped(): OutputRecord | null {
     return Object.values(this.droppedSinceReport).some((count) => count > 0)
-      ? { type: 'events.dropped', ...this.droppedSinceReport }
+      ? this.droppedReport()
       : null;
   }
 }

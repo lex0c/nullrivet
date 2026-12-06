@@ -286,6 +286,20 @@ describe('Notifier', () => {
     });
   });
 
+  test('sends dropped events to a route of grave notifications when a grave one was dropped', async () => {
+    const { url, received } = receiver();
+    const { notifier } = notifierOf(
+      [webhook(url)],
+      [{ events: ['events.dropped'], minSeverity: 'high', channels: ['siem'] }],
+    );
+    notifier.observe({ type: 'events.dropped', stopped: 4 });
+    notifier.observe({ type: 'events.dropped', stopped: 2, severity: 'critical' });
+    await notifier.drain(5_000);
+    expect(received.map((request) => JSON.parse(request.body))).toEqual([
+      expect.objectContaining({ type: 'events.dropped', routeSeverity: 'critical' }),
+    ]);
+  });
+
   test("routes a finding by its rule's maxSeverity", async () => {
     const { url, received } = receiver();
     const { notifier } = notifierOf(

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { VerdictStatus } from '../sandbox/evidence-verify.ts';
 import { redactText, type Secret } from '../sandbox/redaction.ts';
-import type { FindingSeverity } from '../tools/report-finding.ts';
+import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
 import type { DaemonConfig, NotificationType } from './config.ts';
 import { type Batch, severityRank } from './events.ts';
 import { type SessionRecord, sessionFailed } from './session.ts';
@@ -129,6 +129,23 @@ const counts = (record: OutputRecord): string =>
     .map(([key, value]) => `${key} ${value}`)
     .join(', ');
 
+// The highest severity among the events an events.dropped record counts, when one had one.
+const droppedSeverity = (record: OutputRecord): FindingSeverity | undefined =>
+  (FINDING_SEVERITIES as readonly unknown[]).includes(record.severity)
+    ? (record.severity as FindingSeverity)
+    : undefined;
+
+// The severity a notification of the daemon is routed at: its type's, and for dropped events the
+// highest severity among them when it is higher, so that a dropped critical alert reaches the
+// routes that take critical ones.
+const operationalSeverity = (
+  type: Exclude<NotificationType, 'finding'>,
+  record: OutputRecord,
+): FindingSeverity => {
+  const dropped = type === 'events.dropped' ? droppedSeverity(record) : undefined;
+  return dropped === undefined ? SEVERITY[type] : higher(SEVERITY[type], dropped);
+};
+
 // The runtime's words of an operational record, or null for one no notification is made of.
 const operationalTitle = (record: OutputRecord): string | null => {
   switch (record.type) {
@@ -147,8 +164,10 @@ const operationalTitle = (record: OutputRecord): string | null => {
     }
     case 'scope.expired':
       return `the engagement window of the rule ${record.rule} ended at ${record.until}`;
-    case 'events.dropped':
-      return `events were dropped: ${counts(record)}`;
+    case 'events.dropped': {
+      const gravest = droppedSeverity(record);
+      return `events were dropped: ${counts(record)}${gravest === undefined ? '' : `; the gravest was ${gravest}`}`;
+    }
     case 'input.closed':
       return `the daemon's input ${record.input} closed`;
     case 'daemon.started':
@@ -174,6 +193,7 @@ export const notificationsOf = (
     const title = operationalTitle(record);
     if (title === null) return [];
     const type = record.type as Exclude<NotificationType, 'finding'>;
+    const severity = operationalSeverity(type, record);
     const rule =
       typeof record.rule === 'string'
         ? config.rules.find((candidate) => candidate.id === record.rule)
@@ -183,8 +203,8 @@ export const notificationsOf = (
         notification: {
           id: notificationId(),
           type,
-          severity: SEVERITY[type],
-          routeSeverity: SEVERITY[type],
+          severity,
+          routeSeverity: severity,
           ...(rule === undefined ? {} : { rule: rule.id, preset: rule.preset }),
           title: plainText(title, secrets),
           at,
