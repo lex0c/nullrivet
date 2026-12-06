@@ -61,6 +61,7 @@ const harness = (cfg: DaemonConfig, retainedLimit?: number) => {
   const supervisor = new Supervisor({
     config: cfg,
     now: () => clock,
+    monotonic: () => clock,
     fault: (error) => faults.push(error),
     ...(retainedLimit === undefined ? {} : { retainedLimit }),
     write: (record) => written.push(record),
@@ -279,6 +280,32 @@ describe('Supervisor', () => {
     h.started[0]?.end();
     await h.settle();
     expect(h.supervisor.health()).toMatchObject({ running: 1, overdue: 1 });
+  });
+
+  test('tells a session as overdue by the monotonic clock, which a change of the date does not move', () => {
+    let wall = 1_000_000;
+    let monotonic = 0;
+    const supervisor = new Supervisor({
+      config: config([rule()]),
+      now: () => wall,
+      monotonic: () => monotonic,
+      write: () => {},
+      fault: unexpected,
+      start: (batch) => ({
+        id: 's',
+        batch,
+        overdueAt: monotonic + OVERDUE_AFTER_MS,
+        cancel: () => {},
+        kill: () => {},
+        record: new Promise<SessionRecord>(() => {}),
+      }),
+    });
+    supervisor.event(line());
+    // The clock is set two hours ahead, as by a first synchronization or a resume.
+    wall += 2 * OVERDUE_AFTER_MS;
+    expect(supervisor.health()).toMatchObject({ running: 1, overdue: 0 });
+    monotonic += OVERDUE_AFTER_MS;
+    expect(supervisor.health()).toMatchObject({ running: 1, overdue: 1 });
   });
 
   test('tells the heartbeat of the rules whose checks still run past their time', () => {

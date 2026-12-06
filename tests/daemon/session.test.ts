@@ -439,8 +439,10 @@ describe('startSession', () => {
       terminateMs: 1_000,
       verifyMs: 10_000,
     };
+    // By the monotonic clock, not the date.
     const { session } = run('complete', rule({ timeoutMs: 100_000 }), timing, {
-      now: () => 5_000_000,
+      now: () => 9_000_000_000,
+      monotonic: () => 5_000_000,
     });
     // The time a killed task is given to be reaped comes last.
     expect(session.overdueAt).toBe(5_000_000 + 111_111 + 60_000);

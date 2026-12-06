@@ -42,6 +42,8 @@ export interface SupervisorDeps {
   // The rules whose checks before a session did not end in time and still run.
   stalledChecks?: () => number;
   now?: () => number;
+  // The monotonic clock of the sessions' overdueAt.
+  monotonic?: () => number;
   // For tests: a smaller limit of the bytes held than MAX_RETAINED_BYTES.
   retainedLimit?: number;
 }
@@ -124,6 +126,7 @@ export class Supervisor {
   private readonly running = new Set<RunningSession>();
   private readonly budget: HourlyBudget;
   private readonly now: () => number;
+  private readonly monotonic: () => number;
   // Rules whose engagement window ended: they take no more events.
   private readonly expired = new Set<string>();
   // The rules that run every so often, and when each runs next.
@@ -166,6 +169,7 @@ export class Supervisor {
 
   constructor(private readonly deps: SupervisorDeps) {
     this.now = deps.now ?? Date.now;
+    this.monotonic = deps.monotonic ?? (() => performance.now());
     this.budget = new HourlyBudget(deps.config.budget, this.now);
     // Every rule of a source holds its share of the daemon's deduplication keys.
     const sources = deps.config.rules.filter((rule) => rule.source !== undefined).length;
@@ -572,7 +576,7 @@ export class Supervisor {
       failed: this.totals.failed,
       dropped: Object.values(this.totals.dropped).reduce((sum, count) => sum + count, 0),
       budgetHeld,
-      overdue: [...this.running].filter((session) => now >= session.overdueAt).length,
+      overdue: [...this.running].filter((session) => this.monotonic() >= session.overdueAt).length,
       stalledChecks: this.deps.stalledChecks?.() ?? 0,
     };
   }

@@ -279,6 +279,7 @@ export interface RunningSession {
   kill(): void;
   // When the session has passed every limit it holds, one after the other: its checks, its
   // deadline, the steps of ending and the verifier. One still running then was kept from ending.
+  // By the monotonic clock its timers keep, which a change of the date does not move.
   overdueAt: number;
   record: Promise<SessionRecord>;
 }
@@ -325,6 +326,8 @@ export interface SessionDeps {
   ) => Promise<VerdictStatus | null>;
   timing?: SessionTiming;
   now?: () => number;
+  // The monotonic clock of overdueAt.
+  monotonic?: () => number;
 }
 
 export const startSession = (batch: Batch, deps: SessionDeps): RunningSession => {
@@ -655,7 +658,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     id,
     batch,
     overdueAt:
-      now() +
+      (deps.monotonic ?? (() => performance.now()))() +
       timing.checkMs +
       rule.timeoutMs +
       timing.marginMs +
