@@ -1117,6 +1117,7 @@ describe.if(networkTestsRun && process.platform === 'linux')("the proxy's port",
     if (hostAddress === undefined) throw new Error('the host has no IPv4 address to test with');
     return tools;
   };
+  const ENDPOINT_PROBE = join(import.meta.dir, '..', 'helpers', 'endpoint-probe.ts');
   // The proxy's socket, made in the sandbox's namespace as the session makes it, served by this
   // process: it answers "proxy" to whoever reaches it.
   const proxyIn = async (pid: number): Promise<void> => {
@@ -1340,30 +1341,32 @@ describe.if(networkTestsRun && process.platform === 'linux')("the proxy's port",
       holder.kill('SIGKILL');
     });
     await Bun.sleep(200);
-    const namespaces = pinned(holder.pid as number);
-    const sockets = () =>
-      readdirSync('/proc/self/fd').filter((fd) => {
-        try {
-          return readlinkSync(`/proc/self/fd/${fd}`).startsWith('socket:');
-        } catch {
-          return false;
-        }
-      }).length;
-    const before = sockets();
-    const endpoint = await namespaceEndpoint(t(), namespaces, 3128);
-    expect(endpoint.port).toBe(3128);
-    expect(sockets()).toBe(before + 1);
+    const probe = Bun.spawn(
+      [process.execPath, '--no-env-file', ENDPOINT_PROBE, String(holder.pid), '3128'],
+      { stdout: 'pipe', stderr: 'pipe' },
+    );
+    const [output, errors, code] = await Promise.all([
+      new Response(probe.stdout).text(),
+      new Response(probe.stderr).text(),
+      probe.exited,
+    ]);
+    if (code !== 0) throw new Error(`the probe failed (code ${code}): ${errors}`);
+    const seen = JSON.parse(output) as {
+      port: number;
+      held: number;
+      taken: string | null;
+      givenUp: string | null;
+      left: number;
+    };
+    expect(seen.port).toBe(3128);
+    expect(seen.held).toBe(1);
     // The port is taken in the namespace by the first socket.
-    await expect(namespaceEndpoint(t(), namespaces, 3128)).rejects.toThrow(
+    expect(seen.taken).toMatch(
       /^the proxy's socket could not be made in the sandbox's network: .*the proxy's socket could not listen on port 3128 of the loopback$/,
     );
     // A start given up is told as such, which the session leaves out of what failed.
-    await expect(namespaceEndpoint(t(), namespaces, 3128, AbortSignal.abort())).rejects.toThrow(
-      new RegExp(`^${GIVEN_UP}$`),
-    );
-    endpoint.close();
-    endpoint.close();
-    expect(sockets()).toBe(before);
+    expect(seen.givenUp).toBe(GIVEN_UP);
+    expect(seen.left).toBe(0);
   }, 30_000);
 
   test('refuses the proxy outside the window, in the kernel', async () => {
