@@ -6,7 +6,7 @@ import {
   batchBytes,
   type Envelope,
   type EventOrigin,
-  eventBytes,
+  heldBytes,
   MAX_HELD_KEYS,
   parseEnvelope,
   RuleBatcher,
@@ -267,7 +267,7 @@ export class Supervisor {
         this.totals.deduplicated += 1;
         continue;
       }
-      const bytes = eventBytes(parsed.value);
+      const bytes = heldBytes(parsed.value);
       if (!this.makeRoom(batcher.rule, bytes, rankOf(parsed.value.severity))) {
         this.drop('memory', 1, parsed.value.severity);
         continue;

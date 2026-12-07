@@ -21,6 +21,7 @@ import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendSignal } from './heart
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
 import { ResponseStage } from './response.ts';
+import { BrokerClient } from './response-client.ts';
 import { DEFAULT_TIMING, evidenceVerifier, StalledChecks, startSession } from './session.ts';
 import { EventSocket } from './socket.ts';
 import { type OutputRecord, Supervisor } from './supervisor.ts';
@@ -43,6 +44,8 @@ const KILL_WAIT_MS = 10_000;
 // How long the notifications still waiting at the end, and the canaries' posts under way, are given
 // to be sent.
 const NOTIFY_DRAIN_MS = 10_000;
+// How long the requests to the response broker still waiting at the end are given to be answered.
+const BROKER_DRAIN_MS = 10_000;
 // How long the budget file's last writes are given at the end: as long as one write is.
 const BUDGET_CLOSE_MS = WRITE_MS;
 
@@ -264,12 +267,20 @@ const run = async (args: readonly string[]): Promise<number> => {
           write: (record) => output.write(record),
           secrets,
         });
-  // The proposals of the rules with responses, checked and recorded; nothing is carried out.
+  // The response broker the rules of the approval mode ask; the daemon itself carries nothing out.
+  const broker =
+    config.response?.broker === undefined ? null : new BrokerClient(config.response.broker.socket);
+  // The proposals of the rules with responses, checked and recorded, and in the approval mode sent
+  // to the broker.
   const stage =
     config.response === undefined
       ? null
       : new ResponseStage(
-          { asset: config.response.asset, write: (written) => record(written) },
+          {
+            asset: config.response.asset,
+            write: (written) => record(written),
+            ...(broker === null ? {} : { broker }),
+          },
           Math.max(
             0,
             ...config.rules.flatMap((rule) =>
@@ -312,7 +323,14 @@ const run = async (args: readonly string[]): Promise<number> => {
           }),
         }),
     ...(heartbeat === null ? {} : { heartbeatStats: () => ({ ...heartbeat.stats }) }),
-    ...(stage === null ? {} : { responseStats: () => stage.stats() }),
+    ...(stage === null
+      ? {}
+      : {
+          responseStats: () => ({
+            ...stage.stats(),
+            ...(broker === null ? {} : { broker: broker.stats() }),
+          }),
+        }),
     ...(canaries === null
       ? {}
       : {
@@ -482,6 +500,9 @@ const run = async (args: readonly string[]): Promise<number> => {
       ]);
     }
   }
+  // The requests of the proposals the sessions made, answered or failed, each recorded before the
+  // notifications still waiting are sent.
+  await broker?.drain(BROKER_DRAIN_MS);
   clearInterval(ticker);
   const dropped = supervisor.pendingDropped();
   if (dropped !== null) record(dropped);

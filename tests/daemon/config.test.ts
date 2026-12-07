@@ -1120,6 +1120,22 @@ describe.if(producerUser !== undefined)('loadConfig response', () => {
     });
   });
 
+  test('reads the approval mode, which asks the response broker at its socket', async () => {
+    const { dir, path } = setUp(
+      valid(
+        [rule({ source: 'suricata', response: { ...ruleResponse(), mode: 'approval' } })],
+        response({ broker: { socket: '/run/nullrivet-response/client/broker.sock' } }),
+      ),
+    );
+    attestDirectory(dir);
+    const loaded = await loadConfig(path);
+    if (!loaded.ok) throw new Error(loaded.error);
+    expect(loaded.value.rules[0]?.response?.mode).toBe('approval');
+    expect(loaded.value.response?.broker).toEqual({
+      socket: '/run/nullrivet-response/client/broker.sock',
+    });
+  });
+
   test("refuses a rule's responses its tasks could not rest on an attested event, or out of their limits", async () => {
     const at = 'rules[0].response';
     const suricata = (extra: Record<string, unknown>) => rule({ source: 'suricata', ...extra });
@@ -1135,7 +1151,22 @@ describe.if(producerUser !== undefined)('loadConfig response', () => {
       ],
       [
         valid([suricata({ response: { ...ruleResponse(), mode: 'automatic' } })], response()),
-        `${at}.mode: must be "recommend"`,
+        `${at}.mode: must be "recommend" or "approval"`,
+      ],
+      [
+        valid([suricata({ response: { ...ruleResponse(), mode: 'approval' } })], response()),
+        `${at}.mode: is "approval", which needs response.broker`,
+      ],
+      [
+        valid(
+          [suricata({ response: ruleResponse() })],
+          response({ broker: { socket: `/${'b'.repeat(120)}/broker.sock` } }),
+        ),
+        'response.broker.socket: must be at most 107 bytes',
+      ],
+      [
+        valid([suricata({ response: ruleResponse() })], response({ broker: {} })),
+        'response.broker.socket: is required',
       ],
       [
         valid([suricata({ response: { mode: 'recommend' } })], response()),
@@ -1190,6 +1221,25 @@ describe.if(producerUser !== undefined)('loadConfig response', () => {
       );
       expect(loaded.ok ? '' : loaded.error).toContain(expected);
     }
+  });
+
+  test("refuses a response broker's socket a sandbox would show, and takes one not made yet", async () => {
+    const inProject = setUp(
+      valid([rule()], response({ broker: { socket: './project/broker/broker.sock' } })),
+    );
+    attestDirectory(inProject.dir);
+    mkdirSync(join(inProject.project, 'broker'));
+    const exposed = await loadConfig(inProject.path);
+    expect(exposed.ok ? 'accepted' : exposed.error).toContain(
+      "holds the response broker's socket directory",
+    );
+    // A broker not installed yet stops no session: its directory is checked once it exists.
+    const absent = setUp(
+      valid([rule()], response({ broker: { socket: '/nonexistent/broker/broker.sock' } })),
+    );
+    attestDirectory(absent.dir);
+    const loaded = await loadConfig(absent.path);
+    expect(loaded.ok ? 'accepted' : loaded.error).toBe('accepted');
   });
 
   test('refuses an attestation socket a sandbox would show, the budget file, or too long a path', async () => {

@@ -60,6 +60,19 @@ const SEVERITY: Record<Exclude<NotificationType, 'finding'>, FindingSeverity> = 
   'response.recommended': 'high',
   // A task proposed what the attestations or the rule do not support: its input may have led it.
   'response.refused': 'medium',
+  // A request waits for an administrator of the response broker, within the age of its evidence.
+  'response.pending': 'high',
+  // A request did not reach the broker, or the broker's policy refused it.
+  'response.failed': 'medium',
+};
+
+// A request the broker took that no longer waited when its answer came makes no notification:
+// an administrator decided it already, or its evidence grew too old, and its record tells which.
+const RESPONSE_TYPES: Record<Exclude<ResponseRecord['decision'], 'taken'>, NotificationType> = {
+  recommended: 'response.recommended',
+  refused: 'response.refused',
+  pending: 'response.pending',
+  failed: 'response.failed',
 };
 
 const REFUSALS: Record<ResponseRefusal, string> = {
@@ -76,18 +89,25 @@ const REFUSALS: Record<ResponseRefusal, string> = {
 // model's, and stays in the record. The address is written as alerts write one an attacker may
 // have used, its dots bracketed, so that no chat makes a link of it.
 const responseNotification = (
-  record: ResponseRecord,
+  record: ResponseRecord & { decision: keyof typeof RESPONSE_TYPES },
   config: Pick<DaemonConfig, 'rules'>,
   secrets: readonly Secret[],
   at: string,
 ): Derived => {
-  const type = record.decision === 'recommended' ? 'response.recommended' : 'response.refused';
+  const type = RESPONSE_TYPES[record.decision] as Exclude<NotificationType, 'finding'>;
   const rule = config.rules.find((candidate) => candidate.id === record.rule);
   const address = record.address.replaceAll('.', '[.]');
+  const response = `${record.action} of ${address} for ${record.seconds} seconds`;
   const title =
-    record.refusal === undefined
-      ? `the rule ${record.rule} recommends ${record.action} of ${address} for ${record.seconds} seconds, observed by ${record.evidence?.issuer} at ${record.evidence?.observedAt}`
-      : `the rule ${record.rule} refused a proposal of ${record.action} of ${address}: ${REFUSALS[record.refusal]}`;
+    record.decision === 'recommended'
+      ? `the rule ${record.rule} recommends ${response}, observed by ${record.evidence?.issuer} at ${record.evidence?.observedAt}`
+      : record.decision === 'pending'
+        ? `the rule ${record.rule} asks the response broker for ${response}; an administrator may approve it until ${record.broker?.expiresAt}`
+        : record.decision === 'failed'
+          ? record.broker?.refusal === undefined
+            ? `the rule ${record.rule} could not ask the response broker for ${response}: ${record.broker?.error}`
+            : `the response broker refused ${response}, which the rule ${record.rule} asked for: ${record.broker.refusal}`
+          : `the rule ${record.rule} refused a proposal of ${record.action} of ${address}: ${REFUSALS[record.refusal as ResponseRefusal]}`;
   return {
     notification: {
       id: notificationId(),
@@ -245,7 +265,10 @@ export const notificationsOf = (
 ): Derived[] => {
   const at = new Date(now).toISOString();
   if (record.type === 'response') {
-    return [responseNotification(record as ResponseRecord, config, secrets, at)];
+    const response = record as ResponseRecord;
+    return response.decision === 'taken'
+      ? []
+      : [responseNotification({ ...response, decision: response.decision }, config, secrets, at)];
   }
   if (record.type !== 'session') {
     const title = operationalTitle(record);

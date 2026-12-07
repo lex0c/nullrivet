@@ -87,7 +87,9 @@ service the server exposes. A shim installed by root, run as a user of its own, 
 alerts to the daemon and attests, for the signatures the operator chose, the address that opened
 the connection. A task that confirms an attack proposes a block of that address; the daemon checks
 the proposal against the attestations and notifies `response.recommended` or `response.refused`.
-Nothing is blocked: the operator confirms the attack and blocks the address.
+Nothing is blocked: the operator confirms the attack and blocks the address. With the
+[response broker](/automation/response-broker/), the proposals the daemon accepts wait there for an
+administrator, checked against the operator's policy and the shim's signature.
 
 - **What the shim attests** is the address that opened a TCP connection to one of the server's own
   addresses, which the server answered, when one of the signatures the operator chose raised the

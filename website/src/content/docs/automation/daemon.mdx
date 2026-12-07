@@ -225,7 +225,8 @@ The full list of fields and their ranges is in
 
 With `response`, a rule's tasks may propose blocking the address an attack comes from, and the
 daemon checks each proposal and recommends the block to you. The daemon carries nothing out: you
-read the recommendation, confirm the attack and block the address yourself.
+read the recommendation, confirm the attack and block the address yourself, or, in the `approval`
+mode, decide on it with the [response broker](/automation/response-broker/).
 
 The model decides whether a block is warranted; it does not decide which address did what. That is
 stated by a **producer**: a shim of your sensor, run as a user of its own, that adds an
@@ -292,6 +293,13 @@ the refusal; the model's reason stays in the record.
   stands for many clients. A restart of the daemon forgets which observations it used. Confirm the
   attack before you block an address.
 </Aside>
+
+With `"mode": "approval"` and `broker` in `response`, the daemon sends each proposal it accepts to
+the [response broker](/automation/response-broker/), which checks it against your policy and your
+sensor's signature and waits for an administrator. It notifies `response.pending`, at `high`, or
+`response.failed`, at `medium`, when the broker refused it or could not be reached. A request an
+administrator had decided already when the broker's answer reached the daemon, as after an answer
+lost on the way, is recorded as `taken`, with what the broker said, and notifies nothing.
 
 The [active response runbook](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/active-response.md)
 sets this up with Suricata on the host: the producer's shim, its signing key, and a check of

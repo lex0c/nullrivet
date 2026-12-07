@@ -1,0 +1,222 @@
+import { NOT_ONE_LINE } from '../tools/report-finding.ts';
+import {
+  isResponseAction,
+  MAX_RESPONSE_SECONDS,
+  MIN_RESPONSE_SECONDS,
+  type ResponseAction,
+} from './actions.ts';
+import { parseAddress } from './address.ts';
+import { type Result, readSignedAttestation, type SignedAttestation, TOKEN } from './evidence.ts';
+
+// The protocol of the response broker's two sockets: a connection writes one JSON line, a request
+// on the clients' socket or a command on the administrators', reads the one line of its answer,
+// and ends. Every field is checked, and one the protocol does not name is refused.
+
+export const MAX_MESSAGE_BYTES = 16 * 1024;
+
+// A request's id, which the client makes: a random UUID, which the broker takes once. A request
+// sent again with the same id is answered with its state; one with the same id and anything else
+// is refused.
+export const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const RULE_ID = /^[a-z0-9-]{1,64}$/;
+export const MAX_RATIONALE_CHARS = 200;
+
+// A response a client asks for: the proposal of one of its sessions, and the attestation, as its
+// producer wrote it, of the observation the proposal rests on.
+export interface BrokerRequest {
+  id: string;
+  action: ResponseAction;
+  // As parseAddress writes it.
+  address: string;
+  seconds: number;
+  // The rule and the session of the client that made the proposal, and the session's finding it
+  // rests on: for an administrator to find them in the client's records.
+  rule: string;
+  session: string;
+  finding: number;
+  // The model's reason, text of a model that read material anyone may have written: shown to the
+  // administrator as such, and never a reason to approve on its own.
+  rationale: string;
+  evidence: SignedAttestation;
+}
+
+const REQUEST_FIELDS = [
+  'v',
+  'type',
+  'id',
+  'action',
+  'address',
+  'seconds',
+  'rule',
+  'session',
+  'finding',
+  'rationale',
+  'evidence',
+];
+
+const refused = (error: string): { ok: false; error: string } => ({ ok: false, error });
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+// Reads a request, or says which field fails. The address is written as parseAddress writes it,
+// so that two writings of one address are one request.
+export const readRequest = (value: unknown): Result<BrokerRequest> => {
+  if (!isObject(value)) return refused('a request must be an object');
+  const unknown = Object.keys(value).find((key) => !REQUEST_FIELDS.includes(key));
+  if (unknown !== undefined) return refused(`unknown field ${JSON.stringify(unknown)}`);
+  const { v, type, id, action, address, seconds, rule, session, finding, rationale } = value;
+  if (v !== 1) return refused('v must be 1');
+  if (type !== 'request') return refused('type must be "request"');
+  if (typeof id !== 'string' || !REQUEST_ID.test(id)) return refused('id must be a random UUID');
+  if (!isResponseAction(action)) return refused('action is not one the broker knows');
+  const parsed = parseAddress(address);
+  if (!parsed.ok) return refused(`address ${parsed.error}`);
+  if (
+    typeof seconds !== 'number' ||
+    !Number.isInteger(seconds) ||
+    seconds < MIN_RESPONSE_SECONDS ||
+    seconds > MAX_RESPONSE_SECONDS
+  ) {
+    return refused(
+      `seconds must be an integer from ${MIN_RESPONSE_SECONDS} to ${MAX_RESPONSE_SECONDS}`,
+    );
+  }
+  if (typeof rule !== 'string' || !RULE_ID.test(rule)) return refused('rule must be a rule id');
+  if (typeof session !== 'string' || !TOKEN.test(session)) {
+    return refused('session must be a session id');
+  }
+  if (typeof finding !== 'number' || !Number.isInteger(finding) || finding < 1 || finding > 1000) {
+    return refused('finding must be the number of a finding of the session');
+  }
+  if (
+    typeof rationale !== 'string' ||
+    rationale.trim() === '' ||
+    rationale.length > MAX_RATIONALE_CHARS ||
+    NOT_ONE_LINE.test(rationale)
+  ) {
+    return refused(`rationale must be one line of 1 to ${MAX_RATIONALE_CHARS} characters`);
+  }
+  const evidence = readSignedAttestation(value.evidence);
+  if (!evidence.ok) return refused(`evidence: ${evidence.error}`);
+  return {
+    ok: true,
+    value: {
+      id,
+      action,
+      address: parsed.value,
+      seconds,
+      rule,
+      session,
+      finding,
+      rationale,
+      evidence: evidence.value.signed,
+    },
+  };
+};
+
+// Whether two requests ask for the same response on the same evidence.
+export const sameRequest = (a: BrokerRequest, b: BrokerRequest): boolean =>
+  JSON.stringify(requestFields(a)) === JSON.stringify(requestFields(b));
+
+const requestFields = (request: BrokerRequest): unknown[] => [
+  request.id,
+  request.action,
+  request.address,
+  request.seconds,
+  request.rule,
+  request.session,
+  request.finding,
+  request.rationale,
+  request.evidence.payload,
+  request.evidence.keyId ?? null,
+  request.evidence.signature ?? null,
+];
+
+// Why the broker refused a request or an approval. The first are of the request's form and the
+// broker's own state, then of the evidence, then of the policy's limits.
+export const BROKER_REFUSALS = [
+  'malformed',
+  'id-reused',
+  'stopped',
+  'journal',
+  'action',
+  'seconds',
+  'unsigned',
+  'key',
+  'signature',
+  'evidence',
+  'issuer',
+  'source',
+  'detection',
+  'asset',
+  'role',
+  'address',
+  'severity',
+  'stale',
+  'ahead',
+  'consumed',
+  'protected',
+  'active',
+  'cooldown',
+  'daily',
+  'hourly',
+  'max-active',
+  'not-pending',
+] as const;
+export type BrokerRefusal = (typeof BROKER_REFUSALS)[number];
+
+// What became of a request: waiting for an administrator, approved and being carried out, carried
+// out, failed, approved without a known outcome, denied, lapsed before an administrator decided,
+// or refused when it was asked.
+export const REQUEST_STATES = [
+  'pending',
+  'approved',
+  'applied',
+  'failed',
+  'unknown',
+  'denied',
+  'expired',
+  'refused',
+] as const;
+export type RequestState = (typeof REQUEST_STATES)[number];
+
+export interface RequestAnswer {
+  v: 1;
+  // Absent when the request named no id the broker could read.
+  id?: string;
+  state: RequestState;
+  refusal?: BrokerRefusal;
+  // Until when a pending request may be approved.
+  expiresAt?: string;
+  // When a response carried out ends.
+  endsAt?: string;
+}
+
+export const ADMIN_COMMANDS = ['status', 'pending', 'approve', 'deny', 'stop', 'resume'] as const;
+export type AdminCommand = (typeof ADMIN_COMMANDS)[number];
+
+// Reads an administrator's command: approve and deny name a request.
+export const readAdminCommand = (
+  value: unknown,
+): Result<{ command: AdminCommand; id?: string }> => {
+  if (!isObject(value)) return refused('a command must be an object');
+  const unknown = Object.keys(value).find((key) => !['v', 'command', 'id'].includes(key));
+  if (unknown !== undefined) return refused(`unknown field ${JSON.stringify(unknown)}`);
+  if (value.v !== 1) return refused('v must be 1');
+  const command = value.command;
+  if (!(ADMIN_COMMANDS as readonly unknown[]).includes(command)) {
+    return refused(`command must be one of ${ADMIN_COMMANDS.join(', ')}`);
+  }
+  const named = command === 'approve' || command === 'deny';
+  if (named !== (value.id !== undefined)) {
+    return refused(named ? `${command} names a request by its id` : `${command} names no request`);
+  }
+  if (named && (typeof value.id !== 'string' || !REQUEST_ID.test(value.id))) {
+    return refused('id must be the id of a request');
+  }
+  return {
+    ok: true,
+    value: { command: command as AdminCommand, ...(named ? { id: value.id as string } : {}) },
+  };
+};

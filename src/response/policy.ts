@@ -1,0 +1,380 @@
+import { constants } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { fail, Invalid, integer, isObject, matching, object } from '../config-fields.ts';
+import { errorMessage } from '../errors.ts';
+import { repeatedKey } from '../json-keys.ts';
+import type { Network } from '../sandbox/network/ruleset.ts';
+import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
+import { overflowUid, USER_NAME, uidOf } from '../users.ts';
+import {
+  isResponseAction,
+  MAX_RESPONSE_SECONDS,
+  MIN_RESPONSE_SECONDS,
+  type ResponseAction,
+} from './actions.ts';
+import { parseRange } from './address.ts';
+import { ATTESTED_NAME, type Result, SOURCE, TOKEN } from './evidence.ts';
+import { readPublicKey, type TrustedKey } from './signatures.ts';
+
+// The response broker's policy: who may ask it for a response and who may decide one, the
+// producers and keys whose attestations it trusts, and what each action may do. Root writes it;
+// the broker reads it when it starts, and the daemon, whose user it limits, can neither write nor
+// read it. Whatever the daemon asks, a response is carried out only as this policy allows it.
+
+export interface PolicyUser {
+  user: string;
+  uid: number;
+}
+
+export interface IssuerPolicy {
+  // The sources its attestations may be of.
+  sources: readonly string[];
+  // The sensor's rules an attestation of it may rest a response on, as the claims name them: of
+  // the signatures a sensor matches, those the operator reviewed as evidence enough for one.
+  detections: readonly string[];
+}
+
+export interface ActionPolicy {
+  // Each response waits for an administrator's approval. The automatic mode comes after the
+  // adversarial tests the broker is to pass.
+  mode: 'approval';
+  // The host the broker runs on, whose own firewall a response changes.
+  scope: 'host';
+  maxSeconds: number;
+  // The least severity the attesting event must have, as its producer signed it.
+  minSeverity: FindingSeverity;
+  // The longest age of the observation a response rests on, when it is asked and when it is
+  // approved: a request waits for its approval no longer than its evidence stays fresh.
+  maxEventAgeSeconds: number;
+  // Requests taken in the last hour, all addresses together.
+  perHour: number;
+  // Responses in force at once.
+  maxActive: number;
+  // How long after a response of an address ends, or its request is denied or lapses, a new request
+  // of the address is refused.
+  cooldownSeconds: number;
+  // The seconds of responses of one address the last 24 hours may hold, the new one with them.
+  maxBlockedSecondsPerAddressPerDay: number;
+  // Ranges no response may fall on, besides those the broker always protects.
+  protected: readonly Network[];
+}
+
+export interface BrokerPolicy {
+  // The host, as the attestations name it: an observation of another host supports nothing here.
+  asset: string;
+  // Users that may ask for responses, as the daemon's user does.
+  clients: readonly PolicyUser[];
+  // Users that may approve, deny, stop and resume.
+  admins: readonly PolicyUser[];
+  issuers: ReadonlyMap<string, IssuerPolicy>;
+  // The keys of all issuers by key id, which no two issuers share.
+  keys: ReadonlyMap<string, TrustedKey>;
+  actions: Partial<Record<ResponseAction, ActionPolicy>>;
+}
+
+const MAX_POLICY_BYTES = 1024 * 1024;
+const MAX_USERS = 16;
+const MAX_ISSUERS = 16;
+const MAX_KEYS = 16;
+const MAX_SOURCES = 64;
+const MAX_DETECTIONS = 1024;
+const MAX_PROTECTED = 256;
+// The set a block falls in holds 4,096 addresses of each family.
+const MAX_ACTIVE = 4096;
+
+// How users are resolved and which uids no list may name: root may administer but never be a
+// client, and the broker's own user is neither.
+export interface PolicyUsers {
+  uidOf: (name: string) => number | null;
+  ownUid: number;
+  overflowUid: number;
+}
+
+const systemUsers = (): PolicyUsers => ({
+  uidOf,
+  ownUid: process.getuid?.() ?? -1,
+  overflowUid: overflowUid(),
+});
+
+const list = (value: unknown, at: string, max: number): unknown[] =>
+  Array.isArray(value) && value.length >= 1 && value.length <= max
+    ? value
+    : fail(at, `must list 1 to ${max} entries`);
+
+// An object whose keys are names the operator gives, as the issuers and their keys.
+const named = (value: unknown, at: string): Record<string, unknown> =>
+  isObject(value) ? value : fail(at, 'must be an object');
+
+const distinct = (values: readonly string[], at: string): void => {
+  const repeated = values.find((value, index) => values.indexOf(value) !== index);
+  if (repeated !== undefined) fail(at, `repeats ${repeated}`);
+};
+
+const usersOf = (
+  value: unknown,
+  at: string,
+  users: PolicyUsers,
+  role: 'client' | 'admin',
+): PolicyUser[] => {
+  const read = list(value, at, MAX_USERS).map((entry, index) => {
+    const user = matching(
+      object(entry, `${at}[${index}]`, ['user']).user,
+      `${at}[${index}].user`,
+      USER_NAME,
+      'a user name',
+    );
+    let uid: number | null;
+    try {
+      uid = users.uidOf(user);
+    } catch (error) {
+      return fail(`${at}[${index}].user`, `cannot be resolved: ${errorMessage(error)}`);
+    }
+    if (uid === null) fail(`${at}[${index}].user`, `names no user: ${user}`);
+    if (uid === users.ownUid) fail(`${at}[${index}].user`, "is the broker's own user");
+    if (uid === users.overflowUid) {
+      fail(
+        `${at}[${index}].user`,
+        'is the overflow user, which the kernel gives the processes of other user namespaces',
+      );
+    }
+    // A client reads what an attacker may have written, as the daemon does.
+    if (role === 'client' && uid === 0) {
+      fail(`${at}[${index}].user`, 'is root; a client runs as a user without privileges');
+    }
+    return { user, uid: uid as number };
+  });
+  distinct(
+    read.map((entry) => String(entry.uid)),
+    at,
+  );
+  return read;
+};
+
+const issuersOf = (
+  value: unknown,
+): { issuers: Map<string, IssuerPolicy>; keys: Map<string, TrustedKey> } => {
+  const given = named(value ?? fail('issuers', 'is required'), 'issuers');
+  const names = Object.keys(given);
+  if (names.length === 0 || names.length > MAX_ISSUERS) {
+    fail('issuers', `must name 1 to ${MAX_ISSUERS} issuers`);
+  }
+  const issuers = new Map<string, IssuerPolicy>();
+  const keys = new Map<string, TrustedKey>();
+  for (const name of names) {
+    const at = `issuers.${name}`;
+    if (!ATTESTED_NAME.test(name)) {
+      fail(
+        at,
+        'must be named by 1 to 128 lower-case letters, digits, dots, underscores or hyphens',
+      );
+    }
+    const issuer = object(given[name], at, ['sources', 'keys', 'detections']);
+    const sources = list(issuer.sources, `${at}.sources`, MAX_SOURCES).map((source, index) =>
+      matching(
+        source,
+        `${at}.sources[${index}]`,
+        SOURCE,
+        '1 to 64 lower-case letters, digits, dots, underscores or hyphens',
+      ),
+    );
+    distinct(sources, `${at}.sources`);
+    const detections = list(issuer.detections, `${at}.detections`, MAX_DETECTIONS).map(
+      (detection, index) =>
+        matching(
+          detection,
+          `${at}.detections[${index}]`,
+          TOKEN,
+          '1 to 128 letters, digits, dots, underscores, colons or hyphens, as the claims name a rule',
+        ),
+    );
+    distinct(detections, `${at}.detections`);
+    const issuerKeys = named(issuer.keys ?? fail(`${at}.keys`, 'is required'), `${at}.keys`);
+    const ids = Object.keys(issuerKeys);
+    if (ids.length === 0 || ids.length > MAX_KEYS) {
+      fail(`${at}.keys`, `must name 1 to ${MAX_KEYS} keys`);
+    }
+    for (const id of ids) {
+      if (!TOKEN.test(id)) {
+        fail(
+          `${at}.keys`,
+          `the key id ${JSON.stringify(id)} must be 1 to 128 letters, digits, dots, underscores, colons or hyphens`,
+        );
+      }
+      // A key id names one key: the attestation names its key, and the key its issuer.
+      const other = keys.get(id);
+      if (other !== undefined) {
+        fail(`${at}.keys.${id}`, `is a key id of the issuer ${other.issuer} too`);
+      }
+      const key = readPublicKey(issuerKeys[id]);
+      if (!key.ok) fail(`${at}.keys.${id}`, key.error);
+      keys.set(id, { issuer: name, key: (key as { ok: true; value: TrustedKey['key'] }).value });
+    }
+    issuers.set(name, { sources, detections });
+  }
+  return { issuers, keys };
+};
+
+const actionOf = (value: unknown, at: string): ActionPolicy => {
+  const action = object(value, at, [
+    'mode',
+    'scope',
+    'maxSeconds',
+    'minSeverity',
+    'maxEventAgeSeconds',
+    'perHour',
+    'maxActive',
+    'allowRenewal',
+    'cooldownSeconds',
+    'maxBlockedSecondsPerAddressPerDay',
+    'protected',
+  ]);
+  if (action.mode !== 'approval') {
+    fail(
+      `${at}.mode`,
+      'must be "approval": the automatic mode is not taken before the broker passes its adversarial tests',
+    );
+  }
+  if (action.scope !== 'host') fail(`${at}.scope`, 'must be "host"');
+  // A block in force is never extended: a new request of its address is refused until it ends.
+  if (action.allowRenewal !== undefined && action.allowRenewal !== false) {
+    fail(`${at}.allowRenewal`, 'must be false: a response in force is never extended');
+  }
+  if (!(FINDING_SEVERITIES as readonly unknown[]).includes(action.minSeverity)) {
+    fail(`${at}.minSeverity`, `must be one of ${FINDING_SEVERITIES.join(', ')}`);
+  }
+  const ranges = action.protected === undefined ? [] : action.protected;
+  if (!Array.isArray(ranges) || ranges.length > MAX_PROTECTED) {
+    fail(`${at}.protected`, `must list at most ${MAX_PROTECTED} ranges`);
+  }
+  const protectedRanges = (ranges as unknown[]).map(
+    (range, index) =>
+      parseRange(range) ??
+      fail(
+        `${at}.protected[${index}]`,
+        'must be an address, or a range as address/prefix whose address is its first',
+      ),
+  );
+  const maxSeconds = integer(
+    action.maxSeconds,
+    `${at}.maxSeconds`,
+    MIN_RESPONSE_SECONDS,
+    MAX_RESPONSE_SECONDS,
+  );
+  const maxBlockedSecondsPerAddressPerDay = integer(
+    action.maxBlockedSecondsPerAddressPerDay,
+    `${at}.maxBlockedSecondsPerAddressPerDay`,
+    MIN_RESPONSE_SECONDS,
+    86_400,
+  );
+  // A response longer than an address may be blocked in a day would be refused every time, as
+  // over the daily limit, which would not name this setting.
+  if (maxSeconds > maxBlockedSecondsPerAddressPerDay) {
+    fail(
+      `${at}.maxSeconds`,
+      `is ${maxSeconds}, more than maxBlockedSecondsPerAddressPerDay, ${maxBlockedSecondsPerAddressPerDay}: every request that long would be refused`,
+    );
+  }
+  return {
+    mode: 'approval',
+    scope: 'host',
+    maxSeconds,
+    minSeverity: action.minSeverity as FindingSeverity,
+    maxEventAgeSeconds: integer(action.maxEventAgeSeconds, `${at}.maxEventAgeSeconds`, 60, 86_400),
+    perHour: integer(action.perHour, `${at}.perHour`, 1, 1000),
+    maxActive: integer(action.maxActive, `${at}.maxActive`, 1, MAX_ACTIVE),
+    cooldownSeconds: integer(action.cooldownSeconds, `${at}.cooldownSeconds`, 0, 7 * 86_400),
+    maxBlockedSecondsPerAddressPerDay,
+    protected: protectedRanges,
+  };
+};
+
+// Reads the policy's text, or says which field fails.
+export const parsePolicy = (
+  text: string,
+  users: PolicyUsers = systemUsers(),
+): Result<BrokerPolicy> => {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    return { ok: false, error: `not JSON: ${errorMessage(error)}` };
+  }
+  const repeated = repeatedKey(text);
+  if (repeated !== null) {
+    return { ok: false, error: `the field "${repeated}" appears twice in one object` };
+  }
+  try {
+    const root = object(value, 'the policy', [
+      'v',
+      'asset',
+      'clients',
+      'admins',
+      'issuers',
+      'actions',
+    ]);
+    if (root.v !== 1) fail('v', 'must be 1');
+    const asset = matching(
+      root.asset ?? fail('asset', 'is required'),
+      'asset',
+      ATTESTED_NAME,
+      '1 to 128 lower-case letters, digits, dots, underscores or hyphens, as the attestations name the host',
+    );
+    const clients = usersOf(root.clients, 'clients', users, 'client');
+    const admins = usersOf(root.admins, 'admins', users, 'admin');
+    // An administrator decides what a client asks: one user may not be both.
+    const both = admins.find((admin) => clients.some((client) => client.uid === admin.uid));
+    if (both !== undefined) {
+      fail('admins', `names ${both.user}, a client too: a client may not approve its own requests`);
+    }
+    const { issuers, keys } = issuersOf(root.issuers);
+    const given = named(root.actions ?? fail('actions', 'is required'), 'actions');
+    const actions: Partial<Record<ResponseAction, ActionPolicy>> = {};
+    for (const name of Object.keys(given)) {
+      if (!isResponseAction(name)) fail('actions', `unknown action "${name}"`);
+      actions[name as ResponseAction] = actionOf(given[name], `actions.${name}`);
+    }
+    if (Object.keys(actions).length === 0) fail('actions', 'must allow at least one action');
+    return { ok: true, value: { asset, clients, admins, issuers, keys, actions } };
+  } catch (error) {
+    if (error instanceof Invalid) return { ok: false, error: error.message };
+    throw error;
+  }
+};
+
+// Reads the policy file, opened without following a link: a regular file of `owner`, root when the
+// broker runs as a unit, which neither its group nor others can write, with one link.
+export const loadPolicy = async (
+  path: string,
+  owner = 0,
+  users: PolicyUsers = systemUsers(),
+): Promise<Result<BrokerPolicy>> => {
+  let text: string;
+  try {
+    const handle = await open(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const info = await handle.stat();
+      const refused = !info.isFile()
+        ? 'is not a regular file'
+        : info.uid !== owner
+          ? `must belong to ${owner === 0 ? 'root' : `the user ${owner}`}`
+          : (info.mode & 0o022) !== 0
+            ? 'can be written by its group or by others'
+            : info.nlink !== 1
+              ? 'has more than one link'
+              : info.size > MAX_POLICY_BYTES
+                ? 'is larger than 1 MiB'
+                : null;
+      if (refused !== null) return { ok: false, error: `the policy ${path} ${refused}` };
+      text = (await handle.readFile()).toString('utf8');
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    return { ok: false, error: `cannot read the policy ${path}: ${errorMessage(error)}` };
+  }
+  const policy = parsePolicy(text, users);
+  return policy.ok ? policy : { ok: false, error: `the policy ${path}: ${policy.error}` };
+};

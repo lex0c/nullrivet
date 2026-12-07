@@ -767,10 +767,86 @@ The recommendations are in place when:
   producer reached the socket's directory, which only root, `secops` and the group
   `nullrivet-attest` enter. The incident process.
 
+## Approval through the response broker
+
+The rule can send its proposals to the [response broker](../RESPONSE.md) instead, where an
+administrator approves or denies each one. The broker verifies the shim's signature with its
+public key, checks the request against a policy root writes, and keeps a journal. In this version
+an approval is a dry run: the broker logs the block it would make, and nothing is blocked.
+
+Install the broker as [its install](../RESPONSE.md#install) says, with `secops` in the group
+`nullrivet-response-clients` and the administrators in `nullrivet-response-admins`. Its policy,
+`/etc/nullrivet-response/policy.json`, names the shim as this runbook set it up:
+
+```json
+{
+  "v": 1,
+  "asset": "vm01",
+  "clients": [{ "user": "secops" }],
+  "admins": [{ "user": "root" }],
+  "issuers": {
+    "suricata-vm01": {
+      "sources": ["suricata"],
+      "keys": { "suricata-vm01-1": "<the public key>" },
+      "detections": ["1000001:1"]
+    }
+  },
+  "actions": {
+    "firewall.block_ip": {
+      "mode": "approval",
+      "scope": "host",
+      "maxSeconds": 3600,
+      "minSeverity": "high",
+      "maxEventAgeSeconds": 900,
+      "perHour": 20,
+      "maxActive": 100,
+      "cooldownSeconds": 3600,
+      "maxBlockedSecondsPerAddressPerDay": 7200,
+      "protected": ["192.0.2.50"]
+    }
+  }
+}
+```
+
+- **The public key** is `openssl pkey -pubin -in /etc/suricata-attest/signing.pub -outform DER | base64 -w0`.
+- **`detections`** are the shim's `rules`: the broker takes no attestation of another signature.
+- **`protected`** holds the security team's scanner, which notes.txt accounts for: the broker
+  refuses it whatever a task proposes.
+
+In the daemon's configuration, the broker's socket under `response`, `"mode": "approval"` in the
+rule, and the two notifications of the mode in the route:
+
+```json
+"broker": { "socket": "/run/nullrivet-response/client/broker.sock" }
+```
+
+```json
+{ "events": ["response.pending", "response.failed", "response.refused"], "channels": ["oncall"] }
+```
+
+After `systemctl restart nullrivet-response` and the daemon's restart, the request of [Run](#run)
+gives a `response` record `pending` and a `response.pending` notification. As root:
+
+```sh
+nullrivet-response pending
+nullrivet-response approve <the id>
+journalctl -u nullrivet-response --since today
+```
+
+The approval is answered `carried out`, and the broker's log holds `dry run: 203.0.113.7 would be
+blocked until` the end of the block. A request of the scanner's address is refused as
+`protected`, and the daemon's record is `failed` with that refusal.
+
+- **`response.pending`:** the administrator confirms the attack from the session's finding, as for a
+  recommendation, before `expiresAt`; past it the request can no longer be approved.
+- **`response.failed`:** `broker.refusal` is the policy's reason, and `broker.error` says why the
+  request did not reach the broker. A `signature` refusal means the shim signed with a key the
+  policy does not hold, or the attestation was changed on its way.
+
 ## Limitations
 
 - **Recommendations only.** Nothing is blocked by the daemon or its tasks; the address stays
-  reachable until the operator acts.
+  reachable until the operator acts. The response broker, in this version, approves dry runs only.
 - **The daemon's memory.** Which observations a response rested on is kept in memory: after the
   daemon restarts, an observation younger than `maxEventAgeSeconds` that the task is given again
   can support a second recommendation.

@@ -1,0 +1,173 @@
+---
+title: Response broker
+searchTitle: Response broker for approved containment
+description: "Approve the blocks the daemon's tasks propose: a broker checks each request against your policy and your sensor's signature, then waits for you."
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+`nullrivet-response` is where a containment the daemon's tasks propose waits for you. The
+[daemon](/automation/daemon/#response-proposals) sends it the proposals it accepts, each with the
+attestation your sensor's shim signed; the broker checks the request against a policy you write and
+the shim's public key, keeps it in a journal, and waits for an administrator to approve or deny it.
+
+The broker is a program of its own, run by systemd as a user of its own, without the agent's code
+and without privileges. It trusts the daemon for nothing: whatever reaches it from the daemon's
+user, even a daemon an attacker took over, a request whose evidence your sensor's key did not sign
+is refused.
+
+<Aside type="note" title="Nothing is blocked yet">
+  In this version an approved response is a dry run: the broker records it as carried out and logs
+  what it would do, and nothing on the host changes. Use it to see which requests reach you, and
+  to set your limits, before a version that blocks.
+</Aside>
+
+## Install it
+
+The repository's [`docs/systemd/`](https://github.com/lex0c/nullrivet/tree/main/docs/systemd)
+holds the unit and the files that make its user, its groups and the directories of its two
+sockets. As root:
+
+<Steps>
+
+1. Build the program and install it, with its user and directories:
+
+   ```sh
+   bash scripts/build.sh '' dist/nullrivet-response nullrivet-response
+   install -m 0755 dist/nullrivet-response /usr/local/bin/
+   install -D -m 0644 docs/systemd/nullrivet-response-sysusers.conf /etc/sysusers.d/nullrivet-response.conf
+   install -D -m 0644 docs/systemd/nullrivet-response-tmpfiles.conf /etc/tmpfiles.d/nullrivet-response.conf
+   systemd-sysusers && systemd-tmpfiles --create
+   ```
+
+2. Let the daemon's user ask, and your administrators decide:
+
+   ```sh
+   usermod -aG nullrivet-response-clients secops
+   usermod -aG nullrivet-response-admins alice
+   ```
+
+3. Write the policy below to `/etc/nullrivet-response/policy.json`, root's, of the broker's group,
+   mode 0640, then start the broker:
+
+   ```sh
+   install -d -m 0750 -o root -g nullrivet-response /etc/nullrivet-response
+   install -m 0640 -o root -g nullrivet-response policy.json /etc/nullrivet-response/
+   install -m 0644 docs/systemd/nullrivet-response.service /etc/systemd/system/
+   systemctl daemon-reload && systemctl enable --now nullrivet-response
+   ```
+
+</Steps>
+
+## Write the policy
+
+```json title="/etc/nullrivet-response/policy.json"
+{
+  "v": 1,
+  "asset": "vm01",
+  "clients": [{ "user": "secops" }],
+  "admins": [{ "user": "root" }, { "user": "alice" }],
+  "issuers": {
+    "suricata-vm01": {
+      "sources": ["suricata"],
+      "keys": { "suricata-vm01-1": "MCowBQYDK2VwAyEA..." },
+      "detections": ["1000001:1"]
+    }
+  },
+  "actions": {
+    "firewall.block_ip": {
+      "mode": "approval",
+      "scope": "host",
+      "maxSeconds": 3600,
+      "minSeverity": "high",
+      "maxEventAgeSeconds": 900,
+      "perHour": 20,
+      "maxActive": 100,
+      "cooldownSeconds": 3600,
+      "maxBlockedSecondsPerAddressPerDay": 7200,
+      "protected": ["10.0.0.0/8"]
+    }
+  }
+}
+```
+
+- **`clients` and `admins`.** The daemon's user asks; your administrators decide. No user may be
+  both, so that no one approves their own requests, and root may decide but never ask.
+- **`issuers`.** Your sensor's shim, by the `issuer` it signs as: its public key, as
+  `openssl pkey -in key.pem -pubout -outform DER | base64 -w0` writes it, the sources it attests,
+  and the `detections`, the sensor's rules you reviewed as evidence enough for a block.
+- **The limits of a block.** How long it may last, how grave and how recent its evidence must be,
+  how many requests an hour and blocks at once, how long an address rests after a block or a
+  denial, and how many seconds one address may be blocked in a day, which no block may be longer
+  than. A block in force is never extended.
+- **`protected`.** Addresses and ranges never blocked. The broker also never blocks the host's own
+  addresses, its gateways and the link-local ranges, which it reads again at each decision.
+
+The broker reads the policy when it starts: restart it after a change. The
+[reference](https://github.com/lex0c/nullrivet/blob/main/docs/RESPONSE.md#policy) lists every
+field and its range.
+
+## Connect the daemon
+
+Switch the rule to the `approval` mode and name the broker's socket in the daemon's configuration:
+
+```json title="daemon.json (excerpt)"
+"response": {
+  "asset": "vm01",
+  "attestations": { "socket": "/run/nullrivet-attest/attest.sock", "producers": [{ "user": "suricata-attest", "sources": ["suricata"] }] },
+  "broker": { "socket": "/run/nullrivet-response/client/broker.sock" }
+}
+```
+
+```json title="A rule with responses (excerpt)"
+"response": {
+  "mode": "approval",
+  "actions": {
+    "firewall.block_ip": { "maxSeconds": 3600, "minSourceSeverity": "high", "maxEventAgeSeconds": 900 }
+  }
+}
+```
+
+The daemon checks each proposal as in the recommend mode, then sends the ones it accepts to the
+broker, and notifies `response.pending` when the broker took one, or `response.failed` when the
+broker refused it or could not be reached. A broker that is down costs the requests, not the
+daemon: its sessions go on.
+
+## Decide
+
+```sh
+$ nullrivet-response pending
+0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11  firewall.block_ip 203.0.113.77 for 900 seconds
+  asked by secops at 2026-12-07T13:01:02.000Z: rule inbound, session 1a2b3c4d5e6f, finding 1
+  evidence: suricata-vm01, detection 1000001:1, high, observed at 2026-12-07T13:00:58.000Z
+  may be approved until 2026-12-07T13:15:58.000Z
+  the model's reason, not checked: Path traversal to /etc/passwd from this address.
+$ nullrivet-response approve 0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11
+0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11: carried out, until 2026-12-07T13:20:10.000Z
+```
+
+The session and finding lead you to the daemon's record, with the alert the task read. Approve a
+block only once you confirmed the attack there: the reason shown is the model's, written after it
+read material an attacker may have written.
+
+- **An approval is checked again.** The evidence must still be fresh, the address still not
+  protected, and the limits still leave room; a request that waited too long can no longer be
+  approved.
+- **`deny <id>`** ends a request, and the address rests as after a block.
+- **`stop`** is the emergency stop: no request is taken and none approved until `resume`, across
+  restarts. **`status`** tells whether it holds, and the requests waiting and in force.
+
+Each command exits with 0 when the broker did it, 1 when it refused it or could not be reached,
+and 2 when the command is not one. An approval whose block was not carried out, because the
+adapter failed or did not answer in time, exits with 1 as well. `--json` prints the broker's answer
+as it is.
+
+<Aside type="caution" title="When the journal breaks">
+  The broker writes every request and decision to `/var/lib/nullrivet-response/journal.jsonl`,
+  each line chained to the one before by its hash. A line changed or removed stops it from taking
+  requests and approvals, and `status` names the line: read the journal before anything else.
+  A write that fails, as on a full disk, stops it the same way, across restarts, until you remove
+  `journal.jsonl.failed`, which names the entry that failed: see the
+  [reference](https://github.com/lex0c/nullrivet/blob/main/docs/RESPONSE.md#journal) for what to
+  do with it. Never put back an older copy of the journal, which would let an alert be used again.
+</Aside>

@@ -1,4 +1,4 @@
-import { parseNetwork } from '../sandbox/network/ruleset.ts';
+import { type Network, parseNetwork } from '../sandbox/network/ruleset.ts';
 
 // IPv4 addresses written as IPv6 ones, which no packet carries as its source in that form: an IPv6
 // rule for one would never match the client's traffic. 64:ff9b::/96 is not among them: a host
@@ -26,6 +26,20 @@ const within = (address: string, range: string): boolean => {
   const [base, prefix] = range.split('/');
   return parseNetwork(`${address}/${prefix}`)?.address === parseNetwork(base as string)?.address;
 };
+
+// A range of addresses as an operator writes it, `address/prefix` or one address, or null. The
+// address must be the range's first, so that the range taken is the one written: 10.0.0.5/8 is
+// refused rather than read as 10.0.0.0/8.
+export const parseRange = (text: unknown): Network | null => {
+  if (typeof text !== 'string') return null;
+  const network = parseNetwork(text);
+  const written = parseNetwork(text.split('/')[0] as string);
+  return network !== null && written?.address === network.address ? network : null;
+};
+
+// Whether `address`, as parseAddress writes it, lies in `range`.
+export const inRange = (address: string, range: Network): boolean =>
+  within(address, `${range.address}/${range.prefix}`);
 
 // One IPv4 or IPv6 address of a remote host, as parseNetwork writes it, or why it is refused.
 // Every address a response compares, attested or proposed, is read here, so that two forms of one

@@ -49,7 +49,8 @@ Non-goals:
   any address for its sources, and a recommendation rests on it.
 - **An attestation's signature.** The daemon checks the form of a key id and a signature, not the
   signature's validity: in the recommend mode nothing is carried out, and the socket is what keeps
-  another program from attesting.
+  another program from attesting. In the approval mode the [response broker](RESPONSE.md), which
+  holds the producers' keys, verifies it, and trusts the daemon for nothing.
 - **The truth of a finding.** `report_finding` checks a finding's form, not that it is true: a
   model can invent one or describe it wrongly. The record keeps the evidence the model gave, for a
   person to check.
@@ -234,8 +235,8 @@ the file's directory.
 | `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
 | `heartbeat` | `urlEnv`, required, `secretEnv`, and `intervalSeconds`, 30 to 3,600 (default 60); see [Heartbeat](#heartbeat). |
 | `canaries` | 1 to 256 checks: `source`, `key` and `urlEnv`, required, `secretEnv`, and `maxAgeSeconds`, 60 to 86,400 (default 600); see [Canaries](#canaries). |
-| `rules[].response` | With `monitor` or `defensive`, and a `source`: the responses its tasks may propose. `mode`, `"recommend"`, and `actions`, by action, `firewall.block_ip`: `maxSeconds`, 60 to 86,400, `minSourceSeverity` and `maxEventAgeSeconds`, 1 to 86,400, all required. A producer in `response.attestations` must give the rule's source. See [Responses](#responses). |
-| `response` | `asset`, the name of the host, 1 to 128 lower-case letters, digits, dots, underscores or hyphens, as the producers' attestations give it; and `attestations`: `socket`, the attestation socket, and `producers`, 1 to 16, each a `user` and its `sources`, 1 to 64. See [Responses](#responses). |
+| `rules[].response` | With `monitor` or `defensive`, and a `source`: the responses its tasks may propose. `mode`, `"recommend"` or `"approval"`, which needs `response.broker`, and `actions`, by action, `firewall.block_ip`: `maxSeconds`, 60 to 86,400, `minSourceSeverity` and `maxEventAgeSeconds`, 1 to 86,400, all required. A producer in `response.attestations` must give the rule's source. See [Responses](#responses). |
+| `response` | `asset`, the name of the host, 1 to 128 lower-case letters, digits, dots, underscores or hyphens, as the producers' attestations give it; and `attestations`: `socket`, the attestation socket, and `producers`, 1 to 16, each a `user` and its `sources`, 1 to 64; and `broker`, for the rules of the approval mode: `socket`, the response broker's client socket, at most 107 bytes. See [Responses](#responses). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
 unattended offensive task belongs in laboratories and disposable environments. The scope, the rate
@@ -408,7 +409,8 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   events held in open batches and in the queue take at most 64 MiB, whatever the queue's count, each
   rule with a source its share of them: past its share, a new event takes the room of its rule's
   least grave waiting batches when they are less grave than itself and their room is enough, or is
-  dropped and counted (`memory`). An event is held as its line alone.
+  dropped and counted (`memory`). An event is held as its line, and an attested event also as its
+  attestation, which the daemon keeps as the producer wrote it for the response broker to verify.
 - **The hourly budget.** A session reserves its rule's `maxTokens` and one session against the last
   hour's `tokensPerHour` and `sessionsPerHour`, and starts only when both hold; when it ends, its
   reservation is settled at what its usage events added up to, estimated usage included, or kept
@@ -459,8 +461,10 @@ comes from, and the daemon checks each proposal and records its decision. The ta
 and judges whether a block is warranted; which address did what is stated by a producer, a shim of
 a sensor run as a user of its own, in an attestation the daemon takes on a socket of its own. A
 task may name only an address an attestation of an event it was given holds. In the `recommend`
-mode, the only one, nothing is carried out: each decision reaches the records and the channels, and
-the operator acts. [Active response from attested alerts](runbooks/active-response.md) sets it up
+mode nothing is carried out: each decision reaches the records and the channels, and the operator
+acts. In the `approval` mode, a proposal the daemon accepts is sent to the
+[response broker](RESPONSE.md), which an administrator of the broker approves or not; see
+[The approval mode](#the-approval-mode). [Active response from attested alerts](runbooks/active-response.md) sets it up
 with Suricata.
 
 ```json
@@ -581,7 +585,8 @@ proposal; when none does, the refusal is that of the latest.
   refused as `consumed`, so that forgetting refuses more, never less. A restart forgets them.
 - **The task is not told** what became of its proposal, so that a task its input turned cannot
   learn the policy by trying addresses.
-- **Nothing is carried out.** A recommended response is what a person decides on.
+- **Nothing is carried out by the daemon.** A recommended response is what a person decides on; a
+  response of the approval mode is the broker's to carry out.
 
 A decision is written as a `response` record:
 
@@ -591,11 +596,48 @@ A decision is written as a `response` record:
 | `session`, `rule` | The session that proposed it, and its rule. |
 | `action`, `address`, `seconds` | As proposed. |
 | `finding` | The number of the session's finding the proposal rests on, from 1. |
-| `decision` | `recommended` or `refused`. |
+| `decision` | `recommended` or `refused`; in the approval mode, `pending`, `taken` or `failed` for a proposal the daemon accepted. |
 | `refusal` | Why it was refused, as above. |
+| `broker` | In the approval mode: what the broker answered, `state` and `expiresAt`, or `state` `refused` and its `refusal`, or the `error` that kept the request from it. |
 | `evidence` | The observation the decision rests on, the one consumed or, for a refusal, the latest of the address, absent when none: `issuer`, `sensor`, `flow`, `rule`, `source`, `severity`, `observedAt`, and `keyId` when it was signed. |
 | `rationale` | The model's reason, written after reading the events: kept in the record, never sent to a channel. |
-| `at` | When the daemon decided. |
+| `at` | When the daemon decided, or, in the approval mode, when the broker answered. |
+
+### The approval mode
+
+A rule with `"mode": "approval"` asks the response broker, at `response.broker.socket`, for each
+proposal the stage accepts, with the attestation as its producer signed it: the payload, the key
+id and the signature, the bytes the producer's key covers. The daemon's user must be one of the
+broker's `clients`, and in the group of the broker's client socket.
+
+```json
+{
+  "response": {
+    "asset": "vm01",
+    "attestations": { "socket": "/run/nullrivet-attest/attest.sock", "producers": [{ "user": "suricata-attest", "sources": ["suricata"] }] },
+    "broker": { "socket": "/run/nullrivet-response/client/broker.sock" }
+  }
+}
+```
+
+- **Both must allow it.** The daemon refuses what its rule does not allow before it asks, as in the
+  recommend mode, and consumes the observation; the broker checks the request again under its own
+  policy, whatever the daemon decided.
+- **One record a proposal**, written once the broker answered: `pending` when the broker took the
+  request, which waits for an administrator until `broker.expiresAt`; `taken` when the broker took
+  it but it no longer waited when its answer reached the daemon, as when an answer was lost and an
+  administrator decided before the request was sent again, with the broker's `state`, and no
+  notification; and `failed` when the broker refused it or could not be reached. The daemon follows
+  the request no further: what the administrator decides is in the broker's journal.
+- **A broker down does not stop the daemon.** The requests wait in a queue of their own, 64 at most
+  besides the one being sent, and are sent one at a time; the broker has 10 seconds to answer, and
+  a request not answered is sent again once, a second later, with the same id, which the broker
+  answers with its state. A request the queue cannot hold, or not answered, is recorded as
+  `failed`. At the stop, the requests are given 10 seconds, and those still waiting are recorded as
+  `failed`.
+- **The broker's directory** must be outside every sandbox, as the daemon's sockets are: a task that
+  could reach it could ask for responses its rule would refuse. A directory that does not exist
+  yet, as before the broker is installed, stops no session.
 
 ## Records
 
@@ -618,7 +660,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `canary.refused` | A canary renewed nothing, after one in time or one refused for another cause | `source`, `key`, `reason` |
 | `canary.failed` | A canary's check did not take a post, after a post it took | `source`, `key`, `error` |
 | `canary.restored` | A canary's check took a post after a refusal or a failure was told, while its canaries come in time | `source`, `key` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket or an attestation socket `inputs`: for `socket` and `attestations`, the open `connections`, those `refused`, those `evicted` for a new one, and for `attestations` those `unauthorized`, of a user that is not a producer; with `response`, `responses`: the proposals `recommended`, those `refused` by refusal, and the observations `consumed` the daemon holds; with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket or an attestation socket `inputs`: for `socket` and `attestations`, the open `connections`, those `refused`, those `evicted` for a new one, and for `attestations` those `unauthorized`, of a user that is not a producer; with `response`, `responses`: the proposals `recommended`, `pending`, `taken` and `failed`, those `refused` by refusal, the observations `consumed` the daemon holds, and with `response.broker` `broker`: the requests `queued`, `sent`, `answered` and `failed`; with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
 
 A `session` record holds:
 
@@ -670,6 +712,8 @@ recipient and no format.
 | `daemon.stopping` | The record of that type | `info`, or `high` when the daemon stops for a failure: `output failed`, `socket failed` or `internal error` |
 | `response.recommended` | A `response` record that recommends: a person is to decide on it | `high` |
 | `response.refused` | A `response` record that refuses: the task proposed what the attestations or the rule do not support, which its input may have led it to | `medium` |
+| `response.pending` | A `response` record the broker took: an administrator of the broker is to decide on it before it expires | `high` |
+| `response.failed` | A `response` record the broker refused, or that did not reach it | `medium` |
 
 A failed notification is told in the records only, as `notification.failed`, and never routed: a
 failing channel does not notify of itself. The daemon cannot notify of its own death; a unit's
@@ -738,7 +782,7 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
 preset and source, the session's id and the reason its task ended, the hash the task declared its
 evidence log ends with and what the daemon's verifier found of the log, and where the full record
 is, and for a response its action and address, the address's dots written `[.]`, with the duration
-and the issuer and time of its observation when it is recommended, or the refusal when it is not. The one text of the model is a
+and the issuer and time of its observation when it is recommended, until when it may be approved when it is pending, or the refusal or the failure when it is neither. The one text of the model is a
 finding's title, made plain: the daemon's secrets taken out, control and format characters removed, links disabled (`hxxps://`, and every dot between letters
 or digits written `[.]`, since chats make links of host names without a scheme too), mentions
 broken (`@` and `<` replaced by look-alikes), at most 200 characters. The summary, the evidence and
@@ -1068,9 +1112,9 @@ whose pipeline is broken. It goes to a second check, with a URL of its own.
   profile needs `systemd-run --user`, `$XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`. On a host
   where the user is not logged in, `loginctl enable-linger <user>` keeps the user's manager running.
 - Under a systemd unit, `KillMode=mixed` sends SIGTERM to the daemon alone, which drains its
-  sessions. Its longest end takes 91 seconds: 60 for the sessions, 10 for their records after
-  SIGKILL, 10 and 1 for the notifications, 10 for stdout's reader. `TimeoutStopSec=120` lets it
-  finish. A unit's stdin is `/dev/null`, which is no input: a daemon run as a unit reads its events
+  sessions. Its longest end takes 101 seconds: 60 for the sessions, 10 for their records after
+  SIGKILL, 10 for the requests to the response broker, 10 and 1 for the notifications, 10 for
+  stdout's reader. `TimeoutStopSec=120` lets it finish. A unit's stdin is `/dev/null`, which is no input: a daemon run as a unit reads its events
   on its socket, under `$XDG_RUNTIME_DIR`, written by the shims, and runs its periodic rules.
 - The daemon rotates nothing. Its stdout under the journal keeps the journal's retention. A records
   file is rotated by moving it and sending SIGHUP, which the unit's `ExecReload=` sends:

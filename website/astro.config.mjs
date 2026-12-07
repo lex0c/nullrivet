@@ -64,6 +64,7 @@ export default defineConfig({
           items: [
             'automation/unattended-tasks',
             'automation/daemon',
+            'automation/response-broker',
             'automation/events',
             'automation/notifications',
             'automation/mcp-servers',

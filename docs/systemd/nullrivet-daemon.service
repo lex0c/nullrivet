@@ -30,7 +30,7 @@ ExecStart=%h/.local/bin/nullrivet --daemon %h/.config/nullrivet/daemon.json
 # is required, empty if nothing is to be in it: a file of keys that is missing fails the start.
 EnvironmentFile=%h/.config/nullrivet/daemon.env
 # SIGTERM to the daemon alone, which ends its sessions by their own steps; once TimeoutStopSec has
-# passed, the whole cgroup is killed. The daemon's longest end takes 91 seconds.
+# passed, the whole cgroup is killed. The daemon's longest end takes 101 seconds.
 KillMode=mixed
 TimeoutStopSec=120
 # SIGHUP opens the records file again, after a rotation moved it: `systemctl --user reload`.

@@ -437,6 +437,49 @@ describe('notificationsOf, of responses', () => {
     expect(other[0]?.fingerprint).not.toBe(refused[0]?.fingerprint as string);
     expect(derive(response())[0]?.fingerprint).not.toBe(refused[0]?.fingerprint as string);
   });
+
+  test('tells a request pending at the response broker, until when it may be approved', () => {
+    const derived = derive(
+      response({
+        decision: 'pending',
+        broker: { state: 'pending', expiresAt: '2026-12-01T12:15:00.000Z' },
+      }),
+    );
+    expect(derived[0]?.notification).toMatchObject({
+      type: 'response.pending',
+      severity: 'high',
+      title:
+        'the rule ssh asks the response broker for firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds; an administrator may approve it until 2026-12-01T12:15:00.000Z',
+    });
+    expect(JSON.stringify(derived[0]?.notification)).not.toContain('evil');
+  });
+
+  test('tells nothing of a request an administrator decided before its answer reached the daemon', () => {
+    expect(derive(response({ decision: 'taken', broker: { state: 'denied' } }))).toEqual([]);
+  });
+
+  test('tells a request the broker refused, or that did not reach it', () => {
+    expect(
+      derive(
+        response({ decision: 'failed', broker: { state: 'refused', refusal: 'protected' } }),
+      )[0]?.notification,
+    ).toMatchObject({
+      type: 'response.failed',
+      severity: 'medium',
+      title:
+        'the response broker refused firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for: protected',
+    });
+    expect(
+      derive(
+        response({
+          decision: 'failed',
+          broker: { error: 'the broker at /run/b.sock cannot be reached: ENOENT' },
+        }),
+      )[0]?.notification.title,
+    ).toBe(
+      'the rule ssh could not ask the response broker for firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds: the broker at /run/b.sock cannot be reached: ENOENT',
+    );
+  });
 });
 
 describe('inertText', () => {

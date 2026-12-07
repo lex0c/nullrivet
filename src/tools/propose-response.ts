@@ -5,6 +5,7 @@ import {
   type ResponseActionLimits,
 } from '../response/actions.ts';
 import { parseAddress } from '../response/address.ts';
+import { MAX_RATIONALE_CHARS } from '../response/protocol.ts';
 import { InvalidArgumentError, requireNonEmptyString } from './args.ts';
 import { MAX_FINDINGS, singleLine, type TaskRecords } from './report-finding.ts';
 import { type Tool, type ToolResult, toolError } from './types.ts';
@@ -23,7 +24,8 @@ export interface Proposal {
 // Proposals of one task. A containment rests on a few addresses; a task that proposes more is
 // repeating itself, or is being made to by its input.
 export const MAX_PROPOSALS = 5;
-const REASON_MAX_CHARS = 200;
+// The response broker takes the reason as its request's rationale, within its own limit.
+const REASON_MAX_CHARS = MAX_RATIONALE_CHARS;
 const FIELDS = ['action', 'finding', 'address', 'seconds', 'reason'];
 
 // What the model is told of every proposal it records, whatever becomes of it: a model its input

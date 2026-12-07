@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import type { Attestation, AttestationClaims } from '../../src/daemon/attestation.ts';
+import type { Attestation } from '../../src/daemon/attestation.ts';
 import type { DaemonRule } from '../../src/daemon/config.ts';
 import { type ResponseRecord, ResponseStage } from '../../src/daemon/response.ts';
+import type { BrokerOutcome } from '../../src/daemon/response-client.ts';
+import type { AttestationClaims } from '../../src/response/evidence.ts';
 import type { Proposal } from '../../src/tools/propose-response.ts';
 
 const T0 = Date.parse('2026-12-07T13:00:00Z');
@@ -27,6 +29,7 @@ const rule = (id = 'suricata-alerts'): DaemonRule => ({
 });
 
 const attestation = (claims: Partial<AttestationClaims> = {}, keyId?: string): Attestation => ({
+  payload: 'e30',
   ...(keyId === undefined ? {} : { keyId }),
   claims: {
     issuer: 'suricata-vm-prod-01',
@@ -58,8 +61,12 @@ const setUp = (options: { maxConsumed?: number } = {}) => {
     { asset: 'vm-prod-01', write: (record) => written.push(record), now: () => now, ...options },
     300_000,
   );
+  // A rule of the recommend mode, whose decisions are recorded at once.
   const decide = (attested: Attestation[], given: Partial<Proposal> = {}, of = rule()) =>
-    stage.propose({ ...proposal, ...given }, { session: 's1', rule: of, attested });
+    stage.propose(
+      { ...proposal, ...given },
+      { session: 's1', rule: of, attested },
+    ) as ResponseRecord;
   return {
     stage,
     written,
@@ -207,5 +214,104 @@ describe('ResponseStage', () => {
     expect(stage.stats()).toMatchObject({ consumed: 1 });
     setNow(T0 + 60_000);
     expect(decide([attestation({ flow: '3', observedAt: T0 + 3 })]).refusal).toBe('consumed');
+  });
+});
+
+describe('ResponseStage in the approval mode', () => {
+  const approval = (): DaemonRule => {
+    const of = rule();
+    return {
+      ...of,
+      response: { ...(of.response as NonNullable<DaemonRule['response']>), mode: 'approval' },
+    };
+  };
+
+  const setUpBroker = () => {
+    const written: ResponseRecord[] = [];
+    const sent: {
+      id: string;
+      request: Record<string, unknown>;
+      settle: (o: BrokerOutcome) => void;
+    }[] = [];
+    const stage = new ResponseStage(
+      {
+        asset: 'vm-prod-01',
+        write: (record) => written.push(record),
+        now: () => T0 + 60_000,
+        broker: { submit: (id, request, settle) => sent.push({ id, request, settle }) },
+      },
+      300_000,
+    );
+    const signed = { ...attestation({}, 'suricata-2026-12'), signature: 'c2lnbmF0dXJl' };
+    const propose = (attested: Attestation[] = [signed]) =>
+      stage.propose(proposal, { session: '1a2b3c4d5e6f', rule: approval(), attested });
+    return { stage, written, sent, propose };
+  };
+
+  test('asks the broker on the attestation as its producer signed it, and records its answer', () => {
+    const { written, sent, propose, stage } = setUpBroker();
+    expect(propose()).toBeNull();
+    expect(written).toEqual([]);
+    expect(sent).toHaveLength(1);
+    const [asked] = sent;
+    expect(asked?.request).toEqual({
+      v: 1,
+      type: 'request',
+      id: asked?.id,
+      action: 'firewall.block_ip',
+      address: '203.0.113.77',
+      seconds: 900,
+      rule: 'suricata-alerts',
+      session: '1a2b3c4d5e6f',
+      finding: 1,
+      rationale: 'SQL injection from this address.',
+      evidence: { v: 1, payload: 'e30', keyId: 'suricata-2026-12', signature: 'c2lnbmF0dXJl' },
+    });
+    asked?.settle({ state: 'pending', expiresAt: '2026-12-07T13:05:00.000Z' });
+    expect(written).toEqual([
+      expect.objectContaining({
+        id: asked?.id,
+        decision: 'pending',
+        broker: { state: 'pending', expiresAt: '2026-12-07T13:05:00.000Z' },
+        evidence: expect.objectContaining({ keyId: 'suricata-2026-12' }),
+      }),
+    ]);
+    expect(stage.stats()).toMatchObject({ pending: 1, recommended: 0, consumed: 1 });
+  });
+
+  test('records a request the broker refused, or that did not reach it, as failed', () => {
+    const { written, sent, propose, stage } = setUpBroker();
+    propose([attestation({ flow: '1' }, 'k')]);
+    propose([attestation({ flow: '2' }, 'k')]);
+    sent[0]?.settle({ state: 'refused', refusal: 'protected' });
+    sent[1]?.settle({ error: 'the broker at /run/broker.sock cannot be reached: ENOENT' });
+    expect(written.map((record) => [record.decision, record.broker])).toEqual([
+      ['failed', { state: 'refused', refusal: 'protected' }],
+      ['failed', { error: 'the broker at /run/broker.sock cannot be reached: ENOENT' }],
+    ]);
+    expect(stage.stats()).toMatchObject({ failed: 2 });
+  });
+
+  test('records a request no longer pending when its answer came, as one sent again, as taken', () => {
+    const { written, sent, propose, stage } = setUpBroker();
+    propose([attestation({ flow: '1' }, 'k')]);
+    propose([attestation({ flow: '2' }, 'k')]);
+    sent[0]?.settle({ state: 'denied' });
+    sent[1]?.settle({ state: 'expired' });
+    expect(written.map((record) => [record.decision, record.broker])).toEqual([
+      ['taken', { state: 'denied' }],
+      ['taken', { state: 'expired' }],
+    ]);
+    expect(stage.stats()).toMatchObject({ pending: 0, taken: 2, failed: 0 });
+  });
+
+  test('refuses what it refuses in the recommend mode, without asking the broker', () => {
+    const { written, sent, propose } = setUpBroker();
+    expect(propose([attestation({ severity: 'low' })])).toMatchObject({
+      decision: 'refused',
+      refusal: 'severity',
+    });
+    expect(sent).toEqual([]);
+    expect(written).toHaveLength(1);
   });
 });

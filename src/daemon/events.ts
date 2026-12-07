@@ -1,8 +1,9 @@
 import { STDIN_MAX_BYTES } from '../cli/stdin.ts';
 import { headTailSummary } from '../context/output-reduction.ts';
+import { type AttestationClaims, SOURCE } from '../response/evidence.ts';
 import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
-import { type Attestation, type AttestationClaims, parseAttestation } from './attestation.ts';
-import { type DaemonRule, MAX_KEY_CHARS, SOURCE } from './config.ts';
+import { type Attestation, attestationBytes, parseAttestation } from './attestation.ts';
+import { type DaemonRule, MAX_KEY_CHARS } from './config.ts';
 
 // One event from the daemon's input: a line of NDJSON written by the operator's shim.
 // `source`, `key` and `severity` route, deduplicate and set a floor of severity; they come from the
@@ -123,11 +124,16 @@ export interface Batch {
   floor?: FindingSeverity;
 }
 
-// The bytes an event holds while it waits, and a batch with it.
+// The bytes of an event's line in a batch's input, which a rule's batch.bytes counts.
 export const eventBytes = (event: Envelope): number => Buffer.byteLength(event.line) + 1;
 
+// The bytes an event holds while it waits, and a batch with it: its line, and its attestation, which
+// the line does not hold.
+export const heldBytes = (event: Envelope): number =>
+  eventBytes(event) + (event.attestation === undefined ? 0 : attestationBytes(event.attestation));
+
 export const batchBytes = (batch: Batch): number =>
-  batch.events.reduce((sum, event) => sum + eventBytes(event), 0);
+  batch.events.reduce((sum, event) => sum + heldBytes(event), 0);
 
 // The room the marker of a reduced batch takes: under 64 bytes for a batch of at most 1,000 events.
 const MARKER_ROOM = 256;

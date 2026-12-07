@@ -769,6 +769,39 @@ describe('Supervisor', () => {
     expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { memory: 2 } } });
   });
 
+  test("counts an attested event's attestation in the bytes it holds, besides its line", () => {
+    const long = (prefix: string) => `${prefix}${'x'.repeat(120)}`;
+    const payload = Buffer.from(
+      JSON.stringify({
+        issuer: long('issuer-'),
+        sensor: long('sensor-'),
+        asset: long('asset-'),
+        source: 'suricata',
+        severity: 'high',
+        role: 'inbound-source',
+        address: '203.0.113.77',
+        rule: long('rule-'),
+        flow: long('flow-'),
+        observedAt: '2026-12-07T13:00:00Z',
+      }),
+    ).toString('base64url');
+    const producer = { producer: { uid: 990, sources: new Set(['suricata']) } };
+    const attested = (key: string) =>
+      line({ source: 'suricata', severity: 'high', key, attestation: { v: 1, payload } });
+    const plain = (key: string) => line({ source: 'suricata', severity: 'high', key, data: 'y' });
+    const batch = { events: 100, seconds: 60, bytes: 131_072 };
+    // A share that holds two of either line, but not two lines with their attestations.
+    const share = 2 * payload.length + 1_000;
+    const h = harness(config([rule({ source: 'suricata', batch })]), share);
+    h.supervisor.event(attested('a'), producer);
+    h.supervisor.event(attested('b'), producer);
+    expect(h.supervisor.stats()).toMatchObject({ events: { dropped: { memory: 1 } } });
+    const without = harness(config([rule({ source: 'suricata', batch })]), share);
+    without.supervisor.event(plain('a'));
+    without.supervisor.event(plain('b'));
+    expect(without.supervisor.stats()).toMatchObject({ events: { dropped: { memory: 0 } } });
+  });
+
   test('when its input closes, runs what it holds and is idle once the sessions end', async () => {
     const h = harness(config([rule({ batch: { events: 10, seconds: 60, bytes: 65_536 } })]));
     h.supervisor.event(line());

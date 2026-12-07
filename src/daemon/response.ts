@@ -1,20 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import type { ResponseAction } from '../response/actions.ts';
-import type { Proposal } from '../tools/propose-response.ts';
 import {
-  type Attestation,
   type AttestationClaims,
   type AttestationRole,
   attestationIdentity,
-} from './attestation.ts';
+} from '../response/evidence.ts';
+import type { BrokerRefusal, RequestState } from '../response/protocol.ts';
+import type { Proposal } from '../tools/propose-response.ts';
+import type { Attestation } from './attestation.ts';
 import type { DaemonRule, RuleResponseAction } from './config.ts';
 import { severityRank } from './events.ts';
+import type { BrokerClient, BrokerOutcome } from './response-client.ts';
 import type { OutputRecord } from './supervisor.ts';
 
 // The response stage: what the daemon makes of a proposal a task recorded. The task only proposed;
 // the stage checks the proposal against what the producers attested and the rule allows, and
 // records its decision. In the recommend mode nothing is carried out: a person reads the record or
-// its notification and decides.
+// its notification and decides. In the approval mode a proposal the stage accepts is sent to the
+// response broker, with the attestation as its producer signed it, and recorded once the broker
+// answered: the broker checks it again under its own policy, and an administrator of the broker
+// approves it or not.
 
 // Why a proposal was refused. A proposal the task's tool would refuse, or for a finding it did not
 // record, never reaches the stage: the session takes it as a broken protocol.
@@ -51,8 +56,20 @@ export interface ResponseRecord extends OutputRecord {
   seconds: number;
   // The number of the session's finding the proposal rests on, from 1.
   finding: number;
-  decision: 'recommended' | 'refused';
+  // Pending, taken and failed are of the approval mode: the broker took the request and it waits
+  // for an administrator; the broker took it, and it no longer waited when its answer reached the
+  // daemon, as when an answer was lost and the request sent again; or the request did not reach
+  // the broker or the broker refused it.
+  decision: 'recommended' | 'refused' | 'pending' | 'taken' | 'failed';
   refusal?: ResponseRefusal;
+  // What the broker answered, or why it did not: of the approval mode.
+  broker?: {
+    state?: RequestState;
+    refusal?: BrokerRefusal;
+    // Until when an administrator may approve it.
+    expiresAt?: string;
+    error?: string;
+  };
   // The observation the decision rests on: the one consumed, or for a refusal the latest the task
   // was given of the address. Absent when none attests it.
   evidence?: {
@@ -83,6 +100,8 @@ export interface ResponseStageDeps {
   // The host the responses are about, as the configuration names it.
   asset: string;
   write: (record: ResponseRecord) => void;
+  // The broker the rules of the approval mode ask.
+  broker?: Pick<BrokerClient, 'submit'>;
   now?: () => number;
   // For tests: a smaller limit than MAX_CONSUMED.
   maxConsumed?: number;
@@ -96,6 +115,9 @@ export class ResponseStage {
   private lowWater = Number.NEGATIVE_INFINITY;
   private readonly counts = {
     recommended: 0,
+    pending: 0,
+    taken: 0,
+    failed: 0,
     refused: Object.fromEntries(RESPONSE_REFUSALS.map((refusal) => [refusal, 0])) as Record<
       ResponseRefusal,
       number
@@ -146,10 +168,11 @@ export class ResponseStage {
   }
 
   // Decides on a proposal of a session of `context.rule`, which the session checked against the
-  // rule's actions, and records the decision. Of the observations of the address the task was
-  // given, the latest that supports the proposal is consumed: each observation supports one
-  // response at most, whichever rule or proposal names it again.
-  propose(proposal: Proposal, context: ProposalContext): ResponseRecord {
+  // rule's actions, and records the decision: at once, or in the approval mode for a proposal it
+  // accepts, once the broker answered, when it returns null. Of the observations of the address
+  // the task was given, the latest that supports the proposal is consumed: each observation
+  // supports one response at most, whichever rule or proposal names it again.
+  propose(proposal: Proposal, context: ProposalContext): ResponseRecord | null {
     const now = (this.deps.now ?? Date.now)();
     this.prune(now);
     const limits = context.rule.response?.actions[proposal.action];
@@ -204,15 +227,62 @@ export class ResponseStage {
       rationale: proposal.reason,
       at: new Date(now).toISOString(),
     };
+    if (refusal === null && chosen !== undefined && context.rule.response?.mode === 'approval') {
+      this.ask(record, chosen.attestation);
+      return null;
+    }
     if (refusal === null) this.counts.recommended += 1;
     else this.counts.refused[refusal] += 1;
     this.deps.write(record);
     return record;
   }
 
+  // Asks the broker for the response of `record`, on the attestation as its producer wrote it, and
+  // records its answer.
+  private ask(record: ResponseRecord, attestation: Attestation): void {
+    const broker = this.deps.broker;
+    if (broker === undefined) throw new Error(`the rule ${record.rule} asks a broker none names`);
+    const request = {
+      v: 1,
+      type: 'request',
+      id: record.id,
+      action: record.action,
+      address: record.address,
+      seconds: record.seconds,
+      rule: record.rule,
+      session: record.session,
+      finding: record.finding,
+      rationale: record.rationale,
+      evidence: {
+        v: 1,
+        payload: attestation.payload,
+        ...(attestation.keyId === undefined ? {} : { keyId: attestation.keyId }),
+        ...(attestation.signature === undefined ? {} : { signature: attestation.signature }),
+      },
+    };
+    broker.submit(record.id, request, (outcome: BrokerOutcome) => {
+      const decision =
+        !('state' in outcome) || outcome.state === 'refused'
+          ? 'failed'
+          : outcome.state === 'pending'
+            ? 'pending'
+            : 'taken';
+      this.counts[decision] += 1;
+      this.deps.write({
+        ...record,
+        decision,
+        broker: outcome,
+        at: new Date((this.deps.now ?? Date.now)()).toISOString(),
+      });
+    });
+  }
+
   stats(): Record<string, unknown> {
     return {
       recommended: this.counts.recommended,
+      pending: this.counts.pending,
+      taken: this.counts.taken,
+      failed: this.counts.failed,
       refused: { ...this.counts.refused },
       consumed: this.consumed.size,
     };

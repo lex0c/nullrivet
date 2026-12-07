@@ -4,7 +4,7 @@ import { access, open, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import { errorMessage } from '../errors.ts';
 import { isLoopback, plainProxyProblem } from '../http-proxy.ts';
-import { repeatedKey } from '../sandbox/engagement.ts';
+import { repeatedKey } from '../json-keys.ts';
 import { AGENT_SECRET_ENV_KEYS } from '../tools/env.ts';
 import type { SandboxProfile } from '../tools/policy.ts';
 import type { ToolEffect } from '../tools/types.ts';

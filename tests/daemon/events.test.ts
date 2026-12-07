@@ -90,7 +90,9 @@ describe('parseEnvelope, attested', () => {
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
     expect(parsed.value.attestation).toEqual({
+      payload,
       keyId: 'k1',
+      signature,
       claims: { ...claims, role: 'inbound-source', observedAt: Date.parse(claims.observedAt) },
     });
     expect(JSON.parse(parsed.value.line)).toEqual({

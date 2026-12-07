@@ -59,6 +59,8 @@ credential never reaches a task.
 | `daemon.stopping` | The record of that type. | `info`, or `high` when the daemon stops because its records, its socket or its own code failed |
 | `response.recommended` | The daemon recommends a [response](/automation/daemon/#response-proposals) a task proposed, such as blocking an address, for you to decide on. | `high` |
 | `response.refused` | The daemon refused a task's proposal, which its input may have led it to. | `medium` |
+| `response.pending` | The [response broker](/automation/response-broker/) took a request of the daemon, which waits for an administrator. | `high` |
+| `response.failed` | The response broker refused a request of the daemon, or the request did not reach it. | `medium` |
 
 A notification goes to every channel of every route that lists its type and whose `minSeverity` it
 reaches, once to each channel. Without a route, nothing is sent.

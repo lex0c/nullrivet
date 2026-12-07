@@ -1,0 +1,428 @@
+import { createHash } from 'node:crypto';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  fsyncSync,
+  ftruncateSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from 'node:fs';
+import { dirname } from 'node:path';
+import { errorMessage } from '../errors.ts';
+import { tryLock } from '../sandbox/changeset/dirfd.ts';
+import { USER_NAME } from '../users.ts';
+import { utcTime } from '../utc-time.ts';
+import { type BrokerRequest, REQUEST_ID, readRequest } from './protocol.ts';
+
+// The broker's journal: what it was asked, what was decided and by whom, and what it carried out,
+// one JSON line an entry, each written and synced to the disk before the broker acts on it or
+// answers. The broker rebuilds from it, when it starts, every request still of use: the
+// observations already consumed, the requests and their ids, and the responses that count against
+// the policy's limits. Each line names the SHA-256 of the line before it, so that a line changed,
+// removed or put between two others breaks the chain. A write that fails is recorded in a file
+// beside the journal, which holds the broker until a person removes it: the journal alone cannot
+// tell, after a restart, a line whose sync failed from one written whole.
+
+// Who asked or decided: the uid the kernel gave the connection, and the user the policy names.
+export interface Party {
+  uid: number;
+  user: string;
+}
+
+export type JournalEntry =
+  | { type: 'requested'; client: Party; request: BrokerRequest; expiresAt: number }
+  // Written before the response is carried out: an approval with no outcome after it is one whose
+  // outcome is not known.
+  | { type: 'approved'; id: string; by: Party; endsAt: number }
+  | { type: 'applied'; id: string }
+  | { type: 'failed'; id: string; error: string }
+  | { type: 'denied'; id: string; by: Party }
+  | { type: 'stopped'; by: Party }
+  | { type: 'resumed'; by: Party };
+
+export interface JournalRecord {
+  seq: number;
+  at: number;
+  entry: JournalEntry;
+}
+
+const GENESIS = '0'.repeat(64);
+const MAX_ERROR_CHARS = 500;
+
+const hashOf = (line: string): string => createHash('sha256').update(line, 'utf8').digest('hex');
+
+const iso = (time: number): string => new Date(time).toISOString();
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const partyOf = (value: unknown): Party | null =>
+  isObject(value) &&
+  Object.keys(value).length === 2 &&
+  typeof value.uid === 'number' &&
+  Number.isSafeInteger(value.uid) &&
+  value.uid >= 0 &&
+  typeof value.user === 'string' &&
+  USER_NAME.test(value.user)
+    ? { uid: value.uid, user: value.user }
+    : null;
+
+const idOf = (value: unknown): string | null =>
+  typeof value === 'string' && REQUEST_ID.test(value) ? value : null;
+
+// The fields of an entry as its line writes them, besides v, seq, at and prev.
+const fieldsOf = (entry: JournalEntry): Record<string, unknown> => {
+  switch (entry.type) {
+    case 'requested': {
+      // The request as its client wrote it, so that a replay reads it as the broker did.
+      const { id, evidence, ...request } = entry.request;
+      return {
+        type: entry.type,
+        id,
+        client: entry.client,
+        request: { ...request, evidence: { v: 1, ...evidence } },
+        expiresAt: iso(entry.expiresAt),
+      };
+    }
+    case 'approved':
+      return { type: entry.type, id: entry.id, by: entry.by, endsAt: iso(entry.endsAt) };
+    case 'failed':
+      return { type: entry.type, id: entry.id, error: entry.error.slice(0, MAX_ERROR_CHARS) };
+    default:
+      return entry;
+  }
+};
+
+// Reads the entry of a line's fields, or null when they are not one.
+const readEntry = (fields: Record<string, unknown>): JournalEntry | null => {
+  const keys = Object.keys(fields).sort().join(',');
+  const id = idOf(fields.id);
+  switch (fields.type) {
+    case 'requested': {
+      const client = partyOf(fields.client);
+      const expiresAt = utcTime(fields.expiresAt);
+      if (keys !== 'client,expiresAt,id,request,type' || client === null || expiresAt === null) {
+        return null;
+      }
+      if (!isObject(fields.request)) return null;
+      const request = readRequest({ v: 1, type: 'request', id: fields.id, ...fields.request });
+      return request.ok ? { type: 'requested', client, request: request.value, expiresAt } : null;
+    }
+    case 'approved': {
+      const by = partyOf(fields.by);
+      const endsAt = utcTime(fields.endsAt);
+      return keys === 'by,endsAt,id,type' && id !== null && by !== null && endsAt !== null
+        ? { type: 'approved', id, by, endsAt }
+        : null;
+    }
+    case 'applied':
+      return keys === 'id,type' && id !== null ? { type: 'applied', id } : null;
+    case 'failed':
+      return keys === 'error,id,type' && id !== null && typeof fields.error === 'string'
+        ? { type: 'failed', id, error: fields.error }
+        : null;
+    case 'denied': {
+      const by = partyOf(fields.by);
+      return keys === 'by,id,type' && id !== null && by !== null
+        ? { type: 'denied', id, by }
+        : null;
+    }
+    case 'stopped':
+    case 'resumed': {
+      const by = partyOf(fields.by);
+      return keys === 'by,type' && by !== null ? { type: fields.type, by } : null;
+    }
+    default:
+      return null;
+  }
+};
+
+// Syncs a directory, so that a file made, renamed or removed in it stays so after a crash.
+const syncDirectory = (directory: string): void => {
+  const fd = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+};
+
+// The file that records a write of the journal at `path` that failed.
+const failurePath = (path: string): string => `${path}.failed`;
+
+// Records a write that failed, synced with its directory before it returns. The file's presence is
+// what holds the broker; its content tells the person what failed, and may not fit on the full
+// disk that made the write fail: why it was left out is returned, or null.
+const recordFailure = (
+  marker: string,
+  failure: { at: string; seq: number; error: string },
+): string | null => {
+  const fd = openSync(
+    marker,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+    0o600,
+  );
+  let left: string | null = null;
+  try {
+    writeSync(fd, `${JSON.stringify({ v: 1, ...failure })}\n`);
+    fsyncSync(fd);
+  } catch (error) {
+    left = errorMessage(error);
+  } finally {
+    closeSync(fd);
+  }
+  syncDirectory(dirname(marker));
+  return left;
+};
+
+// What a record of a failed write says failed, or null when it does not say.
+const failedWrite = (text: string): string | null => {
+  try {
+    const failure: unknown = JSON.parse(text);
+    return isObject(failure) &&
+      typeof failure.seq === 'number' &&
+      typeof failure.at === 'string' &&
+      typeof failure.error === 'string'
+      ? `the write of entry ${failure.seq} failed at ${failure.at}: ${failure.error}`
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+// The failed write a run before recorded, as the reason the journal takes no entry, or null. A
+// record that cannot be read holds the broker as well.
+const failureOf = (marker: string): string | null => {
+  let text: string;
+  try {
+    const fd = openSync(marker, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      text = readFileSync(fd, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    text = '';
+  }
+  return `${failedWrite(text) ?? 'a write failed'}; ${marker} holds the broker until it is removed`;
+};
+
+// A file of this user that neither its group nor others can open, with one link.
+const fileProblem = (fd: number, path: string): string | null => {
+  const info = fstatSync(fd);
+  return !info.isFile()
+    ? `${path} is not a regular file`
+    : info.uid !== process.getuid?.()
+      ? `${path} belongs to another user`
+      : (info.mode & 0o077) !== 0
+        ? `${path} can be opened by its group or by others`
+        : info.nlink !== 1
+          ? `${path} has more than one link`
+          : null;
+};
+
+export interface OpenedJournal {
+  journal: Journal;
+  // The entries of the lines before the first that breaks the chain, all of them when none does.
+  records: JournalRecord[];
+  // An entry whose writing a crash cut off, which the broker never acted on and which is removed:
+  // what was cut, for the broker to tell.
+  repaired: string | null;
+}
+
+export class Journal {
+  private closed = false;
+
+  private constructor(
+    private readonly fd: number,
+    private readonly path: string,
+    private last: { seq: number; hash: string },
+    private broken: string | null,
+  ) {}
+
+  // Opens the journal at `path`, made when it does not exist, and reads it whole. A last line
+  // without its line break is a write a crash cut off, before it was synced and before the broker
+  // acted on it: it is removed, unless a failed write was recorded, whose remains a person reads.
+  // Any other line that is not an entry in its place in the chain breaks the journal, as a failed
+  // write recorded does, and it then takes no entry: the broker takes no request until a person
+  // looks at it. The journal is locked while it is open: a second broker on it would cut off the
+  // line the first is writing, or write a chain of its own into the same file.
+  static open(path: string): OpenedJournal {
+    let created = false;
+    try {
+      lstatSync(path);
+    } catch {
+      created = true;
+    }
+    const fd = openSync(
+      path,
+      constants.O_RDWR | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      const problem = fileProblem(fd, path);
+      if (problem !== null) throw new Error(problem);
+      if (!tryLock(fd)) throw new Error(`${path} is held by another broker`);
+      if (created) syncDirectory(dirname(path));
+      const failure = failureOf(failurePath(path));
+      const bytes = readFileSync(fd);
+      let text: string;
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch {
+        return {
+          journal: new Journal(
+            fd,
+            path,
+            { seq: 0, hash: GENESIS },
+            failure ?? `${path} is not UTF-8`,
+          ),
+          records: [],
+          repaired: null,
+        };
+      }
+      let repaired: string | null = null;
+      const end = text.lastIndexOf('\n') + 1;
+      if (end < text.length && failure === null) {
+        const kept = Buffer.byteLength(text.slice(0, end));
+        repaired = `the last ${bytes.length - kept} bytes of ${path}, an entry a crash cut off before it was synced, were removed`;
+        ftruncateSync(fd, kept);
+        fsyncSync(fd);
+      }
+      text = text.slice(0, end);
+      const records: JournalRecord[] = [];
+      let last = { seq: 0, hash: GENESIS };
+      let broken: string | null = null;
+      const lines = text === '' ? [] : text.slice(0, -1).split('\n');
+      for (const [index, line] of lines.entries()) {
+        const read = Journal.readLine(line, last);
+        if (!read.ok) {
+          broken = `${path} line ${index + 1}: ${read.error}`;
+          break;
+        }
+        records.push(read.value);
+        last = { seq: read.value.seq, hash: hashOf(line) };
+      }
+      return { journal: new Journal(fd, path, last, failure ?? broken), records, repaired };
+    } catch (error) {
+      closeSync(fd);
+      throw error;
+    }
+  }
+
+  private static readLine(
+    line: string,
+    last: { seq: number; hash: string },
+  ): { ok: true; value: JournalRecord } | { ok: false; error: string } {
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      return { ok: false, error: 'not JSON' };
+    }
+    if (!isObject(value)) return { ok: false, error: 'not an object' };
+    const { v, seq, at, prev, ...fields } = value;
+    if (v !== 1) return { ok: false, error: 'v must be 1' };
+    if (seq !== last.seq + 1) return { ok: false, error: `seq must be ${last.seq + 1}` };
+    if (prev !== last.hash) return { ok: false, error: 'prev is not the hash of the line before' };
+    const time = utcTime(at);
+    if (time === null) return { ok: false, error: 'at must be a UTC time' };
+    const entry = readEntry(fields);
+    if (entry === null) return { ok: false, error: 'not an entry the broker writes' };
+    return { ok: true, value: { seq: seq as number, at: time, entry } };
+  }
+
+  // Why the journal takes no entry, or null.
+  problem(): string | null {
+    return this.broken;
+  }
+
+  // Writes `entry` and syncs it to the disk before it returns. A write that fails breaks the
+  // journal, and is recorded so that a restart does not take the file as it finds it: what
+  // reached the disk is not known, and no later entry may follow it.
+  append(entry: JournalEntry, now: number): JournalRecord {
+    if (this.broken !== null) throw new Error(`the journal takes no entry: ${this.broken}`);
+    const seq = this.last.seq + 1;
+    const line = JSON.stringify({
+      v: 1,
+      seq,
+      at: iso(now),
+      prev: this.last.hash,
+      ...fieldsOf(entry),
+    });
+    try {
+      const bytes = Buffer.from(`${line}\n`, 'utf8');
+      let written = 0;
+      while (written < bytes.length) written += writeSync(this.fd, bytes, written);
+      fsyncSync(this.fd);
+    } catch (error) {
+      const marker = failurePath(this.path);
+      this.broken = `the write of entry ${seq} failed: ${errorMessage(error)}`;
+      try {
+        const left = recordFailure(marker, {
+          at: iso(now),
+          seq,
+          error: errorMessage(error).slice(0, MAX_ERROR_CHARS),
+        });
+        this.broken += `; ${marker} holds the broker until it is removed`;
+        if (left !== null) this.broken += `, without what failed, which it could not hold: ${left}`;
+      } catch (recording) {
+        this.broken += `; ${marker} could not be made, and a restart may not know of the failure: ${errorMessage(recording)}`;
+      }
+      throw error;
+    }
+    this.last = { seq, hash: hashOf(line) };
+    return { seq, at: now, entry };
+  }
+
+  // Closes the file once: a second close could close another file that took the descriptor since.
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    closeSync(this.fd);
+  }
+}
+
+// The emergency stop, kept in a file of its own beside the journal: it holds when the journal is
+// broken, and a stop that cannot be read is taken as one.
+export const isStopped = (path: string): boolean => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+};
+
+// Writes the stop and syncs it, with its directory, before it returns.
+export const writeStop = (path: string, by: Party, now: number): void => {
+  const temporary = `${path}.new`;
+  const fd = openSync(
+    temporary,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    writeSync(fd, `${JSON.stringify({ v: 1, at: iso(now), by })}\n`);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(temporary, path);
+  syncDirectory(dirname(path));
+};
+
+export const clearStop = (path: string): void => {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  syncDirectory(dirname(path));
+};

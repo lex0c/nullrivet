@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { parseAddress } from '../../src/response/address.ts';
+import { inRange, parseAddress, parseRange } from '../../src/response/address.ts';
 
 const errorOf = (value: string): string => {
   const parsed = parseAddress(value);
@@ -59,6 +59,29 @@ describe('parseAddress', () => {
   test('refuses a prefix, a zone, leading zeros and a name', () => {
     for (const value of ['203.0.113.0/24', 'fe80::1%eth0', '203.0.113.077', 'attacker.example']) {
       expect([value, errorOf(value)]).toEqual([value, 'must be one IPv4 or IPv6 address']);
+    }
+  });
+});
+
+describe('parseRange and inRange', () => {
+  test('read a range whose address is its first, and tell the addresses in it', () => {
+    const range = parseRange('10.0.0.0/8');
+    expect(range).toEqual({ family: 4, address: '10.0.0.0', prefix: 8 });
+    if (range === null) return;
+    expect(inRange('10.200.1.2', range)).toBe(true);
+    expect(inRange('11.0.0.1', range)).toBe(false);
+    const v6 = parseRange('2001:db8::/32');
+    expect(v6 !== null && inRange('2001:db8:0:0:0:0:0:1', v6)).toBe(true);
+    expect(v6 !== null && inRange('10.0.0.1', v6)).toBe(false);
+    // One address is a range of one.
+    const one = parseRange('198.51.100.10');
+    expect(one !== null && inRange('198.51.100.10', one)).toBe(true);
+    expect(one !== null && inRange('198.51.100.11', one)).toBe(false);
+  });
+
+  test('refuses a range written with host bits, or that is not one', () => {
+    for (const text of ['10.0.0.5/8', '10.0.0.0/33', 'fe80::1%eth0/64', 'example.org', '', 8]) {
+      expect(parseRange(text)).toBeNull();
     }
   });
 });

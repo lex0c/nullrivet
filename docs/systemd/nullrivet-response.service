@@ -1,0 +1,68 @@
+# The response broker as a system unit, under a user of its own: the nullrivet daemon asks it for
+# responses on its client socket, and administrators approve them on its administration socket.
+# It holds no capability: its adapter is the dry run, which changes nothing on the host.
+#
+#   install -m 0755 dist/nullrivet-response /usr/local/bin/
+#   install -D -m 0644 docs/systemd/nullrivet-response-sysusers.conf /etc/sysusers.d/nullrivet-response.conf
+#   install -D -m 0644 docs/systemd/nullrivet-response-tmpfiles.conf /etc/tmpfiles.d/nullrivet-response.conf
+#   systemd-sysusers && systemd-tmpfiles --create
+#   usermod -aG nullrivet-response-clients <the daemon's user>
+#   usermod -aG nullrivet-response-admins <each administrator>
+#   install -d -m 0750 -o root -g nullrivet-response /etc/nullrivet-response
+#   install -m 0640 -o root -g nullrivet-response policy.json /etc/nullrivet-response/
+#   install -m 0644 docs/systemd/nullrivet-response.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now nullrivet-response
+#
+# The policy is read when the broker starts: `systemctl restart nullrivet-response` after a change.
+
+[Unit]
+Description=nullrivet response broker
+StartLimitIntervalSec=3600
+StartLimitBurst=20
+
+[Service]
+Type=exec
+User=nullrivet-response
+Group=nullrivet-response
+ExecStart=/usr/local/bin/nullrivet-response serve
+# The journal and the emergency stop, of this user alone.
+StateDirectory=nullrivet-response
+StateDirectoryMode=0700
+UMask=0077
+# SIGTERM ends the operation under way, whose outcome is written, before the broker exits.
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=10
+# An invalid policy stays invalid however often the broker starts.
+RestartPreventExitStatus=2
+
+# No capability, no privilege to gain, and no network but the Unix sockets and the netlink the
+# broker reads the host's addresses with. The host's own network is kept: in a network namespace of
+# its own the broker would not see the addresses and gateways it never blocks.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+ProtectSystem=strict
+ReadWritePaths=/run/nullrivet-response
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# MemoryDenyWriteExecute= is left out: under it the runtime cannot load the C library it reads a
+# connection's credentials with.
+
+[Install]
+WantedBy=multi-user.target

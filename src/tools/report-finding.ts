@@ -37,7 +37,7 @@ const ACTION_MAX_CHARS = 1024;
 // a model that read material an attacker may have written. Control characters, invisible format
 // characters (bidirectional overrides among them) and line separators are refused, so that no
 // field can rewrite a display or add a line; a field of several lines keeps only tabs and \n.
-const NOT_ONE_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+export const NOT_ONE_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const NOT_TEXT = /[^\P{Cc}\t\n]|[\p{Cf}\p{Zl}\p{Zp}]/u;
 
 // The tools that record what a task found share what it recorded so far: a proposal names a

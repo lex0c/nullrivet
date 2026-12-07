@@ -1,4 +1,5 @@
 import type { Secret } from '../sandbox/redaction.ts';
+import { utcTime } from '../utc-time.ts';
 import type { DaemonCanary } from './config.ts';
 import type { Envelope } from './events.ts';
 import { BEAT_ATTEMPT_MS, sendSignal } from './heartbeat.ts';
@@ -11,8 +12,6 @@ import type { OutputRecord } from './supervisor.ts';
 // check, not the daemon, knows when one is due. A canary opens no session, uses no budget, and never
 // reaches a rule.
 
-// A time as jq's todate writes it: UTC, to the second or finer.
-const UTC_TIME = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,9})?Z$/;
 // How far ahead of the daemon's clock a canary's time may be, for clocks a little apart. A canary
 // that claims a later time renews nothing: it would hide a path that delivers late.
 const MAX_AHEAD_MS = 60_000;
@@ -39,18 +38,6 @@ export interface CanaryStats extends CanaryCounts {
 // Why a canary renews nothing: its time cannot be read, is ahead of the daemon's clock, is past its
 // check's age, or is no later than the last canary in time.
 export type RefusalCause = 'unreadable' | 'ahead' | 'late' | 'repeated';
-
-// A time written as UTC_TIME takes it, in milliseconds since the epoch, or null for anything else.
-export const utcTime = (text: unknown): number | null => {
-  const parts = typeof text === 'string' ? UTC_TIME.exec(text) : null;
-  // Date.parse takes a day past the month's end, which the round trip refuses.
-  const time = parts === null ? Number.NaN : Date.parse(text as string);
-  return parts === null ||
-    Number.isNaN(time) ||
-    new Date(time).toISOString().slice(0, 19) !== parts[1]
-    ? null
-    : time;
-};
 
 // When a canary was made, from its `data.at`, or why it renews nothing.
 export const canaryTime = (
