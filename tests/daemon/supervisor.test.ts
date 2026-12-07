@@ -154,6 +154,43 @@ describe('Supervisor', () => {
     });
   });
 
+  test("gives a rule's session the attestation of a producer's event, and drops one from another input", () => {
+    const h = harness(config([rule({ source: 'suricata' })]));
+    const payload = Buffer.from(
+      JSON.stringify({
+        issuer: 'suricata-vm-prod-01',
+        sensor: 'run-1',
+        asset: 'vm-prod-01',
+        source: 'suricata',
+        severity: 'high',
+        role: 'inbound-source',
+        address: '203.0.113.77',
+        rule: '2024897:3',
+        flow: '42',
+        observedAt: '2026-12-07T13:00:00Z',
+      }),
+    ).toString('base64url');
+    const attested = line({
+      source: 'suricata',
+      severity: 'high',
+      attestation: { v: 1, payload },
+    });
+    h.supervisor.event(attested);
+    h.supervisor.event(line({ source: 'suricata', data: 'y' }), {
+      producer: { uid: 990, sources: new Set(['wazuh']) },
+    });
+    expect(h.started).toHaveLength(0);
+    h.supervisor.event(attested, { producer: { uid: 990, sources: new Set(['suricata']) } });
+    expect(h.started).toHaveLength(1);
+    expect(h.started[0]?.batch.events[0]?.attestation?.claims).toMatchObject({
+      address: '203.0.113.77',
+      flow: '42',
+    });
+    expect(h.supervisor.stats()).toMatchObject({
+      events: { received: 3, dropped: { invalid: 2 } },
+    });
+  });
+
   test("passes a canary's events to the canaries with their data, never to a rule, and counts them without", () => {
     const taken: unknown[] = [];
     // A rule of a canary's source, which the configuration refuses, would still not take them.
@@ -192,6 +229,20 @@ describe('Supervisor', () => {
     without.supervisor.event(canary);
     expect(without.started).toEqual([]);
     expect(without.supervisor.stats()).toMatchObject({ events: { dropped: { unrouted: 1 } } });
+  });
+
+  test('counts in its statistics what the response stage decided, when the daemon has one', () => {
+    const supervisor = new Supervisor({
+      config: config([rule()]),
+      start: () => {
+        throw new Error('no session was expected');
+      },
+      write: () => {},
+      fault: unexpected,
+      responseStats: () => ({ recommended: 2 }),
+    });
+    expect(supervisor.stats()).toMatchObject({ responses: { recommended: 2 } });
+    expect(harness(config([rule()])).supervisor.stats()).not.toHaveProperty('responses');
   });
 
   test('runs as many sessions as its concurrency, the others waiting in a bounded queue', async () => {

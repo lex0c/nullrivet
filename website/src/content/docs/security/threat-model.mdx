@@ -30,6 +30,7 @@ sound. When one is compromised, the protections that rest on it no longer hold.
 | The programs the sandbox runs | Bubblewrap and, for the network scope and the virtual machine, nftables, passt and QEMU. nullrivet runs them only from directories that root owns and no other user can write, so that no other user can put a program in their place. |
 | Your configuration | The execution mode, the sandbox profile, the engagement file, the MCP file and the daemon's rules are enforced as written: a scope that is too wide is enforced as wide, and an MCP tool does what its server does, whatever effect you declared for it. |
 | The host's clock | The engagement's window is checked against it. |
+| The daemon's producers | A [response](/automation/daemon/#response-proposals) the daemon recommends rests on what a producer attests its sensor observed: a compromised producer can attest any address for its sources. |
 
 Not trusted, and the protections are built for them:
 
@@ -93,6 +94,10 @@ can do is bounded by the checks below.
 - **Credentials stay with their service.** Provider requests never follow a redirect, which would
   carry the key to another server. MCP servers get the same rule, and their tokens are removed from
   what they return before the model sees it.
+- **A task proposes, it does not contain.** `propose_response` records a proposal and carries
+  nothing out. The daemon recommends one only when an attestation of an event the task was given,
+  taken from a producer it identifies by its user, names the address, and it uses each observation
+  once: an address that the events' text names, chosen by an attacker, is refused.
 
 ## With a sandbox
 

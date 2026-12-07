@@ -33,6 +33,9 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A daemon that keeps failing | Each restart begins the hourly budget again | `budget.file` keeps the budget across restarts, and the daemon refuses to run under systemd without it; the unit starts the daemon again at longer and longer delays |
 | A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back, a session runs past every limit it holds, a rule's checks are held by its filesystem, or the budget file cannot be written |
 | A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
+| A block of the wrong address | An event's data names the host's gateway or a client, so that a task proposes to block it | A proposal may name only an address that an attestation of an event the task was given holds, in the role the action needs, about this host, from an event the producer graded at the rule's floor or above; nothing is carried out, and the operator decides. See [Responses](#responses) |
+| An attestation forged | A program of the daemon's user, or a task, writes events that attest an address | Attestations are taken on the attestation socket alone, from the users the configuration names, told apart by the credentials the kernel gives for the connection, each for its own sources; an event with one on stdin or the other socket is dropped |
+| An observation used again | The same attested event, sent again or named by many proposals, supports one block after another | Each observation, by its issuer, sensor run, host and flow, supports one response at most, and one older than the rule takes supports none |
 
 Non-goals:
 
@@ -42,7 +45,11 @@ Non-goals:
   programs.
 - **A source of events that lies.** The shims are trusted for `source`, `key` and `severity`: a
   compromised shim can raise severities, spend the budget and start sessions, within the limits
-  above.
+  above. A producer is trusted for its attestations the same way: a compromised producer can attest
+  any address for its sources, and a recommendation rests on it.
+- **An attestation's signature.** The daemon checks the form of a key id and a signature, not the
+  signature's validity: in the recommend mode nothing is carried out, and the socket is what keeps
+  another program from attesting.
 - **The truth of a finding.** `report_finding` checks a finding's form, not that it is true: a
   model can invent one or describe it wrongly. The record keeps the evidence the model gave, for a
   person to check.
@@ -77,7 +84,7 @@ heartbeat's check, and says for each whether it was delivered.
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
 | `1` | The socket could not be opened, failed, or could not be removed at the end, another daemon holds the budget file's lock, a budget file the daemon could not have written could not be kept aside, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, a second signal ended them at once, or an internal error of the daemon stopped it. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
-| `2` | Invalid usage or configuration, a system other than Linux, no input (stdin is a terminal or `/dev/null`, and the configuration has no socket and no periodic rule), or no `budget.file` while systemd runs the daemon. |
+| `2` | Invalid usage or configuration, a system other than Linux, no input (stdin is a terminal or `/dev/null`, and the configuration has no socket, no attestation socket and no periodic rule), no `budget.file` while systemd runs the daemon, or, with `response`, a runtime that cannot read the credentials of a connection's peer, by which the attestation socket tells its producers apart. |
 
 The daemon runs on Linux only, where its tasks' sandboxes do, and refuses to start elsewhere. It
 refuses to run as root: the sandboxes need an unprivileged user, and a daemon of root would hold
@@ -96,6 +103,9 @@ A process per session keeps them per session, and reuses the one-shot run as it 
   sandbox.
 - **The objective** is the rule's, after `--`, and never empty: without it, the events on stdin
   would become the task.
+- **The responses** of a rule with `response` are offered with `--response`, each action with its
+  `maxSeconds`: the task is told no other limit of the rule, which the daemon checks. See
+  [Responses](#responses).
 - **The environment** is built from a list: `HOME`, `PATH`, `XDG_RUNTIME_DIR`,
   `DBUS_SESSION_BUS_ADDRESS`, the locale, the proxy variables, `NODE_EXTRA_CA_CERTS`, the credential
   of the rule's model family and that family's `NULLRIVET_<FAMILY>_*` settings. No other provider's
@@ -118,9 +128,10 @@ A process per session keeps them per session, and reuses the one-shot run as it 
   last response that had text, at most 64 KiB. Tool arguments and results, and reasoning, are
   dropped as they are read. What is kept is checked as the record takes it: usage as counts, the
   end's reason and limit among the known ones, each finding as `report_finding` checks it, at most
-  20, the evidence log as an absolute path with a hash of 64 hexadecimal digits, the codes and the
-  messages within bounds. A line that breaks any of it, that is not NDJSON of schema 1, or that is
-  longer than 32 MiB, ends the session as a protocol failure.
+  20, each proposal as `propose_response` checks it, at most 5, for a finding the task recorded
+  before it and of a rule with `response`, the evidence log as an absolute path with a hash of 64
+  hexadecimal digits, the codes and the messages within bounds. A line that breaks any of it, that
+  is not NDJSON of schema 1, or that is longer than 32 MiB, ends the session as a protocol failure.
 - **The exit code** must agree with the task's end: 0 for `done`, 1 for `error`, 3 for `budget`,
   130 for `aborted`. A session that ended otherwise failed (`inconsistent`).
 - **Its accounting** is complete only when the task ended with its end, an exit code that agrees,
@@ -223,6 +234,8 @@ the file's directory.
 | `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
 | `heartbeat` | `urlEnv`, required, `secretEnv`, and `intervalSeconds`, 30 to 3,600 (default 60); see [Heartbeat](#heartbeat). |
 | `canaries` | 1 to 256 checks: `source`, `key` and `urlEnv`, required, `secretEnv`, and `maxAgeSeconds`, 60 to 86,400 (default 600); see [Canaries](#canaries). |
+| `rules[].response` | With `monitor` or `defensive`, and a `source`: the responses its tasks may propose. `mode`, `"recommend"`, and `actions`, by action, `firewall.block_ip`: `maxSeconds`, 60 to 86,400, `minSourceSeverity` and `maxEventAgeSeconds`, 1 to 86,400, all required. A producer in `response.attestations` must give the rule's source. See [Responses](#responses). |
+| `response` | `asset`, the name of the host, 1 to 128 lower-case letters, digits, dots, underscores or hyphens, as the producers' attestations give it; and `attestations`: `socket`, the attestation socket, and `producers`, 1 to 16, each a `user` and its `sources`, 1 to 64. See [Responses](#responses). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
 unattended offensive task belongs in laboratories and disposable environments. The scope, the rate
@@ -235,7 +248,8 @@ A sandbox shows the project around its rule's working directory, `/usr` read-onl
 of `/etc`; the home directory is a tmpfs, and `/run` and `$XDG_RUNTIME_DIR` are never shown. The
 project is not the working directory itself but what the sandbox finds from it: the nearest
 ancestor with a `.git` entry, or the directory itself. A rule working in `src/` of a repository
-exposes the whole repository. The configuration, the records, the socket's directory and every
+exposes the whole repository. The configuration, the records, the directories of the socket and of
+the attestation socket, and every
 evidence directory must therefore be outside the directory each rule's sandbox exposes, and outside
 `/usr`, which is checked on their real paths, links resolved, and by device and inode, so that a
 bind mount showing a directory at a second path does not pass for another directory, when the
@@ -308,6 +322,7 @@ end without a line break:
 | `source` | Lower-case letters, digits, dots, underscores and hyphens, 1 to 64; required | Which rules take it, or, beginning with `canary.`, that it is a [canary](#canaries) |
 | `key` | 1 to 256 characters | Deduplication |
 | `severity` | `info`, `low`, `medium`, `high` or `critical` | The floor of the findings' severity |
+| `attestation` | On the [attestation socket](#attestations) only | What a producer attested, which a proposal may rest on |
 | `data` | Any JSON value; required | The material, given to the task as data |
 
 `source`, `key` and `severity` come from the shim that writes the events, and only route,
@@ -332,6 +347,9 @@ source's own tools keep their cursors.
   line must end within 30 seconds of its first byte, or its connection is closed and the line
   dropped and counted, so that no connection keeps a place by sending a line a byte at a time. A
   line too long closes its connection only. The end of a connection is not the end of the input.
+- **The attestation socket**, with `response`, takes the events of the producers the
+  configuration names, and the attestations among them; see [Attestations](#attestations). Its
+  connections, lines and limits are the socket's.
 - **One daemon per socket.** The daemon holds a lock on `<socket>.lock` while it runs, which ends
   with its process however it ends; the lock must be a regular file of the user, which neither its
   group nor others can open, with one link. A daemon alive keeps another from starting on its
@@ -348,7 +366,7 @@ source's own tools keep their cursors.
   stops, it removes the path only while it still holds its socket, so a file that took the
   socket's place is never removed.
 
-When every input has ended (stdin, as the socket never does), the batches still open are closed
+When every input has ended (stdin, as the sockets never do), the batches still open are closed
 and run, and the daemon exits once their sessions ended, unless a periodic rule can still run:
 then it runs until it is stopped, or until the windows of its periodic rules have all ended.
 
@@ -364,7 +382,10 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   events.
 - **Deduplication.** With `dedupSeconds`, an event with the same source and key as one taken
   within that time is dropped, unless its severity is higher than every one seen, which takes it
-  and holds again from it. Events without a key are not deduplicated. The daemon holds 100,000 keys
+  and holds again from it. Events without a key are not deduplicated. An event with an
+  [attestation](#attestations) repeats only one with an attestation: any program of the daemon's
+  user can write an event without one, of a producer's source and key, which must not keep the
+  producer's attestation from the tasks. The daemon holds 100,000 keys
   at most, each rule its share, the oldest leaving first, since keys come from events an attacker
   can multiply; the keys past their time are removed once a second, the oldest first. An event is
   remembered only once it is taken: one dropped for lack of room holds no repeat back, and the keys
@@ -372,8 +393,9 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   repeat of it was taken since, graver or once its time had passed, whose own session decides.
 - **Batches.** A rule gathers its events until `batch.events` of them, `batch.bytes` of their lines,
   or `batch.seconds` after the first. A batch is given to its task as one line per event, reduced
-  to `batch.bytes` with its first and last lines kept and a marker of what was left out. Its floor
-  of severity is the highest `severity` of its events.
+  to `batch.bytes` with its first and last lines kept and a marker of what was left out; the task
+  reduces it again past the 128 KiB it reads on stdin, which the marker can take a batch near the
+  largest `batch.bytes` over. Its floor of severity is the highest `severity` of its events.
 - **The queue.** Closed batches wait in a queue of `queue` places, each rule at most its share of
   them, so that a rule flooded with events, or whose batches wait for their window, does not take
   the places of the others. Sessions start `concurrency` at a time, the batch of the gravest floor
@@ -430,14 +452,156 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   are dropped and counted. The task holds its window by itself; the daemon's check keeps it from
   starting tasks that could do nothing.
 
+## Responses
+
+With `response`, a rule's tasks may propose a containment, such as blocking the address an attack
+comes from, and the daemon checks each proposal and records its decision. The task reads the events
+and judges whether a block is warranted; which address did what is stated by a producer, a shim of
+a sensor run as a user of its own, in an attestation the daemon takes on a socket of its own. A
+task may name only an address an attestation of an event it was given holds. In the `recommend`
+mode, the only one, nothing is carried out: each decision reaches the records and the channels, and
+the operator acts. [Active response from attested alerts](runbooks/active-response.md) sets it up
+with Suricata.
+
+```json
+{
+  "rules": [
+    {
+      "id": "inbound",
+      "source": "suricata",
+      "preset": "monitor",
+      "response": {
+        "mode": "recommend",
+        "actions": {
+          "firewall.block_ip": { "maxSeconds": 3600, "minSourceSeverity": "high", "maxEventAgeSeconds": 900 }
+        }
+      }
+    }
+  ],
+  "response": {
+    "asset": "vm01",
+    "attestations": {
+      "socket": "/run/nullrivet-attest/attest.sock",
+      "producers": [{ "user": "suricata-attest", "sources": ["suricata"] }]
+    }
+  }
+}
+```
+
+The rule above leaves out the fields every rule has. A rule with `response` needs a `source` with a
+producer, since a proposal rests on an attested event: a periodic rule is given no event, and an
+offensive one acts on targets of its own, not on what reaches the host.
+
+### Attestations
+
+An event of a producer may carry an `attestation`: the claims the producer makes, as the exact
+bytes it wrote, in base64url, with an optional key id and Ed25519 signature.
+
+```json
+{"source":"suricata","key":"1000001/203.0.113.7/198.51.100.20","severity":"high","attestation":{"v":1,"payload":"eyJpc3N1ZXIiOiJzdXJpY2F0YS12bTAxIiwi...","keyId":"suricata-vm01-1","signature":"4Jq..."},"data":{"alert":{"signature_id":1000001,"signature":"Path traversal to /etc/passwd in a request"}}}
+```
+
+| Field | Rule |
+|---|---|
+| `v` | `1` |
+| `payload` | The claims, a JSON object in UTF-8, as base64url without padding, in the one form that decodes to its bytes; at most 4,096 bytes decoded. |
+| `keyId` | With `signature`: 1 to 128 letters, digits, dots, underscores, colons or hyphens. |
+| `signature` | With `keyId`: 64 bytes, as base64url without padding. |
+
+| Claim | Rule |
+|---|---|
+| `issuer` | The producer: 1 to 128 lower-case letters, digits, dots, underscores or hyphens, beginning with a letter or a digit. |
+| `sensor` | The sensor's run, which changes when the sensor restarts: its flow ids repeat across runs. 1 to 128 letters, digits, dots, underscores, colons or hyphens. |
+| `asset` | The host observed, as `issuer` is written. |
+| `source`, `severity` | The event's own, repeated: an attested event must have a severity. |
+| `role` | What the address did: `inbound-source`, the remote end that opened a connection the host accepted, seen in both directions. |
+| `address` | One IPv4 or IPv6 address of a remote host, refused and kept as [`propose_response`](TOOLS.md#propose_response) refuses and keeps one. |
+| `rule` | The sensor's rule that raised the event, such as a signature and its revision; as `sensor` is written. |
+| `flow` | The sensor's flow; as `sensor` is written. |
+| `observedAt` | A UTC time, as `2026-01-31T12:00:00Z`. |
+
+- **Every claim** is required, and no other is taken; a key repeated in the payload is refused,
+  since a verifier that kept another of the two would read other claims from the same bytes. An
+  attestation refused drops its whole event, counted as `invalid`.
+- **The bytes, not a form of JSON.** A signature covers the text `nullrivet.attestation.v1` and a
+  line break, then the payload's bytes: a verifier checks the bytes and reads the same claims,
+  without a canonical form of JSON, which a shim written in shell could not produce. The prefix
+  keeps a signature made with the key for another use from passing for an attestation. The daemon
+  checks the form of the key id and the signature, not the signature, and keeps the key id alone,
+  which a response's record names.
+- **What the task reads.** The event's line gives the task `role`, `address`, `asset`, `rule` and
+  `observedAt` under `attestation`, in place of the payload and the signature.
+
+The attestation socket, `response.attestations.socket`, takes the events of the producers, with or
+without attestations; an event with one is dropped on stdin and on `socket`. The producers are
+other users, so the daemon does not make its directory: root makes it, as systemd-tmpfiles does, of
+the daemon's user and the producers' group, with mode 2750 and the set-group-ID bit, and the daemon
+refuses a directory otherwise. The socket is made with mode 0660, and takes the directory's group,
+or the daemon does not start.
+
+- **Producers.** A connection is taken only from a process whose uid is a producer's, read from the
+  credentials the kernel gives for the connection when it is made; any other is closed before it
+  takes a place among the connections, and counted as `unauthorized`. A producer's events must be
+  of its `sources`; another is dropped and counted as `invalid`. A producer's `user` is resolved to
+  its uid when the configuration is read, and may not be root, the daemon's own user, whose every
+  other program could attest as it, or the overflow user, which the kernel gives the processes of
+  other user namespaces. A user is named by one producer at most.
+- **At the start**, the daemon connects to a socket of its own in that directory and reads its own
+  credentials back: a runtime that cannot read them stops it, and `--check`, with code 2, not at the
+  first producer that connects.
+- **The rest** is as for `socket`: 64 connections, a line within 30 seconds, the lock
+  `<socket>.lock`, and the directory outside every sandbox and outside `/usr`.
+
+### Proposals
+
+A session of a rule with `response` gives each proposal of its task, once it checked it, to the
+response stage, with the attestations of the events the task was given whole: a reduced batch
+gives the attestations of the lines the task reads whole only. The stage looks at the
+attestations of the proposed address, the latest first, and takes the first one that supports the
+proposal; when none does, the refusal is that of the latest.
+
+| Refusal | The attestation |
+|---|---|
+| `not-attested` | None of an event the task was given names the address. |
+| `role` | Gives the address another role than the action needs: `inbound-source` for `firewall.block_ip`. |
+| `asset` | Is about another host than `response.asset`. |
+| `severity` | Is of an event whose own severity is under the rule's `minSourceSeverity`: a batch's floor would let a minor event of the same batch name any address. |
+| `ahead` | Is dated more than a minute after the daemon's clock. |
+| `stale` | Is older than the rule's `maxEventAgeSeconds`. |
+| `consumed` | Supported a response already. |
+
+- **One response per observation.** An observation is its issuer, sensor run, host and flow: the
+  one a response rested on supports no other, whichever rule, session or event names it again. The
+  daemon keeps them in memory, for the longest `maxEventAgeSeconds` of its rules and a minute, and
+  100,000 at most, the oldest forgotten first; one as old as an observation forgotten, or older, is
+  refused as `consumed`, so that forgetting refuses more, never less. A restart forgets them.
+- **The task is not told** what became of its proposal, so that a task its input turned cannot
+  learn the policy by trying addresses.
+- **Nothing is carried out.** A recommended response is what a person decides on.
+
+A decision is written as a `response` record:
+
+| Field | Meaning |
+|---|---|
+| `id` | The response. |
+| `session`, `rule` | The session that proposed it, and its rule. |
+| `action`, `address`, `seconds` | As proposed. |
+| `finding` | The number of the session's finding the proposal rests on, from 1. |
+| `decision` | `recommended` or `refused`. |
+| `refusal` | Why it was refused, as above. |
+| `evidence` | The observation the decision rests on, the one consumed or, for a refusal, the latest of the address, absent when none: `issuer`, `sensor`, `flow`, `rule`, `source`, `severity`, `observedAt`, and `keyId` when it was signed. |
+| `rationale` | The model's reason, written after reading the events: kept in the record, never sent to a channel. |
+| `at` | When the daemon decided. |
+
 ## Records
 
 One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its file.
 
 | `type` | When | Fields |
 |---|---|---|
-| `daemon.started` | At the start | `version`, `pid`, `config`, `rules`, `inputs` (`stdin`, `socket`) |
+| `daemon.started` | At the start | `version`, `pid`, `config`, `rules`, `inputs` (`stdin`, `socket`, `attestations`) |
 | `session` | A session ended | See below |
+| `response` | The daemon decided on a proposal | See [Responses](#proposals) |
 | `input.closed` | An input ended | `input`: `stdin` |
 | `budget.exceeded` | The budget began to hold a session back | `sessions`, `tokens`, `mcpCalls` when the budget limits them, `limits` |
 | `scope.expired` | An offensive rule's window ended | `rule`, `until` |
@@ -450,7 +614,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `canary.refused` | A canary renewed nothing, after one in time or one refused for another cause | `source`, `key`, `reason` |
 | `canary.failed` | A canary's check did not take a post, after a post it took | `source`, `key`, `error` |
 | `canary.restored` | A canary's check took a post after a refusal or a failure was told, while its canaries come in time | `source`, `key` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket or an attestation socket `inputs`: for `socket` and `attestations`, the open `connections`, those `refused`, those `evicted` for a new one, and for `attestations` those `unauthorized`, of a user that is not a producer; with `response`, `responses`: the proposals `recommended`, those `refused` by refusal, and the observations `consumed` the daemon holds; with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
 
 A `session` record holds:
 
@@ -460,7 +624,7 @@ A `session` record holds:
 | `startedAt`, `endedAt` | When the session started and ended. |
 | `events` | The number of events in its batch; 0 for a periodic rule. |
 | `sourceSeverity` | The highest severity the events' shims gave, when one gave one. |
-| `reduced` | Whether the batch was reduced to the rule's `batch.bytes`. |
+| `reduced` | Whether the batch was reduced, to the rule's `batch.bytes` or by the task past 128 KiB. |
 | `exit`, `signal` | The exit code and the signal of the task's process. |
 | `reason`, `limit`, `message` | The task's end: why it ended, the limit it reached, and its message. |
 | `codes` | The codes of the task's errors and notices, in the order they came. |
@@ -500,6 +664,8 @@ recipient and no format.
 | `input.closed` | The record of that type | `low` |
 | `daemon.started` | The record of that type | `info` |
 | `daemon.stopping` | The record of that type | `info`, or `high` when the daemon stops for a failure: `output failed`, `socket failed` or `internal error` |
+| `response.recommended` | A `response` record that recommends: a person is to decide on it | `high` |
+| `response.refused` | A `response` record that refuses: the task proposed what the attestations or the rule do not support, which its input may have led it to | `medium` |
 
 A failed notification is told in the records only, as `notification.failed`, and never routed: a
 failing channel does not notify of itself. The daemon cannot notify of its own death; a unit's
@@ -528,7 +694,8 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
   the title compared without case or punctuation, from events of the same keys; a batch without
   keys has nothing that tells a repeat, and a finding worded otherwise is sent again, which costs
   less than a finding held back. A notification of the daemon repeats one of the same type and
-  rule; each corrupted evidence log is told.
+  rule; each corrupted evidence log is told. A response's repeats one of the same type, rule,
+  action and address, whichever session proposed it.
 - **Limit.** A channel sends `perMinute` notifications a minute, 1 to 600, 10 by default. A fifth
   of them, rounded down, is kept for `critical` notifications: the others take the rest, so that a
   flood of less severe ones leaves a critical one its title, and the limit holds for all. What a
@@ -566,8 +733,9 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
 **Text.** Every field but one is a fact of the runtime: the type, the severity, the rule, its
 preset and source, the session's id and the reason its task ended, the hash the task declared its
 evidence log ends with and what the daemon's verifier found of the log, and where the full record
-is. The one text of the model is a finding's title, made plain: the daemon's secrets taken out,
-control and format characters removed, links disabled (`hxxps://`, and every dot between letters
+is, and for a response its action and address, the address's dots written `[.]`, with the duration
+and the issuer and time of its observation when it is recommended, or the refusal when it is not. The one text of the model is a
+finding's title, made plain: the daemon's secrets taken out, control and format characters removed, links disabled (`hxxps://`, and every dot between letters
 or digits written `[.]`, since chats make links of host names without a scheme too), mentions
 broken (`@` and `<` replaced by look-alikes), at most 200 characters. The summary, the evidence and
 the report stay in the records. Each channel is a way out to a third party, and the title was

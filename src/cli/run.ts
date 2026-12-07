@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import packageJson from '../../package.json' with { type: 'json' };
 import { createAgent } from '../agent/agent.ts';
 import { IN_PROCESS_BACKEND } from '../agent/tool-broker.ts';
-import { headTailSummary } from '../context/output-reduction.ts';
 import { errorMessage } from '../errors.ts';
 import { InstructionsLoader } from '../instructions/agents-loader.ts';
 import {
@@ -37,12 +36,10 @@ import { createJsonSink, createPlainSink, type NoticeCode } from './output.ts';
 import { PromptHistory } from './prompt-history.ts';
 import { runRepl } from './repl.ts';
 import { mcpToolsCalled, type SessionData, SessionFile, SessionLink } from './session-file.ts';
-import type { PipedInput } from './stdin.ts';
+import { type PipedInput, reducePiped, STDIN_MAX_BYTES } from './stdin.ts';
 import { finishWorkspace } from './workspace-changes.ts';
 import { sessionFileError, WorkspaceSession } from './workspace-session.ts';
 
-// Piped input can be arbitrarily large; it is reduced like tool output before entering the prompt.
-const STDIN_MAX_BYTES = 128 * 1024;
 // Piped input is read in bounded memory, which keeps the first and the last half of this. The
 // reduction keeps at most STDIN_MAX_BYTES from their start and end, so the marker the capture puts
 // between its halves is always among what the reduction drops, and is never counted twice.
@@ -76,12 +73,7 @@ export const composePrompt = (
   prompt: string,
   piped: PipedInput,
 ): { prompt: string; input?: string } => {
-  const reduced = headTailSummary(piped.text, {
-    maxBytes: STDIN_MAX_BYTES,
-    headLines: 400,
-    tailLines: 400,
-    whole: piped.whole,
-  }).text;
+  const reduced = reducePiped(piped);
   if (reduced.trim().length === 0) return { prompt };
   if (prompt.length === 0) return { prompt: reduced };
   return { prompt, input: reduced };
@@ -362,6 +354,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
       ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),
       ...(config.timeLimitMs === undefined ? {} : { timeLimitMs: config.timeLimitMs }),
       ...(config.unattended === undefined ? {} : { unattended: config.unattended }),
+      ...(config.responseActions === undefined ? {} : { responseActions: config.responseActions }),
       ...(mcp === null ? {} : { mcp: mcp.servers }),
     });
     const warnings = [...resolved.warnings, ...agent.bootWarnings, ...(sandbox?.warnings ?? [])];

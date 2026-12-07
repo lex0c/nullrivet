@@ -1,12 +1,14 @@
 import { fstatSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
+import { peerCredentialsProblem } from '../peer-credentials.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
 import { type KeptBudget, keptBudget, WRITE_MS } from './budget-file.ts';
 import { Canaries } from './canary.ts';
 import {
+  attestationDirectoryProblem,
   type DaemonConfig,
   daemonSecrets,
   engagementChanged,
@@ -14,10 +16,11 @@ import {
   loadConfig,
   mcpChanged,
 } from './config.ts';
-import { type Batch, MAX_EVENT_LINE_BYTES } from './events.ts';
+import { type Batch, type EventOrigin, MAX_EVENT_LINE_BYTES } from './events.ts';
 import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendSignal } from './heartbeat.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
+import { ResponseStage } from './response.ts';
 import { DEFAULT_TIMING, evidenceVerifier, StalledChecks, startSession } from './session.ts';
 import { EventSocket } from './socket.ts';
 import { type OutputRecord, Supervisor } from './supervisor.ts';
@@ -131,6 +134,17 @@ const run = async (args: readonly string[]): Promise<number> => {
     );
     return EXIT.usage;
   }
+  // The producers of the attestation socket are told apart by their peer credentials alone: a
+  // runtime that cannot read them stops the daemon here, and --check, not at the first producer.
+  if (config.response !== undefined) {
+    const problem = await peerCredentialsProblem(dirname(config.response.attestations.socket));
+    if (problem !== null) {
+      process.stderr.write(
+        `error: the attestation socket cannot tell its producers apart: ${problem}\n`,
+      );
+      return EXIT.usage;
+    }
+  }
   if (options.includes('--check')) {
     process.stdout.write(
       `the configuration ${config.path} is valid: ${config.rules.length} rule(s), ${config.notifications?.channels.length ?? 0} notification channel(s)\n`,
@@ -149,10 +163,11 @@ const run = async (args: readonly string[]): Promise<number> => {
   if (
     !stdinIsInput &&
     config.socket === undefined &&
+    config.response === undefined &&
     config.rules.every((rule) => rule.everyMs === undefined)
   ) {
     process.stderr.write(
-      'error: the daemon has no input: stdin is a terminal or /dev/null, and the configuration has no socket and no rule with every\n',
+      'error: the daemon has no input: stdin is a terminal or /dev/null, and the configuration has no socket, no attestation socket and no rule with every\n',
     );
     return EXIT.usage;
   }
@@ -220,6 +235,7 @@ const run = async (args: readonly string[]): Promise<number> => {
     }
   }
   let socket: EventSocket | null = null;
+  let attestationSocket: EventSocket | null = null;
   // The inputs that closed while the daemon ran: the events they brought reach it no more.
   const closedInputs: string[] = [];
   const heartbeat =
@@ -248,6 +264,21 @@ const run = async (args: readonly string[]): Promise<number> => {
           write: (record) => output.write(record),
           secrets,
         });
+  // The proposals of the rules with responses, checked and recorded; nothing is carried out.
+  const stage =
+    config.response === undefined
+      ? null
+      : new ResponseStage(
+          { asset: config.response.asset, write: (written) => record(written) },
+          Math.max(
+            0,
+            ...config.rules.flatMap((rule) =>
+              Object.values(rule.response?.actions ?? {}).map(
+                (limits) => limits.maxEventAgeSeconds * 1000,
+              ),
+            ),
+          ),
+        );
   const stalled = new StalledChecks();
   const supervisor = new Supervisor({
     config,
@@ -262,15 +293,26 @@ const run = async (args: readonly string[]): Promise<number> => {
           (await exposureProblem(rule, config, process.env)),
         stalled,
         verify: evidenceVerifier(nullrivetCommand, process.env),
+        ...(stage === null
+          ? {}
+          : { respond: (proposal, context) => stage.propose(proposal, context) }),
       }),
     write: record,
     fault,
     stalledChecks: () => stalled.rules(),
     ...(notifier === null ? {} : { notificationStats: () => notifier.stats() }),
-    ...(config.socket === undefined
+    ...(config.socket === undefined && config.response === undefined
       ? {}
-      : { inputStats: () => ({ socket: socket?.stats() ?? null }) }),
+      : {
+          inputStats: () => ({
+            ...(config.socket === undefined ? {} : { socket: socket?.stats() ?? null }),
+            ...(config.response === undefined
+              ? {}
+              : { attestations: attestationSocket?.stats() ?? null }),
+          }),
+        }),
     ...(heartbeat === null ? {} : { heartbeatStats: () => ({ ...heartbeat.stats }) }),
+    ...(stage === null ? {} : { responseStats: () => stage.stats() }),
     ...(canaries === null
       ? {}
       : {
@@ -280,9 +322,9 @@ const run = async (args: readonly string[]): Promise<number> => {
   });
 
   // An event that throws must not take the rest of its chunk with it.
-  const onLine = (line: string): void => {
+  const onLine = (line: string, origin: EventOrigin = null): void => {
     try {
-      supervisor.event(line);
+      supervisor.event(line, origin);
     } catch (error) {
       process.stderr.write(`error: an event could not be handled: ${errorMessage(error)}\n`);
     }
@@ -290,7 +332,7 @@ const run = async (args: readonly string[]): Promise<number> => {
   if (config.socket !== undefined) {
     try {
       socket = await EventSocket.open(config.socket, {
-        line: onLine,
+        line: (line) => onLine(line),
         invalidLine: () => supervisor.invalidLine(),
         failed: (why) => {
           socketFailed = why;
@@ -306,11 +348,52 @@ const run = async (args: readonly string[]): Promise<number> => {
       return EXIT.failure;
     }
   }
+  const attestations = config.response?.attestations;
+  if (attestations !== undefined) {
+    const producers = new Map(
+      attestations.producers.map((producer) => [producer.uid, new Set(producer.sources)]),
+    );
+    try {
+      attestationSocket = await EventSocket.open(
+        attestations.socket,
+        {
+          line: (line, peer) => {
+            // The socket took the connection from an authorized producer only.
+            const sources = peer === null ? undefined : producers.get(peer.uid);
+            if (peer === null || sources === undefined) {
+              supervisor.invalidLine();
+              return;
+            }
+            onLine(line, { producer: { uid: peer.uid, sources } });
+          },
+          invalidLine: () => supervisor.invalidLine(),
+          failed: (why) => {
+            socketFailed = why;
+            process.stderr.write(`error: the socket ${attestations.socket} failed: ${why}\n`);
+            stopping('socket failed');
+          },
+        },
+        {},
+        {
+          directoryProblem: attestationDirectoryProblem,
+          authorize: (peer) => producers.has(peer.uid),
+        },
+      );
+    } catch (error) {
+      process.stderr.write(
+        `error: the socket ${attestations.socket} cannot be opened: ${errorMessage(error)}\n`,
+      );
+      socket?.close();
+      output.close();
+      return EXIT.failure;
+    }
+  }
   // The inputs still open; once none is, the batches still open run, and the daemon ends once
   // they did, unless a rule runs every so often.
   const inputs = new Set<string>([
     ...(stdinIsInput ? ['stdin'] : []),
     ...(socket === null ? [] : ['socket']),
+    ...(attestationSocket === null ? [] : ['attestations']),
   ]);
   const closeInput = (name: string): void => {
     if (!inputs.delete(name)) return;
@@ -366,14 +449,17 @@ const run = async (args: readonly string[]): Promise<number> => {
 
   const outcome = await Promise.race([supervisor.idle.then(() => 'input closed'), stopped]);
   process.stdin.destroy();
-  // The sessions are drained whatever became of the socket.
-  try {
-    socket?.close();
-  } catch (error) {
-    socketFailed = errorMessage(error);
-    process.stderr.write(
-      `error: the socket ${config.socket} could not be closed: ${socketFailed}\n`,
-    );
+  // The sessions are drained whatever became of the sockets.
+  for (const [open, path] of [
+    [socket, config.socket],
+    [attestationSocket, attestations?.socket],
+  ] as const) {
+    try {
+      open?.close();
+    } catch (error) {
+      socketFailed = errorMessage(error);
+      process.stderr.write(`error: the socket ${path} could not be closed: ${socketFailed}\n`);
+    }
   }
   record({ type: 'daemon.stopping', reason: outcome });
   heartbeat?.stop();

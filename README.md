@@ -115,6 +115,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |
 | `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. The interactive session uses `/apply` instead. |
 | `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor`, `defensive` or `offensive`. See [Unattended tasks](#unattended-tasks). |
+| `--response <actions>` | With `--unattended monitor` or `defensive`: offer `propose_response` for these actions, each with the longest duration a proposal may ask, in seconds from 60 to 86,400, separated by commas: `firewall.block_ip=1800`. The task only proposes; see [Unattended tasks](#unattended-tasks). |
 | `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. With `--sandbox inspect` or `workspace`, and `--unattended monitor` or `defensive`, every server must be an HTTP one the file opts in to that sandbox, with a read tool, or the session does not start; only the read tools are offered. Refused with `--sandbox security` and `--unattended offensive`. See [MCP servers](#mcp-servers). |
 | `--mcp-sha256 <hash>` | With `--mcp`: the SHA-256 the file must have; a file whose text, as it is read, has another is refused. |
 | `--max-mcp-calls <n>` | With `--mcp`: the calls a session may make to its servers, all of them together; 50 with `--unattended`. A call the server never received is not counted. |
@@ -401,7 +402,8 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
 - Without `--timeout`, the task gets 30 minutes, and `--max-tokens` bounds what it spends. Its last
   step, at the step limit, once four fifths of its time have passed, or when the token limit would
   leave no room for another, asks for the report and for the findings not recorded yet: it offers
-  `report_finding` alone, and any other call is refused without running. A task that
+  `report_finding` alone, and `propose_response` with `--response`, and any other call is refused
+  without running. A task that
   reaches that step ends at its limit, with exit code 3, even when the model answers in it: it was
   cut short, and its caller can tell.
 - The system prompt says that nobody can answer or confirm, and gives the preset's conduct. That
@@ -414,6 +416,13 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
   (`info`, `low`, `medium`, `high`, `critical`), `category`, `summary`, `evidence`,
   `actionRequired` and `action`. The model never reads `meta` back. Without `--json`, each
   finding's severity, title and references are shown on stderr.
+- With `--response`, the model may also propose a containment of an attack a finding of the task
+  confirmed, such as blocking an address, with `propose_response`, at most 5 times. The task carries
+  nothing out and is not told what becomes of its proposal: with `--json`, the proposal is in the
+  `tool:end` event of the call, in `meta.proposal` (`action`, `finding`, the number of the finding
+  it rests on, `address`, `seconds` and `reason`), for the program that started the task to check
+  and decide; without `--json`, it is shown on stderr with its reason. The daemon checks it against
+  what a sensor attested; see [Responses](docs/DAEMON.md#responses).
 
 ### Daemon
 
@@ -429,7 +438,10 @@ runs past every limit it holds, a rule's checks before a session are held by its
 the file it keeps its hourly budget in across restarts cannot be written.
 With `canaries`, each canary, an event a generator made through a
 collector's real path, renews a check of its own when it arrives in time, so that a collector that
-stops delivering, or delivers late, makes its check alert. `--check` validates the configuration, and `--test-notifications` sends a
+stops delivering, or delivers late, makes its check alert. With `response`, a rule's tasks may
+propose blocking an address, which the daemon checks against what a sensor's shim attested on a
+socket of its own, records and recommends to the operator, without carrying it out.
+`--check` validates the configuration, and `--test-notifications` sends a
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
 timer of the system's that tells a second check, every 5 minutes, that its unit is still active.
@@ -457,6 +469,7 @@ journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", data: .MESSA
 | `bash_kill` | exec | Stop a background job and its process group. |
 | `delegate` | read | Start a read-only subagent in the background on a self-contained investigation; only its report enters the conversation. |
 | `report_finding` | read | Record a finding of an [unattended task](#unattended-tasks), offered only with `--unattended`. |
+| `propose_response` | read | Propose a containment, such as blocking an address, for a finding of an [unattended task](#unattended-tasks), offered only with `--response`; the task carries nothing out. |
 
 Building, testing and git operations that change state go through `bash`. Background jobs run
 until they end, are stopped, or nullrivet exits, and the model is told when one ends or becomes

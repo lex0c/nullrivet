@@ -1,0 +1,220 @@
+import { randomUUID } from 'node:crypto';
+import type { ResponseAction } from '../response/actions.ts';
+import type { Proposal } from '../tools/propose-response.ts';
+import {
+  type Attestation,
+  type AttestationClaims,
+  type AttestationRole,
+  attestationIdentity,
+} from './attestation.ts';
+import type { DaemonRule, RuleResponseAction } from './config.ts';
+import { severityRank } from './events.ts';
+import type { OutputRecord } from './supervisor.ts';
+
+// The response stage: what the daemon makes of a proposal a task recorded. The task only proposed;
+// the stage checks the proposal against what the producers attested and the rule allows, and
+// records its decision. In the recommend mode nothing is carried out: a person reads the record or
+// its notification and decides.
+
+// Why a proposal was refused. A proposal the task's tool would refuse, or for a finding it did not
+// record, never reaches the stage: the session takes it as a broken protocol.
+export const RESPONSE_REFUSALS = [
+  'not-attested',
+  'role',
+  'asset',
+  'severity',
+  'stale',
+  'ahead',
+  'consumed',
+] as const;
+export type ResponseRefusal = (typeof RESPONSE_REFUSALS)[number];
+
+// What an attestation must say the address did for each action to fall on it.
+const REQUIRED_ROLE: Record<ResponseAction, AttestationRole> = {
+  'firewall.block_ip': 'inbound-source',
+};
+
+// How far ahead of the daemon's clock an observation may be dated, for clocks a little apart.
+const MAX_AHEAD_MS = 60_000;
+// Observations the stage remembers as consumed. Past it the oldest are forgotten, and the low-water
+// mark refuses them and everything older, so that forgetting refuses more, never less.
+export const MAX_CONSUMED = 100_000;
+
+export interface ResponseRecord extends OutputRecord {
+  v: 1;
+  type: 'response';
+  id: string;
+  session: string;
+  rule: string;
+  action: ResponseAction;
+  address: string;
+  seconds: number;
+  // The number of the session's finding the proposal rests on, from 1.
+  finding: number;
+  decision: 'recommended' | 'refused';
+  refusal?: ResponseRefusal;
+  // The observation the decision rests on: the one consumed, or for a refusal the latest the task
+  // was given of the address. Absent when none attests it.
+  evidence?: {
+    issuer: string;
+    sensor: string;
+    flow: string;
+    rule: string;
+    source: string;
+    severity: AttestationClaims['severity'];
+    observedAt: string;
+    keyId?: string;
+  };
+  // Text of the model, which read events anyone may have written: kept in the record, never sent
+  // to a channel.
+  rationale: string;
+  at: string;
+}
+
+// What a session knows of a proposal it took: the rule's limits, and the attestations of the
+// events its task was given whole.
+export interface ProposalContext {
+  session: string;
+  rule: DaemonRule;
+  attested: readonly Attestation[];
+}
+
+export interface ResponseStageDeps {
+  // The host the responses are about, as the configuration names it.
+  asset: string;
+  write: (record: ResponseRecord) => void;
+  now?: () => number;
+  // For tests: a smaller limit than MAX_CONSUMED.
+  maxConsumed?: number;
+}
+
+export class ResponseStage {
+  // Observations a response rested on, by identity, with their time.
+  private readonly consumed = new Map<string, number>();
+  // The latest time of an observation forgotten: one no later than it is refused as consumed,
+  // whatever the clock says now, which may have gone back.
+  private lowWater = Number.NEGATIVE_INFINITY;
+  private readonly counts = {
+    recommended: 0,
+    refused: Object.fromEntries(RESPONSE_REFUSALS.map((refusal) => [refusal, 0])) as Record<
+      ResponseRefusal,
+      number
+    >,
+  };
+
+  constructor(
+    private readonly deps: ResponseStageDeps,
+    // The longest age of an observation any rule takes: past it, no rule would take it again.
+    private readonly windowMs: number,
+  ) {}
+
+  // Why `claims` cannot support `proposal` now, or null.
+  private refusalOf(
+    claims: AttestationClaims,
+    proposal: Proposal,
+    limits: RuleResponseAction,
+    now: number,
+  ): ResponseRefusal | null {
+    if (claims.role !== REQUIRED_ROLE[proposal.action]) return 'role';
+    if (claims.asset !== this.deps.asset) return 'asset';
+    // The severity of the event that attested the address, as its producer gave it: the floor of
+    // the batch would let a minor event of the same batch name any address.
+    if (severityRank(claims.severity) < severityRank(limits.minSourceSeverity)) return 'severity';
+    if (claims.observedAt > now + MAX_AHEAD_MS) return 'ahead';
+    if (now - claims.observedAt > limits.maxEventAgeSeconds * 1000) return 'stale';
+    if (claims.observedAt <= this.lowWater || this.consumed.has(attestationIdentity(claims))) {
+      return 'consumed';
+    }
+    return null;
+  }
+
+  // Forgets the observations no rule would take again, and the oldest past the limit.
+  private prune(now: number): void {
+    const forget = (identity: string, observedAt: number): void => {
+      this.consumed.delete(identity);
+      this.lowWater = Math.max(this.lowWater, observedAt);
+    };
+    for (const [identity, observedAt] of this.consumed) {
+      if (now - observedAt > this.windowMs + MAX_AHEAD_MS) forget(identity, observedAt);
+    }
+    const limit = this.deps.maxConsumed ?? MAX_CONSUMED;
+    if (this.consumed.size <= limit) return;
+    const oldest = [...this.consumed].sort((a, b) => a[1] - b[1]);
+    for (const [identity, observedAt] of oldest.slice(0, this.consumed.size - limit)) {
+      forget(identity, observedAt);
+    }
+  }
+
+  // Decides on a proposal of a session of `context.rule`, which the session checked against the
+  // rule's actions, and records the decision. Of the observations of the address the task was
+  // given, the latest that supports the proposal is consumed: each observation supports one
+  // response at most, whichever rule or proposal names it again.
+  propose(proposal: Proposal, context: ProposalContext): ResponseRecord {
+    const now = (this.deps.now ?? Date.now)();
+    this.prune(now);
+    const limits = context.rule.response?.actions[proposal.action];
+    if (limits === undefined) {
+      throw new Error(`the rule ${context.rule.id} has no limits of ${proposal.action}`);
+    }
+    const candidates = context.attested
+      .filter((attestation) => attestation.claims.address === proposal.address)
+      .sort((a, b) => b.claims.observedAt - a.claims.observedAt);
+    const judged = candidates.map((attestation) => ({
+      attestation,
+      refusal: this.refusalOf(attestation.claims, proposal, limits, now),
+    }));
+    const chosen = judged.find((candidate) => candidate.refusal === null) ?? judged[0];
+    const refusal: ResponseRefusal | null = chosen === undefined ? 'not-attested' : chosen.refusal;
+    if (refusal === null && chosen !== undefined) {
+      this.consumed.set(
+        attestationIdentity(chosen.attestation.claims),
+        chosen.attestation.claims.observedAt,
+      );
+      // Held to its limit at once: an observation forgotten now is refused by the low-water mark.
+      this.prune(now);
+    }
+    const claims = chosen?.attestation.claims;
+    const keyId = chosen?.attestation.keyId;
+    const record: ResponseRecord = {
+      v: 1,
+      type: 'response',
+      id: randomUUID(),
+      session: context.session,
+      rule: context.rule.id,
+      action: proposal.action,
+      address: proposal.address,
+      seconds: proposal.seconds,
+      finding: proposal.finding,
+      decision: refusal === null ? 'recommended' : 'refused',
+      ...(refusal === null ? {} : { refusal }),
+      ...(claims === undefined
+        ? {}
+        : {
+            evidence: {
+              issuer: claims.issuer,
+              sensor: claims.sensor,
+              flow: claims.flow,
+              rule: claims.rule,
+              source: claims.source,
+              severity: claims.severity,
+              observedAt: new Date(claims.observedAt).toISOString(),
+              ...(keyId === undefined ? {} : { keyId }),
+            },
+          }),
+      rationale: proposal.reason,
+      at: new Date(now).toISOString(),
+    };
+    if (refusal === null) this.counts.recommended += 1;
+    else this.counts.refused[refusal] += 1;
+    this.deps.write(record);
+    return record;
+  }
+
+  stats(): Record<string, unknown> {
+    return {
+      recommended: this.counts.recommended,
+      refused: { ...this.counts.refused },
+      consumed: this.consumed.size,
+    };
+  }
+}

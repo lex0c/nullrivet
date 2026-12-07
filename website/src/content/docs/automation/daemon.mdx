@@ -60,7 +60,7 @@ would wait in its buffer.
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
 | `1` | The socket or the records failed, another daemon uses the same budget file, sessions had to be killed, or an internal error stopped the daemon. With `--test-notifications`, a channel did not take its message, or the check its beat. |
-| `2` | Invalid usage or configuration, a system other than Linux, no input at all, or no `budget.file` while systemd runs the daemon. |
+| `2` | Invalid usage or configuration, a system other than Linux, no input at all, no `budget.file` while systemd runs the daemon, or, with `response`, a runtime that cannot tell who connects to the attestation socket. |
 
 ## Events
 
@@ -73,6 +73,7 @@ would wait in its buffer.
 | `source` | Required. Which rules take the event. |
 | `key` | Deduplication: repeats of a source and key within `dedupSeconds` are dropped, unless graver. |
 | `severity` | `info` to `critical`: the floor of the findings' severity. |
+| `attestation` | Only on the attestation socket: what a producer states its sensor observed, which a [response proposal](#response-proposals) may rest on. |
 | `data` | Required. Any JSON value: the material, given to the task as data. |
 
 `source`, `key` and `severity` come from the shim and are trusted for routing, deduplication and
@@ -151,6 +152,8 @@ run on a schedule of its own, wrote in the project beforehand.
 | `notifications` | Channels and routes; see [Notifications](/automation/notifications/). |
 | `heartbeat` | A beat sent to a check outside the host while the daemon works; see [Heartbeat](#heartbeat). |
 | `canaries` | The checks your collectors' canaries renew; see [Canaries](#canaries). |
+| `rules[].response` | With `monitor` or `defensive` and a `source`: the responses its tasks may propose, and their limits; see [Response proposals](#response-proposals). |
+| `response` | The host's name, and the attestation socket with the producers it takes events from; see [Response proposals](#response-proposals). |
 
 The full list of fields and their ranges is in
 [DAEMON.md](https://github.com/lex0c/nullrivet/blob/main/docs/DAEMON.md#configuration).
@@ -164,11 +167,12 @@ The full list of fields and their ranges is in
   variables; no other provider's key and none of the daemon's settings.
 - **`AGENTS.md`** is not read unless the rule sets `agentsMd`, since a repository that takes outside
   contributions could place instructions there.
-- **The daemon's files are out of reach.** The configuration, the records, the socket's directory,
-  the evidence directories and the MCP files must be outside every directory a rule's sandbox
-  exposes, checked when the configuration is read and again before each session. A session whose
-  checks fail, or do not end within 30 seconds, as on a network mount that stopped answering, does
-  not start, and the rule starts no other session until those checks end.
+- **The daemon's files are out of reach.** The configuration, the records, the directories of the
+  socket and of the attestation socket, the evidence directories and the MCP files must be outside
+  every directory a rule's sandbox exposes, checked when the configuration is read and again before
+  each session. A session whose checks fail, or do not end within 30 seconds, as on a network mount
+  that stopped answering, does not start, and the rule starts no other session until those checks
+  end.
 - **An engagement or MCP file cannot change** between the daemon's check and the task's reading: the
   task is given its hash and refuses other bytes.
 - **A deadline** of the rule's timeout plus 2 minutes holds the whole process, the sandbox's start
@@ -217,6 +221,82 @@ The full list of fields and their ranges is in
   delivery guarantee.
 </Aside>
 
+## Response proposals
+
+With `response`, a rule's tasks may propose blocking the address an attack comes from, and the
+daemon checks each proposal and recommends the block to you. The daemon carries nothing out: you
+read the recommendation, confirm the attack and block the address yourself.
+
+The model decides whether a block is warranted; it does not decide which address did what. That is
+stated by a **producer**: a shim of your sensor, run as a user of its own, that adds an
+`attestation` to the events it writes, such as "this address opened a TCP connection to this host,
+which the host answered". A task may name only an address an attestation of an event it was given
+holds, since an address in an event's data, a log line or a header can be any address an attacker
+chose, such as your gateway or a client.
+
+```json title="daemon.json (excerpt)"
+"response": {
+  "asset": "vm01",
+  "attestations": {
+    "socket": "/run/nullrivet-attest/attest.sock",
+    "producers": [{ "user": "suricata-attest", "sources": ["suricata"] }]
+  }
+}
+```
+
+```json title="A rule with responses (excerpt)"
+"response": {
+  "mode": "recommend",
+  "actions": {
+    "firewall.block_ip": { "maxSeconds": 3600, "minSourceSeverity": "high", "maxEventAgeSeconds": 900 }
+  }
+}
+```
+
+- **The attestation socket** takes the producers' events, attested or not, and an event with an
+  attestation is dropped anywhere else. A connection is taken only from the users `producers`
+  names, as the kernel identifies them, and each only for its own `sources`; root and the daemon's
+  own user cannot be producers. An event with an attestation is never dropped as a repeat of one
+  without, which any program of your user could write. Root makes the socket's directory, owned by the daemon's user and
+  the producers' group, with mode 2750, for instance with `systemd-tmpfiles`:
+  `d /run/nullrivet-attest 2750 secops nullrivet-attest -`. The daemon refuses to start without it.
+- **`asset`** names your host as the producers' attestations name it: an observation of another
+  host supports nothing here.
+- **The rule's limits.** `maxSeconds` is the longest block a proposal may ask, and the only limit
+  the task is told. `minSourceSeverity` is the least severity of the event that attests the address,
+  as the producer graded it. `maxEventAgeSeconds` is how old that observation may be when the task
+  proposes.
+
+The task proposes with [`propose_response`](/automation/unattended-tasks/#response-proposals), and
+is not told the outcome. The daemon looks for an attestation of the proposed address among the
+events the task was given, and refuses the proposal when none fits:
+
+| Refusal | Meaning |
+|---|---|
+| `not-attested` | No event the task was given attests the address. |
+| `role` | No attestation says the address did what the action needs: opened the connection, for a block. |
+| `asset` | The address was observed on another host. |
+| `severity` | The event that attests it is below the rule's `minSourceSeverity`. |
+| `stale`, `ahead` | The observation is older than the rule takes, or dated ahead of the daemon's clock. |
+| `consumed` | The same observation already supported a response. |
+
+Each decision is a `response` record, with the proposal, the observation it rested on and the
+model's reason, and a notification: `response.recommended`, at `high`, or `response.refused`, at
+`medium`. Route them as you route findings. A notification carries the rule, the action and the
+address, with its dots written `[.]`, and the duration and the observation for a recommendation, or
+the refusal; the model's reason stays in the record.
+
+<Aside type="caution" title="A recommendation is not a verdict">
+  An attestation shows which address opened the connection, not that the request was an attack:
+  that is your sensor's rule matching it. An address behind a NAT, a proxy or a mobile network
+  stands for many clients. A restart of the daemon forgets which observations it used. Confirm the
+  attack before you block an address.
+</Aside>
+
+The [active response runbook](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/active-response.md)
+sets this up with Suricata on the host: the producer's shim, its signing key, and a check of
+Suricata's running configuration without which the shim attests nothing.
+
 ## Records
 
 Each record is one NDJSON line with `v: 1`, on stdout and, with `output`, appended to its file.
@@ -231,7 +311,8 @@ Each record is one NDJSON line with `v: 1`, on stdout and, with `output`, append
 | `notification.failed` | A notification that was not sent. |
 | `heartbeat.withheld`, `heartbeat.failed`, `heartbeat.restored` | The daemon began to withhold its beats, with why; the check did not take one; the check takes them again. |
 | `canary.refused`, `canary.failed`, `canary.restored` | A canary renewed nothing, with why; its check did not take a post; the check takes them again. |
-| `stats` | Every 15 minutes and at the end: events, sessions, findings, budget, notifications, beats and canaries. |
+| `response` | The daemon decided on a task's proposal: recommended or refused, and why. |
+| `stats` | Every 15 minutes and at the end: events, sessions, findings, budget, notifications, beats, canaries and responses. |
 
 In a `session` record, each finding carries `modelSeverity`, the model's, `sourceSeverity`, the
 shim's floor, and `severity`, the higher of the two: an event cannot talk the model into lowering an

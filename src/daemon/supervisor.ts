@@ -5,6 +5,7 @@ import {
   type Batch,
   batchBytes,
   type Envelope,
+  type EventOrigin,
   eventBytes,
   MAX_HELD_KEYS,
   parseEnvelope,
@@ -36,6 +37,8 @@ export interface SupervisorDeps {
   canary?: (event: Envelope, data: unknown) => void;
   // What the canaries came to, for the statistics.
   canaryStats?: () => Record<string, unknown>;
+  // What the response stage decided, for the statistics.
+  responseStats?: () => Record<string, unknown>;
   // A fault of the daemon, which stops it: a session that could not be started, or whose record
   // could not be made, or a record the daemon could not take.
   fault: (error: unknown) => void;
@@ -237,10 +240,10 @@ export class Supervisor {
   }
 
   // One line of the input.
-  event(line: string): void {
+  event(line: string, origin: EventOrigin = null): void {
     if (this.stopping) return;
     this.totals.received += 1;
-    const parsed = parseEnvelope(line);
+    const parsed = parseEnvelope(line, origin);
     if (!parsed.ok) {
       this.drop('invalid', 1, undefined);
       return;
@@ -687,6 +690,7 @@ export class Supervisor {
         : { notifications: this.deps.notificationStats() }),
       ...(this.deps.heartbeatStats === undefined ? {} : { heartbeat: this.deps.heartbeatStats() }),
       ...(this.deps.canaryStats === undefined ? {} : { canaries: this.deps.canaryStats() }),
+      ...(this.deps.responseStats === undefined ? {} : { responses: this.deps.responseStats() }),
     };
   }
 

@@ -18,7 +18,7 @@ belong to a monitoring system.
 | Setting | Value |
 |---|---|
 | Preset | `monitor`, for every rule |
-| Execution mode | `readonly`: the read tools and `report_finding`; no commands |
+| Execution mode | `readonly`: the read tools and `report_finding`, and `propose_response` for block recommendations; no commands |
 | Sandbox | `inspect`: the rule's working directory read-only, no network for commands |
 | Started by | The daemon, as a unit of the service manager of a user without privileges, with lingering enabled |
 | Platform | Linux with systemd and Bubblewrap 0.8 or later; root to install the collectors |
@@ -80,13 +80,35 @@ sudo vm-drift show | less              # the changes, with the state's SHA-256 o
 sudo vm-drift approve <that SHA-256>   # refused if a run replaced the state since the review
 ```
 
+## Block recommendations
+
+With Suricata on the server, the daemon can also recommend blocking the address of an attack on a
+service the server exposes. A shim installed by root, run as a user of its own, sends Suricata's
+alerts to the daemon and attests, for the signatures the operator chose, the address that opened
+the connection. A task that confirms an attack proposes a block of that address; the daemon checks
+the proposal against the attestations and notifies `response.recommended` or `response.refused`.
+Nothing is blocked: the operator confirms the attack and blocks the address.
+
+- **What the shim attests** is the address that opened a TCP connection to one of the server's own
+  addresses, which the server answered, when one of the signatures the operator chose raised the
+  alert. Suricata must see each connection from its start, which its configuration ensures.
+- **A check of Suricata's running configuration,** run every 30 seconds as Suricata's own user,
+  confirms the settings the attestation depends on, the hashes of the rules files and Suricata's
+  command line. While a check fails, and after Suricata starts until the next check, within 30
+  seconds, alerts are sent without attestations, and no proposal of their addresses is
+  recommended.
+- **Clients must reach the server with their own addresses.** Behind a reverse proxy, a CDN or an
+  HTTP load balancer, every alert names the proxy; Suricata does not see inside TLS.
+
 ## What reaches the model provider
 
 User names, source addresses, key fingerprints and `sudo` command lines, which can hold a password
 typed as an argument; account names, listening addresses with process names, `sudoers` rules, file
 paths and hashes, module names and the package manager's latest log lines; the journals of failed
-units and the kernel's messages; and the operator's two files. Use a provider whose data handling
-the organization accepts for this material.
+units and the kernel's messages; and the operator's two files. With block recommendations, the
+addresses, ports and signatures of Suricata's alerts, and the host name, URL, method, user agent and
+status of the requests they were raised on. Use a provider whose data handling the organization
+accepts for this material.
 
 The provider's key is on the server, in the daemon's environment file. A key made for this use, with
 a spending limit at the provider, bounds what its theft costs.
@@ -167,3 +189,6 @@ the shim of logins and the configuration of the three rules.
 [Failed systemd unit](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/unit-failure-triage.md)
 gives the [collector](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/unit-failure-triage.md#collector)
 of failures and a unit that fails on purpose.
+[Active response from attested alerts](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/active-response.md)
+gives Suricata's settings, the shim and its key, the check of Suricata's configuration, and the
+rule of block recommendations.

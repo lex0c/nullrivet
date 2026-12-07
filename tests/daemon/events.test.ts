@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { reducePiped, STDIN_MAX_BYTES } from '../../src/cli/stdin.ts';
 import type { DaemonRule } from '../../src/daemon/config.ts';
 import { batchInput, type Envelope, parseEnvelope, RuleBatcher } from '../../src/daemon/events.ts';
 
@@ -59,6 +60,94 @@ describe('parseEnvelope', () => {
   });
 });
 
+describe('parseEnvelope, attested', () => {
+  const claims = {
+    issuer: 'suricata-vm-prod-01',
+    sensor: 'run-1',
+    asset: 'vm-prod-01',
+    source: 'suricata',
+    severity: 'high' as const,
+    role: 'inbound-source',
+    address: '203.0.113.77',
+    rule: '2024897:3',
+    flow: '1234567890123456',
+    observedAt: '2026-12-07T13:00:00Z',
+  };
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const signature = Buffer.alloc(64, 7).toString('base64url');
+  const attested = (extra: Record<string, unknown> = {}): string =>
+    JSON.stringify({
+      source: 'suricata',
+      severity: 'high',
+      attestation: { v: 1, payload, keyId: 'k1', signature },
+      data: { alert: 'x' },
+      ...extra,
+    });
+  const producer = { producer: { uid: 990, sources: new Set(['suricata']) } };
+
+  test('reads the attestation of an authorized producer, and gives the session its claims only', () => {
+    const parsed = parseEnvelope(attested(), producer);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.attestation).toEqual({
+      keyId: 'k1',
+      claims: { ...claims, role: 'inbound-source', observedAt: Date.parse(claims.observedAt) },
+    });
+    expect(JSON.parse(parsed.value.line)).toEqual({
+      source: 'suricata',
+      severity: 'high',
+      attestation: {
+        role: 'inbound-source',
+        address: '203.0.113.77',
+        asset: 'vm-prod-01',
+        rule: '2024897:3',
+        observedAt: '2026-12-07T13:00:00.000Z',
+      },
+      data: { alert: 'x' },
+    });
+  });
+
+  test('reads an event of a producer without an attestation as any event', () => {
+    const parsed = parseEnvelope(attested({ attestation: undefined }), producer);
+    expect(parsed.ok && parsed.value).toEqual({
+      source: 'suricata',
+      severity: 'high',
+      line: '{"source":"suricata","severity":"high","data":{"alert":"x"}}',
+    });
+  });
+
+  test('refuses an attestation from an input every program of this user writes to', () => {
+    const parsed = parseEnvelope(attested());
+    expect(parsed.ok ? 'accepted' : parsed.error).toBe(
+      'attestation is taken on the attestation socket only',
+    );
+  });
+
+  test('refuses an event of a source its producer is not authorized for, attested or not', () => {
+    for (const line of [
+      attested({ source: 'wazuh' }),
+      JSON.stringify({ source: 'wazuh', data: 1 }),
+    ]) {
+      const parsed = parseEnvelope(line, producer);
+      expect(parsed.ok ? 'accepted' : parsed.error).toBe(
+        'the producer is not authorized for the source wazuh',
+      );
+    }
+  });
+
+  test('refuses an attestation that does not repeat its event, naming why', () => {
+    const cases: [string, string][] = [
+      [attested({ severity: 'low' }), 'attestation severity differs from the event severity'],
+      [attested({ severity: undefined }), 'an attested event must have a severity'],
+      [attested({ attestation: { v: 2, payload } }), 'attestation v must be 1'],
+    ];
+    for (const [line, why] of cases) {
+      const parsed = parseEnvelope(line, producer);
+      expect(parsed.ok ? 'accepted' : parsed.error).toBe(why);
+    }
+  });
+});
+
 // What the supervisor does with an event it takes: asks whether it repeats one, and remembers it.
 const admit = (batcher: RuleBatcher, envelope: Envelope, now: number): boolean => {
   if (batcher.isRepeat(envelope, now)) return false;
@@ -101,6 +190,27 @@ describe('RuleBatcher', () => {
     expect(admit(batcher, event({ severity: 'low' }), 30_000)).toBe(true);
     expect(admit(batcher, event({ key: 'k', severity: 'low' }), 81_000)).toBe(true);
     expect(admit(new RuleBatcher(rule()), event({ key: 'k' }), 0)).toBe(true);
+  });
+
+  test('holds an attested event back only by an attested one', () => {
+    // The batcher reads only whether an event carries an attestation, not its claims.
+    const withAttestation = (envelope: Envelope): Envelope => ({
+      ...envelope,
+      attestation: {} as NonNullable<Envelope['attestation']>,
+    });
+    const batcher = new RuleBatcher(rule({ dedupSeconds: 60 }));
+    // Any program of the daemon's user can write the event without one, of the producer's key.
+    expect(admit(batcher, event({ key: 'k', severity: 'high' }), 0)).toBe(true);
+    expect(admit(batcher, withAttestation(event({ key: 'k', severity: 'high' })), 1_000)).toBe(
+      true,
+    );
+    expect(admit(batcher, withAttestation(event({ key: 'k', severity: 'high' })), 2_000)).toBe(
+      false,
+    );
+    // An event without an attestation is held back by either.
+    const other = new RuleBatcher(rule({ dedupSeconds: 60 }));
+    expect(admit(other, withAttestation(event({ key: 'k', severity: 'high' })), 0)).toBe(true);
+    expect(admit(other, event({ key: 'k', severity: 'high' }), 1_000)).toBe(false);
   });
 
   test('forgets the keys of events that never ran, and of past ones when swept', () => {
@@ -159,6 +269,7 @@ describe('batchInput', () => {
     expect(small).toEqual({
       text: '{"source":"wazuh","data":1}\n{"source":"wazuh","data":2}',
       reduced: false,
+      attested: [],
     });
     const events = Array.from({ length: 2_000 }, (_, i) => event({ data: i }));
     const large = batchInput({
@@ -168,5 +279,105 @@ describe('batchInput', () => {
     expect(large.reduced).toBe(true);
     expect(Buffer.byteLength(large.text)).toBeLessThanOrEqual(4_096 + 256);
     expect(large.text.startsWith('{"source":"wazuh","data":0}')).toBe(true);
+  });
+
+  // An event of a producer, attested for the flow `flow`; every flow given has as many digits, so
+  // that the events' lines are as long.
+  const attestedEvent = (flow: string, data: unknown = flow): Envelope => {
+    const payload = Buffer.from(
+      JSON.stringify({
+        issuer: 'suricata-vm-prod-01',
+        sensor: 'run-1',
+        asset: 'vm-prod-01',
+        source: 'wazuh',
+        severity: 'high',
+        role: 'inbound-source',
+        address: '203.0.113.77',
+        rule: '2024897:3',
+        flow,
+        observedAt: '2026-12-07T13:00:00Z',
+      }),
+    ).toString('base64url');
+    const parsed = parseEnvelope(
+      JSON.stringify({
+        source: 'wazuh',
+        severity: 'high',
+        attestation: { v: 1, payload },
+        data,
+      }),
+      { producer: { uid: 990, sources: new Set(['wazuh']) } },
+    );
+    if (!parsed.ok) throw new Error(parsed.error);
+    return parsed.value;
+  };
+  const flows = (attested: { claims: { flow: string } }[]): string[] =>
+    attested.map((attestation) => attestation.claims.flow);
+
+  test('names the attestations of every attested event of a batch given whole', () => {
+    const input = batchInput({
+      rule: rule(),
+      events: [attestedEvent('1'), event({ data: 2 }), attestedEvent('3')],
+    });
+    expect(input.reduced).toBe(false);
+    expect(flows(input.attested)).toEqual(['1', '3']);
+  });
+
+  test('names only the attestations of the events whose lines the reduction kept', () => {
+    // 500 lines: the first and last 200 are kept, and the event in the middle is left out.
+    const events = Array.from({ length: 500 }, (_, index) =>
+      [0, 250, 499].includes(index)
+        ? attestedEvent(String(index).padStart(3, '0'))
+        : event({ data: index }),
+    );
+    const whole = Buffer.byteLength(events.map((one) => one.line).join('\n'));
+    const input = batchInput({
+      rule: rule({ batch: { events: 500, seconds: 60, bytes: whole - 1 } }),
+      events,
+    });
+    expect(input.reduced).toBe(true);
+    expect(input.text).toContain('lines elided');
+    expect(flows(input.attested)).toEqual(['000', '499']);
+  });
+
+  test('names no attestation of an event whose line the reduction cut by its bytes', () => {
+    const events = [attestedEvent('1'), attestedEvent('2'), attestedEvent('3')];
+    const length = Buffer.byteLength(events[0]?.line ?? '');
+    // Each half of the bytes kept holds one line whole and a few bytes of the middle one.
+    const input = batchInput({
+      rule: rule({ batch: { events: 3, seconds: 60, bytes: 2 * (length + 1) + 20 } }),
+      events,
+    });
+    expect(input.reduced).toBe(true);
+    expect(input.text).toContain('dropped ...]');
+    expect(input.text).not.toContain(events[1]?.line ?? '');
+    expect(flows(input.attested)).toEqual(['1', '3']);
+  });
+
+  test('names no attestation of an event whose line the task cuts when it reduces the text again', () => {
+    // The rule keeps the task's limit in bytes, and the marker the reduction adds takes the text
+    // over it. The first 200 lines are long and the last 200 short, so the bytes the task's own
+    // reduction drops, around the middle of the text, are in an attested line.
+    const head = Array.from({ length: 200 }, (_, index) =>
+      attestedEvent(String(index).padStart(3, '0'), `${index}`.padEnd(300, 'x')),
+    );
+    const middle = Array.from({ length: 100 }, (_, index) => event({ data: index }));
+    const tail = Array.from({ length: 199 }, (_, index) => event({ data: index }));
+    const joined = (events: Envelope[]): number =>
+      Buffer.byteLength(events.map((one) => one.line).join('\n'));
+    // The last event fills what the rule keeps, to its last byte.
+    const room = STDIN_MAX_BYTES - joined(head) - joined(tail) - 1;
+    const filler = event({ data: 'y'.repeat(room - Buffer.byteLength(event({ data: '' }).line)) });
+    expect(Buffer.byteLength(filler.line)).toBe(room);
+    const input = batchInput({
+      rule: rule({ batch: { events: 1_000, seconds: 60, bytes: STDIN_MAX_BYTES } }),
+      events: [...head, ...middle, ...tail, filler],
+    });
+    const read = reducePiped({ text: input.text }).split('\n');
+    const cut = head.filter((one) => !read.includes(one.line));
+    expect(cut.length).toBeGreaterThan(0);
+    expect(input.reduced).toBe(true);
+    expect(flows(input.attested)).toEqual(
+      head.filter((one) => !cut.includes(one)).map((one) => one.attestation?.claims.flow ?? ''),
+    );
   });
 });

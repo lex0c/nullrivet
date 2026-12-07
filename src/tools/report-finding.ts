@@ -40,6 +40,12 @@ const ACTION_MAX_CHARS = 1024;
 const NOT_ONE_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const NOT_TEXT = /[^\P{Cc}\t\n]|[\p{Cf}\p{Zl}\p{Zp}]/u;
 
+// The tools that record what a task found share what it recorded so far: a proposal names a
+// finding by its number. One per task.
+export interface TaskRecords {
+  findings: number;
+}
+
 // The field as given, trimmed, required not blank, within `max` characters and free of the
 // characters `refused` matches.
 const text = (
@@ -54,6 +60,10 @@ const text = (
   const value = refused === NOT_TEXT ? trimmed.replaceAll('\r\n', '\n') : trimmed;
   return checked(value, key, max, refused);
 };
+
+// One line of text, as a finding's title is.
+export const singleLine = (input: Record<string, unknown>, key: string, max: number): string =>
+  text(input, key, max, NOT_ONE_LINE);
 
 const checked = (value: string, key: string, max: number, refused: RegExp): string => {
   if (value.length > max) {
@@ -118,9 +128,8 @@ export const parseFinding = (input: Record<string, unknown>): Finding => {
   };
 };
 
-// One tool per task, which counts the findings it recorded.
-export const createReportFindingTool = (): Tool => {
-  let recorded = 0;
+// One tool per task, which counts the findings it recorded in `records`.
+export const createReportFindingTool = (records: TaskRecords = { findings: 0 }): Tool => {
   return {
     name: 'report_finding',
     description: [
@@ -181,7 +190,7 @@ export const createReportFindingTool = (): Tool => {
     // The finding is the agent's output: it is recorded in this process, never in a sandbox.
     runsOnHost: true,
     async execute(input): Promise<ToolResult> {
-      if (recorded >= MAX_FINDINGS) {
+      if (records.findings >= MAX_FINDINGS) {
         return toolError(
           'finding.limit',
           `this task has recorded its ${MAX_FINDINGS} findings`,
@@ -189,9 +198,9 @@ export const createReportFindingTool = (): Tool => {
         );
       }
       const finding = parseFinding(input);
-      recorded += 1;
+      records.findings += 1;
       return {
-        content: `Finding ${recorded} recorded.`,
+        content: `Finding ${records.findings} recorded.`,
         isError: false,
         meta: { finding },
       };

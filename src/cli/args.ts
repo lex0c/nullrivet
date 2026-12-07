@@ -3,6 +3,13 @@ import { MAX_TIME_LIMIT_MS } from '../agent/agent.ts';
 import { DAEMON_USAGE } from '../daemon/usage.ts';
 import { errorMessage } from '../errors.ts';
 import type { ProviderEffort } from '../providers/types.ts';
+import {
+  isResponseAction,
+  MAX_RESPONSE_SECONDS,
+  MIN_RESPONSE_SECONDS,
+  RESPONSE_ACTIONS,
+  type ResponseActionLimits,
+} from '../response/actions.ts';
 import { ADVISORY_ID } from '../sandbox/vm/advisories.ts';
 import {
   type ExecutionMode,
@@ -34,6 +41,8 @@ export interface CliConfig {
   apply: boolean;
   // The task runs without a user, with the mode and the profile of this preset.
   unattended: UnattendedPreset | undefined;
+  // With unattended monitor or defensive: the responses the task may propose, with their limits.
+  responseActions: ResponseActionLimits | undefined;
   // The MCP file, as given: the servers the session reaches and the tools it may call.
   mcp: string | undefined;
   // The MCP calls a session may make, every server's together; no limit when undefined.
@@ -82,6 +91,7 @@ const OPTIONS = {
   'vm-qemu-fixed': { type: 'string' },
   apply: { type: 'boolean' },
   unattended: { type: 'string' },
+  response: { type: 'string' },
   mcp: { type: 'string' },
   'list-mcp-tools': { type: 'boolean' },
   'max-mcp-calls': { type: 'string' },
@@ -188,6 +198,10 @@ Options:
                               preset: monitor (readonly, inspect), defensive (auto, inspect)
                               or offensive (auto, security, with an engagement that has a
                               window); findings are recorded with report_finding
+      --response <actions>    With --unattended monitor or defensive: offer propose_response
+                              for these actions, each with the longest duration a proposal
+                              may ask, in seconds, separated by commas, as
+                              firewall.block_ip=1800; the task only proposes
       --mcp <file>            Offer the tools of the MCP servers this file allows, each with
                               the definition it approves; in the inspect or workspace sandbox,
                               --unattended monitor and defensive included, only the read tools
@@ -294,6 +308,35 @@ const parseMode = (value: string | undefined, name: string): ExecutionMode | und
   return value;
 };
 
+// The actions of --response, each with its longest duration: firewall.block_ip=1800.
+const parseResponseActions = (value: string | undefined): ResponseActionLimits | undefined => {
+  refuseEmptyFlag(value, '--response');
+  if (value === undefined) return undefined;
+  const actions: ResponseActionLimits = {};
+  for (const item of value.split(',')) {
+    const [action, seconds, ...rest] = item.split('=');
+    if (!isResponseAction(action) || rest.length > 0) {
+      throw new UsageError(
+        `--response takes actions of ${RESPONSE_ACTIONS.join(', ')}, each as <action>=<seconds>, got '${item}'`,
+      );
+    }
+    if (actions[action] !== undefined) throw new UsageError(`--response repeats ${action}`);
+    const maxSeconds = Number(seconds);
+    if (
+      !/^\d+$/.test(seconds ?? '') ||
+      !Number.isSafeInteger(maxSeconds) ||
+      maxSeconds < MIN_RESPONSE_SECONDS ||
+      maxSeconds > MAX_RESPONSE_SECONDS
+    ) {
+      throw new UsageError(
+        `--response: the seconds of ${action} must be an integer from ${MIN_RESPONSE_SECONDS} to ${MAX_RESPONSE_SECONDS}, got '${seconds ?? ''}'`,
+      );
+    }
+    actions[action] = { maxSeconds };
+  }
+  return actions;
+};
+
 const parseUnattended = (value: string | undefined): UnattendedPreset | undefined => {
   if (value === undefined) return undefined;
   if (!isUnattendedPreset(value)) {
@@ -345,6 +388,16 @@ export const parseCli = (
   };
 
   const unattended = parseUnattended(str('unattended'));
+  const responseActions = parseResponseActions(str('response'));
+  // A proposal rests on a finding of material a sensor attested, which a monitor or defensive task
+  // is given; an offensive task acts on targets of its own, not on what attacks the host.
+  if (responseActions !== undefined && unattended !== 'monitor' && unattended !== 'defensive') {
+    throw new UsageError(
+      unattended === undefined
+        ? '--response needs --unattended monitor or defensive, whose tasks propose responses'
+        : `--response is refused with --unattended ${unattended}; it is taken with monitor or defensive`,
+    );
+  }
   const verifyEvidence = str('verify-evidence');
   // A run of a task: not one that only prints help, the version or the models, or checks an
   // evidence log. NULLRIVET_SANDBOX can name the profile for every run, and the engagement file
@@ -509,6 +562,7 @@ export const parseCli = (
     vmQemuFixed,
     apply,
     unattended,
+    responseActions,
     mcp,
     maxMcpCalls,
     mcpSha256,

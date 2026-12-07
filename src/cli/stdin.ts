@@ -1,6 +1,6 @@
 import type { Readable } from 'node:stream';
 import { BoundedCapture } from '../context/bounded-capture.ts';
-import type { WholeSize } from '../context/output-reduction.ts';
+import { headTailSummary, type WholeSize } from '../context/output-reduction.ts';
 
 // Piped input as read: the whole text, or only its start and end when it outgrew the capture. In
 // that case `whole` holds the size of the input, which the text no longer gives.
@@ -8,6 +8,18 @@ export interface PipedInput {
   text: string;
   whole?: WholeSize;
 }
+
+// Piped input can be arbitrarily large; it is reduced like tool output before entering the prompt.
+export const STDIN_MAX_BYTES = 128 * 1024;
+
+// The piped text as the task reads it: its start and end, when it is over STDIN_MAX_BYTES.
+export const reducePiped = (piped: PipedInput): string =>
+  headTailSummary(piped.text, {
+    maxBytes: STDIN_MAX_BYTES,
+    headLines: 400,
+    tailLines: 400,
+    whole: piped.whole,
+  }).text;
 
 // Reads a stream to its end in bounded memory. An abort stops waiting for an input that never
 // ends, such as a parent process that leaves stdin open, and resolves with what was read.

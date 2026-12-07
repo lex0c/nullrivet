@@ -13,6 +13,13 @@ import { isLoopback, plainProxyProblem } from '../http-proxy.ts';
 import { type McpSandbox, mcpSandboxProblem, mcpSecrets, readMcpConfig } from '../mcp/config.ts';
 import { isProviderFamily } from '../providers/resolve.ts';
 import type { ProviderEffort } from '../providers/types.ts';
+import {
+  isResponseAction,
+  MAX_RESPONSE_SECONDS,
+  MIN_RESPONSE_SECONDS,
+  RESPONSE_ACTIONS,
+  type ResponseAction,
+} from '../response/actions.ts';
 import { holdsPath, sandboxProject } from '../sandbox/bwrap.ts';
 import { readEngagement, repeatedKey } from '../sandbox/engagement.ts';
 import { sha256 } from '../sandbox/evidence.ts';
@@ -20,6 +27,7 @@ import { hostSecrets, type Secret } from '../sandbox/redaction.ts';
 import { isWithinDirectory } from '../tools/paths.ts';
 import { isUnattendedPreset, UNATTENDED_PRESETS, type UnattendedPreset } from '../tools/policy.ts';
 import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
+import { ATTESTED_NAME } from './attestation.ts';
 import { passedToSomeTask } from './task-env.ts';
 
 // The daemon's configuration, validated whole before anything starts. A field it does not know,
@@ -62,6 +70,19 @@ export interface DaemonRule {
   // must still have; `variables`, the credentials it names, which only this rule's tasks get; and
   // the calls a session may make.
   mcp?: { path: string; sha256: string; variables: string[]; maxCalls: number };
+  // The responses its tasks may propose, each with its limits. The mode is recommend: the daemon
+  // checks, records and notifies each proposal, and carries none out.
+  response?: { mode: 'recommend'; actions: Partial<Record<ResponseAction, RuleResponseAction>> };
+}
+
+export interface RuleResponseAction {
+  // The longest duration a proposal may ask.
+  maxSeconds: number;
+  // The least severity the event that attested the address must have, as its producer gave it: the
+  // floor of the batch is not enough, since a minor event of the same batch could name any address.
+  minSourceSeverity: FindingSeverity;
+  // How old the observation may be when the proposal is checked.
+  maxEventAgeSeconds: number;
 }
 
 // What the daemon can notify of. A failed notification is not among them: it goes to the records
@@ -78,6 +99,8 @@ export const NOTIFICATION_TYPES = [
   'input.closed',
   'daemon.started',
   'daemon.stopping',
+  'response.recommended',
+  'response.refused',
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
@@ -135,6 +158,21 @@ export interface DaemonRoute {
   channels: string[];
 }
 
+// A program allowed to write events on the attestation socket: the user it runs as, and the
+// sources it may write events of, attested or not.
+export interface AttestationProducer {
+  user: string;
+  uid: number;
+  sources: string[];
+}
+
+// Active response: the host the daemon's responses are about, and the socket on which the
+// producers authorized to attest what their sensors observed write their events.
+export interface DaemonResponse {
+  asset: string;
+  attestations: { socket: string; producers: AttestationProducer[] };
+}
+
 export interface DaemonConfig {
   // The file read, with symbolic links resolved.
   path: string;
@@ -156,6 +194,7 @@ export interface DaemonConfig {
   notifications?: { channels: DaemonChannel[]; routes: DaemonRoute[] };
   heartbeat?: DaemonHeartbeat;
   canaries?: DaemonCanary[];
+  response?: DaemonResponse;
 }
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -316,7 +355,7 @@ export const engagementChanged = async (rule: DaemonRule): Promise<string | null
 // later in an ancestor moves the directory up.
 export const exposureProblem = async (
   rule: DaemonRule,
-  config: Pick<DaemonConfig, 'path' | 'output' | 'socket' | 'rules' | 'budget'>,
+  config: Pick<DaemonConfig, 'path' | 'output' | 'socket' | 'rules' | 'budget' | 'response'>,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<string | null> => {
   const project = await sandboxProject(rule.cwd, env);
@@ -335,6 +374,10 @@ export const exposureProblem = async (
     ['the budget file', config.budget.file],
     // A task that could reach the socket could give the daemon events.
     ["the socket's directory", config.socket === undefined ? undefined : dirname(config.socket)],
+    [
+      "the attestation socket's directory",
+      config.response === undefined ? undefined : dirname(config.response.attestations.socket),
+    ],
     ...config.rules.map((other): [string, string | undefined] => [
       `the evidence directory of the rule ${other.id}`,
       other.engagement?.evidence,
@@ -395,6 +438,7 @@ const ruleOf = async (
     'maxSeverity',
     'agentsMd',
     'mcp',
+    'response',
   ]);
   const preset =
     typeof rule.preset === 'string' && isUnattendedPreset(rule.preset)
@@ -530,7 +574,60 @@ const ruleOf = async (
               : fail(`${at}.agentsMd`, 'must be true or false'),
         }),
     ...(mcp === undefined ? {} : { mcp }),
+    ...(rule.response === undefined
+      ? {}
+      : { response: ruleResponse(rule.response, `${at}.response`, preset, source) }),
   };
+};
+
+// The responses a rule's tasks may propose. Only a rule of events may: a proposal rests on an
+// address an event attested, which a periodic rule's tasks are never given.
+const ruleResponse = (
+  value: unknown,
+  at: string,
+  preset: UnattendedPreset,
+  source: string | undefined,
+): NonNullable<DaemonRule['response']> => {
+  if (preset === 'offensive') {
+    fail(at, 'is given only with the monitor or defensive preset, whose tasks watch this host');
+  }
+  if (source === undefined) {
+    fail(at, 'is given only with a source, whose attested events a proposal rests on');
+  }
+  const response = object(value, at, ['mode', 'actions']);
+  // The approval and automatic modes need the response broker, which carries a response out.
+  if (response.mode !== 'recommend') fail(`${at}.mode`, 'must be "recommend"');
+  const given = object(response.actions ?? fail(`${at}.actions`, 'is required'), `${at}.actions`, [
+    ...RESPONSE_ACTIONS,
+  ]);
+  const actions: Partial<Record<ResponseAction, RuleResponseAction>> = {};
+  for (const [action, limits] of Object.entries(given)) {
+    if (!isResponseAction(action)) continue;
+    const where = `${at}.actions.${action}`;
+    const fields = object(limits, where, ['maxSeconds', 'minSourceSeverity', 'maxEventAgeSeconds']);
+    actions[action] = {
+      maxSeconds: integer(
+        fields.maxSeconds,
+        `${where}.maxSeconds`,
+        MIN_RESPONSE_SECONDS,
+        MAX_RESPONSE_SECONDS,
+      ),
+      minSourceSeverity: severity(
+        fields.minSourceSeverity ?? fail(`${where}.minSourceSeverity`, 'is required'),
+        `${where}.minSourceSeverity`,
+      ),
+      maxEventAgeSeconds: integer(
+        fields.maxEventAgeSeconds,
+        `${where}.maxEventAgeSeconds`,
+        1,
+        86_400,
+      ),
+    };
+  }
+  if (Object.keys(actions).length === 0) {
+    fail(`${at}.actions`, `must name one or more of ${RESPONSE_ACTIONS.join(', ')}`);
+  }
+  return { mode: 'recommend', actions };
 };
 
 // The MCP file of a rule, read as its tasks will read it, with the checks of the daemon's own files
@@ -1072,6 +1169,143 @@ export const socketDirectoryProblem = (directory: string): string | null => {
         : null;
 };
 
+// Why the directory of the attestation socket cannot hold it, or null. The producers are other
+// users, so it cannot be a directory only this user enters, and the daemon does not make it: root
+// makes it, as systemd-tmpfiles does, of this user and the producers' group, with the set-group-id
+// bit, so that the socket takes that group. The group enters it and others do not; neither may
+// write to it, which would let them put a socket of their own at its path.
+export const attestationDirectoryProblem = (directory: string): string | null => {
+  let info: ReturnType<typeof lstatSync>;
+  try {
+    info = lstatSync(directory);
+  } catch {
+    return `the attestation socket's directory ${directory} does not exist; make it with mode 2750, of this user and the producers' group`;
+  }
+  const refused = !info.isDirectory()
+    ? 'is not a directory'
+    : info.uid !== process.getuid?.()
+      ? 'belongs to another user'
+      : (info.mode & 0o2000) === 0
+        ? 'does not have the set-group-id bit; give it mode 2750'
+        : (info.mode & 0o027) !== 0 || (info.mode & 0o010) === 0
+          ? 'must be entered by its group alone, written by neither its group nor others; give it mode 2750'
+          : null;
+  return refused === null ? null : `the attestation socket's directory ${directory} ${refused}`;
+};
+
+// A name as useradd takes it, which cannot be read as an option of the program that resolves it.
+const USER_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$/;
+const MAX_PRODUCERS = 16;
+const MAX_PRODUCER_SOURCES = 64;
+
+// The uid of `name` as the system's name service gives it, local users and those of a directory
+// alike, or null when it names no user.
+const uidOf = (name: string): number | null => {
+  const result = Bun.spawnSync(['getent', 'passwd', name], { stdout: 'pipe', stderr: 'ignore' });
+  if (result.exitCode !== 0) return null;
+  const fields = result.stdout.toString().split('\n')[0]?.split(':') ?? [];
+  const uid = Number(fields[2]);
+  return fields[0] === name && Number.isSafeInteger(uid) && uid >= 0 ? uid : null;
+};
+
+// The uid the kernel gives a process of another user namespace whose own uid it cannot map, which
+// SO_PEERCRED reports for it.
+const overflowUid = (): number => {
+  try {
+    return Number.parseInt(readFileSync('/proc/sys/kernel/overflowuid', 'utf8'), 10);
+  } catch {
+    return 65_534;
+  }
+};
+
+const producerOf = (value: unknown, at: string): AttestationProducer => {
+  const producer = object(value, at, ['user', 'sources']);
+  const user = matching(producer.user, `${at}.user`, USER_NAME, 'a user name');
+  let uid: number | null;
+  try {
+    uid = uidOf(user);
+  } catch (error) {
+    return fail(`${at}.user`, `cannot be resolved: ${errorMessage(error)}`);
+  }
+  if (uid === null) fail(`${at}.user`, `names no user: ${user}`);
+  // A producer reads what an attacker may have written, as every shim does.
+  if (uid === 0) fail(`${at}.user`, 'is root; run the producer as a user without privileges');
+  if (uid === process.getuid?.()) {
+    fail(
+      `${at}.user`,
+      "is the daemon's own user, which every other program of that user, the other shims among them, could attest as; run the producer as a user of its own",
+    );
+  }
+  if (uid === overflowUid()) {
+    fail(
+      `${at}.user`,
+      'is the overflow user, which the kernel gives the processes of other user namespaces',
+    );
+  }
+  if (
+    !Array.isArray(producer.sources) ||
+    producer.sources.length === 0 ||
+    producer.sources.length > MAX_PRODUCER_SOURCES
+  ) {
+    fail(`${at}.sources`, `must list 1 to ${MAX_PRODUCER_SOURCES} sources`);
+  }
+  const sources = (producer.sources as unknown[]).map((source, index) => {
+    const name = matching(
+      source,
+      `${at}.sources[${index}]`,
+      SOURCE,
+      '1 to 64 lower-case letters, digits, dots, underscores or hyphens',
+    );
+    if (name.startsWith(CANARY_PREFIX)) {
+      fail(`${at}.sources[${index}]`, `is a canary's source, which ${CANARY_PREFIX} begins`);
+    }
+    return name;
+  });
+  const repeated = sources.find((source, index) => sources.indexOf(source) !== index);
+  if (repeated !== undefined) fail(`${at}.sources`, `repeats ${repeated}`);
+  return { user, uid: uid as number, sources };
+};
+
+const responseOf = (value: unknown, base: string): DaemonResponse => {
+  const response = object(value, 'response', ['asset', 'attestations']);
+  const asset = matching(
+    response.asset ?? fail('response.asset', 'is required'),
+    'response.asset',
+    ATTESTED_NAME,
+    '1 to 128 lower-case letters, digits, dots, underscores or hyphens, beginning with a letter or a digit',
+  );
+  const attestations = object(
+    response.attestations ?? fail('response.attestations', 'is required'),
+    'response.attestations',
+    ['socket', 'producers'],
+  );
+  const socket = pathIn(
+    base,
+    attestations.socket ?? fail('response.attestations.socket', 'is required'),
+    'response.attestations.socket',
+  );
+  if (
+    !Array.isArray(attestations.producers) ||
+    attestations.producers.length === 0 ||
+    attestations.producers.length > MAX_PRODUCERS
+  ) {
+    fail('response.attestations.producers', `must list 1 to ${MAX_PRODUCERS} producers`);
+  }
+  const producers = (attestations.producers as unknown[]).map((producer, index) =>
+    producerOf(producer, `response.attestations.producers[${index}]`),
+  );
+  const twice = producers.findIndex((producer, index) =>
+    producers.slice(0, index).some((other) => other.uid === producer.uid),
+  );
+  if (twice !== -1) {
+    fail(
+      `response.attestations.producers[${twice}].user`,
+      'names a user another producer names: list its sources once',
+    );
+  }
+  return { asset, attestations: { socket, producers } };
+};
+
 export const loadConfig = async (
   path: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -1106,6 +1340,7 @@ export const loadConfig = async (
       'notifications',
       'heartbeat',
       'canaries',
+      'response',
     ]);
     const budget = object(root.budget ?? fail('budget', 'is required'), 'budget', [
       'sessionsPerHour',
@@ -1159,8 +1394,25 @@ export const loadConfig = async (
       ...(root.canaries === undefined
         ? {}
         : { canaries: canariesOf(root.canaries, env, taskVariables) }),
+      ...(root.response === undefined ? {} : { response: responseOf(root.response, base) }),
     };
     distinctChecks(config);
+    for (const [index, rule] of rules.entries()) {
+      if (rule.response === undefined) continue;
+      const producers = config.response?.attestations.producers;
+      if (producers === undefined) {
+        fail(
+          `rules[${index}].response`,
+          'needs response.attestations, the producers whose attested events a proposal rests on',
+        );
+      }
+      if (!producers?.some((producer) => producer.sources.includes(rule.source as string))) {
+        fail(
+          `rules[${index}].response`,
+          `needs a producer of the source ${rule.source} in response.attestations.producers, since a proposal rests on an attested event`,
+        );
+      }
+    }
     // A rule whose sessions the hourly budget could never hold would wait without end.
     for (const [index, rule] of rules.entries()) {
       if (rule.maxTokens > config.budget.tokensPerHour) {
@@ -1192,6 +1444,11 @@ export const loadConfig = async (
         ['the records file', config.output],
         ['the socket', config.socket],
         ["the socket's lock", config.socket === undefined ? undefined : `${config.socket}.lock`],
+        ['the attestation socket', config.response?.attestations.socket],
+        [
+          "the attestation socket's lock",
+          config.response === undefined ? undefined : `${config.response.attestations.socket}.lock`,
+        ],
         ...rules.map((rule, index): [string, string | undefined] => [
           `the engagement file of rules[${index}]`,
           rule.engagement?.path,
@@ -1229,6 +1486,22 @@ export const loadConfig = async (
       await outsideSystem(dirname(config.socket), 'socket');
       const problem = socketDirectoryProblem(dirname(config.socket));
       if (problem !== null) fail('socket', problem);
+    }
+    if (config.response !== undefined) {
+      const { socket } = config.response.attestations;
+      const at = 'response.attestations.socket';
+      if (
+        Buffer.byteLength(socket) > MAX_SOCKET_PATH_BYTES ||
+        Buffer.byteLength(dirname(socket)) > MAX_SOCKET_DIRECTORY_BYTES
+      ) {
+        fail(
+          at,
+          `must be at most ${MAX_SOCKET_PATH_BYTES} bytes, in a directory of at most ${MAX_SOCKET_DIRECTORY_BYTES}, as a Unix socket's path is`,
+        );
+      }
+      await outsideSystem(dirname(socket), at);
+      const problem = attestationDirectoryProblem(dirname(socket));
+      if (problem !== null) fail(at, problem);
     }
     for (const [index, rule] of rules.entries()) {
       const evidence = rule.engagement?.evidence;

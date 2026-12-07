@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -18,6 +19,7 @@ import { join } from 'node:path';
 import type { McpToolDefinition } from '../../src/mcp/client.ts';
 import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
 import { remoteMcpFile, startRemoteMcp } from '../helpers/mcp-http.ts';
+import { producerUser } from '../helpers/producer-user.ts';
 import {
   cgroupTestsRun,
   networkTestsRun,
@@ -798,6 +800,69 @@ describe.if(process.platform === 'linux')('--daemon inputs', () => {
     expect(code).toBe(1);
     expect(stderr).toContain('is not a socket; the daemon removes only a socket it left');
     expect(readFileSync(join(base, 'run', 'daemon.sock'), 'utf8')).toBe('not a socket');
+  }, 30_000);
+});
+
+describe.if(producerUser !== undefined)('--daemon attestation socket', () => {
+  // The configuration of a daemon whose attestation socket takes the events of `producerUser`, in
+  // the directory root would make for it.
+  const attesting = () => {
+    const daemon = setUp(
+      { source: 'suricata' },
+      {
+        response: {
+          asset: 'vm-prod-01',
+          attestations: {
+            socket: './attest/attest.sock',
+            producers: [{ user: producerUser?.name, sources: ['suricata'] }],
+          },
+        },
+      },
+    );
+    mkdirSync(join(daemon.base, 'attest'));
+    chmodSync(join(daemon.base, 'attest'), 0o2750);
+    return { ...daemon, socket: join(daemon.base, 'attest', 'attest.sock') };
+  };
+
+  test("--check reads its peers' credentials before it says the configuration is valid", async () => {
+    const { base, config, home } = attesting();
+    const { code, stdout } = await startDaemon([config, '--check'], home, '').finished;
+    expect(code).toBe(0);
+    expect(stdout).toContain('is valid');
+    // Nor did the check leave its probe socket behind.
+    expect(readdirSync(join(base, 'attest'))).toEqual([]);
+  }, 30_000);
+
+  test('listens for its producers alone, and closes the connection of any other user, unread', async () => {
+    const { base, config, home, socket } = attesting();
+    const { child, finished } = startDaemon([config], home, null);
+    await waitFor(
+      () =>
+        existsSync(join(base, 'records.jsonl')) &&
+        readFileSync(join(base, 'records.jsonl'), 'utf8').includes('daemon.started'),
+    );
+    expect(statSync(socket).mode & 0o777).toBe(0o660);
+    expect(statSync(socket).gid).toBe(statSync(join(base, 'attest')).gid);
+    // This user is the daemon's own, which no producer may be.
+    await new Promise<void>((resolve) => {
+      const client = createConnection(socket, () =>
+        client.write(`${JSON.stringify({ source: 'suricata', severity: 'high', data: 1 })}\n`),
+      );
+      client.on('error', () => resolve());
+      client.on('close', () => resolve());
+    });
+    child.kill('SIGTERM');
+    const { code, records } = await finished;
+    expect(code).toBe(0);
+    expect(records.find((record) => record.type === 'daemon.started')).toMatchObject({
+      inputs: ['attestations'],
+    });
+    expect(records.find((record) => record.type === 'stats')).toMatchObject({
+      events: { received: 0 },
+      inputs: { attestations: { connections: 0, unauthorized: 1 } },
+      responses: { recommended: 0, consumed: 0 },
+    });
+    expect(existsSync(socket)).toBe(false);
   }, 30_000);
 });
 

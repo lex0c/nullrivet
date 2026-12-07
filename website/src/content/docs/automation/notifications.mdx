@@ -57,6 +57,8 @@ credential never reaches a task.
 | `input.closed` | The input ended. | `low` |
 | `scope.expired`, `daemon.started` | The records of those types. | `info` |
 | `daemon.stopping` | The record of that type. | `info`, or `high` when the daemon stops because its records, its socket or its own code failed |
+| `response.recommended` | The daemon recommends a [response](/automation/daemon/#response-proposals) a task proposed, such as blocking an address, for you to decide on. | `high` |
+| `response.refused` | The daemon refused a task's proposal, which its input may have led it to. | `medium` |
 
 A notification goes to every channel of every route that lists its type and whose `minSeverity` it
 reaches, once to each channel. Without a route, nothing is sent.
@@ -82,7 +84,9 @@ Every field of a notification is a fact of the runtime except one: the title of 
 the model wrote after reading the events. It is made plain before it is sent: the daemon's secrets
 removed, control characters removed, links disabled (`hxxps://`, dots between letters written
 `[.]`), mentions broken, at most 200 characters. The summary, the evidence and the report stay in
-the records.
+the records. A response's notification holds no text of the model: the action and the address, with
+its dots written `[.]`, and the duration and the observation's issuer and time for a recommendation,
+or why the proposal was refused; the model's reason stays in the record.
 
 <Aside type="caution" title="A title can carry what the model read">
   A title can still hold something the model read in the project, such as a credential no redaction
@@ -95,7 +99,7 @@ the records.
 
 - **Repeats.** A channel does not get a repeat of a notification it delivered in the last 10
   minutes, unless the repeat routes higher. A finding repeats one of the same rule, category and
-  title, from events of the same keys.
+  title, from events of the same keys; a response, one of the same rule, action and address.
 - **Rate.** A channel sends `perMinute` notifications a minute, 10 by default, with a fifth of them
   kept for `critical` ones. What a minute held back is summarized in one message at its end.
 - **Queue.** Each channel sends from a queue of its own, so a channel that does not answer holds back

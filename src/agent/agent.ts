@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { contextBudget } from '../context/budget.ts';
 import type { InstructionFile, InstructionsLoader } from '../instructions/agents-loader.ts';
 import type { Provider, ProviderEffort } from '../providers/types.ts';
+import type { ResponseActionLimits } from '../response/actions.ts';
 import {
   type BackgroundJobs,
   createJobTools,
@@ -13,6 +14,7 @@ import {
 } from '../tools/jobs.ts';
 import type { ExecutionMode, SandboxScope, UnattendedPreset } from '../tools/policy.ts';
 import { MAX_TIMER_DELAY_MS } from '../tools/process.ts';
+import { createProposeResponseTool } from '../tools/propose-response.ts';
 import { createReportFindingTool } from '../tools/report-finding.ts';
 import type { Tool } from '../tools/types.ts';
 import { type CompactionOutcome, compactConversation } from './compactor.ts';
@@ -89,6 +91,8 @@ export interface AgentOptions {
   // asks for the report, since nobody can ask for it after; a task that reaches it ends at that
   // limit, so the caller tells a task cut short from a finished one.
   unattended?: UnattendedPreset;
+  // With unattended: the responses the task may propose with propose_response, and their limits.
+  responseActions?: ResponseActionLimits;
   // The MCP servers whose tools are among `tools`, which the system prompts name.
   mcp?: readonly McpServerFacts[];
   stallMs?: number;
@@ -282,8 +286,21 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
       jobTools.push(...createJobTools(registry, options.backgroundJobs));
     }
   }
+  // The tools that record a task's output, made again for each task: what they recorded is the
+  // task's own, and a proposal names a finding of its task.
+  const { responseActions } = options;
+  const recordingTools = (): Tool[] => {
+    if (options.unattended === undefined) return [];
+    const records = { findings: 0 };
+    return [
+      createReportFindingTool(records),
+      ...(responseActions === undefined
+        ? []
+        : [createProposeResponseTool(responseActions, records)]),
+    ];
+  };
   // Last, after the tools every session offers, so the request prefix of the others stays the same.
-  const findings = options.unattended === undefined ? [] : [createReportFindingTool()];
+  const findings = recordingTools();
   const tools = new Map(
     [...options.tools, ...delegate, ...jobTools, ...findings].map((tool) => [tool.name, tool]),
   );
@@ -309,6 +326,9 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
       ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
       ...(options.engagement === undefined ? {} : { engagement: options.engagement.scope() }),
       ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
+      ...(options.unattended === undefined || responseActions === undefined
+        ? {}
+        : { response: true }),
       ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
     });
   // Rendered when the instructions are loaded, not for every request.
@@ -326,12 +346,9 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
         ? undefined
         : setTimeout(() => deadline.abort(new TimeLimitReached(timeLimitMs ?? 0)), timeLimitMs);
     const signal = deadline === null ? external : AbortSignal.any([external, deadline.signal]);
-    // Each task records its own findings, up to the tool's limit. The new tool's definition is the
-    // same, and so is the request prefix.
-    if (options.unattended !== undefined) {
-      const tool = createReportFindingTool();
-      tools.set(tool.name, tool);
-    }
+    // Each task records its own findings and proposals, up to the tools' limits. The new tools'
+    // definitions are the same, and so is the request prefix.
+    for (const tool of recordingTools()) tools.set(tool.name, tool);
     try {
       const limits: LoopLimits = {
         maxSteps,
@@ -343,7 +360,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           : {
               finalStepNote: UNATTENDED_FINAL_STEP_NOTE,
               lastStepEndsAtLimit: true,
-              lastStepTools: ['report_finding'],
+              lastStepTools: findings.map((tool) => tool.name),
               ...(timeLimitMs === undefined
                 ? {}
                 : { finalStepAt: Date.now() + timeLimitMs * FINAL_STEP_TIME_SHARE }),

@@ -80,6 +80,7 @@ src/
     process.ts             process groups, timeouts, bounded capture
     jobs.ts                background jobs: registry, events, and their three tools
     report-finding.ts      report_finding: the findings of an unattended task
+    propose-response.ts    propose_response: the containments an unattended task proposes
     output-files.ts        complete output of reduced results, saved in parts to temporary files
     args.ts, paths.ts, env.ts
   sandbox/
@@ -109,7 +110,7 @@ src/
     task-env.ts            the variables a task's environment is given
     supervisor.ts          routing, the queue, the budget, engagement windows and stopping
     output.ts              the records, on stdout and in a file
-    socket.ts              the Unix socket events are read on, its directory and its lock
+    socket.ts              the Unix sockets events are read on, their directories and locks
     notifications.ts       the notifications a record makes, and their plain text
     channels.ts            one attempt to send to a webhook, an ntfy topic or a Telegram chat,
                            and the POST and signature the heartbeat shares
@@ -117,6 +118,11 @@ src/
     heartbeat.ts           the beats to a check outside the host, withheld while the pipeline
                            is broken, and the signal a beat and a canary share
     canary.ts              the canaries passed on to their checks: their time, limit and posts
+    attestation.ts         what a producer attested of an event: its claims and their form
+    response.ts            the response stage: a proposal checked against the attestations
+  response/
+    actions.ts             the actions a task may propose, and their bounds
+    address.ts             the one form an address is compared in
   mcp/
     config.ts              the MCP file: validation, credentials read from the environment
     client.ts              JSON-RPC messages, the transport contract, handshake, listing, calls
@@ -194,11 +200,11 @@ let it start. Before each request:
   models that reason need part of the answer's room before they answer. An answer cut at the room
   the token limit gave it ends the turn at the token limit. The tool results of the step are not
   known yet; the next request's check counts them.
-- When that room falls below the floor, it becomes the last step, as at the step limit: it gets the final step note and, in an
-  unattended task, only `report_finding`, whose prompt, with fewer tools, is the one measured. Its
-  answer takes what remains, up to the output limit,
-  since a model that reasons spends part of it before the report; an answer cut there ends the
-  turn at the token limit, not at the output limit.
+- When that room falls below the floor, it becomes the last step, as at the step limit: it gets
+  the final step note and, in an unattended task, only `report_finding`, with `propose_response`
+  when it is offered; the prompt of that step, with fewer tools, is the one measured. Its answer
+  takes what remains, up to the output limit, since a model that reasons spends part of it before
+  the report; an answer cut there ends the turn at the token limit, not at the output limit.
 - When not even that fits, no request is made: the turn ends with `budget` and the limit `tokens`.
 
 The answer of a last step set by another limit is also held to what remains. A summary request is
@@ -370,9 +376,9 @@ Every tool call, a subagent's included, is authorized by the tool broker and onl
 a tool backend, which runs it and decides nothing about what is allowed. Without a sandbox
 profile, the backend runs the tool in the nullrivet process; with one, the backends in
 [SANDBOX.md](SANDBOX.md) run it in an isolated worker. A tool that declares it runs on the host
-runs in the nullrivet process whatever the backend: `delegate`, `report_finding`, and the tools of
-MCP servers, which call their server through a client this process holds
-([MCP.md](MCP.md)). The tools of a session are fixed when it starts, so the map the broker checks
+runs in the nullrivet process whatever the backend: `delegate`, `report_finding`,
+`propose_response`, and the tools of MCP servers, which call their server through a client this
+process holds ([MCP.md](MCP.md)). The tools of a session are fixed when it starts, so the map the broker checks
 is the allowlist: the model cannot add one, and a call to a name outside it is `tool.unknown`.
 
 The broker never lets a tool or backend failure escape: unknown tools, invalid arguments and

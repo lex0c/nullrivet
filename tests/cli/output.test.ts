@@ -168,6 +168,35 @@ describe('findings in one-shot output', () => {
       '    evidence: batch:3\n',
     ]);
   });
+
+  test('the plain output shows each recorded proposal, its reason cleaned for the terminal', () => {
+    const stderr: string[] = [];
+    const sink = createPlainSink({
+      stdout: () => {},
+      stderr: (text) => stderr.push(text),
+      color: false,
+    });
+    sink.event({
+      type: 'tool:end',
+      id: 'p1',
+      name: 'propose_response',
+      content: 'Proposal 1 recorded.',
+      isError: false,
+      meta: {
+        proposal: {
+          action: 'firewall.block_ip',
+          finding: 2,
+          address: '203.0.113.77',
+          seconds: 1800,
+          reason: 'SQL injection still under way\u001b[31m',
+        },
+      },
+    });
+    expect(stderr).toEqual([
+      '  proposal: firewall.block_ip of 203.0.113.77 for 1800 seconds, on finding 2\n',
+      '    SQL injection still under way\n',
+    ]);
+  });
 });
 
 describe('structured facts in one-shot output', () => {

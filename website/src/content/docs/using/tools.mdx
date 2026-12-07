@@ -22,9 +22,11 @@ the execution mode decides which effects are offered.
 | `bash_jobs` | exec | List background jobs, show one, or wait for it to end or become ready. |
 | `bash_kill` | exec | Stop a background job and its process group. |
 
-Building, testing and git operations that change state go through `bash`. Two tools are offered
-only in one setting: `delegate` in the interactive session, and `report_finding`, which records a
-finding, in [tasks without a user](/using/one-shot-tasks/#tasks-without-a-user).
+Building, testing and git operations that change state go through `bash`. Some tools are offered
+only in one setting: `delegate` in the interactive session; `report_finding`, which records a
+finding, in [tasks without a user](/using/one-shot-tasks/#tasks-without-a-user); and
+`propose_response`, which proposes a containment such as blocking an address, in such a task given
+[`--response`](/automation/unattended-tasks/#response-proposals). It carries nothing out.
 
 ## Execution modes
 

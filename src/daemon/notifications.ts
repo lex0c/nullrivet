@@ -4,6 +4,7 @@ import { redactText, type Secret } from '../sandbox/redaction.ts';
 import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
 import type { DaemonConfig, NotificationType } from './config.ts';
 import { type Batch, severityRank } from './events.ts';
+import type { ResponseRecord, ResponseRefusal } from './response.ts';
 import { type SessionRecord, sessionFailed } from './session.ts';
 import type { OutputRecord } from './supervisor.ts';
 
@@ -55,6 +56,54 @@ const SEVERITY: Record<Exclude<NotificationType, 'finding'>, FindingSeverity> = 
   'input.closed': 'low',
   'daemon.started': 'info',
   'daemon.stopping': 'info',
+  // A recommended response waits for a person to carry it out.
+  'response.recommended': 'high',
+  // A task proposed what the attestations or the rule do not support: its input may have led it.
+  'response.refused': 'medium',
+};
+
+const REFUSALS: Record<ResponseRefusal, string> = {
+  'not-attested': 'no event the task was given attests the address',
+  role: 'no attestation gives the address the role the action needs',
+  asset: 'the address was observed on another host',
+  severity: "the event that attests the address is below the rule's least severity",
+  stale: 'the observation is older than the rule takes',
+  ahead: "the observation is dated ahead of the daemon's clock",
+  consumed: 'the observation supported another response already',
+};
+
+// The notification of a response record, of the runtime's facts alone: the rationale is the
+// model's, and stays in the record. The address is written as alerts write one an attacker may
+// have used, its dots bracketed, so that no chat makes a link of it.
+const responseNotification = (
+  record: ResponseRecord,
+  config: Pick<DaemonConfig, 'rules'>,
+  secrets: readonly Secret[],
+  at: string,
+): Derived => {
+  const type = record.decision === 'recommended' ? 'response.recommended' : 'response.refused';
+  const rule = config.rules.find((candidate) => candidate.id === record.rule);
+  const address = record.address.replaceAll('.', '[.]');
+  const title =
+    record.refusal === undefined
+      ? `the rule ${record.rule} recommends ${record.action} of ${address} for ${record.seconds} seconds, observed by ${record.evidence?.issuer} at ${record.evidence?.observedAt}`
+      : `the rule ${record.rule} refused a proposal of ${record.action} of ${address}: ${REFUSALS[record.refusal]}`;
+  return {
+    notification: {
+      id: notificationId(),
+      type,
+      severity: SEVERITY[type],
+      routeSeverity: SEVERITY[type],
+      rule: record.rule,
+      ...(rule === undefined ? {} : { preset: rule.preset }),
+      ...(rule?.source === undefined ? {} : { source: rule.source }),
+      session: record.session,
+      title: plainText(title, secrets),
+      at,
+    },
+    // Repeats are proposals of the same action on the same address, whichever session made them.
+    fingerprint: digest([type, record.rule, record.action, record.address]),
+  };
 };
 
 // The codes of a task's errors and notices that say its sandbox failed: it did not start, it was
@@ -195,6 +244,9 @@ export const notificationsOf = (
   now: number,
 ): Derived[] => {
   const at = new Date(now).toISOString();
+  if (record.type === 'response') {
+    return [responseNotification(record as ResponseRecord, config, secrets, at)];
+  }
   if (record.type !== 'session') {
     const title = operationalTitle(record);
     if (title === null) return [];

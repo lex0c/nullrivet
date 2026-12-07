@@ -1,7 +1,9 @@
 # Tools
 
 nullrivet exposes eleven tools to the model. Each declares an effect, which decides whether it is
-available in `readonly` mode. `delegate` is offered only in the interactive session. With `--mcp`,
+available in `readonly` mode. `delegate` is offered only in the interactive session. An unattended
+task is also offered [`report_finding`](#report_finding), and with `--response`
+[`propose_response`](#propose_response). With `--mcp`,
 the tools of MCP servers are added, with the effect the MCP file gives each; in a sandbox, only
 those it gives `read` ([MCP.md](MCP.md)).
 
@@ -376,8 +378,9 @@ tool, so the request prefix of other sessions stays the same.
   model can repeat it.
 - **Limit.** 20 findings per task, counted anew for each task of an agent; past that, the call is
   refused with `finding.limit`.
-- **The last step.** An unattended task's last step offers `report_finding` alone, and the
-  broker refuses a call to any other tool with `step.last`, recording the refusal in the evidence
+- **The last step.** An unattended task's last step offers `report_finding` alone, and
+  `propose_response` with `--response`, and the broker refuses a call to any other tool with
+  `step.last`, recording the refusal in the evidence
   log like any other. Its note asks for the findings not recorded yet, in the same response as the
   report, since no step follows.
 - **References.** The references are the model's: nothing checks them, and an empty list means it
@@ -388,6 +391,48 @@ tool, so the request prefix of other sessions stays the same.
   which runs in `readonly`, has it too. The tool knows no channel, recipient or credential: what
   becomes of a finding is decided by the program that reads the output. With an evidence log, the
   call is recorded like any other.
+
+## propose_response
+
+Proposes a containment of an attack that a finding of the task confirmed, such as blocking the
+address it comes from. It is offered only to an unattended task of `monitor` or `defensive` started
+with `--response`, which names the actions offered and the longest duration of each, after
+`report_finding`. The task carries nothing out: the proposal is its output, as a finding is, and
+the program that started the task decides what becomes of it. The daemon checks it against what a
+sensor attested; see [Responses](DAEMON.md#responses).
+
+| Parameter | Description |
+|---|---|
+| `action` | One of the actions `--response` offers. `firewall.block_ip`: block the traffic of an address to the host. |
+| `finding` | The number of the finding the proposal rests on, as `report_finding`'s result gave it. |
+| `address` | One IPv4 or IPv6 address, as an event's attestation in the input gives it. |
+| `seconds` | How long the containment lasts: from 60 to the longest `--response` gives the action. |
+| `reason` | One line, 1 to 200 characters: why the containment is needed. |
+
+- **The address.** One address, without a prefix or a zone. It is kept in one form, so that two
+  writings of an address compare equal: IPv6 with each of its eight groups, without leading zeros,
+  in lower case, as `2001:db8:0:0:0:0:0:1`; IPv4 as written, leading zeros refused; an IPv4
+  address written as IPv6, IPv4-mapped, IPv4-translated or IPv4-compatible, refused, since no rule
+  of IPv6 would match its traffic. An address that names no single remote host is refused: the
+  unspecified, loopback and multicast ranges, and the IPv4 broadcast address. The NAT64 prefix
+  `64:ff9b::/96` is taken: a host behind a stateless translator sees its IPv4 clients there. The
+  tool does not check where the address came from; its description and the system prompt tell the
+  model to propose only an address an event's attestation gives, and the daemon refuses any other.
+- **The finding first.** A proposal names a finding the task already recorded: one for a finding
+  number the task has not reached is refused with `proposal.finding`, and records nothing.
+- **Result.** `Proposal <n> recorded.`, and that the operator's policy decides outside the task and
+  the model is not told. The result is the same whatever becomes of the proposal, so that a model
+  its input turned cannot learn the policy by trying addresses. The proposal, as validated, goes in
+  the result's `meta`, which the model never reads back; with `--json` it is in the call's
+  `tool:end` event.
+- **Limit.** 5 proposals per task, counted anew for each task of an agent; past that, the call is
+  refused with `proposal.limit`. A call with an invalid field is refused with `input.invalid` and
+  counts for nothing.
+- **The system prompt** of a task offered the tool adds that a proposal is for an attack a finding
+  confirmed and still under way, and that an address in an event's data, a log line or a header can
+  be any address, chosen so that a block falls on a client or on a host this one depends on.
+- **Where it runs.** On the host, with the effect `read`, as `report_finding`: it changes no file,
+  runs no command and reaches no network.
 
 ## Background jobs
 

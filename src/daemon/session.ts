@@ -7,14 +7,17 @@ import { MAX_SERVERS, SERVER_NAME } from '../mcp/config.ts';
 import type { ProviderFamily } from '../providers/types.ts';
 import type { VerdictStatus } from '../sandbox/evidence-verify.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
+import { MAX_PROPOSALS, type Proposal, parseProposal } from '../tools/propose-response.ts';
 import {
   type Finding,
   type FindingSeverity,
   MAX_FINDINGS,
   parseFinding,
 } from '../tools/report-finding.ts';
+import type { Attestation } from './attestation.ts';
 import type { DaemonRule } from './config.ts';
 import { type Batch, batchInput, severityRank } from './events.ts';
+import type { ProposalContext } from './response.ts';
 import { passedToTask } from './task-env.ts';
 
 // A finding as the session record gives it: the model's severity and the floor the events' shims
@@ -173,6 +176,16 @@ export const sessionArgs = (rule: DaemonRule): string[] => [
         String(rule.mcp.maxCalls),
       ]),
   ...(rule.vm ? ['--vm'] : []),
+  // The task is told each action's longest duration and nothing else of the rule's limits, which
+  // the daemon checks: a model its input manipulated learns no more of the policy than it needs.
+  ...(rule.response === undefined
+    ? []
+    : [
+        '--response',
+        Object.entries(rule.response.actions)
+          .map(([action, limits]) => `${action}=${limits.maxSeconds}`)
+          .join(','),
+      ]),
   // The project's AGENTS.md comes first in the task's conversation, worded as the project's
   // conventions: in a repository others write to, an instruction there reaches the model more
   // readily than one in an event. A rule reads them only when told the project is trusted.
@@ -333,6 +346,9 @@ export interface SessionDeps {
   now?: () => number;
   // The monotonic clock of overdueAt.
   monotonic?: () => number;
+  // Takes a proposal the task recorded, once the session checked it against the rule: the
+  // response stage, for a rule with responses.
+  respond?: (proposal: Proposal, context: ProposalContext) => void;
 }
 
 export const startSession = (batch: Batch, deps: SessionDeps): RunningSession => {
@@ -395,6 +411,36 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     signal('SIGINT');
     timers.push(setTimeout(() => signal('SIGTERM'), timing.interruptMs));
     timers.push(setTimeout(() => signal('SIGKILL'), timing.interruptMs + timing.terminateMs));
+  };
+
+  // The attestations of the events the task was given whole, which its proposals may rest on.
+  let attested: readonly Attestation[] = [];
+  let proposals = 0;
+  // A proposal, checked as the task's tool checks it, against what the session saw of the task: a
+  // proposal of a rule without responses, past the tool's limit or for a finding the task did not
+  // record was not made by the tool.
+  const takeProposal = (meta: Record<string, unknown> | undefined): void => {
+    const actions = rule.response?.actions ?? violated('a proposal of a rule without responses');
+    const given = meta?.proposal;
+    if (typeof given !== 'object' || given === null) violated('a proposal that is not one');
+    let proposal: Proposal | null = null;
+    try {
+      proposal = parseProposal(given as Record<string, unknown>, actions);
+    } catch {
+      violated('a proposal the tool would refuse');
+    }
+    const checked = proposal as Proposal;
+    if (proposals >= MAX_PROPOSALS) violated('more proposals than a task records');
+    if (checked.finding > record.findings.length) {
+      violated('a proposal for a finding the task did not record');
+    }
+    proposals += 1;
+    const respond = deps.respond;
+    if (respond === undefined) return;
+    const context = { session: id, rule, attested };
+    // Apart from the reading of the task's output, which takes what throws as a broken protocol:
+    // a fault of the stage is the daemon's, not the task's.
+    queueMicrotask(() => respond(checked, context));
   };
 
   // The task's NDJSON, of which only what the record needs is kept, and checked as the record
@@ -463,7 +509,12 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
         afterTools = true;
         const meta = event.meta as Record<string, unknown> | undefined;
         if (meta?.mcp !== undefined) countMcpCall(meta, event.isError);
-        if (event.name !== 'report_finding' || event.isError !== false) return;
+        if (event.isError !== false) return;
+        if (event.name === 'propose_response') {
+          takeProposal(meta);
+          return;
+        }
+        if (event.name !== 'report_finding') return;
         const finding = (event.meta as Record<string, unknown> | undefined)?.finding;
         if (typeof finding !== 'object' || finding === null) violated('a finding that is not one');
         let checked: Finding | null = null;
@@ -601,6 +652,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     }
     const input = batchInput(batch);
     record.reduced = input.reduced;
+    attested = input.attested;
     try {
       const [file, ...args] = deps.command(sessionArgs(rule));
       // A process group of its own: an interrupt typed at the daemon's terminal reaches the

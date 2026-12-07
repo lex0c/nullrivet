@@ -33,6 +33,7 @@ Options take precedence over environment variables, which take precedence over t
 | `-C, --cwd <dir>` | Starting directory for relative paths, commands and `AGENTS.md` lookup. It does not restrict file access. |
 | `--no-agents` | Do not load `AGENTS.md` files. |
 | `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor` (`readonly`, `inspect`), `defensive` (`auto`, `inspect`) or `offensive` (`auto`, `security`, with an engagement that has a window). |
+| `--response <actions>` | With `--unattended monitor` or `defensive`: let the task propose these actions with `propose_response`, each with the longest duration a proposal may ask, in seconds from 60 to 86,400, separated by commas, as `firewall.block_ip=1800`. The task only proposes. |
 
 ## Sandbox
 

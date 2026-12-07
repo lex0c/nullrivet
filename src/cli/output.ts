@@ -8,6 +8,7 @@ import {
 import type { EvidenceFact, SecurityNoticeCode } from '../sandbox/security.ts';
 import { terminalText } from '../sanitize/display.ts';
 import { readFileDiff } from '../tools/line-diff.ts';
+import type { Proposal } from '../tools/propose-response.ts';
 import type { Finding } from '../tools/report-finding.ts';
 import { exitLabel, failureSummary, oneLine, toolSubject } from '../tui/tool-labels.ts';
 import type { ChangesEvent } from './workspace-changes.ts';
@@ -44,6 +45,13 @@ export const NDJSON_VERSION = 1;
 const recordedFinding = (meta: Record<string, unknown> | undefined): Finding | null => {
   const finding = meta?.finding;
   return typeof finding === 'object' && finding !== null ? (finding as Finding) : null;
+};
+
+// The proposal in the meta of a propose_response result, as the tool validated it; null for any
+// other result.
+const recordedProposal = (meta: Record<string, unknown> | undefined): Proposal | null => {
+  const proposal = meta?.proposal;
+  return typeof proposal === 'object' && proposal !== null ? (proposal as Proposal) : null;
 };
 
 // stdout carries only NDJSON so it can be piped into another program; every line is one event.
@@ -148,6 +156,18 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
             for (const reference of finding.evidence) {
               diagnostic(grey(`    evidence: ${terminalText(reference)}`));
             }
+            return;
+          }
+          // A proposal is the task's output as well, which its reply may not name: the model is
+          // not told what becomes of it.
+          const proposal = recordedProposal(event.meta);
+          if (proposal !== null) {
+            diagnostic(
+              yellow(
+                `  proposal: ${proposal.action} of ${proposal.address} for ${proposal.seconds} seconds, on finding ${proposal.finding}`,
+              ),
+            );
+            diagnostic(`    ${terminalText(proposal.reason)}`);
             return;
           }
           const ended = exitLabel(event.meta);

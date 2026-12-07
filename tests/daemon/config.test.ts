@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import {
   daemonSecrets,
@@ -19,6 +19,7 @@ import {
 } from '../../src/daemon/config.ts';
 import { inertText } from '../../src/daemon/notifications.ts';
 import { sandboxHost } from '../../src/sandbox/bwrap.ts';
+import { producerUser } from '../helpers/producer-user.ts';
 import { sandboxTestsRun } from '../helpers/sandbox.ts';
 
 const CONFIG_MODULE = join(import.meta.dir, '../../src/daemon/config.ts');
@@ -987,5 +988,233 @@ describe.if(process.platform === 'linux')('loadConfig MCP', () => {
     expect(await mcpChanged(read, env)).toBe(
       `the MCP file ${made.file} changed since the daemon read it; restart the daemon to take the new one`,
     );
+  });
+});
+
+describe.if(producerUser !== undefined)('loadConfig response', () => {
+  const producer = producerUser as { name: string; uid: number };
+  const response = (
+    extra: Record<string, unknown> = {},
+    attestations: Record<string, unknown> = {},
+  ) => ({
+    response: {
+      asset: 'vm-prod-01',
+      attestations: {
+        socket: './attest/attest.sock',
+        producers: [{ user: producer.name, sources: ['suricata'] }],
+        ...attestations,
+      },
+      ...extra,
+    },
+  });
+  // The directory root would make for the attestation socket, of this user, with mode 2750.
+  const attestDirectory = (dir: string, mode = 0o2750): void => {
+    mkdirSync(join(dir, 'attest'));
+    chmodSync(join(dir, 'attest'), mode);
+  };
+
+  test('reads the asset, the attestation socket and its producers, with their uids', async () => {
+    const { dir, path } = setUp(valid([rule()], response()));
+    attestDirectory(dir);
+    const loaded = await loadConfig(path);
+    expect(loaded.ok ? loaded.value.response : loaded.error).toEqual({
+      asset: 'vm-prod-01',
+      attestations: {
+        socket: join(dir, 'attest', 'attest.sock'),
+        producers: [{ user: producer.name, uid: producer.uid, sources: ['suricata'] }],
+      },
+    });
+  });
+
+  test('refuses a response that names no asset or no producer, or a producer it cannot trust', async () => {
+    const own = userInfo().username;
+    const cases: [unknown, string][] = [
+      [valid([rule()], { response: { attestations: {} } }), 'response.asset: is required'],
+      [valid([rule()], response({ asset: 'VM-1' })), 'response.asset: must be 1 to 128 lower-case'],
+      [valid([rule()], { response: { asset: 'vm' } }), 'response.attestations: is required'],
+      [valid([rule()], response({ mode: 'automatic' })), 'response: unknown field "mode"'],
+      [valid([rule()], response({}, { producers: [] })), 'producers: must list 1 to 16 producers'],
+      [
+        valid(
+          [rule()],
+          response({}, { producers: [{ user: 'nullrivet-no-such-user', sources: ['s'] }] }),
+        ),
+        'producers[0].user: names no user: nullrivet-no-such-user',
+      ],
+      [
+        valid([rule()], response({}, { producers: [{ user: '-x', sources: ['s'] }] })),
+        'producers[0].user: must be a user name',
+      ],
+      [
+        valid([rule()], response({}, { producers: [{ user: 'root', sources: ['s'] }] })),
+        'producers[0].user: is root',
+      ],
+      [
+        valid([rule()], response({}, { producers: [{ user: own, sources: ['s'] }] })),
+        "producers[0].user: is the daemon's own user",
+      ],
+      [
+        valid([rule()], response({}, { producers: [{ user: producer.name, sources: [] }] })),
+        'producers[0].sources: must list 1 to 64 sources',
+      ],
+      [
+        valid(
+          [rule()],
+          response({}, { producers: [{ user: producer.name, sources: ['canary.x'] }] }),
+        ),
+        "producers[0].sources[0]: is a canary's source",
+      ],
+      [
+        valid(
+          [rule()],
+          response({}, { producers: [{ user: producer.name, sources: ['s', 's'] }] }),
+        ),
+        'producers[0].sources: repeats s',
+      ],
+      [
+        valid(
+          [rule()],
+          response(
+            {},
+            {
+              producers: [
+                { user: producer.name, sources: ['a'] },
+                { user: producer.name, sources: ['b'] },
+              ],
+            },
+          ),
+        ),
+        'producers[1].user: names a user another producer names',
+      ],
+    ];
+    for (const [config, expected] of cases) expect(await refusal(config)).toContain(expected);
+  });
+
+  const ruleResponse = (actions: Record<string, unknown> = {}) => ({
+    mode: 'recommend',
+    actions: {
+      'firewall.block_ip': {
+        maxSeconds: 1800,
+        minSourceSeverity: 'high',
+        maxEventAgeSeconds: 300,
+        ...actions,
+      },
+    },
+  });
+
+  test("reads the responses a rule's tasks may propose", async () => {
+    const { dir, path } = setUp(
+      valid([rule({ source: 'suricata', response: ruleResponse() })], response()),
+    );
+    attestDirectory(dir);
+    const loaded = await loadConfig(path);
+    expect(loaded.ok ? loaded.value.rules[0]?.response : loaded.error).toEqual({
+      mode: 'recommend',
+      actions: {
+        'firewall.block_ip': {
+          maxSeconds: 1800,
+          minSourceSeverity: 'high',
+          maxEventAgeSeconds: 300,
+        },
+      },
+    });
+  });
+
+  test("refuses a rule's responses its tasks could not rest on an attested event, or out of their limits", async () => {
+    const at = 'rules[0].response';
+    const suricata = (extra: Record<string, unknown>) => rule({ source: 'suricata', ...extra });
+    const cases: [unknown, string][] = [
+      [valid([suricata({ response: ruleResponse() })]), `${at}: needs response.attestations`],
+      [
+        valid([rule({ response: ruleResponse() })], response()),
+        `${at}: needs a producer of the source wazuh`,
+      ],
+      [
+        valid([rule({ source: undefined, every: '1h', response: ruleResponse() })], response()),
+        `${at}: is given only with a source`,
+      ],
+      [
+        valid([suricata({ response: { ...ruleResponse(), mode: 'automatic' } })], response()),
+        `${at}.mode: must be "recommend"`,
+      ],
+      [
+        valid([suricata({ response: { mode: 'recommend' } })], response()),
+        `${at}.actions: is required`,
+      ],
+      [
+        valid([suricata({ response: { mode: 'recommend', actions: {} } })], response()),
+        `${at}.actions: must name one or more of firewall.block_ip`,
+      ],
+      [
+        valid(
+          [suricata({ response: { mode: 'recommend', actions: { 'host.isolate': {} } } })],
+          response(),
+        ),
+        `${at}.actions: unknown field "host.isolate"`,
+      ],
+      [
+        valid([suricata({ response: ruleResponse({ maxSeconds: 86_401 }) })], response()),
+        `${at}.actions.firewall.block_ip.maxSeconds: must be an integer from 60 to 86400`,
+      ],
+      [
+        valid([suricata({ response: ruleResponse({ minSourceSeverity: undefined }) })], response()),
+        `${at}.actions.firewall.block_ip.minSourceSeverity: is required`,
+      ],
+      [
+        valid([suricata({ response: ruleResponse({ maxEventAgeSeconds: 0 }) })], response()),
+        `${at}.actions.firewall.block_ip.maxEventAgeSeconds: must be an integer from 1 to 86400`,
+      ],
+    ];
+    for (const [config, expected] of cases) {
+      const { dir, path } = setUp(config);
+      attestDirectory(dir);
+      const loaded = await loadConfig(path);
+      expect(loaded.ok ? 'accepted' : loaded.error).toContain(expected);
+    }
+  });
+
+  test('refuses an attestation directory root did not make for this user and the producers alone', async () => {
+    const cases: [number | null, string][] = [
+      [null, 'does not exist; make it with mode 2750'],
+      [0o0750, 'does not have the set-group-id bit'],
+      [0o2770, 'must be entered by its group alone'],
+      [0o2751, 'must be entered by its group alone'],
+      [0o2700, 'must be entered by its group alone'],
+    ];
+    for (const [mode, expected] of cases) {
+      const { dir, path } = setUp(valid([rule()], response()));
+      if (mode !== null) attestDirectory(dir, mode);
+      const loaded = await loadConfig(path);
+      expect(loaded.ok ? 'accepted' : loaded.error).toContain(
+        `response.attestations.socket: the attestation socket's directory`,
+      );
+      expect(loaded.ok ? '' : loaded.error).toContain(expected);
+    }
+  });
+
+  test('refuses an attestation socket a sandbox would show, the budget file, or too long a path', async () => {
+    const inProject = setUp(
+      valid([rule()], response({}, { socket: './project/attest/attest.sock' })),
+    );
+    chmodSync(inProject.project, 0o700);
+    attestDirectory(inProject.project);
+    const exposed = await loadConfig(inProject.path);
+    expect(exposed.ok ? 'accepted' : exposed.error).toContain(
+      "holds the attestation socket's directory",
+    );
+    const budgetIsSocket = setUp(
+      valid([rule()], {
+        ...response(),
+        budget: { sessionsPerHour: 30, tokensPerHour: 2_000_000, file: './attest/attest.sock' },
+      }),
+    );
+    attestDirectory(budgetIsSocket.dir);
+    const budget = await loadConfig(budgetIsSocket.path);
+    expect(budget.ok ? 'accepted' : budget.error).toContain(
+      'budget.file: is the attestation socket',
+    );
+    expect(
+      await refusal(valid([rule()], response({}, { socket: `/tmp/${'s'.repeat(120)}.sock` }))),
+    ).toContain('response.attestations.socket: must be at most 107 bytes');
   });
 });

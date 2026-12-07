@@ -697,6 +697,65 @@ describe('an unattended task', () => {
     });
   });
 
+  const responseActions = { 'firewall.block_ip': { maxSeconds: 1800 } };
+  const proposal = {
+    action: 'firewall.block_ip',
+    finding: 1,
+    address: '203.0.113.77',
+    seconds: 900,
+    reason: 'Brute force against root from this address, still under way.',
+  };
+
+  test('is offered propose_response after report_finding when given response actions, and at its last step', async () => {
+    const provider = createMockProvider([textTurn('done')]);
+    await (await start(provider, { responseActions })).run('classify the input');
+    expect(provider.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual([
+      'read_file',
+      'report_finding',
+      'propose_response',
+    ]);
+    expect(provider.calls[0]?.req.system).toContain('# Response proposals');
+    const last = createMockProvider([textTurn('report')]);
+    await (await start(last, { responseActions, maxSteps: 1 })).run('go');
+    expect(last.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual([
+      'report_finding',
+      'propose_response',
+    ]);
+    const without = createMockProvider([textTurn('done')]);
+    await (await start(without)).run('go');
+    expect(without.calls[0]?.req.system).not.toContain('# Response proposals');
+    // Response actions without an unattended preset offer nothing.
+    const attended = createMockProvider([textTurn('done')]);
+    await (await start(attended, { responseActions }, true)).run('go');
+    expect(attended.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual(['read_file']);
+  });
+
+  test('proposes a response for a finding of its own task, never of an earlier one', async () => {
+    const provider = createMockProvider([
+      toolTurn([
+        { id: 'f1', name: 'report_finding', args: finding },
+        { id: 'p1', name: 'propose_response', args: proposal },
+      ]),
+      textTurn('first report'),
+      toolTurn([{ id: 'p2', name: 'propose_response', args: proposal }]),
+      textTurn('second report'),
+    ]);
+    const agent = await start(provider, { responseActions });
+    const first: AgentEvent[] = [];
+    await agent.run('first batch', { onEvent: (event) => first.push(event) });
+    expect(first.filter((event) => event.type === 'tool:end').map((event) => event)).toMatchObject([
+      { name: 'report_finding', isError: false },
+      { name: 'propose_response', isError: false, meta: { proposal } },
+    ]);
+    const second: AgentEvent[] = [];
+    await agent.run('second batch', { onEvent: (event) => second.push(event) });
+    expect(second.find((event) => event.type === 'tool:end')).toMatchObject({
+      name: 'propose_response',
+      isError: true,
+      meta: { errorCode: 'proposal.finding' },
+    });
+  });
+
   test('records a finding in this process, whatever backend runs its other tools', async () => {
     const provider = createMockProvider([
       toolTurn([{ id: 'f1', name: 'report_finding', args: finding }]),

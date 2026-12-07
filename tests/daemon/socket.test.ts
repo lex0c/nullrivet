@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import {
   chmodSync,
+  chownSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -14,8 +15,10 @@ import {
 import { createConnection, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { attestationDirectoryProblem } from '../../src/daemon/config.ts';
 import { MAX_EVENT_LINE_BYTES } from '../../src/daemon/events.ts';
-import { EventSocket, type SocketLimits } from '../../src/daemon/socket.ts';
+import { EventSocket, type SharedAccess, type SocketLimits } from '../../src/daemon/socket.ts';
+import type { PeerCredentials } from '../../src/peer-credentials.ts';
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-daemon-socket-')));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -31,22 +34,27 @@ const socketPath = (): string => {
   return join(base, `case-${made}`, 'daemon.sock');
 };
 
-const open = async (path: string, limits: Partial<SocketLimits> = {}) => {
+const open = async (path: string, limits: Partial<SocketLimits> = {}, shared?: SharedAccess) => {
   const lines: string[] = [];
+  const peers: (PeerCredentials | null)[] = [];
   const invalid = { count: 0 };
   const socket = await EventSocket.open(
     path,
     {
-      line: (line) => lines.push(line),
+      line: (line, peer) => {
+        lines.push(line);
+        peers.push(peer);
+      },
       invalidLine: () => {
         invalid.count += 1;
       },
       failed: () => {},
     },
     limits,
+    shared,
   );
   opened.push(socket);
-  return { socket, lines, invalid };
+  return { socket, lines, peers, invalid };
 };
 
 const connect = (path: string): Promise<Socket> =>
@@ -239,3 +247,90 @@ describe.if(process.platform === 'linux')(
     });
   },
 );
+
+// The directory root makes for a shared socket: of this user, with the set-group-id bit, entered
+// by its group alone.
+const sharedPath = (mode = 0o2750): string => {
+  const path = socketPath();
+  mkdirSync(join(path, '..'));
+  chmodSync(join(path, '..'), mode);
+  return path;
+};
+
+const sharedWith = (authorize: SharedAccess['authorize']): SharedAccess => ({
+  directoryProblem: attestationDirectoryProblem,
+  authorize,
+});
+
+const uid = process.getuid?.() ?? -1;
+
+describe.if(process.platform === 'linux')('EventSocket, shared with other users', () => {
+  test("takes a connection from a peer it authorizes, with the directory's group, and names the peer of each line", async () => {
+    const path = sharedPath();
+    const { socket, lines, peers } = await open(
+      path,
+      {},
+      sharedWith((peer) => peer.uid === uid),
+    );
+    expect(lstatSync(path).mode & 0o777).toBe(0o660);
+    expect(lstatSync(path).gid).toBe(lstatSync(join(path, '..')).gid);
+    const client = await connect(path);
+    client.end('{"source":"suricata","data":1}\n');
+    await until(() => lines.length === 1);
+    expect(peers).toEqual([{ pid: process.pid, uid, gid: process.getgid?.() ?? -1 }]);
+    expect(socket.stats()).toMatchObject({ connections: 0, unauthorized: 0 });
+  });
+
+  test('closes the connection of a peer it does not authorize before reading it, and counts it', async () => {
+    const path = sharedPath();
+    const seen: PeerCredentials[] = [];
+    const { socket, lines } = await open(
+      path,
+      { maxConnections: 1 },
+      sharedWith((peer) => {
+        seen.push(peer);
+        return false;
+      }),
+    );
+    // Refused before it takes a place: the limit of one connection is not reached by them.
+    for (let index = 0; index < 2; index += 1) {
+      const client = await connect(path);
+      client.on('error', () => {});
+      client.write('{"source":"suricata","data":1}\n');
+      await closed(client);
+    }
+    expect(lines).toEqual([]);
+    expect(seen.map((peer) => peer.uid)).toEqual([uid, uid]);
+    expect(socket.stats()).toMatchObject({ connections: 0, refused: 0, unauthorized: 2 });
+  });
+
+  test('does not make the directory of a shared socket, and refuses one its producers could write to', async () => {
+    const missing = socketPath();
+    const authorize = (): boolean => true;
+    await expect(open(missing, {}, sharedWith(authorize))).rejects.toThrow(
+      "the attestation socket's directory",
+    );
+    expect(existsSync(join(missing, '..'))).toBe(false);
+    await expect(open(sharedPath(0o2770), {}, sharedWith(authorize))).rejects.toThrow(
+      'must be entered by its group alone',
+    );
+    await expect(open(sharedPath(0o0750), {}, sharedWith(authorize))).rejects.toThrow(
+      'does not have the set-group-id bit',
+    );
+  });
+
+  // Needs a group of this user besides its primary one, which a directory can be given.
+  const otherGroup = process.getgroups?.().find((group) => group !== process.getgid?.());
+  test.if(otherGroup !== undefined)(
+    "refuses to listen when the socket did not take its directory's group",
+    async () => {
+      const path = sharedPath(0o750);
+      chownSync(join(path, '..'), uid, otherGroup as number);
+      // Without the set-group-id bit the socket takes this process's group.
+      await expect(
+        open(path, {}, { directoryProblem: () => null, authorize: () => true }),
+      ).rejects.toThrow(`the socket ${path} did not take the group of its directory`);
+      expect(readdirSync(join(path, '..')).filter((name) => !name.endsWith('.lock'))).toEqual([]);
+    },
+  );
+});

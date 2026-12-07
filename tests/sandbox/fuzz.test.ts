@@ -155,6 +155,16 @@ describe("the worker's messages, as the host reads them", () => {
     expect(result(deep(500_000, '1'))).toEqual(tooDeep);
   });
 
+  test('refuses meta that holds a mark only tools on the host set', () => {
+    for (const mark of ['mcp', 'finding', 'proposal']) {
+      const line = `{"type":"tool.result","id":"c1","result":{"content":"","isError":false,"meta":{"${mark}":{}}}}`;
+      expect(parseWorkerMessage(line)).toEqual({
+        ok: false,
+        reason: `the result meta holds ${mark}, which only the host sets`,
+      });
+    }
+  });
+
   test('keeps a field named __proto__ in what it passes on as data, changing no prototype', () => {
     const parsed = parseWorkerMessage(
       '{"type":"tool.result","id":"c1","result":{"content":"","isError":false,"meta":{"__proto__":{"polluted":true}}}}',

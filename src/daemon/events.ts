@@ -1,5 +1,7 @@
+import { reducePiped } from '../cli/stdin.ts';
 import { headTailSummary } from '../context/output-reduction.ts';
 import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
+import { type Attestation, type AttestationClaims, parseAttestation } from './attestation.ts';
 import { type DaemonRule, MAX_KEY_CHARS, SOURCE } from './config.ts';
 
 // One event from the daemon's input: a line of NDJSON written by the operator's shim.
@@ -11,9 +13,25 @@ export interface Envelope {
   source: string;
   key?: string;
   severity?: FindingSeverity;
+  // What the producer attested, taken on the attestation socket only.
+  attestation?: Attestation;
   // The line a session is given, written again from the fields read.
   line: string;
 }
+
+// Where a line was read: an input every program of this user may write to, which carries no
+// attestation, or the attestation socket, from a producer authorized for `sources`.
+export type EventOrigin = { producer: { uid: number; sources: ReadonlySet<string> } } | null;
+
+// The attestation as the session reads it: the claims a proposal may rest on, without the
+// encoded payload and signature, which the model has no use for.
+const claimsForSession = (claims: AttestationClaims) => ({
+  role: claims.role,
+  address: claims.address,
+  asset: claims.asset,
+  rule: claims.rule,
+  observedAt: new Date(claims.observedAt).toISOString(),
+});
 
 export const MAX_EVENT_LINE_BYTES = 256 * 1024;
 
@@ -24,6 +42,7 @@ export const severityRank = (severity: FindingSeverity): number =>
 // it only in its line.
 export const parseEnvelope = (
   line: string,
+  origin: EventOrigin = null,
 ): { ok: true; value: Envelope; data: unknown } | { ok: false; error: string } => {
   let value: unknown;
   try {
@@ -36,7 +55,7 @@ export const parseEnvelope = (
   }
   const fields = value as Record<string, unknown>;
   const unknown = Object.keys(fields).find(
-    (key) => !['source', 'key', 'severity', 'data'].includes(key),
+    (key) => !['source', 'key', 'severity', 'attestation', 'data'].includes(key),
   );
   if (unknown !== undefined) return { ok: false, error: `unknown field "${unknown}"` };
   if (typeof fields.source !== 'string' || !SOURCE.test(fields.source)) {
@@ -58,10 +77,27 @@ export const parseEnvelope = (
     return { ok: false, error: `severity must be one of ${FINDING_SEVERITIES.join(', ')}` };
   }
   if (!('data' in fields)) return { ok: false, error: 'data is required' };
+  if (origin !== null && !origin.producer.sources.has(fields.source)) {
+    return { ok: false, error: `the producer is not authorized for the source ${fields.source}` };
+  }
+  const severity = fields.severity as FindingSeverity | undefined;
+  let attestation: Attestation | undefined;
+  if (fields.attestation !== undefined) {
+    if (origin === null) {
+      return { ok: false, error: 'attestation is taken on the attestation socket only' };
+    }
+    const read = parseAttestation(fields.attestation, {
+      source: fields.source,
+      ...(severity === undefined ? {} : { severity }),
+    });
+    if (!read.ok) return read;
+    attestation = read.value;
+  }
   const envelope = {
     source: fields.source,
     ...(fields.key === undefined ? {} : { key: fields.key as string }),
-    ...(fields.severity === undefined ? {} : { severity: fields.severity as FindingSeverity }),
+    ...(severity === undefined ? {} : { severity }),
+    ...(attestation === undefined ? {} : { attestation: claimsForSession(attestation.claims) }),
     data: fields.data,
   };
   // JSON.parse takes nesting deeper than JSON.stringify can write back, which throws.
@@ -71,8 +107,12 @@ export const parseEnvelope = (
   } catch {
     return { ok: false, error: 'nested too deeply' };
   }
-  const { data, ...fieldsKept } = envelope;
-  return { ok: true, value: { ...fieldsKept, line: written }, data };
+  const { data, attestation: _, ...fieldsKept } = envelope;
+  return {
+    ok: true,
+    value: { ...fieldsKept, ...(attestation === undefined ? {} : { attestation }), line: written },
+    data,
+  };
 };
 
 // The events of one session of a rule.
@@ -90,14 +130,30 @@ export const batchBytes = (batch: Batch): number =>
   batch.events.reduce((sum, event) => sum + eventBytes(event), 0);
 
 // The material a session is given on stdin: one line per event, reduced to the rule's bytes with
-// its first and last lines kept and a marker of what was left out.
-export const batchInput = (batch: Batch): { text: string; reduced: boolean } => {
+// its first and last lines kept and a marker of what was left out. `attested` holds the
+// attestations of the events the task reads whole: a proposal may rest only on what the task read,
+// and a reduction leaves out lines, or cuts one by its bytes.
+export const batchInput = (
+  batch: Batch,
+): { text: string; reduced: boolean; attested: Attestation[] } => {
   const summary = headTailSummary(batch.events.map((event) => event.line).join('\n'), {
     maxBytes: batch.rule.batch.bytes,
     headLines: 200,
     tailLines: 200,
   });
-  return { text: summary.text, reduced: summary.reduced };
+  // The task reduces its piped input again when it is over its own limit, which a rule's bytes
+  // near that limit, with the marker added, can exceed: what the task reads is that text.
+  const read = reducePiped({ text: summary.text });
+  const reduced = summary.reduced || read !== summary.text;
+  // An event's line holds no line break, which JSON.stringify escapes, so a line given whole is a
+  // line of the text.
+  const given = reduced ? new Set(read.split('\n')) : null;
+  const attested = batch.events.flatMap((event) =>
+    event.attestation !== undefined && (given === null || given.has(event.line))
+      ? [event.attestation]
+      : [],
+  );
+  return { text: summary.text, reduced, attested };
 };
 
 // Keys the daemon holds for deduplication, all its rules together, each holding its share. Keys
@@ -108,8 +164,8 @@ export const MAX_HELD_KEYS = 100_000;
 // Gathers the events of one rule into batches, and drops the repeated ones.
 export class RuleBatcher {
   private open: { events: Envelope[]; bytes: number; since: number } | null = null;
-  // Per source and key, in the order they were last taken: the highest severity seen and until
-  // when it holds repeats back. Every key is held dedupSeconds from when it was taken, so the
+  // Per source and key, and whether attested, in the order they were last taken: the highest
+  // severity seen and until when it holds repeats back. Every key is held dedupSeconds from when it was taken, so the
   // order is also the order they expire in.
   private readonly seen = new Map<string, { rank: number; until: number }>();
   // The entry each taken event set. A key is forgotten for an event only while that entry still
@@ -122,10 +178,10 @@ export class RuleBatcher {
     private readonly maxKeys = MAX_HELD_KEYS,
   ) {}
 
-  private idOf(event: Envelope): string | null {
+  private idOf(event: Envelope, attested = event.attestation !== undefined): string | null {
     return this.rule.dedupSeconds === 0 || event.key === undefined
       ? null
-      : `${event.source}\0${event.key}`;
+      : `${attested ? 'attested' : 'plain'}\0${event.source}\0${event.key}`;
   }
 
   private rankOf(event: Envelope): number {
@@ -134,12 +190,19 @@ export class RuleBatcher {
 
   // Whether the event repeats one taken within dedupSeconds, with the same source and key and no
   // higher severity. It changes nothing: an event is remembered once it is taken, not before, so
-  // one dropped for another reason holds no repeat back.
+  // one dropped for another reason holds no repeat back. An attested event repeats only an
+  // attested one: an event without an attestation may come from any program of this user, which
+  // must not keep a producer's attestation from the tasks.
   isRepeat(event: Envelope, now: number): boolean {
-    const id = this.idOf(event);
-    if (id === null) return false;
-    const held = this.seen.get(id);
-    return held !== undefined && now < held.until && this.rankOf(event) <= held.rank;
+    const ids =
+      event.attestation === undefined
+        ? [this.idOf(event, false), this.idOf(event, true)]
+        : [this.idOf(event, true)];
+    return ids.some((id) => {
+      if (id === null) return false;
+      const held = this.seen.get(id);
+      return held !== undefined && now < held.until && this.rankOf(event) <= held.rank;
+    });
   }
 
   // Holds the event's key back from now on, at the highest severity seen of it.

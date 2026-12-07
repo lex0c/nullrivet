@@ -458,3 +458,66 @@ describe('usage errors', () => {
     );
   });
 });
+
+describe('--response', () => {
+  const refused = (argv: string[]): string => {
+    try {
+      parseCli(argv, {}, '/tmp');
+    } catch (error) {
+      if (error instanceof UsageError) return error.message;
+      throw error;
+    }
+    return 'accepted';
+  };
+
+  test('offers the actions it names, with their longest durations, to a monitor or defensive task', () => {
+    expect(
+      parseCli(
+        ['--unattended', 'monitor', '--response', 'firewall.block_ip=1800', 'go'],
+        {},
+        '/tmp',
+      ).responseActions,
+    ).toEqual({ 'firewall.block_ip': { maxSeconds: 1800 } });
+    expect(
+      parseCli(
+        ['--unattended', 'defensive', '--response', 'firewall.block_ip=60', 'go'],
+        {},
+        '/tmp',
+      ).responseActions,
+    ).toEqual({ 'firewall.block_ip': { maxSeconds: 60 } });
+    expect(parseCli(['--unattended', 'monitor', 'go'], {}, '/tmp').responseActions).toBeUndefined();
+  });
+
+  test('refuses an action it does not know, a duration out of range, or a task that does not watch the host', () => {
+    const monitor = (value: string) =>
+      refused(['--unattended', 'monitor', '--response', value, 'go']);
+    expect(monitor('')).toBe('--response needs a value');
+    expect(monitor('host.isolate=60')).toContain('--response takes actions of firewall.block_ip');
+    expect(monitor('firewall.block_ip')).toContain(
+      'the seconds of firewall.block_ip must be an integer from 60 to 86400',
+    );
+    expect(monitor('firewall.block_ip=59')).toContain('from 60 to 86400');
+    expect(monitor('firewall.block_ip=86401')).toContain('from 60 to 86400');
+    expect(monitor('firewall.block_ip=1e3')).toContain('from 60 to 86400');
+    expect(monitor('firewall.block_ip=60=1')).toContain('each as <action>=<seconds>');
+    expect(monitor('firewall.block_ip=60,firewall.block_ip=90')).toBe(
+      '--response repeats firewall.block_ip',
+    );
+    expect(refused(['--response', 'firewall.block_ip=60', 'go'])).toBe(
+      '--response needs --unattended monitor or defensive, whose tasks propose responses',
+    );
+    expect(
+      refused([
+        '--unattended',
+        'offensive',
+        '--engagement',
+        'e.json',
+        '--response',
+        'firewall.block_ip=60',
+        'go',
+      ]),
+    ).toBe(
+      '--response is refused with --unattended offensive; it is taken with monitor or defensive',
+    );
+  });
+});

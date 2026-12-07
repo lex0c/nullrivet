@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DaemonRule } from '../../src/daemon/config.ts';
-import { parseEnvelope } from '../../src/daemon/events.ts';
+import { type Envelope, parseEnvelope } from '../../src/daemon/events.ts';
+import { type ResponseRecord, ResponseStage } from '../../src/daemon/response.ts';
 import {
   DEFAULT_TIMING,
   type SessionDeps,
@@ -52,13 +53,14 @@ const run = (
   batchRule = rule(),
   timing?: Partial<SessionTiming>,
   extra: Partial<SessionDeps> = {},
+  events: Envelope[] = [event({ data: 'one' }), event({ data: 'two', severity: 'high' })],
 ) => {
   runs += 1;
   const record = join(dir, `run-${runs}.json`);
   const session = startSession(
     {
       rule: batchRule,
-      events: [event({ data: 'one' }), event({ data: 'two', severity: 'high' })],
+      events,
       floor: 'high',
     },
     {
@@ -157,6 +159,26 @@ describe('the arguments and the environment of a task', () => {
     ]);
     expect(args.indexOf('--mcp')).toBeLessThan(args.indexOf('--'));
     expect(sessionArgs(rule())).not.toContain('--mcp');
+  });
+
+  test("name the rule's response actions with their longest durations, and none of its other limits", () => {
+    const response = {
+      mode: 'recommend' as const,
+      actions: {
+        'firewall.block_ip': {
+          maxSeconds: 1800,
+          minSourceSeverity: 'high' as const,
+          maxEventAgeSeconds: 300,
+        },
+      },
+    };
+    const args = sessionArgs(rule({ response }));
+    expect(args.slice(args.indexOf('--response'), args.indexOf('--response') + 2)).toEqual([
+      '--response',
+      'firewall.block_ip=1800',
+    ]);
+    expect(args.indexOf('--response')).toBeLessThan(args.indexOf('--'));
+    expect(sessionArgs(rule())).not.toContain('--response');
   });
 
   test("give the credentials of the rule's MCP file to its tasks only", () => {
@@ -485,5 +507,117 @@ describe('startSession', () => {
     // The time a killed task is given to be reaped comes last.
     expect(session.overdueAt).toBe(5_000_000 + 111_111 + 60_000);
     await session.record;
+  });
+});
+
+describe('the proposals of a task', () => {
+  const response = {
+    mode: 'recommend' as const,
+    actions: {
+      'firewall.block_ip': {
+        maxSeconds: 1800,
+        minSourceSeverity: 'high' as const,
+        maxEventAgeSeconds: 300,
+      },
+    },
+  };
+  const responding = rule({ response });
+  // An event of the producer of wazuh, which attests the address the task's proposal names.
+  const attested = (() => {
+    const payload = Buffer.from(
+      JSON.stringify({
+        issuer: 'sensor-vm-prod-01',
+        sensor: 'run-1',
+        asset: 'vm-prod-01',
+        source: 'wazuh',
+        severity: 'high',
+        role: 'inbound-source',
+        address: '203.0.113.77',
+        rule: '5712:1',
+        flow: '42',
+        observedAt: '2026-12-07T13:00:00Z',
+      }),
+    ).toString('base64url');
+    const parsed = parseEnvelope(
+      JSON.stringify({
+        source: 'wazuh',
+        severity: 'high',
+        attestation: { v: 1, payload },
+        // The data names another address, which an attacker could have written.
+        data: { srcip: '198.51.100.9' },
+      }),
+      { producer: { uid: 990, sources: new Set(['wazuh']) } },
+    );
+    if (!parsed.ok) throw new Error(parsed.error);
+    return parsed.value;
+  })();
+  const stage = () => {
+    const written: ResponseRecord[] = [];
+    const responses = new ResponseStage(
+      {
+        asset: 'vm-prod-01',
+        write: (record) => written.push(record),
+        now: () => Date.parse('2026-12-07T13:01:00Z'),
+      },
+      300_000,
+    );
+    return { written, responses };
+  };
+
+  test("passes each proposal to the response stage, with the attestations of the task's input", async () => {
+    const { written, responses } = stage();
+    const { session, given } = run(
+      'proposals',
+      responding,
+      undefined,
+      { respond: (proposal, context) => responses.propose(proposal, context) },
+      [attested, event({ data: 'unattested', severity: 'high' })],
+    );
+    const record = await session.record;
+    expect(record.failure).toBeUndefined();
+    expect(record.findings).toHaveLength(1);
+    expect(
+      given().args.slice(
+        given().args.indexOf('--response'),
+        given().args.indexOf('--response') + 2,
+      ),
+    ).toEqual(['--response', 'firewall.block_ip=1800']);
+    expect(written).toMatchObject([
+      {
+        type: 'response',
+        session: record.id,
+        rule: 'ssh',
+        address: '203.0.113.77',
+        decision: 'recommended',
+        evidence: { flow: '42', issuer: 'sensor-vm-prod-01' },
+      },
+      { address: '198.51.100.9', decision: 'refused', refusal: 'not-attested' },
+    ]);
+    expect(written[1]?.evidence).toBeUndefined();
+  });
+
+  test('ends a task whose proposal the tool would not have recorded', async () => {
+    const timing = { marginMs: 60_000, interruptMs: 2_000, terminateMs: 1_000 };
+    const cases: [string, DaemonRule][] = [
+      // A rule without responses gives its task no tool to propose with.
+      ['proposals', rule()],
+      ['proposal-without-finding', responding],
+      ['bad-proposal', responding],
+      ['many-proposals', responding],
+    ];
+    for (const [scenario, batchRule] of cases) {
+      const proposed: unknown[] = [];
+      const record = await run(
+        scenario,
+        batchRule,
+        timing,
+        { respond: (proposal) => proposed.push(proposal) },
+        [attested],
+      ).session.record;
+      expect(`${scenario}: ${record.failure}`).toBe(`${scenario}: protocol`);
+      expect(`${scenario}: ${proposed.length}`).toBe(
+        `${scenario}: ${scenario === 'many-proposals' ? 5 : 0}`,
+      );
+    }
   });
 });

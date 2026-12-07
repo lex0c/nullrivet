@@ -34,7 +34,65 @@ const finding = {
   actionRequired: false,
 };
 
+const proposal = {
+  action: 'firewall.block_ip',
+  finding: 1,
+  address: '203.0.113.77',
+  seconds: 900,
+  reason: 'Brute force against root from this address.',
+};
+const reportFinding = (): void =>
+  emit({
+    type: 'tool:end',
+    id: 'f1',
+    name: 'report_finding',
+    content: 'Finding 1 recorded.',
+    isError: false,
+    meta: { finding },
+  });
+const propose = (id: string, fields: Record<string, unknown> = {}): void =>
+  emit({
+    type: 'tool:end',
+    id,
+    name: 'propose_response',
+    content: 'Proposal recorded.',
+    isError: false,
+    meta: { proposal: { ...proposal, ...fields } },
+  });
+
 switch (scenario) {
+  case 'proposals':
+    emit({ type: 'agent:start' });
+    reportFinding();
+    propose('p1');
+    // An address the events' data may name, which no attestation gives.
+    propose('p2', { address: '198.51.100.9' });
+    // A proposal the tool refused reaches nobody.
+    emit({
+      type: 'tool:end',
+      id: 'p3',
+      name: 'propose_response',
+      content: 'error [proposal.limit]: this task has recorded its 5 proposals',
+      isError: true,
+      meta: { errorCode: 'proposal.limit' },
+    });
+    emit({ type: 'text:delta', text: 'proposed' });
+    emit({ type: 'agent:end', reason: 'done' });
+    break;
+  case 'proposal-without-finding':
+    propose('p1');
+    await Bun.sleep(30_000);
+    break;
+  case 'bad-proposal':
+    reportFinding();
+    propose('p1', { seconds: 10 });
+    await Bun.sleep(30_000);
+    break;
+  case 'many-proposals':
+    reportFinding();
+    for (let index = 1; index <= 6; index += 1) propose(`p${index}`);
+    await Bun.sleep(30_000);
+    break;
   case 'complete':
     emit({ type: 'agent:start' });
     emit({ type: 'evidence', state: 'opened', path: '/evidence/log.jsonl' });

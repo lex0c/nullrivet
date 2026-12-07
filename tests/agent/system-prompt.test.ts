@@ -188,6 +188,26 @@ describe('an unattended task', () => {
     );
   });
 
+  test('is told how to propose a response only when propose_response is offered, after its preset', () => {
+    const text = buildSystemPrompt({
+      cwd: '/work',
+      mode: 'readonly',
+      platform: 'linux',
+      date: '2026-01-02',
+      isGitRepo: true,
+      sandbox: { profile: 'inspect', root: '/work' },
+      unattended: 'monitor',
+      response: true,
+    });
+    expect(text).toContain('# Response proposals');
+    expect(text).toContain("Propose only an address an event's attestation gives");
+    expect(text.indexOf('# Preset: monitor')).toBeLessThan(text.indexOf('# Response proposals'));
+    expect(text.indexOf('# Response proposals')).toBeLessThan(
+      text.indexOf('# Project instructions'),
+    );
+    expect(unattended('monitor', 'readonly')).not.toContain('# Response proposals');
+  });
+
   test('in offensive, is not told by the sandbox section to report findings in replies', () => {
     expect(unattended('offensive', 'auto')).not.toContain('Report your findings in your replies');
     const attended = buildSystemPrompt({

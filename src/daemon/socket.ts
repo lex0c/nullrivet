@@ -12,14 +12,15 @@ import {
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import { errorMessage } from '../errors.ts';
+import { type PeerCredentials, peerCredentials } from '../peer-credentials.ts';
 import { tryLock } from '../sandbox/changeset/dirfd.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import { socketDirectoryProblem } from './config.ts';
 import { MAX_EVENT_LINE_BYTES } from './events.ts';
 
 // The Unix socket the daemon reads events on, one NDJSON line each, as on stdin. It is the input
-// of a daemon run as a unit, whose stdin is /dev/null. Only this user reaches it: its directory
-// has mode 0700, and the socket 0600.
+// of a daemon run as a unit, whose stdin is /dev/null. Only this user reaches it, its directory
+// having mode 0700 and the socket 0600, unless it is shared with the users SharedAccess authorizes.
 
 // Connections taken at once. A shim may keep its connection open for hours between events, so an
 // idle connection is not closed for its idleness alone: past the limit, a new connection takes the
@@ -45,12 +46,22 @@ export const SOCKET_LIMITS: SocketLimits = {
 const PROBE_MS = 1_000;
 
 export interface SocketHandlers {
-  line(line: string): void;
+  // `peer` is the process that wrote the line, on a shared socket; null on this user's own.
+  line(line: string, peer: PeerCredentials | null): void;
   // A line longer than an event may be, or not ended in time: its connection is closed, and the
   // others go on.
   invalidLine(): void;
   // The socket stopped taking connections, which only a failure does.
   failed(why: string): void;
+}
+
+// A socket other users write to, as the producers of the attestation socket do. Its directory is
+// not made by the daemon but checked with `directoryProblem`, the socket takes the directory's group
+// with mode 0660, and a connection is taken only from a process whose credentials `authorize`
+// accepts, before it takes a place among the connections.
+export interface SharedAccess {
+  directoryProblem: (directory: string) => string | null;
+  authorize: (peer: PeerCredentials) => boolean;
 }
 
 const isErrno = (error: unknown, code: string): boolean =>
@@ -140,7 +151,7 @@ export class EventSocket {
     private readonly connections: Map<Socket, { lastData: number }>,
     private readonly lockFd: number,
     private readonly inode: number,
-    private readonly counts: { refused: number; evicted: number },
+    private readonly counts: { refused: number; evicted: number; unauthorized?: number },
   ) {}
 
   // Opens the socket at `path`. Its directory is made with mode 0700 when it does not exist. A lock
@@ -152,15 +163,18 @@ export class EventSocket {
     path: string,
     handlers: SocketHandlers,
     limits: Partial<SocketLimits> = {},
+    shared?: SharedAccess,
   ): Promise<EventSocket> {
     const { maxConnections, evictIdleMs, lineMs, now } = { ...SOCKET_LIMITS, ...limits };
     const directory = dirname(path);
-    try {
-      mkdirSync(directory, { mode: 0o700 });
-    } catch (error) {
-      if (!isErrno(error, 'EEXIST')) throw error;
+    if (shared === undefined) {
+      try {
+        mkdirSync(directory, { mode: 0o700 });
+      } catch (error) {
+        if (!isErrno(error, 'EEXIST')) throw error;
+      }
     }
-    const problem = socketDirectoryProblem(directory);
+    const problem = (shared?.directoryProblem ?? socketDirectoryProblem)(directory);
     if (problem !== null) throw new Error(problem);
     const lock = `${path}.lock`;
     const lockFd = openSync(
@@ -177,7 +191,11 @@ export class EventSocket {
       await removeLeftSocket(path);
       await removeLeftSocket(temporary);
       const connections = new Map<Socket, { lastData: number }>();
-      const counts = { refused: 0, evicted: 0 };
+      const counts = {
+        refused: 0,
+        evicted: 0,
+        ...(shared === undefined ? {} : { unauthorized: 0 }),
+      };
       // Past the limit, the connection idle longest, if idle long enough.
       const idlest = (): Socket | null => {
         let found: [Socket, { lastData: number }] | null = null;
@@ -187,6 +205,20 @@ export class EventSocket {
         return found !== null && now() - found[1].lastData >= evictIdleMs ? found[0] : null;
       };
       server = createServer((connection) => {
+        // A peer that cannot be named is refused as one that is not authorized is.
+        let peer: PeerCredentials | null = null;
+        if (shared !== undefined) {
+          try {
+            peer = peerCredentials(connection);
+          } catch {
+            peer = null;
+          }
+          if (peer === null || !shared.authorize(peer)) {
+            counts.unauthorized = (counts.unauthorized ?? 0) + 1;
+            connection.destroy();
+            return;
+          }
+        }
         if (connections.size >= maxConnections) {
           const evicted = idlest();
           if (evicted === null) {
@@ -208,7 +240,7 @@ export class EventSocket {
           MAX_EVENT_LINE_BYTES,
           (line) => {
             ended = true;
-            handlers.line(line);
+            handlers.line(line, peer);
           },
           () => {
             handlers.invalidLine();
@@ -246,7 +278,12 @@ export class EventSocket {
       });
       await listen(server, temporary);
       server.on('error', (error) => handlers.failed(errorMessage(error)));
-      chmodSync(temporary, 0o600);
+      chmodSync(temporary, shared === undefined ? 0o600 : 0o660);
+      // The group of a shared socket is what lets the producers reach it, and it comes from the
+      // directory's set-group-id bit, which a filesystem may not honour.
+      if (shared !== undefined && lstatSync(temporary).gid !== lstatSync(directory).gid) {
+        throw new Error(`the socket ${path} did not take the group of its directory`);
+      }
       // A link fails on a file at the path, where a rename would replace it.
       linkSync(temporary, path);
       unlinkSync(temporary);
@@ -266,7 +303,7 @@ export class EventSocket {
     }
   }
 
-  stats(): { connections: number; refused: number; evicted: number } {
+  stats(): { connections: number; refused: number; evicted: number; unauthorized?: number } {
     return { connections: this.connections.size, ...this.counts };
   }
 
