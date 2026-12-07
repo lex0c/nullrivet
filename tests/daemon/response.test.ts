@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import type { Attestation } from '../../src/daemon/attestation.ts';
 import type { DaemonRule } from '../../src/daemon/config.ts';
 import {
   type FollowedRequest,
+  MAX_FOLLOWED,
   type ResponseRecord,
   ResponseStage,
   type ResponseStageDeps,
@@ -231,7 +233,10 @@ describe('ResponseStage in the approval mode', () => {
     };
   };
 
-  const setUpBroker = (follow?: ResponseStageDeps['follow']) => {
+  const setUpBroker = (
+    follow?: ResponseStageDeps['follow'],
+    recordsKept?: ResponseStageDeps['recordsKept'],
+  ) => {
     const written: ResponseRecord[] = [];
     const sent: {
       id: string;
@@ -255,6 +260,7 @@ describe('ResponseStage in the approval mode', () => {
           },
         },
         ...(follow === undefined ? {} : { follow }),
+        ...(recordsKept === undefined ? {} : { recordsKept }),
       },
       300_000,
     );
@@ -426,7 +432,7 @@ describe('ResponseStage in the approval mode', () => {
         },
       ],
     ]);
-    // Kept, it is sent; whether the file could be written or not is the file's to tell.
+    // Kept, it is sent.
     written();
     await stage.sent();
     expect(sent).toHaveLength(1);
@@ -443,6 +449,123 @@ describe('ResponseStage in the approval mode', () => {
     written();
     await round;
     expect(kept.at(-1)).toEqual([]);
+  });
+
+  test('does not send a request the follow file cannot keep, and records it as not sent', async () => {
+    const kept: FollowedRequest[][] = [];
+    let problem: string | null =
+      'the follow file /var/lib/nullrivet/follow.json cannot be written: EACCES';
+    const { written, sent, propose, stage } = setUpBroker({
+      restored: [],
+      keep: async (requests) => {
+        kept.push(structuredClone([...requests]));
+        return problem;
+      },
+    });
+    expect(propose()).toBeNull();
+    await stage.sent();
+    expect(sent).toHaveLength(0);
+    expect(written.map((record) => [record.decision, record.broker])).toEqual([
+      [
+        'failed',
+        {
+          error:
+            'the request was not sent: the follow file could not keep it: the follow file /var/lib/nullrivet/follow.json cannot be written: EACCES',
+        },
+      ],
+    ]);
+    expect(kept.at(-1)).toEqual([]);
+    expect(stage.stats()).toMatchObject({ following: 0, failed: 1, consumed: 1 });
+    // The investigations go on, and a request is sent again once the file is written.
+    problem = null;
+    propose([attestation({ flow: '2' }, 'k')]);
+    await stage.sent();
+    expect(sent).toHaveLength(1);
+  });
+
+  test('does not send a request past the requests it follows', async () => {
+    const restored = Array.from({ length: MAX_FOLLOWED }, () => ({
+      request: {
+        id: randomUUID(),
+        session: '1a2b3c4d5e6f',
+        rule: 'suricata-alerts',
+        action: 'firewall.block_ip' as const,
+        address: '203.0.113.77',
+        seconds: 900,
+        finding: 1,
+        rationale: 'SQL injection from this address.',
+      },
+      state: 'pending' as const,
+      recorded: true,
+      until: T0 + 900_000,
+    }));
+    const { written, sent, propose, stage } = setUpBroker({ restored, keep: async () => null });
+    expect(propose()).toBeNull();
+    await stage.sent();
+    expect(sent).toHaveLength(0);
+    expect(written.map((record) => [record.decision, record.broker])).toEqual([
+      [
+        'failed',
+        { error: `the request was not sent: the daemon follows ${MAX_FOLLOWED} requests already` },
+      ],
+    ]);
+    expect(stage.stats()).toMatchObject({ following: MAX_FOLLOWED, failed: 1 });
+  });
+
+  test('moves the follow file past a state only once its record is kept, and records it again until then', async () => {
+    const kept: FollowedRequest[][] = [];
+    let synced = false;
+    const { written, sent, propose, stage, states } = setUpBroker(
+      {
+        restored: [],
+        keep: async (requests) => {
+          kept.push(structuredClone([...requests]));
+          return null;
+        },
+      },
+      () => synced,
+    );
+    propose();
+    await stage.sent();
+    const id = sent[0]?.id as string;
+    sent[0]?.settle({ state: 'pending', expiresAt: '2026-12-07T13:05:00.000Z' });
+    const endsAt = '2026-12-07T13:17:00.000Z';
+    states.set(id, { state: 'applied', endsAt });
+    await stage.follow();
+    // The file holds the request as it was sent, which a restart asks about again.
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toEqual([expect.objectContaining({ state: null, recorded: false })]);
+    synced = true;
+    await stage.follow();
+    expect(written.map((record) => [record.decision, record.broker?.state])).toEqual([
+      ['pending', 'pending'],
+      ['outcome', 'applied'],
+      ['outcome', 'applied'],
+    ]);
+    expect(kept.at(-1)).toEqual([expect.objectContaining({ state: 'applied', recorded: true })]);
+  });
+
+  test('follows a response reverted or cleared until the broker read its block back removed', async () => {
+    const { written, sent, propose, stage, states } = setUpBroker();
+    propose();
+    const id = sent[0]?.id as string;
+    const endsAt = '2026-12-07T13:17:00.000Z';
+    sent[0]?.settle({ state: 'applied', endsAt });
+    states.set(id, { state: 'reverted', endsAt, removed: false });
+    await stage.follow();
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      decision: 'outcome',
+      broker: { state: 'reverted', removed: false },
+    });
+    expect(stage.stats()).toMatchObject({ following: 1, outcomes: 1 });
+    states.set(id, { state: 'reverted', endsAt, removed: true });
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      decision: 'outcome',
+      broker: { state: 'reverted', removed: true },
+    });
+    expect(stage.stats()).toMatchObject({ following: 0, outcomes: 2 });
   });
 
   test('asks the broker about the requests a previous run followed, and records what became of each', async () => {

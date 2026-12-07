@@ -253,9 +253,14 @@ The answer is the request's, as to the request sent again, with its state:
 | `failed` | The adapter failed to carry it out, or the firewall was read back without it. |
 | `unknown` | Whether it was carried out is not known yet: see [Approval](#approval). |
 | `ended` | It reached its end, `endsAt`. |
-| `reverted` | An administrator ended it before its end. |
-| `cleared` | The emergency stop ended it. |
+| `reverted` | An administrator ended it before its end, with `removed`. |
+| `cleared` | The emergency stop ended it, with `removed`. |
 | `lost` | Its block left the firewall before its end, as by a reload of the firewall, without a decision of the broker. It is not carried out again. |
+
+`reverted` and `cleared` are decisions, which the journal holds before the block is removed:
+`removed` is `true` once a reading of the firewall taken since shows none of the block, in a table
+as root makes it with no element the broker cannot read, or no table at all; `false` until then,
+as while a block could not be removed. The dry run, which has no firewall, answers `true`.
 
 ## Approval
 
@@ -311,7 +316,9 @@ for a table changed.
   set fails the approval. Its timeout is the response's time left, in whole seconds, so that the
   kernel removes it no later than the response's end, whether the broker runs or not. Its comment
   is the request's id. The approval is `applied` once the set was read back holding the element,
-  with that comment and a timeout no longer than asked. Applied says the block is in place, not
+  with that comment and a timeout no longer than asked, in a table as root makes it: one changed
+  since the approval read it, which may not drop by the block, fails the approval, and the block
+  is removed. Applied says the block is in place, not
   that it dropped anything: `active` gives the packets each block dropped, which may stay at none
   when the address does not send again, and neither tells that an incident is contained.
 - **What the broker runs.** `nft` alone, by the path it found, with no shell and a fixed
@@ -322,7 +329,8 @@ for a table changed.
 - **Flowtables.** A flow a flowtable offloads leaves the forward hook, where the table drops: a
   connection forwarded before its source was blocked would keep going. While the ruleset holds a
   flowtable, in any table, the broker approves nothing; the blocks in force stay. It does not
-  change the flowtable, which is not its own.
+  change the flowtable, which is not its own. A flowtable keeps nothing else from being read back:
+  a stop and a revert read their table as they do without one.
 - **Reading back.** The broker reads its table at start, every 30 seconds, before each approval,
   after an outcome not known, at `active` and `reconcile`, and holds it against the journal:
 
@@ -375,8 +383,10 @@ that is not one.
   administrator, whether its block was there, and the packets it dropped; and the blocks no
   response in force accounts for, with why.
 - **`revert`**: ends a response in force before its end. The journal holds `reverted` before the
-  block is removed; the command exits with 1 when the block could not be read back gone, and the
-  broker removes it at its next reading. Its address is in cooldown from then.
+  block is removed, and the broker reads its table back after: the command exits with 1 when the
+  block could not be read back gone, in a table as root makes it, and the broker removes it at
+  its next reading. A client that asks the request's state is told `removed` once a reading shows
+  it gone. Its address is in cooldown from then.
 - **`reconcile`**: reads the firewall back now, and prints what changed and what keeps the broker
   from approving.
 - **`pending`**: each request waiting, with its client, rule, session and finding, the evidence's

@@ -295,7 +295,10 @@ const run = async (args: readonly string[]): Promise<number> => {
             ...(broker === null ? {} : { broker }),
             ...(follow === null
               ? {}
-              : { follow: { restored: follow.restored, keep: follow.keep } }),
+              : {
+                  follow: { restored: follow.restored, keep: follow.keep },
+                  recordsKept: () => output.sync() === null,
+                }),
           },
           Math.max(
             0,

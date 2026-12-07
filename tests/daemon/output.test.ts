@@ -80,4 +80,19 @@ describe('RecordOutput', () => {
     ]);
     expect(readFileSync(path, 'utf8')).toBe('');
   });
+
+  test('says its records are kept once synced, and why not once they failed or are closed', () => {
+    const path = join(dir, 'synced.jsonl');
+    const taken = { write: (_line: string, written: () => void) => written(), on: () => undefined };
+    const output = RecordOutput.open(path, () => {}, taken);
+    output.write({ type: 'stats' });
+    expect(output.sync()).toBeNull();
+    output.close();
+    expect(output.sync()).toBe('the records are closed');
+    // Records on stdout alone are its reader's to keep.
+    expect(RecordOutput.open(undefined, () => {}, taken).sync()).toBeNull();
+    const unread = RecordOutput.open(undefined, () => {}, { write: () => {}, on: () => undefined });
+    unread.write({ type: 'session', report: 'x'.repeat(MAX_UNREAD_BYTES + 1) });
+    expect(unread.sync()).toStartWith('stdout is not read');
+  });
 });

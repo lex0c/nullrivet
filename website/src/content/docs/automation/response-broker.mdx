@@ -157,10 +157,12 @@ broker, and notifies `response.pending` when the broker took one, or `response.f
 broker refused it or could not be reached. It then follows each request it sent, and notifies what
 became of it: `response.applied` once the block is in place, `response.unknown` while the broker
 cannot tell, `response.failed` when it could not block, `response.lost` when the block vanished
-before its end, and `response.reverted` when you ended it. A broker that is down costs the
-requests, not the daemon: its sessions go on. `followFile` keeps the requests the daemon follows
-across its restarts: put it in a directory of the daemon's user that no one else can write, as its
-budget file.
+before its end, and `response.reverted` when you ended it and the broker saw the block gone from
+the firewall. A broker that is down costs the requests, not the daemon: its sessions go on.
+`followFile` keeps the requests the daemon follows across its restarts: put it in a directory of
+the daemon's user that no one else can write, as its budget file. While the daemon cannot write
+it, or already follows 1,024 requests, it sends no new request: each is recorded as `failed`, with
+why, and the investigations go on.
 
 ## Decide
 

@@ -117,6 +117,8 @@ describe('readTable', () => {
       ],
       others: 0,
       problem: null,
+      missing: false,
+      bypass: null,
     });
   });
 
@@ -288,6 +290,33 @@ describe('the nftables adapter', () => {
     await expect(adapter.clear()).rejects.toThrow('in a form the broker cannot read');
   });
 
+  test('fails a block read back in a table changed since, which may not drop by it', async () => {
+    const tools = networkTools();
+    if (typeof tools === 'string') return;
+    const id = randomUUID();
+    const listed = join(mkdtempSync(join(tmpdir(), 'nft-listing-')), 'table.json');
+    writeFileSync(
+      listed,
+      listing(
+        set('block4', 'ipv4_addr', [
+          { elem: { val: '203.0.113.77', timeout: 60, expires: 60, comment: id } },
+        ]),
+        SETS[1],
+        ...CHAINS,
+        chain('extra', { hook: 'input' }),
+      ),
+    );
+    const adapter = new NftablesAdapter([
+      tools.sh,
+      '-c',
+      `if [ "$1" = -j ]; then cat '${listed}'; fi; exit 0`,
+      'nft',
+    ]);
+    await expect(adapter.block({ id, address: '203.0.113.77', seconds: 60 })).rejects.toThrow(
+      `the block of 203.0.113.77 was added, and the table inet ${TABLE} is not as root makes it: it holds a chain extra it should not`,
+    );
+  });
+
   test('refuses an address or an id it would not write as the broker does, before nft runs', async () => {
     const adapter = new NftablesAdapter(['/nonexistent']);
     for (const address of ['203.0.113.077', '2001:DB8::1', '203.0.113.0/24', '203.0.113.1 }']) {
@@ -405,6 +434,8 @@ describe.if(namespaceTestsRun)('the nftables adapter, in network namespaces of i
       blocks: [],
       others: 0,
       problem: `the table inet ${TABLE} does not exist`,
+      missing: true,
+      bypass: null,
     });
     expect(spaces.reaches(4)).toBe(true);
     expect(await adapter.provision()).toBeNull();
@@ -452,9 +483,11 @@ describe.if(namespaceTestsRun)('the nftables adapter, in network namespaces of i
       '{ hook ingress priority 0; devices = { lo }; }',
     );
     const listed = nft('list', 'table', 'inet', 'router');
-    expect((await adapter.read()).problem).toBe(
-      'the ruleset holds flowtables, whose flows leave the forward hook a block drops at: inet router ft',
-    );
+    expect(await adapter.read()).toMatchObject({
+      problem: null,
+      bypass:
+        'the ruleset holds flowtables, whose flows leave the forward hook a block drops at: inet router ft',
+    });
     expect(await adapter.provision()).toBeNull();
     expect(nft('list', 'table', 'inet', 'router')).toBe(listed);
   });

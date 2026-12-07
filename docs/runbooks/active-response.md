@@ -872,7 +872,9 @@ action's `allowedPrivate` lists its range.
   nullrivet-response` makes it again, empty. Decide again from the finding whether the address
   must be blocked.
 - **`response.reverted`:** an administrator reverted the response, or the emergency stop ended
-  it.
+  it, and the broker read its block back removed. A revert whose block the broker could not remove
+  is recorded with `broker.removed` `false`, and notified once a later reading shows the block
+  gone: `nullrivet-response active` lists a block still there, and why.
 
 ## Limitations
 

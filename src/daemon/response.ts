@@ -22,8 +22,9 @@ import type { OutputRecord } from './supervisor.ts';
 // approves it or not. The stage then follows the request, asking the broker for its state, and
 // records each state it reaches: carried out, not known, failed, lost, ended or reverted. It asks
 // by the request's id alone, which the broker never takes as a request. With a follow file, the
-// requests it follows are kept across restarts, each before it is sent: a restart, or an answer
-// lost, costs the records of the states a request went through meanwhile, never the last.
+// requests it follows are kept across restarts, each before it is sent, and a request the file
+// cannot keep is not sent: a restart, or an answer lost, costs the records of the states a request
+// went through meanwhile, never the last.
 
 // Why a proposal was refused. A proposal the task's tool would refuse, or for a finding it did not
 // record, never reaches the stage: the session takes it as a broken protocol.
@@ -56,12 +57,23 @@ export const FOLLOWED_STATES: readonly RequestState[] = [
   'applied',
   'unknown',
 ];
+// The states of a response the broker ended and removes the block of: the stage follows one until
+// the broker read its block back removed, which it records and notifies then.
+export const REMOVED_STATES: readonly RequestState[] = ['reverted', 'cleared'];
+
+// Whether the stage goes on following a request the broker answered with `outcome`.
+const followedOf = (outcome: BrokerOutcome): boolean =>
+  'state' in outcome &&
+  (FOLLOWED_STATES.includes(outcome.state) ||
+    (REMOVED_STATES.includes(outcome.state) &&
+      !('removed' in outcome && outcome.removed === true)));
 // How often the stage asks the broker for the state of the requests it follows.
 export const FOLLOW_MS = 10_000;
 // How long past a request's time the stage still follows it: the broker writes the end of a
 // response at its next reading of the firewall, and the dry run, which has none, never writes it.
 const FOLLOW_GRACE_MS = 120_000;
-// Requests followed at once. Past it, a new request is sent and recorded, and not followed.
+// Requests followed at once. Past it, a new request is not sent: one the stage could not follow
+// would be carried out with no record of what became of it.
 export const MAX_FOLLOWED = 1024;
 
 export interface ResponseRecord extends OutputRecord {
@@ -90,6 +102,8 @@ export interface ResponseRecord extends OutputRecord {
     expiresAt?: string;
     // Until when the response is in force, once approved.
     endsAt?: string;
+    // Of a response reverted or cleared: whether the broker read its block back removed.
+    removed?: boolean;
     error?: string;
   };
   // The observation the decision rests on: the one consumed, or for a refusal the latest the task
@@ -128,7 +142,8 @@ export type AskedRequest = Pick<
 export interface FollowedRequest {
   request: AskedRequest;
   // The state of the broker's last recorded, or null before one is: the request is being sent, or
-  // its answer was lost.
+  // its answer was lost. A state of REMOVED_STATES is recorded with its block not read back
+  // removed yet.
   state: RequestState | null;
   // Whether a record of the request was written: a request whose answer was lost has the record of
   // its failure, and one sent as the daemon stopped has none.
@@ -152,12 +167,16 @@ export interface ResponseStageDeps {
   // The broker the rules of the approval mode ask.
   broker?: Pick<BrokerClient, 'submit' | 'check'>;
   // The follow file: the requests a previous run followed, and how to keep those followed now,
-  // which resolves once they are written or could not be. Without it, a restart follows none of
-  // the requests asked before.
+  // which resolves once they are written, null, or why they could not be. Without it, a restart
+  // follows none of the requests asked before.
   follow?: {
     restored: readonly FollowedRequest[];
-    keep: (requests: readonly FollowedRequest[]) => Promise<unknown>;
+    keep: (requests: readonly FollowedRequest[]) => Promise<string | null>;
   };
+  // Whether the records written so far are kept, on the disk of the records file when there is
+  // one: the follow file moves past a state only once its record is. Without it, a record is
+  // taken as kept once written.
+  recordsKept?: () => boolean;
   now?: () => number;
   // For tests: a smaller limit than MAX_CONSUMED.
   maxConsumed?: number;
@@ -217,7 +236,7 @@ export class ResponseStage {
     taken: 0,
     failed: 0,
     outcomes: 0,
-    // Requests not followed: the stage followed as many as it holds, or their time ran out first.
+    // Requests no longer followed once their time ran out.
     unfollowed: 0,
     refused: Object.fromEntries(RESPONSE_REFUSALS.map((refusal) => [refusal, 0])) as Record<
       ResponseRefusal,
@@ -235,11 +254,29 @@ export class ResponseStage {
     }
   }
 
-  // Writes the requests followed to the follow file, when there is one.
-  private keep(): Promise<unknown> {
+  // Writes the requests followed to the follow file, when there is one: null, or why it could not.
+  private keep(): Promise<string | null> {
     const follow = this.deps.follow;
-    if (follow === undefined) return Promise.resolve();
+    if (follow === undefined) return Promise.resolve(null);
     return follow.keep([...this.followed.values()].map(({ sending, ...followed }) => followed));
+  }
+
+  private recordsKept(): boolean {
+    return this.deps.recordsKept?.() ?? true;
+  }
+
+  // Records a request the stage did not send, and why: the observation it rests on stays
+  // consumed, as for a request the broker could not be reached for.
+  private unsent(asked: AskedRequest, why: string): void {
+    this.counts.failed += 1;
+    this.deps.write(
+      recordOf(
+        asked,
+        'failed',
+        { error: `the request was not sent: ${why}` },
+        (this.deps.now ?? Date.now)(),
+      ),
+    );
   }
 
   // Why `claims` cannot support `proposal` now, or null.
@@ -385,27 +422,33 @@ export class ResponseStage {
       ...(record.evidence === undefined ? {} : { evidence: record.evidence }),
       rationale: record.rationale,
     };
-    const now = (this.deps.now ?? Date.now)();
-    const followed = this.followed.size < MAX_FOLLOWED;
-    if (followed) {
-      this.followed.set(record.id, {
-        request: asked,
-        state: null,
-        recorded: false,
-        until: now + FOLLOW_GRACE_MS,
-        sending: true,
-      });
-    } else {
-      this.counts.unfollowed += 1;
+    if (this.followed.size >= MAX_FOLLOWED) {
+      this.unsent(asked, `the daemon follows ${MAX_FOLLOWED} requests already`);
+      return;
     }
+    this.followed.set(record.id, {
+      request: asked,
+      state: null,
+      recorded: false,
+      until: (this.deps.now ?? Date.now)() + FOLLOW_GRACE_MS,
+      sending: true,
+    });
     const send = (): void =>
       broker.submit(record.id, request, (outcome) => this.answered(asked, outcome));
-    if (!followed || this.deps.follow === undefined) {
+    if (this.deps.follow === undefined) {
       send();
       return;
     }
     const kept = this.keep()
-      .then(send)
+      .then((problem) => {
+        if (problem === null) {
+          send();
+          return;
+        }
+        this.followed.delete(record.id);
+        void this.keep();
+        this.unsent(asked, `the follow file could not keep it: ${problem}`);
+      })
       .finally(() => {
         this.keeping.delete(kept);
       });
@@ -427,10 +470,13 @@ export class ResponseStage {
     const followed = this.followed.get(asked.id);
     if (followed === undefined) return;
     followed.sending = false;
+    // A record not kept leaves the request as the follow file holds it, which the next round, or
+    // a restart, asks about again.
+    if (!this.recordsKept()) return;
     followed.recorded = true;
     if (!('state' in outcome)) {
       followed.until = now + FOLLOW_GRACE_MS;
-    } else if (FOLLOWED_STATES.includes(outcome.state)) {
+    } else if (followedOf(outcome)) {
       followed.state = outcome.state;
       followed.until = untilOf(outcome, asked, now);
     } else {
@@ -461,11 +507,11 @@ export class ResponseStage {
 
   // A request is let go once the broker answered for it past its time: one the broker cannot be
   // asked about is asked again, whatever its time, so that a restart, or a broker down a while,
-  // does not lose its last state.
+  // does not lose its last state. The records of a round are kept before the requests move on.
   private async followRound(): Promise<void> {
     const broker = this.deps.broker;
     if (broker === undefined) return;
-    let changed = false;
+    const moves: (() => void)[] = [];
     for (const [id, followed] of [...this.followed]) {
       if (followed.sending) continue;
       const outcome = await broker.check(id);
@@ -474,48 +520,57 @@ export class ResponseStage {
       if (!('state' in outcome)) continue;
       if (outcome.state === 'refused' && outcome.refusal !== 'not-known') continue;
       const now = (this.deps.now ?? Date.now)();
-      const known = outcome.state !== 'refused';
+      let { state, recorded, until } = followed;
+      let held = true;
       // A request the broker took and no longer knows: it forgot it long since, or it runs on a new
       // journal. One it never recorded a state of may still be taken from the broker's queue, and
       // is asked again until its time.
-      if (outcome.state !== followed.state && (known || followed.state !== null)) {
+      const moved =
+        outcome.state === 'refused'
+          ? state !== null
+          : outcome.state !== state || !followedOf(outcome);
+      if (moved) {
         // The first state recorded of a request whose answer was lost: one that waits is told as
         // its answer would have told it.
-        const decision =
-          followed.state === null && outcome.state === 'pending' ? 'pending' : 'outcome';
+        const decision = state === null && outcome.state === 'pending' ? 'pending' : 'outcome';
         if (decision === 'pending') this.counts.pending += 1;
         else this.counts.outcomes += 1;
         this.deps.write(recordOf(followed.request, decision, outcome, now));
-        followed.recorded = true;
-        changed = true;
-        if (!FOLLOWED_STATES.includes(outcome.state)) {
-          this.followed.delete(id);
-          continue;
+        recorded = true;
+        held = followedOf(outcome);
+        if (held) {
+          state = outcome.state;
+          until = untilOf(outcome, followed.request, now);
         }
-        followed.state = outcome.state;
-        followed.until = untilOf(outcome, followed.request, now);
       }
-      if (now <= followed.until) continue;
-      this.followed.delete(id);
-      this.counts.unfollowed += 1;
-      changed = true;
-      // Sent as the daemon stopped, and never taken: the request has no record otherwise.
-      if (!followed.recorded) {
-        this.counts.failed += 1;
-        this.deps.write(
-          recordOf(
-            followed.request,
-            'failed',
-            {
-              error:
-                'the daemon stopped before the broker answered, and the broker does not hold the request',
-            },
-            now,
-          ),
-        );
+      if (held && now > until) {
+        held = false;
+        this.counts.unfollowed += 1;
+        // Sent as the daemon stopped, and never taken: the request has no record otherwise.
+        if (!recorded) {
+          this.counts.failed += 1;
+          this.deps.write(
+            recordOf(
+              followed.request,
+              'failed',
+              {
+                error:
+                  'the daemon stopped before the broker answered, and the broker does not hold the request',
+              },
+              now,
+            ),
+          );
+        }
       }
+      if (held && !moved) continue;
+      moves.push(() => {
+        if (held) Object.assign(followed, { state, recorded, until });
+        else this.followed.delete(id);
+      });
     }
-    if (changed) await this.keep();
+    if (moves.length === 0 || !this.recordsKept()) return;
+    for (const move of moves) move();
+    await this.keep();
   }
 
   stats(): Record<string, unknown> {

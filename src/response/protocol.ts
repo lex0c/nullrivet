@@ -220,6 +220,9 @@ export interface RequestAnswer {
   expiresAt?: string;
   // When a response carried out ends.
   endsAt?: string;
+  // Of a response reverted or cleared: whether its block was read back removed since. Its state is
+  // the decision, which the broker writes before it removes the block.
+  removed?: boolean;
 }
 
 export const ADMIN_COMMANDS = [

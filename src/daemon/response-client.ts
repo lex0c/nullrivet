@@ -32,7 +32,13 @@ const MAX_ANSWER_BYTES = 4096;
 
 // What became of a request: the broker's answer, or why there is none.
 export type BrokerOutcome =
-  | { state: Exclude<RequestState, 'refused'>; expiresAt?: string; endsAt?: string }
+  | {
+      state: Exclude<RequestState, 'refused'>;
+      expiresAt?: string;
+      endsAt?: string;
+      // Of a response reverted or cleared: whether the broker read its block back removed.
+      removed?: boolean;
+    }
   | { state: 'refused'; refusal: BrokerRefusal }
   | { error: string };
 
@@ -57,7 +63,7 @@ export const readAnswer = (text: string, id: string): BrokerOutcome => {
   if (!isObject(value) || value.v !== 1 || value.id !== id) {
     return { error: 'the broker answered with a line that is not the answer to the request' };
   }
-  const { state, refusal, expiresAt, endsAt } = value;
+  const { state, refusal, expiresAt, endsAt, removed } = value;
   if (state === 'refused') {
     return BROKER_REFUSALS.includes(refusal as BrokerRefusal)
       ? { state, refusal: refusal as BrokerRefusal }
@@ -70,6 +76,7 @@ export const readAnswer = (text: string, id: string): BrokerOutcome => {
     state: state as Exclude<RequestState, 'refused'>,
     ...(typeof expiresAt === 'string' ? { expiresAt } : {}),
     ...(typeof endsAt === 'string' ? { endsAt } : {}),
+    ...(typeof removed === 'boolean' ? { removed } : {}),
   };
 };
 

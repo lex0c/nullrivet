@@ -302,13 +302,21 @@ administrator had decided already when the broker's answer reached the daemon, a
 lost on the way, is recorded as `taken`, with what the broker said, and notifies nothing. The
 daemon then asks the broker every 10 seconds what became of each request it sent, and records each
 change as an `outcome`: it notifies `response.applied` once the block is in place,
-`response.unknown`, `response.failed`, `response.lost` and `response.reverted`. A broker started
-on a new journal no longer knows the requests: the daemon records it, and stops following them.
+`response.unknown`, `response.failed`, `response.lost` and `response.reverted`. A revert, or the
+broker's emergency stop, is a decision the broker writes before it removes the block: the record
+says `"removed": false` until the broker sees the block gone, and `response.reverted` waits for
+that. A broker started on a new journal no longer knows the requests: the daemon records it, and
+stops following them. The daemon follows 1,024 requests at most: past that, a new one is recorded
+as `failed` and not sent, since nothing would record what became of it.
+
 With `followFile` in `broker`, a file the daemon keeps beside its budget file, a restarted daemon
 asks the broker at once about the requests it was following, and records where each one got to
-meanwhile: the last state, not every step. You may then see the same state of a request recorded
-twice, never one missing. Without it, a restart stops following them; `nullrivet-response active`
-still lists them.
+meanwhile: the last state, not every step. A request is written to the file before it is sent: one
+the file cannot take is recorded as `failed` and not sent, and the sessions go on. You may see the
+same state of a request recorded twice, never one missing: the daemon syncs those records to the
+disk of its `output` file before the follow file moves on. Notifications are not kept that way:
+they wait in memory, and the records are what to read for every state. Without `followFile`, a
+restart stops following the requests; `nullrivet-response active` still lists them.
 
 The [active response runbook](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/active-response.md)
 sets this up with Suricata on the host: the producer's shim, its signing key, and a check of

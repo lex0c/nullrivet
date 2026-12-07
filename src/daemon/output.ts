@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, writeSync } from 'node:fs';
+import { closeSync, constants, fdatasyncSync, fstatSync, openSync, writeSync } from 'node:fs';
 import { errorMessage } from '../errors.ts';
 import type { OutputRecord } from './supervisor.ts';
 
@@ -120,6 +120,21 @@ export class RecordOutput {
     } catch (error) {
       this.fail(errorMessage(error));
     }
+  }
+
+  // Syncs the records written so far to the disk of the file, when there is one, and says why they
+  // are not kept, or null. Records on stdout are its reader's to keep. A sync that fails stops the
+  // records, as a write that fails does: the pages it held may be lost.
+  sync(): string | null {
+    if (this.failed !== null) return this.failed;
+    if (this.closed) return 'the records are closed';
+    if (this.fd === null) return null;
+    try {
+      fdatasyncSync(this.fd);
+    } catch (error) {
+      this.fail(`the output file cannot be synced: ${errorMessage(error)}`);
+    }
+    return this.failed;
   }
 
   // Closes the file; a record written after is dropped, never written to a descriptor the number

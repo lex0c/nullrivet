@@ -91,6 +91,8 @@ const RESPONSE_TYPES: Record<
 // The later states of a request the broker took that are told. The others ask nothing of a
 // person: approved, which the outcome follows; denied and expired, which an administrator decided
 // or let lapse; ended, at its time; and a refusal, of a broker that no longer knows the request.
+// Reverted and cleared are told once the broker read the block back removed: the decision alone
+// leaves the block dropping.
 const OUTCOME_TYPES: Partial<Record<RequestState, NotificationType>> = {
   applied: 'response.applied',
   unknown: 'response.unknown',
@@ -119,8 +121,9 @@ const responseNotification = (
   secrets: readonly Secret[],
   at: string,
 ): Derived | null => {
+  const ending = record.broker?.state === 'reverted' || record.broker?.state === 'cleared';
   const found =
-    record.decision === 'taken'
+    record.decision === 'taken' || (ending && record.broker?.removed !== true)
       ? undefined
       : record.decision === 'outcome'
         ? OUTCOME_TYPES[record.broker?.state ?? 'refused']
@@ -136,8 +139,8 @@ const responseNotification = (
     unknown: `the response broker cannot tell whether it carried out ${response}, ${asked}; it reads its firewall back until it can`,
     failed: `the response broker failed to carry out ${response}, ${asked}`,
     lost: `${response}, ${asked}, left the firewall before its end, and is not carried out again`,
-    reverted: `${response}, ${asked}, was reverted by an administrator of the response broker`,
-    cleared: `${response}, ${asked}, was ended by the emergency stop of the response broker`,
+    reverted: `${response}, ${asked}, was reverted by an administrator of the response broker, which read its block back removed`,
+    cleared: `${response}, ${asked}, was ended by the emergency stop of the response broker, which read its block back removed`,
   };
   const title =
     record.decision === 'outcome'

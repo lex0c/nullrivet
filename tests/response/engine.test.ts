@@ -1096,9 +1096,13 @@ describe.if(process.platform === 'linux')('a revert', () => {
     await b.engine.approve(ADMIN, asked.id as string);
     expect(await b.engine.revert(ADMIN, asked.id as string)).toMatchObject({
       ok: true,
-      request: { state: 'reverted' },
+      request: { state: 'reverted', removed: true },
     });
     expect(firewall.blocks).toEqual([]);
+    expect(b.engine.state(CLIENT, { v: 1, type: 'state', id: asked.id })).toMatchObject({
+      state: 'reverted',
+      removed: true,
+    });
     expect(entriesOf(b.journalPath).at(-1)).toMatchObject({ type: 'reverted', by: ADMIN });
     expect(await b.engine.revert(ADMIN, asked.id as string)).toMatchObject({
       refusal: 'not-active',
@@ -1121,12 +1125,58 @@ describe.if(process.platform === 'linux')('a revert', () => {
     });
     expect(typesOf(b.journalPath).at(-1)).toBe('reverted');
     expect(firewall.blocks).toHaveLength(1);
+    // Reverted is the decision: the block is not told removed until it is read back gone.
+    const question = { v: 1, type: 'state', id: asked.id };
+    expect(b.engine.state(CLIENT, question)).toMatchObject({ state: 'reverted', removed: false });
     firewall.failure = null;
     await b.engine.tick();
     expect(firewall.blocks).toEqual([]);
     expect(b.log).toContain(
       `removed the blocks of responses the journal ended: ${asked.id as string}`,
     );
+    expect(b.engine.state(CLIENT, question)).toMatchObject({ state: 'reverted', removed: true });
+  });
+
+  test('tells its block removed only once read back in a table as root makes it', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    firewall.problem =
+      'the table inet nullrivet_response is not as root makes it: it holds a chain extra it should not';
+    expect(await b.engine.revert(ADMIN, asked.id as string)).toMatchObject({
+      ok: false,
+      error: `reverted, and its block could not be read back gone: ${firewall.problem}; the broker removes it at its next reading of the firewall`,
+    });
+    expect(b.engine.state(CLIENT, { v: 1, type: 'state', id: asked.id })).toMatchObject({
+      state: 'reverted',
+      removed: false,
+    });
+    firewall.problem = null;
+    await b.engine.tick();
+    expect(b.engine.state(CLIENT, { v: 1, type: 'state', id: asked.id })).toMatchObject({
+      removed: true,
+    });
+  });
+
+  test('of the dry run, and a stop, tell the response cleared and its block removed', async () => {
+    const dry = setUp();
+    const asked = request();
+    await dry.engine.request(CLIENT, asked);
+    await dry.engine.approve(ADMIN, asked.id as string);
+    await dry.engine.stop(ADMIN);
+    expect(dry.engine.state(CLIENT, { v: 1, type: 'state', id: asked.id })).toMatchObject({
+      state: 'cleared',
+      removed: true,
+    });
+    const { b } = withFirewall();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    expect(await b.engine.stop(ADMIN)).toMatchObject({ ok: true });
+    expect(b.engine.state(CLIENT, { v: 1, type: 'state', id: asked.id })).toMatchObject({
+      state: 'cleared',
+      removed: true,
+    });
   });
 
   test('of a request not in force is refused', async () => {
@@ -1407,6 +1457,21 @@ describe.if(process.platform === 'linux')('the emergency stop of the firewall', 
     firewall.blocks.push({ address: '203.0.113.9', id: null, endsAt: null });
     expect(await b.engine.stop(ADMIN)).toMatchObject({ ok: true });
     expect(firewall.blocks).toEqual([]);
+  });
+
+  test('whose table is read back changed once its blocks are removed says the stop is not done', async () => {
+    const { b, firewall } = withFirewall();
+    const changed =
+      'the table inet nullrivet_response is not as root makes it: it holds a chain extra it should not';
+    firewall.problem = changed;
+    expect(await b.engine.stop(ADMIN)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`the firewall was read back, and ${changed}`),
+    });
+    // A table that does not exist holds no block.
+    firewall.problem = 'the table inet nullrivet_response does not exist';
+    firewall.missing = true;
+    expect(await b.engine.stop(ADMIN)).toMatchObject({ ok: true });
   });
 
   test('whose table holds an element it cannot remove says the stop is not done', async () => {

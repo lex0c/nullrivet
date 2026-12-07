@@ -10,6 +10,7 @@ import {
   endsWithin,
   type FirewallBlock,
   type FirewallReading,
+  holdsNone,
   OutcomeUnknown,
   type ResponseAdapter,
 } from './adapter.ts';
@@ -330,6 +331,8 @@ export const readTable = (text: string): FirewallReading => {
       problems.length === 0
         ? null
         : `the table inet ${TABLE} is not as root makes it: ${problems.join('; ')}`,
+    missing: false,
+    bypass: null,
   };
 };
 
@@ -373,19 +376,19 @@ export class NftablesAdapter implements ResponseAdapter {
       throw new Error(`nft could not list the flowtables: ${shown(listed.stderr)}`);
     }
     const flowtables = readFlowtables(listed.stdout);
-    if (flowtables.length === 0) return reading;
-    const offloaded = `the ruleset holds flowtables, whose flows leave the forward hook a block drops at: ${flowtables.join(', ')}`;
-    return {
-      ...reading,
-      problem: reading.problem === null ? offloaded : `${reading.problem}; ${offloaded}`,
-    };
+    return flowtables.length === 0
+      ? reading
+      : {
+          ...reading,
+          bypass: `the ruleset holds flowtables, whose flows leave the forward hook a block drops at: ${flowtables.join(', ')}`,
+        };
   }
 
   private async readTable(): Promise<FirewallReading> {
     const result = await this.nft.run(['-j', 'list', 'table', 'inet', TABLE]);
     if (result.code === 0) return readTable(result.stdout);
     if (/No such file or directory/.test(result.stderr)) {
-      return { blocks: [], others: 0, problem: MISSING };
+      return { blocks: [], others: 0, problem: MISSING, missing: true, bypass: null };
     }
     throw new Error(`nft could not list the table inet ${TABLE}: ${shown(result.stderr)}`);
   }
@@ -428,6 +431,11 @@ export class NftablesAdapter implements ResponseAdapter {
     if (!endsWithin(found, seconds * 1000)) {
       throw new Error(`the block of ${address} was read back ending later than it was added for`);
     }
+    // Changed since the approval read it, the table may not drop by the block: it is not carried
+    // out, and the broker removes it as of a response that failed.
+    if (reading.problem !== null) {
+      throw new Error(`the block of ${address} was added, and ${reading.problem}`);
+    }
   }
 
   async unblock(blocks: readonly { id: string; address: string }[]): Promise<void> {
@@ -469,16 +477,14 @@ export class NftablesAdapter implements ResponseAdapter {
         `the table still holds ${left} elements${result.code === 0 ? '' : `: ${shown(result.stderr)}`}`,
       );
     }
-    if (reading.problem !== null && reading.problem !== MISSING) {
-      throw new Error(`the sets hold no element, and ${reading.problem}`);
-    }
+    if (!holdsNone(reading)) throw new Error(`the sets hold no element, and ${reading.problem}`);
   }
 
   // Makes the table when it does not exist, as root does before the broker starts, and says why
   // one that exists is not the table root makes, or null. A table that exists keeps its blocks.
   async provision(): Promise<string | null> {
     const reading = await this.readTable();
-    if (reading.problem !== MISSING) return reading.problem;
+    if (!reading.missing) return reading.problem;
     const result = await this.nft.run([FIREWALL_TABLE]);
     if (result.code !== 0) {
       throw new Error(`nft did not make the table inet ${TABLE}: ${shown(result.stderr)}`);

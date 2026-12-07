@@ -19,9 +19,28 @@ export interface FirewallReading {
   // Elements the firewall holds that are no block the broker reads, as one of a set it does not
   // make or of a form it never adds: none must be left for a stop to be read back done.
   others: number;
-  // Why the firewall is not as the broker expects it, or null.
+  // Why the broker's table is not as root makes it, or null: one that does not exist included.
   problem: string | null;
+  // Whether the table does not exist, which holds no block.
+  missing: boolean;
+  // Why traffic may pass the hook a block drops at, as the flows a flowtable offloads, or null:
+  // the blocks are not removed by it, and none may be added while it holds.
+  bypass: string | null;
 }
+
+// Whether `reading` shows no block of the broker's, nor any element it cannot read: the table is
+// missing, or it is as root makes it and holds none. A table changed since may drop by a chain, a
+// rule or a set of its own, and proves nothing.
+export const holdsNone = (
+  reading: Pick<FirewallReading, 'blocks' | 'others' | 'problem' | 'missing'>,
+  block?: { id: string; address: string },
+): boolean =>
+  reading.missing ||
+  (reading.problem === null &&
+    reading.others === 0 &&
+    (block === undefined
+      ? reading.blocks.length === 0
+      : !reading.blocks.some((held) => held.id === block.id && held.address === block.address)));
 
 // Whether `block` ends within `ms`, as the broker adds every block: with a timeout no longer than
 // the time its response has left. A block with no timeout never ends.

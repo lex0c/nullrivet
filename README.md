@@ -442,7 +442,8 @@ stops delivering, or delivers late, makes its check alert. With `response`, a ru
 propose blocking an address, which the daemon checks against what a sensor's shim attested on a
 socket of its own, and records and recommends to the operator, or, in the `approval` mode, sends
 to the response broker for an administrator to approve, and follows what became of it, across
-its restarts with `response.broker.followFile`; the daemon carries nothing out.
+its restarts with `response.broker.followFile`, sending no request it could not follow or keep
+there; the daemon carries nothing out.
 `--check` validates the configuration, and `--test-notifications` sends a
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
@@ -464,8 +465,9 @@ the producers' public keys among it, writes it to a journal synced to the disk, 
 administrator. The policy names its adapter: `nftables` blocks an approved address in a table of
 the broker's own, `inet nullrivet_response`, which root makes before it starts, with `CAP_NET_ADMIN`
 alone; the kernel removes the block at its end, whether the broker runs or not. The broker reads the
-table back before it counts a block as carried out, and holds it against its journal at start,
-every 30 seconds and before each approval; it never adds back a block that was lost. `dry-run`
+table back before it counts a block as carried out, or as removed after a revert or a stop, and
+holds it against its journal at start, every 30 seconds and before each approval; it never adds
+back a block that was lost. `dry-run`
 changes nothing on the host. Build it with `bash scripts/build.sh '' dist/nullrivet-response
 nullrivet-response`; [docs/systemd/](docs/systemd/) holds its unit. See
 [docs/RESPONSE.md](docs/RESPONSE.md).

@@ -18,6 +18,7 @@ import {
   FOLLOWED_STATES,
   type FollowedRequest,
   MAX_FOLLOWED,
+  REMOVED_STATES,
 } from './response.ts';
 
 // The follow file: the requests the daemon asked the response broker for whose later states it may
@@ -86,8 +87,9 @@ const entryOf = (value: unknown): FollowedRequest | string => {
   const evidence = value.evidence === undefined ? undefined : evidenceOf(value.evidence);
   if (evidence === null) return 'has evidence not as a record names it';
   const { lastState, recorded } = value;
-  if (lastState !== null && !FOLLOWED_STATES.includes(lastState as RequestState)) {
-    return `has a lastState that is not one of ${FOLLOWED_STATES.join(', ')}, or null`;
+  const states = [...FOLLOWED_STATES, ...REMOVED_STATES];
+  if (lastState !== null && !states.includes(lastState as RequestState)) {
+    return `has a lastState that is not one of ${states.join(', ')}, or null`;
   }
   if (typeof recorded !== 'boolean') return 'has a recorded that is not true or false';
   const until = utcTime(value.until);

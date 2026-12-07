@@ -598,7 +598,7 @@ A decision is written as a `response` record:
 | `finding` | The number of the session's finding the proposal rests on, from 1. |
 | `decision` | `recommended` or `refused`; in the approval mode, `pending`, `taken` or `failed` for a proposal the daemon accepted, and `outcome` for each state the broker gave it later. |
 | `refusal` | Why it was refused, as above. |
-| `broker` | In the approval mode: what the broker answered, `state` with `expiresAt` while it waits and `endsAt` once approved, or `state` `refused` and its `refusal`, or the `error` that kept the request from it. The states are the broker's: see [Requests](RESPONSE.md#requests). |
+| `broker` | In the approval mode: what the broker answered, `state` with `expiresAt` while it waits and `endsAt` once approved, and `removed` once `reverted` or `cleared`; or `state` `refused` and its `refusal`; or the `error` that kept the request from it. The states are the broker's: see [Requests](RESPONSE.md#requests). |
 | `evidence` | The observation the decision rests on, the one consumed or, for a refusal, the latest of the address, absent when none: `issuer`, `sensor`, `flow`, `rule`, `source`, `severity`, `observedAt`, and `keyId` when it was signed. |
 | `rationale` | The model's reason, written after reading the events: kept in the record, never sent to a channel. |
 | `at` | When the daemon decided, or, in the approval mode, when the broker answered. |
@@ -636,33 +636,41 @@ broker's `clients`, and in the group of the broker's client socket.
   when the broker refused it or could not be reached.
 - **What became of it.** The daemon then follows a request the broker took, while the broker may
   still change it: every 10 seconds it asks the broker for the request's state by its id alone, a
-  question the broker never takes as a request, and writes an `outcome` record for each state it
-  had not recorded: `approved`, `applied` with `broker.endsAt`, `unknown`, `failed`, `lost`,
-  `ended`, `reverted`, `cleared`, `denied` or `expired`. A broker that no longer knows the request,
-  as one on a new journal, answers `not-known`, which is recorded and ends the follow. `applied`,
-  `unknown`, `failed`, `lost`, `reverted` and `cleared` are notified. A broker that does not
-  answer, or refuses for now, as `busy`, is asked again at the next round. A request whose answer
-  was lost, recorded as `failed`, is followed too: the broker may have taken it. Its first state
-  is recorded as its answer would have been, `pending` while it waits, and while the broker does
-  not know it, it is asked again for two minutes. The daemon follows at most 1,024 requests at
-  once, each until two minutes past its time, the age of its evidence while it waits or its end
-  once approved, which a broker of the dry run never writes as ended; a request is let go only
-  once the broker answered for it past that time.
+  question the broker never takes as a request, and writes an `outcome` record for each state it had
+  not recorded: `approved`, `applied` with `broker.endsAt`, `unknown`, `failed`, `lost`, `ended`,
+  `reverted`, `cleared`, `denied` or `expired`. A broker that no longer knows the request, as one on
+  a new journal, answers `not-known`, which is recorded and ends the follow. `applied`, `unknown`,
+  `failed`, `lost`, `reverted` and `cleared` are notified. `reverted` and `cleared` are the broker's
+  decision, which it writes before it removes the block: they come with `broker.removed`, `false`
+  until the broker reads the block back removed. The daemon records such a state, follows the
+  request on, records it again once `removed` is `true`, and notifies it then alone. A broker that
+  does not answer, or refuses for now, as `busy`, is asked again at the next round. A request whose
+  answer was lost, recorded as `failed`, is followed too: the broker may have taken it. Its first
+  state is recorded as its answer would have been, `pending` while it waits, and while the broker
+  does not know it, it is asked again for two minutes. The daemon follows at most 1,024 requests at
+  once, each until two minutes past its time, the age of its evidence while it waits or its end once
+  approved, which a broker of the dry run never writes as ended; a request is let go only once the
+  broker answered for it past that time. Past 1,024, a new request is not sent: it is recorded as
+  `failed`, with `broker.error` saying why, and the session goes on. A request the daemon could not
+  follow would be carried out with no record of what became of it.
 - **Across restarts.** With `response.broker.followFile`, the daemon writes each request to that
-  file before it sends it, and again at each state it records, whole, as the budget file is
-  written, and reads it when it starts: it then asks the broker at once about each request the
-  file holds, and records the state each reached while it was down. It records the last state,
-  not every state the request went through: a request approved, carried out and ended meanwhile
-  is recorded `ended`. A request sent as the daemon stopped, whose answer it never recorded, is
-  recorded as its answer would have been, or as `failed` once the broker did not know it for two
-  minutes. A record is written before the file, so that a restart between them writes the record
-  again rather than lose it: a consumer of the records may see a state of a request twice, with
-  the same `id` and `broker.state`. The file holds the fields of the records, never the
-  attestation or its signature. A file that cannot be written stops nothing: it is told on stderr,
-  and the heartbeat is withheld until it is written again. A file the daemon could not have
-  written is kept aside when it starts, and the requests it held are not followed. Without the
-  file, a restart of the daemon ends the follow: the broker's `active` and its journal still hold
-  the requests.
+  file before it sends it, and again at each state it records, whole, as the budget file is written,
+  and reads it when it starts. A request the file could not be written with is not sent: it is
+  recorded as `failed`, with `broker.error` naming the file's problem, the observation stays
+  consumed, and the sessions go on; requests are sent again once the file is written. At start, the
+  daemon asks the broker at once about each request the file holds, and records the state each
+  reached while it was down. It records the last state, not every state the request went through: a
+  request approved, carried out and ended meanwhile is recorded `ended`. A request sent as the
+  daemon stopped, whose answer it never recorded, is recorded as its answer would have been, or as
+  `failed` once the broker did not know it for two minutes. A record is written before the file, and
+  with a records file, synced to its disk before the file moves past the state: a restart between
+  them, or a record the disk did not keep, writes the record again rather than lose it. A consumer
+  of the records may see a state of a request twice, with the same `id` and `broker.state`. The file
+  holds the fields of the records, never the attestation or its signature. A file that cannot be
+  written stops no session: it is told on stderr, and the heartbeat is withheld until it is written
+  again. A file the daemon could not have written is kept aside when it starts, and the requests it
+  held are not followed. Without the file, a restart of the daemon ends the follow: the broker's
+  `active` and its journal still hold the requests.
 - **A broker down does not stop the daemon.** The requests wait in a queue of their own, 64 at most
   besides the one being sent, and are sent one at a time; the broker has 10 seconds to answer, and
   a request not answered is sent again once, a second later, with the same id, which the broker
@@ -694,7 +702,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `canary.refused` | A canary renewed nothing, after one in time or one refused for another cause | `source`, `key`, `reason` |
 | `canary.failed` | A canary's check did not take a post, after a post it took | `source`, `key`, `error` |
 | `canary.restored` | A canary's check took a post after a refusal or a failure was told, while its canaries come in time | `source`, `key` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket or an attestation socket `inputs`: for `socket` and `attestations`, the open `connections`, those `refused`, those `evicted` for a new one, and for `attestations` those `unauthorized`, of a user that is not a producer; with `response`, `responses`: the proposals `recommended`, `pending`, `taken` and `failed`, the `outcomes` recorded, the requests the daemon is `following` and those `unfollowed`, past its limit or its time, those `refused` by refusal, the observations `consumed` the daemon holds, and with `response.broker` `broker`: the requests `queued`, `sent`, `answered` and `failed`; with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket or an attestation socket `inputs`: for `socket` and `attestations`, the open `connections`, those `refused`, those `evicted` for a new one, and for `attestations` those `unauthorized`, of a user that is not a producer; with `response`, `responses`: the proposals `recommended`, `pending`, `taken` and `failed`, the `outcomes` recorded, the requests the daemon is `following` and those `unfollowed`, past their time, those `refused` by refusal, the observations `consumed` the daemon holds, and with `response.broker` `broker`: the requests `queued`, `sent`, `answered` and `failed`; with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
 
 A `session` record holds:
 
@@ -1163,6 +1171,15 @@ whose pipeline is broken. It goes to a second check, with a URL of its own.
   between the copy and the truncation. The evidence logs are the engagement's, apart from both.
 - A failure to write the records, such as a full disk, can leave the records file's last line cut
   short where the write stopped: a program that reads the file skips a last line that is not JSON.
+- What is kept, and what is not. A record is written to the records file before the daemon moves
+  on, and a failure to write it, or to sync it, stops the daemon. With the follow file, the records
+  of the requests to the response broker are synced to the file's disk before the follow file moves
+  past them; the other records are left to the page cache, and a power loss can take the last of
+  them. Records on stdout are its reader's to keep, as the journal's. A notification is not kept:
+  it waits in its channel's queue in memory, is tried four times at most, may be held back by the
+  limits or dropped from a full queue, and those still waiting when the daemon's stop ends are
+  lost. It tells of a record, which holds the state: a consumer that must see every state reads the
+  records.
 - The channels' credentials, the URLs and keys of the heartbeat and the canaries' checks, and the
   providers' keys go in the daemon's environment, as an `EnvironmentFile=` of the unit in the
   user's home, with mode 0600 and outside every rule's project. The daemon gives a task its own

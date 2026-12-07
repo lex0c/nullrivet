@@ -459,11 +459,15 @@ describe('notificationsOf, of responses', () => {
   });
 
   test('tells what became of a request the broker took, of that request alone', () => {
-    const outcome = (state: string, id?: string) =>
+    const outcome = (state: string, id?: string, removed: boolean | null = true) =>
       derive(
         response({
           decision: 'outcome',
-          broker: { state, endsAt: '2026-12-01T12:30:00.000Z' },
+          broker: {
+            state,
+            endsAt: '2026-12-01T12:30:00.000Z',
+            ...(removed === null ? {} : { removed }),
+          },
           ...(id === undefined ? {} : { id }),
         }),
       );
@@ -496,13 +500,13 @@ describe('notificationsOf, of responses', () => {
         'reverted',
         'response.reverted',
         'medium',
-        'firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, was reverted by an administrator of the response broker',
+        'firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, was reverted by an administrator of the response broker, which read its block back removed',
       ],
       [
         'cleared',
         'response.reverted',
         'medium',
-        'firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, was ended by the emergency stop of the response broker',
+        'firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, was ended by the emergency stop of the response broker, which read its block back removed',
       ],
     ];
     for (const [state, type, severity, title] of told) {
@@ -511,6 +515,12 @@ describe('notificationsOf, of responses', () => {
     }
     for (const state of ['approved', 'ended', 'denied', 'expired', 'refused']) {
       expect(outcome(state)).toEqual([]);
+    }
+    // Reverted or cleared is the decision: until the broker reads the block back removed, it may
+    // still drop, and nothing is told.
+    for (const state of ['reverted', 'cleared']) {
+      expect(outcome(state, undefined, false)).toEqual([]);
+      expect(outcome(state, undefined, null)).toEqual([]);
     }
     // Two requests of one address are two facts.
     expect(outcome('applied')[0]?.fingerprint).not.toBe(

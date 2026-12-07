@@ -42,6 +42,10 @@ export class MemoryFirewall implements ResponseAdapter {
   others = 0;
   // How the next readings find the table different from root's, or null.
   problem: string | null = null;
+  // Whether the next readings find no table.
+  missing = false;
+  // Why the next readings find traffic that passes the blocks, as of a flowtable, or null.
+  bypass: string | null = null;
   // Why the next blocks fail, as nft would refuse them, or null.
   blockFailure: string | null = null;
   // Why the next readings and removals fail, as an nft that cannot run, or null.
@@ -102,6 +106,8 @@ export class MemoryFirewall implements ResponseAdapter {
       })),
       others: this.others,
       problem: this.problem,
+      missing: this.missing,
+      bypass: this.bypass,
     };
   }
 

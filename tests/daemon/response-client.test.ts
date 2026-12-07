@@ -144,4 +144,16 @@ describe('readAnswer', () => {
       error: 'the broker refused the request without a reason it names',
     });
   });
+
+  test('takes whether the broker read the block of a response it ended back removed', () => {
+    const id = randomUUID();
+    const endsAt = '2026-12-07T13:30:00.000Z';
+    expect(
+      readAnswer(JSON.stringify({ v: 1, id, state: 'reverted', endsAt, removed: false }), id),
+    ).toEqual({ state: 'reverted', endsAt, removed: false });
+    // A field of another form is not taken as removed.
+    expect(readAnswer(JSON.stringify({ v: 1, id, state: 'cleared', removed: 'yes' }), id)).toEqual({
+      state: 'cleared',
+    });
+  });
 });
