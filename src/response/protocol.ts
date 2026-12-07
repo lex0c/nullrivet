@@ -59,15 +59,12 @@ const refused = (error: string): { ok: false; error: string } => ({ ok: false, e
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// Reads a request, or says which field fails. The address is written as parseAddress writes it,
-// so that two writings of one address are one request.
-export const readRequest = (value: unknown): Result<BrokerRequest> => {
-  if (!isObject(value)) return refused('a request must be an object');
-  const unknown = Object.keys(value).find((key) => !REQUEST_FIELDS.includes(key));
-  if (unknown !== undefined) return refused(`unknown field ${JSON.stringify(unknown)}`);
-  const { v, type, id, action, address, seconds, rule, session, finding, rationale } = value;
-  if (v !== 1) return refused('v must be 1');
-  if (type !== 'request') return refused('type must be "request"');
+// The fields of a request but its evidence, or which one fails: the address as parseAddress writes
+// it.
+export const readRequestFields = (
+  value: Record<string, unknown>,
+): Result<Omit<BrokerRequest, 'evidence'>> => {
+  const { id, action, address, seconds, rule, session, finding, rationale } = value;
   if (typeof id !== 'string' || !REQUEST_ID.test(id)) return refused('id must be a random UUID');
   if (!isResponseAction(action)) return refused('action is not one the broker knows');
   const parsed = parseAddress(address);
@@ -97,22 +94,25 @@ export const readRequest = (value: unknown): Result<BrokerRequest> => {
   ) {
     return refused(`rationale must be one line of 1 to ${MAX_RATIONALE_CHARS} characters`);
   }
-  const evidence = readSignedAttestation(value.evidence);
-  if (!evidence.ok) return refused(`evidence: ${evidence.error}`);
   return {
     ok: true,
-    value: {
-      id,
-      action,
-      address: parsed.value,
-      seconds,
-      rule,
-      session,
-      finding,
-      rationale,
-      evidence: evidence.value.signed,
-    },
+    value: { id, action, address: parsed.value, seconds, rule, session, finding, rationale },
   };
+};
+
+// Reads a request, or says which field fails. The address is written as parseAddress writes it,
+// so that two writings of one address are one request.
+export const readRequest = (value: unknown): Result<BrokerRequest> => {
+  if (!isObject(value)) return refused('a request must be an object');
+  const unknown = Object.keys(value).find((key) => !REQUEST_FIELDS.includes(key));
+  if (unknown !== undefined) return refused(`unknown field ${JSON.stringify(unknown)}`);
+  if (value.v !== 1) return refused('v must be 1');
+  if (value.type !== 'request') return refused('type must be "request"');
+  const fields = readRequestFields(value);
+  if (!fields.ok) return fields;
+  const evidence = readSignedAttestation(value.evidence);
+  if (!evidence.ok) return refused(`evidence: ${evidence.error}`);
+  return { ok: true, value: { ...fields.value, evidence: evidence.value.signed } };
 };
 
 // A client's question of what became of a request it made, by its id: the broker answers it with

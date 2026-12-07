@@ -59,7 +59,7 @@ would wait in its buffer.
 | Code | Meaning |
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
-| `1` | The socket or the records failed, another daemon uses the same budget file, sessions had to be killed, or an internal error stopped the daemon. With `--test-notifications`, a channel did not take its message, or the check its beat. |
+| `1` | The socket or the records failed, another daemon uses the same budget or follow file, sessions had to be killed, or an internal error stopped the daemon. With `--test-notifications`, a channel did not take its message, or the check its beat. |
 | `2` | Invalid usage or configuration, a system other than Linux, no input at all, no `budget.file` while systemd runs the daemon, or, with `response`, a runtime that cannot tell who connects to the attestation socket. |
 
 ## Events
@@ -303,8 +303,11 @@ lost on the way, is recorded as `taken`, with what the broker said, and notifies
 daemon then asks the broker every 10 seconds what became of each request it sent, and records each
 change as an `outcome`: it notifies `response.applied` once the block is in place,
 `response.unknown`, `response.failed`, `response.lost` and `response.reverted`. A broker started
-on a new journal no longer knows the requests: the daemon records it, and stops following them. A
-restart of the daemon stops following the requests it sent before; `nullrivet-response active`
+on a new journal no longer knows the requests: the daemon records it, and stops following them.
+With `followFile` in `broker`, a file the daemon keeps beside its budget file, a restarted daemon
+asks the broker at once about the requests it was following, and records where each one got to
+meanwhile: the last state, not every step. You may then see the same state of a request recorded
+twice, never one missing. Without it, a restart stops following them; `nullrivet-response active`
 still lists them.
 
 The [active response runbook](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/active-response.md)
@@ -369,7 +372,7 @@ service, and the check alerts you when the beats stop.
 The daemon also withholds its beats when it cannot vouch for its work: an input it read closed, a
 channel's last notification failed, the hourly budget holds sessions back, a session runs past
 every limit it holds and keeps its place while events wait, a rule's checks are held by a
-filesystem that stopped answering, or the budget file cannot be written. The check alerts
+filesystem that stopped answering, or the budget file or the follow file cannot be written. The check alerts
 then too, and a `heartbeat.withheld` record says why. A closed input withholds them until the
 daemon restarts, a failed channel until it delivers again.
 

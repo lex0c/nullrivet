@@ -293,8 +293,8 @@ starts, with `nullrivet-response firewall`:
 
 ```
 table inet nullrivet_response {
-  set block4 { type ipv4_addr; flags timeout; size 4096; }
-  set block6 { type ipv6_addr; flags timeout; size 4096; }
+  set block4 { type ipv4_addr; flags timeout; size 4096; counter; }
+  set block6 { type ipv6_addr; flags timeout; size 4096; counter; }
   chain input { type filter hook input priority -10; policy accept; ip saddr @block4 drop; ip6 saddr @block6 drop; }
   chain forward { type filter hook forward priority -10; policy accept; ip saddr @block4 drop; ip6 saddr @block6 drop; }
 }
@@ -302,18 +302,27 @@ table inet nullrivet_response {
 
 A drop in any base chain is final, whatever another table accepts: the table blocks alongside the
 firewall the host has already, which it does not change. The forward chain holds the traffic that
-reaches the containers whose ports the host publishes, by DNAT.
+reaches the containers whose ports the host publishes, by DNAT. Each element counts the packets it
+dropped. A table made before its sets had a counter is not as root makes it now: move it aside, as
+for a table changed.
 
 - **A block** is an element of `block4` or `block6`, added with `nft create element`, never `add`,
   which would renew an element already there without a word: a block of the address already in the
   set fails the approval. Its timeout is the response's time left, in whole seconds, so that the
   kernel removes it no later than the response's end, whether the broker runs or not. Its comment
   is the request's id. The approval is `applied` once the set was read back holding the element,
-  with that comment and a timeout no longer than asked.
+  with that comment and a timeout no longer than asked. Applied says the block is in place, not
+  that it dropped anything: `active` gives the packets each block dropped, which may stay at none
+  when the address does not send again, and neither tells that an incident is contained.
 - **What the broker runs.** `nft` alone, by the path it found, with no shell and a fixed
-  environment: `create element`, `delete element` and `flush set` on its two sets, and
-  `list table` of its table. It changes no other table, no chain and no rule, and never the host's
-  general policy. Root makes the table; the broker never makes it again.
+  environment: `create element`, `delete element` and `flush set` on its two sets, `list table` of
+  its table, and `list flowtables`, which reads the flowtables of every table. It changes no other
+  table, no chain and no rule, and never the host's general policy. Root makes the table; the
+  broker never makes it again.
+- **Flowtables.** A flow a flowtable offloads leaves the forward hook, where the table drops: a
+  connection forwarded before its source was blocked would keep going. While the ruleset holds a
+  flowtable, in any table, the broker approves nothing; the blocks in force stay. It does not
+  change the flowtable, which is not its own.
 - **Reading back.** The broker reads its table at start, every 30 seconds, before each approval,
   after an outcome not known, at `active` and `reconcile`, and holds it against the journal:
 
@@ -322,12 +331,13 @@ reaches the containers whose ports the host publishes, by DNAT.
   | A response `applied` whose block is gone before its end, less 15 seconds | Writes it `lost`. It is not added again. |
   | A response `applied` whose block is gone at its end | Writes it `ended`. |
   | A block still there 15 seconds past its response's end | Removes it, and writes the response `ended`. |
-  | A response `unknown`, once no `nft` may still change the firewall | Writes it `applied` if its block is there, `failed` if not, `ended` past its end. |
+  | A response `unknown`, once no `nft` may still change the firewall | Writes it `applied` if its block is there and ends no later than the response, as an approval reads it; `failed` if it is not there, or ends later or never, and removes it; `ended` past its end. |
   | A block of a response `failed`, `ended`, `reverted`, `cleared` or `lost` | Removes it. One it cannot remove keeps it from approving, and `active` lists it, until a later reading removes it. |
   | A block that ends more than 15 seconds after its response, or has no timeout | Approves nothing until a person looks at it. |
   | A block whose comment names no request, or no response of the journal at its address | Approves nothing until a person removes it. |
-  | A table missing, as after a reload of the host's firewall, or not as root makes it: a chain, rule, set, flag or element of another kind, or a table flag, as `dormant`, which drops nothing | Approves nothing. A table missing is made again by `nullrivet-response firewall`, or a restart of the unit; one changed is moved aside by a person first. |
+  | A table missing, as after a reload of the host's firewall, or not as root makes it: a chain, rule, set or element of another kind, a chain of another hook, priority or policy, a set of another type, flag, size or without its counter, or a table flag, as `dormant`, which drops nothing. The handles nft gives are not compared. | Approves nothing. A table missing is made again by `nullrivet-response firewall`, or a restart of the unit; one changed is moved aside by a person first. |
   | A firewall that cannot be read, or a listing in a form the broker cannot read | Approves nothing, and writes nothing: its blocks are not known, and not taken as none. |
+  | A flowtable in any table | Approves nothing. |
 
   `status` and `reconcile` say what keeps the broker from approving; `active` lists the blocks no
   response accounts for. Under the emergency stop, every block the broker reads is removed, and the
@@ -362,8 +372,8 @@ that is not one.
   firewall, its adapter and when it last read the firewall back, and the requests pending, in
   force and of the last hour.
 - **`active`**: the firewall read back, then each response in force, with its address, end,
-  administrator, and whether its block was there; and the blocks no response in force accounts
-  for, with why.
+  administrator, whether its block was there, and the packets it dropped; and the blocks no
+  response in force accounts for, with why.
 - **`revert`**: ends a response in force before its end. The journal holds `reverted` before the
   block is removed; the command exits with 1 when the block could not be read back gone, and the
   broker removes it at its next reading. Its address is in cooldown from then.
@@ -376,8 +386,10 @@ that is not one.
   block is removed. It holds from the moment the broker reads the command: the operation under
   way, as an approval whose `nft` runs, ends, and the requests and approvals waiting behind it are
   refused. Then the broker writes the stop to the journal, which ends the responses in force as
-  `cleared`, flushes both sets, and reads the firewall back holding none. The command exits with 0
-  only then: with 1, it says why the blocks could not be read back removed, as an `nft` not seen
+  `cleared`, flushes both sets, and reads the firewall back holding none: its table as root makes
+  it, with no element in its sets or any other, or no table at all. A reading that fails, or that
+  the broker cannot read, is no reading of a firewall holding none, and neither is a table changed
+  since, which may drop by a chain, a rule or a set of its own. The command exits with 0 only then: with 1, it says why the blocks could not be read back removed, as an `nft` not seen
   to end that could still add one, whose sets are flushed all the same, and the broker removes any
   block it reads at its next reading while the stop holds. The stop is kept in a file of its own,
   `stopped` in the state directory, and in the journal: a restart keeps it while either holds it,
@@ -476,8 +488,11 @@ The unit starts after `time-sync.target`, which waits for the clock to be synchr
   own nftables: no other host, cloud firewall or container network.
 - **At most 4,096 blocks** a family, the size of each set; `maxActive` bounds them first.
 - **No automatic mode.** Every response waits for an administrator.
-- **The daemon follows a request in memory.** A daemon restarted stops following the requests it
-  asked before; the broker's `active` and its journal still hold them.
+- **The daemon records the last state of a request across its restarts, not every one.** With its
+  follow file, a daemon restarted asks the broker about the requests it followed, and records the
+  state each reached meanwhile: a request approved, carried out and ended while it was down is
+  recorded `ended`. Without the file, it stops following them; the broker's `active` and its
+  journal still hold them.
 - **The journal grows** without rotation: one line a request and one an outcome, bounded by
   `perHour`. The broker reads it whole when it starts.
 - **The policy is read once**, when the broker starts.

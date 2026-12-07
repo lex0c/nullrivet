@@ -183,11 +183,12 @@ export interface AttestationProducer {
 
 // Active response: the host the daemon's responses are about, the socket on which the producers
 // authorized to attest what their sensors observed write their events, and the socket of the
-// response broker the rules of the approval mode ask.
+// response broker the rules of the approval mode ask, with the file where the daemon keeps the
+// requests it follows across restarts; without it, a restart follows none of those asked before.
 export interface DaemonResponse {
   asset: string;
   attestations: { socket: string; producers: AttestationProducer[] };
-  broker?: { socket: string };
+  broker?: { socket: string; followFile?: string };
 }
 
 export interface DaemonConfig {
@@ -332,8 +333,8 @@ export const engagementChanged = async (rule: DaemonRule): Promise<string | null
 // rule's working directory but the project around it, as the sandbox finds it: the nearest
 // ancestor with a .git entry, or the directory itself. That directory must have no mount point
 // below it, since Bubblewrap binds a directory with the mounts below it and their source can be any
-// path of the host, and it must not hold the configuration, the records, the budget file or an
-// evidence directory.
+// path of the host, and it must not hold the configuration, the records, the budget file, the
+// follow file or an evidence directory.
 // Checked when the configuration is read and again before each session, since a .git created
 // later in an ancestor moves the directory up.
 export const exposureProblem = async (
@@ -355,6 +356,8 @@ export const exposureProblem = async (
     ['the records file', config.output],
     // A task that could write it could begin the budget again.
     ['the budget file', config.budget.file],
+    // A task that could write it could keep the daemon from recording what became of a request.
+    ['the follow file', config.response?.broker?.followFile],
     // A task that could reach the socket could give the daemon events.
     ["the socket's directory", config.socket === undefined ? undefined : dirname(config.socket)],
     [
@@ -1124,15 +1127,16 @@ const existingFile = (path: string, at: string): void => {
   if (refused !== null) fail(at, `${path} ${refused}`);
 };
 
-// The directory of the budget file, where the daemon replaces it: one of this user that neither
-// its group nor others can write, who could otherwise put a budget of their own in its place.
-const budgetDirectory = (path: string): void => {
+// The directory of a file the daemon keeps, as the budget file, where the daemon replaces it: one
+// of this user that neither its group nor others can write, who could otherwise put a file of
+// their own in its place.
+const keptDirectory = (path: string, at: string): void => {
   const directory = dirname(path);
   let info: ReturnType<typeof statSync>;
   try {
     info = statSync(realpathSync(directory));
   } catch (error) {
-    fail('budget.file', `its directory ${directory} cannot be resolved: ${errorMessage(error)}`);
+    fail(at, `its directory ${directory} cannot be resolved: ${errorMessage(error)}`);
     return;
   }
   const refused = !info.isDirectory()
@@ -1142,7 +1146,7 @@ const budgetDirectory = (path: string): void => {
       : (info.mode & 0o022) !== 0
         ? 'can be written by its group or by others'
         : null;
-  if (refused !== null) fail('budget.file', `its directory ${directory} ${refused}`);
+  if (refused !== null) fail(at, `its directory ${directory} ${refused}`);
 };
 
 // Why the directory of the socket cannot hold it, or null; one that does not exist yet is made by
@@ -1261,7 +1265,7 @@ const responseOf = (value: unknown, base: string): DaemonResponse => {
     );
   }
   if (response.broker === undefined) return { asset, attestations: { socket, producers } };
-  const broker = object(response.broker, 'response.broker', ['socket']);
+  const broker = object(response.broker, 'response.broker', ['socket', 'followFile']);
   return {
     asset,
     attestations: { socket, producers },
@@ -1271,6 +1275,9 @@ const responseOf = (value: unknown, base: string): DaemonResponse => {
         broker.socket ?? fail('response.broker.socket', 'is required'),
         'response.broker.socket',
       ),
+      ...(broker.followFile === undefined
+        ? {}
+        : { followFile: pathIn(base, broker.followFile, 'response.broker.followFile') }),
     },
   };
 };
@@ -1409,11 +1416,16 @@ export const loadConfig = async (
       await outsideSystem(config.output, 'output');
       existingFile(config.output, 'output');
     }
-    if (config.budget.file !== undefined) {
-      await outsideSystem(config.budget.file, 'budget.file');
-      budgetDirectory(config.budget.file);
-      // The daemon replaces the budget file whole, one it cannot read included: neither it nor its
-      // lock may be a file of the configuration.
+    // The daemon replaces the files it keeps whole, one it cannot read included: neither one nor
+    // its lock may be a file of the configuration, or the other kept file or its lock.
+    const keptFiles: [string, string, string | undefined][] = [
+      ['budget.file', 'the budget file', config.budget.file],
+      ['response.broker.followFile', 'the follow file', config.response?.broker?.followFile],
+    ];
+    for (const [at, , file] of keptFiles) {
+      if (file === undefined) continue;
+      await outsideSystem(file, at);
+      keptDirectory(file, at);
       const others: [string, string | undefined][] = [
         ['the configuration', config.path],
         ['the records file', config.output],
@@ -1432,10 +1444,16 @@ export const loadConfig = async (
           `the MCP file of rules[${index}]`,
           rule.mcp?.path,
         ]),
+        ...keptFiles
+          .filter(([other]) => other !== at)
+          .flatMap(([, what, path]): [string, string | undefined][] => [
+            [what, path],
+            [`the lock of ${what}`, path === undefined ? undefined : `${path}.lock`],
+          ]),
       ];
-      const lock = `${config.budget.file}.lock`;
+      const lock = `${file}.lock`;
       const own: [string, string][] = [
-        ['', config.budget.file],
+        ['', file],
         [`its lock ${lock} `, lock],
       ];
       for (const [which, path] of own) {
@@ -1443,7 +1461,7 @@ export const loadConfig = async (
         if (real === null) continue;
         for (const [what, other] of others) {
           if (other !== undefined && real === (await realOrPlanned(other)))
-            fail('budget.file', `${which}is ${what}`);
+            fail(at, `${which}is ${what}`);
         }
       }
     }

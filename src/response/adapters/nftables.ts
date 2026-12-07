@@ -7,6 +7,7 @@ import { MAX_RESPONSE_SECONDS } from '../actions.ts';
 import { parseAddress } from '../address.ts';
 import { REQUEST_ID } from '../protocol.ts';
 import {
+  endsWithin,
   type FirewallBlock,
   type FirewallReading,
   OutcomeUnknown,
@@ -16,21 +17,25 @@ import {
 // The nftables adapter: a block is an element of one of two sets of a table of the broker's own,
 // with a timeout the kernel ends it at, whether or not the broker still runs, and a comment that
 // names its request. Root makes the table before the broker starts; the broker only adds elements
-// to its sets and removes them, and names no other table in any command. Its capability,
-// CAP_NET_ADMIN, would allow more: what it does is held by this code alone.
+// to its sets and removes them, and names no other table in any command; it lists the flowtables
+// of every table, which it only reads. Its capability, CAP_NET_ADMIN, would allow more: what it
+// does is held by this code alone.
 
 export const TABLE = 'nullrivet_response';
 const SET4 = 'block4';
 const SET6 = 'block6';
+const SET_SIZE = 4096;
+const PRIORITY = -10;
 
 // The table as root makes it. A drop in any base chain is final, whatever another table accepts:
 // the table blocks alongside a firewall the host has already. The forward chain holds the traffic
-// to the containers whose ports the host publishes, which reaches them by DNAT.
+// to the containers whose ports the host publishes, which reaches them by DNAT. Each element counts
+// the packets it dropped, which tells a block that dropped traffic from one in place alone.
 export const FIREWALL_TABLE = `table inet ${TABLE} {
-  set ${SET4} { type ipv4_addr; flags timeout; size 4096; }
-  set ${SET6} { type ipv6_addr; flags timeout; size 4096; }
-  chain input { type filter hook input priority -10; policy accept; ip saddr @${SET4} drop; ip6 saddr @${SET6} drop; }
-  chain forward { type filter hook forward priority -10; policy accept; ip saddr @${SET4} drop; ip6 saddr @${SET6} drop; }
+  set ${SET4} { type ipv4_addr; flags timeout; size ${SET_SIZE}; counter; }
+  set ${SET6} { type ipv6_addr; flags timeout; size ${SET_SIZE}; counter; }
+  chain input { type filter hook input priority ${PRIORITY}; policy accept; ip saddr @${SET4} drop; ip6 saddr @${SET6} drop; }
+  chain forward { type filter hook forward priority ${PRIORITY}; policy accept; ip saddr @${SET4} drop; ip6 saddr @${SET6} drop; }
 }`;
 
 const MISSING = `the table inet ${TABLE} does not exist`;
@@ -188,9 +193,10 @@ const RULES = [rule('ip', SET4), rule('ip6', SET6)].sort();
 
 const SETS: Record<string, string> = { [SET4]: 'ipv4_addr', [SET6]: 'ipv6_addr' };
 const CHAINS = ['input', 'forward'];
+const SET_STATEMENTS = stableStringify([{ counter: null }]);
 
-// An element as nft lists it: an address alone, or one with its timeout, the time left and its
-// comment. Null for any other, which the broker never adds.
+// An element as nft lists it: an address alone, or one with its timeout, the time left, its
+// comment and its counter. Null for any other, which the broker never adds.
 const blockOf = (element: unknown): FirewallBlock | null => {
   const fields = isObject(element) && isObject(element.elem) ? element.elem : { val: element };
   const address = typeof fields.val === 'string' ? parseNetwork(fields.val) : null;
@@ -201,20 +207,27 @@ const blockOf = (element: unknown): FirewallBlock | null => {
       : typeof fields.timeout === 'number'
         ? fields.timeout
         : null;
+  const packets = isObject(fields.counter) ? fields.counter.packets : undefined;
   return {
     address: address.address,
     id:
       typeof fields.comment === 'string' && REQUEST_ID.test(fields.comment) ? fields.comment : null,
     endsIn: left === null ? null : left * 1000,
+    packets: typeof packets === 'number' ? packets : null,
   };
 };
+
+// Whether an object nft lists is of the broker's table.
+const ofTable = (body: Record<string, unknown>): boolean =>
+  body.family === 'inet' && body.table === TABLE;
 
 const UNREADABLE = `nft listed the table inet ${TABLE} in a form the broker cannot read`;
 
 // The blocks of the table `nft -j list table` lists, and how the table differs from the one root
-// makes, if it does: a chain, a rule or a set of another kind could let a block through, or block
-// what the journal does not hold, and a flag, as dormant, could keep the table from dropping. A
-// listing the broker cannot read throws: its blocks are not known, and are not taken as none.
+// makes, if it does: a chain, a rule or a set of another kind, priority or size could let a block
+// through, block what the journal does not hold, or count nothing, and a flag, as dormant, could
+// keep the table from dropping. The handles nft gives are not compared. A listing the broker
+// cannot read throws: its blocks are not known, and are not taken as none.
 export const readTable = (text: string): FirewallReading => {
   let parsed: unknown;
   try {
@@ -226,6 +239,7 @@ export const readTable = (text: string): FirewallReading => {
   if (items === null) throw new Error(UNREADABLE);
   const problems: string[] = [];
   const blocks: FirewallBlock[] = [];
+  let others = 0;
   const sets = new Set<string>();
   const chains = new Set<string>();
   const rules = new Map<string, string[]>(CHAINS.map((chain) => [chain, []]));
@@ -240,6 +254,7 @@ export const readTable = (text: string): FirewallReading => {
     }
     if (kind === 'table') {
       tables += 1;
+      if (body.family !== 'inet' || body.name !== TABLE) throw new Error(UNREADABLE);
       const flags = Array.isArray(body.flags)
         ? body.flags
         : body.flags === undefined
@@ -248,25 +263,49 @@ export const readTable = (text: string): FirewallReading => {
       if (flags.length > 0) problems.push(`it has the flags ${flags.join(', ')}`);
       continue;
     }
+    if (!ofTable(body)) throw new Error(UNREADABLE);
     const name = String(body.name ?? body.chain ?? '');
     if (kind === 'set') {
+      if (sets.has(name)) problems.push(`it lists its set ${name} twice`);
       sets.add(name);
       const flags = Array.isArray(body.flags) ? body.flags : [];
-      if (SETS[name] === undefined) problems.push(`it holds a set ${name} it should not`);
-      else if (body.type !== SETS[name] || flags.length !== 1 || flags[0] !== 'timeout') {
-        problems.push(`its set ${name} is not of ${SETS[name]} with timeouts alone`);
+      const ours = SETS[name] !== undefined;
+      if (!ours) problems.push(`it holds a set ${name} it should not`);
+      else if (
+        body.type !== SETS[name] ||
+        flags.length !== 1 ||
+        flags[0] !== 'timeout' ||
+        body.size !== SET_SIZE ||
+        stableStringify(body.stmt ?? null) !== SET_STATEMENTS
+      ) {
+        problems.push(
+          `its set ${name} is not of ${SETS[name]} with timeouts alone, of ${SET_SIZE} elements, and a counter for each`,
+        );
       }
       if (body.elem !== undefined && !Array.isArray(body.elem)) throw new Error(UNREADABLE);
+      let unread = 0;
       for (const element of body.elem ?? []) {
-        const block = blockOf(element);
-        if (block === null) problems.push(`its set ${name} holds an element the broker never adds`);
+        const block = ours ? blockOf(element) : null;
+        if (block === null) unread += 1;
         else blocks.push(block);
       }
+      if (unread > 0 && ours)
+        problems.push(`its set ${name} holds an element the broker never adds`);
+      others += unread;
     } else if (kind === 'chain') {
+      if (chains.has(name)) problems.push(`it lists its chain ${name} twice`);
       chains.add(name);
       if (!CHAINS.includes(name)) problems.push(`it holds a chain ${name} it should not`);
-      else if (body.type !== 'filter' || body.hook !== name || body.policy !== 'accept') {
-        problems.push(`its chain ${name} is not a filter of the ${name} hook that accepts`);
+      else if (
+        body.type !== 'filter' ||
+        body.hook !== name ||
+        body.prio !== PRIORITY ||
+        body.policy !== 'accept' ||
+        body.dev !== undefined
+      ) {
+        problems.push(
+          `its chain ${name} is not a filter of the ${name} hook, of priority ${PRIORITY}, that accepts`,
+        );
       }
     } else if (kind === 'rule') {
       rules.get(String(body.chain))?.push(stableStringify(body.expr));
@@ -286,11 +325,29 @@ export const readTable = (text: string): FirewallReading => {
   }
   return {
     blocks,
+    others,
     problem:
       problems.length === 0
         ? null
         : `the table inet ${TABLE} is not as root makes it: ${problems.join('; ')}`,
   };
+};
+
+// The flowtables of the ruleset, as `nft -j list flowtables` lists them: the family, table and
+// name of each. A listing the broker cannot read throws.
+export const readFlowtables = (text: string): string[] => {
+  const unreadable = 'nft listed the flowtables in a form the broker cannot read';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(unreadable);
+  }
+  if (!isObject(parsed) || !Array.isArray(parsed.nftables)) throw new Error(unreadable);
+  return parsed.nftables
+    .map((item: unknown) => (isObject(item) ? item.flowtable : undefined))
+    .filter(isObject)
+    .map((flowtable) => `${flowtable.family} ${flowtable.table} ${flowtable.name}`);
 };
 
 export class NftablesAdapter implements ResponseAdapter {
@@ -306,10 +363,30 @@ export class NftablesAdapter implements ResponseAdapter {
     return this.nft.busy();
   }
 
+  // The broker's table, and the flowtables of the ruleset: a flow a flowtable offloads leaves the
+  // forward hook, and a block of its source no longer drops it. Their tables are not the broker's
+  // to change, and while one is there the broker approves nothing.
   async read(): Promise<FirewallReading> {
+    const reading = await this.readTable();
+    const listed = await this.nft.run(['-j', 'list', 'flowtables']);
+    if (listed.code !== 0) {
+      throw new Error(`nft could not list the flowtables: ${shown(listed.stderr)}`);
+    }
+    const flowtables = readFlowtables(listed.stdout);
+    if (flowtables.length === 0) return reading;
+    const offloaded = `the ruleset holds flowtables, whose flows leave the forward hook a block drops at: ${flowtables.join(', ')}`;
+    return {
+      ...reading,
+      problem: reading.problem === null ? offloaded : `${reading.problem}; ${offloaded}`,
+    };
+  }
+
+  private async readTable(): Promise<FirewallReading> {
     const result = await this.nft.run(['-j', 'list', 'table', 'inet', TABLE]);
     if (result.code === 0) return readTable(result.stdout);
-    if (/No such file or directory/.test(result.stderr)) return { blocks: [], problem: MISSING };
+    if (/No such file or directory/.test(result.stderr)) {
+      return { blocks: [], others: 0, problem: MISSING };
+    }
     throw new Error(`nft could not list the table inet ${TABLE}: ${shown(result.stderr)}`);
   }
 
@@ -336,7 +413,7 @@ export class NftablesAdapter implements ResponseAdapter {
     // Added, and not yet seen: until the sets are read back, the outcome is not known.
     let reading: FirewallReading;
     try {
-      reading = await this.read();
+      reading = await this.readTable();
     } catch (error) {
       throw error instanceof OutcomeUnknown
         ? error
@@ -348,7 +425,7 @@ export class NftablesAdapter implements ResponseAdapter {
     if (found?.id !== id) {
       throw new Error(`the block of ${address} was added, then not read back as the request's`);
     }
-    if (found.endsIn === null || found.endsIn > seconds * 1000) {
+    if (!endsWithin(found, seconds * 1000)) {
       throw new Error(`the block of ${address} was read back ending later than it was added for`);
     }
   }
@@ -359,7 +436,7 @@ export class NftablesAdapter implements ResponseAdapter {
     // removes none: the sets are read again, and what is left removed, three times at most. The
     // last deletion is read back as well.
     for (let attempt = 0; ; attempt += 1) {
-      const present = (await this.read()).blocks.filter((held) =>
+      const present = (await this.readTable()).blocks.filter((held) =>
         blocks.some((block) => block.id === held.id && block.address === held.address),
       );
       if (present.length === 0) return;
@@ -378,27 +455,34 @@ export class NftablesAdapter implements ResponseAdapter {
     }
   }
 
+  // Done once the table is read back as root makes it holding no element, or does not exist: a
+  // listing it cannot read fails it, as does an element it cannot read as a block, and a table
+  // changed since, which may drop by a rule or a set the broker does not read.
   async clear(): Promise<void> {
     const result = await this.nft.run([
       `flush set inet ${TABLE} ${SET4}; flush set inet ${TABLE} ${SET6}`,
     ]);
-    const left = (await this.read()).blocks.length;
+    const reading = await this.readTable();
+    const left = reading.blocks.length + reading.others;
     if (left > 0) {
       throw new Error(
-        `the sets still hold ${left} blocks${result.code === 0 ? '' : `: ${shown(result.stderr)}`}`,
+        `the table still holds ${left} elements${result.code === 0 ? '' : `: ${shown(result.stderr)}`}`,
       );
+    }
+    if (reading.problem !== null && reading.problem !== MISSING) {
+      throw new Error(`the sets hold no element, and ${reading.problem}`);
     }
   }
 
   // Makes the table when it does not exist, as root does before the broker starts, and says why
   // one that exists is not the table root makes, or null. A table that exists keeps its blocks.
   async provision(): Promise<string | null> {
-    const reading = await this.read();
+    const reading = await this.readTable();
     if (reading.problem !== MISSING) return reading.problem;
     const result = await this.nft.run([FIREWALL_TABLE]);
     if (result.code !== 0) {
       throw new Error(`nft did not make the table inet ${TABLE}: ${shown(result.stderr)}`);
     }
-    return (await this.read()).problem;
+    return (await this.readTable()).problem;
   }
 }

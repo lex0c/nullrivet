@@ -1,5 +1,6 @@
 import { errorMessage } from '../errors.ts';
 import {
+  endsWithin,
   type FirewallBlock,
   type FirewallReading,
   OutcomeUnknown,
@@ -92,6 +93,10 @@ export interface ActiveView {
   // Whether the last reading of the firewall held its block, or null when there is no firewall to
   // read, as with the dry run, or it could not be read.
   held: boolean | null;
+  // The packets its block dropped, as the last reading counted them, or null when it was not read
+  // holding it. Carried out and in place, a block may drop none: the address may not send again,
+  // and a block that drops traffic does not tell that the incident is contained.
+  dropped: number | null;
 }
 
 // A block the firewall holds that no response in force of the journal accounts for.
@@ -188,7 +193,10 @@ export class ResponseEngine {
   // still change it. The broker approves nothing while it holds.
   private firewallProblem: string | null = null;
   private unaccounted: UnaccountedView[] = [];
-  private lastReading: { at: number; blocks: FirewallBlock[] } | null = null;
+  private lastReading: { at: number; blocks: FirewallBlock[]; others: number } | null = null;
+  // Why the last reading of the firewall failed, or null: its blocks are then not known, and not
+  // taken as none.
+  private readFailure: string | null = null;
   // Calls of the adapter given up on before they ended, which may still change the firewall.
   private abandoned = 0;
   // Whether the broker ended itself on a stop this run alone holds.
@@ -531,20 +539,28 @@ export class ResponseEngine {
     let reading: FirewallReading | null;
     try {
       reading = await this.bounded(this.deps.adapter.read());
-      if (reading !== null && this.isStopped() && reading.blocks.length > 0) {
-        await this.bounded(this.deps.adapter.clear());
-        const line = `removed ${reading.blocks.length} blocks under the stop`;
-        changes.push(line);
-        this.deps.log(line);
-        reading = await this.bounded(this.deps.adapter.read());
-      }
     } catch (error) {
-      this.firewallProblem = `the firewall cannot be read back: ${errorMessage(error)}`;
-      this.lastReading = null;
-      this.unaccounted = [];
-      this.logFirewall(before);
+      this.unread(errorMessage(error), before);
       return changes;
     }
+    const present = reading === null ? 0 : reading.blocks.length + reading.others;
+    if (reading !== null && this.isStopped() && present > 0) {
+      let line = `removed ${present} blocks under the stop`;
+      try {
+        await this.bounded(this.deps.adapter.clear());
+      } catch (error) {
+        line = `the blocks could not be removed under the stop: ${errorMessage(error)}`;
+      }
+      changes.push(line);
+      this.deps.log(line);
+      try {
+        reading = await this.bounded(this.deps.adapter.read());
+      } catch (error) {
+        this.unread(errorMessage(error), before);
+        return changes;
+      }
+    }
+    this.readFailure = null;
     const now = this.now();
     if (reading === null) {
       this.firewallProblem = this.busy() ? BUSY : null;
@@ -572,8 +588,11 @@ export class ResponseEngine {
       // Its block was removed by the stop, whose entry ends it: a stop of this run writes it once
       // the operation under way ends.
       if (stopped && now < endsAt) continue;
-      if (tracked.state === 'applied') {
-        if (held === undefined) {
+      // Approved and being carried out, or of an outcome a process of the adapter may still change.
+      if (tracked.state === 'approved' || (tracked.state === 'unknown' && busy)) continue;
+      const applied = tracked.state === 'applied';
+      if (held === undefined) {
+        if (applied) {
           change(
             { type: now < endsAt - END_MARGIN_MS ? 'lost' : 'ended', id },
             tracked,
@@ -581,25 +600,36 @@ export class ResponseEngine {
               ? 'lost before its end, with no decision of the broker; it is not added again'
               : 'ended',
           );
-        } else if (now >= endsAt + END_MARGIN_MS) {
-          if (writes) {
-            leftovers.push({ tracked, block: held });
-            change({ type: 'ended', id }, tracked, 'ended, its block outliving its end');
-          } else {
-            unaccounted.push({ ...this.viewOf(held), why: 'it outlives its response' });
-          }
-        } else if (held.endsIn === null || now + held.endsIn > endsAt + END_MARGIN_MS) {
-          unaccounted.push({ ...this.viewOf(held), why: 'it ends later than its response' });
-        }
-      } else if (tracked.state === 'unknown' && !busy) {
-        if (held !== undefined) change({ type: 'applied', id }, tracked, 'found carried out');
-        else if (now < endsAt - END_MARGIN_MS) {
+        } else if (now < endsAt - END_MARGIN_MS) {
           change(
             { type: 'failed', id, error: 'the firewall did not hold it once the adapter ended' },
             tracked,
             'found not carried out',
           );
         } else change({ type: 'ended', id }, tracked, 'ended, its outcome not known');
+      } else if (now >= endsAt + END_MARGIN_MS) {
+        if (writes) {
+          leftovers.push({ tracked, block: held });
+          change({ type: 'ended', id }, tracked, 'ended, its block outliving its end');
+        } else {
+          unaccounted.push({ ...this.viewOf(held), why: 'it outlives its response' });
+        }
+      } else if (!endsWithin(held, endsAt + END_MARGIN_MS - now)) {
+        // A block read back ending later than its response: one carried out was renewed since,
+        // which a person looks at; one of an outcome not known fails as at its approval, and is
+        // removed.
+        if (applied || !writes) {
+          unaccounted.push({ ...this.viewOf(held), why: 'it ends later than its response' });
+        } else {
+          leftovers.push({ tracked, block: held });
+          change(
+            { type: 'failed', id, error: 'the firewall held it ending later than its response' },
+            tracked,
+            'found carried out, ending later than its response',
+          );
+        }
+      } else if (!applied) {
+        change({ type: 'applied', id }, tracked, 'found carried out');
       }
     }
     for (const block of reading.blocks) {
@@ -640,7 +670,7 @@ export class ResponseEngine {
       }
     }
     this.unaccounted = unaccounted;
-    this.lastReading = { at: now, blocks: reading.blocks };
+    this.lastReading = { at: now, blocks: reading.blocks, others: reading.others };
     this.firewallProblem =
       reading.problem ??
       (unaccounted.length > 0
@@ -669,6 +699,15 @@ export class ResponseEngine {
     this.deps.log(
       `wrote the stop its file holds to the journal${file === null ? ', the file naming no one' : `, as asked by ${file.by.user}`}`,
     );
+  }
+
+  // A reading that failed: the firewall's blocks are not known, and none is listed.
+  private unread(why: string, before: string | null): void {
+    this.firewallProblem = `the firewall cannot be read back: ${why}`;
+    this.readFailure = why;
+    this.lastReading = null;
+    this.unaccounted = [];
+    this.logFirewall(before);
   }
 
   private viewOf(block: FirewallBlock): Omit<UnaccountedView, 'why'> {
@@ -901,23 +940,24 @@ export class ResponseEngine {
         v: 1,
         ok: true,
         active: {
-          responses: this.book.inForce(now).map((tracked) => ({
-            id: tracked.request.id,
-            action: tracked.request.action,
-            address: tracked.request.address,
-            seconds: tracked.request.seconds,
-            state: tracked.state,
-            approvedBy: tracked.by?.user ?? '',
-            approvedAt: iso(tracked.decidedAt ?? 0),
-            endsAt: iso(tracked.endsAt ?? 0),
-            held:
-              blocks === undefined
-                ? null
-                : blocks.some(
-                    (block) =>
-                      block.id === tracked.request.id && block.address === tracked.request.address,
-                  ),
-          })),
+          responses: this.book.inForce(now).map((tracked) => {
+            const held = blocks?.find(
+              (block) =>
+                block.id === tracked.request.id && block.address === tracked.request.address,
+            );
+            return {
+              id: tracked.request.id,
+              action: tracked.request.action,
+              address: tracked.request.address,
+              seconds: tracked.request.seconds,
+              state: tracked.state,
+              approvedBy: tracked.by?.user ?? '',
+              approvedAt: iso(tracked.decidedAt ?? 0),
+              endsAt: iso(tracked.endsAt ?? 0),
+              held: blocks === undefined ? null : held !== undefined,
+              dropped: held?.packets ?? null,
+            };
+          }),
           unaccounted: this.unaccounted,
           readAt: this.lastReading === null ? null : iso(this.lastReading.at),
         },
@@ -990,9 +1030,13 @@ export class ResponseEngine {
       return errorMessage(error);
     }
     // Read back, which also tells again whether the firewall holds what the journal accounts for.
+    // A reading that failed is no reading of a firewall holding none.
     await this.reconcile();
-    const left = this.lastReading?.blocks.length ?? 0;
-    if (left > 0) return `the firewall was read back holding ${left} blocks`;
+    if (this.readFailure !== null) {
+      return `the firewall could not be read back once the blocks were removed: ${this.readFailure}`;
+    }
+    const left = (this.lastReading?.blocks.length ?? 0) + (this.lastReading?.others ?? 0);
+    if (left > 0) return `the firewall was read back holding ${left} elements`;
     if (this.busy()) {
       return 'a process of the adapter that did not end in time may still add one after they were removed';
     }

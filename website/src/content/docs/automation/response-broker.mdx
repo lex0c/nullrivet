@@ -136,7 +136,10 @@ Switch the rule to the `approval` mode and name the broker's socket in the daemo
 "response": {
   "asset": "vm01",
   "attestations": { "socket": "/run/nullrivet-attest/attest.sock", "producers": [{ "user": "suricata-attest", "sources": ["suricata"] }] },
-  "broker": { "socket": "/run/nullrivet-response/client/broker.sock" }
+  "broker": {
+    "socket": "/run/nullrivet-response/client/broker.sock",
+    "followFile": "./response-follow.json"
+  }
 }
 ```
 
@@ -155,7 +158,9 @@ broker refused it or could not be reached. It then follows each request it sent,
 became of it: `response.applied` once the block is in place, `response.unknown` while the broker
 cannot tell, `response.failed` when it could not block, `response.lost` when the block vanished
 before its end, and `response.reverted` when you ended it. A broker that is down costs the
-requests, not the daemon: its sessions go on.
+requests, not the daemon: its sessions go on. `followFile` keeps the requests the daemon follows
+across its restarts: put it in a directory of the daemon's user that no one else can write, as its
+budget file.
 
 ## Decide
 
@@ -186,11 +191,13 @@ read material an attacker may have written.
 - **`deny <id>`** ends a request, and the address rests as after a block.
 - **`revert <id>`** ends a block before its end, and removes it; the address rests as after a
   block.
-- **`active`** lists the blocks in force, and any block in the broker's table that none of them
-  accounts for.
+- **`active`** lists the blocks in force, with the packets each one dropped, and any block in the
+  broker's table that none of them accounts for. A block that dropped nothing is still in place:
+  the address may not have sent again. Neither tells you that the incident is contained.
 - **`stop`** is the emergency stop: every block is removed, and no request is taken and none
   approved until `resume`, across restarts. It holds at once: an approval under way ends, and what
-  waits behind it is refused. It exits with 0 only once the firewall was read back empty. A
+  waits behind it is refused. It exits with 0 only once the broker's table was read back empty and
+  as its unit made it, or gone. If you changed the table, delete it to end the blocks. A
   `resume` sent before it, still waiting, is refused: the later stop holds. Resuming adds no block
   back. When the broker can keep the stop neither on disk nor in its journal, it exits once the
   blocks are gone, and its unit does not start it again: a restart would end the stop. **`status`** tells whether it holds, what keeps the broker from approving, and the requests
@@ -215,8 +222,12 @@ compares it with its journal. It never puts a block back.
   `systemctl restart nullrivet-response`, which makes it empty. Decide again whether the addresses
   must be blocked.
 - **A block it cannot account for**, as one you added by hand to its sets, one it failed to remove,
-  or a table you changed or made dormant, keeps it from approving until it is gone. `nullrivet-response active` shows the block, and
-  `nullrivet-response reconcile` reads the firewall again and tells what still stands in the way.
+  or a table you changed or made dormant, keeps it from approving until it is gone.
+  `nullrivet-response active` shows the block, and `nullrivet-response reconcile` reads the
+  firewall again and tells what still stands in the way.
+- **A flowtable**, in any table of your firewall, keeps it from approving: a connection a
+  flowtable offloads skips the hook where the broker drops, and would keep going after its source
+  was blocked. The broker never changes your flowtable; remove it to use the broker.
 - **A slow nftables.** When `nft` does not answer in 10 seconds, the broker kills it and cannot tell
   whether the block went in: the response is `unknown` until it reads the table back, and it
   approves nothing meanwhile.

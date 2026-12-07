@@ -37,7 +37,9 @@ export const failWrites = (path: string): void => {
 // by the time `now` gives, as the kernel's timers do, which no change of the system's clock moves.
 export class MemoryFirewall implements ResponseAdapter {
   readonly name = 'nftables';
-  blocks: { address: string; id: string | null; endsAt: number | null }[] = [];
+  blocks: { address: string; id: string | null; endsAt: number | null; packets?: number }[] = [];
+  // Elements no block, as of a set the broker does not make, which no clear removes.
+  others = 0;
   // How the next readings find the table different from root's, or null.
   problem: string | null = null;
   // Why the next blocks fail, as nft would refuse them, or null.
@@ -85,6 +87,7 @@ export class MemoryFirewall implements ResponseAdapter {
   async clear(): Promise<void> {
     if (this.failure !== null) throw new Error(this.failure);
     this.blocks = [];
+    if (this.others > 0) throw new Error(`the table still holds ${this.others} elements`);
   }
 
   async read(): Promise<FirewallReading> {
@@ -95,7 +98,9 @@ export class MemoryFirewall implements ResponseAdapter {
         address: block.address,
         id: block.id,
         endsIn: block.endsAt === null ? null : block.endsAt - this.now(),
+        packets: block.packets ?? null,
       })),
+      others: this.others,
       problem: this.problem,
     };
   }

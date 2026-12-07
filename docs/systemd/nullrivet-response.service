@@ -60,7 +60,7 @@ RestartPreventExitStatus=2 3
 # The host's own network is kept: in a network namespace of its own the broker would neither block
 # the host's traffic nor see the addresses and gateways it never blocks. What the capability
 # allows beyond the broker's table, its code does not do: it runs nft alone, with the commands of
-# its adapter, on that table alone.
+# its adapter, which change that table alone and read the flowtables of the others.
 CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=yes

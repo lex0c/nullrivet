@@ -13,6 +13,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import type { Attestation } from '../../src/daemon/attestation.ts';
 import type { DaemonRule } from '../../src/daemon/config.ts';
+import { keptFollow, writeFollowFile } from '../../src/daemon/follow-file.ts';
 import { type ResponseRecord, ResponseStage } from '../../src/daemon/response.ts';
 import { BrokerClient } from '../../src/daemon/response-client.ts';
 import { NftablesAdapter } from '../../src/response/adapters/nftables.ts';
@@ -429,6 +430,9 @@ describe.if(process.platform === 'linux' && namespaceTestsRun)(
           `${theirs.value.id}  firewall.block_ip ${PEER_ADDRESSES[4]} until`,
         );
         expect(active.out).toContain(`approved by ${ME} at`);
+        expect(active.out).toMatch(
+          /\n {2}dropped [1-9]\d* packets when the firewall was last read back\n/,
+        );
         expect(await admin(paths, 'revert', theirs.value.id)).toMatchObject({
           code: 0,
           out: `${theirs.value.id}: reverted, and its block was read back gone\n`,
@@ -530,6 +534,127 @@ describe.if(process.platform === 'linux')("the daemon's approval mode, with the 
       decision: 'failed',
       broker: { error: expect.stringContaining('cannot be reached') },
     });
+  });
+
+  // A run of the daemon's stage, keeping the requests it follows in `followFile`.
+  const daemonRun = async (paths: BrokerPaths, followFile: string) => {
+    const written: ResponseRecord[] = [];
+    const told: string[] = [];
+    const follow = await keptFollow(followFile, { tell: (problem) => told.push(problem) });
+    const stage = new ResponseStage(
+      {
+        asset: 'vm01',
+        write: (record) => written.push(record),
+        broker: new BrokerClient(paths.clientSocket, { retryMs: 10 }),
+        follow: { restored: follow.restored, keep: follow.keep },
+      },
+      300_000,
+    );
+    return { written, told, follow, stage };
+  };
+  const proposal = {
+    action: 'firewall.block_ip' as const,
+    finding: 1,
+    address: '203.0.113.77',
+    seconds: 900,
+    reason: 'Path traversal from this address.',
+  };
+
+  test('follows a request across a restart of the daemon, by the follow file it keeps', async () => {
+    const paths = layout();
+    let broker = await start(paths, 'client');
+    const followFile = join(paths.state, '..', 'follow.json');
+    const first = await daemonRun(paths, followFile);
+    first.stage.propose(proposal, {
+      session: '1a2b3c4d5e6f',
+      rule,
+      attested: [attested(evidence({ observedAt: new Date().toISOString() }))],
+    });
+    for (let tries = 0; first.written.length === 0 && tries < 100; tries += 1) await Bun.sleep(20);
+    const id = first.written[0]?.id as string;
+    expect(first.written[0]).toMatchObject({ decision: 'pending' });
+    await first.follow.close(1_000);
+    expect(JSON.parse(readFileSync(followFile, 'utf8')).requests).toEqual([
+      expect.objectContaining({ id, lastState: 'pending', recorded: true }),
+    ]);
+    // While the daemon is down, an administrator approved it, as root, whom this user cannot be:
+    // written as the broker would.
+    broker.stop();
+    await broker.exited;
+    const journal = Journal.open(join(paths.state, 'journal.jsonl')).journal;
+    const endsAt = Date.now() + 900_000;
+    journal.append({ type: 'approved', id, by: { uid: 0, user: 'root' }, endsAt }, Date.now());
+    journal.append({ type: 'applied', id }, Date.now());
+    journal.close();
+    broker = await start(paths, 'client');
+    const second = await daemonRun(paths, followFile);
+    await second.stage.follow();
+    expect(second.written).toEqual([
+      expect.objectContaining({
+        id,
+        decision: 'outcome',
+        broker: { state: 'applied', endsAt: new Date(endsAt).toISOString() },
+        rationale: proposal.reason,
+        evidence: expect.objectContaining({ issuer: 'suricata-vm01', keyId: 'suricata-2026-12' }),
+      }),
+    ]);
+    await second.follow.close(1_000);
+    expect(JSON.parse(readFileSync(followFile, 'utf8')).requests).toEqual([
+      expect.objectContaining({ id, lastState: 'applied' }),
+    ]);
+    expect([...first.told, ...second.told]).toEqual([]);
+    broker.stop();
+    await broker.exited;
+  });
+
+  test('records a request the broker took whose answer the daemon stopped before', async () => {
+    const paths = layout();
+    const broker = await start(paths, 'client');
+    const followFile = join(paths.state, '..', 'follow.json');
+    // Kept, and sent: the daemon stopped before the answer came.
+    const asked = request({}, evidence({ observedAt: new Date().toISOString() }));
+    const taken = await new Promise((resolve) =>
+      new BrokerClient(paths.clientSocket).submit(asked.id as string, asked, resolve),
+    );
+    expect(taken).toMatchObject({ state: 'pending' });
+    const fields = {
+      id: asked.id as string,
+      session: asked.session as string,
+      rule: asked.rule as string,
+      action: 'firewall.block_ip' as const,
+      address: asked.address as string,
+      seconds: asked.seconds as number,
+      finding: asked.finding as number,
+      rationale: asked.rationale as string,
+    };
+    const never = { ...fields, id: '0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11' };
+    await writeFollowFile(followFile, [
+      { request: fields, state: null, recorded: false, until: Date.now() + 60_000 },
+      { request: never, state: null, recorded: false, until: Date.now() - 1 },
+    ]);
+    const run = await daemonRun(paths, followFile);
+    await run.stage.follow();
+    expect(run.written).toEqual([
+      expect.objectContaining({
+        ...fields,
+        decision: 'pending',
+        broker: expect.objectContaining({ state: 'pending' }),
+      }),
+      expect.objectContaining({
+        ...never,
+        decision: 'failed',
+        broker: {
+          error:
+            'the daemon stopped before the broker answered, and the broker does not hold the request',
+        },
+      }),
+    ]);
+    await run.follow.close(1_000);
+    expect(JSON.parse(readFileSync(followFile, 'utf8')).requests).toEqual([
+      expect.objectContaining({ id: fields.id, lastState: 'pending', recorded: true }),
+    ]);
+    broker.stop();
+    await broker.exited;
   });
 
   test('follows a request the broker took to what an administrator decided, across a restart of the broker', async () => {

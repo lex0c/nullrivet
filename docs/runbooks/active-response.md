@@ -818,11 +818,15 @@ Its unit makes the broker's table, `inet nullrivet_response`, before it starts. 
   it would make. A journal is of one adapter: move it aside before changing it, as
   [the journal](../RESPONSE.md#journal) says.
 
-In the daemon's configuration, the broker's socket under `response`, `"mode": "approval"` in the
-rule, and the notifications of the mode in the route:
+In the daemon's configuration, the broker's socket under `response`, with the file the daemon
+keeps the requests it follows in across its restarts, `"mode": "approval"` in the rule, and the
+notifications of the mode in the route:
 
 ```json
-"broker": { "socket": "/run/nullrivet-response/client/broker.sock" }
+"broker": {
+  "socket": "/run/nullrivet-response/client/broker.sock",
+  "followFile": "./response-follow.json"
+}
 ```
 
 ```json
@@ -842,7 +846,9 @@ nft list set inet nullrivet_response block4
 The approval is answered `carried out`, once the broker read the set back holding the address, with
 the request's id as the element's comment and a timeout that ends with the response. Within 10
 seconds the daemon writes an `outcome` record `applied`, and the route gets `response.applied`. The
-client's requests are dropped from then: a new connection from it times out. When the response
+client's requests are dropped from then: a new connection from it times out, and `active` counts
+the packets the block dropped. The VM's ruleset holds no flowtable: one would keep the broker from
+approving. When the response
 ends, the kernel removes the element, whether the broker runs or not, and the daemon writes an
 `outcome` record `ended`. `nullrivet-response revert <the id>` ends it earlier, and
 `nullrivet-response stop` removes every block. A request of the scanner's address is refused as

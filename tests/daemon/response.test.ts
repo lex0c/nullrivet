@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import type { Attestation } from '../../src/daemon/attestation.ts';
 import type { DaemonRule } from '../../src/daemon/config.ts';
-import { type ResponseRecord, ResponseStage } from '../../src/daemon/response.ts';
+import {
+  type FollowedRequest,
+  type ResponseRecord,
+  ResponseStage,
+  type ResponseStageDeps,
+} from '../../src/daemon/response.ts';
 import type { BrokerOutcome } from '../../src/daemon/response-client.ts';
 import type { AttestationClaims } from '../../src/response/evidence.ts';
 import type { Proposal } from '../../src/tools/propose-response.ts';
@@ -226,7 +231,7 @@ describe('ResponseStage in the approval mode', () => {
     };
   };
 
-  const setUpBroker = () => {
+  const setUpBroker = (follow?: ResponseStageDeps['follow']) => {
     const written: ResponseRecord[] = [];
     const sent: {
       id: string;
@@ -249,6 +254,7 @@ describe('ResponseStage in the approval mode', () => {
             return states.get(id) ?? { error: 'the broker at /run/b.sock cannot be reached' };
           },
         },
+        ...(follow === undefined ? {} : { follow }),
       },
       300_000,
     );
@@ -366,11 +372,147 @@ describe('ResponseStage in the approval mode', () => {
     const { sent, propose, stage } = setUpBroker();
     propose([attestation({ flow: '1' }, 'k')]);
     propose([attestation({ flow: '2' }, 'k')]);
-    propose([attestation({ flow: '3' }, 'k')]);
     sent[0]?.settle({ state: 'refused', refusal: 'protected' });
     sent[1]?.settle({ state: 'denied' });
-    sent[2]?.settle({ error: 'the daemon stopped before the broker answered' });
     expect(stage.stats()).toMatchObject({ following: 0, unfollowed: 0 });
+  });
+
+  test('follows a request whose answer was lost, which the broker may have taken', async () => {
+    const { written, sent, propose, stage, states, clock } = setUpBroker();
+    propose([attestation({ flow: '1' }, 'k')]);
+    propose([attestation({ flow: '2' }, 'k')]);
+    const [taken, never] = sent;
+    taken?.settle({ error: 'the broker did not answer in 10 seconds' });
+    never?.settle({ error: 'the daemon stopped before the broker answered' });
+    expect(stage.stats()).toMatchObject({ failed: 2, following: 2 });
+    // It waits: told as its answer would have told it.
+    states.set(taken?.id as string, { state: 'pending', expiresAt: '2026-12-07T13:05:00.000Z' });
+    states.set(never?.id as string, { state: 'refused', refusal: 'not-known' });
+    await stage.follow();
+    expect(written.map((record) => [record.id, record.decision, record.broker?.state])).toEqual([
+      [taken?.id, 'failed', undefined],
+      [never?.id, 'failed', undefined],
+      [taken?.id, 'pending', 'pending'],
+    ]);
+    // The broker does not know the other: it is asked again until its time, and let go then.
+    expect(stage.stats()).toMatchObject({ following: 2 });
+    clock.now += 180_000;
+    await stage.follow();
+    expect(written).toHaveLength(3);
+    expect(stage.stats()).toMatchObject({ following: 1, unfollowed: 1 });
+  });
+
+  test('keeps a request in the follow file before it sends it, and each state it records', async () => {
+    const kept: FollowedRequest[][] = [];
+    let written: () => void = () => {};
+    const { sent, propose, stage, states } = setUpBroker({
+      restored: [],
+      keep: (requests) => {
+        kept.push(structuredClone([...requests]));
+        return new Promise((resolve) => {
+          written = () => resolve(null);
+        });
+      },
+    });
+    propose();
+    expect(sent).toHaveLength(0);
+    expect(kept).toEqual([
+      [
+        {
+          request: expect.objectContaining({ address: '203.0.113.77', finding: 1 }),
+          state: null,
+          recorded: false,
+          until: expect.any(Number),
+        },
+      ],
+    ]);
+    // Kept, it is sent; whether the file could be written or not is the file's to tell.
+    written();
+    await stage.sent();
+    expect(sent).toHaveLength(1);
+    const id = sent[0]?.id as string;
+    expect(kept[0]?.[0]?.request.id).toBe(id);
+    sent[0]?.settle({ state: 'pending', expiresAt: '2026-12-07T13:05:00.000Z' });
+    expect(kept.at(-1)).toEqual([
+      expect.objectContaining({ state: 'pending', recorded: true, until: T0 + 420_000 }),
+    ]);
+    written();
+    states.set(id, { state: 'denied' });
+    const round = stage.follow();
+    await Bun.sleep(0);
+    written();
+    await round;
+    expect(kept.at(-1)).toEqual([]);
+  });
+
+  test('asks the broker about the requests a previous run followed, and records what became of each', async () => {
+    const request = (id: string) => ({
+      id,
+      session: '1a2b3c4d5e6f',
+      rule: 'suricata-alerts',
+      action: 'firewall.block_ip' as const,
+      address: '203.0.113.77',
+      seconds: 900,
+      finding: 1,
+      rationale: 'SQL injection from this address.',
+    });
+    const ids = [
+      '0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11',
+      '0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c12',
+      '0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c13',
+      '0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c14',
+      '0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c15',
+    ];
+    const kept: (readonly FollowedRequest[])[] = [];
+    const late = T0 - 1;
+    const { written, stage, states, checked } = setUpBroker({
+      restored: [
+        // Pending when the daemon stopped, carried out since.
+        {
+          request: request(ids[0] as string),
+          state: 'pending',
+          recorded: true,
+          until: T0 + 900_000,
+        },
+        // Sent as the daemon stopped: its answer was never recorded.
+        { request: request(ids[1] as string), state: null, recorded: false, until: T0 + 900_000 },
+        { request: request(ids[2] as string), state: null, recorded: false, until: late },
+        // Past its time while the daemon was down, and ended since.
+        { request: request(ids[3] as string), state: 'applied', recorded: true, until: late },
+        // Past its time, of a broker that cannot be reached.
+        { request: request(ids[4] as string), state: 'applied', recorded: true, until: late },
+      ],
+      keep: async (requests) => {
+        kept.push(requests);
+        return null;
+      },
+    });
+    const endsAt = '2026-12-07T13:17:00.000Z';
+    states.set(ids[0] as string, { state: 'applied', endsAt });
+    states.set(ids[1] as string, { state: 'pending', expiresAt: '2026-12-07T13:05:00.000Z' });
+    states.set(ids[2] as string, { state: 'refused', refusal: 'not-known' });
+    states.set(ids[3] as string, { state: 'ended', endsAt });
+    await stage.follow();
+    expect(checked).toEqual(ids);
+    expect(written.map((record) => [record.id, record.decision, record.broker])).toEqual([
+      [ids[0], 'outcome', { state: 'applied', endsAt }],
+      [ids[1], 'pending', { state: 'pending', expiresAt: '2026-12-07T13:05:00.000Z' }],
+      [
+        ids[2],
+        'failed',
+        {
+          error:
+            'the daemon stopped before the broker answered, and the broker does not hold the request',
+        },
+      ],
+      [ids[3], 'outcome', { state: 'ended', endsAt }],
+    ]);
+    expect(written[0]).toMatchObject({ ...request(ids[0] as string), type: 'response' });
+    expect(kept.at(-1)?.map((followed) => `${followed.request.id} ${followed.state}`)).toEqual([
+      `${ids[0]} applied`,
+      `${ids[1]} pending`,
+      `${ids[4]} applied`,
+    ]);
   });
 
   test('records a broker that no longer knows a request it took, and stops following it', async () => {

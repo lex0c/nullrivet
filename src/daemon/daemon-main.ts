@@ -5,7 +5,7 @@ import { errorMessage } from '../errors.ts';
 import { peerCredentialsProblem } from '../peer-credentials.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
-import { type KeptBudget, keptBudget, WRITE_MS } from './budget-file.ts';
+import { type KeptBudget, keptBudget } from './budget-file.ts';
 import { Canaries } from './canary.ts';
 import {
   attestationDirectoryProblem,
@@ -17,7 +17,9 @@ import {
   mcpChanged,
 } from './config.ts';
 import { type Batch, type EventOrigin, MAX_EVENT_LINE_BYTES } from './events.ts';
+import { type KeptFollow, keptFollow } from './follow-file.ts';
 import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendSignal } from './heartbeat.ts';
+import { WRITE_MS } from './kept-file.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
 import { FOLLOW_MS, ResponseStage } from './response.ts';
@@ -46,8 +48,9 @@ const KILL_WAIT_MS = 10_000;
 const NOTIFY_DRAIN_MS = 10_000;
 // How long the requests to the response broker still waiting at the end are given to be answered.
 const BROKER_DRAIN_MS = 10_000;
-// How long the budget file's last writes are given at the end: as long as one write is.
-const BUDGET_CLOSE_MS = WRITE_MS;
+// How long the last writes of the budget and follow files are given at the end: as long as one
+// write is.
+const KEPT_CLOSE_MS = WRITE_MS;
 
 const USAGE = `usage: ${DAEMON_USAGE}`;
 
@@ -237,6 +240,19 @@ const run = async (args: readonly string[]): Promise<number> => {
       return EXIT.failure;
     }
   }
+  let follow: KeptFollow | null = null;
+  const followFile = config.response?.broker?.followFile;
+  if (followFile !== undefined) {
+    try {
+      follow = await keptFollow(followFile, {
+        tell: (problem) => process.stderr.write(`error: ${problem}\n`),
+      });
+    } catch (error) {
+      process.stderr.write(`error: ${errorMessage(error)}\n`);
+      output.close();
+      return EXIT.failure;
+    }
+  }
   let socket: EventSocket | null = null;
   let attestationSocket: EventSocket | null = null;
   // The inputs that closed while the daemon ran: the events they brought reach it no more.
@@ -247,13 +263,10 @@ const run = async (args: readonly string[]): Promise<number> => {
       : new Heartbeat({
           heartbeat: config.heartbeat,
           status: () =>
-            heartbeatStatus(
-              packageJson.version,
-              supervisor,
-              notifier,
-              closedInputs,
+            heartbeatStatus(packageJson.version, supervisor, notifier, closedInputs, [
               kept?.unsaved() ?? null,
-            ),
+              follow?.unsaved() ?? null,
+            ]),
           // A beat withheld or failed goes to the records only, never to a channel.
           write: (record) => output.write(record),
           secrets,
@@ -280,6 +293,9 @@ const run = async (args: readonly string[]): Promise<number> => {
             asset: config.response.asset,
             write: (written) => record(written),
             ...(broker === null ? {} : { broker }),
+            ...(follow === null
+              ? {}
+              : { follow: { restored: follow.restored, keep: follow.keep } }),
           },
           Math.max(
             0,
@@ -440,6 +456,11 @@ const run = async (args: readonly string[]): Promise<number> => {
       : setInterval(() => {
           stage.follow().catch(fault);
         }, FOLLOW_MS);
+  // The requests a previous run followed are asked at once: what became of them while the daemon
+  // was down is recorded, the last state of each, not every one it went through.
+  if (following !== null && follow !== null && follow.restored.length > 0) {
+    stage?.follow().catch(fault);
+  }
 
   const onSignal = (name: NodeJS.Signals): void => {
     signals += 1;
@@ -510,16 +531,20 @@ const run = async (args: readonly string[]): Promise<number> => {
   // The requests of the proposals the sessions made, answered or failed, each recorded before the
   // notifications still waiting are sent.
   clearInterval(following ?? undefined);
+  await stage?.sent();
   await broker?.drain(BROKER_DRAIN_MS);
+  await stage?.settled();
   clearInterval(ticker);
   const dropped = supervisor.pendingDropped();
   if (dropped !== null) record(dropped);
-  // The budget's last writes end, or are given up, while the notifications are sent: the lock is
-  // let go only once no write runs, so a daemon started meanwhile cannot take the file before.
+  // The last writes of the budget and follow files end, or are given up, while the notifications
+  // are sent: a lock is let go only once no write runs, so a daemon started meanwhile cannot take
+  // the file before.
   await Promise.all([
     notifier?.drain(NOTIFY_DRAIN_MS),
     canariesDrained,
-    kept?.close(BUDGET_CLOSE_MS),
+    kept?.close(KEPT_CLOSE_MS),
+    follow?.close(KEPT_CLOSE_MS),
   ]);
   output.write(supervisor.stats());
   output.close();

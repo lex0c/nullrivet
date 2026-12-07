@@ -435,14 +435,14 @@ Telegram chats of findings and failures, by routes of the configuration, and wit
 sends a beat to a check outside the host every minute, or at the interval it sets, and withholds
 it while an input it read closed, a channel failed, the budget holds sessions back, a session
 runs past every limit it holds, a rule's checks before a session are held by its filesystem, or
-the file it keeps its hourly budget in across restarts cannot be written.
+a file it keeps across restarts, its hourly budget or the requests it follows, cannot be written.
 With `canaries`, each canary, an event a generator made through a
 collector's real path, renews a check of its own when it arrives in time, so that a collector that
 stops delivering, or delivers late, makes its check alert. With `response`, a rule's tasks may
 propose blocking an address, which the daemon checks against what a sensor's shim attested on a
 socket of its own, and records and recommends to the operator, or, in the `approval` mode, sends
-to the response broker for an administrator to approve, and follows what became of it; the daemon
-carries nothing out.
+to the response broker for an administrator to approve, and follows what became of it, across
+its restarts with `response.broker.followFile`; the daemon carries nothing out.
 `--check` validates the configuration, and `--test-notifications` sends a
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a

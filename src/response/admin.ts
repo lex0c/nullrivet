@@ -138,6 +138,9 @@ const describeActive = (active: {
             ...(response.held === false
               ? ['  not in the firewall when it was last read back']
               : []),
+            ...(response.dropped === null
+              ? []
+              : [`  dropped ${response.dropped} packets when the firewall was last read back`]),
           ].join('\n'),
         )),
     ...(active.unaccounted.length === 0

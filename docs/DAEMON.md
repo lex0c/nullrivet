@@ -31,7 +31,7 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A flood of events | A source sends thousands of events a second, or holds every connection of the socket | Deduplication, batches, a bounded queue and bytes held, the hourly budget, a limit of connections and a time to end a line |
 | A channel that misbehaves | A webhook that never answers, or answers with a redirect | A queue per channel, a time for each attempt, no redirect followed |
 | A daemon that keeps failing | Each restart begins the hourly budget again | `budget.file` keeps the budget across restarts, and the daemon refuses to run under systemd without it; the unit starts the daemon again at longer and longer delays |
-| A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back, a session runs past every limit it holds, a rule's checks are held by its filesystem, or the budget file cannot be written |
+| A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back, a session runs past every limit it holds, a rule's checks are held by its filesystem, or the budget or follow file cannot be written |
 | A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
 | A block of the wrong address | An event's data names the host's gateway or a client, so that a task proposes to block it | A proposal may name only an address that an attestation of an event the task was given holds, in the role the action needs, about this host, from an event the producer graded at the rule's floor or above; nothing is carried out, and the operator decides. See [Responses](#responses) |
 | An attestation forged | A program of the daemon's user, or a task, writes events that attest an address | Attestations are taken on the attestation socket alone, from the users the configuration names, told apart by the credentials the kernel gives for the connection, each for its own sources; an event with one on stdin or the other socket is dropped |
@@ -84,7 +84,7 @@ heartbeat's check, and says for each whether it was delivered.
 | Code | Meaning |
 |---|---|
 | `0` | The input ended and every session ran, or a signal stopped the daemon and it drained. |
-| `1` | The socket could not be opened, failed, or could not be removed at the end, another daemon holds the budget file's lock, a budget file the daemon could not have written could not be kept aside, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, a second signal ended them at once, or an internal error of the daemon stopped it. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
+| `1` | The socket could not be opened, failed, or could not be removed at the end, another daemon holds the lock of the budget file or of the follow file, a budget or follow file the daemon could not have written could not be kept aside, the records could not be written or did not reach stdout's reader, the drain ran past its time and its sessions were killed, a second signal ended them at once, or an internal error of the daemon stopped it. With `--test-notifications`, a channel did not take its test notification, or the check its test beat. |
 | `2` | Invalid usage or configuration, a system other than Linux, no input (stdin is a terminal or `/dev/null`, and the configuration has no socket, no attestation socket and no periodic rule), no `budget.file` while systemd runs the daemon, or, with `response`, a runtime that cannot read the credentials of a connection's peer, by which the attestation socket tells its producers apart. |
 
 The daemon runs on Linux only, where its tasks' sandboxes do, and refuses to start elsewhere. It
@@ -236,7 +236,7 @@ the file's directory.
 | `heartbeat` | `urlEnv`, required, `secretEnv`, and `intervalSeconds`, 30 to 3,600 (default 60); see [Heartbeat](#heartbeat). |
 | `canaries` | 1 to 256 checks: `source`, `key` and `urlEnv`, required, `secretEnv`, and `maxAgeSeconds`, 60 to 86,400 (default 600); see [Canaries](#canaries). |
 | `rules[].response` | With `monitor` or `defensive`, and a `source`: the responses its tasks may propose. `mode`, `"recommend"` or `"approval"`, which needs `response.broker`, and `actions`, by action, `firewall.block_ip`: `maxSeconds`, 60 to 86,400, `minSourceSeverity` and `maxEventAgeSeconds`, 1 to 86,400, all required. A producer in `response.attestations` must give the rule's source. See [Responses](#responses). |
-| `response` | `asset`, the name of the host, 1 to 128 lower-case letters, digits, dots, underscores or hyphens, as the producers' attestations give it; and `attestations`: `socket`, the attestation socket, and `producers`, 1 to 16, each a `user` and its `sources`, 1 to 64; and `broker`, for the rules of the approval mode: `socket`, the response broker's client socket, at most 107 bytes. See [Responses](#responses). |
+| `response` | `asset`, the name of the host, 1 to 128 lower-case letters, digits, dots, underscores or hyphens, as the producers' attestations give it; and `attestations`: `socket`, the attestation socket, and `producers`, 1 to 16, each a `user` and its `sources`, 1 to 64; and `broker`, for the rules of the approval mode: `socket`, the response broker's client socket, at most 107 bytes, and `followFile`, optional, the file the daemon keeps the requests it follows in across restarts, created with mode 0600 beside its lock `<file>.lock`, under the same rules as `budget.file`, which it may not be. See [Responses](#responses). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
 unattended offensive task belongs in laboratories and disposable environments. The scope, the rate
@@ -618,7 +618,10 @@ broker's `clients`, and in the group of the broker's client socket.
   "response": {
     "asset": "vm01",
     "attestations": { "socket": "/run/nullrivet-attest/attest.sock", "producers": [{ "user": "suricata-attest", "sources": ["suricata"] }] },
-    "broker": { "socket": "/run/nullrivet-response/client/broker.sock" }
+    "broker": {
+      "socket": "/run/nullrivet-response/client/broker.sock",
+      "followFile": "./response-follow.json"
+    }
   }
 }
 ```
@@ -638,10 +641,28 @@ broker's `clients`, and in the group of the broker's client socket.
   `ended`, `reverted`, `cleared`, `denied` or `expired`. A broker that no longer knows the request,
   as one on a new journal, answers `not-known`, which is recorded and ends the follow. `applied`,
   `unknown`, `failed`, `lost`, `reverted` and `cleared` are notified. A broker that does not
-  answer, or refuses for now, as `busy`, is asked again at the next round. The daemon follows at most 1,024 requests at once,
-  each until two minutes past its time, the age of its evidence while it waits or its end once
-  approved, which a broker of the dry run never writes as ended; and in memory, so that a restart
-  of the daemon ends the follow: the broker's `active` and its journal still hold the requests.
+  answer, or refuses for now, as `busy`, is asked again at the next round. A request whose answer
+  was lost, recorded as `failed`, is followed too: the broker may have taken it. Its first state
+  is recorded as its answer would have been, `pending` while it waits, and while the broker does
+  not know it, it is asked again for two minutes. The daemon follows at most 1,024 requests at
+  once, each until two minutes past its time, the age of its evidence while it waits or its end
+  once approved, which a broker of the dry run never writes as ended; a request is let go only
+  once the broker answered for it past that time.
+- **Across restarts.** With `response.broker.followFile`, the daemon writes each request to that
+  file before it sends it, and again at each state it records, whole, as the budget file is
+  written, and reads it when it starts: it then asks the broker at once about each request the
+  file holds, and records the state each reached while it was down. It records the last state,
+  not every state the request went through: a request approved, carried out and ended meanwhile
+  is recorded `ended`. A request sent as the daemon stopped, whose answer it never recorded, is
+  recorded as its answer would have been, or as `failed` once the broker did not know it for two
+  minutes. A record is written before the file, so that a restart between them writes the record
+  again rather than lose it: a consumer of the records may see a state of a request twice, with
+  the same `id` and `broker.state`. The file holds the fields of the records, never the
+  attestation or its signature. A file that cannot be written stops nothing: it is told on stderr,
+  and the heartbeat is withheld until it is written again. A file the daemon could not have
+  written is kept aside when it starts, and the requests it held are not followed. Without the
+  file, a restart of the daemon ends the follow: the broker's `active` and its journal still hold
+  the requests.
 - **A broker down does not stop the daemon.** The requests wait in a queue of their own, 64 at most
   besides the one being sent, and are sent one at a time; the broker has 10 seconds to answer, and
   a request not answered is sent again once, a second later, with the same id, which the broker
@@ -864,8 +885,9 @@ within the period and its grace.
   steps of ending and its verifier, with a minute more for its processes to be reaped, since it
   keeps its place of the concurrency and the events behind it wait; and while a rule's checks
   before a session did not end in time and still run, since no session of the rule starts until
-  they end; and while the budget file cannot be written, since a restart would spend again what
-  the hour spent. A closed input withholds them
+  they end; while the budget file cannot be written, since a restart would spend again what
+  the hour spent; and while the follow file cannot be written, since a restart would no longer
+  record what became of the requests it follows. A closed input withholds them
   until the daemon starts again; a failing channel until it delivers a notification, or the daemon
   starts again. `--test-notifications` runs apart from the
   daemon, and its delivery does not count.

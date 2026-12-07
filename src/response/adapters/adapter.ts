@@ -9,13 +9,24 @@ export interface FirewallBlock {
   id: string | null;
   // How long until the kernel removes it, in milliseconds, or null when it has no timeout.
   endsIn: number | null;
+  // The packets it dropped since it was added, as the firewall counts them, or null when it keeps
+  // no count. A block in place may never drop one: the address may not send again.
+  packets: number | null;
 }
 
 export interface FirewallReading {
   blocks: FirewallBlock[];
+  // Elements the firewall holds that are no block the broker reads, as one of a set it does not
+  // make or of a form it never adds: none must be left for a stop to be read back done.
+  others: number;
   // Why the firewall is not as the broker expects it, or null.
   problem: string | null;
 }
+
+// Whether `block` ends within `ms`, as the broker adds every block: with a timeout no longer than
+// the time its response has left. A block with no timeout never ends.
+export const endsWithin = (block: FirewallBlock, ms: number): boolean =>
+  block.endsIn !== null && block.endsIn <= ms;
 
 export type AdapterName = 'nftables' | 'dry-run';
 
@@ -28,7 +39,8 @@ export interface ResponseAdapter {
   // Removes the blocks of these requests, those still there, and resolves once they were read back
   // gone.
   unblock(blocks: readonly { id: string; address: string }[]): Promise<void>;
-  // Removes every block, and resolves once the firewall was read back holding none.
+  // Removes every block, and resolves once the firewall was read back as the broker expects it,
+  // holding none, nor any other element: a table that does not exist holds none.
   clear(): Promise<void>;
   // What the firewall holds now, or null for an adapter that has no firewall to read.
   read(): Promise<FirewallReading | null>;

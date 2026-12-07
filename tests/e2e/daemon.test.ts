@@ -13,9 +13,10 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { createConnection } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readFollowFile, writeFollowFile } from '../../src/daemon/follow-file.ts';
 import type { McpToolDefinition } from '../../src/mcp/client.ts';
 import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
 import { remoteMcpFile, startRemoteMcp } from '../helpers/mcp-http.ts';
@@ -806,7 +807,7 @@ describe.if(process.platform === 'linux')('--daemon inputs', () => {
 describe.if(producerUser !== undefined)('--daemon attestation socket', () => {
   // The configuration of a daemon whose attestation socket takes the events of `producerUser`, in
   // the directory root would make for it.
-  const attesting = () => {
+  const attesting = (broker?: Record<string, unknown>) => {
     const daemon = setUp(
       { source: 'suricata' },
       {
@@ -816,6 +817,7 @@ describe.if(producerUser !== undefined)('--daemon attestation socket', () => {
             socket: './attest/attest.sock',
             producers: [{ user: producerUser?.name, sources: ['suricata'] }],
           },
+          ...(broker === undefined ? {} : { broker }),
         },
       },
     );
@@ -831,6 +833,69 @@ describe.if(producerUser !== undefined)('--daemon attestation socket', () => {
     expect(stdout).toContain('is valid');
     // Nor did the check leave its probe socket behind.
     expect(readdirSync(join(base, 'attest'))).toEqual([]);
+  }, 30_000);
+
+  test('asks the broker at its start about the requests its follow file holds, and keeps the file to itself', async () => {
+    const { base, config, home } = attesting({
+      socket: './broker.sock',
+      followFile: './follow.json',
+    });
+    const id = '0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11';
+    const endsAt = new Date(Date.now() + 900_000).toISOString();
+    // A broker that carried the request out while the daemon was down.
+    const asked: string[] = [];
+    const broker = createServer((connection) => {
+      let text = '';
+      connection.on('data', (chunk) => {
+        text += chunk.toString();
+        if (!text.includes('\n')) return;
+        const question = JSON.parse(text.slice(0, text.indexOf('\n'))) as { id: string };
+        asked.push(question.id);
+        connection.end(`${JSON.stringify({ v: 1, id: question.id, state: 'applied', endsAt })}\n`);
+      });
+    });
+    await new Promise<void>((resolve) => broker.listen(join(base, 'broker.sock'), resolve));
+    try {
+      const request = {
+        id,
+        session: '1a2b3c4d5e6f',
+        rule: 'r1',
+        action: 'firewall.block_ip' as const,
+        address: '203.0.113.77',
+        seconds: 900,
+        finding: 1,
+        rationale: 'Path traversal from this address.',
+      };
+      const followFile = join(base, 'follow.json');
+      await writeFollowFile(followFile, [
+        { request, state: 'pending', recorded: true, until: Date.now() + 900_000 },
+      ]);
+      const { child, finished } = startDaemon([config], home, null);
+      const records = join(base, 'records.jsonl');
+      await waitFor(
+        () => existsSync(records) && readFileSync(records, 'utf8').includes('"decision":"outcome"'),
+      );
+      const second = await startDaemon([config], home, null).finished;
+      expect(second.stderr).toContain(
+        `another daemon keeps the requests it follows in ${followFile}`,
+      );
+      expect(second.code).toBe(1);
+      child.kill('SIGTERM');
+      const { code, records: written } = await finished;
+      expect(code).toBe(0);
+      expect(asked).toEqual([id]);
+      expect(written.find((record) => record.type === 'response')).toMatchObject({
+        ...request,
+        decision: 'outcome',
+        broker: { state: 'applied', endsAt },
+      });
+      expect(await readFollowFile(followFile)).toMatchObject({
+        requests: [{ request, state: 'applied', recorded: true }],
+      });
+      expect(statSync(followFile).mode & 0o777).toBe(0o600);
+    } finally {
+      broker.close();
+    }
   }, 30_000);
 
   test('listens for its producers alone, and closes the connection of any other user, unread', async () => {

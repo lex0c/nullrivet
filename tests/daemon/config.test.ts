@@ -1242,6 +1242,56 @@ describe.if(producerUser !== undefined)('loadConfig response', () => {
     expect(loaded.ok ? 'accepted' : loaded.error).toBe('accepted');
   });
 
+  test("takes the broker's follow file beside the configuration, and refuses one a task or another user could change", async () => {
+    const follow = (followFile: string, extra: Record<string, unknown> = {}) =>
+      valid([rule()], {
+        ...response({ broker: { socket: '/nonexistent/broker/broker.sock', followFile } }),
+        ...extra,
+      });
+    // The configuration's refusal, with a directory `shared` of mode `shared` beside it.
+    const refused = async (config: Record<string, unknown>, shared?: number): Promise<string> => {
+      const { dir, path } = setUp(config);
+      attestDirectory(dir);
+      if (shared !== undefined) {
+        mkdirSync(join(dir, 'shared'), { mode: shared });
+        chmodSync(join(dir, 'shared'), shared);
+      }
+      const loaded = await loadConfig(path);
+      return loaded.ok ? `accepted ${loaded.value.response?.broker?.followFile}` : loaded.error;
+    };
+    const { dir, path } = setUp(follow('./follow.json'));
+    attestDirectory(dir);
+    const loaded = await loadConfig(path);
+    expect(loaded.ok ? loaded.value.response?.broker?.followFile : loaded.error).toBe(
+      join(path, '..', 'follow.json'),
+    );
+    const at = 'response.broker.followFile';
+    const budget = { sessionsPerHour: 30, tokensPerHour: 2_000_000, file: './budget.json' };
+    const cases: [Record<string, unknown>, string][] = [
+      [follow('./project/follow.json'), 'holds the follow file'],
+      [follow('/usr/follow.json'), `${at}: is under /usr`],
+      [follow('./missing/follow.json'), `${at}: its directory`],
+      [follow('./daemon.json'), `${at}: is the configuration`],
+      [follow('./budget.json', { budget }), 'budget.file: is the follow file'],
+      [follow('./budget.json.lock', { budget }), 'budget.file: its lock'],
+      [
+        follow('./follow.json', { budget: { ...budget, file: './follow.json.lock' } }),
+        'budget.file: is the lock of the follow file',
+      ],
+    ];
+    for (const [config, expected] of cases) expect(await refused(config)).toContain(expected);
+    expect(await refused(follow('./shared/follow.json'), 0o770)).toContain(
+      'can be written by its group or by others',
+    );
+    expect(
+      await refusal(
+        valid([rule()], {
+          ...response({ broker: { socket: '/run/b.sock', followFile: './f.json', other: 1 } }),
+        }),
+      ),
+    ).toContain('response.broker: unknown field "other"');
+  });
+
   test('refuses an attestation socket a sandbox would show, the budget file, or too long a path', async () => {
     const inProject = setUp(
       valid([rule()], response({}, { socket: './project/attest/attest.sock' })),

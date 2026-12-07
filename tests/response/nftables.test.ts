@@ -4,7 +4,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OutcomeUnknown } from '../../src/response/adapters/adapter.ts';
-import { NftablesAdapter, readTable, TABLE } from '../../src/response/adapters/nftables.ts';
+import {
+  FIREWALL_TABLE,
+  NftablesAdapter,
+  readFlowtables,
+  readTable,
+  TABLE,
+} from '../../src/response/adapters/nftables.ts';
 import { ResponseEngine } from '../../src/response/engine.ts';
 import { Journal } from '../../src/response/journal.ts';
 import { networkTools } from '../../src/sandbox/network/namespace.ts';
@@ -22,18 +28,37 @@ const listing = (...items: unknown[]): string =>
     nftables: [{ metainfo: {} }, { table: { family: 'inet', name: TABLE } }, ...items],
   });
 
-const set = (name: string, type: string, elem?: unknown[], flags = ['timeout']) => ({
-  set: { family: 'inet', table: TABLE, name, type, flags, ...(elem === undefined ? {} : { elem }) },
+const set = (
+  name: string,
+  type: string,
+  elem?: unknown[],
+  flags = ['timeout'],
+  over: Record<string, unknown> = {},
+) => ({
+  set: {
+    family: 'inet',
+    table: TABLE,
+    name,
+    type,
+    handle: 3,
+    size: 4096,
+    flags,
+    ...(elem === undefined ? {} : { elem }),
+    stmt: [{ counter: null }],
+    ...over,
+  },
 });
-const chain = (name: string) => ({
+const chain = (name: string, over: Record<string, unknown> = {}) => ({
   chain: {
     family: 'inet',
     table: TABLE,
     name,
+    handle: 1,
     type: 'filter',
     hook: name,
     prio: -10,
     policy: 'accept',
+    ...over,
   },
 });
 const rule = (chainName: string, expr: unknown[]) => ({
@@ -67,7 +92,15 @@ describe('readTable', () => {
       readTable(
         listing(
           set('block4', 'ipv4_addr', [
-            { elem: { val: '203.0.113.77', timeout: 900, expires: 899, comment: id } },
+            {
+              elem: {
+                val: '203.0.113.77',
+                timeout: 900,
+                expires: 899,
+                comment: id,
+                counter: { packets: 3, bytes: 252 },
+              },
+            },
             '203.0.113.9',
           ]),
           set('block6', 'ipv6_addr', [
@@ -78,10 +111,11 @@ describe('readTable', () => {
       ),
     ).toEqual({
       blocks: [
-        { address: '203.0.113.77', id, endsIn: 899_000 },
-        { address: '203.0.113.9', id: null, endsIn: null },
-        { address: '2001:db8:0:0:0:0:0:77', id: null, endsIn: 60_000 },
+        { address: '203.0.113.77', id, endsIn: 899_000, packets: 3 },
+        { address: '203.0.113.9', id: null, endsIn: null, packets: null },
+        { address: '2001:db8:0:0:0:0:0:77', id: null, endsIn: 60_000, packets: null },
       ],
+      others: 0,
       problem: null,
     });
   });
@@ -107,6 +141,26 @@ describe('readTable', () => {
         [set('block4', 'ipv4_addr', undefined, ['timeout', 'interval']), SETS[1], ...CHAINS],
         'its set block4 is not of ipv4_addr with timeouts alone',
       ],
+      [
+        [set('block4', 'ipv4_addr', undefined, ['timeout'], { size: 65_535 }), SETS[1], ...CHAINS],
+        'its set block4 is not of ipv4_addr with timeouts alone, of 4096 elements',
+      ],
+      [
+        [
+          set('block4', 'ipv4_addr', undefined, ['timeout'], { stmt: undefined }),
+          SETS[1],
+          ...CHAINS,
+        ],
+        'and a counter for each',
+      ],
+      [
+        [...SETS, chain('input', { prio: 0 }), ...CHAINS.slice(1)],
+        'its chain input is not a filter of the input hook, of priority -10, that accepts',
+      ],
+      [
+        [...SETS, chain('forward', { policy: 'drop' }), ...CHAINS.slice(0, 1), ...CHAINS.slice(2)],
+        'its chain forward is not a filter of the forward hook, of priority -10, that accepts',
+      ],
     ];
     for (const [items, problem] of cases) {
       expect(readTable(listing(...items)).problem).toContain(problem);
@@ -121,16 +175,50 @@ describe('readTable', () => {
     expect(readTable(dormant).problem).toContain('it has the flags dormant');
   });
 
+  test('counts the elements it cannot read as blocks, which no stop may leave', () => {
+    const reading = readTable(
+      listing(
+        set('block4', 'ipv4_addr', [{ prefix: { addr: '203.0.113.0', len: 24 } }, '203.0.113.9']),
+        SETS[1],
+        set('extra', 'ipv4_addr', ['198.51.100.1', '198.51.100.2']),
+        ...CHAINS,
+      ),
+    );
+    expect(reading.blocks.map((block) => block.address)).toEqual(['203.0.113.9']);
+    expect(reading.others).toBe(3);
+    expect(reading.problem).toContain('its set block4 holds an element the broker never adds');
+    expect(reading.problem).toContain('it holds a set extra it should not');
+  });
+
   test('throws on a listing it cannot read, whose blocks are not known', () => {
     const unreadable = `nft listed the table inet ${TABLE} in a form the broker cannot read`;
     for (const text of [
       'not json',
       '{"nftables": {}}',
       JSON.stringify({ nftables: [...SETS, ...CHAINS] }),
-      listing({ set: { name: 'block4', type: 'ipv4_addr', flags: ['timeout'], elem: {} } }),
+      listing(set('block4', 'ipv4_addr', undefined, ['timeout'], { elem: {} })),
+      listing(set('block4', 'ipv4_addr', undefined, ['timeout'], { table: 'other' })),
+      JSON.stringify({ nftables: [{ table: { family: 'ip', name: TABLE } }, ...SETS, ...CHAINS] }),
     ]) {
       expect(() => readTable(text)).toThrow(unreadable);
     }
+  });
+});
+
+describe('readFlowtables', () => {
+  test('names each flowtable of the ruleset, and throws on a listing it cannot read', () => {
+    expect(readFlowtables(JSON.stringify({ nftables: [{ metainfo: {} }] }))).toEqual([]);
+    expect(
+      readFlowtables(
+        JSON.stringify({
+          nftables: [
+            { metainfo: {} },
+            { flowtable: { family: 'inet', table: 'filter', name: 'f', hook: 'ingress', prio: 0 } },
+          ],
+        }),
+      ),
+    ).toEqual(['inet filter f']);
+    expect(() => readFlowtables('{}')).toThrow('nft listed the flowtables in a form');
   });
 });
 
@@ -186,6 +274,18 @@ describe('the nftables adapter', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('fails a clear whose flush failed and whose table it cannot read back', async () => {
+    const tools = networkTools();
+    if (typeof tools === 'string') return;
+    const adapter = new NftablesAdapter([
+      tools.sh,
+      '-c',
+      'if [ "$1" = -j ]; then echo "not json"; exit 0; fi; echo "Error: Could not process rule" >&2; exit 1',
+      'nft',
+    ]);
+    await expect(adapter.clear()).rejects.toThrow('in a form the broker cannot read');
   });
 
   test('refuses an address or an id it would not write as the broker does, before nft runs', async () => {
@@ -303,6 +403,7 @@ describe.if(namespaceTestsRun)('the nftables adapter, in network namespaces of i
     nft('flush', 'ruleset');
     expect(await adapter.read()).toEqual({
       blocks: [],
+      others: 0,
       problem: `the table inet ${TABLE} does not exist`,
     });
     expect(spaces.reaches(4)).toBe(true);
@@ -329,8 +430,61 @@ describe.if(namespaceTestsRun)('the nftables adapter, in network namespaces of i
   test('reads a block added by hand as naming no request', async () => {
     nft('add', 'element', 'inet', TABLE, 'block4', `{ ${PEER_ADDRESSES[4]} }`);
     expect((await adapter.read()).blocks).toEqual([
-      { address: PEER_ADDRESSES[4], id: null, endsIn: null },
+      { address: PEER_ADDRESSES[4], id: null, endsIn: null, packets: 0 },
     ]);
+  });
+
+  test('counts the packets each block drops', async () => {
+    await adapter.block({ id: randomUUID(), address: PEER_ADDRESSES[4], seconds: 60 });
+    expect((await adapter.read()).blocks[0]?.packets).toBe(0);
+    expect(spaces.reaches(4)).toBe(false);
+    expect((await adapter.read()).blocks[0]?.packets).toBeGreaterThan(0);
+  });
+
+  test('reads a flowtable of any table as a firewall to approve nothing on, and changes it not', async () => {
+    nft('add', 'table', 'inet', 'router');
+    nft(
+      'add',
+      'flowtable',
+      'inet',
+      'router',
+      'ft',
+      '{ hook ingress priority 0; devices = { lo }; }',
+    );
+    const listed = nft('list', 'table', 'inet', 'router');
+    expect((await adapter.read()).problem).toBe(
+      'the ruleset holds flowtables, whose flows leave the forward hook a block drops at: inet router ft',
+    );
+    expect(await adapter.provision()).toBeNull();
+    expect(nft('list', 'table', 'inet', 'router')).toBe(listed);
+  });
+
+  test('reads a chain of another priority as not its own', async () => {
+    nft('flush', 'ruleset');
+    nft(FIREWALL_TABLE.replace('hook forward priority -10', 'hook forward priority 0'));
+    expect((await adapter.read()).problem).toContain(
+      'its chain forward is not a filter of the forward hook, of priority -10, that accepts',
+    );
+  });
+
+  test('fails a clear that leaves an element in its table, as of a set it does not make', async () => {
+    await adapter.block({ id: randomUUID(), address: PEER_ADDRESSES[4], seconds: 60 });
+    nft('add', 'set', 'inet', TABLE, 'extra', '{ type ipv4_addr; }');
+    nft('add', 'element', 'inet', TABLE, 'extra', '{ 198.51.100.1 }');
+    await expect(adapter.clear()).rejects.toThrow('the table still holds 1 elements');
+    expect((await adapter.read()).blocks).toEqual([]);
+  });
+
+  test('fails a clear of a table changed to drop by a rule of its own', async () => {
+    await adapter.block({ id: randomUUID(), address: PEER_ADDRESSES[4], seconds: 60 });
+    nft('add', 'chain', 'inet', TABLE, 'extra', '{ type filter hook input priority -10; }');
+    nft('add', 'rule', 'inet', TABLE, 'extra', 'ip', 'saddr', PEER_ADDRESSES[4], 'drop');
+    await expect(adapter.clear()).rejects.toThrow(
+      `the sets hold no element, and the table inet ${TABLE} is not as root makes it: it holds a chain extra it should not`,
+    );
+    expect(spaces.reaches(4)).toBe(false);
+    nft('delete', 'table', 'inet', TABLE);
+    await adapter.clear();
   });
 });
 
@@ -414,6 +568,74 @@ describe.if(namespaceTestsRun)('the broker on nftables, in network namespaces of
       state: 'applied',
     });
     expect(spaces.reaches(4)).toBe(false);
+  });
+
+  test('approves nothing while the ruleset holds a flowtable, there at its start or added since', async () => {
+    const nft = (...args: string[]) => spaces.host([spaces.nft.at(-1) as string, ...args]);
+    const offload = () => {
+      nft('add', 'table', 'inet', 'router');
+      nft(
+        'add',
+        'flowtable',
+        'inet',
+        'router',
+        'ft',
+        '{ hook ingress priority 0; devices = { lo }; }',
+      );
+    };
+    offload();
+    const { engine: broker } = open();
+    await broker.start();
+    expect(await broker.status()).toMatchObject({
+      status: { firewall: expect.stringContaining('the ruleset holds flowtables') },
+    });
+    const of = (flow: string) =>
+      request({ address: PEER_ADDRESSES[4] }, evidence({ address: PEER_ADDRESSES[4], flow }));
+    const asked = of('1');
+    await broker.request(CLIENT, asked);
+    expect(await broker.approve(ADMIN, asked.id as string)).toMatchObject({ refusal: 'firewall' });
+    nft('delete', 'table', 'inet', 'router');
+    expect(await broker.approve(ADMIN, asked.id as string)).toMatchObject({
+      request: { state: 'applied' },
+    });
+    offload();
+    const second = request(
+      { address: PEER_ADDRESSES[6] },
+      evidence({ address: PEER_ADDRESSES[6], flow: '2' }),
+    );
+    await broker.request(CLIENT, second);
+    expect(await broker.approve(ADMIN, second.id as string)).toMatchObject({
+      refusal: 'firewall',
+      error: expect.stringContaining('inet router ft'),
+    });
+    // The block in force stays: the broker does not undo what it carried out.
+    expect(spaces.reaches(4)).toBe(false);
+  });
+
+  test('stopped with an element it cannot read as a block in its table, says the stop is not done', async () => {
+    const { engine: broker } = open();
+    await broker.start();
+    await approved(broker, PEER_ADDRESSES[4], '1');
+    const nft = spaces.nft.at(-1) as string;
+    spaces.host([nft, 'add', 'set', 'inet', TABLE, 'extra', '{ type ipv4_addr; }']);
+    spaces.host([nft, 'add', 'element', 'inet', TABLE, 'extra', '{ 198.51.100.1 }']);
+    expect(await broker.stop(ADMIN)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('the table still holds 1 elements'),
+    });
+    expect(spaces.reaches(4)).toBe(true);
+  });
+
+  test('lists the packets a block dropped', async () => {
+    const { engine: broker } = open();
+    await broker.start();
+    const id = await approved(broker, PEER_ADDRESSES[4], '1');
+    expect(spaces.reaches(4)).toBe(false);
+    const listed = await broker.active();
+    expect(listed).toMatchObject({ active: { responses: [{ id, held: true }] } });
+    const [response] = (listed as { active: { responses: { dropped: number | null }[] } }).active
+      .responses;
+    expect(response?.dropped).toBeGreaterThan(0);
   });
 
   test('records a block lost to a reload of the firewall, and does not add it again', async () => {

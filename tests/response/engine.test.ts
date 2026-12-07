@@ -1059,11 +1059,12 @@ describe.if(process.platform === 'linux')('the firewall', () => {
     ]);
   });
 
-  test('lists the responses in force, with whether it holds their blocks', async () => {
-    const { b } = withFirewall();
+  test('lists the responses in force, with whether it holds their blocks and what they dropped', async () => {
+    const { b, firewall } = withFirewall();
     const asked = request();
     await b.engine.request(CLIENT, asked);
     await b.engine.approve(ADMIN, asked.id as string);
+    (firewall.blocks[0] as { packets?: number }).packets = 4;
     expect(await b.engine.active()).toMatchObject({
       ok: true,
       active: {
@@ -1077,6 +1078,7 @@ describe.if(process.platform === 'linux')('the firewall', () => {
             approvedBy: 'root',
             endsAt: new Date(b.clock.now + 900_000).toISOString(),
             held: true,
+            dropped: 4,
           },
         ],
         unaccounted: [],
@@ -1227,6 +1229,32 @@ describe.if(process.platform === 'linux')('an outcome not known in time', () => 
     expect(typesOf(b.journalPath).at(-1)).toBe('failed');
     expect(firewall.blocks).toEqual([]);
   });
+
+  // The late block as a process that renewed it, or added it with no timeout, left it.
+  for (const [what, extend] of [
+    ['with no timeout', () => null],
+    ['ending later than its response', (endsAt: number) => endsAt + 3_600_000],
+  ] as const) {
+    test(`is failed, and its block removed, when the late block is read back ${what}`, async () => {
+      const { b, firewall } = withFirewall();
+      firewall.hold = () => new Promise((resolve) => setTimeout(resolve, 400));
+      const asked = request();
+      await b.engine.request(CLIENT, asked);
+      expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+        request: { state: 'unknown' },
+      });
+      await Bun.sleep(400);
+      const late = firewall.blocks[0] as { endsAt: number | null };
+      late.endsAt = extend(late.endsAt as number);
+      await b.engine.tick();
+      expect(entriesOf(b.journalPath).at(-1)).toMatchObject({
+        type: 'failed',
+        error: 'the firewall held it ending later than its response',
+      });
+      expect(firewall.blocks).toEqual([]);
+      expect(await b.engine.status()).toMatchObject({ status: { firewall: null } });
+    });
+  }
 });
 
 describe.if(process.platform === 'linux')('the emergency stop of the firewall', () => {
@@ -1379,6 +1407,37 @@ describe.if(process.platform === 'linux')('the emergency stop of the firewall', 
     firewall.blocks.push({ address: '203.0.113.9', id: null, endsAt: null });
     expect(await b.engine.stop(ADMIN)).toMatchObject({ ok: true });
     expect(firewall.blocks).toEqual([]);
+  });
+
+  test('whose table holds an element it cannot remove says the stop is not done', async () => {
+    const { b, firewall } = withFirewall();
+    firewall.others = 1;
+    expect(await b.engine.stop(ADMIN)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(
+        'stopped, and the blocks could not be read back removed: the table still holds 1 elements',
+      ),
+    });
+  });
+
+  test('whose firewall cannot be read once its blocks are removed says the stop is not done', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    firewall.readHold = async () => {
+      firewall.readHold = null;
+      firewall.failure = 'nft: Operation not permitted';
+    };
+    expect(await b.engine.stop(ADMIN)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(
+        'the firewall could not be read back once the blocks were removed: nft: Operation not permitted',
+      ),
+    });
+    expect(b.log).not.toContain(
+      'removed every block for the stop, and read the firewall back holding none',
+    );
   });
 
   test('that cannot read the firewall back says so', async () => {

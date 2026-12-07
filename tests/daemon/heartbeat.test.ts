@@ -274,10 +274,15 @@ describe('heartbeatStatus', () => {
     expect(two.problem).toBe('2 sessions run past every limit they hold');
   });
 
-  test('withholds while the budget file cannot be written', () => {
-    const unsaved = 'the budget file /b.json cannot be written: EACCES: permission denied';
-    const status = heartbeatStatus('1.2.3', { health: () => health() }, null, [], unsaved);
-    expect(status.problem).toBe(unsaved);
+  test('withholds while a file the daemon keeps cannot be written', () => {
+    const budget = 'the budget file /b.json cannot be written: EACCES: permission denied';
+    const follow = 'the follow file /f.json was not written within 10 seconds';
+    expect(
+      heartbeatStatus('1.2.3', { health: () => health() }, null, [], [budget, null]).problem,
+    ).toBe(budget);
+    expect(
+      heartbeatStatus('1.2.3', { health: () => health() }, null, [], [budget, follow]).problem,
+    ).toBe(`${budget}; ${follow}`);
   });
 
   test('withholds while the checks of a rule are held by its filesystem', () => {
