@@ -55,6 +55,9 @@ describe('parseProposal', () => {
       [{ ...valid, reason: 'one\nand two' }, "'reason' must be a single line"],
       [{ ...valid, reason: 'x'.repeat(201) }, "'reason' must be at most 200 characters"],
       [{ ...valid, reason: ' ' }, "'reason' must not be blank"],
+      // A field the parser would not read, which would leave the proposal carried out as other
+      // than it was made.
+      [{ ...valid, scope: '203.0.113.0/24' }, "'scope' is not a field of a proposal"],
     ];
     for (const [input, why] of cases) {
       if (why === '') {
@@ -103,11 +106,13 @@ describe('propose_response', () => {
     expect(past).toMatchObject({ isError: true, meta: { errorCode: 'proposal.limit' } });
   });
 
-  test('states in its schema the actions and the durations offered', () => {
+  test('states in its schema the actions and the durations offered, and no other field', () => {
     const { propose } = tools();
     const properties = propose.inputSchema.properties as Record<string, Record<string, unknown>>;
     expect(properties.action?.enum).toEqual(['firewall.block_ip']);
     expect(properties.seconds).toMatchObject({ minimum: 60, maximum: 1800 });
+    expect(propose.inputSchema).toMatchObject({ additionalProperties: false });
+    expect(propose.inputSchema.required).toEqual(Object.keys(properties));
     expect(propose).toMatchObject({ effect: 'read', runsOnHost: true });
   });
 });

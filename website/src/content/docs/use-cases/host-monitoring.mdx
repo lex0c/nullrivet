@@ -92,12 +92,12 @@ Nothing is blocked: the operator confirms the attack and blocks the address.
 - **What the shim attests** is the address that opened a TCP connection to one of the server's own
   addresses, which the server answered, when one of the signatures the operator chose raised the
   alert. Suricata must see each connection from its start, which its configuration ensures.
-- **A check of Suricata's running configuration,** run as Suricata's own user every 30 seconds
-  and at once when a pinned file changes, confirms the settings the attestation depends on, the
-  hashes of the rules files and Suricata's command line. While a check fails, and after Suricata
-  starts until the next check, within 30 seconds, alerts are sent without attestations, and no
-  proposal of their addresses is recommended. A rules file changed and pinned again takes a
-  restart of Suricata.
+- **A check of Suricata's running configuration,** run as Suricata's own user every 30 seconds,
+  confirms the settings the attestation depends on, the hashes of the rules files and Suricata's
+  command line. While a check fails, and after Suricata starts until the next check, within 30
+  seconds, alerts are sent without attestations, and no proposal of their addresses is
+  recommended. A change to a rules file stops the attestations within a second, without waiting
+  for a check; changed and pinned again, the file takes a restart of Suricata.
 - **Clients must reach the server with their own addresses.** Behind a reverse proxy, a CDN or an
   HTTP load balancer, every alert names the proxy; Suricata does not see inside TLS.
 

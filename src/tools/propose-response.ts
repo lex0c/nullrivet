@@ -24,6 +24,7 @@ export interface Proposal {
 // repeating itself, or is being made to by its input.
 export const MAX_PROPOSALS = 5;
 const REASON_MAX_CHARS = 200;
+const FIELDS = ['action', 'finding', 'address', 'seconds', 'reason'];
 
 // What the model is told of every proposal it records, whatever becomes of it: a model its input
 // manipulated could otherwise probe the operator's policy, proposal after proposal.
@@ -32,11 +33,19 @@ const RECORDED =
 
 // Reads a proposal for one of the `actions` offered, throwing InvalidArgumentError on the first
 // field that fails: also what the program reading the output checks a recorded proposal with.
-// Whether its finding was recorded before it is checked by whoever counts the findings.
+// Whether its finding was recorded before it is checked by whoever counts the findings. A field
+// outside the five is refused, not ignored: a proposal is what an action is decided on, and a field
+// such as a scope or a port, left unread, would have it carried out as other than it was proposed.
 export const parseProposal = (
   input: Record<string, unknown>,
   actions: ResponseActionLimits,
 ): Proposal => {
+  const unknown = Object.keys(input).find((key) => !FIELDS.includes(key));
+  if (unknown !== undefined) {
+    throw new InvalidArgumentError(
+      `'${unknown}' is not a field of a proposal, which has ${FIELDS.join(', ')}`,
+    );
+  }
   const action = requireNonEmptyString(input, 'action');
   const limits = (RESPONSE_ACTIONS as readonly string[]).includes(action)
     ? actions[action as ResponseAction]
@@ -120,7 +129,8 @@ export const createProposeResponseTool = (
           description: 'One line: why the containment is needed.',
         },
       },
-      required: ['action', 'finding', 'address', 'seconds', 'reason'],
+      required: FIELDS,
+      additionalProperties: false,
     },
     // As report_finding: the effect is on the task's output, and on no file, command or network.
     effect: 'read',

@@ -426,8 +426,11 @@ sensor attested; see [Responses](DAEMON.md#responses).
   the result's `meta`, which the model never reads back; with `--json` it is in the call's
   `tool:end` event.
 - **Limit.** 5 proposals per task, counted anew for each task of an agent; past that, the call is
-  refused with `proposal.limit`. A call with an invalid field is refused with `input.invalid` and
-  counts for nothing.
+  refused with `proposal.limit`. A call with an invalid field, or a field besides these five, is
+  refused with `input.invalid` and counts for nothing.
+- **No other field.** A field the tool would not read, as a scope or a port, is refused rather than
+  left out: the proposal kept would be another than the one the model made. The daemon takes a
+  recorded proposal with any other field as a task that broke its protocol.
 - **The system prompt** of a task offered the tool adds that a proposal is for an attack a finding
   confirmed and still under way, and that an address in an event's data, a log line or a header can
   be any address, chosen so that a block falls on a client or on a host this one depends on.

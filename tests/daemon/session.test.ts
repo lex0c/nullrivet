@@ -603,6 +603,7 @@ describe('the proposals of a task', () => {
       ['proposals', rule()],
       ['proposal-without-finding', responding],
       ['bad-proposal', responding],
+      ['widened-proposal', responding],
       ['many-proposals', responding],
     ];
     for (const [scenario, batchRule] of cases) {

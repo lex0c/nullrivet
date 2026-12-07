@@ -406,8 +406,9 @@ WantedBy=multi-user.target
 ### Proof of Suricata's configuration
 
 The shim attests only alerts of a run of Suricata whose running configuration was checked in the
-last 60 seconds. The checks run as `suricata`, through a fixed list of read commands on its command
-socket: the shim's user never reaches that socket, which also takes commands that change Suricata.
+last 60 seconds, with no pinned file changed since. The checks run as `suricata`, through a fixed
+list of read commands on its command socket: the shim's user never reaches that socket, which also
+takes commands that change Suricata.
 
 `/usr/local/lib/suricata-attest/proof`, owned by root, mode 0755:
 
@@ -423,7 +424,8 @@ pins=/etc/suricata-attest/pins.sha256
 rules=/etc/suricata/rules/nullrivet-attested.rules
 
 # Whatever ends a check before it passes, a command that failed unexpectedly or a signal among
-# them, removes the proof of the check before, which would vouch for what this one did not check.
+# them, removes the proof, of the check before or of this one: it would vouch for what this one did
+# not prove.
 trap '(( $? == 0 )) || rm -f "$proof" "$proof.new"' EXIT
 trap 'exit 1' TERM INT HUP
 
@@ -448,13 +450,17 @@ started=${started#@}
 # between two checks has the hash it was pinned with, and a later change time.
 sha256sum --check --quiet --strict "$pins" || fail "a pinned file changed; review it and pin it again"
 mapfile -t pinned < <(cut -d ' ' -f 3- "$pins")
-changed=$(find "${pinned[@]}" -cnewer "$pins")
-[[ -z $changed ]] || fail "a pinned file was changed after it was pinned"
 # Suricata reads the files when it starts, and again when it reloads its rules: unchanged since it
 # started, what it holds is what was pinned. A change, even pinned again, takes a restart: a new
 # run, which a new check proves.
-changed=$(find "${pinned[@]}" -newerct "@$started")
-[[ -z $changed ]] || fail "a pinned file changed after suricata.service started; restart it"
+unchanged() {
+  local changed
+  changed=$(find "${pinned[@]}" -cnewer "$pins")
+  [[ -z $changed ]] || fail "a pinned file was changed after it was pinned"
+  changed=$(find "${pinned[@]}" -newerct "@$started")
+  [[ -z $changed ]] || fail "a pinned file changed after suricata.service started; restart it"
+}
+unchanged
 # The arguments Suricata runs with, which can name another configuration or override its keys.
 [[ $(sha256sum < "/proc/$pid/cmdline" | cut -d ' ' -f 1) == "$(< /etc/suricata-attest/cmdline.sha256)" ]] \
   || fail "suricata runs with other arguments than the pinned ones"
@@ -478,6 +484,9 @@ suricatasc -c ruleset-failed-rules \
 
 printf '{"v":1,"at":%s,"sensor":"%s","startedAt":%s}\n' "$(date +%s)" "$run" "$started" > "$proof.new"
 mv -f "$proof.new" "$proof"
+# A file changed while the check ran, after it was looked at, is found here, once the proof is
+# written, and the proof removed: a change after this point is the path unit's to remove.
+unchanged
 ```
 
 - **Restarts.** The proof names the run it checked; a restarted Suricata is a new run, which no
@@ -488,12 +497,17 @@ mv -f "$proof.new" "$proof"
   read the pinned content, even of a file changed and restored between two checks. A file changed
   and pinned again takes a restart of Suricata, whose new run the next check proves.
 - **Failures.** A check that fails, stops on a command that failed unexpectedly, or does not end
-  within 20 seconds removes the proof: none outlives the check after it.
-- **Between a change and its check.** A pinned file written, replaced or touched starts a check at
-  once, which removes the proof: an alert the shim takes in the moment before, under a second, may
-  still be attested. A change made while a check runs, or of a file's mode or owner alone, is found
-  by the next check, within 30 seconds. A proof that the checks stopped renewing lapses after 60
-  seconds.
+  within 20 seconds removes the proof: none outlives the check after it. A check killed before its
+  own trap runs has the proof removed by its unit, once it stopped.
+- **A change.** A pinned file, or the pins, written, replaced, touched or changed in mode or owner
+  has the proof removed by the path unit below, without waiting for a check: an alert the shim
+  takes in the moment between, tens of milliseconds, may still be attested. A check that runs
+  meanwhile looks at the files again once it has written its proof, and removes it if one changed.
+  A change the path unit misses is found by the next check, within 30 seconds, and a proof that the
+  checks stopped renewing lapses after 60 seconds.
+- **While a check runs.** A check does not remove the proof when it begins: it knows of no change
+  the one before did not, and alerts taken while it runs keep their attestations. It removes the
+  proof as soon as it fails, at most 20 seconds after it began.
 - **What no check sees.** A change made through Suricata's command socket that needs no file, such
   as an entry added to a dataset, changes no pinned file and no key the checks read. Only root and
   the user `suricata` reach that socket.
@@ -516,7 +530,11 @@ Type=oneshot
 User=suricata
 UMask=0027
 TimeoutStartSec=20s
+TimeoutStopSec=5s
 ExecStart=/usr/local/lib/suricata-attest/proof
+# Removes the proof after a check that did not pass, killed before its own trap ran. systemd
+# reads $$ as a $ for the shell.
+ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || rm -f /run/suricata-attest-proof/proof.json'
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/run/suricata-attest-proof
@@ -539,26 +557,48 @@ AccuracySec=1s
 WantedBy=timers.target
 ```
 
-and `/etc/systemd/system/suricata-attest-proof.path` runs it as soon as a pinned file, or the
-pins, changes, without waiting for the timer:
+A check that fails leaves the service failed, listed by `systemctl --failed`, until one passes; the
+timer runs it again 30 seconds later.
+
+A change to a pinned file removes the proof without waiting for a check, which after such a change
+fails until Suricata restarts. `/etc/systemd/system/suricata-attest-revoke.service`
+removes it:
 
 ```ini
 [Unit]
-Description=A proof of Suricata's configuration when a pinned file changes
+Description=The removal of the proof of Suricata's configuration after a change
+
+[Service]
+Type=oneshot
+User=suricata
+ExecStart=/usr/bin/rm -f /run/suricata-attest-proof/proof.json
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/suricata-attest-proof
+ProtectHome=yes
+PrivateTmp=yes
+```
+
+and `/etc/systemd/system/suricata-attest-revoke.path` runs it when a pinned file, or the pins,
+changes:
+
+```ini
+[Unit]
+Description=The removal of the proof of Suricata's configuration when a pinned file changes
 
 [Path]
-PathChanged=/etc/suricata/suricata.yaml
-PathChanged=/etc/suricata/rules/nullrivet-attested.rules
-PathChanged=/etc/suricata-attest/pins.sha256
-Unit=suricata-attest-proof.service
+PathModified=/etc/suricata/suricata.yaml
+PathModified=/etc/suricata/rules/nullrivet-attested.rules
+PathModified=/etc/suricata-attest/pins.sha256
+Unit=suricata-attest-revoke.service
 
 [Install]
 WantedBy=paths.target
 ```
 
-A check that fails leaves the service failed, listed by `systemctl --failed`, until one passes; the
-timer runs it again 30 seconds later. The path unit names the files `pins.sha256` pins: a file
-pinned later needs a `PathChanged=` line of its own.
+The path unit names the files `pins.sha256` pins: a file pinned later needs a `PathModified=` line
+of its own. `PathModified=` also takes a write before the file is closed, which `PathChanged=`
+waits for.
 
 ### Daemon configuration
 
@@ -642,7 +682,7 @@ sha256sum /etc/suricata/suricata.yaml /etc/suricata/rules/nullrivet-attested.rul
 sha256sum < /proc/$(systemctl show -P MainPID suricata.service)/cmdline | cut -d ' ' -f 1 > /etc/suricata-attest/cmdline.sha256
 chown root:suricata /etc/suricata-attest/pins.sha256 /etc/suricata-attest/cmdline.sha256
 chmod 0640 /etc/suricata-attest/pins.sha256 /etc/suricata-attest/cmdline.sha256
-systemctl enable --now suricata-attest-proof.timer suricata-attest-proof.path
+systemctl enable --now suricata-attest-revoke.path suricata-attest-proof.timer
 ```
 
 Pin the files once they are final, and the command line after Suricata restarted with them:
@@ -673,7 +713,7 @@ notifications reach the channel.
 jq -c 'select(.type == "response") | {at, rule, decision, refusal, address, seconds, evidence: (.evidence // {} | {issuer, rule, observedAt})}' \
   ~/.local/state/nullrivet/records.jsonl
 cat /run/suricata-attest-proof/proof.json
-journalctl -u suricata-attest -u suricata-attest-proof --since today
+journalctl -u suricata-attest -u suricata-attest-proof -u suricata-attest-revoke --since today
 ```
 
 - A `response` record holds the proposal, the decision, and the observation it rested on: the
@@ -703,10 +743,10 @@ The recommendations are in place when:
 - the request above gave an `inbound` session with a finding, a `response` record `recommended`
   with the attestation's evidence, and a `response.recommended` notification on the channel, with
   the address written as `203[.]0[.]113[.]7`;
-- `sudo touch /etc/suricata/rules/nullrivet-attested.rules` removed the proof at once,
-  `systemctl --failed` listed `suricata-attest-proof.service`, and the request, sent again from
-  another address, gave a `response` record `refused` with `not-attested`; pinning the files again
-  did not bring the proof back, and restarting `suricata.service` then did;
+- `sudo touch /etc/suricata/rules/nullrivet-attested.rules` removed the proof within a second,
+  `systemctl --failed` listed `suricata-attest-proof.service` within 30 seconds, and the request,
+  sent again from another address, gave a `response` record `refused` with `not-attested`; pinning
+  the files again did not bring the proof back, and restarting `suricata.service` then did;
 - after a day, the shim's journal holds no `no fresh proof` beyond the 30 seconds after a start of
   Suricata, and the `stats` records show no `unauthorized` connection.
 
@@ -743,6 +783,9 @@ The recommendations are in place when:
   shim restarts or falls behind, and the shim loses the event it was writing when the daemon
   restarts. A lost alert is one recommendation fewer, never one more.
 - **The first 30 seconds of a run** of Suricata have no attestations.
+- **A change to a pinned file** stops the attestations within tens of milliseconds, and one the
+  path unit misses within 30 seconds: see
+  [Proof of Suricata's configuration](#proof-of-suricatas-configuration).
 - **What a batch keeps.** A batch past its `bytes` is cut, and an event the task did not receive
   whole supports no proposal.
 - **Suricata's user and root.** A process of the user `suricata` can write alerts to the shim and

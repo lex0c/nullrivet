@@ -116,8 +116,9 @@ nullrivet --json --unattended monitor --response firewall.block_ip=1800 \
 
 The model records the finding first, then calls `propose_response` with the action, the number of
 that finding, one IPv4 or IPv6 address of a remote host, a duration from 60 seconds to the one you
-gave, and a one-line reason. An unspecified, loopback, multicast or broadcast address is refused,
-and so is an IPv4 address written as IPv6. A task makes at most 5 proposals.
+gave, and a one-line reason, and nothing else: a call with another field is refused. An
+unspecified, loopback, multicast or broadcast address is refused, and so is an IPv4 address written
+as IPv6. A task makes at most 5 proposals.
 
 The task carries nothing out, and is not told what becomes of a proposal: the answer is the same
 whatever your program decides, so that a model its input misled cannot probe your policy. The

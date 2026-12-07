@@ -88,6 +88,11 @@ switch (scenario) {
     propose('p1', { seconds: 10 });
     await Bun.sleep(30_000);
     break;
+  case 'widened-proposal':
+    reportFinding();
+    propose('p1', { scope: '203.0.113.0/24' });
+    await Bun.sleep(30_000);
+    break;
   case 'many-proposals':
     reportFinding();
     for (let index = 1; index <= 6; index += 1) propose(`p${index}`);
