@@ -30,6 +30,30 @@ afterEach(async () => {
   directory = '';
 });
 
+// An adapter that holds the queue until `release`: `called` resolves once the broker calls it.
+const heldAdapter = () => {
+  const held = { release: () => {} };
+  let called: () => void = () => {};
+  const blocking = new Promise<void>((resolve) => {
+    called = resolve;
+  });
+  const adapter: ResponseAdapter = {
+    name: 'held',
+    block: () =>
+      new Promise<void>((resolve) => {
+        held.release = resolve;
+        called();
+      }),
+  };
+  return { adapter, called: blocking, release: () => held.release() };
+};
+
+const entriesOf = (path: string): Record<string, unknown>[] =>
+  readFileSync(path, 'utf8')
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+
 // A broker on a journal of its own, which `restart` closes and opens again as a new start does.
 // `clock.now` runs both clocks; `clock.step` moves the system's alone, as a clock set by hand does.
 const setUp = (
@@ -477,36 +501,94 @@ describe.if(process.platform === 'linux')('the emergency stop', () => {
   });
 
   test('refuses at once the operations waiting behind the one under way', async () => {
-    let release: () => void = () => {};
-    let called: () => void = () => {};
-    const blocking = new Promise<void>((resolve) => {
-      called = resolve;
-    });
-    const slow: ResponseAdapter = {
-      name: 'slow',
-      block: () =>
-        new Promise<void>((resolve) => {
-          release = resolve;
-          called();
-        }),
-    };
-    const b = setUp({ adapter: slow });
+    const held = heldAdapter();
+    const b = setUp({ adapter: held.adapter });
     const of = (address: string) => request({ address }, evidence({ address, flow: address }));
     const first = of('203.0.113.8');
     const second = of('203.0.113.9');
     await b.engine.request(CLIENT, first);
     await b.engine.request(CLIENT, second);
     const underWay = b.engine.approve(ADMIN, first.id as string);
-    await blocking;
+    await held.called;
     const queued = b.engine.approve(ADMIN, second.id as string);
     const asked = b.engine.request(CLIENT, of('203.0.113.10'));
     const stopped = b.engine.stop(ADMIN);
-    release();
+    held.release();
     // The approval under way ends; what waited behind it is refused.
     expect(await underWay).toMatchObject({ ok: true, request: { state: 'applied' } });
     expect(await queued).toMatchObject({ ok: false, refusal: 'stopped' });
     expect(await asked).toMatchObject({ refusal: 'stopped' });
     expect((await stopped).ok).toBe(true);
+  });
+
+  test('is not ended by a resume asked before it, which waited behind the operation under way', async () => {
+    const held = heldAdapter();
+    const b = setUp({ adapter: held.adapter });
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    const underWay = b.engine.approve(ADMIN, asked.id as string);
+    await held.called;
+    const resumed = b.engine.resume(ADMIN);
+    const stopped = b.engine.stop(ADMIN);
+    held.release();
+    await underWay;
+    expect(await resumed).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('a stop was asked after this resume'),
+    });
+    expect(await stopped).toMatchObject({ ok: true, status: { stopped: true } });
+    expect(await b.engine.request(CLIENT, request())).toMatchObject({ refusal: 'stopped' });
+    expect(entriesOf(b.journalPath).map((entry) => entry.type)).toEqual([
+      'requested',
+      'approved',
+      'applied',
+      'stopped',
+    ]);
+    // A resume asked after it ends it.
+    expect(await b.engine.resume(ADMIN)).toMatchObject({ ok: true, status: { stopped: false } });
+  });
+
+  test('is written in the journal after the outcome under way, at its time, with when it was asked', async () => {
+    const held = heldAdapter();
+    const b = setUp({ adapter: held.adapter });
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    const underWay = b.engine.approve(ADMIN, asked.id as string);
+    await held.called;
+    b.clock.now += 2_000;
+    const askedAt = b.clock.now;
+    const stopped = b.engine.stop(ADMIN);
+    b.clock.now += 3_000;
+    held.release();
+    await underWay;
+    await stopped;
+    const entries = entriesOf(b.journalPath);
+    const times = entries.map((entry) => Date.parse(entry.at as string));
+    expect(times).toEqual([...times].sort((x, y) => x - y));
+    expect(entries.at(-2)).toMatchObject({
+      type: 'applied',
+      at: new Date(b.clock.now).toISOString(),
+    });
+    expect(entries.at(-1)).toMatchObject({
+      type: 'stopped',
+      at: new Date(b.clock.now).toISOString(),
+      askedAt: new Date(askedAt).toISOString(),
+    });
+  });
+
+  test('asked again while its entry waits shares that entry, beyond the room of the administrators', async () => {
+    const held = heldAdapter();
+    const b = setUp({ adapter: held.adapter });
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    const underWay = b.engine.approve(ADMIN, asked.id as string);
+    await held.called;
+    const stops = Array.from({ length: MAX_WAITING.admin + 4 }, () => b.engine.stop(ADMIN));
+    expect((await b.engine.pending()).ok).toBe(true);
+    held.release();
+    await underWay;
+    expect((await Promise.all(stops)).every((answer) => answer.ok)).toBe(true);
+    expect(entriesOf(b.journalPath).filter((entry) => entry.type === 'stopped')).toHaveLength(1);
   });
 
   test('holds in this run when its file cannot be written, and says a restart would end it', async () => {
@@ -580,11 +662,21 @@ describe.if(process.platform === 'linux')('the clock', () => {
     expect(await b.engine.status()).toMatchObject({
       status: { pending: 0, clock: expect.stringContaining('behind') },
     });
-    const types = readFileSync(b.journalPath, 'utf8')
-      .trimEnd()
-      .split('\n')
-      .map((line) => JSON.parse(line).type);
-    expect(types).toEqual(['requested', 'expired']);
+    expect(entriesOf(b.journalPath).map((entry) => entry.type)).toEqual(['requested', 'expired']);
+  });
+
+  test("starts at the latest time the journal holds, which its last entry's may not be", async () => {
+    const b = setUp();
+    await b.engine.close();
+    const journal = Journal.open(b.journalPath).journal;
+    const later = b.clock.now + 300_000;
+    journal.append({ type: 'stopped', by: ADMIN, askedAt: later }, later);
+    journal.append({ type: 'resumed', by: ADMIN }, b.clock.now + 1_000);
+    journal.close();
+    await b.restart();
+    expect(await b.engine.status()).toMatchObject({
+      status: { clock: "the system clock is 300 seconds behind the broker's" },
+    });
   });
 
   test('of the system set forward ends no cooldown, until a restart takes the new time', async () => {

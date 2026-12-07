@@ -44,7 +44,9 @@ export type JournalEntry =
   // A request no one decided before its evidence grew too old: written once the broker sees it,
   // so that no clock set back after a restart makes it pending again.
   | { type: 'expired'; id: string }
-  | { type: 'stopped'; by: Party }
+  // The stop holds from when it was asked, `askedAt`; its entry is written once the operation under
+  // way ends, and its `at` is that time, so that the journal's times never go back.
+  | { type: 'stopped'; by: Party; askedAt: number }
   | { type: 'resumed'; by: Party };
 
 export interface JournalRecord {
@@ -95,6 +97,8 @@ const fieldsOf = (entry: JournalEntry): Record<string, unknown> => {
       return { type: entry.type, id: entry.id, by: entry.by, endsAt: iso(entry.endsAt) };
     case 'failed':
       return { type: entry.type, id: entry.id, error: entry.error.slice(0, MAX_ERROR_CHARS) };
+    case 'stopped':
+      return { type: entry.type, by: entry.by, askedAt: iso(entry.askedAt) };
     default:
       return entry;
   }
@@ -135,10 +139,16 @@ const readEntry = (fields: Record<string, unknown>): JournalEntry | null => {
         ? { type: 'denied', id, by }
         : null;
     }
-    case 'stopped':
+    case 'stopped': {
+      const by = partyOf(fields.by);
+      const askedAt = utcTime(fields.askedAt);
+      return keys === 'askedAt,by,type' && by !== null && askedAt !== null
+        ? { type: 'stopped', by, askedAt }
+        : null;
+    }
     case 'resumed': {
       const by = partyOf(fields.by);
-      return keys === 'by,type' && by !== null ? { type: fields.type, by } : null;
+      return keys === 'by,type' && by !== null ? { type: 'resumed', by } : null;
     }
     default:
       return null;

@@ -158,8 +158,9 @@ read material an attacker may have written.
   a request that waited too long can no longer be approved.
 - **`deny <id>`** ends a request, and the address rests as after a block.
 - **`stop`** is the emergency stop: no request is taken and none approved until `resume`, across
-  restarts. It holds at once: an approval under way ends, and what waits behind it is refused.
-  **`status`** tells whether it holds, and the requests waiting and in force.
+  restarts. It holds at once: an approval under way ends, and what waits behind it is refused. A
+  `resume` sent before it, still waiting, is refused: the later stop holds. **`status`** tells
+  whether it holds, and the requests waiting and in force.
 - **Keep the clock right.** When the system clock moves more than a minute from the broker's, as
   after a step or a suspended host, the broker takes no request until you restart it once the clock
   is right.

@@ -107,10 +107,14 @@ export class ResponseEngine {
   private problem: string | null;
   // A stop asked in this run, which holds whether or not its file was written.
   private stoppedHere = false;
+  // Counts the stops asked, so that a resume asked before a stop cannot end it.
+  private stopGeneration = 0;
+  // The journal entry and answer of the stops asked while one waits to be written.
+  private stopNote: Promise<AdminAnswer> | null = null;
   private stopProblem: string | null = null;
   private clockProblem: string | null = null;
-  // Where the broker's time began: the system's clock when it started, or the time of the
-  // journal's last entry when that is later, and the monotonic clock then.
+  // Where the broker's time began: the system's clock when it started, or the latest time the
+  // journal holds when that is later, and the monotonic clock then.
   private readonly origin: { time: number; monotonic: number };
 
   constructor(private readonly deps: EngineDeps) {
@@ -124,8 +128,13 @@ export class ResponseEngine {
       }
     }
     this.book.settleUnknown();
-    const last = deps.opened.records.at(-1)?.at ?? Number.NEGATIVE_INFINITY;
-    this.origin = { time: Math.max(deps.now(), last), monotonic: deps.monotonic() };
+    // Taken over every entry, not the last alone, so that no order of the entries' times can set
+    // the broker's time back.
+    const latest = deps.opened.records.reduce(
+      (time, record) => Math.max(time, record.at),
+      Number.NEGATIVE_INFINITY,
+    );
+    this.origin = { time: Math.max(deps.now(), latest), monotonic: deps.monotonic() };
     this.problem = problem;
     if (deps.opened.repaired !== null) deps.log(deps.opened.repaired);
     if (problem !== null) deps.log(`the broker takes no request: ${problem}`);
@@ -456,36 +465,45 @@ export class ResponseEngine {
   // the same, and the administrator is told that a restart would end it.
   stop(admin: Party): Promise<AdminAnswer> {
     this.stoppedHere = true;
-    const now = this.now();
-    let written: string | null;
+    this.stopGeneration += 1;
+    const askedAt = this.now();
     try {
-      const left = writeStop(this.deps.stopPath, admin, now);
+      const left = writeStop(this.deps.stopPath, admin, askedAt);
       this.stopProblem = null;
-      written = null;
       if (left !== null) this.deps.log(`the stop holds, without who asked it: ${left}`);
     } catch (error) {
-      written = errorMessage(error);
-      this.stopProblem = `its file could not be written, and a restart would end it: ${written}`;
+      this.stopProblem = `its file could not be written, and a restart would end it: ${errorMessage(error)}`;
     }
     this.deps.log(
       `stopped by ${admin.user}${this.stopProblem === null ? '' : `, in this run only: ${this.stopProblem}`}`,
     );
-    return this.serial(() => {
-      this.journalNote({ type: 'stopped', by: admin }, now);
-      return written === null
+    // The stops asked while one waits for its entry share that entry, the first's, and its answer,
+    // which tells the stop as it stands when the entry is written: each holds already, and the
+    // queue keeps one operation for them all.
+    this.stopNote ??= this.serial(() => {
+      this.stopNote = null;
+      const now = this.now();
+      this.journalNote({ type: 'stopped', by: admin, askedAt }, now);
+      return this.stopProblem === null
         ? { v: 1, ok: true, status: this.statusOf(now) }
-        : {
-            v: 1,
-            ok: false,
-            error: `stopped in this run only: the stop file could not be written, and a restart would end the stop: ${written}`,
-          };
+        : { v: 1, ok: false, error: `stopped in this run only: ${this.stopProblem}` };
     });
+    return this.stopNote;
   }
 
   // Ends the stop, after the operations that wait before it: those asked while it held stay
-  // refused.
+  // refused. A stop asked after the resume, while it waited, is the later decision, and holds.
   resume(admin: Party): Promise<AdminAnswer> {
+    const generation = this.stopGeneration;
     return this.administered(() => {
+      if (this.stopGeneration !== generation) {
+        this.deps.log(`refused the resumption by ${admin.user}: a stop was asked after it`);
+        return {
+          v: 1,
+          ok: false,
+          error: 'a stop was asked after this resume, and holds; resume again to end it',
+        };
+      }
       const now = this.now();
       try {
         clearStop(this.deps.stopPath);
@@ -501,7 +519,10 @@ export class ResponseEngine {
   }
 
   // A stop or a resumption, in the journal when it takes entries: the stop file is what holds it.
-  private journalNote(entry: { type: 'stopped' | 'resumed'; by: Party }, now: number): void {
+  private journalNote(
+    entry: { type: 'stopped'; by: Party; askedAt: number } | { type: 'resumed'; by: Party },
+    now: number,
+  ): void {
     if (this.problem !== null) return;
     try {
       this.deps.opened.journal.append(entry, now);

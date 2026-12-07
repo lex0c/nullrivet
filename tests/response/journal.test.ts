@@ -50,7 +50,7 @@ const ENTRIES: JournalEntry[] = [
   },
   { type: 'approved', id: ID, by: { uid: 0, user: 'root' }, endsAt: T0 + 960_000 },
   { type: 'applied', id: ID },
-  { type: 'stopped', by: { uid: 1002, user: 'alice' } },
+  { type: 'stopped', by: { uid: 1002, user: 'alice' }, askedAt: T0 + 2_500 },
 ];
 
 let directory = '';
@@ -175,7 +175,7 @@ describe.if(process.platform === 'linux')('Journal', () => {
     const opened = Journal.open(path);
     expect(opened.journal.problem()).toBe(`${path} ${problem}`);
     expect(() =>
-      opened.journal.append({ type: 'stopped', by: { uid: 0, user: 'root' } }, T0),
+      opened.journal.append({ type: 'stopped', by: { uid: 0, user: 'root' }, askedAt: T0 }, T0),
     ).toThrow('the journal takes no entry');
     opened.journal.close();
   });
@@ -215,7 +215,7 @@ describe.if(process.platform === 'linux')('Journal', () => {
     expect(after.records).toHaveLength(1);
     expect(readFileSync(path, 'utf8').endsWith('{"v":1,"seq":2,')).toBe(true);
     expect(() =>
-      after.journal.append({ type: 'stopped', by: { uid: 0, user: 'root' } }, T0),
+      after.journal.append({ type: 'stopped', by: { uid: 0, user: 'root' }, askedAt: T0 }, T0),
     ).toThrow('the journal takes no entry');
     after.journal.close();
     // A record that cannot be read holds the journal as well.

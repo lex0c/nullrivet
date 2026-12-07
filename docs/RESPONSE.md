@@ -262,16 +262,19 @@ command that is not one.
   journal is broken; a stop file that cannot be read is taken as a stop. The file is made before
   anything is written in it, so that a full disk still keeps it. A stop whose file cannot be made
   holds until the broker stops, and the command exits with 1 and says so: a restart would end it.
-  A denial, the status and the list still answer while it holds.
-- **`resume`** ends the stop after the operations already waiting, which stay refused.
+  Its entry in the journal is written once the operation under way ends; stops asked while it
+  waits share it, and its answer. A denial, the status and the list still answer while it holds.
+- **`resume`** ends the stop after the operations already waiting, which stay refused. A stop asked
+  while the resume waits is the later decision: the resume is refused, and exits with 1.
 
 ## Journal
 
 `journal.jsonl` holds one JSON line an entry, each written and synced to the disk before the
 broker acts on it or answers: `requested` with the request and its evidence as signed, `approved`
-with its administrator and end, `applied`, `failed`, `denied`, `expired`, `stopped` and
-`resumed`. Each line
-has `seq`, from 1, `at`, and `prev`, the SHA-256 of the line before it, 64 zeros for the first.
+with its administrator and end, `applied`, `failed`, `denied`, `expired`, `stopped` with its
+administrator and when it was asked, `askedAt`, and `resumed`. Each line has `seq`, from 1, `at`,
+when it was written, which no line before it passes, and `prev`, the SHA-256 of the line before it,
+64 zeros for the first.
 
 When the broker starts, it reads the journal whole and rebuilds what it needs: the requests and
 their ids, the observations they consumed, and the responses that count against the limits, those
@@ -308,8 +311,8 @@ of the last day, the longest cooldown and a minute.
 
 ## Clock
 
-The broker keeps a time of its own. It starts at the system's clock, or at the time of the
-journal's last entry when that is later, and runs by the monotonic clock, which no change of the
+The broker keeps a time of its own. It starts at the system's clock, or at the latest time its
+journal holds when that is later, and runs by the monotonic clock, which no change of the
 system's clock moves. A clock set back cannot make a lapsed request pending again, or count a
 window twice; a clock set forward cannot end a cooldown, a day's count or a response in force
 early.
@@ -318,8 +321,8 @@ The evidence is dated by the system's clock. When it moves more than a minute fr
 as after a step or a suspension of the host, one of the two is wrong: the broker takes no request
 and approves none, refusing them `clock`, says so in its log and in `status`, and takes them again
 once the two agree. A restart takes the system's clock as it is then: restart the broker once the
-clock is right. A journal whose last entry is later than the system's clock holds the broker until
-the clock passes it.
+clock is right. A journal whose latest time is more than a minute past the system's clock holds the
+broker as well: once the clock is right, restart the broker after the clock passes that time.
 
 The unit starts after `time-sync.target`, which waits for the clock to be synchronized when
 `systemd-time-wait-sync.service`, or `chrony-wait.service` with chrony, is enabled.
