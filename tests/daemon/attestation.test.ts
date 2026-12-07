@@ -183,15 +183,17 @@ describe('signedBytes', () => {
 });
 
 describe('attestationIdentity', () => {
-  test('names an observation by issuer, sensor run, host and flow alone', () => {
+  test('names an observation by issuer, sensor run, host, flow and time alone', () => {
     const read = (claims: Record<string, unknown>) => {
       const result = parseAttestation(attestation(claims), event);
       if (!result.ok) throw new Error(result.error);
       return attestationIdentity(result.value.claims);
     };
     const first = read(CLAIMS);
-    expect(read({ ...CLAIMS, rule: '2010935:2', observedAt: '2026-12-07T13:00:05Z' })).toBe(first);
+    // Two rules that matched one packet name one observation.
+    expect(read({ ...CLAIMS, rule: '2010935:2' })).toBe(first);
     expect(read({ ...CLAIMS, sensor: 'boot-6f1c:pid-990:1733590000' })).not.toBe(first);
     expect(read({ ...CLAIMS, flow: '99' })).not.toBe(first);
+    expect(read({ ...CLAIMS, observedAt: '2026-12-07T13:00:05Z' })).not.toBe(first);
   });
 });

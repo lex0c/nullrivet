@@ -35,7 +35,7 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
 | A block of the wrong address | An event's data names the host's gateway or a client, so that a task proposes to block it | A proposal may name only an address that an attestation of an event the task was given holds, in the role the action needs, about this host, from an event the producer graded at the rule's floor or above; nothing is carried out, and the operator decides. See [Responses](#responses) |
 | An attestation forged | A program of the daemon's user, or a task, writes events that attest an address | Attestations are taken on the attestation socket alone, from the users the configuration names, told apart by the credentials the kernel gives for the connection, each for its own sources; an event with one on stdin or the other socket is dropped |
-| An observation used again | The same attested event, sent again or named by many proposals, supports one block after another | Each observation, by its issuer, sensor run, host and flow, supports one response at most, and one older than the rule takes supports none |
+| An observation used again | The same attested event, sent again or named by many proposals, supports one block after another | Each observation, one alert by its issuer, sensor run, host, flow and time, supports one response at most, and one older than the rule takes supports none |
 
 Non-goals:
 
@@ -393,9 +393,9 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   repeat of it was taken since, graver or once its time had passed, whose own session decides.
 - **Batches.** A rule gathers its events until `batch.events` of them, `batch.bytes` of their lines,
   or `batch.seconds` after the first. A batch is given to its task as one line per event, reduced
-  to `batch.bytes` with its first and last lines kept and a marker of what was left out; the task
-  reduces it again past the 128 KiB it reads on stdin, which the marker can take a batch near the
-  largest `batch.bytes` over. Its floor of severity is the highest `severity` of its events.
+  to `batch.bytes`, the marker included, with its first and last lines kept and a marker of what
+  was left out: the task, which reduces what it reads on stdin past 128 KiB, never cuts it again.
+  Its floor of severity is the highest `severity` of its events.
 - **The queue.** Closed batches wait in a queue of `queue` places, each rule at most its share of
   them, so that a rule flooded with events, or whose batches wait for their window, does not take
   the places of the others. Sessions start `concurrency` at a time, the batch of the gravest floor
@@ -556,7 +556,8 @@ or the daemon does not start.
 
 A session of a rule with `response` gives each proposal of its task, once it checked it, to the
 response stage, with the attestations of the events the task was given whole: a reduced batch
-gives the attestations of the lines the task reads whole only. The stage looks at the
+gives the attestations of the lines it kept whole only, each event told by its place in the text,
+since two events can make one line with attestations the task does not read. The stage looks at the
 attestations of the proposed address, the latest first, and takes the first one that supports the
 proposal; when none does, the refusal is that of the latest.
 
@@ -570,9 +571,12 @@ proposal; when none does, the refusal is that of the latest.
 | `stale` | Is older than the rule's `maxEventAgeSeconds`. |
 | `consumed` | Supported a response already. |
 
-- **One response per observation.** An observation is its issuer, sensor run, host and flow: the
-  one a response rested on supports no other, whichever rule, session or event names it again. The
-  daemon keeps them in memory, for the longest `maxEventAgeSeconds` of its rules and a minute, and
+- **One response per observation.** An observation is one alert: its issuer, sensor run, host,
+  flow and time. The one a response rested on supports no other, whichever rule, session or event
+  names it again; a later alert of the same flow is another observation, of activity that goes on.
+  A flow is not bounded in time, so the flow alone would not do: once its first alert was
+  forgotten, a later one would be taken as unused. The daemon keeps them in memory, for the longest
+  `maxEventAgeSeconds` of its rules and a minute, past which every rule refuses them as `stale`, and
   100,000 at most, the oldest forgotten first; one as old as an observation forgotten, or older, is
   refused as `consumed`, so that forgetting refuses more, never less. A restart forgets them.
 - **The task is not told** what became of its proposal, so that a task its input turned cannot
@@ -624,7 +628,7 @@ A `session` record holds:
 | `startedAt`, `endedAt` | When the session started and ended. |
 | `events` | The number of events in its batch; 0 for a periodic rule. |
 | `sourceSeverity` | The highest severity the events' shims gave, when one gave one. |
-| `reduced` | Whether the batch was reduced, to the rule's `batch.bytes` or by the task past 128 KiB. |
+| `reduced` | Whether the batch was reduced to the rule's `batch.bytes`. |
 | `exit`, `signal` | The exit code and the signal of the task's process. |
 | `reason`, `limit`, `message` | The task's end: why it ended, the limit it reached, and its message. |
 | `codes` | The codes of the task's errors and notices, in the order they came. |

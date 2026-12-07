@@ -219,7 +219,10 @@ export const signedBytes = (attestation: { payload: string }): Buffer =>
     Buffer.from(attestation.payload, 'base64url'),
   ]);
 
-// What names one observation, which a containment may rest on once: the same issuer, sensor run,
-// host and flow, whatever proposal or event carries it again.
+// What names one observation, one alert, which a containment may rest on once: the same issuer,
+// sensor run, host, flow and time, whatever proposal or event carries it again. The time is part
+// of it because a flow is not bounded in time: a flow alone, forgotten once its first alert is
+// older than every rule takes, would let a later alert of it rest a second containment on what
+// was taken as used. A later alert of a flow is another observation, of activity that goes on.
 export const attestationIdentity = (claims: AttestationClaims): string =>
-  JSON.stringify([claims.issuer, claims.sensor, claims.asset, claims.flow]);
+  JSON.stringify([claims.issuer, claims.sensor, claims.asset, claims.flow, claims.observedAt]);

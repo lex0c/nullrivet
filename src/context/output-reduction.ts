@@ -23,6 +23,9 @@ export interface TextSummary {
   text: string;
   reduced: boolean;
   originalBytes: number;
+  // When reduced: the bytes of the input the text keeps from its start, and the offset in the
+  // input where the end it keeps begins. What lies between is the marker's.
+  kept?: { head: number; tailFrom: number };
 }
 
 const splitLines = (s: string): string[] => {
@@ -92,6 +95,7 @@ const byteWindow = (
     text: `${head}\n[... ${formatBytes(wholeBytes - keptBytes)} dropped ...]\n${tail}`,
     reduced: true,
     originalBytes,
+    kept: { head: headEnd, tailFrom: tailStart },
   };
 };
 
@@ -107,14 +111,19 @@ export const headTailSummary = (text: string, opts: HeadTailOptions): TextSummar
   if (lines.length > opts.headLines + opts.tailLines) {
     const head = lines.slice(0, opts.headLines).join('\n');
     const tail = lines.slice(lines.length - opts.tailLines).join('\n');
-    const keptBytes = Buffer.byteLength(head, 'utf8') + Buffer.byteLength(tail, 'utf8');
+    const headBytes = Buffer.byteLength(head, 'utf8');
+    const tailBytes = Buffer.byteLength(tail, 'utf8');
+    const keptBytes = headBytes + tailBytes;
     if (keptBytes <= opts.maxBytes) {
       const elidedLines = (opts.whole?.lines ?? lines.length) - opts.headLines - opts.tailLines;
       const droppedBytes = (opts.whole?.bytes ?? originalBytes) - keptBytes;
+      // A final line break of the input is not among the lines, nor in the text.
+      const tailFrom = originalBytes - tailBytes - (text.endsWith('\n') ? 1 : 0);
       return {
         text: `${head}\n[... ${elidedLines} lines elided (${formatBytes(droppedBytes)} dropped) ...]\n${tail}`,
         reduced: true,
         originalBytes,
+        kept: { head: headBytes, tailFrom },
       };
     }
   }

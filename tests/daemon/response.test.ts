@@ -153,6 +153,24 @@ describe('ResponseStage', () => {
     expect(decide([attestation({ sensor: 'run-2' })]).decision).toBe('recommended');
   });
 
+  test('takes a later alert of a flow as another observation, and never the one consumed again', () => {
+    const { decide, setNow } = setUp();
+    const first = attestation({ flow: '123', observedAt: T0 });
+    expect(decide([first]).decision).toBe('recommended');
+    expect(decide([first]).refusal).toBe('consumed');
+    // The flow goes on: each of its later alerts is an observation of its own.
+    expect(decide([attestation({ flow: '123', observedAt: T0 + 10_000 })]).decision).toBe(
+      'recommended',
+    );
+    // Past the rule's window and the margin for clocks ahead, the first is forgotten; it is too
+    // old to support anything, while the flow's alert of now supports a response.
+    setNow(T0 + 420_000);
+    expect(decide([first]).refusal).toBe('stale');
+    const later = attestation({ flow: '123', observedAt: T0 + 400_000 });
+    expect(decide([later]).decision).toBe('recommended');
+    expect(decide([later]).refusal).toBe('consumed');
+  });
+
   test('takes the latest observation that supports the proposal, and tells why the latest does not', () => {
     const { decide } = setUp();
     const older = attestation({ flow: 'older', observedAt: T0 - 10_000 });

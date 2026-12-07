@@ -133,6 +133,28 @@ describe('headTailSummary', () => {
     });
     expect(out.text).toContain('[... 5MB dropped ...]');
   });
+
+  test('tells which bytes of the input the text keeps on each side of the marker', () => {
+    const lines = Array.from({ length: 300 }, (_, i) => `line ${i} é`);
+    const cases = [
+      // Lines, with and without a final line break, and a byte window through multi-byte text.
+      { input: lines.join('\n'), maxBytes: 2_000 },
+      { input: `${lines.join('\n')}\n`, maxBytes: 2_000 },
+      { input: 'é'.repeat(5_000), maxBytes: 1_001 },
+    ];
+    for (const { input, maxBytes } of cases) {
+      const out = headTailSummary(input, { maxBytes, headLines: 50, tailLines: 50 });
+      const bytes = Buffer.from(input);
+      const { head, tailFrom } = out.kept ?? { head: -1, tailFrom: -1 };
+      const start = bytes.subarray(0, head).toString();
+      const end = bytes.subarray(tailFrom).toString().replace(/\n$/, '');
+      expect(out.text.startsWith(start)).toBe(true);
+      expect(out.text.endsWith(end)).toBe(true);
+      expect(out.text.slice(start.length, out.text.length - end.length)).toMatch(
+        /^\n\[\.\.\. [^\n]* \.\.\.\]\n$/,
+      );
+    }
+  });
 });
 
 describe('utf8CompleteLength', () => {

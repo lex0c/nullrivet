@@ -1,4 +1,4 @@
-import { reducePiped } from '../cli/stdin.ts';
+import { STDIN_MAX_BYTES } from '../cli/stdin.ts';
 import { headTailSummary } from '../context/output-reduction.ts';
 import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
 import { type Attestation, type AttestationClaims, parseAttestation } from './attestation.ts';
@@ -129,31 +129,37 @@ export const eventBytes = (event: Envelope): number => Buffer.byteLength(event.l
 export const batchBytes = (batch: Batch): number =>
   batch.events.reduce((sum, event) => sum + eventBytes(event), 0);
 
+// The room the marker of a reduced batch takes: under 64 bytes for a batch of at most 1,000 events.
+const MARKER_ROOM = 256;
+
 // The material a session is given on stdin: one line per event, reduced to the rule's bytes with
 // its first and last lines kept and a marker of what was left out. `attested` holds the
 // attestations of the events the task reads whole: a proposal may rest only on what the task read,
-// and a reduction leaves out lines, or cuts one by its bytes.
+// and a reduction leaves out lines, or cuts one by its bytes. An event is told by its place in the
+// text, not by its line, which two events with different attestations can share: the task reads
+// neither the flow nor the sensor's run.
 export const batchInput = (
   batch: Batch,
 ): { text: string; reduced: boolean; attested: Attestation[] } => {
-  const summary = headTailSummary(batch.events.map((event) => event.line).join('\n'), {
-    maxBytes: batch.rule.batch.bytes,
-    headLines: 200,
-    tailLines: 200,
+  const whole = batch.events.map((event) => event.line).join('\n');
+  // The text, marker included, stays within the bytes the task reads of its stdin, which would
+  // otherwise cut it again where the daemon cannot tell.
+  const limit = Math.min(batch.rule.batch.bytes, STDIN_MAX_BYTES);
+  const summary =
+    Buffer.byteLength(whole) <= limit
+      ? null
+      : headTailSummary(whole, { maxBytes: limit - MARKER_ROOM, headLines: 200, tailLines: 200 });
+  // A reduction that tells nothing of what it kept gives no event whole.
+  const kept =
+    summary === null ? null : (summary.kept ?? { head: 0, tailFrom: Number.POSITIVE_INFINITY });
+  let start = 0;
+  const attested = batch.events.flatMap((event) => {
+    const end = start + Buffer.byteLength(event.line);
+    const given = kept === null || end <= kept.head || start >= kept.tailFrom;
+    start = end + 1;
+    return event.attestation !== undefined && given ? [event.attestation] : [];
   });
-  // The task reduces its piped input again when it is over its own limit, which a rule's bytes
-  // near that limit, with the marker added, can exceed: what the task reads is that text.
-  const read = reducePiped({ text: summary.text });
-  const reduced = summary.reduced || read !== summary.text;
-  // An event's line holds no line break, which JSON.stringify escapes, so a line given whole is a
-  // line of the text.
-  const given = reduced ? new Set(read.split('\n')) : null;
-  const attested = batch.events.flatMap((event) =>
-    event.attestation !== undefined && (given === null || given.has(event.line))
-      ? [event.attestation]
-      : [],
-  );
-  return { text: summary.text, reduced, attested };
+  return { text: summary?.text ?? whole, reduced: summary !== null, attested };
 };
 
 // Keys the daemon holds for deduplication, all its rules together, each holding its share. Keys

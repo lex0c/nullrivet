@@ -314,15 +314,15 @@ key_id=$(jq -er '.keyId' "$settings")
 
 log() { printf '%s\n' "$*" >&2; }
 
-# The sensor run an alert observed at `$1` belongs to, from a proof made in the last 90 seconds for
+# The sensor run an alert observed at `$1` belongs to, from a proof made in the last 60 seconds for
 # the run of suricata.service that is running now and began before the alert. A restart, or a
-# check that failed, leaves no such proof until the next check passes.
+# check that did not pass, leaves no such proof until a check passes.
 sensor() {
   local current
   current=$(systemctl show -P InvocationID suricata.service) || return 1
   [[ -n $current ]] || return 1
   jq -er --arg current "$current" --argjson observed "$1" --argjson now "$(date +%s)" '
-    select(.v == 1 and .sensor == $current and .at <= $now + 5 and $now - .at <= 90
+    select(.v == 1 and .sensor == $current and .at <= $now + 5 and $now - .at <= 60
            and $observed >= .startedAt)
     | .sensor' "$proof" 2>/dev/null
 }
@@ -350,7 +350,7 @@ jq -r --unbuffered --argjson conf "$(< "$settings")" -f /usr/local/lib/suricata-
         attested "$event" "$claims" "$run" \
           || { log "an alert could not be signed; it is sent without attestation"; printf '%s\n' "$event"; }
       else
-        log "no fresh proof of the run of suricata.service that raised an alert; it is sent without attestation"
+        log "no fresh proof of the configuration of the run of suricata.service that raised an alert; it is sent without attestation"
         printf '%s\n' "$event"
       fi
     else
@@ -360,8 +360,8 @@ jq -r --unbuffered --argjson conf "$(< "$settings")" -f /usr/local/lib/suricata-
 ```
 
 - **The sensor's run** is the invocation id systemd gives `suricata.service` at each start. Suricata
-  numbers its flows anew at each start, so the run and the flow together name one observation,
-  which the daemon lets support one response.
+  numbers its flows anew at each start, so the run, the flow and the alert's time name one alert,
+  which the daemon lets support one response. A later alert of the same connection is another.
 - **No fresh proof, no attestation.** An alert of a run the proof does not cover, or observed before
   that run began, is sent without attestation, and the shim's journal says so. After Suricata
   starts, its alerts are attested from the next proof on, within 30 seconds.
@@ -406,7 +406,7 @@ WantedBy=multi-user.target
 ### Proof of Suricata's configuration
 
 The shim attests only alerts of a run of Suricata whose running configuration was checked in the
-last 90 seconds. The checks run as `suricata`, through a fixed list of read commands on its command
+last 60 seconds. The checks run as `suricata`, through a fixed list of read commands on its command
 socket: the shim's user never reaches that socket, which also takes commands that change Suricata.
 
 `/usr/local/lib/suricata-attest/proof`, owned by root, mode 0755:
@@ -414,16 +414,20 @@ socket: the shim's user never reaches that socket, which also takes commands tha
 ```bash
 #!/bin/bash
 # Checks that the running Suricata observes as the attestation shim assumes, and writes the proof
-# the shim reads: the run of suricata.service checked, and when. A check that fails removes the
-# proof, and the shim sends its alerts without attestation until one passes.
+# the shim reads: the run of suricata.service checked, and when. A check that does not pass removes
+# the proof, and the shim sends its alerts without attestation until one passes.
 set -euo pipefail
 
 proof=/run/suricata-attest-proof/proof.json
 pins=/etc/suricata-attest/pins.sha256
 rules=/etc/suricata/rules/nullrivet-attested.rules
 
+# Whatever ends a check before it passes, a command that failed unexpectedly or a signal among
+# them, removes the proof of the check before, which would vouch for what this one did not check.
+trap '(( $? == 0 )) || rm -f "$proof" "$proof.new"' EXIT
+trap 'exit 1' TERM INT HUP
+
 fail() {
-  rm -f "$proof"
   printf 'no proof: %s\n' "$*" >&2
   exit 1
 }
@@ -444,7 +448,13 @@ started=${started#@}
 # between two checks has the hash it was pinned with, and a later change time.
 sha256sum --check --quiet --strict "$pins" || fail "a pinned file changed; review it and pin it again"
 mapfile -t pinned < <(cut -d ' ' -f 3- "$pins")
-[[ -z $(find "${pinned[@]}" -cnewer "$pins") ]] || fail "a pinned file was changed after it was pinned"
+changed=$(find "${pinned[@]}" -cnewer "$pins")
+[[ -z $changed ]] || fail "a pinned file was changed after it was pinned"
+# Suricata reads the files when it starts, and again when it reloads its rules: unchanged since it
+# started, what it holds is what was pinned. A change, even pinned again, takes a restart: a new
+# run, which a new check proves.
+changed=$(find "${pinned[@]}" -newerct "@$started")
+[[ -z $changed ]] || fail "a pinned file changed after suricata.service started; restart it"
 # The arguments Suricata runs with, which can name another configuration or override its keys.
 [[ $(sha256sum < "/proc/$pid/cmdline" | cut -d ' ' -f 1) == "$(< /etc/suricata-attest/cmdline.sha256)" ]] \
   || fail "suricata runs with other arguments than the pinned ones"
@@ -472,9 +482,21 @@ mv -f "$proof.new" "$proof"
 
 - **Restarts.** The proof names the run it checked; a restarted Suricata is a new run, which no
   proof covers until the next check.
-- **Rule reloads.** Suricata reloads its rules from the files, by its command socket or a signal.
-  The pinned files must have their pinned hash and no later change time, so a reload can only have
-  read the pinned content, even of a file changed and restored between two checks.
+- **What Suricata loaded.** Suricata reads the files when it starts, and reloads its rules from
+  them by its command socket or a signal. The pinned files must have their pinned hash and no
+  change since they were pinned or since Suricata started, so that what it loaded and any reload
+  read the pinned content, even of a file changed and restored between two checks. A file changed
+  and pinned again takes a restart of Suricata, whose new run the next check proves.
+- **Failures.** A check that fails, stops on a command that failed unexpectedly, or does not end
+  within 20 seconds removes the proof: none outlives the check after it.
+- **Between a change and its check.** A pinned file written, replaced or touched starts a check at
+  once, which removes the proof: an alert the shim takes in the moment before, under a second, may
+  still be attested. A change made while a check runs, or of a file's mode or owner alone, is found
+  by the next check, within 30 seconds. A proof that the checks stopped renewing lapses after 60
+  seconds.
+- **What no check sees.** A change made through Suricata's command socket that needs no file, such
+  as an entry added to a dataset, changes no pinned file and no key the checks read. Only root and
+  the user `suricata` reach that socket.
 - **The running configuration.** The command line is pinned whole, since it can name another
   configuration file or override any key; the keys the attestation depends on are read from
   Suricata itself.
@@ -493,6 +515,7 @@ After=suricata.service
 Type=oneshot
 User=suricata
 UMask=0027
+TimeoutStartSec=20s
 ExecStart=/usr/local/lib/suricata-attest/proof
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -516,8 +539,26 @@ AccuracySec=1s
 WantedBy=timers.target
 ```
 
+and `/etc/systemd/system/suricata-attest-proof.path` runs it as soon as a pinned file, or the
+pins, changes, without waiting for the timer:
+
+```ini
+[Unit]
+Description=A proof of Suricata's configuration when a pinned file changes
+
+[Path]
+PathChanged=/etc/suricata/suricata.yaml
+PathChanged=/etc/suricata/rules/nullrivet-attested.rules
+PathChanged=/etc/suricata-attest/pins.sha256
+Unit=suricata-attest-proof.service
+
+[Install]
+WantedBy=paths.target
+```
+
 A check that fails leaves the service failed, listed by `systemctl --failed`, until one passes; the
-timer runs it again 30 seconds later.
+timer runs it again 30 seconds later. The path unit names the files `pins.sha256` pins: a file
+pinned later needs a `PathChanged=` line of its own.
 
 ### Daemon configuration
 
@@ -601,7 +642,7 @@ sha256sum /etc/suricata/suricata.yaml /etc/suricata/rules/nullrivet-attested.rul
 sha256sum < /proc/$(systemctl show -P MainPID suricata.service)/cmdline | cut -d ' ' -f 1 > /etc/suricata-attest/cmdline.sha256
 chown root:suricata /etc/suricata-attest/pins.sha256 /etc/suricata-attest/cmdline.sha256
 chmod 0640 /etc/suricata-attest/pins.sha256 /etc/suricata-attest/cmdline.sha256
-systemctl enable --now suricata-attest-proof.timer
+systemctl enable --now suricata-attest-proof.timer suricata-attest-proof.path
 ```
 
 Pin the files once they are final, and the command line after Suricata restarted with them:
@@ -662,10 +703,10 @@ The recommendations are in place when:
 - the request above gave an `inbound` session with a finding, a `response` record `recommended`
   with the attestation's evidence, and a `response.recommended` notification on the channel, with
   the address written as `203[.]0[.]113[.]7`;
-- `sudo touch /etc/suricata/rules/nullrivet-attested.rules` stopped the proof within 30 seconds,
+- `sudo touch /etc/suricata/rules/nullrivet-attested.rules` removed the proof at once,
   `systemctl --failed` listed `suricata-attest-proof.service`, and the request, sent again from
   another address, gave a `response` record `refused` with `not-attested`; pinning the files again
-  brought the proof back;
+  did not bring the proof back, and restarting `suricata.service` then did;
 - after a day, the shim's journal holds no `no fresh proof` beyond the 30 seconds after a start of
   Suricata, and the `stats` records show no `unauthorized` connection.
 
@@ -680,8 +721,8 @@ The recommendations are in place when:
   queue's. A refused proposal of an address that did attack is still the operator's to judge,
   from the finding.
 - **`suricata-attest-proof.service` failed:** its journal says which check. A pinned file changed:
-  review the change, then pin the files again. Other arguments: review the unit and its drop-ins,
-  then pin the command line again.
+  review the change, pin the files again and restart `suricata.service`, so that it loads them.
+  Other arguments: review the unit and its drop-ins, then pin the command line again.
 - **`unauthorized` connections** on the attestation socket: a program of a user that is not a
   producer reached the socket's directory, which only root, `secops` and the group
   `nullrivet-attest` enter. The incident process.

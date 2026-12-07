@@ -278,7 +278,7 @@ events the task was given, and refuses the proposal when none fits:
 | `asset` | The address was observed on another host. |
 | `severity` | The event that attests it is below the rule's `minSourceSeverity`. |
 | `stale`, `ahead` | The observation is older than the rule takes, or dated ahead of the daemon's clock. |
-| `consumed` | The same observation already supported a response. |
+| `consumed` | The same alert, of the same sensor run, connection and time, already supported a response. |
 
 Each decision is a `response` record, with the proposal, the observation it rested on and the
 model's reason, and a notification: `response.recommended`, at `high`, or `response.refused`, at

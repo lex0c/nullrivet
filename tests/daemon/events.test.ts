@@ -277,7 +277,7 @@ describe('batchInput', () => {
       events,
     });
     expect(large.reduced).toBe(true);
-    expect(Buffer.byteLength(large.text)).toBeLessThanOrEqual(4_096 + 256);
+    expect(Buffer.byteLength(large.text)).toBeLessThanOrEqual(4_096);
     expect(large.text.startsWith('{"source":"wazuh","data":0}')).toBe(true);
   });
 
@@ -339,12 +339,30 @@ describe('batchInput', () => {
     expect(flows(input.attested)).toEqual(['000', '499']);
   });
 
-  test('names no attestation of an event whose line the reduction cut by its bytes', () => {
-    const events = [attestedEvent('1'), attestedEvent('2'), attestedEvent('3')];
-    const length = Buffer.byteLength(events[0]?.line ?? '');
-    // Each half of the bytes kept holds one line whole and a few bytes of the middle one.
+  test('tells two events of the same line by their place, and names only the one given', () => {
+    // The task reads neither the flow nor the sensor's run, so two attestations can make one line.
+    const events = Array.from({ length: 500 }, (_, index) =>
+      index === 0
+        ? attestedEvent('A', 'same')
+        : index === 250
+          ? attestedEvent('B', 'same')
+          : event({ data: index }),
+    );
+    expect(events[0]?.line).toBe(events[250]?.line);
+    const whole = Buffer.byteLength(events.map((one) => one.line).join('\n'));
     const input = batchInput({
-      rule: rule({ batch: { events: 3, seconds: 60, bytes: 2 * (length + 1) + 20 } }),
+      rule: rule({ batch: { events: 500, seconds: 60, bytes: whole - 1 } }),
+      events,
+    });
+    expect(input.text).toContain('lines elided');
+    expect(flows(input.attested)).toEqual(['A']);
+  });
+
+  test('names no attestation of an event whose line the reduction cut by its bytes', () => {
+    // Each half of the bytes kept holds one line whole and a part of the long one between them.
+    const events = [attestedEvent('1'), attestedEvent('2', 'x'.repeat(4_000)), attestedEvent('3')];
+    const input = batchInput({
+      rule: rule({ batch: { events: 3, seconds: 60, bytes: 2_048 } }),
       events,
     });
     expect(input.reduced).toBe(true);
@@ -353,10 +371,10 @@ describe('batchInput', () => {
     expect(flows(input.attested)).toEqual(['1', '3']);
   });
 
-  test('names no attestation of an event whose line the task cuts when it reduces the text again', () => {
-    // The rule keeps the task's limit in bytes, and the marker the reduction adds takes the text
-    // over it. The first 200 lines are long and the last 200 short, so the bytes the task's own
-    // reduction drops, around the middle of the text, are in an attested line.
+  test('keeps a batch of the most bytes within what the task reads, which it does not cut again', () => {
+    // The rule keeps the task's limit in bytes, and the first 200 and last 200 lines fill it: with
+    // the marker, the text would be over the limit, and the task would cut its middle, in the long
+    // attested lines of the start.
     const head = Array.from({ length: 200 }, (_, index) =>
       attestedEvent(String(index).padStart(3, '0'), `${index}`.padEnd(300, 'x')),
     );
@@ -372,12 +390,15 @@ describe('batchInput', () => {
       rule: rule({ batch: { events: 1_000, seconds: 60, bytes: STDIN_MAX_BYTES } }),
       events: [...head, ...middle, ...tail, filler],
     });
-    const read = reducePiped({ text: input.text }).split('\n');
-    const cut = head.filter((one) => !read.includes(one.line));
-    expect(cut.length).toBeGreaterThan(0);
     expect(input.reduced).toBe(true);
+    expect(Buffer.byteLength(input.text)).toBeLessThanOrEqual(STDIN_MAX_BYTES);
+    expect(reducePiped({ text: input.text })).toBe(input.text);
+    // Every line of the head is distinct: those the text holds are the ones given whole.
+    const read = input.text.split('\n');
     expect(flows(input.attested)).toEqual(
-      head.filter((one) => !cut.includes(one)).map((one) => one.attestation?.claims.flow ?? ''),
+      head
+        .filter((one) => read.includes(one.line))
+        .map((one) => one.attestation?.claims.flow ?? ''),
     );
   });
 });
