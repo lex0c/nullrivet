@@ -458,6 +458,66 @@ describe('notificationsOf, of responses', () => {
     expect(derive(response({ decision: 'taken', broker: { state: 'denied' } }))).toEqual([]);
   });
 
+  test('tells what became of a request the broker took, of that request alone', () => {
+    const outcome = (state: string, id?: string) =>
+      derive(
+        response({
+          decision: 'outcome',
+          broker: { state, endsAt: '2026-12-01T12:30:00.000Z' },
+          ...(id === undefined ? {} : { id }),
+        }),
+      );
+    const told: [string, string, string, string][] = [
+      [
+        'applied',
+        'response.applied',
+        'medium',
+        'the response broker carried out firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, until 2026-12-01T12:30:00.000Z',
+      ],
+      [
+        'unknown',
+        'response.unknown',
+        'high',
+        'the response broker cannot tell whether it carried out firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for; it reads its firewall back until it can',
+      ],
+      [
+        'failed',
+        'response.failed',
+        'medium',
+        'the response broker failed to carry out firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for',
+      ],
+      [
+        'lost',
+        'response.lost',
+        'high',
+        'firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, left the firewall before its end, and is not carried out again',
+      ],
+      [
+        'reverted',
+        'response.reverted',
+        'medium',
+        'firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, was reverted by an administrator of the response broker',
+      ],
+      [
+        'cleared',
+        'response.reverted',
+        'medium',
+        'firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, was ended by the emergency stop of the response broker',
+      ],
+    ];
+    for (const [state, type, severity, title] of told) {
+      expect(outcome(state)[0]?.notification).toMatchObject({ type, severity, title });
+      expect(JSON.stringify(outcome(state)[0]?.notification)).not.toContain('evil');
+    }
+    for (const state of ['approved', 'ended', 'denied', 'expired', 'refused']) {
+      expect(outcome(state)).toEqual([]);
+    }
+    // Two requests of one address are two facts.
+    expect(outcome('applied')[0]?.fingerprint).not.toBe(
+      outcome('applied', '0f1e2d3c-4b5a-4968-8776-655443322110')[0]?.fingerprint as string,
+    );
+  });
+
   test('tells a request the broker refused, or that did not reach it', () => {
     expect(
       derive(

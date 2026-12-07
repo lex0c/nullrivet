@@ -112,6 +112,10 @@ export const NOTIFICATION_TYPES = [
   'response.refused',
   'response.pending',
   'response.failed',
+  'response.applied',
+  'response.unknown',
+  'response.lost',
+  'response.reverted',
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];

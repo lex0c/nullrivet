@@ -5,7 +5,9 @@ import { repeatedKey } from '../json-keys.ts';
 import { peerCredentialsProblem } from '../peer-credentials.ts';
 import { NOT_ONE_LINE } from '../tools/report-finding.ts';
 import { groupDirectoryProblem } from '../unix-socket.ts';
+import type { ResponseAdapter } from './adapters/adapter.ts';
 import { DryRunAdapter } from './adapters/dry-run.ts';
+import { findNft, NFT_NEEDED, NftablesAdapter } from './adapters/nftables.ts';
 import { type AdminAnswer, ResponseEngine } from './engine.ts';
 import { readHost } from './host.ts';
 import { Journal, type Party } from './journal.ts';
@@ -33,9 +35,14 @@ export const BROKER_PATHS: BrokerPaths = {
   adminSocket: '/run/nullrivet-response/admin/admin.sock',
 };
 
-export const EXIT = { stopped: 0, failure: 1, configuration: 2 } as const;
+// `held`: the broker ended itself on a stop that neither its file nor the journal could hold, which
+// its unit does not restart, so that no restart ends the stop.
+export const EXIT = { stopped: 0, failure: 1, configuration: 2, held: 3 } as const;
 
 const TICK_MS = 30_000;
+// How long the answers being written have to reach their connections when the broker ends itself
+// on a stop, the stop's own answer among them.
+const HALT_ANSWER_MS = 5_000;
 
 export interface ServeOptions {
   paths: BrokerPaths;
@@ -43,6 +50,9 @@ export interface ServeOptions {
   policyOwner?: number;
   users?: PolicyUsers;
   limits?: Partial<RequestLimits>;
+  // The command that runs nft, for the nftables adapter: the host's nft by default. The tests give
+  // one that enters namespaces of their own.
+  nft?: readonly string[];
   log?: (line: string) => void;
   // Resolves when the broker is to stop: on SIGTERM or SIGINT when it runs as a unit.
   stop: Promise<string>;
@@ -112,10 +122,16 @@ const answerAdmin = async (
       return engine.status();
     case 'pending':
       return engine.pending();
+    case 'active':
+      return engine.active();
     case 'approve':
       return engine.approve(admin, id as string);
     case 'deny':
       return engine.deny(admin, id as string);
+    case 'revert':
+      return engine.revert(admin, id as string);
+    case 'reconcile':
+      return engine.reconcileNow();
     case 'stop':
       return engine.stop(admin);
     case 'resume':
@@ -151,22 +167,41 @@ export const serve = async (options: ServeOptions): Promise<number> => {
     log(`error: the broker cannot tell who connects: ${peerProblem}`);
     return EXIT.configuration;
   }
+  let adapter: ResponseAdapter;
+  if (policy.value.adapter === 'nftables') {
+    const nft = options.nft ?? findNft();
+    if (nft === null) {
+      log(`error: ${NFT_NEEDED}`);
+      return EXIT.configuration;
+    }
+    adapter = new NftablesAdapter(typeof nft === 'string' ? [nft] : nft);
+  } else {
+    adapter = new DryRunAdapter(log);
+  }
+  let halt: (why: string) => void = () => {};
+  const halted = new Promise<string>((resolve) => {
+    halt = resolve;
+  });
   let engine: ResponseEngine;
   try {
     engine = new ResponseEngine({
       policy: policy.value,
       opened: Journal.open(join(paths.state, 'journal.jsonl')),
       stopPath: join(paths.state, 'stopped'),
-      adapter: new DryRunAdapter(log),
+      adapter,
       host: readHost,
       now: Date.now,
       monotonic: () => performance.now(),
       log,
+      halt,
     });
   } catch (error) {
     log(`error: the journal cannot be opened: ${errorMessage(error)}`);
     return EXIT.failure;
   }
+  // The firewall as the broker finds it, before it serves: what was lost or ended while it was
+  // down, and what the journal does not account for.
+  await engine.start();
   let failed: string | null = null;
   let failSocket: (why: string) => void = () => {};
   const socketFailed = new Promise<string>((resolve) => {
@@ -188,7 +223,12 @@ export const serve = async (options: ServeOptions): Promise<number> => {
               log(`refused a request of ${client.user}: ${value.error}: malformed`);
               return JSON.stringify({ v: 1, state: 'refused', refusal: 'malformed' });
             }
-            return JSON.stringify(await engine.request(client, value.value));
+            const asked = value.value as { type?: unknown } | null;
+            return JSON.stringify(
+              asked?.type === 'state'
+                ? engine.state(client, value.value)
+                : await engine.request(client, value.value),
+            );
           },
           dropped: (why) => log(`the client socket dropped ${why}`),
           failed: failSocket,
@@ -223,7 +263,7 @@ export const serve = async (options: ServeOptions): Promise<number> => {
     return EXIT.failure;
   }
   log(
-    `serving ${paths.clientSocket} and ${paths.adminSocket} with the dry-run adapter: no response changes the host`,
+    `serving ${paths.clientSocket} and ${paths.adminSocket} with the ${adapter.name} adapter${adapter.name === 'dry-run' ? ': no response changes the host' : ''}`,
   );
   options.ready?.();
   // Requests that lapse are written as expired, and a moved system clock is told, between the
@@ -231,18 +271,29 @@ export const serve = async (options: ServeOptions): Promise<number> => {
   const ticker = setInterval(() => {
     engine.tick().catch((error) => log(`error: ${errorMessage(error)}`));
   }, TICK_MS);
-  const reason = await Promise.race([options.stop, socketFailed]);
+  let held = false;
+  const reason = await Promise.race([
+    options.stop,
+    socketFailed,
+    halted.then((why) => {
+      held = true;
+      return why;
+    }),
+  ]);
   clearInterval(ticker);
   log(`stopping: ${reason}`);
-  for (const socket of sockets) {
-    try {
-      socket.close();
-    } catch (error) {
-      failed ??= errorMessage(error);
-      log(`error: a socket could not be closed: ${errorMessage(error)}`);
-    }
-  }
+  await Promise.all(
+    sockets.map(async (socket) => {
+      try {
+        if (held) await socket.closeAnswered(HALT_ANSWER_MS);
+        else socket.close();
+      } catch (error) {
+        failed ??= errorMessage(error);
+        log(`error: a socket could not be closed: ${errorMessage(error)}`);
+      }
+    }),
+  );
   // The operation under way ends, and its outcome is written, before the journal closes.
   await engine.close();
-  return failed === null ? EXIT.stopped : EXIT.failure;
+  return held ? EXIT.held : failed === null ? EXIT.stopped : EXIT.failure;
 };

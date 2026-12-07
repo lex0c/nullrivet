@@ -1,6 +1,7 @@
 import { dlopen, FFIType } from 'bun:ffi';
 import { generateKeyPairSync, type KeyObject, randomUUID, sign } from 'node:crypto';
 import { closeSync, openSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
+import type { FirewallReading, ResponseAdapter } from '../../src/response/adapters/adapter.ts';
 import { ATTESTATION_SIGNING_PREFIX } from '../../src/response/evidence.ts';
 import { type BrokerPolicy, type PolicyUsers, parsePolicy } from '../../src/response/policy.ts';
 
@@ -32,6 +33,78 @@ export const failWrites = (path: string): void => {
   }
 };
 
+// A firewall in memory, which the engine reads back as it reads the nftables sets: its blocks end
+// by the time `now` gives, as the kernel's timers do, which no change of the system's clock moves.
+export class MemoryFirewall implements ResponseAdapter {
+  readonly name = 'nftables';
+  blocks: { address: string; id: string | null; endsAt: number | null }[] = [];
+  // How the next readings find the table different from root's, or null.
+  problem: string | null = null;
+  // Why the next blocks fail, as nft would refuse them, or null.
+  blockFailure: string | null = null;
+  // Why the next readings and removals fail, as an nft that cannot run, or null.
+  failure: string | null = null;
+  // Why the next removals of named blocks fail, the readings still answering, or null.
+  unblockFailure: string | null = null;
+  // Awaited before a block is added, which waits for it.
+  hold: (() => Promise<void>) | null = null;
+  // Awaited before the firewall is read.
+  readHold: (() => Promise<void>) | null = null;
+  // Whether a process of the adapter may still change the firewall.
+  running = false;
+
+  constructor(private readonly now: () => number) {}
+
+  private current() {
+    const now = this.now();
+    this.blocks = this.blocks.filter((block) => block.endsAt === null || block.endsAt > now);
+    return this.blocks;
+  }
+
+  async block(block: { id: string; address: string; seconds: number }): Promise<void> {
+    if (this.hold !== null) await this.hold();
+    if (this.blockFailure !== null) throw new Error(this.blockFailure);
+    if (this.current().some((held) => held.address === block.address)) {
+      throw new Error(`the block of ${block.address} exists`);
+    }
+    this.blocks.push({
+      address: block.address,
+      id: block.id,
+      endsAt: this.now() + block.seconds * 1000,
+    });
+  }
+
+  async unblock(blocks: readonly { id: string; address: string }[]): Promise<void> {
+    if (this.failure !== null) throw new Error(this.failure);
+    if (this.unblockFailure !== null) throw new Error(this.unblockFailure);
+    this.blocks = this.current().filter(
+      (held) => !blocks.some((block) => block.id === held.id && block.address === held.address),
+    );
+  }
+
+  async clear(): Promise<void> {
+    if (this.failure !== null) throw new Error(this.failure);
+    this.blocks = [];
+  }
+
+  async read(): Promise<FirewallReading> {
+    if (this.readHold !== null) await this.readHold();
+    if (this.failure !== null) throw new Error(this.failure);
+    return {
+      blocks: this.current().map((block) => ({
+        address: block.address,
+        id: block.id,
+        endsIn: block.endsAt === null ? null : block.endsAt - this.now(),
+      })),
+      problem: this.problem,
+    };
+  }
+
+  busy(): boolean {
+    return this.running;
+  }
+}
+
 export const T0 = Date.parse('2026-12-07T13:00:00Z');
 export const producer = generateKeyPairSync('ed25519');
 export const stranger = generateKeyPairSync('ed25519');
@@ -62,8 +135,10 @@ export const policyDocument = (
   action: Record<string, unknown> = {},
   detections = ['1000001:1'],
   users: { clients: string[]; admins: string[] } = { clients: ['secops'], admins: ['root'] },
+  adapter = 'dry-run',
 ) => ({
   v: 1,
+  adapter,
   asset: 'vm01',
   clients: users.clients.map((user) => ({ user })),
   admins: users.admins.map((user) => ({ user })),

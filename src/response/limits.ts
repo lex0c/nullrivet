@@ -19,17 +19,34 @@ export interface Tracked {
   expiresAt: number;
   // As the journal holds it: approved with no outcome after it, once the broker restarted or the
   // outcome was not known in time, is unknown.
-  state: 'pending' | 'approved' | 'applied' | 'failed' | 'unknown' | 'denied' | 'expired';
+  state:
+    | 'pending'
+    | 'approved'
+    | 'applied'
+    | 'failed'
+    | 'unknown'
+    | 'denied'
+    | 'expired'
+    | 'ended'
+    | 'reverted'
+    | 'cleared'
+    | 'lost';
   decidedAt?: number;
   by?: Party;
   // When the response carried out ends.
   endsAt?: number;
+  // When a response stopped being in force before its end: reverted, cleared by a stop, or lost.
+  endedAt?: number;
 }
+
+// Whether a response was approved and has not ended in the journal: carried out, of an outcome
+// not known, or being carried out.
+export const isResponse = (tracked: Tracked): boolean =>
+  tracked.state === 'approved' || tracked.state === 'applied' || tracked.state === 'unknown';
 
 // A response that may be in force: approved, carried out, or of an outcome not known.
 const inForce = (tracked: Tracked, now: number): boolean =>
-  (tracked.state === 'approved' || tracked.state === 'applied' || tracked.state === 'unknown') &&
-  now < (tracked.endsAt ?? 0);
+  isResponse(tracked) && now < (tracked.endsAt ?? 0);
 
 // When a request stopped holding its address: its response's end, its denial or failure, or its
 // lapse. Null while it still holds it.
@@ -43,6 +60,12 @@ const endOf = (tracked: Tracked, now: number): number | null => {
     case 'applied':
     case 'unknown':
       return now < (tracked.endsAt ?? 0) ? null : (tracked.endsAt ?? 0);
+    case 'ended':
+      return tracked.endsAt ?? 0;
+    case 'reverted':
+    case 'cleared':
+    case 'lost':
+      return tracked.endedAt ?? tracked.endsAt ?? 0;
     default:
       return tracked.decidedAt ?? tracked.requestedAt;
   }
@@ -59,6 +82,9 @@ export class RequestBook {
   // The latest time of an observation forgotten: one no later than it is refused as consumed,
   // whatever the clock says now, which may have gone back.
   private lowWater = Number.NEGATIVE_INFINITY;
+  // Whether the journal's last stop or resumption is a stop: the journal holds the stop as well as
+  // its file, so that one of the two that could not be written leaves it held.
+  private journalStopped = false;
 
   // `horizonMs`: how long after it stopped holding its address a request is kept, past every
   // window the policy counts: a day, the longest cooldown, and the longest age of an observation.
@@ -69,6 +95,8 @@ export class RequestBook {
   take(record: JournalRecord): string | null {
     const { entry, at } = record;
     switch (entry.type) {
+      case 'opened':
+        return record.seq === 1 ? null : 'the journal names its adapter again';
       case 'requested': {
         if (this.ids.has(entry.request.id)) {
           return `the request ${entry.request.id} is taken twice`;
@@ -108,15 +136,65 @@ export class RequestBook {
       case 'applied':
       case 'failed': {
         const tracked = this.byId.get(entry.id);
-        if (tracked?.state !== 'approved') {
+        if (tracked?.state !== 'approved' && tracked?.state !== 'unknown') {
           return `${entry.type} the request ${entry.id}, not approved`;
         }
         tracked.state = entry.type;
         return null;
       }
+      case 'reverted':
+      case 'ended':
+      case 'lost': {
+        const tracked = this.byId.get(entry.id);
+        // Lost is of a block read back once: a response of an outcome not known that the firewall
+        // does not hold failed.
+        if (
+          tracked === undefined ||
+          !isResponse(tracked) ||
+          (entry.type === 'lost' && tracked.state !== 'applied')
+        ) {
+          return `${entry.type} the request ${entry.id}, not in force`;
+        }
+        tracked.state = entry.type;
+        if (entry.type !== 'ended') tracked.endedAt = at;
+        if (entry.type === 'reverted') tracked.by = entry.by;
+        return null;
+      }
+      case 'stopped':
+        this.journalStopped = true;
+        this.clear(at);
+        return null;
+      case 'resumed':
+        this.journalStopped = false;
+        return null;
       default:
         return null;
     }
+  }
+
+  // Ends every response in force at `at`, as the emergency stop removes their blocks.
+  clear(at: number): void {
+    for (const tracked of this.byId.values()) {
+      if (inForce(tracked, at)) {
+        tracked.state = 'cleared';
+        tracked.endedAt = at;
+      }
+    }
+  }
+
+  // Whether the journal holds a stop no resumption followed.
+  get stopped(): boolean {
+    return this.journalStopped;
+  }
+
+  // The responses approved that have not ended in the journal, in force or past their end.
+  responses(): Tracked[] {
+    return [...this.byId.values()].filter(isResponse);
+  }
+
+  // The responses in force at `now`.
+  inForce(now: number): Tracked[] {
+    return [...this.byId.values()].filter((tracked) => inForce(tracked, now));
   }
 
   // The approvals whose outcome the journal does not hold: the broker stopped while it carried

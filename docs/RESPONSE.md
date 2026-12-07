@@ -1,30 +1,34 @@
 # Response broker
 
-`nullrivet-response` decides whether a response the daemon asks for may be carried out. The daemon's
-rules of the `approval` mode send it the proposals they accept, each with the attestation it rests
-on as its producer signed it; the broker checks the request against a policy of its own, writes it
-to a journal, and waits for an administrator to approve or deny it. An approval is checked again,
-written, and only then carried out.
+`nullrivet-response` decides whether a response the daemon asks for may be carried out, and carries
+it out. The daemon's rules of the `approval` mode send it the proposals they accept, each with the
+attestation it rests on as its producer signed it; the broker checks the request against a policy
+of its own, writes it to a journal, and waits for an administrator to approve or deny it. An
+approval is checked again, written, and only then carried out: a block of the address in the host's
+nftables, which the kernel removes at the response's end.
 
 The broker is a separate executable, run as a user of its own. It holds none of the agent's code,
 reads no model's output but the one line of rationale it shows the administrator, and trusts the
 daemon for nothing: a client that forged or changed the evidence holds no producer's key, and its
-request is refused. In this version its adapter is the dry run: an approved response is written as
-carried out, and nothing on the host changes. The broker needs no capability.
+request is refused. Its policy names its adapter: `nftables`, which blocks, with `CAP_NET_ADMIN`
+alone, or `dry-run`, which writes what it would do and changes nothing on the host.
 
 - [Install](#install)
 - [Policy](#policy)
 - [Requests](#requests)
 - [Approval](#approval)
+- [Firewall](#firewall)
 - [Administration](#administration)
 - [Journal](#journal)
+- [Clock](#clock)
 - [Limitations](#limitations)
 
 ## Install
 
 The broker runs on Linux only: it names the processes that connect by the credentials the kernel
-gives for a connection, and reads the host's routes in `/proc`. [`docs/systemd/`](systemd/) holds
-the unit, `nullrivet-response.service`, and the files that make
+gives for a connection, and reads the host's routes in `/proc`. The nftables adapter needs `nft`,
+of the `nftables` package, as a file of root's in `/usr/sbin`, `/sbin`, `/usr/bin` or `/bin`.
+[`docs/systemd/`](systemd/) holds the unit, `nullrivet-response.service`, and the files that make
 its user, its groups and its directories. Build the executable with
 `bash scripts/build.sh '' dist/nullrivet-response nullrivet-response`, then as root:
 
@@ -49,9 +53,25 @@ systemctl daemon-reload && systemctl enable --now nullrivet-response
 | `/run/nullrivet-response/admin/admin.sock` | The administrators' socket, in a directory of the broker's user and the administrators' group, mode 2750. |
 
 `nullrivet-response serve` takes `--policy`, `--state`, `--client-socket` and `--admin-socket`, each
-an absolute path, in place of the ones above. It exits with 0 once stopped by SIGTERM or SIGINT, 1
-on a failure, as a journal another broker holds, and 2 on a policy it refuses or a runtime that
-cannot read the peer credentials of a connection, which the unit does not restart.
+an absolute path, in place of the ones above. It reads the firewall back before it serves. On
+SIGTERM or SIGINT it lets the operation under way end, and its outcome be written, and begins none
+of those waiting but a stop; the unit gives it 180 seconds. It exits with 0 once stopped so, 1 on a
+failure, as a journal another broker holds, 2 on a
+policy it refuses, a runtime that cannot read the peer credentials of a connection, or an nftables
+adapter without `nft`, and 3 on an emergency stop that neither its file nor the journal could hold:
+the unit restarts it on none of 2 and 3.
+
+`nullrivet-response firewall`, run as root, makes the broker's table when it does not exist, and
+checks the one that does, which keeps its blocks: see [Firewall](#firewall). It exits with 0 when
+the table is as the broker expects it, 1 when it is not or could not be made, and 2 without `nft`.
+The unit runs it before the broker starts, as root, and starts the broker whatever it exits with:
+the broker reads the table back itself, and approves nothing while it is not as root makes it.
+
+- **The capability.** With the nftables adapter, the unit gives the broker `CAP_NET_ADMIN` and no
+  other, which `nft`, the one program it runs, inherits. The capability allows more than the
+  broker does: it runs `nft` alone, by the path it found, with the commands of its adapter, which
+  name its own table and no other. With the dry run, remove the unit's `ExecStartPre` line and
+  leave `CapabilityBoundingSet=` and `AmbientCapabilities=` empty: it needs neither.
 
 - **The sockets.** Each takes the group of its directory by the set-group-ID bit, with mode 0660:
   the group decides who reaches it, and the broker checks each connection again by the uid the
@@ -72,6 +92,7 @@ sandbox would show it.
 ```json
 {
   "v": 1,
+  "adapter": "nftables",
   "asset": "vm01",
   "clients": [{ "user": "nullrivet" }],
   "admins": [{ "user": "root" }, { "user": "alice" }],
@@ -103,6 +124,7 @@ sandbox would show it.
 | Field | Rule |
 |---|---|
 | `v` | `1` |
+| `adapter` | `nftables`, which blocks in the host's firewall, or `dry-run`, which changes nothing: named in every policy, since it decides whether the broker changes the host. A journal is of one adapter: see [Journal](#journal). |
 | `asset` | The host, as the attestations name it: 1 to 128 lower-case letters, digits, dots, underscores or hyphens. |
 | `clients` | 1 to 16 users that may ask for responses: the daemon's user. Not root, which a client never is, since it reads what an attacker may have written. |
 | `admins` | 1 to 16 users that may approve, deny, stop and resume. Root may be one. |
@@ -192,7 +214,7 @@ an escape, as `\u{a}`, so that each of its lines is one the broker wrote.
 | Refusal | Why |
 |---|---|
 | `malformed` | The line or a field is not as the protocol states. |
-| `busy` | 64 operations of clients wait already, or 16 of administrators. |
+| `busy` | 64 operations of clients wait already, or 16 of administrators, or the broker is stopping. |
 | `id-reused` | The id names a request with other fields, or of another client, or one taken before. |
 | `stopped` | The emergency stop holds. |
 | `journal` | The journal is broken, or a write to it failed. |
@@ -208,20 +230,53 @@ an escape, as `\u{a}`, so that each of its lines is one the broker wrote.
 | `private` | The address is private, in no range of `allowedPrivate`. |
 | `active`, `cooldown`, `daily`, `hourly` | A request of the address waits or is in force, its cooldown runs, its day is full, or the hour's requests are. |
 | `max-active`, `client`, `not-pending` | At an approval: too many responses in force, the client that asked is no longer one the policy names, or the request no longer waits. |
+| `firewall` | At an approval: the firewall is not as the journal holds it: see [Firewall](#firewall). |
+| `not-active` | At a revert: the request is no response in force. |
+| `not-known` | To a question of a request's state: the broker does not know the request, or it is another client's. |
+
+A client asks what became of a request it made with a question that names its id alone, which the
+broker answers at once from what it holds, and never takes as a request: a broker on a new journal
+answers `not-known`, and adds no request. The daemon asks it to follow its requests:
+
+```json
+{"v":1,"type":"state","id":"0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11"}
+```
+
+The answer is the request's, as to the request sent again, with its state:
+
+| State | What |
+|---|---|
+| `pending` | It waits for an administrator, until `expiresAt`. |
+| `expired`, `denied` | It lapsed, or an administrator denied it. |
+| `approved` | An administrator approved it, and the adapter runs. |
+| `applied` | Carried out, and read back in the firewall, until `endsAt`. |
+| `failed` | The adapter failed to carry it out, or the firewall was read back without it. |
+| `unknown` | Whether it was carried out is not known yet: see [Approval](#approval). |
+| `ended` | It reached its end, `endsAt`. |
+| `reverted` | An administrator ended it before its end. |
+| `cleared` | The emergency stop ended it. |
+| `lost` | Its block left the firewall before its end, as by a reload of the firewall, without a decision of the broker. It is not carried out again. |
 
 ## Approval
 
 An administrator approves a pending request by its id. The broker checks it again as it stands
 then: the stop, the journal, the clock, that its client is still one the policy names, by uid and
-name, the evidence under the policy it runs with now, its age, the protected and private
-addresses, the day's seconds of the address and `maxActive`. A policy changed since the request was
-taken, a client or a key withdrawn, or an address the host took since refuse it. Then it writes the
+name, and the firewall, which it reads back first. Then the evidence under the policy it runs with
+now, its age, the protected and private addresses, the day's seconds of the address and
+`maxActive`. A policy changed since the request was taken, a client or a key withdrawn, an address
+the host took since, or a firewall not as the journal holds it refuse it. Then it writes the
 approval to the journal, with when the response ends, and only then calls the adapter, then writes
-`applied` or `failed`.
+`applied` once the firewall was read back holding the block, or `failed`.
 
-- **An outcome not known.** An adapter that does not answer in 10 seconds leaves the response
-  `unknown`, as does an approval the journal holds without its outcome after a crash. A response of
-  an outcome not known counts as in force until it would have ended.
+- **An outcome not known.** An `nft` that does not end in 10 seconds is killed; whether the firewall
+  changed is then not known, and the response is `unknown`, as is an approval the journal holds
+  without its outcome after a crash. The broker reads the firewall back once no `nft` it started
+  may still change it: a response whose block is there is `applied`, one whose block is not is
+  `failed`, and one past its end is `ended`. An `nft` not seen to end once killed keeps the broker
+  from approving, and from reading the firewall as settled, until it ends; a restart ends it with
+  the unit's control group. A response of an outcome not known counts as in force until it would
+  have ended. Nothing is ever carried out again: the broker never adds a block it did not add at
+  its approval.
 - **One at a time.** Requests, approvals, denials, and the stop's entry in the journal run one
   after the other, so that no two decisions count the same limit at once. At most 64 operations of
   clients and 16 of administrators wait; one more is refused `busy` at once, so that a client that
@@ -231,50 +286,130 @@ approval to the journal, with when the response ends, and only then calls the ad
   The broker writes `expired` to the journal once it sees the lapse, at its next operation or
   within 30 seconds.
 
+## Firewall
+
+The nftables adapter blocks in a table of the broker's own, which root makes before the broker
+starts, with `nullrivet-response firewall`:
+
+```
+table inet nullrivet_response {
+  set block4 { type ipv4_addr; flags timeout; size 4096; }
+  set block6 { type ipv6_addr; flags timeout; size 4096; }
+  chain input { type filter hook input priority -10; policy accept; ip saddr @block4 drop; ip6 saddr @block6 drop; }
+  chain forward { type filter hook forward priority -10; policy accept; ip saddr @block4 drop; ip6 saddr @block6 drop; }
+}
+```
+
+A drop in any base chain is final, whatever another table accepts: the table blocks alongside the
+firewall the host has already, which it does not change. The forward chain holds the traffic that
+reaches the containers whose ports the host publishes, by DNAT.
+
+- **A block** is an element of `block4` or `block6`, added with `nft create element`, never `add`,
+  which would renew an element already there without a word: a block of the address already in the
+  set fails the approval. Its timeout is the response's time left, in whole seconds, so that the
+  kernel removes it no later than the response's end, whether the broker runs or not. Its comment
+  is the request's id. The approval is `applied` once the set was read back holding the element,
+  with that comment and a timeout no longer than asked.
+- **What the broker runs.** `nft` alone, by the path it found, with no shell and a fixed
+  environment: `create element`, `delete element` and `flush set` on its two sets, and
+  `list table` of its table. It changes no other table, no chain and no rule, and never the host's
+  general policy. Root makes the table; the broker never makes it again.
+- **Reading back.** The broker reads its table at start, every 30 seconds, before each approval,
+  after an outcome not known, at `active` and `reconcile`, and holds it against the journal:
+
+  | The firewall | The broker |
+  |---|---|
+  | A response `applied` whose block is gone before its end, less 15 seconds | Writes it `lost`. It is not added again. |
+  | A response `applied` whose block is gone at its end | Writes it `ended`. |
+  | A block still there 15 seconds past its response's end | Removes it, and writes the response `ended`. |
+  | A response `unknown`, once no `nft` may still change the firewall | Writes it `applied` if its block is there, `failed` if not, `ended` past its end. |
+  | A block of a response `failed`, `ended`, `reverted`, `cleared` or `lost` | Removes it. One it cannot remove keeps it from approving, and `active` lists it, until a later reading removes it. |
+  | A block that ends more than 15 seconds after its response, or has no timeout | Approves nothing until a person looks at it. |
+  | A block whose comment names no request, or no response of the journal at its address | Approves nothing until a person removes it. |
+  | A table missing, as after a reload of the host's firewall, or not as root makes it: a chain, rule, set, flag or element of another kind, or a table flag, as `dormant`, which drops nothing | Approves nothing. A table missing is made again by `nullrivet-response firewall`, or a restart of the unit; one changed is moved aside by a person first. |
+  | A firewall that cannot be read, or a listing in a form the broker cannot read | Approves nothing, and writes nothing: its blocks are not known, and not taken as none. |
+
+  `status` and `reconcile` say what keeps the broker from approving; `active` lists the blocks no
+  response accounts for. Under the emergency stop, every block the broker reads is removed, and the
+  responses in force end as `cleared`, never `lost`. Under a broken journal, the firewall is read
+  and nothing is written or removed on the journal's account: a block past its response's end is
+  left in place, and listed.
+
 ## Administration
 
 ```bash
 nullrivet-response status
 nullrivet-response pending
+nullrivet-response active
 nullrivet-response approve 0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11
 nullrivet-response deny 0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11
+nullrivet-response revert 0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11
+nullrivet-response reconcile
 nullrivet-response stop
 nullrivet-response resume
 ```
 
 Each command connects to the administrators' socket, `--socket <path>` in place of the default, and
 prints the answer for a person, or as the broker wrote it with `--json`. It exits with 0 when the
-broker did it, 1 when the broker refused it or could not be reached, or approved a request whose
-response it did not carry out, as one the adapter failed or whose outcome is not known, and 2 on a
-command that is not one.
+broker did it, 1 when the broker refused it or could not be reached, approved a request whose
+response it did not carry out, as one the adapter failed or whose outcome is not known, could not
+read back a block it removed, or read back a firewall it approves nothing on, and 2 on a command
+that is not one.
 
-- **`status`**: whether the broker is stopped, and in this run only when its stop file could not
-  be written, why its journal takes no entry if it does not, how far the system's clock is from
-  the broker's when that keeps it from taking requests, its adapter, and the requests pending, in
+- **`status`**: whether the broker is stopped, and by the journal alone when its stop file could
+  not be written, why its journal takes no entry if it does not, how far the system's clock is from
+  the broker's when that keeps it from taking requests, what keeps it from approving in the
+  firewall, its adapter and when it last read the firewall back, and the requests pending, in
   force and of the last hour.
+- **`active`**: the firewall read back, then each response in force, with its address, end,
+  administrator, and whether its block was there; and the blocks no response in force accounts
+  for, with why.
+- **`revert`**: ends a response in force before its end. The journal holds `reverted` before the
+  block is removed; the command exits with 1 when the block could not be read back gone, and the
+  broker removes it at its next reading. Its address is in cooldown from then.
+- **`reconcile`**: reads the firewall back now, and prints what changed and what keeps the broker
+  from approving.
 - **`pending`**: each request waiting, with its client, rule, session and finding, the evidence's
   issuer, detection, severity and time, until when it may be approved, and the model's reason,
   marked as not checked: the model read material anyone may have written.
-- **`stop`**: the emergency stop. No request is taken and none approved until `resume`. It holds
-  from the moment the broker reads the command: the operation under way, as an approval whose
-  adapter runs, ends, and the requests and approvals waiting behind it are refused. It is kept in a
-  file of its own, `stopped` in the state directory, which a restart keeps and which holds when the
-  journal is broken; a stop file that cannot be read is taken as a stop. The file is made before
-  anything is written in it, so that a full disk still keeps it. A stop whose file cannot be made
-  holds until the broker stops, and the command exits with 1 and says so: a restart would end it.
-  Its entry in the journal is written once the operation under way ends; stops asked while it
-  waits share it, and its answer. A denial, the status and the list still answer while it holds.
+- **`stop`**: the emergency stop. No request is taken and none approved until `resume`, and every
+  block is removed. It holds from the moment the broker reads the command: the operation under
+  way, as an approval whose `nft` runs, ends, and the requests and approvals waiting behind it are
+  refused. Then the broker writes the stop to the journal, which ends the responses in force as
+  `cleared`, flushes both sets, and reads the firewall back holding none. The command exits with 0
+  only then: with 1, it says why the blocks could not be read back removed, as an `nft` not seen
+  to end that could still add one, whose sets are flushed all the same, and the broker removes any
+  block it reads at its next reading while the stop holds. The stop is kept in a file of its own,
+  `stopped` in the state directory, and in the journal: a restart keeps it while either holds it,
+  and a stop file that cannot be read is taken as a stop. The file is made before anything is
+  written in it, so that a full disk still keeps it. A stop the file holds and the journal does
+  not, as after a crash before its entry was written, is written to the journal once the broker
+  reads the firewall: its responses in force end as `cleared`, never `lost`. A stop that neither
+  the file nor the journal can hold ends the broker with exit 3, which the unit does not restart,
+  as a restart would end it, once the blocks were read back removed: until then the broker removes
+  them at each reading, every 30 seconds. Stops asked
+  while the entry waits share it, and its answer. A denial, the status and the lists still answer
+  while it holds.
 - **`resume`** ends the stop after the operations already waiting, which stay refused. A stop asked
-  while the resume waits is the later decision: the resume is refused, and exits with 1.
+  while the resume waits is the later decision: the resume is refused, and exits with 1. The blocks
+  the stop removed are not added again.
 
 ## Journal
 
 `journal.jsonl` holds one JSON line an entry, each written and synced to the disk before the
-broker acts on it or answers: `requested` with the request and its evidence as signed, `approved`
-with its administrator and end, `applied`, `failed`, `denied`, `expired`, `stopped` with its
-administrator and when it was asked, `askedAt`, and `resumed`. Each line has `seq`, from 1, `at`,
-when it was written, which no line before it passes, and `prev`, the SHA-256 of the line before it,
-64 zeros for the first.
+broker acts on it or answers: `opened`, the first, with the adapter the journal is of; `requested`
+with the request and its evidence as signed, `approved` with its administrator and end, `applied`,
+`failed`, `denied`, `expired`, `reverted` with its administrator, `ended`, `lost`, `stopped` with
+its administrator and when it was asked, `askedAt`, and `resumed`. A `stopped` the broker wrote on
+the account of its stop file names the administrator the file names, and none when the file names
+no one, as one a full disk left empty. Each line has `seq`, from 1,
+`at`, when it was written, which no line before it passes, and `prev`, the SHA-256 of the line
+before it, 64 zeros for the first.
+
+- **One adapter a journal.** A broker refuses a journal of another adapter, as it refuses a broken
+  one: what the dry run wrote as carried out never was, and the dry run cannot read back the blocks
+  the nftables adapter may have left. Move the journal aside before the policy names another
+  adapter, as for [a new journal](#journal).
 
 When the broker starts, it reads the journal whole and rebuilds what it needs: the requests and
 their ids, the observations they consumed, and the responses that count against the limits, those
@@ -294,9 +429,14 @@ of the last day, the longest cooldown and a minute.
   says so, and a restart may not know of the failure.
 - **Any other break** of the chain, a line that is not an entry, or an entry out of its place in a
   request's story, stops the journal: the broker takes no request and approves nothing, and
-  `status` names the line. The stop, `status` and `pending` still answer; a denial, which would be
-  written, does not. A person reads the journal and moves it aside before the broker starts on a
-  new one.
+  `status` names the line. The entries before the break are taken, a stop among them, and the
+  counts are theirs. The stop, `status`, `pending` and `active` still answer; a denial or a
+  revert, which would be written, does not. The firewall is read and its blocks left in place,
+  which the journal no longer accounts for; the stop still removes them. A person reads the journal
+  and moves it aside before the broker starts on a new one.
+- **A crash between the approval and its outcome** leaves a response of an outcome not known: the
+  broker reads the firewall back when it starts, and writes it `applied` or `failed` by whether its
+  block is there. The unit's control group ends any `nft` the crash left before the restart.
 - **A new journal** forgets what the old one held: the observations consumed, the ids taken, the
   cooldowns, the day's seconds of each address and the responses in force or of an outcome not
   known. Keep the broker stopped, and start it on a new journal once the window it counts has
@@ -317,6 +457,9 @@ system's clock moves. A clock set back cannot make a lapsed request pending agai
 window twice; a clock set forward cannot end a cooldown, a day's count or a response in force
 early.
 
+The blocks end by the kernel's timers, which no change of the system's clock moves either: a
+block runs its seconds whatever the clock is set to while it holds.
+
 The evidence is dated by the system's clock. When it moves more than a minute from the broker's,
 as after a step or a suspension of the host, one of the two is wrong: the broker takes no request
 and approves none, refusing them `clock`, says so in its log and in `status`, and takes them again
@@ -329,9 +472,12 @@ The unit starts after `time-sync.target`, which waits for the clock to be synchr
 
 ## Limitations
 
-- **Nothing is carried out.** The dry-run adapter writes what a real one would do; the nftables
-  adapter, which needs `CAP_NET_ADMIN`, comes in a later version.
+- **One action, on this host.** `firewall.block_ip` alone, of one address at a time, in the host's
+  own nftables: no other host, cloud firewall or container network.
+- **At most 4,096 blocks** a family, the size of each set; `maxActive` bounds them first.
 - **No automatic mode.** Every response waits for an administrator.
+- **The daemon follows a request in memory.** A daemon restarted stops following the requests it
+  asked before; the broker's `active` and its journal still hold them.
 - **The journal grows** without rotation: one line a request and one an outcome, bounded by
   `perHour`. The broker reads it whole when it starts.
 - **The policy is read once**, when the broker starts.

@@ -441,7 +441,8 @@ collector's real path, renews a check of its own when it arrives in time, so tha
 stops delivering, or delivers late, makes its check alert. With `response`, a rule's tasks may
 propose blocking an address, which the daemon checks against what a sensor's shim attested on a
 socket of its own, and records and recommends to the operator, or, in the `approval` mode, sends
-to the response broker for an administrator to approve; the daemon carries nothing out.
+to the response broker for an administrator to approve, and follows what became of it; the daemon
+carries nothing out.
 `--check` validates the configuration, and `--test-notifications` sends a
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
@@ -456,21 +457,29 @@ journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", data: .MESSA
 
 ### Response broker
 
-`nullrivet-response` is a separate executable, run as a system unit under a user of its own,
-without capabilities. The daemon's rules of the `approval` mode ask it for responses on its client
-socket, with the attestations as their producers signed them; it checks each request against a
-policy root writes, the producers' public keys among it, writes it to a journal synced to the disk,
-and waits for an administrator. In this version an approved response is carried out by a dry run:
-nothing on the host changes. Build it with `bash scripts/build.sh '' dist/nullrivet-response
+`nullrivet-response` is a separate executable, run as a system unit under a user of its own. The
+daemon's rules of the `approval` mode ask it for responses on its client socket, with the
+attestations as their producers signed them; it checks each request against a policy root writes,
+the producers' public keys among it, writes it to a journal synced to the disk, and waits for an
+administrator. The policy names its adapter: `nftables` blocks an approved address in a table of
+the broker's own, `inet nullrivet_response`, which root makes before it starts, with `CAP_NET_ADMIN`
+alone; the kernel removes the block at its end, whether the broker runs or not. The broker reads the
+table back before it counts a block as carried out, and holds it against its journal at start,
+every 30 seconds and before each approval; it never adds back a block that was lost. `dry-run`
+changes nothing on the host. Build it with `bash scripts/build.sh '' dist/nullrivet-response
 nullrivet-response`; [docs/systemd/](docs/systemd/) holds its unit. See
 [docs/RESPONSE.md](docs/RESPONSE.md).
 
 ```sh
 nullrivet-response serve                  # the broker, as its unit runs it
+nullrivet-response firewall               # as root: makes the broker's table, or checks it
 nullrivet-response pending                # the requests waiting, with their evidence
-nullrivet-response approve <id>           # checked again, written, then carried out
+nullrivet-response approve <id>           # checked again, written, carried out, read back
 nullrivet-response deny <id>
-nullrivet-response stop                   # the emergency stop, until `resume`
+nullrivet-response active                 # the responses in force, and the blocks none accounts for
+nullrivet-response revert <id>            # ends a response in force, and removes its block
+nullrivet-response reconcile              # reads the firewall back now
+nullrivet-response stop                   # the emergency stop: removes every block, until `resume`
 nullrivet-response status --json
 ```
 
@@ -670,7 +679,8 @@ documentation and commits of a contribution: [CONTRIBUTING.md](CONTRIBUTING.md).
   on a socket, periodic rules, batches, budget, sessions, records, notifications and running it as
   a unit.
 - [docs/RESPONSE.md](docs/RESPONSE.md): the response broker: its policy, its protocol, the checks
-  of a request and of an approval, its administration and its journal.
+  of a request and of an approval, its firewall and how it is read back, its administration and its
+  journal.
 - [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the
   stdio and Streamable HTTP transports, results and their errors, credentials, the `inspect` and
   `workspace` sandboxes, unattended tasks and the daemon, and the servers verified.

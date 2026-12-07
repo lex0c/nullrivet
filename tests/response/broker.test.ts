@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -7,12 +15,14 @@ import type { Attestation } from '../../src/daemon/attestation.ts';
 import type { DaemonRule } from '../../src/daemon/config.ts';
 import { type ResponseRecord, ResponseStage } from '../../src/daemon/response.ts';
 import { BrokerClient } from '../../src/daemon/response-client.ts';
+import { NftablesAdapter } from '../../src/response/adapters/nftables.ts';
 import { runAdmin } from '../../src/response/admin.ts';
 import { type BrokerPaths, EXIT, serve } from '../../src/response/broker.ts';
 import { readClaims } from '../../src/response/evidence.ts';
 import { Journal } from '../../src/response/journal.ts';
 import type { PolicyUsers } from '../../src/response/policy.ts';
 import { readRequest } from '../../src/response/protocol.ts';
+import { namespaceTestsRun, PEER_ADDRESSES, startNamespaces } from '../helpers/netns.ts';
 import { evidence, policyDocument, request, stranger } from './fixtures.ts';
 
 const OWN = process.getuid?.() as number;
@@ -53,11 +63,19 @@ const usersWith = (
     role === 'client' ? { clients: [ME], admins: ['root'] } : { clients: ['secops'], admins: [ME] },
 });
 
-const start = async (paths: BrokerPaths, role: 'client' | 'admin') => {
+const start = async (
+  paths: BrokerPaths,
+  role: 'client' | 'admin',
+  firewall?: { nft: string[] },
+) => {
   const { users, names } = usersWith(role);
-  writeFileSync(paths.policy, JSON.stringify(policyDocument({}, ['1000001:1'], names)), {
-    mode: 0o600,
-  });
+  writeFileSync(
+    paths.policy,
+    JSON.stringify(
+      policyDocument({}, ['1000001:1'], names, firewall === undefined ? 'dry-run' : 'nftables'),
+    ),
+    { mode: 0o600 },
+  );
   const log: string[] = [];
   let stop: (reason: string) => void = () => {};
   let ready: () => void = () => {};
@@ -68,6 +86,7 @@ const start = async (paths: BrokerPaths, role: 'client' | 'admin') => {
     paths,
     policyOwner: OWN,
     users,
+    ...(firewall === undefined ? {} : { nft: firewall.nft }),
     log: (line) => log.push(line),
     stop: new Promise((resolve) => {
       stop = resolve;
@@ -177,7 +196,7 @@ describe.if(process.platform === 'linux')('the broker', () => {
     });
     const approved = await admin(paths, 'approve', theirs.value.id);
     expect(approved).toMatchObject({ code: 0, out: expect.stringContaining('carried out, until') });
-    expect(asAdmin.log.join('\n')).toContain(`dry run: ${address} would be blocked until`);
+    expect(asAdmin.log.join('\n')).toContain(`dry run: ${address} would be blocked for`);
     // The administrator is no client.
     expect(await ask(paths.clientSocket, JSON.stringify(fresh({ flow: '2' })))).toBe('');
     asAdmin.stop();
@@ -212,6 +231,31 @@ describe.if(process.platform === 'linux')('the broker', () => {
     broker.stop();
     await broker.exited;
   });
+
+  // Root writes in any directory: the stop file could not be kept from being written.
+  test.if(OWN !== 0)(
+    'ends itself on a stop neither its file nor the journal holds, once its answer is written',
+    async () => {
+      const paths = layout();
+      writeFileSync(join(paths.state, 'journal.jsonl'), '{"seq":1}\n', { mode: 0o600 });
+      const broker = await start(paths, 'admin');
+      chmodSync(paths.state, 0o500);
+      try {
+        expect(await admin(paths, 'stop')).toMatchObject({
+          code: 1,
+          err: expect.stringContaining(
+            'neither the stop file nor the journal could hold the stop (its file could not be written: EACCES',
+          ),
+        });
+        expect(await broker.exited).toBe(EXIT.held);
+        expect(broker.log).toContain(
+          'stopping: the broker removed the blocks and exits, and its unit does not start it again, as a restart would end the stop',
+        );
+      } finally {
+        chmodSync(paths.state, 0o700);
+      }
+    },
+  );
 
   test('logs what a client wrote as one line', async () => {
     const paths = layout();
@@ -301,6 +345,22 @@ describe.if(process.platform === 'linux')('the broker', () => {
     }
   });
 
+  test('makes its table with no argument but the command', async () => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        '--no-env-file',
+        join(import.meta.dir, '../../src/response/main.ts'),
+        'firewall',
+        '--table',
+        'filter',
+      ],
+      { stdout: 'pipe', stderr: 'pipe' },
+    );
+    expect(await child.exited).toBe(EXIT.configuration);
+    expect(await new Response(child.stderr).text()).toBe('usage: nullrivet-response firewall\n');
+  });
+
   test('takes only the flags of serve it names', async () => {
     for (const flag of ['toString', '--constructor']) {
       const child = Bun.spawn(
@@ -321,6 +381,68 @@ describe.if(process.platform === 'linux')('the broker', () => {
     }
   });
 });
+
+describe.if(process.platform === 'linux' && namespaceTestsRun)(
+  'the broker with the nftables adapter, in network namespaces of its own',
+  () => {
+    test('reads the firewall before it serves, approves nothing until root makes its table, and reverts', async () => {
+      const spaces = await startNamespaces();
+      try {
+        const paths = layout();
+        // A request of secops, written as the broker would have taken it.
+        const theirs = readRequest(request({}, evidence({ observedAt: new Date().toISOString() })));
+        if (!theirs.ok) throw new Error(theirs.error);
+        const journal = Journal.open(join(paths.state, 'journal.jsonl')).journal;
+        journal.append({ type: 'opened', adapter: 'nftables' }, Date.now());
+        journal.append(
+          {
+            type: 'requested',
+            client: { uid: 1001, user: 'secops' },
+            request: theirs.value,
+            expiresAt: Date.now() + 600_000,
+          },
+          Date.now(),
+        );
+        journal.close();
+        const broker = await start(paths, 'admin', { nft: spaces.nft });
+        const missing = 'the table inet nullrivet_response does not exist';
+        expect(broker.log.slice(0, 2)).toEqual([
+          `the broker approves nothing: ${missing}`,
+          expect.stringContaining('with the nftables adapter'),
+        ]);
+        expect(await admin(paths, 'approve', theirs.value.id)).toMatchObject({
+          code: 1,
+          err: `refused (firewall): ${missing}\n`,
+        });
+        expect(await admin(paths, 'reconcile')).toMatchObject({
+          code: 1,
+          out: `nothing changed\napproves nothing: ${missing}\n`,
+        });
+        expect(await new NftablesAdapter(spaces.nft).provision()).toBeNull();
+        expect(await admin(paths, 'approve', theirs.value.id)).toMatchObject({
+          code: 0,
+          out: expect.stringContaining('carried out, until'),
+        });
+        expect(spaces.reaches(4)).toBe(false);
+        const active = await admin(paths, 'active');
+        expect(active.out).toContain(
+          `${theirs.value.id}  firewall.block_ip ${PEER_ADDRESSES[4]} until`,
+        );
+        expect(active.out).toContain(`approved by ${ME} at`);
+        expect(await admin(paths, 'revert', theirs.value.id)).toMatchObject({
+          code: 0,
+          out: `${theirs.value.id}: reverted, and its block was read back gone\n`,
+        });
+        expect(spaces.reaches(4)).toBe(true);
+        expect((await admin(paths, 'active')).out).toStartWith('no response is in force\n');
+        broker.stop();
+        expect(await broker.exited).toBe(EXIT.stopped);
+      } finally {
+        spaces.close();
+      }
+    }, 30_000);
+  },
+);
 
 describe.if(process.platform === 'linux')("the daemon's approval mode, with the broker", () => {
   const rule: DaemonRule = {
@@ -408,5 +530,74 @@ describe.if(process.platform === 'linux')("the daemon's approval mode, with the 
       decision: 'failed',
       broker: { error: expect.stringContaining('cannot be reached') },
     });
+  });
+
+  test('follows a request the broker took to what an administrator decided, across a restart of the broker', async () => {
+    const paths = layout();
+    let broker = await start(paths, 'client');
+    const written: ResponseRecord[] = [];
+    const stage = new ResponseStage(
+      {
+        asset: 'vm01',
+        write: (record) => written.push(record),
+        broker: new BrokerClient(paths.clientSocket, { retryMs: 10 }),
+      },
+      300_000,
+    );
+    const proposal = {
+      action: 'firewall.block_ip' as const,
+      finding: 1,
+      address: '203.0.113.77',
+      seconds: 900,
+      reason: 'Path traversal from this address.',
+    };
+    stage.propose(proposal, {
+      session: '1a2b3c4d5e6f',
+      rule,
+      attested: [attested(evidence({ observedAt: new Date().toISOString() }))],
+    });
+    for (let tries = 0; written.length === 0 && tries < 100; tries += 1) await Bun.sleep(20);
+    const id = written[0]?.id as string;
+    expect(written[0]).toMatchObject({ decision: 'pending' });
+    // Nothing changed: nothing is recorded.
+    await stage.follow();
+    expect(written).toHaveLength(1);
+    // An administrator approved it, as root, whom this user cannot be: written as the broker would.
+    broker.stop();
+    await broker.exited;
+    const journal = Journal.open(join(paths.state, 'journal.jsonl')).journal;
+    const endsAt = Date.now() + 900_000;
+    journal.append({ type: 'approved', id, by: { uid: 0, user: 'root' }, endsAt }, Date.now());
+    journal.append({ type: 'applied', id }, Date.now());
+    journal.close();
+    broker = await start(paths, 'client');
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      id,
+      decision: 'outcome',
+      broker: { state: 'applied', endsAt: new Date(endsAt).toISOString() },
+    });
+    expect(stage.stats()).toMatchObject({ outcomes: 1, following: 1 });
+    broker.stop();
+    await broker.exited;
+    // The journal moved aside, a broker on a new one does not know the request, and takes no
+    // request in its place.
+    renameSync(join(paths.state, 'journal.jsonl'), join(paths.state, 'journal.old'));
+    broker = await start(paths, 'client');
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      id,
+      decision: 'outcome',
+      broker: { state: 'refused', refusal: 'not-known' },
+    });
+    expect(stage.stats()).toMatchObject({ outcomes: 2, following: 0 });
+    expect(
+      readFileSync(join(paths.state, 'journal.jsonl'), 'utf8')
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line).type),
+    ).toEqual(['opened']);
+    broker.stop();
+    await broker.exited;
   });
 });

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { RequestState } from '../response/protocol.ts';
 import type { VerdictStatus } from '../sandbox/evidence-verify.ts';
 import { redactText, type Secret } from '../sandbox/redaction.ts';
 import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
@@ -62,17 +63,41 @@ const SEVERITY: Record<Exclude<NotificationType, 'finding'>, FindingSeverity> = 
   'response.refused': 'medium',
   // A request waits for an administrator of the response broker, within the age of its evidence.
   'response.pending': 'high',
-  // A request did not reach the broker, or the broker's policy refused it.
+  // A request did not reach the broker, the broker's policy refused it, or the broker failed to
+  // carry out a response approved.
   'response.failed': 'medium',
+  // The broker carried out a response approved, and read the firewall back holding it.
+  'response.applied': 'medium',
+  // The broker cannot tell whether it carried out a response: a person may have to look.
+  'response.unknown': 'high',
+  // A block left the firewall before its end, as by a reload, and is not added again.
+  'response.lost': 'high',
+  // An administrator reverted a response, or the emergency stop ended it, before its end.
+  'response.reverted': 'medium',
 };
 
 // A request the broker took that no longer waited when its answer came makes no notification:
 // an administrator decided it already, or its evidence grew too old, and its record tells which.
-const RESPONSE_TYPES: Record<Exclude<ResponseRecord['decision'], 'taken'>, NotificationType> = {
+const RESPONSE_TYPES: Record<
+  Exclude<ResponseRecord['decision'], 'taken' | 'outcome'>,
+  NotificationType
+> = {
   recommended: 'response.recommended',
   refused: 'response.refused',
   pending: 'response.pending',
   failed: 'response.failed',
+};
+
+// The later states of a request the broker took that are told. The others ask nothing of a
+// person: approved, which the outcome follows; denied and expired, which an administrator decided
+// or let lapse; ended, at its time; and a refusal, of a broker that no longer knows the request.
+const OUTCOME_TYPES: Partial<Record<RequestState, NotificationType>> = {
+  applied: 'response.applied',
+  unknown: 'response.unknown',
+  failed: 'response.failed',
+  lost: 'response.lost',
+  reverted: 'response.reverted',
+  cleared: 'response.reverted',
 };
 
 const REFUSALS: Record<ResponseRefusal, string> = {
@@ -89,25 +114,43 @@ const REFUSALS: Record<ResponseRefusal, string> = {
 // model's, and stays in the record. The address is written as alerts write one an attacker may
 // have used, its dots bracketed, so that no chat makes a link of it.
 const responseNotification = (
-  record: ResponseRecord & { decision: keyof typeof RESPONSE_TYPES },
+  record: ResponseRecord,
   config: Pick<DaemonConfig, 'rules'>,
   secrets: readonly Secret[],
   at: string,
-): Derived => {
-  const type = RESPONSE_TYPES[record.decision] as Exclude<NotificationType, 'finding'>;
+): Derived | null => {
+  const found =
+    record.decision === 'taken'
+      ? undefined
+      : record.decision === 'outcome'
+        ? OUTCOME_TYPES[record.broker?.state ?? 'refused']
+        : RESPONSE_TYPES[record.decision];
+  if (found === undefined) return null;
+  const type = found as Exclude<NotificationType, 'finding'>;
   const rule = config.rules.find((candidate) => candidate.id === record.rule);
   const address = record.address.replaceAll('.', '[.]');
   const response = `${record.action} of ${address} for ${record.seconds} seconds`;
+  const asked = `which the rule ${record.rule} asked for`;
+  const outcomes: Partial<Record<RequestState, string>> = {
+    applied: `the response broker carried out ${response}, ${asked}, until ${record.broker?.endsAt}`,
+    unknown: `the response broker cannot tell whether it carried out ${response}, ${asked}; it reads its firewall back until it can`,
+    failed: `the response broker failed to carry out ${response}, ${asked}`,
+    lost: `${response}, ${asked}, left the firewall before its end, and is not carried out again`,
+    reverted: `${response}, ${asked}, was reverted by an administrator of the response broker`,
+    cleared: `${response}, ${asked}, was ended by the emergency stop of the response broker`,
+  };
   const title =
-    record.decision === 'recommended'
-      ? `the rule ${record.rule} recommends ${response}, observed by ${record.evidence?.issuer} at ${record.evidence?.observedAt}`
-      : record.decision === 'pending'
-        ? `the rule ${record.rule} asks the response broker for ${response}; an administrator may approve it until ${record.broker?.expiresAt}`
-        : record.decision === 'failed'
-          ? record.broker?.refusal === undefined
-            ? `the rule ${record.rule} could not ask the response broker for ${response}: ${record.broker?.error}`
-            : `the response broker refused ${response}, which the rule ${record.rule} asked for: ${record.broker.refusal}`
-          : `the rule ${record.rule} refused a proposal of ${record.action} of ${address}: ${REFUSALS[record.refusal as ResponseRefusal]}`;
+    record.decision === 'outcome'
+      ? (outcomes[record.broker?.state ?? 'refused'] as string)
+      : record.decision === 'recommended'
+        ? `the rule ${record.rule} recommends ${response}, observed by ${record.evidence?.issuer} at ${record.evidence?.observedAt}`
+        : record.decision === 'pending'
+          ? `the rule ${record.rule} asks the response broker for ${response}; an administrator may approve it until ${record.broker?.expiresAt}`
+          : record.decision === 'failed'
+            ? record.broker?.refusal === undefined
+              ? `the rule ${record.rule} could not ask the response broker for ${response}: ${record.broker?.error}`
+              : `the response broker refused ${response}, which the rule ${record.rule} asked for: ${record.broker.refusal}`
+            : `the rule ${record.rule} refused a proposal of ${record.action} of ${address}: ${REFUSALS[record.refusal as ResponseRefusal]}`;
   return {
     notification: {
       id: notificationId(),
@@ -122,7 +165,12 @@ const responseNotification = (
       at,
     },
     // Repeats are proposals of the same action on the same address, whichever session made them.
-    fingerprint: digest([type, record.rule, record.action, record.address]),
+    // What became of a request is told of that request alone.
+    fingerprint: digest(
+      record.decision === 'outcome'
+        ? [type, record.id]
+        : [type, record.rule, record.action, record.address],
+    ),
   };
 };
 
@@ -265,10 +313,8 @@ export const notificationsOf = (
 ): Derived[] => {
   const at = new Date(now).toISOString();
   if (record.type === 'response') {
-    const response = record as ResponseRecord;
-    return response.decision === 'taken'
-      ? []
-      : [responseNotification({ ...response, decision: response.decision }, config, secrets, at)];
+    const derived = responseNotification(record as ResponseRecord, config, secrets, at);
+    return derived === null ? [] : [derived];
   }
   if (record.type !== 'session') {
     const title = operationalTitle(record);

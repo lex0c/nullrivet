@@ -115,6 +115,21 @@ export const readRequest = (value: unknown): Result<BrokerRequest> => {
   };
 };
 
+// A client's question of what became of a request it made, by its id: the broker answers it with
+// the request's state, and never takes it as a request, so that a broker on a new journal does not
+// take a request asked again in its place.
+export const readStateQuery = (value: unknown): Result<{ id: string }> => {
+  if (!isObject(value)) return refused('a question must be an object');
+  const unknown = Object.keys(value).find((key) => !['v', 'type', 'id'].includes(key));
+  if (unknown !== undefined) return refused(`unknown field ${JSON.stringify(unknown)}`);
+  if (value.v !== 1) return refused('v must be 1');
+  if (value.type !== 'state') return refused('type must be "state"');
+  if (typeof value.id !== 'string' || !REQUEST_ID.test(value.id)) {
+    return refused('id must be the id of a request');
+  }
+  return { ok: true, value: { id: value.id } };
+};
+
 // Whether two requests ask for the same response on the same evidence.
 export const sameRequest = (a: BrokerRequest, b: BrokerRequest): boolean =>
   JSON.stringify(requestFields(a)) === JSON.stringify(requestFields(b));
@@ -142,6 +157,7 @@ export const BROKER_REFUSALS = [
   'stopped',
   'journal',
   'clock',
+  'firewall',
   'action',
   'seconds',
   'unsigned',
@@ -167,12 +183,17 @@ export const BROKER_REFUSALS = [
   'max-active',
   'client',
   'not-pending',
+  'not-active',
+  'not-known',
 ] as const;
 export type BrokerRefusal = (typeof BROKER_REFUSALS)[number];
 
 // What became of a request: waiting for an administrator, approved and being carried out, carried
 // out, failed, approved without a known outcome, denied, lapsed before an administrator decided,
-// or refused when it was asked.
+// or refused when it was asked. A response carried out then ends: at its end, as the firewall
+// removed it; before it, ended by an administrator, `reverted`, or by the emergency stop,
+// `cleared`; or before it with no decision of the broker's, `lost`, as when the firewall was
+// reloaded without it.
 export const REQUEST_STATES = [
   'pending',
   'approved',
@@ -182,6 +203,10 @@ export const REQUEST_STATES = [
   'denied',
   'expired',
   'refused',
+  'ended',
+  'reverted',
+  'cleared',
+  'lost',
 ] as const;
 export type RequestState = (typeof REQUEST_STATES)[number];
 
@@ -197,10 +222,23 @@ export interface RequestAnswer {
   endsAt?: string;
 }
 
-export const ADMIN_COMMANDS = ['status', 'pending', 'approve', 'deny', 'stop', 'resume'] as const;
+export const ADMIN_COMMANDS = [
+  'status',
+  'pending',
+  'active',
+  'approve',
+  'deny',
+  'revert',
+  'reconcile',
+  'stop',
+  'resume',
+] as const;
 export type AdminCommand = (typeof ADMIN_COMMANDS)[number];
 
-// Reads an administrator's command: approve and deny name a request.
+// The commands that name a request.
+export const NAMING_COMMANDS: readonly AdminCommand[] = ['approve', 'deny', 'revert'];
+
+// Reads an administrator's command: approve, deny and revert name a request.
 export const readAdminCommand = (
   value: unknown,
 ): Result<{ command: AdminCommand; id?: string }> => {
@@ -212,7 +250,7 @@ export const readAdminCommand = (
   if (!(ADMIN_COMMANDS as readonly unknown[]).includes(command)) {
     return refused(`command must be one of ${ADMIN_COMMANDS.join(', ')}`);
   }
-  const named = command === 'approve' || command === 'deny';
+  const named = NAMING_COMMANDS.includes(command as AdminCommand);
   if (named !== (value.id !== undefined)) {
     return refused(named ? `${command} names a request by its id` : `${command} names no request`);
   }

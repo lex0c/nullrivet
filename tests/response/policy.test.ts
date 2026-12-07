@@ -26,6 +26,7 @@ const KEY = der();
 
 const POLICY = {
   v: 1,
+  adapter: 'nftables',
   asset: 'vm01',
   clients: [{ user: 'secops' }],
   admins: [{ user: 'root' }, { user: 'alice' }],
@@ -66,6 +67,7 @@ describe('parsePolicy', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const policy = result.value;
+    expect(policy.adapter).toBe('nftables');
     expect(policy.asset).toBe('vm01');
     expect(policy.clients).toEqual([{ user: 'secops', uid: 1001 }]);
     expect(policy.admins).toEqual([
@@ -92,6 +94,16 @@ describe('parsePolicy', () => {
   test.each([
     ['an unknown field', (p: Policy) => ({ ...p, extra: 1 }), 'the policy: unknown field "extra"'],
     ['another version', (p: Policy) => ({ ...p, v: 2 }), 'v: must be 1'],
+    [
+      'no adapter',
+      ({ adapter: _, ...p }: Policy) => p,
+      'adapter: must be "nftables", which blocks, or "dry-run", which changes nothing',
+    ],
+    [
+      'an adapter the broker does not know',
+      (p: Policy) => ({ ...p, adapter: 'iptables' }),
+      'adapter: must be "nftables", which blocks, or "dry-run", which changes nothing',
+    ],
     [
       'root as a client',
       (p: Policy) => ({ ...p, clients: [{ user: 'root' }] }),

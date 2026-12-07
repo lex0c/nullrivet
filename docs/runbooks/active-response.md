@@ -771,16 +771,18 @@ The recommendations are in place when:
 
 The rule can send its proposals to the [response broker](../RESPONSE.md) instead, where an
 administrator approves or denies each one. The broker verifies the shim's signature with its
-public key, checks the request against a policy root writes, and keeps a journal. In this version
-an approval is a dry run: the broker logs the block it would make, and nothing is blocked.
+public key, checks the request against a policy root writes, and keeps a journal. An approval
+blocks the address in the VM's nftables until the response's end.
 
-Install the broker as [its install](../RESPONSE.md#install) says, with `secops` in the group
-`nullrivet-response-clients` and the administrators in `nullrivet-response-admins`. Its policy,
+Install `nftables`, then the broker as [its install](../RESPONSE.md#install) says, with `secops`
+in the group `nullrivet-response-clients` and the administrators in `nullrivet-response-admins`.
+Its unit makes the broker's table, `inet nullrivet_response`, before it starts. Its policy,
 `/etc/nullrivet-response/policy.json`, names the shim as this runbook set it up:
 
 ```json
 {
   "v": 1,
+  "adapter": "nftables",
   "asset": "vm01",
   "clients": [{ "user": "secops" }],
   "admins": [{ "user": "root" }],
@@ -812,16 +814,19 @@ Install the broker as [its install](../RESPONSE.md#install) says, with `secops` 
 - **`detections`** are the shim's `rules`: the broker takes no attestation of another signature.
 - **`protected`** holds the security team's scanner, which notes.txt accounts for: the broker
   refuses it whatever a task proposes.
+- **`adapter`** `dry-run` instead tries the whole path without blocking: the broker logs the block
+  it would make. A journal is of one adapter: move it aside before changing it, as
+  [the journal](../RESPONSE.md#journal) says.
 
 In the daemon's configuration, the broker's socket under `response`, `"mode": "approval"` in the
-rule, and the two notifications of the mode in the route:
+rule, and the notifications of the mode in the route:
 
 ```json
 "broker": { "socket": "/run/nullrivet-response/client/broker.sock" }
 ```
 
 ```json
-{ "events": ["response.pending", "response.failed", "response.refused"], "channels": ["oncall"] }
+{ "events": ["response.pending", "response.failed", "response.refused", "response.applied", "response.unknown", "response.lost", "response.reverted"], "channels": ["oncall"] }
 ```
 
 After `systemctl restart nullrivet-response` and the daemon's restart, the request of [Run](#run)
@@ -830,11 +835,17 @@ gives a `response` record `pending` and a `response.pending` notification. As ro
 ```sh
 nullrivet-response pending
 nullrivet-response approve <the id>
-journalctl -u nullrivet-response --since today
+nullrivet-response active
+nft list set inet nullrivet_response block4
 ```
 
-The approval is answered `carried out`, and the broker's log holds `dry run: 203.0.113.7 would be
-blocked until` the end of the block. A request of the scanner's address is refused as
+The approval is answered `carried out`, once the broker read the set back holding the address, with
+the request's id as the element's comment and a timeout that ends with the response. Within 10
+seconds the daemon writes an `outcome` record `applied`, and the route gets `response.applied`. The
+client's requests are dropped from then: a new connection from it times out. When the response
+ends, the kernel removes the element, whether the broker runs or not, and the daemon writes an
+`outcome` record `ended`. `nullrivet-response revert <the id>` ends it earlier, and
+`nullrivet-response stop` removes every block. A request of the scanner's address is refused as
 `protected`, and the daemon's record is `failed` with that refusal. An attack sent from a private
 address, as from a machine of your own network, is refused as `private`: the broker blocks no
 address of 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7 unless the
@@ -844,12 +855,24 @@ action's `allowedPrivate` lists its range.
   recommendation, before `expiresAt`; past it the request can no longer be approved.
 - **`response.failed`:** `broker.refusal` is the policy's reason, and `broker.error` says why the
   request did not reach the broker. A `signature` refusal means the shim signed with a key the
-  policy does not hold, or the attestation was changed on its way.
+  policy does not hold, or the attestation was changed on its way. Of an `outcome` record, the
+  broker failed to carry out a response approved: its log says why.
+- **`response.unknown`:** an `nft` did not end in time. The broker reads the set back once no `nft`
+  it started may still change it, and the next record says whether the block was there. Until
+  then it approves nothing.
+- **`response.lost`:** the block left the set before its end, as when the host's firewall was
+  reloaded with `flush ruleset`, which removes the broker's table with the rest. The broker does
+  not add it back, and approves nothing while its table is missing: `systemctl restart
+  nullrivet-response` makes it again, empty. Decide again from the finding whether the address
+  must be blocked.
+- **`response.reverted`:** an administrator reverted the response, or the emergency stop ended
+  it.
 
 ## Limitations
 
-- **Recommendations only.** Nothing is blocked by the daemon or its tasks; the address stays
-  reachable until the operator acts. The response broker, in this version, approves dry runs only.
+- **Nothing is blocked without a person.** Nothing is blocked by the daemon or its tasks: a
+  recommendation waits for the operator, and a request of the approval mode for an administrator
+  of the broker.
 - **The daemon's memory.** Which observations a response rested on is kept in memory: after the
   daemon restarts, an observation younger than `maxEventAgeSeconds` that the task is given again
   can support a second recommendation.

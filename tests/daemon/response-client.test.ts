@@ -110,6 +110,26 @@ describe('BrokerClient', () => {
   });
 });
 
+describe('BrokerClient.check', () => {
+  test('asks for a state by the id alone, once, unqueued, and fails when no broker answers', async () => {
+    const endsAt = '2026-12-07T13:30:00.000Z';
+    const { path, lines } = await broker(({ id }) =>
+      JSON.stringify({ v: 1, id, state: 'applied', endsAt }),
+    );
+    const client = new BrokerClient(path);
+    const id = randomUUID();
+    expect(await client.check(id)).toEqual({ state: 'applied', endsAt });
+    expect(lines).toEqual([JSON.stringify({ v: 1, type: 'state', id })]);
+    expect(client.stats()).toEqual({ queued: 0, sent: 0, answered: 0, failed: 0 });
+    const missing = new BrokerClient(join(base, 'missing.sock'));
+    expect(await missing.check(id)).toEqual({
+      error: expect.stringContaining('cannot be reached'),
+    });
+    await client.drain(10);
+    expect(await client.check(id)).toEqual({ error: 'the daemon is stopping' });
+  });
+});
+
 describe('readAnswer', () => {
   test('takes only an answer to the request, in a state the broker names', () => {
     const id = randomUUID();

@@ -1,7 +1,19 @@
 import { createConnection } from 'node:net';
 import { errorMessage } from '../errors.ts';
-import type { AdminAnswer, PendingView, StatusView } from './engine.ts';
-import { type AdminCommand, REQUEST_ID, type RequestAnswer } from './protocol.ts';
+import type {
+  ActiveView,
+  AdminAnswer,
+  PendingView,
+  StatusView,
+  UnaccountedView,
+} from './engine.ts';
+import {
+  ADMIN_COMMANDS,
+  type AdminCommand,
+  NAMING_COMMANDS,
+  REQUEST_ID,
+  type RequestAnswer,
+} from './protocol.ts';
 
 // The administrators' side of the broker: one command a connection to the administration socket,
 // whose answer is printed for a person, or as the broker wrote it with --json.
@@ -62,6 +74,8 @@ const describeRequest = (request: RequestAnswer): string => {
       return `${request.id}: approved, its outcome not known; it counts as in force until ${request.endsAt}`;
     case 'failed':
       return `${request.id}: approved, and the adapter failed to carry it out`;
+    case 'reverted':
+      return `${request.id}: reverted, and its block was read back gone`;
     default:
       return `${request.id}: ${request.state}`;
   }
@@ -72,7 +86,7 @@ const describeStatus = (status: StatusView): string =>
     `stopped: ${status.stopped ? 'yes; resume to take requests again' : 'no'}`,
     ...(status.stopProblem === null
       ? []
-      : [`the stop holds in this run only: ${status.stopProblem}`]),
+      : [`the stop is held by the journal alone: ${status.stopProblem}`]),
     ...(status.clock === null
       ? []
       : [`takes no request: ${status.clock}; restart the broker once the system clock is right`]),
@@ -82,7 +96,9 @@ const describeStatus = (status: StatusView): string =>
           `takes no request: ${status.problem}; read the journal before anything else`,
           'the counts below are of the entries before the break, which may not be what happened',
         ]),
+    ...(status.firewall === null ? [] : [`approves nothing: ${status.firewall}`]),
     `adapter: ${status.adapter}${status.adapter === 'dry-run' ? ' (no response changes the host)' : ''}`,
+    ...(status.readAt === null ? [] : [`firewall read back at ${status.readAt}`]),
     `pending: ${status.pending}`,
     `in force: ${status.active}`,
     `requests in the last hour: ${status.lastHour}`,
@@ -104,14 +120,52 @@ const describePending = (pending: PendingView[]): string =>
         )
         .join('\n\n');
 
+const describeUnaccounted = (block: UnaccountedView): string =>
+  `  ${block.address}${block.id === null ? '' : ` (${block.id})`}, ${block.endsIn === null ? 'with no timeout' : `${block.endsIn} seconds left`}: ${block.why}`;
+
+const describeActive = (active: {
+  responses: ActiveView[];
+  unaccounted: UnaccountedView[];
+  readAt: string | null;
+}): string =>
+  [
+    ...(active.responses.length === 0
+      ? ['no response is in force']
+      : active.responses.map((response) =>
+          [
+            `${response.id}  ${response.action} ${response.address} until ${response.endsAt}`,
+            `  approved by ${response.approvedBy} at ${response.approvedAt}${response.state === 'unknown' ? ', its outcome not known' : ''}`,
+            ...(response.held === false
+              ? ['  not in the firewall when it was last read back']
+              : []),
+          ].join('\n'),
+        )),
+    ...(active.unaccounted.length === 0
+      ? []
+      : [
+          'blocks of the firewall no response in force accounts for:',
+          ...active.unaccounted.map(describeUnaccounted),
+        ]),
+    active.readAt === null
+      ? 'the firewall was not read back'
+      : `the firewall was read back at ${active.readAt}`,
+  ].join('\n');
+
+const describeReconciled = (reconciled: { changes: string[]; firewall: string | null }): string =>
+  [
+    ...(reconciled.changes.length === 0 ? ['nothing changed'] : reconciled.changes),
+    ...(reconciled.firewall === null ? [] : [`approves nothing: ${reconciled.firewall}`]),
+  ].join('\n');
+
 const USAGE = [
   'usage: nullrivet-response serve [--policy <path>] [--state <dir>] [--client-socket <path>] [--admin-socket <path>]',
-  '       nullrivet-response <status|pending|approve <id>|deny <id>|stop|resume> [--socket <path>] [--json]',
+  '       nullrivet-response firewall',
+  '       nullrivet-response <status|pending|active|approve <id>|deny <id>|revert <id>|reconcile|stop|resume> [--socket <path>] [--json]',
 ].join('\n');
 
 // Runs an administrator's command and returns the exit code: 0 when the broker did it, 1 when it
-// refused it, could not be reached, or approved a response it did not carry out, 2 when the
-// command is not one.
+// refused it, could not be reached, approved a response it did not carry out, or read back a
+// firewall that is not as it expects, 2 when the command is not one.
 export const runAdmin = async (
   args: string[],
   defaultSocket: string,
@@ -129,8 +183,8 @@ export const runAdmin = async (
     } else words.push(arg);
   }
   const [command, id, extra] = words;
-  const named = command === 'approve' || command === 'deny';
-  const known = ['status', 'pending', 'approve', 'deny', 'stop', 'resume'].includes(command ?? '');
+  const known = (ADMIN_COMMANDS as readonly string[]).includes(command ?? '');
+  const named = NAMING_COMMANDS.includes(command as AdminCommand);
   if (!known || extra !== undefined || named !== (id !== undefined)) {
     io.err(`${USAGE}\n`);
     return 2;
@@ -159,14 +213,19 @@ export const runAdmin = async (
   }
   // An approval the broker took whose response was not carried out, as one the adapter failed or
   // whose outcome is not known, is not done: a script must not read it as a block in force.
-  const done = answer.ok && (command !== 'approve' || answer.request?.state === 'applied');
+  const done =
+    answer.ok &&
+    (command !== 'approve' || answer.request?.state === 'applied') &&
+    (command !== 'reconcile' || answer.reconciled?.firewall === null);
   if (json) {
     io.out(`${line}\n`);
     return done ? 0 : 1;
   }
   if (!answer.ok) {
     io.err(
-      `refused${answer.refusal === undefined ? '' : ` (${answer.refusal})`}: ${answer.error}\n`,
+      answer.refusal === undefined
+        ? `error: ${answer.error}\n`
+        : `refused (${answer.refusal}): ${answer.error}\n`,
     );
     return 1;
   }
@@ -175,9 +234,13 @@ export const runAdmin = async (
       ? describeRequest(answer.request)
       : answer.pending !== undefined
         ? describePending(answer.pending)
-        : answer.status !== undefined
-          ? describeStatus(answer.status)
-          : 'done';
+        : answer.active !== undefined
+          ? describeActive(answer.active)
+          : answer.reconciled !== undefined
+            ? describeReconciled(answer.reconciled)
+            : answer.status !== undefined
+              ? describeStatus(answer.status)
+              : 'done';
   io.out(`${text}\n`);
   return done ? 0 : 1;
 };

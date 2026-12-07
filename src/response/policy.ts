@@ -12,6 +12,7 @@ import {
   MIN_RESPONSE_SECONDS,
   type ResponseAction,
 } from './actions.ts';
+import type { AdapterName } from './adapters/adapter.ts';
 import { inRange, PRIVATE_RANGES, parseRange } from './address.ts';
 import { ATTESTED_NAME, type Result, SOURCE, TOKEN } from './evidence.ts';
 import { readPublicKey, type TrustedKey } from './signatures.ts';
@@ -62,6 +63,10 @@ export interface ActionPolicy {
 }
 
 export interface BrokerPolicy {
+  // How the responses are carried out: in the host's nftables, or by the dry run, which changes
+  // nothing. Named in the policy, never left to a default, since it decides whether the broker
+  // changes the host.
+  adapter: AdapterName;
   // The host, as the attestations name it: an observation of another host supports nothing here.
   asset: string;
   // Users that may ask for responses, as the daemon's user does.
@@ -330,6 +335,7 @@ export const parsePolicy = (
   try {
     const root = object(value, 'the policy', [
       'v',
+      'adapter',
       'asset',
       'clients',
       'admins',
@@ -337,6 +343,10 @@ export const parsePolicy = (
       'actions',
     ]);
     if (root.v !== 1) fail('v', 'must be 1');
+    if (root.adapter !== 'nftables' && root.adapter !== 'dry-run') {
+      fail('adapter', 'must be "nftables", which blocks, or "dry-run", which changes nothing');
+    }
+    const adapter = root.adapter as AdapterName;
     const asset = matching(
       root.asset ?? fail('asset', 'is required'),
       'asset',
@@ -358,7 +368,7 @@ export const parsePolicy = (
       actions[name as ResponseAction] = actionOf(given[name], `actions.${name}`);
     }
     if (Object.keys(actions).length === 0) fail('actions', 'must allow at least one action');
-    return { ok: true, value: { asset, clients, admins, issuers, keys, actions } };
+    return { ok: true, value: { adapter, asset, clients, admins, issuers, keys, actions } };
   } catch (error) {
     if (error instanceof Invalid) return { ok: false, error: error.message };
     throw error;

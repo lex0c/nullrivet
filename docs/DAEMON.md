@@ -596,12 +596,15 @@ A decision is written as a `response` record:
 | `session`, `rule` | The session that proposed it, and its rule. |
 | `action`, `address`, `seconds` | As proposed. |
 | `finding` | The number of the session's finding the proposal rests on, from 1. |
-| `decision` | `recommended` or `refused`; in the approval mode, `pending`, `taken` or `failed` for a proposal the daemon accepted. |
+| `decision` | `recommended` or `refused`; in the approval mode, `pending`, `taken` or `failed` for a proposal the daemon accepted, and `outcome` for each state the broker gave it later. |
 | `refusal` | Why it was refused, as above. |
-| `broker` | In the approval mode: what the broker answered, `state` and `expiresAt`, or `state` `refused` and its `refusal`, or the `error` that kept the request from it. |
+| `broker` | In the approval mode: what the broker answered, `state` with `expiresAt` while it waits and `endsAt` once approved, or `state` `refused` and its `refusal`, or the `error` that kept the request from it. The states are the broker's: see [Requests](RESPONSE.md#requests). |
 | `evidence` | The observation the decision rests on, the one consumed or, for a refusal, the latest of the address, absent when none: `issuer`, `sensor`, `flow`, `rule`, `source`, `severity`, `observedAt`, and `keyId` when it was signed. |
 | `rationale` | The model's reason, written after reading the events: kept in the record, never sent to a channel. |
 | `at` | When the daemon decided, or, in the approval mode, when the broker answered. |
+
+A record of the approval mode is written again, with the same `id`, for each state the broker gives
+the request later.
 
 ### The approval mode
 
@@ -623,12 +626,22 @@ broker's `clients`, and in the group of the broker's client socket.
 - **Both must allow it.** The daemon refuses what its rule does not allow before it asks, as in the
   recommend mode, and consumes the observation; the broker checks the request again under its own
   policy, whatever the daemon decided.
-- **One record a proposal**, written once the broker answered: `pending` when the broker took the
-  request, which waits for an administrator until `broker.expiresAt`; `taken` when the broker took
-  it but it no longer waited when its answer reached the daemon, as when an answer was lost and an
-  administrator decided before the request was sent again, with the broker's `state`, and no
-  notification; and `failed` when the broker refused it or could not be reached. The daemon follows
-  the request no further: what the administrator decides is in the broker's journal.
+- **A record once the broker answered**: `pending` when the broker took the request, which waits for
+  an administrator until `broker.expiresAt`; `taken` when the broker took it but it no longer waited
+  when its answer reached the daemon, as when an answer was lost and an administrator decided
+  before the request was sent again, with the broker's `state`, and no notification; and `failed`
+  when the broker refused it or could not be reached.
+- **What became of it.** The daemon then follows a request the broker took, while the broker may
+  still change it: every 10 seconds it asks the broker for the request's state by its id alone, a
+  question the broker never takes as a request, and writes an `outcome` record for each state it
+  had not recorded: `approved`, `applied` with `broker.endsAt`, `unknown`, `failed`, `lost`,
+  `ended`, `reverted`, `cleared`, `denied` or `expired`. A broker that no longer knows the request,
+  as one on a new journal, answers `not-known`, which is recorded and ends the follow. `applied`,
+  `unknown`, `failed`, `lost`, `reverted` and `cleared` are notified. A broker that does not
+  answer, or refuses for now, as `busy`, is asked again at the next round. The daemon follows at most 1,024 requests at once,
+  each until two minutes past its time, the age of its evidence while it waits or its end once
+  approved, which a broker of the dry run never writes as ended; and in memory, so that a restart
+  of the daemon ends the follow: the broker's `active` and its journal still hold the requests.
 - **A broker down does not stop the daemon.** The requests wait in a queue of their own, 64 at most
   besides the one being sent, and are sent one at a time; the broker has 10 seconds to answer, and
   a request not answered is sent again once, a second later, with the same id, which the broker
@@ -660,7 +673,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `canary.refused` | A canary renewed nothing, after one in time or one refused for another cause | `source`, `key`, `reason` |
 | `canary.failed` | A canary's check did not take a post, after a post it took | `source`, `key`, `error` |
 | `canary.restored` | A canary's check took a post after a refusal or a failure was told, while its canaries come in time | `source`, `key` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket or an attestation socket `inputs`: for `socket` and `attestations`, the open `connections`, those `refused`, those `evicted` for a new one, and for `attestations` those `unauthorized`, of a user that is not a producer; with `response`, `responses`: the proposals `recommended`, `pending`, `taken` and `failed`, those `refused` by refusal, the observations `consumed` the daemon holds, and with `response.broker` `broker`: the requests `queued`, `sent`, `answered` and `failed`; with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket or an attestation socket `inputs`: for `socket` and `attestations`, the open `connections`, those `refused`, those `evicted` for a new one, and for `attestations` those `unauthorized`, of a user that is not a producer; with `response`, `responses`: the proposals `recommended`, `pending`, `taken` and `failed`, the `outcomes` recorded, the requests the daemon is `following` and those `unfollowed`, past its limit or its time, those `refused` by refusal, the observations `consumed` the daemon holds, and with `response.broker` `broker`: the requests `queued`, `sent`, `answered` and `failed`; with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
 
 A `session` record holds:
 
@@ -713,7 +726,11 @@ recipient and no format.
 | `response.recommended` | A `response` record that recommends: a person is to decide on it | `high` |
 | `response.refused` | A `response` record that refuses: the task proposed what the attestations or the rule do not support, which its input may have led it to | `medium` |
 | `response.pending` | A `response` record the broker took: an administrator of the broker is to decide on it before it expires | `high` |
-| `response.failed` | A `response` record the broker refused, or that did not reach it | `medium` |
+| `response.failed` | A `response` record the broker refused, or that did not reach it, or an `outcome` the broker failed to carry out | `medium` |
+| `response.applied` | An `outcome` record: the broker carried the response out, and read the firewall back holding it | `medium` |
+| `response.unknown` | An `outcome` record: the broker cannot tell yet whether it carried the response out | `high` |
+| `response.lost` | An `outcome` record: the response's block left the firewall before its end, as by a reload, and is not added again | `high` |
+| `response.reverted` | An `outcome` record: an administrator reverted the response, or the broker's emergency stop ended it | `medium` |
 
 A failed notification is told in the records only, as `notification.failed`, and never routed: a
 failing channel does not notify of itself. The daemon cannot notify of its own death; a unit's
@@ -743,7 +760,8 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
   keys has nothing that tells a repeat, and a finding worded otherwise is sent again, which costs
   less than a finding held back. A notification of the daemon repeats one of the same type and
   rule; each corrupted evidence log is told. A response's repeats one of the same type, rule,
-  action and address, whichever session proposed it.
+  action and address, whichever session proposed it; what became of a request the broker took
+  repeats only one of the same type of that request.
 - **Limit.** A channel sends `perMinute` notifications a minute, 1 to 600, 10 by default. A fifth
   of them, rounded down, is kept for `critical` notifications: the others take the rest, so that a
   flood of less severe ones leaves a critical one its title, and the limit holds for all. What a
@@ -782,7 +800,7 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
 preset and source, the session's id and the reason its task ended, the hash the task declared its
 evidence log ends with and what the daemon's verifier found of the log, and where the full record
 is, and for a response its action and address, the address's dots written `[.]`, with the duration
-and the issuer and time of its observation when it is recommended, until when it may be approved when it is pending, or the refusal or the failure when it is neither. The one text of the model is a
+and the issuer and time of its observation when it is recommended, until when it may be approved when it is pending, until when it holds when it is applied, or the refusal or the failure when it is neither. The one text of the model is a
 finding's title, made plain: the daemon's secrets taken out, control and format characters removed, links disabled (`hxxps://`, and every dot between letters
 or digits written `[.]`, since chats make links of host names without a scheme too), mentions
 broken (`@` and `<` replaced by look-alikes), at most 200 characters. The summary, the evidence and

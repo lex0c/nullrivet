@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DryRunAdapter } from '../../src/response/adapters/dry-run.ts';
 import { MAX_WAITING, type ResponseAdapter, ResponseEngine } from '../../src/response/engine.ts';
 import type { HostView } from '../../src/response/host.ts';
-import { Journal } from '../../src/response/journal.ts';
+import { Journal, writeStop } from '../../src/response/journal.ts';
 import type { BrokerPolicy } from '../../src/response/policy.ts';
 import {
   ADMIN,
@@ -14,6 +14,7 @@ import {
   claims,
   evidence,
   failWrites,
+  MemoryFirewall,
   policyOf,
   producer,
   request,
@@ -30,22 +31,34 @@ afterEach(async () => {
   directory = '';
 });
 
-// An adapter that holds the queue until `release`: `called` resolves once the broker calls it.
+// A firewall whose next block holds the queue until `release`: `called` resolves once the broker
+// calls it.
 const heldAdapter = () => {
   const held = { release: () => {} };
   let called: () => void = () => {};
   const blocking = new Promise<void>((resolve) => {
     called = resolve;
   });
-  const adapter: ResponseAdapter = {
-    name: 'held',
-    block: () =>
+  const adapter = (now: () => number) => {
+    const firewall = new MemoryFirewall(now);
+    firewall.hold = () =>
       new Promise<void>((resolve) => {
-        held.release = resolve;
+        held.release = () => {
+          firewall.hold = null;
+          resolve();
+        };
         called();
-      }),
+      });
+    return firewall;
   };
   return { adapter, called: blocking, release: () => held.release() };
+};
+
+// A firewall whose blocks never answer.
+const silentAdapter = (now: () => number): ResponseAdapter => {
+  const firewall = new MemoryFirewall(now);
+  firewall.hold = () => new Promise(() => {});
+  return firewall;
 };
 
 const entriesOf = (path: string): Record<string, unknown>[] =>
@@ -59,7 +72,8 @@ const entriesOf = (path: string): Record<string, unknown>[] =>
 const setUp = (
   options: {
     policy?: BrokerPolicy;
-    adapter?: ResponseAdapter;
+    // An adapter, or one made with the broker's monotonic clock, as a firewall's timers run.
+    adapter?: ResponseAdapter | ((now: () => number) => ResponseAdapter);
     host?: HostView;
     stop?: string;
   } = {},
@@ -68,22 +82,27 @@ const setUp = (
   const journalPath = join(directory, 'journal.jsonl');
   const stopPath = join(directory, options.stop ?? 'stopped');
   const log: string[] = [];
+  const halted: string[] = [];
   const clock = { now: T0 + 60_000, step: 0 };
-  const adapter = options.adapter ?? new DryRunAdapter((line) => log.push(line));
+  const adapter =
+    typeof options.adapter === 'function'
+      ? options.adapter(() => clock.now)
+      : (options.adapter ?? new DryRunAdapter((line) => log.push(line)));
   const host: { view: HostView } = {
     view: options.host ?? { addresses: ['10.0.0.5'], gateways: ['10.0.0.1'] },
   };
-  const open = (policy = options.policy ?? policyOf()) => {
+  const open = (policy = options.policy ?? policyOf(), given = adapter) => {
     opened = new ResponseEngine({
       policy,
       opened: Journal.open(journalPath),
       stopPath,
-      adapter,
+      adapter: given,
       host: () => host.view,
       now: () => clock.now + clock.step,
       monotonic: () => clock.now,
       log: (line) => log.push(line),
       adapterTimeoutMs: 200,
+      halt: (why) => halted.push(why),
     });
     return opened;
   };
@@ -92,12 +111,14 @@ const setUp = (
     get engine() {
       return state.engine;
     },
-    async restart(policy?: BrokerPolicy) {
+    // With another adapter, when one is given, as a broker whose policy names another does.
+    async restart(policy?: BrokerPolicy, other?: ResponseAdapter) {
       await state.engine.close();
-      state.engine = open(policy);
+      state.engine = open(policy, other);
     },
     clock,
     log,
+    halted,
     host,
     adapter,
     journalPath,
@@ -115,7 +136,9 @@ describe.if(process.platform === 'linux')('a request', () => {
       // Until its evidence is older than the policy takes.
       expiresAt: new Date(T0 + 900_000).toISOString(),
     });
-    const [line] = readFileSync(b.journalPath, 'utf8').trimEnd().split('\n');
+    const [first, line] = readFileSync(b.journalPath, 'utf8').trimEnd().split('\n');
+    // A journal names the adapter it was written with first.
+    expect(JSON.parse(first as string)).toMatchObject({ type: 'opened', adapter: 'dry-run' });
     const entry = JSON.parse(line as string);
     expect(entry).toMatchObject({ type: 'requested', id: asked.id, client: CLIENT });
     expect(entry.request.evidence).toEqual(asked.evidence);
@@ -145,7 +168,7 @@ describe.if(process.platform === 'linux')('a request', () => {
         refusal,
       });
     }
-    expect(readFileSync(b.journalPath, 'utf8')).toBe('');
+    expect(entriesOf(b.journalPath).map((entry) => entry.type)).toEqual(['opened']);
   });
 
   test('is refused when the signed claims do not support it', async () => {
@@ -227,7 +250,7 @@ describe.if(process.platform === 'linux')('a request', () => {
     expect(await b.engine.request({ uid: 1003, user: 'other' }, asked)).toMatchObject({
       refusal: 'id-reused',
     });
-    expect(readFileSync(b.journalPath, 'utf8').trimEnd().split('\n')).toHaveLength(1);
+    expect(readFileSync(b.journalPath, 'utf8').trimEnd().split('\n')).toHaveLength(2);
   });
 
   test('under the id of a request forgotten long since is refused, and the journal still reads', async () => {
@@ -356,10 +379,10 @@ describe.if(process.platform === 'linux')('an approval', () => {
       .trimEnd()
       .split('\n')
       .map((line) => JSON.parse(line).type);
-    expect(types).toEqual(['requested', 'approved', 'applied']);
+    expect(types).toEqual(['opened', 'requested', 'approved', 'applied']);
     // Nothing was changed: the dry run logs what it would have done.
     expect(b.log).toContain(
-      `dry run: 203.0.113.77 would be blocked until ${new Date(T0 + 60_000 + 900_000).toISOString()}, for the request ${asked.id}`,
+      `dry run: 203.0.113.77 would be blocked for 900 seconds, for the request ${asked.id}`,
     );
     expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
       ok: false,
@@ -425,8 +448,7 @@ describe.if(process.platform === 'linux')('an approval', () => {
   });
 
   test('whose outcome is not known in time leaves the response in force until it would end', async () => {
-    const silent: ResponseAdapter = { name: 'silent', block: () => new Promise(() => {}) };
-    const b = setUp({ adapter: silent });
+    const b = setUp({ adapter: silentAdapter });
     const asked = request();
     await b.engine.request(CLIENT, asked);
     expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
@@ -443,20 +465,20 @@ describe.if(process.platform === 'linux')('an approval', () => {
     await b.engine.approve(ADMIN, asked.id as string);
     await b.engine.close();
     const lines = readFileSync(b.journalPath, 'utf8').trimEnd().split('\n');
-    writeFileSync(b.journalPath, `${lines.slice(0, 2).join('\n')}\n`);
+    writeFileSync(b.journalPath, `${lines.slice(0, 3).join('\n')}\n`);
     await b.restart();
     expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'unknown' });
     expect(await b.engine.status()).toMatchObject({ status: { active: 1 } });
   });
 
   test('that the adapter fails is recorded as failed', async () => {
-    const failing: ResponseAdapter = {
-      name: 'failing',
-      block: async () => {
-        throw new Error('no such set');
+    const b = setUp({
+      adapter: (now) => {
+        const firewall = new MemoryFirewall(now);
+        firewall.blockFailure = 'no such set';
+        return firewall;
       },
-    };
-    const b = setUp({ adapter: failing });
+    });
     const asked = request();
     await b.engine.request(CLIENT, asked);
     expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
@@ -539,6 +561,7 @@ describe.if(process.platform === 'linux')('the emergency stop', () => {
     expect(await stopped).toMatchObject({ ok: true, status: { stopped: true } });
     expect(await b.engine.request(CLIENT, request())).toMatchObject({ refusal: 'stopped' });
     expect(entriesOf(b.journalPath).map((entry) => entry.type)).toEqual([
+      'opened',
       'requested',
       'approved',
       'applied',
@@ -584,37 +607,80 @@ describe.if(process.platform === 'linux')('the emergency stop', () => {
     const underWay = b.engine.approve(ADMIN, asked.id as string);
     await held.called;
     const stops = Array.from({ length: MAX_WAITING.admin + 4 }, () => b.engine.stop(ADMIN));
-    expect((await b.engine.pending()).ok).toBe(true);
+    // The administrators' room is left whole.
+    const listed = b.engine.pending();
     held.release();
     await underWay;
+    expect((await listed).ok).toBe(true);
     expect((await Promise.all(stops)).every((answer) => answer.ok)).toBe(true);
     expect(entriesOf(b.journalPath).filter((entry) => entry.type === 'stopped')).toHaveLength(1);
   });
 
-  test('holds in this run when its file cannot be written, and says a restart would end it', async () => {
+  test('is held by the journal when its file cannot be written, across restarts', async () => {
     const b = setUp({ stop: join('missing', 'stopped') });
     expect(await b.engine.stop(ADMIN)).toMatchObject({
-      ok: false,
-      error: expect.stringContaining('stopped in this run only'),
+      ok: true,
+      status: { stopped: true, stopProblem: expect.stringContaining('could not be written') },
     });
     expect(await b.engine.request(CLIENT, request())).toMatchObject({ refusal: 'stopped' });
-    expect(await b.engine.status()).toMatchObject({
-      status: {
-        stopped: true,
-        stopProblem: expect.stringContaining('a restart would end it'),
-      },
-    });
     await b.restart();
-    expect(await b.engine.status()).toMatchObject({
-      status: { stopped: false, stopProblem: null },
+    expect(await b.engine.status()).toMatchObject({ status: { stopped: true } });
+    expect(await b.engine.request(CLIENT, request())).toMatchObject({ refusal: 'stopped' });
+    expect(await b.engine.resume(ADMIN)).toMatchObject({ ok: true, status: { stopped: false } });
+    await b.restart();
+    expect(await b.engine.status()).toMatchObject({ status: { stopped: false } });
+  });
+
+  test('that neither its file nor the journal can hold ends the broker, once the blocks are removed', async () => {
+    const b = setUp({
+      stop: join('missing', 'stopped'),
+      adapter: (now) => new MemoryFirewall(now),
     });
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    failWrites(b.journalPath);
+    expect(await b.engine.stop(ADMIN)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('neither the stop file nor the journal could hold the stop'),
+    });
+    expect((b.adapter as MemoryFirewall).blocks).toEqual([]);
+    expect(b.halted).toHaveLength(1);
+  });
+
+  test('that neither its file nor the journal can hold, with blocks it cannot remove, ends the broker once they are', async () => {
+    const b = setUp({
+      stop: join('missing', 'stopped'),
+      adapter: (now) => new MemoryFirewall(now),
+    });
+    const firewall = b.adapter as MemoryFirewall;
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    failWrites(b.journalPath);
+    firewall.failure = 'nft: Operation not permitted';
+    expect(await b.engine.stop(ADMIN)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(
+        'the blocks could not be read back removed: nft: Operation not permitted; the broker removes them at its next reading of the firewall, then exits',
+      ),
+    });
+    expect(b.halted).toEqual([]);
+    await b.engine.tick();
+    expect(b.halted).toEqual([]);
+    expect(firewall.blocks).toHaveLength(1);
+    firewall.failure = null;
+    await b.engine.tick();
+    expect(firewall.blocks).toEqual([]);
+    expect(b.halted).toHaveLength(1);
+    await b.engine.tick();
+    expect(b.halted).toHaveLength(1);
   });
 });
 
 describe.if(process.platform === 'linux')('the waiting operations', () => {
   test('of clients are bounded, and leave the administrators theirs', async () => {
-    const silent: ResponseAdapter = { name: 'silent', block: () => new Promise(() => {}) };
-    const b = setUp({ adapter: silent });
+    const b = setUp({ adapter: silentAdapter });
     const asked = request();
     await b.engine.request(CLIENT, asked);
     // An approval holds the queue until its adapter times out.
@@ -662,7 +728,11 @@ describe.if(process.platform === 'linux')('the clock', () => {
     expect(await b.engine.status()).toMatchObject({
       status: { pending: 0, clock: expect.stringContaining('behind') },
     });
-    expect(entriesOf(b.journalPath).map((entry) => entry.type)).toEqual(['requested', 'expired']);
+    expect(entriesOf(b.journalPath).map((entry) => entry.type)).toEqual([
+      'opened',
+      'requested',
+      'expired',
+    ]);
   });
 
   test("starts at the latest time the journal holds, which its last entry's may not be", async () => {
@@ -728,7 +798,7 @@ describe.if(process.platform === 'linux')('a broken journal', () => {
     expect((await b.engine.deny(ADMIN, second.id as string)).ok).toBe(false);
     expect((await b.engine.stop(ADMIN)).ok).toBe(true);
     expect(await b.engine.status()).toMatchObject({
-      status: { stopped: true, problem: expect.stringContaining('line 2') },
+      status: { stopped: true, problem: expect.stringContaining('line 3') },
     });
   });
 
@@ -741,13 +811,13 @@ describe.if(process.platform === 'linux')('a broken journal', () => {
       refusal: 'journal',
     });
     expect(b.log.join('\n')).toContain(
-      `the broker takes no request: the write of entry 2 failed: ENOSPC`,
+      `the broker takes no request: the write of entry 3 failed: ENOSPC`,
     );
     await b.restart();
     expect(await b.engine.status()).toMatchObject({
       status: {
         problem: expect.stringMatching(
-          /^the write of entry 2 failed at .+: ENOSPC.*; .+journal\.jsonl\.failed holds the broker until it is removed$/,
+          /^the write of entry 3 failed at .+: ENOSPC.*; .+journal\.jsonl\.failed holds the broker until it is removed$/,
         ),
       },
     });
@@ -761,6 +831,18 @@ describe.if(process.platform === 'linux')('a broken journal', () => {
     expect(existsSync(`${b.journalPath}.failed`)).toBe(false);
   });
 
+  test('keeps the entries before its break, the stop the journal alone holds among them', async () => {
+    const b = setUp({ stop: join('missing', 'stopped') });
+    await b.engine.request(CLIENT, request());
+    await b.engine.stop(ADMIN);
+    await b.engine.close();
+    writeFileSync(b.journalPath, `${readFileSync(b.journalPath, 'utf8')}{"seq":4}\n`);
+    await b.restart();
+    expect(await b.engine.status()).toMatchObject({
+      status: { stopped: true, pending: 1, problem: expect.stringContaining('line 4') },
+    });
+  });
+
   test('that tells an approval of a request it never took is broken as well', async () => {
     const b = setUp();
     await b.engine.close();
@@ -771,5 +853,688 @@ describe.if(process.platform === 'linux')('a broken journal', () => {
     expect(await b.engine.status()).toMatchObject({
       status: { problem: expect.stringContaining('not pending') },
     });
+  });
+});
+
+// A broker whose adapter is a firewall in memory, which it reads back as it reads the kernel's sets.
+const withFirewall = () => {
+  const b = setUp({ adapter: (now) => new MemoryFirewall(now) });
+  return { b, firewall: b.adapter as MemoryFirewall };
+};
+
+const typesOf = (path: string): unknown[] => entriesOf(path).map((entry) => entry.type);
+
+// Cuts the journal after its entry of `type`, as a crash right after that entry was written leaves
+// it.
+const cutAfter = (path: string, type: string): void => {
+  const lines = readFileSync(path, 'utf8').trimEnd().split('\n');
+  const at = lines.findIndex((line) => JSON.parse(line).type === type);
+  writeFileSync(path, `${lines.slice(0, at + 1).join('\n')}\n`);
+};
+
+describe.if(process.platform === 'linux')('the firewall', () => {
+  test('holds a response approved once read back, until the kernel ends its block at its end', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    const endsAt = b.clock.now + 900_000;
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      ok: true,
+      request: { state: 'applied', endsAt: new Date(endsAt).toISOString() },
+    });
+    expect(firewall.blocks).toEqual([{ address: '203.0.113.77', id: asked.id as string, endsAt }]);
+    b.clock.now = endsAt + 1_000;
+    await b.engine.tick();
+    expect(firewall.blocks).toEqual([]);
+    expect(typesOf(b.journalPath).at(-1)).toBe('ended');
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'ended' });
+    expect(await b.engine.status()).toMatchObject({ status: { active: 0, firewall: null } });
+  });
+
+  test('that lost a block before its end, as a reload does, records it lost and never adds it again', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    // The host's firewall was reloaded: the table, and its blocks, are gone.
+    firewall.blocks = [];
+    firewall.problem = 'the table inet nullrivet_response does not exist';
+    await b.engine.tick();
+    expect(typesOf(b.journalPath).at(-1)).toBe('lost');
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'lost' });
+    const other = request(
+      { address: '203.0.113.80' },
+      evidence({ address: '203.0.113.80', flow: '2' }),
+    );
+    await b.engine.request(CLIENT, other);
+    expect(await b.engine.approve(ADMIN, other.id as string)).toMatchObject({
+      refusal: 'firewall',
+      error: expect.stringContaining('does not exist'),
+    });
+    // Root makes the table again: nothing is added back.
+    firewall.problem = null;
+    await b.engine.tick();
+    expect(firewall.blocks).toEqual([]);
+    expect(await b.engine.approve(ADMIN, other.id as string)).toMatchObject({
+      request: { state: 'applied' },
+    });
+    expect(firewall.blocks.map((block) => block.address)).toEqual(['203.0.113.80']);
+  });
+
+  test('with a block no response accounts for approves nothing until it is gone', async () => {
+    const { b, firewall } = withFirewall();
+    firewall.blocks.push({ address: '203.0.113.9', id: null, endsAt: b.clock.now + 60_000 });
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      refusal: 'firewall',
+      error: expect.stringContaining('203.0.113.9 (it names no request)'),
+    });
+    expect(await b.engine.active()).toMatchObject({
+      active: {
+        responses: [],
+        unaccounted: [{ address: '203.0.113.9', id: null, endsIn: 60, why: 'it names no request' }],
+      },
+    });
+    // Not the broker's to remove: a person does.
+    expect(firewall.blocks).toHaveLength(1);
+    firewall.blocks = [];
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      request: { state: 'applied' },
+    });
+  });
+
+  test('whose block ends later than its response approves nothing', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    // Renewed by hand past the response's end.
+    (firewall.blocks[0] as { endsAt: number }).endsAt += 3_600_000;
+    expect(await b.engine.reconcileNow()).toMatchObject({
+      reconciled: {
+        changes: [],
+        firewall: expect.stringContaining('it ends later than its response'),
+      },
+    });
+  });
+
+  test('whose table is not as root makes it approves nothing', async () => {
+    const { b, firewall } = withFirewall();
+    firewall.problem =
+      'the table inet nullrivet_response is not as root makes it: it has no set block6';
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      refusal: 'firewall',
+      error: expect.stringContaining('it has no set block6'),
+    });
+    expect(firewall.blocks).toEqual([]);
+    expect(await b.engine.status()).toMatchObject({
+      status: { firewall: expect.stringContaining('it has no set block6') },
+    });
+  });
+
+  test('that cannot be read approves nothing', async () => {
+    const { b, firewall } = withFirewall();
+    firewall.failure = 'nft: Operation not permitted';
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      refusal: 'firewall',
+      error: 'the firewall cannot be read back: nft: Operation not permitted',
+    });
+  });
+
+  test('refuses an approval when the system clock moved while the firewall was read', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    firewall.readHold = async () => {
+      firewall.readHold = null;
+      b.clock.step = 120_000;
+    };
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      refusal: 'clock',
+      error: "the system clock is 120 seconds ahead of the broker's",
+    });
+    expect(firewall.blocks).toEqual([]);
+    expect(typesOf(b.journalPath)).toEqual(['opened', 'requested']);
+  });
+
+  test('with a block of an ended response it cannot remove approves nothing, and lists it', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    firewall.unblockFailure = 'nft: Device or resource busy';
+    expect((await b.engine.revert(ADMIN, asked.id as string)).ok).toBe(false);
+    const why = 'its response ended, and it could not be removed: nft: Device or resource busy';
+    expect(await b.engine.reconcileNow()).toMatchObject({
+      reconciled: { firewall: expect.stringContaining(why) },
+    });
+    expect(await b.engine.active()).toMatchObject({
+      active: { responses: [], unaccounted: [{ address: '203.0.113.77', id: asked.id, why }] },
+    });
+    firewall.unblockFailure = null;
+    await b.engine.tick();
+    expect(firewall.blocks).toEqual([]);
+    expect(await b.engine.status()).toMatchObject({ status: { firewall: null } });
+  });
+
+  test('that cannot be read lists no block of an earlier reading', async () => {
+    const { b, firewall } = withFirewall();
+    firewall.blocks.push({ address: '203.0.113.9', id: null, endsAt: null });
+    expect(await b.engine.active()).toMatchObject({
+      active: { unaccounted: [{ address: '203.0.113.9' }] },
+    });
+    firewall.blocks = [];
+    firewall.failure = 'nft: Operation not permitted';
+    expect(await b.engine.active()).toMatchObject({ active: { unaccounted: [], readAt: null } });
+  });
+
+  test('of a broken journal keeps in place a block past its response, and lists it', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    // The kernel's timeout outlives the response by an hour.
+    (firewall.blocks[0] as { endsAt: number }).endsAt += 3_600_000;
+    await b.engine.close();
+    writeFileSync(b.journalPath, `${readFileSync(b.journalPath, 'utf8')}{"seq":5}\n`);
+    await b.restart();
+    b.clock.now += 960_000;
+    await b.engine.tick();
+    expect(firewall.blocks).toHaveLength(1);
+    expect(await b.engine.active()).toMatchObject({
+      active: { unaccounted: [{ address: '203.0.113.77', why: 'it outlives its response' }] },
+    });
+    // Nothing written after the break.
+    expect(typesOf(b.journalPath)).toEqual([
+      'opened',
+      'requested',
+      'approved',
+      'applied',
+      undefined,
+    ]);
+  });
+
+  test('lists the responses in force, with whether it holds their blocks', async () => {
+    const { b } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    expect(await b.engine.active()).toMatchObject({
+      ok: true,
+      active: {
+        responses: [
+          {
+            id: asked.id,
+            action: 'firewall.block_ip',
+            address: '203.0.113.77',
+            seconds: 900,
+            state: 'applied',
+            approvedBy: 'root',
+            endsAt: new Date(b.clock.now + 900_000).toISOString(),
+            held: true,
+          },
+        ],
+        unaccounted: [],
+        readAt: new Date(b.clock.now).toISOString(),
+      },
+    });
+  });
+});
+
+describe.if(process.platform === 'linux')('a revert', () => {
+  test('ends a response in force and removes its block, which the cooldown keeps from coming back', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    expect(await b.engine.revert(ADMIN, asked.id as string)).toMatchObject({
+      ok: true,
+      request: { state: 'reverted' },
+    });
+    expect(firewall.blocks).toEqual([]);
+    expect(entriesOf(b.journalPath).at(-1)).toMatchObject({ type: 'reverted', by: ADMIN });
+    expect(await b.engine.revert(ADMIN, asked.id as string)).toMatchObject({
+      refusal: 'not-active',
+    });
+    const again = request({}, evidence({ flow: '2' }));
+    expect(await b.engine.request(CLIENT, again)).toMatchObject({ refusal: 'cooldown' });
+    await b.restart();
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'reverted' });
+  });
+
+  test('whose block cannot be removed is held in the journal, and the block removed at the next reading', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    firewall.failure = 'nft: Resource temporarily unavailable';
+    expect(await b.engine.revert(ADMIN, asked.id as string)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('reverted, and its block could not be read back gone'),
+    });
+    expect(typesOf(b.journalPath).at(-1)).toBe('reverted');
+    expect(firewall.blocks).toHaveLength(1);
+    firewall.failure = null;
+    await b.engine.tick();
+    expect(firewall.blocks).toEqual([]);
+    expect(b.log).toContain(
+      `removed the blocks of responses the journal ended: ${asked.id as string}`,
+    );
+  });
+
+  test('of a request not in force is refused', async () => {
+    const { b } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    expect(await b.engine.revert(ADMIN, asked.id as string)).toMatchObject({
+      refusal: 'not-active',
+      error: `the request ${asked.id as string} is pending, not a response in force`,
+    });
+    expect(await b.engine.revert(ADMIN, randomUUID())).toMatchObject({ refusal: 'not-active' });
+  });
+});
+
+describe.if(process.platform === 'linux')('a crash', () => {
+  test('between the approval written and the block added leaves the response failed, never added after', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    await b.engine.close();
+    cutAfter(b.journalPath, 'approved');
+    firewall.blocks = [];
+    await b.restart();
+    await b.engine.start();
+    expect(entriesOf(b.journalPath).at(-1)).toMatchObject({
+      type: 'failed',
+      error: 'the firewall did not hold it once the adapter ended',
+    });
+    expect(firewall.blocks).toEqual([]);
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'failed' });
+  });
+
+  test('between the block added and its outcome written finds the response applied', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    await b.engine.close();
+    cutAfter(b.journalPath, 'approved');
+    await b.restart();
+    await b.engine.start();
+    expect(typesOf(b.journalPath).at(-1)).toBe('applied');
+    expect(firewall.blocks).toHaveLength(1);
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'applied' });
+  });
+
+  test('of a broker down past the end of its response finds the block ended by the kernel', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    await b.engine.close();
+    b.clock.now += 3_600_000;
+    await b.restart();
+    await b.engine.start();
+    expect(firewall.blocks).toEqual([]);
+    expect(typesOf(b.journalPath).at(-1)).toBe('ended');
+  });
+});
+
+describe.if(process.platform === 'linux')('an outcome not known in time', () => {
+  test('is applied once the late block is read back', async () => {
+    const { b, firewall } = withFirewall();
+    firewall.hold = () => new Promise((resolve) => setTimeout(resolve, 400));
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      request: { state: 'unknown' },
+    });
+    // The adapter's call has not ended: the firewall is not read as settled.
+    expect(await b.engine.status()).toMatchObject({
+      status: { active: 1, firewall: expect.stringContaining('may still change the firewall') },
+    });
+    const other = request(
+      { address: '203.0.113.80' },
+      evidence({ address: '203.0.113.80', flow: '2' }),
+    );
+    await b.engine.request(CLIENT, other);
+    expect(await b.engine.approve(ADMIN, other.id as string)).toMatchObject({
+      refusal: 'firewall',
+    });
+    await Bun.sleep(400);
+    await b.engine.tick();
+    expect(typesOf(b.journalPath).at(-1)).toBe('applied');
+    expect(await b.engine.status()).toMatchObject({ status: { firewall: null } });
+  });
+
+  test('is failed when the call ended without the block', async () => {
+    const { b, firewall } = withFirewall();
+    firewall.hold = () => new Promise((resolve) => setTimeout(resolve, 400));
+    firewall.blockFailure = 'Interrupted system call';
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      request: { state: 'unknown' },
+    });
+    await Bun.sleep(400);
+    await b.engine.tick();
+    expect(typesOf(b.journalPath).at(-1)).toBe('failed');
+    expect(firewall.blocks).toEqual([]);
+  });
+});
+
+describe.if(process.platform === 'linux')('the emergency stop of the firewall', () => {
+  test('asked during an approval removes its block once it is added, and reads the firewall back empty', async () => {
+    const held = heldAdapter();
+    const b = setUp({ adapter: held.adapter });
+    const firewall = b.adapter as MemoryFirewall;
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    const underWay = b.engine.approve(ADMIN, asked.id as string);
+    await held.called;
+    const stopped = b.engine.stop(ADMIN);
+    held.release();
+    expect(await underWay).toMatchObject({ request: { state: 'applied' } });
+    expect(await stopped).toMatchObject({ ok: true, status: { stopped: true, active: 0 } });
+    expect(firewall.blocks).toEqual([]);
+    expect(b.log).toContain(
+      'removed every block for the stop, and read the firewall back holding none',
+    );
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'cleared' });
+    await b.restart();
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'cleared' });
+    // A resume adds nothing back.
+    await b.engine.resume(ADMIN);
+    await b.engine.tick();
+    expect(firewall.blocks).toEqual([]);
+  });
+
+  test('says when a late call may still add a block, and removes it at the next reading', async () => {
+    const { b, firewall } = withFirewall();
+    firewall.hold = () => new Promise((resolve) => setTimeout(resolve, 400));
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    expect(await b.engine.stop(ADMIN)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('may still add one after they were removed'),
+    });
+    await Bun.sleep(400);
+    expect(firewall.blocks).toHaveLength(1);
+    await b.engine.tick();
+    expect(firewall.blocks).toEqual([]);
+    expect(b.log).toContain('removed 1 blocks under the stop');
+  });
+
+  test('removes the blocks at once while a late call may still add one', async () => {
+    const { b, firewall } = withFirewall();
+    const first = request();
+    await b.engine.request(CLIENT, first);
+    await b.engine.approve(ADMIN, first.id as string);
+    firewall.hold = () => new Promise((resolve) => setTimeout(resolve, 400));
+    const second = request(
+      { address: '203.0.113.80' },
+      evidence({ address: '203.0.113.80', flow: '2' }),
+    );
+    await b.engine.request(CLIENT, second);
+    expect(await b.engine.approve(ADMIN, second.id as string)).toMatchObject({
+      request: { state: 'unknown' },
+    });
+    expect(await b.engine.stop(ADMIN)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(
+        'a process of the adapter that did not end in time may still add one after they were removed',
+      ),
+    });
+    expect(firewall.blocks).toEqual([]);
+    await Bun.sleep(400);
+  });
+
+  test('held by its file alone, as after a crash before its entry, is written to the journal, which clears the responses', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    await b.engine.close();
+    const askedAt = b.clock.now;
+    writeStop(join(directory, 'stopped'), ADMIN, askedAt);
+    b.clock.now += 5_000;
+    await b.restart();
+    await b.engine.start();
+    expect(firewall.blocks).toEqual([]);
+    expect(typesOf(b.journalPath)).toEqual([
+      'opened',
+      'requested',
+      'approved',
+      'applied',
+      'stopped',
+    ]);
+    expect(entriesOf(b.journalPath).at(-1)).toMatchObject({
+      by: ADMIN,
+      askedAt: new Date(askedAt).toISOString(),
+    });
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'cleared' });
+    // Resumed and started again, the response is not taken as lost.
+    await b.engine.resume(ADMIN);
+    await b.restart();
+    await b.engine.start();
+    expect(typesOf(b.journalPath)).not.toContain('lost');
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'cleared' });
+  });
+
+  test('held by a file that names no one is written without who asked it', async () => {
+    const { b } = withFirewall();
+    writeFileSync(join(directory, 'stopped'), '');
+    await b.engine.start();
+    const entry = entriesOf(b.journalPath).at(-1);
+    expect(entry).toMatchObject({ type: 'stopped', askedAt: new Date(b.clock.now).toISOString() });
+    expect(entry).not.toHaveProperty('by');
+    expect(b.log).toContain('wrote the stop its file holds to the journal, the file naming no one');
+    await b.restart();
+    expect(await b.engine.status()).toMatchObject({ status: { stopped: true, problem: null } });
+    expect((await b.engine.resume(ADMIN)).ok).toBe(true);
+  });
+
+  test('asked while the firewall is read clears the responses in force, and loses none', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    let release: () => void = () => {};
+    let reading: () => void = () => {};
+    const read = new Promise<void>((resolve) => {
+      reading = resolve;
+    });
+    firewall.readHold = () =>
+      new Promise<void>((resolve) => {
+        firewall.readHold = null;
+        release = resolve;
+        reading();
+      });
+    const ticked = b.engine.tick();
+    await read;
+    const stopped = b.engine.stop(ADMIN);
+    release();
+    await ticked;
+    expect(await stopped).toMatchObject({ ok: true });
+    expect(firewall.blocks).toEqual([]);
+    expect(typesOf(b.journalPath)).toEqual([
+      'opened',
+      'requested',
+      'approved',
+      'applied',
+      'stopped',
+    ]);
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'cleared' });
+  });
+
+  test('removes every block, those no response accounts for as well', async () => {
+    const { b, firewall } = withFirewall();
+    firewall.blocks.push({ address: '203.0.113.9', id: null, endsAt: null });
+    expect(await b.engine.stop(ADMIN)).toMatchObject({ ok: true });
+    expect(firewall.blocks).toEqual([]);
+  });
+
+  test('that cannot read the firewall back says so', async () => {
+    const { b, firewall } = withFirewall();
+    firewall.failure = 'nft: Operation not permitted';
+    expect(await b.engine.stop(ADMIN)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('stopped, and the blocks could not be read back removed'),
+    });
+    expect(await b.engine.status()).toMatchObject({ status: { stopped: true } });
+  });
+});
+
+describe.if(process.platform === 'linux')('a block in force', () => {
+  test('is not ended by the system clock set forward or back', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    for (const step of [7_200_000, -7_200_000]) {
+      b.clock.step = step;
+      b.clock.now += 60_000;
+      await b.engine.tick();
+      expect(firewall.blocks).toHaveLength(1);
+      expect(await b.engine.status()).toMatchObject({
+        status: { active: 1, clock: expect.stringContaining('the system clock is 7200 seconds') },
+      });
+    }
+    expect(typesOf(b.journalPath).at(-1)).toBe('applied');
+  });
+
+  test('under a broken journal is read, and neither removed nor written', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    await b.engine.close();
+    writeFileSync(
+      b.journalPath,
+      readFileSync(b.journalPath, 'utf8').replace('"seconds":900', '"seconds":60'),
+    );
+    const before = readFileSync(b.journalPath, 'utf8');
+    await b.restart();
+    await b.engine.start();
+    expect(firewall.blocks).toHaveLength(1);
+    expect(readFileSync(b.journalPath, 'utf8')).toBe(before);
+    expect(await b.engine.status()).toMatchObject({
+      status: {
+        problem: expect.stringContaining('line 3'),
+        firewall: expect.stringContaining('it names no response of the journal at this address'),
+      },
+    });
+    // The stop still removes it.
+    expect(await b.engine.stop(ADMIN)).toMatchObject({ ok: true });
+    expect(firewall.blocks).toEqual([]);
+  });
+});
+
+describe.if(process.platform === 'linux')('a journal of another adapter', () => {
+  test('of the dry run is not taken by the nftables adapter, nor one of nftables by the dry run', async () => {
+    const b = setUp();
+    await b.engine.request(CLIENT, request());
+    await b.restart(undefined, new MemoryFirewall(() => b.clock.now));
+    expect(await b.engine.status()).toMatchObject({
+      status: {
+        problem: expect.stringContaining(
+          'the journal was written with the dry-run adapter, and the broker runs the nftables adapter',
+        ),
+      },
+    });
+    expect(await b.engine.request(CLIENT, request({}, evidence({ flow: '2' })))).toMatchObject({
+      refusal: 'journal',
+    });
+  });
+
+  test('of nftables is not taken by the dry run, which cannot read its blocks back', async () => {
+    const { b } = withFirewall();
+    await b.restart(undefined, new DryRunAdapter(() => {}));
+    expect(await b.engine.status()).toMatchObject({
+      status: {
+        problem: expect.stringContaining(
+          'the journal was written with the nftables adapter, and the broker runs the dry-run adapter',
+        ),
+      },
+    });
+  });
+});
+
+describe.if(process.platform === 'linux')('a question of the state of a request', () => {
+  test('is answered from what the broker holds, and never taken as a request', async () => {
+    const b = setUp();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    const question = (id: unknown, extra = {}) => ({ v: 1, type: 'state', id, ...extra });
+    expect(b.engine.state(CLIENT, question(asked.id))).toEqual({
+      v: 1,
+      id: asked.id as string,
+      state: 'pending',
+      expiresAt: expect.any(String),
+    });
+    const unknown = randomUUID();
+    expect(b.engine.state(CLIENT, question(unknown))).toEqual({
+      v: 1,
+      id: unknown,
+      state: 'refused',
+      refusal: 'not-known',
+    });
+    // Another client's request is not told.
+    expect(b.engine.state({ uid: 1002, user: 'other' }, question(asked.id))).toMatchObject({
+      refusal: 'not-known',
+    });
+    expect(b.engine.state(CLIENT, question(asked.id, { address: '203.0.113.9' }))).toMatchObject({
+      refusal: 'malformed',
+    });
+    expect(b.engine.state(CLIENT, question('a'))).toMatchObject({ refusal: 'malformed' });
+    expect(typesOf(b.journalPath)).toEqual(['opened', 'requested']);
+  });
+
+  test('to a broker on a new journal is not known, and adds no request', async () => {
+    const b = setUp();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.close();
+    rmSync(b.journalPath);
+    await b.restart();
+    expect(b.engine.state(CLIENT, { v: 1, type: 'state', id: asked.id })).toMatchObject({
+      refusal: 'not-known',
+    });
+    expect(typesOf(b.journalPath)).toEqual(['opened']);
+  });
+});
+
+describe.if(process.platform === 'linux')('a broker closing', () => {
+  test('ends the operation under way, and begins none of those waiting', async () => {
+    const held = heldAdapter();
+    const b = setUp({ adapter: held.adapter });
+    const of = (address: string) => request({ address }, evidence({ address, flow: address }));
+    const first = of('203.0.113.8');
+    const second = of('203.0.113.9');
+    await b.engine.request(CLIENT, first);
+    await b.engine.request(CLIENT, second);
+    const underWay = b.engine.approve(ADMIN, first.id as string);
+    await held.called;
+    const queued = b.engine.approve(ADMIN, second.id as string);
+    const closed = b.engine.close();
+    held.release();
+    expect(await underWay).toMatchObject({ request: { state: 'applied' } });
+    expect(await queued).toEqual({
+      v: 1,
+      ok: false,
+      refusal: 'busy',
+      error: 'the broker is stopping',
+    });
+    await closed;
+    expect((b.adapter as MemoryFirewall).blocks.map((block) => block.address)).toEqual([
+      '203.0.113.8',
+    ]);
   });
 });

@@ -20,7 +20,7 @@ import { type Batch, type EventOrigin, MAX_EVENT_LINE_BYTES } from './events.ts'
 import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendSignal } from './heartbeat.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
-import { ResponseStage } from './response.ts';
+import { FOLLOW_MS, ResponseStage } from './response.ts';
 import { BrokerClient } from './response-client.ts';
 import { DEFAULT_TIMING, evidenceVerifier, StalledChecks, startSession } from './session.ts';
 import { EventSocket } from './socket.ts';
@@ -433,6 +433,13 @@ const run = async (args: readonly string[]): Promise<number> => {
     notifier?.tick();
     heartbeat?.tick();
   }, 1000);
+  // What became of the requests the broker took: carried out, not known, failed, lost or reverted.
+  const following =
+    stage === null || broker === null
+      ? null
+      : setInterval(() => {
+          stage.follow().catch(fault);
+        }, FOLLOW_MS);
 
   const onSignal = (name: NodeJS.Signals): void => {
     signals += 1;
@@ -502,6 +509,7 @@ const run = async (args: readonly string[]): Promise<number> => {
   }
   // The requests of the proposals the sessions made, answered or failed, each recorded before the
   // notifications still waiting are sent.
+  clearInterval(following ?? undefined);
   await broker?.drain(BROKER_DRAIN_MS);
   clearInterval(ticker);
   const dropped = supervisor.pendingDropped();

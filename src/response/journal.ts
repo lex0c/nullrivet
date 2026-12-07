@@ -16,6 +16,7 @@ import { errorMessage } from '../errors.ts';
 import { tryLock } from '../sandbox/changeset/dirfd.ts';
 import { USER_NAME } from '../users.ts';
 import { utcTime } from '../utc-time.ts';
+import type { AdapterName } from './adapters/adapter.ts';
 import { type BrokerRequest, REQUEST_ID, readRequest } from './protocol.ts';
 
 // The broker's journal: what it was asked, what was decided and by whom, and what it carried out,
@@ -34,6 +35,9 @@ export interface Party {
 }
 
 export type JournalEntry =
+  // The first entry of a journal: the adapter its responses are carried out by. A journal of the
+  // dry run, whose responses changed nothing, is never taken as one of blocks in force.
+  | { type: 'opened'; adapter: AdapterName }
   | { type: 'requested'; client: Party; request: BrokerRequest; expiresAt: number }
   // Written before the response is carried out: an approval with no outcome after it is one whose
   // outcome is not known.
@@ -41,12 +45,22 @@ export type JournalEntry =
   | { type: 'applied'; id: string }
   | { type: 'failed'; id: string; error: string }
   | { type: 'denied'; id: string; by: Party }
+  // A response an administrator ended before its end: written before its block is removed, which
+  // the broker then removes until it is read back gone.
+  | { type: 'reverted'; id: string; by: Party }
+  // A response the firewall no longer held before its end, with no decision of the broker's, as
+  // after a reload of the firewall: it is not carried out again.
+  | { type: 'lost'; id: string }
+  // A response the firewall no longer held at its end, as the kernel removed it.
+  | { type: 'ended'; id: string }
   // A request no one decided before its evidence grew too old: written once the broker sees it,
   // so that no clock set back after a restart makes it pending again.
   | { type: 'expired'; id: string }
   // The stop holds from when it was asked, `askedAt`; its entry is written once the operation under
-  // way ends, and its `at` is that time, so that the journal's times never go back.
-  | { type: 'stopped'; by: Party; askedAt: number }
+  // way ends, and its `at` is that time, so that the journal's times never go back. A stop its file
+  // held and the journal did not, as after a crash before its entry, is written once the broker
+  // reads the file, with who asked it when the file names them.
+  | { type: 'stopped'; by?: Party; askedAt: number }
   | { type: 'resumed'; by: Party };
 
 export interface JournalRecord {
@@ -98,7 +112,11 @@ const fieldsOf = (entry: JournalEntry): Record<string, unknown> => {
     case 'failed':
       return { type: entry.type, id: entry.id, error: entry.error.slice(0, MAX_ERROR_CHARS) };
     case 'stopped':
-      return { type: entry.type, by: entry.by, askedAt: iso(entry.askedAt) };
+      return {
+        type: entry.type,
+        ...(entry.by === undefined ? {} : { by: entry.by }),
+        askedAt: iso(entry.askedAt),
+      };
     default:
       return entry;
   }
@@ -126,25 +144,33 @@ const readEntry = (fields: Record<string, unknown>): JournalEntry | null => {
         ? { type: 'approved', id, by, endsAt }
         : null;
     }
+    case 'opened':
+      return keys === 'adapter,type' &&
+        (fields.adapter === 'nftables' || fields.adapter === 'dry-run')
+        ? { type: 'opened', adapter: fields.adapter }
+        : null;
     case 'applied':
     case 'expired':
+    case 'lost':
+    case 'ended':
       return keys === 'id,type' && id !== null ? { type: fields.type, id } : null;
     case 'failed':
       return keys === 'error,id,type' && id !== null && typeof fields.error === 'string'
         ? { type: 'failed', id, error: fields.error }
         : null;
-    case 'denied': {
+    case 'denied':
+    case 'reverted': {
       const by = partyOf(fields.by);
       return keys === 'by,id,type' && id !== null && by !== null
-        ? { type: 'denied', id, by }
+        ? { type: fields.type, id, by }
         : null;
     }
     case 'stopped': {
-      const by = partyOf(fields.by);
       const askedAt = utcTime(fields.askedAt);
-      return keys === 'askedAt,by,type' && by !== null && askedAt !== null
-        ? { type: 'stopped', by, askedAt }
-        : null;
+      if (askedAt === null) return null;
+      if (keys === 'askedAt,type') return { type: 'stopped', askedAt };
+      const by = partyOf(fields.by);
+      return keys === 'askedAt,by,type' && by !== null ? { type: 'stopped', by, askedAt } : null;
     }
     case 'resumed': {
       const by = partyOf(fields.by);
@@ -413,6 +439,34 @@ export const isStopped = (path: string): boolean => {
   }
 };
 
+// Who asked the stop its file holds, and when, or null when the file does not say: it was left
+// empty by a full disk, or made by hand.
+export const readStop = (path: string): { by: Party; at: number } | null => {
+  let text: string;
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size > 4096) return null;
+      text = readFileSync(fd, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+  let fields: unknown;
+  try {
+    fields = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isObject(fields) || fields.v !== 1) return null;
+  const by = partyOf(fields.by);
+  const at = utcTime(fields.at);
+  return by === null || at === null ? null : { by, at };
+};
+
 // Writes the stop and syncs its directory before it returns. The file's presence is the stop, and
 // it is made before anything is written in it, so that a disk with no room left for its content
 // still keeps it: who stopped it and when, which the journal holds too, may then be left out, and
@@ -440,7 +494,8 @@ export const clearStop = (path: string): void => {
   try {
     unlinkSync(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
   }
   syncDirectory(dirname(path));
 };

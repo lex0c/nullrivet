@@ -19,7 +19,9 @@ import type { OutputRecord } from './supervisor.ts';
 // its notification and decides. In the approval mode a proposal the stage accepts is sent to the
 // response broker, with the attestation as its producer signed it, and recorded once the broker
 // answered: the broker checks it again under its own policy, and an administrator of the broker
-// approves it or not.
+// approves it or not. The stage then follows the request, asking the broker for its state, and
+// records each state it reaches: carried out, not known, failed, lost, ended or reverted. It asks
+// by the request's id alone, which the broker never takes as a request.
 
 // Why a proposal was refused. A proposal the task's tool would refuse, or for a finding it did not
 // record, never reaches the stage: the session takes it as a broken protocol.
@@ -45,6 +47,16 @@ const MAX_AHEAD_MS = 60_000;
 // mark refuses them and everything older, so that forgetting refuses more, never less.
 export const MAX_CONSUMED = 100_000;
 
+// The states of a request the broker may still change, which the stage follows.
+const FOLLOWED_STATES: readonly RequestState[] = ['pending', 'approved', 'applied', 'unknown'];
+// How often the stage asks the broker for the state of the requests it follows.
+export const FOLLOW_MS = 10_000;
+// How long past a request's time the stage still follows it: the broker writes the end of a
+// response at its next reading of the firewall, and the dry run, which has none, never writes it.
+const FOLLOW_GRACE_MS = 120_000;
+// Requests followed at once. Past it, a new request the broker took is recorded, and not followed.
+export const MAX_FOLLOWED = 1024;
+
 export interface ResponseRecord extends OutputRecord {
   v: 1;
   type: 'response';
@@ -56,11 +68,12 @@ export interface ResponseRecord extends OutputRecord {
   seconds: number;
   // The number of the session's finding the proposal rests on, from 1.
   finding: number;
-  // Pending, taken and failed are of the approval mode: the broker took the request and it waits
-  // for an administrator; the broker took it, and it no longer waited when its answer reached the
-  // daemon, as when an answer was lost and the request sent again; or the request did not reach
-  // the broker or the broker refused it.
-  decision: 'recommended' | 'refused' | 'pending' | 'taken' | 'failed';
+  // Pending, taken, failed and outcome are of the approval mode: the broker took the request and it
+  // waits for an administrator; the broker took it, and it no longer waited when its answer
+  // reached the daemon, as when an answer was lost and the request sent again; the request did not
+  // reach the broker or the broker refused it; or a later state of a request the broker took, as
+  // the stage followed it.
+  decision: 'recommended' | 'refused' | 'pending' | 'taken' | 'failed' | 'outcome';
   refusal?: ResponseRefusal;
   // What the broker answered, or why it did not: of the approval mode.
   broker?: {
@@ -68,6 +81,8 @@ export interface ResponseRecord extends OutputRecord {
     refusal?: BrokerRefusal;
     // Until when an administrator may approve it.
     expiresAt?: string;
+    // Until when the response is in force, once approved.
+    endsAt?: string;
     error?: string;
   };
   // The observation the decision rests on: the one consumed, or for a refusal the latest the task
@@ -101,11 +116,24 @@ export interface ResponseStageDeps {
   asset: string;
   write: (record: ResponseRecord) => void;
   // The broker the rules of the approval mode ask.
-  broker?: Pick<BrokerClient, 'submit'>;
+  broker?: Pick<BrokerClient, 'submit' | 'check'>;
   now?: () => number;
   // For tests: a smaller limit than MAX_CONSUMED.
   maxConsumed?: number;
 }
+
+// The time past which a request in `outcome`'s state is no longer followed: its evidence's age while
+// it waits, its response's end once approved, and the grace after either.
+const untilOf = (outcome: BrokerOutcome, record: ResponseRecord, now: number): number => {
+  const end =
+    'state' in outcome && outcome.state !== 'pending' && outcome.state !== 'refused'
+      ? outcome.endsAt
+      : 'expiresAt' in outcome
+        ? outcome.expiresAt
+        : undefined;
+  const at = end === undefined ? Number.NaN : Date.parse(end);
+  return (Number.isNaN(at) ? now + record.seconds * 1000 : at) + FOLLOW_GRACE_MS;
+};
 
 export class ResponseStage {
   // Observations a response rested on, by identity, with their time.
@@ -113,11 +141,21 @@ export class ResponseStage {
   // The latest time of an observation forgotten: one no later than it is refused as consumed,
   // whatever the clock says now, which may have gone back.
   private lowWater = Number.NEGATIVE_INFINITY;
+  // The requests the broker took whose state it may still change, by id, with the state last
+  // recorded and the time past which they are no longer followed.
+  private readonly followed = new Map<
+    string,
+    { record: ResponseRecord; state: RequestState; until: number }
+  >();
+  private round: Promise<void> | null = null;
   private readonly counts = {
     recommended: 0,
     pending: 0,
     taken: 0,
     failed: 0,
+    outcomes: 0,
+    // Requests not followed: the stage followed as many as it holds, or their time ran out first.
+    unfollowed: 0,
     refused: Object.fromEntries(RESPONSE_REFUSALS.map((refusal) => [refusal, 0])) as Record<
       ResponseRefusal,
       number
@@ -268,13 +306,61 @@ export class ResponseStage {
             ? 'pending'
             : 'taken';
       this.counts[decision] += 1;
-      this.deps.write({
-        ...record,
-        decision,
-        broker: outcome,
-        at: new Date((this.deps.now ?? Date.now)()).toISOString(),
+      const now = (this.deps.now ?? Date.now)();
+      this.deps.write({ ...record, decision, broker: outcome, at: new Date(now).toISOString() });
+      if (!('state' in outcome) || !FOLLOWED_STATES.includes(outcome.state)) return;
+      if (this.followed.size >= MAX_FOLLOWED) {
+        this.counts.unfollowed += 1;
+        return;
+      }
+      this.followed.set(record.id, {
+        record,
+        state: outcome.state,
+        until: untilOf(outcome, record, now),
       });
     });
+  }
+
+  // Asks the broker for the state of each request it follows, one at a time, and records each
+  // state reached since the last. Called while a round runs, it gives that round.
+  follow(): Promise<void> {
+    this.round ??= this.followRound().finally(() => {
+      this.round = null;
+    });
+    return this.round;
+  }
+
+  private async followRound(): Promise<void> {
+    const broker = this.deps.broker;
+    if (broker === undefined) return;
+    for (const [id, followed] of [...this.followed]) {
+      if ((this.deps.now ?? Date.now)() > followed.until) {
+        this.followed.delete(id);
+        this.counts.unfollowed += 1;
+        continue;
+      }
+      const outcome = await broker.check(id);
+      // A broker that does not answer, or refuses for now, as one whose operations wait too many,
+      // is asked again at the next round.
+      if (!('state' in outcome) || outcome.state === followed.state) continue;
+      if (outcome.state === 'refused' && outcome.refusal !== 'not-known') continue;
+      const now = (this.deps.now ?? Date.now)();
+      this.counts.outcomes += 1;
+      this.deps.write({
+        ...followed.record,
+        decision: 'outcome',
+        broker: outcome,
+        at: new Date(now).toISOString(),
+      });
+      // A request the broker took and no longer knows: it forgot it long since, or it runs on a new
+      // journal.
+      if (outcome.state === 'refused' || !FOLLOWED_STATES.includes(outcome.state)) {
+        this.followed.delete(id);
+      } else {
+        followed.state = outcome.state;
+        followed.until = untilOf(outcome, followed.record, now);
+      }
+    }
   }
 
   stats(): Record<string, unknown> {
@@ -283,6 +369,9 @@ export class ResponseStage {
       pending: this.counts.pending,
       taken: this.counts.taken,
       failed: this.counts.failed,
+      outcomes: this.counts.outcomes,
+      following: this.followed.size,
+      unfollowed: this.counts.unfollowed,
       refused: { ...this.counts.refused },
       consumed: this.consumed.size,
     };

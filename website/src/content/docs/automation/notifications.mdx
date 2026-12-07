@@ -60,7 +60,11 @@ credential never reaches a task.
 | `response.recommended` | The daemon recommends a [response](/automation/daemon/#response-proposals) a task proposed, such as blocking an address, for you to decide on. | `high` |
 | `response.refused` | The daemon refused a task's proposal, which its input may have led it to. | `medium` |
 | `response.pending` | The [response broker](/automation/response-broker/) took a request of the daemon, which waits for an administrator. | `high` |
-| `response.failed` | The response broker refused a request of the daemon, or the request did not reach it. | `medium` |
+| `response.failed` | The response broker refused a request of the daemon, the request did not reach it, or the broker could not carry out a block you approved. | `medium` |
+| `response.applied` | The response broker blocked an address you approved, until the time the notification gives. | `medium` |
+| `response.unknown` | The response broker cannot tell yet whether a block you approved went in, and approves nothing until it can. | `high` |
+| `response.lost` | A block left the firewall before its end, as when the firewall was reloaded. The broker does not put it back. | `high` |
+| `response.reverted` | An administrator ended a block before its end, or the broker's emergency stop did. | `medium` |
 
 A notification goes to every channel of every route that lists its type and whose `minSeverity` it
 reaches, once to each channel. Without a route, nothing is sent.

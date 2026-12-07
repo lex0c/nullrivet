@@ -233,19 +233,29 @@ describe('ResponseStage in the approval mode', () => {
       request: Record<string, unknown>;
       settle: (o: BrokerOutcome) => void;
     }[] = [];
+    // What the broker answers a question of a request's state, by id, and the ids it was asked.
+    const states = new Map<string, BrokerOutcome>();
+    const checked: string[] = [];
+    const clock = { now: T0 + 60_000 };
     const stage = new ResponseStage(
       {
         asset: 'vm-prod-01',
         write: (record) => written.push(record),
-        now: () => T0 + 60_000,
-        broker: { submit: (id, request, settle) => sent.push({ id, request, settle }) },
+        now: () => clock.now,
+        broker: {
+          submit: (id, request, settle) => sent.push({ id, request, settle }),
+          check: async (id) => {
+            checked.push(id);
+            return states.get(id) ?? { error: 'the broker at /run/b.sock cannot be reached' };
+          },
+        },
       },
       300_000,
     );
     const signed = { ...attestation({}, 'suricata-2026-12'), signature: 'c2lnbmF0dXJl' };
     const propose = (attested: Attestation[] = [signed]) =>
       stage.propose(proposal, { session: '1a2b3c4d5e6f', rule: approval(), attested });
-    return { stage, written, sent, propose };
+    return { stage, written, sent, propose, states, checked, clock };
   };
 
   test('asks the broker on the attestation as its producer signed it, and records its answer', () => {
@@ -303,6 +313,91 @@ describe('ResponseStage in the approval mode', () => {
       ['taken', { state: 'expired' }],
     ]);
     expect(stage.stats()).toMatchObject({ pending: 0, taken: 2, failed: 0 });
+  });
+
+  test('follows a request the broker took, and records each state it reaches until it ends', async () => {
+    const { written, sent, propose, stage, states, checked } = setUpBroker();
+    propose();
+    const [asked] = sent;
+    const id = asked?.id as string;
+    asked?.settle({ state: 'pending', expiresAt: '2026-12-07T13:05:00.000Z' });
+    const endsAt = '2026-12-07T13:17:00.000Z';
+    // No state changed, or the broker does not answer: nothing is recorded.
+    await stage.follow();
+    states.set(id, { state: 'pending', expiresAt: '2026-12-07T13:05:00.000Z' });
+    await stage.follow();
+    for (const state of ['approved', 'unknown', 'applied', 'applied', 'lost'] as const) {
+      states.set(id, { state, endsAt });
+      await stage.follow();
+    }
+    expect(checked.every((checkedId) => checkedId === id)).toBe(true);
+    expect(written.map((record) => [record.id, record.decision, record.broker?.state])).toEqual([
+      [id, 'pending', 'pending'],
+      [id, 'outcome', 'approved'],
+      [id, 'outcome', 'unknown'],
+      [id, 'outcome', 'applied'],
+      [id, 'outcome', 'lost'],
+    ]);
+    expect(written.at(-1)).toMatchObject({ broker: { state: 'lost', endsAt } });
+    // Lost is an end: the request is no longer followed.
+    states.set(id, { state: 'ended', endsAt });
+    await stage.follow();
+    expect(written).toHaveLength(5);
+    expect(stage.stats()).toMatchObject({ pending: 1, outcomes: 4, following: 0 });
+  });
+
+  test('stops following a request past its time, as one of the dry run the broker never ends', async () => {
+    const { written, sent, propose, stage, states, clock } = setUpBroker();
+    propose();
+    const [asked] = sent;
+    const endsAt = '2026-12-07T13:16:00.000Z';
+    asked?.settle({ state: 'applied', endsAt });
+    expect(written.map((record) => record.decision)).toEqual(['taken']);
+    states.set(asked?.id as string, { state: 'applied', endsAt });
+    clock.now = Date.parse(endsAt) + 60_000;
+    await stage.follow();
+    expect(stage.stats()).toMatchObject({ following: 1 });
+    clock.now = Date.parse(endsAt) + 180_000;
+    await stage.follow();
+    expect(stage.stats()).toMatchObject({ following: 0, unfollowed: 1, outcomes: 0 });
+  });
+
+  test('follows nothing the broker refused or ended in its first answer', async () => {
+    const { sent, propose, stage } = setUpBroker();
+    propose([attestation({ flow: '1' }, 'k')]);
+    propose([attestation({ flow: '2' }, 'k')]);
+    propose([attestation({ flow: '3' }, 'k')]);
+    sent[0]?.settle({ state: 'refused', refusal: 'protected' });
+    sent[1]?.settle({ state: 'denied' });
+    sent[2]?.settle({ error: 'the daemon stopped before the broker answered' });
+    expect(stage.stats()).toMatchObject({ following: 0, unfollowed: 0 });
+  });
+
+  test('records a broker that no longer knows a request it took, and stops following it', async () => {
+    const { written, sent, propose, stage, states } = setUpBroker();
+    propose();
+    sent[0]?.settle({ state: 'pending' });
+    states.set(sent[0]?.id as string, { state: 'refused', refusal: 'not-known' });
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      decision: 'outcome',
+      broker: { state: 'refused', refusal: 'not-known' },
+    });
+    expect(stage.stats()).toMatchObject({ following: 0 });
+  });
+
+  test('asks again, and records nothing, when the broker refuses for now', async () => {
+    const { written, sent, propose, stage, states } = setUpBroker();
+    propose();
+    const id = sent[0]?.id as string;
+    sent[0]?.settle({ state: 'pending' });
+    states.set(id, { state: 'refused', refusal: 'busy' });
+    await stage.follow();
+    expect(written.map((record) => record.decision)).toEqual(['pending']);
+    expect(stage.stats()).toMatchObject({ following: 1, outcomes: 0 });
+    states.set(id, { state: 'applied', endsAt: '2026-12-07T13:17:00.000Z' });
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({ decision: 'outcome', broker: { state: 'applied' } });
   });
 
   test('refuses what it refuses in the recommend mode, without asking the broker', () => {

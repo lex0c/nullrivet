@@ -1,7 +1,21 @@
 import { errorMessage } from '../errors.ts';
+import {
+  type FirewallBlock,
+  type FirewallReading,
+  OutcomeUnknown,
+  type ResponseAdapter,
+} from './adapters/adapter.ts';
 import { authorizeEvidence, isPrivate, isProtected, MAX_AHEAD_MS } from './authorization.ts';
 import type { HostView } from './host.ts';
-import { clearStop, isStopped, type OpenedJournal, type Party, writeStop } from './journal.ts';
+import {
+  clearStop,
+  isStopped,
+  type JournalEntry,
+  type OpenedJournal,
+  type Party,
+  readStop,
+  writeStop,
+} from './journal.ts';
 import { horizonOf, RequestBook, type Tracked } from './limits.ts';
 import type { ActionPolicy, BrokerPolicy } from './policy.ts';
 import {
@@ -10,22 +24,20 @@ import {
   REQUEST_ID,
   type RequestAnswer,
   readRequest,
+  readStateQuery,
   sameRequest,
 } from './protocol.ts';
 
 // The broker's decisions. A client asks for a response on the evidence of a producer it does not
 // hold the key of; the broker checks the request against its own policy and the requests before
 // it, writes it to the journal and leaves it pending. An administrator approves it, and the broker
-// checks it again as it stands then, writes the approval, and only then carries the response out.
-// Every operation runs one after the other; the emergency stop holds from the moment it is asked,
-// and the operation under way ends first.
+// checks it again as it stands then, reads the firewall, writes the approval, and only then
+// carries the response out. Every operation runs one after the other; the emergency stop holds
+// from the moment it is asked, and the operation under way ends first. The firewall is read back
+// when the broker starts, at every approval, and every 30 seconds, and what it holds is held
+// against the journal: a block is never added again by a reading, only removed.
 
-export interface ResponseAdapter {
-  readonly name: string;
-  // Carries out a block of `address` until `endsAt`, named by the request's id. It throws when it
-  // failed, and has the engine's `adapterTimeoutMs` to tell; past it the outcome is not known.
-  block(block: { id: string; address: string; endsAt: number }): Promise<void>;
-}
+export type { ResponseAdapter } from './adapters/adapter.ts';
 
 export interface EngineDeps {
   policy: BrokerPolicy;
@@ -40,7 +52,12 @@ export interface EngineDeps {
   monotonic: () => number;
   // The broker's log, journald's when it runs as a unit: what it refused, and why.
   log: (line: string) => void;
+  // How long the adapter has to answer before its outcome counts as not known. The nftables
+  // adapter ends its own process sooner; this holds an adapter that would not.
   adapterTimeoutMs?: number;
+  // Called once the blocks of a stop that neither its file nor the journal could hold were read
+  // back removed: the broker then exits, as no restart of its unit may end the stop.
+  halt?: (why: string) => void;
 }
 
 export interface PendingView {
@@ -62,9 +79,34 @@ export interface PendingView {
   rationale: string;
 }
 
+export interface ActiveView {
+  id: string;
+  action: string;
+  address: string;
+  seconds: number;
+  // Applied, or approved without a known outcome.
+  state: string;
+  approvedBy: string;
+  approvedAt: string;
+  endsAt: string;
+  // Whether the last reading of the firewall held its block, or null when there is no firewall to
+  // read, as with the dry run, or it could not be read.
+  held: boolean | null;
+}
+
+// A block the firewall holds that no response in force of the journal accounts for.
+export interface UnaccountedView {
+  address: string;
+  // The request its comment names, or null.
+  id: string | null;
+  // Seconds until the kernel removes it, or null when it has no timeout.
+  endsIn: number | null;
+  why: string;
+}
+
 export interface StatusView {
   stopped: boolean;
-  // Why a stop holds in this run only, as when its file could not be written, or null.
+  // Why the stop file could not be written, the journal holding the stop alone, or null.
   stopProblem: string | null;
   // Why the broker takes no request, or null.
   problem: string | null;
@@ -72,21 +114,43 @@ export interface StatusView {
   // null.
   clock: string | null;
   adapter: string;
+  // Why the firewall is not as the broker expects it, which keeps it from approving, or null.
+  firewall: string | null;
+  // When the firewall was last read back, or null.
+  readAt: string | null;
   pending: number;
   active: number;
   lastHour: number;
 }
 
 export type AdminAnswer =
-  | { v: 1; ok: true; request?: RequestAnswer; status?: StatusView; pending?: PendingView[] }
+  | {
+      v: 1;
+      ok: true;
+      request?: RequestAnswer;
+      status?: StatusView;
+      pending?: PendingView[];
+      active?: { responses: ActiveView[]; unaccounted: UnaccountedView[]; readAt: string | null };
+      reconciled?: { changes: string[]; firewall: string | null };
+    }
   | { v: 1; ok: false; refusal?: BrokerRefusal; error: string };
 
-const ADAPTER_TIMEOUT_MS = 10_000;
+const ADAPTER_TIMEOUT_MS = 30_000;
 
 // The operations that may wait at once, of the clients and of the administrators apart: a client
 // that closes its connections and asks again cannot queue more, nor hold the administrators'
 // operations back by refusing them room.
 export const MAX_WAITING = { client: 64, admin: 16 } as const;
+
+// How far from its response's end a block may be read back gone, or still there, and be taken as
+// ended by the kernel: its timeout is given when nft starts, nft has up to 10 seconds to add it,
+// and nft lists the time left to the second.
+export const END_MARGIN_MS = 15_000;
+
+const BUSY = 'a process of the adapter that did not end in time may still change the firewall';
+
+const HALTED =
+  'the broker removed the blocks and exits, and its unit does not start it again, as a restart would end the stop';
 
 const iso = (time: number): string => new Date(time).toISOString();
 
@@ -96,7 +160,13 @@ const idOf = (value: unknown): string | undefined => {
   return typeof named === 'string' && REQUEST_ID.test(named) ? named : undefined;
 };
 
-class AdapterTimeout extends Error {}
+// What a journal of another adapter holds, for the reason the broker takes no request on it.
+const OTHER_ADAPTER: Record<string, string> = {
+  'dry-run':
+    'its responses changed nothing on the host: move it aside, which needs no wait, to start the nftables adapter on a new journal',
+  nftables:
+    'its blocks may still be in force, and the dry run cannot read them back: start the nftables adapter again, or move the journal aside once they have ended',
+};
 
 export class ResponseEngine {
   private readonly book: RequestBook;
@@ -113,31 +183,65 @@ export class ResponseEngine {
   private stopNote: Promise<AdminAnswer> | null = null;
   private stopProblem: string | null = null;
   private clockProblem: string | null = null;
+  // Why the firewall is not as the broker expects it: its table differs from root's, it holds
+  // blocks the journal does not account for, it cannot be read, or a process of the adapter may
+  // still change it. The broker approves nothing while it holds.
+  private firewallProblem: string | null = null;
+  private unaccounted: UnaccountedView[] = [];
+  private lastReading: { at: number; blocks: FirewallBlock[] } | null = null;
+  // Calls of the adapter given up on before they ended, which may still change the firewall.
+  private abandoned = 0;
+  // Whether the broker ended itself on a stop this run alone holds.
+  private halted = false;
+  // Whether the broker is closing: an operation that had not begun then is not carried out, as its
+  // connection is closed already.
+  private closing = false;
   // Where the broker's time began: the system's clock when it started, or the latest time the
   // journal holds when that is later, and the monotonic clock then.
   private readonly origin: { time: number; monotonic: number };
 
   constructor(private readonly deps: EngineDeps) {
     this.book = new RequestBook(horizonOf(Object.values(deps.policy.actions) as ActionPolicy[]));
+    const { records } = deps.opened;
     let problem = deps.opened.journal.problem();
-    for (const record of deps.opened.records) {
-      const broken = this.book.take(record);
-      if (broken !== null) {
-        problem = `the journal at entry ${record.seq}: ${broken}`;
-        break;
+    const first = records[0]?.entry;
+    let other: string | null = null;
+    if (first !== undefined && first.type !== 'opened') {
+      other = 'the journal does not begin by naming its adapter';
+    } else if (first?.type === 'opened' && first.adapter !== deps.adapter.name) {
+      other = `the journal was written with the ${first.adapter} adapter, and the broker runs the ${deps.adapter.name} adapter: ${OTHER_ADAPTER[first.adapter]}`;
+    }
+    // A broken journal's entries before the break are taken, the stop among them; those of a
+    // journal of another adapter are not, as they tell of another firewall.
+    if (other !== null) problem = other;
+    else {
+      for (const record of records) {
+        const broken = this.book.take(record);
+        if (broken !== null) {
+          problem = `the journal at entry ${record.seq}: ${broken}`;
+          break;
+        }
       }
     }
     this.book.settleUnknown();
     // Taken over every entry, not the last alone, so that no order of the entries' times can set
     // the broker's time back.
-    const latest = deps.opened.records.reduce(
+    const latest = records.reduce(
       (time, record) => Math.max(time, record.at),
       Number.NEGATIVE_INFINITY,
     );
     this.origin = { time: Math.max(deps.now(), latest), monotonic: deps.monotonic() };
     this.problem = problem;
     if (deps.opened.repaired !== null) deps.log(deps.opened.repaired);
-    if (problem !== null) deps.log(`the broker takes no request: ${problem}`);
+    if (problem === null && records.length === 0) {
+      try {
+        deps.opened.journal.append({ type: 'opened', adapter: deps.adapter.name }, this.now());
+      } catch (error) {
+        this.journalFailed(error);
+      }
+    } else if (problem !== null) {
+      deps.log(`the broker takes no request: ${problem}`);
+    }
     this.book.prune(this.now());
   }
 
@@ -166,7 +270,18 @@ export class ResponseEngine {
   }
 
   private isStopped(): boolean {
-    return this.stoppedHere || isStopped(this.deps.stopPath);
+    return this.stoppedHere || this.book.stopped || isStopped(this.deps.stopPath);
+  }
+
+  // Whether the stop is held by this run alone, neither its file nor the journal holding it: a
+  // restart would end it.
+  private stopHeldHereAlone(): boolean {
+    return this.stoppedHere && !this.book.stopped && !isStopped(this.deps.stopPath);
+  }
+
+  // Whether a call of the adapter may still change the firewall.
+  private busy(): boolean {
+    return this.abandoned > 0 || this.deps.adapter.busy();
   }
 
   // Runs `work` once every operation before it ended.
@@ -177,21 +292,63 @@ export class ResponseEngine {
   }
 
   // Runs `work` as `serial` does, when the operations of its side waiting leave it room, or
-  // answers `busy` at once.
+  // answers `busy` at once, with why. Once the broker is closing, it answers `busy` in place of
+  // `work`.
   private admitted<T>(
     side: 'client' | 'admin',
     work: () => Promise<T> | T,
-    busy: () => T,
+    busy: (why: string) => T,
   ): Promise<T> {
-    if (this.waiting[side] >= MAX_WAITING[side]) return Promise.resolve(busy());
+    if (this.waiting[side] >= MAX_WAITING[side]) {
+      return Promise.resolve(
+        busy(
+          `${MAX_WAITING[side]} operations of ${side === 'client' ? 'clients' : 'administrators'} wait already`,
+        ),
+      );
+    }
     this.waiting[side] += 1;
     return this.serial(async () => {
       try {
+        if (this.closing) return busy('the broker is stopping');
         return await work();
       } finally {
         this.waiting[side] -= 1;
       }
     });
+  }
+
+  // A call of the adapter, given up on when it does not end within the engine's time: its outcome
+  // is then not known, and the firewall is not read as settled until the call ends.
+  private async bounded<T>(call: Promise<T>): Promise<T> {
+    const ms = this.deps.adapterTimeoutMs ?? ADAPTER_TIMEOUT_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let abandoned = false;
+    try {
+      return await Promise.race([
+        call,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            abandoned = true;
+            this.abandoned += 1;
+            call.then(
+              () => {
+                this.abandoned -= 1;
+              },
+              () => {
+                this.abandoned -= 1;
+              },
+            );
+            reject(
+              new OutcomeUnknown(
+                `the ${this.deps.adapter.name} adapter did not answer in ${ms / 1000} seconds`,
+              ),
+            );
+          }, ms);
+        }),
+      ]);
+    } finally {
+      if (!abandoned) clearTimeout(timer);
+    }
   }
 
   // Writes the expiry of each request that lapsed while it waited: the journal then holds it as
@@ -213,9 +370,25 @@ export class ResponseEngine {
     }
   }
 
-  // Keeps the broker's view of time and of lapsed requests current between operations.
+  // Reads the firewall back when the broker starts, before it serves.
+  start(): Promise<void> {
+    return this.serial(async () => {
+      await this.reconcile();
+    });
+  }
+
+  // Keeps the broker's view of time, of lapsed requests and of the firewall current between
+  // operations.
   tick(): Promise<void> {
-    return this.serial(() => this.expire(this.now()));
+    return this.serial(async () => {
+      if (this.closing) return;
+      this.expire(this.now());
+      if (!this.stopHeldHereAlone()) {
+        await this.reconcile();
+        return;
+      }
+      if ((await this.clearFirewall()) === null) this.haltOnStop();
+    });
   }
 
   private answerOf(tracked: Tracked, now: number): RequestAnswer {
@@ -244,13 +417,24 @@ export class ResponseEngine {
     return this.admitted(
       'client',
       () => this.takeRequest(client, value),
-      () =>
-        this.refuse(
-          idOf(value),
-          'busy',
-          `a request of ${client.user}: ${MAX_WAITING.client} operations of clients wait already`,
-        ),
+      (why) => this.refuse(idOf(value), 'busy', `a request of ${client.user}: ${why}`),
     );
+  }
+
+  // What became of a request `client` made, as the client follows it: answered at once from what
+  // the broker holds, and never taken as a request. A request the broker does not know, or one of
+  // another client, is not known.
+  state(client: Party, value: unknown): RequestAnswer {
+    const read = readStateQuery(value);
+    if (!read.ok) {
+      return this.refuse(idOf(value), 'malformed', `a question of ${client.user}: ${read.error}`);
+    }
+    const { id } = read.value;
+    const known = this.book.get(id);
+    if (known === undefined || known.client.uid !== client.uid) {
+      return this.refuse(id, 'not-known', `a question of ${client.user} about ${id}`);
+    }
+    return this.answerOf(known, this.now());
   }
 
   private takeRequest(client: Party, value: unknown): RequestAnswer {
@@ -265,7 +449,8 @@ export class ResponseEngine {
     const why = `the request ${request.id} of ${client.user} for ${request.address}`;
     const known = this.book.get(request.id);
     if (known !== undefined) {
-      // A request sent again, as by a client that lost the answer, is answered with its state.
+      // A request sent again, as by a client that lost the answer or follows what became of it, is
+      // answered with its state.
       return sameRequest(known.request, request) && known.client.uid === client.uid
         ? this.answerOf(known, now)
         : this.refuse(request.id, 'id-reused', why);
@@ -306,6 +491,17 @@ export class ResponseEngine {
     return errorMessage(error);
   }
 
+  // Writes `entry` of a response and takes it, or stops the broker when it cannot be written.
+  private note(entry: JournalEntry, now: number): boolean {
+    try {
+      this.book.take(this.deps.opened.journal.append(entry, now));
+      return true;
+    } catch (error) {
+      this.deps.log(`the ${entry.type} entry could not be written: ${this.journalFailed(error)}`);
+      return false;
+    }
+  }
+
   // Whether the address is one the broker never blocks, or a private one the policy does not allow.
   // A host it cannot read is one whose addresses it cannot tell apart from the request's: the
   // request is refused.
@@ -319,13 +515,201 @@ export class ResponseEngine {
     return isPrivate(request.address, limits) ? 'private' : null;
   }
 
+  // Reads the firewall back and holds it against the journal. A response carried out whose block
+  // is gone before its end is lost, at its end ended; one whose outcome was not known is applied
+  // or failed by whether its block is there, once no process of the adapter may still add it.
+  // Blocks of responses the journal ended are removed; a block no response in force accounts for,
+  // one that ends later than its response, or one that could not be removed keeps the broker from
+  // approving until a person looks at it. Under the stop, every block is removed, and the
+  // responses in force end as the stop's entry clears them. Nothing is ever added: a block lost
+  // stays lost. A broken journal is read, and nothing written or removed on its account. Returns
+  // what changed.
+  private async reconcile(): Promise<string[]> {
+    const changes: string[] = [];
+    const before = this.firewallProblem;
+    if (this.isStopped()) this.journalStop();
+    let reading: FirewallReading | null;
+    try {
+      reading = await this.bounded(this.deps.adapter.read());
+      if (reading !== null && this.isStopped() && reading.blocks.length > 0) {
+        await this.bounded(this.deps.adapter.clear());
+        const line = `removed ${reading.blocks.length} blocks under the stop`;
+        changes.push(line);
+        this.deps.log(line);
+        reading = await this.bounded(this.deps.adapter.read());
+      }
+    } catch (error) {
+      this.firewallProblem = `the firewall cannot be read back: ${errorMessage(error)}`;
+      this.lastReading = null;
+      this.unaccounted = [];
+      this.logFirewall(before);
+      return changes;
+    }
+    const now = this.now();
+    if (reading === null) {
+      this.firewallProblem = this.busy() ? BUSY : null;
+      this.unaccounted = [];
+      this.logFirewall(before);
+      return changes;
+    }
+    const busy = this.busy();
+    const writes = this.problem === null;
+    const stopped = this.isStopped();
+    const matched = new Set<FirewallBlock>();
+    const unaccounted: UnaccountedView[] = [];
+    const leftovers: { tracked: Tracked; block: FirewallBlock }[] = [];
+    const change = (entry: JournalEntry, tracked: Tracked, what: string): void => {
+      if (!writes || !this.note(entry, now)) return;
+      const line = `${what}: ${tracked.request.id}, the block of ${tracked.request.address}`;
+      changes.push(line);
+      this.deps.log(line);
+    };
+    for (const tracked of this.book.responses()) {
+      const { id, address } = tracked.request;
+      const endsAt = tracked.endsAt ?? 0;
+      const held = reading.blocks.find((block) => block.id === id && block.address === address);
+      if (held !== undefined) matched.add(held);
+      // Its block was removed by the stop, whose entry ends it: a stop of this run writes it once
+      // the operation under way ends.
+      if (stopped && now < endsAt) continue;
+      if (tracked.state === 'applied') {
+        if (held === undefined) {
+          change(
+            { type: now < endsAt - END_MARGIN_MS ? 'lost' : 'ended', id },
+            tracked,
+            now < endsAt - END_MARGIN_MS
+              ? 'lost before its end, with no decision of the broker; it is not added again'
+              : 'ended',
+          );
+        } else if (now >= endsAt + END_MARGIN_MS) {
+          if (writes) {
+            leftovers.push({ tracked, block: held });
+            change({ type: 'ended', id }, tracked, 'ended, its block outliving its end');
+          } else {
+            unaccounted.push({ ...this.viewOf(held), why: 'it outlives its response' });
+          }
+        } else if (held.endsIn === null || now + held.endsIn > endsAt + END_MARGIN_MS) {
+          unaccounted.push({ ...this.viewOf(held), why: 'it ends later than its response' });
+        }
+      } else if (tracked.state === 'unknown' && !busy) {
+        if (held !== undefined) change({ type: 'applied', id }, tracked, 'found carried out');
+        else if (now < endsAt - END_MARGIN_MS) {
+          change(
+            { type: 'failed', id, error: 'the firewall did not hold it once the adapter ended' },
+            tracked,
+            'found not carried out',
+          );
+        } else change({ type: 'ended', id }, tracked, 'ended, its outcome not known');
+      }
+    }
+    for (const block of reading.blocks) {
+      if (matched.has(block)) continue;
+      const known = block.id === null ? undefined : this.book.get(block.id);
+      const ended =
+        known !== undefined &&
+        known.request.address === block.address &&
+        ['failed', 'ended', 'reverted', 'cleared', 'lost'].includes(known.state);
+      if (ended && writes) leftovers.push({ tracked: known as Tracked, block });
+      else {
+        unaccounted.push({
+          ...this.viewOf(block),
+          why:
+            block.id === null
+              ? 'it names no request'
+              : 'it names no response of the journal at this address',
+        });
+      }
+    }
+    if (leftovers.length > 0) {
+      const why = await this.removeBlocks(leftovers.map((leftover) => leftover.tracked));
+      const removed = leftovers.map((leftover) => leftover.tracked.request.id).join(', ');
+      const line =
+        why === null
+          ? `removed the blocks of responses the journal ended: ${removed}`
+          : `the blocks of responses the journal ended could not be removed: ${removed}: ${why}`;
+      changes.push(line);
+      this.deps.log(line);
+      // A block that could not be removed is in force, and no response accounts for it.
+      if (why !== null) {
+        for (const { block } of leftovers) {
+          unaccounted.push({
+            ...this.viewOf(block),
+            why: `its response ended, and it could not be removed: ${why}`,
+          });
+        }
+      }
+    }
+    this.unaccounted = unaccounted;
+    this.lastReading = { at: now, blocks: reading.blocks };
+    this.firewallProblem =
+      reading.problem ??
+      (unaccounted.length > 0
+        ? `the firewall holds ${unaccounted.length} blocks no response in force of the journal accounts for: ${unaccounted
+            .slice(0, 8)
+            .map((block) => `${block.address} (${block.why})`)
+            .join(', ')}`
+        : busy
+          ? BUSY
+          : null);
+    this.logFirewall(before);
+    return changes;
+  }
+
+  // Writes a stop its file holds and the journal does not, as one whose entry a crash left
+  // unwritten, or a file made by hand: the entry ends the responses in force as cleared, which the
+  // stop removes the blocks of, and not as lost. A stop of this run writes its own entry.
+  private journalStop(): void {
+    if (this.book.stopped || this.stoppedHere || this.problem !== null) return;
+    const now = this.now();
+    const file = readStop(this.deps.stopPath);
+    const askedAt = Math.min(file?.at ?? now, now);
+    if (!this.note({ type: 'stopped', ...(file === null ? {} : { by: file.by }), askedAt }, now)) {
+      return;
+    }
+    this.deps.log(
+      `wrote the stop its file holds to the journal${file === null ? ', the file naming no one' : `, as asked by ${file.by.user}`}`,
+    );
+  }
+
+  private viewOf(block: FirewallBlock): Omit<UnaccountedView, 'why'> {
+    return {
+      address: block.address,
+      id: block.id,
+      endsIn: block.endsIn === null ? null : Math.round(block.endsIn / 1000),
+    };
+  }
+
+  private logFirewall(before: string | null): void {
+    if (this.firewallProblem === before) return;
+    this.deps.log(
+      this.firewallProblem === null
+        ? 'the firewall is as the journal holds it again'
+        : `the broker approves nothing: ${this.firewallProblem}`,
+    );
+  }
+
+  // Removes the blocks of `tracked`, and says why they could not be read back gone, or null.
+  private async removeBlocks(tracked: readonly Tracked[]): Promise<string | null> {
+    if (this.busy()) return 'a process of the adapter that did not end in time may still add one';
+    try {
+      await this.bounded(
+        this.deps.adapter.unblock(
+          tracked.map((one) => ({ id: one.request.id, address: one.request.address })),
+        ),
+      );
+      return null;
+    } catch (error) {
+      return errorMessage(error);
+    }
+  }
+
   // An administrator's operation, or `busy` when too many wait.
   private administered(work: () => Promise<AdminAnswer> | AdminAnswer): Promise<AdminAnswer> {
-    return this.admitted('admin', work, () => ({
+    return this.admitted('admin', work, (why) => ({
       v: 1,
       ok: false,
       refusal: 'busy',
-      error: `${MAX_WAITING.admin} operations of administrators wait already`,
+      error: why,
     }));
   }
 
@@ -334,7 +718,7 @@ export class ResponseEngine {
   }
 
   private async takeApproval(admin: Party, id: string): Promise<AdminAnswer> {
-    const now = this.now();
+    let now = this.now();
     this.expire(now);
     const refused = (refusal: BrokerRefusal, error: string): AdminAnswer => {
       this.deps.log(`refused the approval by ${admin.user} of ${id}: ${refusal}`);
@@ -359,6 +743,18 @@ export class ResponseEngine {
     if (!this.deps.policy.clients.some((c) => c.uid === client.uid && c.user === client.user)) {
       return refused('client', `${client.user}, which asked for it, is no longer a client`);
     }
+    // The firewall as it stands: a table changed, blocks lost since, or blocks the journal does not
+    // account for.
+    await this.reconcile();
+    now = this.now();
+    // A stop asked, or the system's clock moved, while the firewall was read holds already.
+    if (this.isStopped()) return refused('stopped', 'the broker is stopped; resume it first');
+    if (this.problem !== null) return refused('journal', this.problem);
+    if (this.clockProblem !== null) return refused('clock', this.clockProblem);
+    if (this.firewallProblem !== null) return refused('firewall', this.firewallProblem);
+    if (this.book.stateOf(tracked, now) !== 'pending') {
+      return refused('stale', 'its evidence grew older than the policy takes');
+    }
     // The request as it stands now: the policy's limits, the evidence's age and the host's
     // addresses may all have changed since it was taken.
     const limits = this.deps.policy.actions[tracked.request.action];
@@ -382,53 +778,40 @@ export class ResponseEngine {
     this.deps.log(
       `approved by ${admin.user}: ${id} for ${tracked.request.address} until ${iso(endsAt)}`,
     );
-    const outcome = await this.carryOut(tracked, endsAt);
-    const after = this.now();
-    if (outcome !== null) {
-      try {
-        this.book.take(this.deps.opened.journal.append(outcome, after));
-      } catch (error) {
-        this.journalFailed(error);
-        tracked.state = 'unknown';
-      }
-    }
-    return { v: 1, ok: true, request: this.answerOf(tracked, after) };
+    await this.carryOut(tracked, endsAt);
+    return { v: 1, ok: true, request: this.answerOf(tracked, this.now()) };
   }
 
-  // The outcome of carrying `tracked` out, for the journal, or null when it is not known in time:
-  // the request is then unknown, and counts as in force until it would have ended.
-  private async carryOut(
-    tracked: Tracked,
-    endsAt: number,
-  ): Promise<
-    { type: 'applied'; id: string } | { type: 'failed'; id: string; error: string } | null
-  > {
+  // Carries `tracked` out and writes its outcome. One not known in time is read back from the
+  // firewall at once, when no process of the adapter may still change it; until then the
+  // response is unknown, and counts as in force until it would have ended. A block added and
+  // then not read back as asked fails the response, and that reading removes it.
+  private async carryOut(tracked: Tracked, endsAt: number): Promise<void> {
     const { id, address } = tracked.request;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The time left of the response, so that the kernel ends its block no later than its end.
+    const seconds = Math.max(1, Math.floor((endsAt - this.now()) / 1000));
     try {
-      await Promise.race([
-        this.deps.adapter.block({ id, address, endsAt }),
-        new Promise((_, reject) => {
-          timer = setTimeout(
-            () => reject(new AdapterTimeout()),
-            this.deps.adapterTimeoutMs ?? ADAPTER_TIMEOUT_MS,
-          );
-        }),
-      ]);
-      return { type: 'applied', id };
+      await this.bounded(this.deps.adapter.block({ id, address, seconds }));
     } catch (error) {
-      if (error instanceof AdapterTimeout) {
-        this.deps.log(
-          `the outcome of ${id} is not known: the ${this.deps.adapter.name} adapter did not answer in time`,
-        );
+      if (error instanceof OutcomeUnknown) {
+        this.deps.log(`the outcome of ${id} is not known: ${errorMessage(error)}`);
         tracked.state = 'unknown';
-        return null;
+      } else {
+        this.deps.log(`the ${this.deps.adapter.name} adapter failed ${id}: ${errorMessage(error)}`);
+        if (!this.note({ type: 'failed', id, error: errorMessage(error) }, this.now())) {
+          tracked.state = 'unknown';
+        }
       }
-      this.deps.log(`the ${this.deps.adapter.name} adapter failed ${id}: ${errorMessage(error)}`);
-      return { type: 'failed', id, error: errorMessage(error) };
-    } finally {
-      clearTimeout(timer);
+      if (this.busy()) {
+        const before = this.firewallProblem;
+        this.firewallProblem ??= BUSY;
+        this.logFirewall(before);
+      } else {
+        await this.reconcile();
+      }
+      return;
     }
+    if (!this.note({ type: 'applied', id }, this.now())) tracked.state = 'unknown';
   }
 
   deny(admin: Party, id: string): Promise<AdminAnswer> {
@@ -458,11 +841,97 @@ export class ResponseEngine {
     });
   }
 
+  // Ends a response in force before its end: the journal holds the decision before the block is
+  // removed, and a block that could not be removed is removed at the next reading.
+  revert(admin: Party, id: string): Promise<AdminAnswer> {
+    return this.administered(async () => {
+      const now = this.now();
+      this.expire(now);
+      if (this.problem !== null)
+        return { v: 1, ok: false, refusal: 'journal', error: this.problem };
+      const tracked = this.book.get(id);
+      if (
+        tracked === undefined ||
+        (tracked.state !== 'applied' && tracked.state !== 'unknown') ||
+        now >= (tracked.endsAt ?? 0)
+      ) {
+        return {
+          v: 1,
+          ok: false,
+          refusal: 'not-active',
+          error:
+            tracked === undefined
+              ? `no request ${id} is known`
+              : `the request ${id} is ${this.book.stateOf(tracked, now)}, not a response in force`,
+        };
+      }
+      if (!this.note({ type: 'reverted', id, by: admin }, now)) {
+        return { v: 1, ok: false, refusal: 'journal', error: this.problem ?? 'the journal failed' };
+      }
+      this.deps.log(`reverted by ${admin.user}: ${id}, the block of ${tracked.request.address}`);
+      const why = await this.removeBlocks([tracked]);
+      return why === null
+        ? { v: 1, ok: true, request: this.answerOf(tracked, this.now()) }
+        : {
+            v: 1,
+            ok: false,
+            error: `reverted, and its block could not be read back gone: ${why}; the broker removes it at its next reading of the firewall`,
+          };
+    });
+  }
+
+  // Reads the firewall back now, and says what changed.
+  reconcileNow(): Promise<AdminAnswer> {
+    return this.administered(async () => {
+      this.expire(this.now());
+      const changes = await this.reconcile();
+      return { v: 1, ok: true, reconciled: { changes, firewall: this.firewallProblem } };
+    });
+  }
+
+  // The responses in force, as the journal holds them, with whether the firewall was read back
+  // holding them, and the blocks it holds that none accounts for.
+  active(): Promise<AdminAnswer> {
+    return this.administered(async () => {
+      this.expire(this.now());
+      await this.reconcile();
+      const now = this.now();
+      const blocks = this.lastReading?.blocks;
+      return {
+        v: 1,
+        ok: true,
+        active: {
+          responses: this.book.inForce(now).map((tracked) => ({
+            id: tracked.request.id,
+            action: tracked.request.action,
+            address: tracked.request.address,
+            seconds: tracked.request.seconds,
+            state: tracked.state,
+            approvedBy: tracked.by?.user ?? '',
+            approvedAt: iso(tracked.decidedAt ?? 0),
+            endsAt: iso(tracked.endsAt ?? 0),
+            held:
+              blocks === undefined
+                ? null
+                : blocks.some(
+                    (block) =>
+                      block.id === tracked.request.id && block.address === tracked.request.address,
+                  ),
+          })),
+          unaccounted: this.unaccounted,
+          readAt: this.lastReading === null ? null : iso(this.lastReading.at),
+        },
+      };
+    });
+  }
+
   // The emergency stop: no request is taken and none approved until it is resumed. It holds from
   // the moment it is asked, before its file is written and before the operations already waiting
-  // run, which it refuses; the operation under way ends first. Its file keeps it across restarts
-  // and holds when the journal does not. A stop whose file cannot be written holds in this run all
-  // the same, and the administrator is told that a restart would end it.
+  // run, which it refuses; the operation under way ends first. Then the responses in force end,
+  // their blocks are removed, and the firewall is read back holding none. Its file keeps it across
+  // restarts and holds when the journal does not, and the journal keeps it when its file cannot be
+  // written. A stop neither can hold ends the broker once the blocks are read back removed, so that
+  // no restart ends it: until then, the broker removes them at each reading.
   stop(admin: Party): Promise<AdminAnswer> {
     this.stoppedHere = true;
     this.stopGeneration += 1;
@@ -472,27 +941,78 @@ export class ResponseEngine {
       this.stopProblem = null;
       if (left !== null) this.deps.log(`the stop holds, without who asked it: ${left}`);
     } catch (error) {
-      this.stopProblem = `its file could not be written, and a restart would end it: ${errorMessage(error)}`;
+      this.stopProblem = `its file could not be written: ${errorMessage(error)}`;
     }
     this.deps.log(
-      `stopped by ${admin.user}${this.stopProblem === null ? '' : `, in this run only: ${this.stopProblem}`}`,
+      `stopped by ${admin.user}${this.stopProblem === null ? '' : `; ${this.stopProblem}`}`,
     );
     // The stops asked while one waits for its entry share that entry, the first's, and its answer,
     // which tells the stop as it stands when the entry is written: each holds already, and the
     // queue keeps one operation for them all.
-    this.stopNote ??= this.serial(() => {
+    this.stopNote ??= this.serial(async () => {
       this.stopNote = null;
       const now = this.now();
-      this.journalNote({ type: 'stopped', by: admin, askedAt }, now);
-      return this.stopProblem === null
-        ? { v: 1, ok: true, status: this.statusOf(now) }
-        : { v: 1, ok: false, error: `stopped in this run only: ${this.stopProblem}` };
+      const journaled =
+        this.problem === null && this.note({ type: 'stopped', by: admin, askedAt }, now);
+      if (!journaled) this.book.clear(now);
+      const cleared = await this.clearFirewall();
+      if (this.stopHeldHereAlone()) {
+        const held = `neither the stop file nor the journal could hold the stop${this.stopProblem === null ? '' : ` (${this.stopProblem})`}`;
+        if (cleared === null) {
+          this.haltOnStop();
+          return { v: 1, ok: false, error: `stopped; ${held}: ${HALTED}` };
+        }
+        return {
+          v: 1,
+          ok: false,
+          error: `stopped; ${held}, and the blocks could not be read back removed: ${cleared}; the broker removes them at its next reading of the firewall, then exits, and its unit does not start it again`,
+        };
+      }
+      if (cleared !== null) {
+        return {
+          v: 1,
+          ok: false,
+          error: `stopped, and the blocks could not be read back removed: ${cleared}; the broker removes them at its next reading of the firewall`,
+        };
+      }
+      return { v: 1, ok: true, status: this.statusOf(this.now()) };
     });
     return this.stopNote;
   }
 
+  // Removes every block for the stop, and says why the firewall could not be read back holding
+  // none, or null. The blocks are removed while a process of the adapter that did not end in time
+  // may still add one, which is then said.
+  private async clearFirewall(): Promise<string | null> {
+    try {
+      await this.bounded(this.deps.adapter.clear());
+    } catch (error) {
+      return errorMessage(error);
+    }
+    // Read back, which also tells again whether the firewall holds what the journal accounts for.
+    await this.reconcile();
+    const left = this.lastReading?.blocks.length ?? 0;
+    if (left > 0) return `the firewall was read back holding ${left} blocks`;
+    if (this.busy()) {
+      return 'a process of the adapter that did not end in time may still add one after they were removed';
+    }
+    if (this.lastReading !== null) {
+      this.deps.log('removed every block for the stop, and read the firewall back holding none');
+    }
+    return null;
+  }
+
+  // Ends the broker on a stop this run alone holds, once its blocks were read back removed.
+  private haltOnStop(): void {
+    if (this.halted) return;
+    this.halted = true;
+    this.deps.log(`the broker exits: ${HALTED}`);
+    this.deps.halt?.(HALTED);
+  }
+
   // Ends the stop, after the operations that wait before it: those asked while it held stay
   // refused. A stop asked after the resume, while it waited, is the later decision, and holds.
+  // The blocks the stop removed are not added again.
   resume(admin: Party): Promise<AdminAnswer> {
     const generation = this.stopGeneration;
     return this.administered(() => {
@@ -504,31 +1024,28 @@ export class ResponseEngine {
           error: 'a stop was asked after this resume, and holds; resume again to end it',
         };
       }
+      if (this.book.stopped && this.problem !== null) {
+        return {
+          v: 1,
+          ok: false,
+          refusal: 'journal',
+          error: `the journal holds the stop and takes no entry: ${this.problem}`,
+        };
+      }
       const now = this.now();
       try {
         clearStop(this.deps.stopPath);
       } catch (error) {
         return { v: 1, ok: false, error: `the stop could not be cleared: ${errorMessage(error)}` };
       }
+      if (this.problem === null && !this.note({ type: 'resumed', by: admin }, now)) {
+        return { v: 1, ok: false, refusal: 'journal', error: this.problem ?? 'the journal failed' };
+      }
       this.stoppedHere = false;
       this.stopProblem = null;
       this.deps.log(`resumed by ${admin.user}`);
-      this.journalNote({ type: 'resumed', by: admin }, now);
       return { v: 1, ok: true, status: this.statusOf(now) };
     });
-  }
-
-  // A stop or a resumption, in the journal when it takes entries: the stop file is what holds it.
-  private journalNote(
-    entry: { type: 'stopped'; by: Party; askedAt: number } | { type: 'resumed'; by: Party },
-    now: number,
-  ): void {
-    if (this.problem !== null) return;
-    try {
-      this.deps.opened.journal.append(entry, now);
-    } catch (error) {
-      this.deps.log(`the ${entry.type} entry could not be written: ${this.journalFailed(error)}`);
-    }
   }
 
   private statusOf(now: number): StatusView {
@@ -538,6 +1055,8 @@ export class ResponseEngine {
       problem: this.problem,
       clock: this.clockProblem,
       adapter: this.deps.adapter.name,
+      firewall: this.firewallProblem,
+      readAt: this.lastReading === null ? null : iso(this.lastReading.at),
       ...(({ held: _, ...counts }) => counts)(this.book.counts(now)),
     };
   }
@@ -578,7 +1097,9 @@ export class ResponseEngine {
     });
   }
 
+  // Closes the journal once the operation under way ended. The operations waiting are not begun.
   close(): Promise<void> {
+    this.closing = true;
     return this.serial(() => this.deps.opened.journal.close());
   }
 }

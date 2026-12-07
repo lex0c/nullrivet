@@ -1,6 +1,10 @@
 # The response broker as a system unit, under a user of its own: the nullrivet daemon asks it for
 # responses on its client socket, and administrators approve them on its administration socket.
-# It holds no capability: its adapter is the dry run, which changes nothing on the host.
+# Its policy names its adapter. With nftables, root makes the broker's table before it starts, and
+# the broker holds CAP_NET_ADMIN alone, which nft, the one program it runs, inherits. With the dry
+# run, which changes nothing on the host, remove the ExecStartPre line and leave
+# CapabilityBoundingSet= and AmbientCapabilities= empty: the broker then needs neither nft nor a
+# capability.
 #
 #   install -m 0755 dist/nullrivet-response /usr/local/bin/
 #   install -D -m 0644 docs/systemd/nullrivet-response-sysusers.conf /etc/sysusers.d/nullrivet-response.conf
@@ -27,23 +31,38 @@ StartLimitBurst=20
 Type=exec
 User=nullrivet-response
 Group=nullrivet-response
+# As root, outside the sandbox below: makes the table inet nullrivet_response when it does not
+# exist, and keeps the one that does, with its blocks. Its failure does not keep the broker from
+# starting: the broker reads the table back itself, approves nothing while it is not as root makes
+# it, and still answers its administrators, the stop among them.
+ExecStartPre=-+/usr/local/bin/nullrivet-response firewall
 ExecStart=/usr/local/bin/nullrivet-response serve
 # The journal and the emergency stop, of this user alone.
 StateDirectory=nullrivet-response
 StateDirectoryMode=0700
 UMask=0077
-# SIGTERM ends the operation under way, whose outcome is written, before the broker exits.
-TimeoutStopSec=30
+# SIGTERM lets the operation under way end, and its outcome be written, before the broker exits;
+# the operations waiting are not begun, but for a stop. An approval reads the firewall, carries
+# its block out, and reads the firewall again on a failure, each call of nft bounded at 30
+# seconds: the timeout leaves it room. An nft it started that is still running then is killed with
+# the unit's control group, as on every stop and restart, so that no process of an earlier run
+# changes the firewall after the broker read it.
+TimeoutStopSec=180
+KillMode=control-group
 Restart=on-failure
 RestartSec=10
-# An invalid policy stays invalid however often the broker starts.
-RestartPreventExitStatus=2
+# An invalid policy stays invalid however often the broker starts. Exit 3 is an emergency stop
+# that neither its file nor the journal could hold: a restart would end it.
+RestartPreventExitStatus=2 3
 
-# No capability, no privilege to gain, and no network but the Unix sockets and the netlink the
-# broker reads the host's addresses with. The host's own network is kept: in a network namespace of
-# its own the broker would not see the addresses and gateways it never blocks.
-CapabilityBoundingSet=
-AmbientCapabilities=
+# CAP_NET_ADMIN alone, for nft in the host's network namespace, no privilege to gain, and no
+# network but the Unix sockets and the netlink nft and the reading of the host's addresses use.
+# The host's own network is kept: in a network namespace of its own the broker would neither block
+# the host's traffic nor see the addresses and gateways it never blocks. What the capability
+# allows beyond the broker's table, its code does not do: it runs nft alone, with the commands of
+# its adapter, on that table alone.
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 IPAddressDeny=any

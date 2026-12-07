@@ -1,7 +1,7 @@
 ---
 title: Response broker
 searchTitle: Response broker for approved containment
-description: "Approve the blocks the daemon's tasks propose: a broker checks each request against your policy and your sensor's signature, then waits for you."
+description: "Approve the blocks the daemon's tasks propose: a broker checks each against your policy and your sensor's signature, then blocks in nftables until its end."
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
@@ -10,16 +10,18 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 [daemon](/automation/daemon/#response-proposals) sends it the proposals it accepts, each with the
 attestation your sensor's shim signed; the broker checks the request against a policy you write and
 the shim's public key, keeps it in a journal, and waits for an administrator to approve or deny it.
+An approved block goes into the host's nftables, and the kernel removes it at its end.
 
-The broker is a program of its own, run by systemd as a user of its own, without the agent's code
-and without privileges. It trusts the daemon for nothing: whatever reaches it from the daemon's
-user, even a daemon an attacker took over, a request whose evidence your sensor's key did not sign
-is refused.
+The broker is a program of its own, run by systemd as a user of its own, without the agent's code,
+with the one privilege it needs to change the firewall, `CAP_NET_ADMIN`. It trusts the daemon for
+nothing: whatever reaches it from the daemon's user, even a daemon an attacker took over, a request
+whose evidence your sensor's key did not sign is refused.
 
-<Aside type="note" title="Nothing is blocked yet">
-  In this version an approved response is a dry run: the broker records it as carried out and logs
-  what it would do, and nothing on the host changes. Use it to see which requests reach you, and
-  to set your limits, before a version that blocks.
+<Aside type="tip" title="Try it without blocking">
+  With `"adapter": "dry-run"` in the policy, an approved response is recorded as carried out and
+  logged, and nothing on the host changes. Use it to see which requests reach you, and to set your
+  limits, before you let the broker block. It then needs neither nftables nor the capability:
+  remove the unit's `ExecStartPre` line and leave its two capability lines empty.
 </Aside>
 
 ## Install it
@@ -30,9 +32,10 @@ sockets. As root:
 
 <Steps>
 
-1. Build the program and install it, with its user and directories:
+1. Install nftables, then build the program and install it, with its user and directories:
 
    ```sh
+   dnf install nftables    # or apt install nftables
    bash scripts/build.sh '' dist/nullrivet-response nullrivet-response
    install -m 0755 dist/nullrivet-response /usr/local/bin/
    install -D -m 0644 docs/systemd/nullrivet-response-sysusers.conf /etc/sysusers.d/nullrivet-response.conf
@@ -57,13 +60,26 @@ sockets. As root:
    systemctl daemon-reload && systemctl enable --now nullrivet-response
    ```
 
+4. Check that the broker found its table and approves:
+
+   ```sh
+   nullrivet-response status
+   nft list table inet nullrivet_response
+   ```
+
 </Steps>
+
+Before the broker starts, its unit runs `nullrivet-response firewall` as root, which makes the
+broker's own table, `inet nullrivet_response`, when it is missing. The broker adds and removes
+addresses in that table's two sets, and changes nothing else: your own tables and rules stay as you
+wrote them.
 
 ## Write the policy
 
 ```json title="/etc/nullrivet-response/policy.json"
 {
   "v": 1,
+  "adapter": "nftables",
   "asset": "vm01",
   "clients": [{ "user": "secops" }],
   "admins": [{ "user": "root" }, { "user": "alice" }],
@@ -91,6 +107,8 @@ sockets. As root:
 }
 ```
 
+- **`adapter`.** `nftables` blocks; `dry-run` changes nothing. A journal belongs to one adapter: to
+  switch, stop the broker and move `/var/lib/nullrivet-response/journal.jsonl` aside first.
 - **`clients` and `admins`.** The daemon's user asks; your administrators decide. No user may be
   both, so that no one approves their own requests, and root may decide but never ask.
 - **`issuers`.** Your sensor's shim, by the `issuer` it signs as: its public key, as
@@ -133,8 +151,11 @@ Switch the rule to the `approval` mode and name the broker's socket in the daemo
 
 The daemon checks each proposal as in the recommend mode, then sends the ones it accepts to the
 broker, and notifies `response.pending` when the broker took one, or `response.failed` when the
-broker refused it or could not be reached. A broker that is down costs the requests, not the
-daemon: its sessions go on.
+broker refused it or could not be reached. It then follows each request it sent, and notifies what
+became of it: `response.applied` once the block is in place, `response.unknown` while the broker
+cannot tell, `response.failed` when it could not block, `response.lost` when the block vanished
+before its end, and `response.reverted` when you ended it. A broker that is down costs the
+requests, not the daemon: its sessions go on.
 
 ## Decide
 
@@ -147,6 +168,10 @@ $ nullrivet-response pending
   the model's reason, not checked: Path traversal to /etc/passwd from this address.
 $ nullrivet-response approve 0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11
 0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11: carried out, until 2026-12-07T13:20:10.000Z
+$ nullrivet-response active
+0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11  firewall.block_ip 203.0.113.77 until 2026-12-07T13:20:10.000Z
+  approved by alice at 2026-12-07T13:05:10.000Z
+the firewall was read back at 2026-12-07T13:05:12.000Z
 ```
 
 The session and finding lead you to the daemon's record, with the alert the task read. Approve a
@@ -156,24 +181,51 @@ read material an attacker may have written.
 - **An approval is checked again.** The user that asked must still be a client of your policy,
   the evidence still fresh, the address still not protected, and the limits must still leave room;
   a request that waited too long can no longer be approved.
+- **"Carried out"** means the broker read the block back from the firewall. The kernel removes it
+  at its end, even if the broker is stopped then.
 - **`deny <id>`** ends a request, and the address rests as after a block.
-- **`stop`** is the emergency stop: no request is taken and none approved until `resume`, across
-  restarts. It holds at once: an approval under way ends, and what waits behind it is refused. A
-  `resume` sent before it, still waiting, is refused: the later stop holds. **`status`** tells
-  whether it holds, and the requests waiting and in force.
+- **`revert <id>`** ends a block before its end, and removes it; the address rests as after a
+  block.
+- **`active`** lists the blocks in force, and any block in the broker's table that none of them
+  accounts for.
+- **`stop`** is the emergency stop: every block is removed, and no request is taken and none
+  approved until `resume`, across restarts. It holds at once: an approval under way ends, and what
+  waits behind it is refused. It exits with 0 only once the firewall was read back empty. A
+  `resume` sent before it, still waiting, is refused: the later stop holds. Resuming adds no block
+  back. When the broker can keep the stop neither on disk nor in its journal, it exits once the
+  blocks are gone, and its unit does not start it again: a restart would end the stop. **`status`** tells whether it holds, what keeps the broker from approving, and the requests
+  waiting and in force.
 - **Keep the clock right.** When the system clock moves more than a minute from the broker's, as
   after a step or a suspended host, the broker takes no request until you restart it once the clock
   is right.
 
 Each command exits with 0 when the broker did it, 1 when it refused it or could not be reached,
-and 2 when the command is not one. An approval whose block was not carried out, because the
-adapter failed or did not answer in time, exits with 1 as well. `--json` prints the broker's answer
-as it is.
+and 2 when the command is not one. An approval whose block was not carried out, because nftables
+failed or did not answer in time, exits with 1 as well. `--json` prints the broker's answer as it
+is.
+
+## Keep the firewall and the broker in step
+
+The broker reads its table back when it starts, every 30 seconds, and before each approval, and
+compares it with its journal. It never puts a block back.
+
+- **A reload of your firewall** that flushes the whole ruleset, as `systemctl restart nftables`
+  does, removes the broker's table and its blocks. The broker records them as lost, notifies
+  `response.lost`, and approves nothing until its table exists again: run
+  `systemctl restart nullrivet-response`, which makes it empty. Decide again whether the addresses
+  must be blocked.
+- **A block it cannot account for**, as one you added by hand to its sets, one it failed to remove,
+  or a table you changed or made dormant, keeps it from approving until it is gone. `nullrivet-response active` shows the block, and
+  `nullrivet-response reconcile` reads the firewall again and tells what still stands in the way.
+- **A slow nftables.** When `nft` does not answer in 10 seconds, the broker kills it and cannot tell
+  whether the block went in: the response is `unknown` until it reads the table back, and it
+  approves nothing meanwhile.
 
 <Aside type="caution" title="When the journal breaks">
   The broker writes every request and decision to `/var/lib/nullrivet-response/journal.jsonl`,
   each line chained to the one before by its hash. A line changed or removed stops it from taking
-  requests and approvals, and `status` names the line: read the journal before anything else.
+  requests and approvals, and `status` names the line: read the journal before anything else. The
+  blocks in the firewall stay until their end; `stop` still removes them.
   A write that fails, as on a full disk, stops it the same way, across restarts, until you remove
   `journal.jsonl.failed`, which names the entry that failed: see the
   [reference](https://github.com/lex0c/nullrivet/blob/main/docs/RESPONSE.md#journal) for what to

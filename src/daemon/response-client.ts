@@ -32,7 +32,7 @@ const MAX_ANSWER_BYTES = 4096;
 
 // What became of a request: the broker's answer, or why there is none.
 export type BrokerOutcome =
-  | { state: Exclude<RequestState, 'refused'>; expiresAt?: string }
+  | { state: Exclude<RequestState, 'refused'>; expiresAt?: string; endsAt?: string }
   | { state: 'refused'; refusal: BrokerRefusal }
   | { error: string };
 
@@ -57,7 +57,7 @@ export const readAnswer = (text: string, id: string): BrokerOutcome => {
   if (!isObject(value) || value.v !== 1 || value.id !== id) {
     return { error: 'the broker answered with a line that is not the answer to the request' };
   }
-  const { state, refusal, expiresAt } = value;
+  const { state, refusal, expiresAt, endsAt } = value;
   if (state === 'refused') {
     return BROKER_REFUSALS.includes(refusal as BrokerRefusal)
       ? { state, refusal: refusal as BrokerRefusal }
@@ -69,6 +69,7 @@ export const readAnswer = (text: string, id: string): BrokerOutcome => {
   return {
     state: state as Exclude<RequestState, 'refused'>,
     ...(typeof expiresAt === 'string' ? { expiresAt } : {}),
+    ...(typeof endsAt === 'string' ? { endsAt } : {}),
   };
 };
 
@@ -182,6 +183,25 @@ export class BrokerClient {
       }
     }
     return { error: `the broker at ${this.socket} cannot be reached: ${last}` };
+  }
+
+  // Asks the broker for the state of a request it took, by its id alone: a question the broker
+  // never takes as a request. Not queued: the daemon follows the requests it asked one at a time,
+  // and a broker that does not answer costs one of them a round.
+  async check(id: string): Promise<BrokerOutcome> {
+    if (this.stopping) return { error: 'the daemon is stopping' };
+    try {
+      return readAnswer(
+        await exchange(
+          this.socket,
+          JSON.stringify({ v: 1, type: 'state', id }),
+          this.limits.answerMs,
+        ),
+        id,
+      );
+    } catch (error) {
+      return { error: `the broker at ${this.socket} cannot be reached: ${errorMessage(error)}` };
+    }
   }
 
   // Takes no more requests, and waits for those queued for `ms` at most: the ones still waiting

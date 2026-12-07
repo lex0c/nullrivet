@@ -28,10 +28,18 @@ export interface RequestHandlers<Party> {
   failed(why: string): void;
 }
 
+// The connections open, and those of them whose line was taken and whose answer is not written
+// yet, with what waits for the last answer to end.
+interface Connections {
+  open: Set<Socket>;
+  answering: Set<Socket>;
+  idle: (() => void) | null;
+}
+
 export class RequestSocket {
   private constructor(
     private readonly bound: BoundSocket,
-    private readonly connections: Set<Socket>,
+    private readonly connections: Connections,
   ) {}
 
   // Serves at `path`, in a directory a unit made for the socket's group: `directoryProblem` checks
@@ -43,7 +51,7 @@ export class RequestSocket {
     limits: Partial<RequestLimits> = {},
   ): Promise<RequestSocket> {
     const { maxConnections, requestMs } = { ...REQUEST_LIMITS, ...limits };
-    const connections = new Set<Socket>();
+    const connections: Connections = { open: new Set(), answering: new Set(), idle: null };
     const server = createServer({ allowHalfOpen: true }, (connection) => {
       let peer: PeerCredentials | null = null;
       try {
@@ -59,12 +67,12 @@ export class RequestSocket {
         connection.destroy();
         return;
       }
-      if (connections.size >= maxConnections) {
+      if (connections.open.size >= maxConnections) {
         handlers.dropped(`a connection of uid ${peer.uid}: ${maxConnections} are open already`);
         connection.destroy();
         return;
       }
-      connections.add(connection);
+      connections.open.add(connection);
       let taken = false;
       const timer = setTimeout(() => {
         handlers.dropped(`a connection of uid ${peer.uid} wrote no line in ${requestMs} ms`);
@@ -76,6 +84,7 @@ export class RequestSocket {
           // One line a connection: what follows it is not read.
           if (taken) return;
           taken = true;
+          connections.answering.add(connection);
           clearTimeout(timer);
           void handlers.answer(line, party).then(
             (text) => {
@@ -105,7 +114,9 @@ export class RequestSocket {
       connection.on('error', () => connection.destroy());
       connection.on('close', () => {
         clearTimeout(timer);
-        connections.delete(connection);
+        connections.open.delete(connection);
+        connections.answering.delete(connection);
+        if (connections.answering.size === 0) connections.idle?.();
       });
     });
     const bound = await BoundSocket.bind(path, server, {
@@ -121,8 +132,35 @@ export class RequestSocket {
 
   // Takes no more connections, and drops those whose answer is not written yet.
   close(): void {
-    for (const connection of this.connections) connection.destroy();
-    this.connections.clear();
+    for (const connection of this.connections.open) connection.destroy();
+    this.connections.open.clear();
+    this.connections.answering.clear();
     this.bound.close();
+  }
+
+  // Takes no more connections, drops those that have not written their line, and gives the answers
+  // being written `ms` to end before it drops the rest.
+  async closeAnswered(ms: number): Promise<void> {
+    let failure: unknown = null;
+    try {
+      this.bound.close();
+    } catch (error) {
+      failure = error;
+    }
+    const { open, answering } = this.connections;
+    for (const connection of open) {
+      if (!answering.has(connection)) connection.destroy();
+    }
+    if (answering.size > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await new Promise<void>((resolve) => {
+        this.connections.idle = resolve;
+        timer = setTimeout(resolve, ms);
+      });
+      clearTimeout(timer);
+      this.connections.idle = null;
+    }
+    this.close();
+    if (failure !== null) throw failure;
   }
 }
