@@ -1,6 +1,6 @@
 import { FINDING_SEVERITIES } from '../tools/report-finding.ts';
 import type { ResponseAction } from './actions.ts';
-import { inRange } from './address.ts';
+import { inRange, PRIVATE_RANGES } from './address.ts';
 import { type AttestationClaims, type AttestationRole, readClaims } from './evidence.ts';
 import { type HostView, hostProtects } from './host.ts';
 import type { ActionPolicy, BrokerPolicy } from './policy.ts';
@@ -62,3 +62,11 @@ export const authorizeEvidence = (
 // range the policy protects.
 export const isProtected = (address: string, limits: ActionPolicy, host: HostView): boolean =>
   hostProtects(host, address) || limits.protected.some((range) => inRange(address, range));
+
+// Whether `address` is private, in no range the policy allows to be blocked. A host's neighbours,
+// its clients behind a NAT and its own services are found in private networks, and a block of one
+// cuts the host off from them: an operator allows the ranges where an internal threat may be
+// contained.
+export const isPrivate = (address: string, limits: ActionPolicy): boolean =>
+  PRIVATE_RANGES.some((range) => inRange(address, range)) &&
+  !limits.allowedPrivate.some((range) => inRange(address, range));

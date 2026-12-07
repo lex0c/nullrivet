@@ -52,7 +52,7 @@ export const ACTION = {
 };
 
 export const POLICY_USERS: PolicyUsers = {
-  uidOf: (name) => ({ secops: 1001, root: 0 })[name] ?? null,
+  uidOf: (name) => ({ secops: 1001, other: 1003, root: 0 })[name] ?? null,
   ownUid: 990,
   overflowUid: 65_534,
 };
@@ -84,8 +84,12 @@ export const policyDocument = (
 export const policyOf = (
   action: Record<string, unknown> = {},
   detections = ['1000001:1'],
+  users?: { clients: string[]; admins: string[] },
 ): BrokerPolicy => {
-  const result = parsePolicy(JSON.stringify(policyDocument(action, detections)), POLICY_USERS);
+  const result = parsePolicy(
+    JSON.stringify(policyDocument(action, detections, users)),
+    POLICY_USERS,
+  );
   if (!result.ok) throw new Error(result.error);
   return result.value;
 };

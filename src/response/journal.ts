@@ -8,7 +8,6 @@ import {
   lstatSync,
   openSync,
   readFileSync,
-  renameSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
@@ -42,6 +41,9 @@ export type JournalEntry =
   | { type: 'applied'; id: string }
   | { type: 'failed'; id: string; error: string }
   | { type: 'denied'; id: string; by: Party }
+  // A request no one decided before its evidence grew too old: written once the broker sees it,
+  // so that no clock set back after a restart makes it pending again.
+  | { type: 'expired'; id: string }
   | { type: 'stopped'; by: Party }
   | { type: 'resumed'; by: Party };
 
@@ -121,7 +123,8 @@ const readEntry = (fields: Record<string, unknown>): JournalEntry | null => {
         : null;
     }
     case 'applied':
-      return keys === 'id,type' && id !== null ? { type: 'applied', id } : null;
+    case 'expired':
+      return keys === 'id,type' && id !== null ? { type: fields.type, id } : null;
     case 'failed':
       return keys === 'error,id,type' && id !== null && typeof fields.error === 'string'
         ? { type: 'failed', id, error: fields.error }
@@ -400,22 +403,27 @@ export const isStopped = (path: string): boolean => {
   }
 };
 
-// Writes the stop and syncs it, with its directory, before it returns.
-export const writeStop = (path: string, by: Party, now: number): void => {
-  const temporary = `${path}.new`;
+// Writes the stop and syncs its directory before it returns. The file's presence is the stop, and
+// it is made before anything is written in it, so that a disk with no room left for its content
+// still keeps it: who stopped it and when, which the journal holds too, may then be left out, and
+// why is returned, or null.
+export const writeStop = (path: string, by: Party, now: number): string | null => {
   const fd = openSync(
-    temporary,
+    path,
     constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
     0o600,
   );
+  let left: string | null = null;
   try {
     writeSync(fd, `${JSON.stringify({ v: 1, at: iso(now), by })}\n`);
     fsyncSync(fd);
+  } catch (error) {
+    left = errorMessage(error);
   } finally {
     closeSync(fd);
   }
-  renameSync(temporary, path);
   syncDirectory(dirname(path));
+  return left;
 };
 
 export const clearStop = (path: string): void => {

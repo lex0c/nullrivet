@@ -85,7 +85,7 @@ sockets. As root:
       "maxActive": 100,
       "cooldownSeconds": 3600,
       "maxBlockedSecondsPerAddressPerDay": 7200,
-      "protected": ["10.0.0.0/8"]
+      "protected": ["192.0.2.10"]
     }
   }
 }
@@ -102,6 +102,9 @@ sockets. As root:
   than. A block in force is never extended.
 - **`protected`.** Addresses and ranges never blocked. The broker also never blocks the host's own
   addresses, its gateways and the link-local ranges, which it reads again at each decision.
+- **Private addresses** are never blocked either: those of 10.0.0.0/8, 172.16.0.0/12,
+  192.168.0.0/16, 100.64.0.0/10 and fc00::/7, where your host's neighbours and its own services
+  are. To contain a threat inside your network, list its range in `allowedPrivate`.
 
 The broker reads the policy when it starts: restart it after a change. The
 [reference](https://github.com/lex0c/nullrivet/blob/main/docs/RESPONSE.md#policy) lists every
@@ -150,12 +153,16 @@ The session and finding lead you to the daemon's record, with the alert the task
 block only once you confirmed the attack there: the reason shown is the model's, written after it
 read material an attacker may have written.
 
-- **An approval is checked again.** The evidence must still be fresh, the address still not
-  protected, and the limits still leave room; a request that waited too long can no longer be
-  approved.
+- **An approval is checked again.** The user that asked must still be a client of your policy,
+  the evidence still fresh, the address still not protected, and the limits must still leave room;
+  a request that waited too long can no longer be approved.
 - **`deny <id>`** ends a request, and the address rests as after a block.
 - **`stop`** is the emergency stop: no request is taken and none approved until `resume`, across
-  restarts. **`status`** tells whether it holds, and the requests waiting and in force.
+  restarts. It holds at once: an approval under way ends, and what waits behind it is refused.
+  **`status`** tells whether it holds, and the requests waiting and in force.
+- **Keep the clock right.** When the system clock moves more than a minute from the broker's, as
+  after a step or a suspended host, the broker takes no request until you restart it once the clock
+  is right.
 
 Each command exits with 0 when the broker did it, 1 when it refused it or could not be reached,
 and 2 when the command is not one. An approval whose block was not carried out, because the

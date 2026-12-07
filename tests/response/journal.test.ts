@@ -91,6 +91,18 @@ describe.if(process.platform === 'linux')('Journal', () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
+  test('gives back the expiry of a request', () => {
+    const path = fresh();
+    const opened = Journal.open(path);
+    opened.journal.append(ENTRIES[0] as JournalEntry, T0);
+    opened.journal.append({ type: 'expired', id: ID }, T0 + 901_000);
+    opened.journal.close();
+    expect(Journal.open(path).records.map((record) => record.entry)).toEqual([
+      ENTRIES[0] as JournalEntry,
+      { type: 'expired', id: ID },
+    ]);
+  });
+
   test('chains each line to the one before by its hash', () => {
     const path = fresh();
     written(path);

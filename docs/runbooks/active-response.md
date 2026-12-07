@@ -835,7 +835,10 @@ journalctl -u nullrivet-response --since today
 
 The approval is answered `carried out`, and the broker's log holds `dry run: 203.0.113.7 would be
 blocked until` the end of the block. A request of the scanner's address is refused as
-`protected`, and the daemon's record is `failed` with that refusal.
+`protected`, and the daemon's record is `failed` with that refusal. An attack sent from a private
+address, as from a machine of your own network, is refused as `private`: the broker blocks no
+address of 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7 unless the
+action's `allowedPrivate` lists its range.
 
 - **`response.pending`:** the administrator confirms the attack from the session's finding, as for a
   recommendation, before `expiresAt`; past it the request can no longer be approved.

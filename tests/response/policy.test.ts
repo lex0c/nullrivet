@@ -197,6 +197,22 @@ describe('parsePolicy', () => {
       'actions.firewall.block_ip.maxSeconds: is 3600, more than maxBlockedSecondsPerAddressPerDay, 1800: every request that long would be refused',
     ],
     [
+      'a private range allowed that is not private',
+      (p: Policy) => {
+        action(p).allowedPrivate = ['10.1.0.0/16', '203.0.113.0/24'];
+        return p;
+      },
+      'actions.firewall.block_ip.allowedPrivate[1]: must lie in a private range: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7',
+    ],
+    [
+      'a private range allowed wider than the private one',
+      (p: Policy) => {
+        action(p).allowedPrivate = ['10.0.0.0/7'];
+        return p;
+      },
+      'actions.firewall.block_ip.allowedPrivate[0]: must lie in a private range: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7',
+    ],
+    [
       'a range written with host bits',
       (p: Policy) => {
         action(p).protected = ['10.0.0.5/8'];

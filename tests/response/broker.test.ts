@@ -10,7 +10,9 @@ import { BrokerClient } from '../../src/daemon/response-client.ts';
 import { runAdmin } from '../../src/response/admin.ts';
 import { type BrokerPaths, EXIT, serve } from '../../src/response/broker.ts';
 import { readClaims } from '../../src/response/evidence.ts';
+import { Journal } from '../../src/response/journal.ts';
 import type { PolicyUsers } from '../../src/response/policy.ts';
+import { readRequest } from '../../src/response/protocol.ts';
 import { evidence, policyDocument, request, stranger } from './fixtures.ts';
 
 const OWN = process.getuid?.() as number;
@@ -127,7 +129,7 @@ const fresh = (over: Record<string, unknown> = {}) =>
 
 // The broker runs on Linux only: it names its peers by SO_PEERCRED and reads the routes in /proc.
 describe.if(process.platform === 'linux')('the broker', () => {
-  test('takes a request of a client process, which an administrator approves after a restart', async () => {
+  test('takes a request of a client process, and approves after a restart only a client of the policy then', async () => {
     const paths = layout();
     const asClient = await start(paths, 'client');
     const asked = fresh();
@@ -143,7 +145,25 @@ describe.if(process.platform === 'linux')('the broker', () => {
     );
     asClient.stop();
     expect(await asClient.exited).toBe(EXIT.stopped);
+    // A request of secops, who stays a client, written as the broker would have taken it.
+    const address = '203.0.113.78';
+    const theirs = readRequest(
+      request({ address }, evidence({ address, flow: '3', observedAt: new Date().toISOString() })),
+    );
+    if (!theirs.ok) throw new Error(theirs.error);
+    const journal = Journal.open(join(paths.state, 'journal.jsonl')).journal;
+    journal.append(
+      {
+        type: 'requested',
+        client: { uid: 1001, user: 'secops' },
+        request: theirs.value,
+        expiresAt: Date.now() + 600_000,
+      },
+      Date.now(),
+    );
+    journal.close();
 
+    // This user is now an administrator, and no longer a client.
     const asAdmin = await start(paths, 'admin');
     const pending = await admin(paths, 'pending');
     expect(pending.code).toBe(0);
@@ -151,9 +171,13 @@ describe.if(process.platform === 'linux')('the broker', () => {
     expect(pending.out).toContain(
       "the model's reason, not checked: Path traversal from this address.",
     );
-    const approved = await admin(paths, 'approve', asked.id as string);
+    expect(await admin(paths, 'approve', asked.id as string)).toMatchObject({
+      code: 1,
+      err: `refused (client): ${ME}, which asked for it, is no longer a client\n`,
+    });
+    const approved = await admin(paths, 'approve', theirs.value.id);
     expect(approved).toMatchObject({ code: 0, out: expect.stringContaining('carried out, until') });
-    expect(asAdmin.log.join('\n')).toContain('dry run: 203.0.113.77 would be blocked until');
+    expect(asAdmin.log.join('\n')).toContain(`dry run: ${address} would be blocked until`);
     // The administrator is no client.
     expect(await ask(paths.clientSocket, JSON.stringify(fresh({ flow: '2' })))).toBe('');
     asAdmin.stop();

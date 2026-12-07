@@ -12,7 +12,7 @@ import {
   MIN_RESPONSE_SECONDS,
   type ResponseAction,
 } from './actions.ts';
-import { parseRange } from './address.ts';
+import { inRange, PRIVATE_RANGES, parseRange } from './address.ts';
 import { ATTESTED_NAME, type Result, SOURCE, TOKEN } from './evidence.ts';
 import { readPublicKey, type TrustedKey } from './signatures.ts';
 
@@ -57,6 +57,8 @@ export interface ActionPolicy {
   maxBlockedSecondsPerAddressPerDay: number;
   // Ranges no response may fall on, besides those the broker always protects.
   protected: readonly Network[];
+  // Ranges of private addresses a response may fall on, which it otherwise may not.
+  allowedPrivate: readonly Network[];
 }
 
 export interface BrokerPolicy {
@@ -214,6 +216,22 @@ const issuersOf = (
   return { issuers, keys };
 };
 
+// A list of ranges, as `protected` and `allowedPrivate` write them; none when it is left out.
+const rangesOf = (value: unknown, at: string): Network[] => {
+  const ranges = value ?? [];
+  if (!Array.isArray(ranges) || ranges.length > MAX_PROTECTED) {
+    fail(at, `must list at most ${MAX_PROTECTED} ranges`);
+  }
+  return (ranges as unknown[]).map(
+    (range, index) =>
+      parseRange(range) ??
+      fail(
+        `${at}[${index}]`,
+        'must be an address, or a range as address/prefix whose address is its first',
+      ),
+  );
+};
+
 const actionOf = (value: unknown, at: string): ActionPolicy => {
   const action = object(value, at, [
     'mode',
@@ -227,6 +245,7 @@ const actionOf = (value: unknown, at: string): ActionPolicy => {
     'cooldownSeconds',
     'maxBlockedSecondsPerAddressPerDay',
     'protected',
+    'allowedPrivate',
   ]);
   if (action.mode !== 'approval') {
     fail(
@@ -242,18 +261,22 @@ const actionOf = (value: unknown, at: string): ActionPolicy => {
   if (!(FINDING_SEVERITIES as readonly unknown[]).includes(action.minSeverity)) {
     fail(`${at}.minSeverity`, `must be one of ${FINDING_SEVERITIES.join(', ')}`);
   }
-  const ranges = action.protected === undefined ? [] : action.protected;
-  if (!Array.isArray(ranges) || ranges.length > MAX_PROTECTED) {
-    fail(`${at}.protected`, `must list at most ${MAX_PROTECTED} ranges`);
-  }
-  const protectedRanges = (ranges as unknown[]).map(
-    (range, index) =>
-      parseRange(range) ??
+  const protectedRanges = rangesOf(action.protected, `${at}.protected`);
+  const allowedPrivate = rangesOf(action.allowedPrivate, `${at}.allowedPrivate`);
+  for (const [index, range] of allowedPrivate.entries()) {
+    const within = PRIVATE_RANGES.some(
+      (network) =>
+        network.family === range.family &&
+        network.prefix <= range.prefix &&
+        inRange(range.address, network),
+    );
+    if (!within) {
       fail(
-        `${at}.protected[${index}]`,
-        'must be an address, or a range as address/prefix whose address is its first',
-      ),
-  );
+        `${at}.allowedPrivate[${index}]`,
+        'must lie in a private range: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7',
+      );
+    }
+  }
   const maxSeconds = integer(
     action.maxSeconds,
     `${at}.maxSeconds`,
@@ -285,6 +308,7 @@ const actionOf = (value: unknown, at: string): ActionPolicy => {
     cooldownSeconds: integer(action.cooldownSeconds, `${at}.cooldownSeconds`, 0, 7 * 86_400),
     maxBlockedSecondsPerAddressPerDay,
     protected: protectedRanges,
+    allowedPrivate,
   };
 };
 

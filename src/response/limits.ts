@@ -19,7 +19,7 @@ export interface Tracked {
   expiresAt: number;
   // As the journal holds it: approved with no outcome after it, once the broker restarted or the
   // outcome was not known in time, is unknown.
-  state: 'pending' | 'approved' | 'applied' | 'failed' | 'unknown' | 'denied';
+  state: 'pending' | 'approved' | 'applied' | 'failed' | 'unknown' | 'denied' | 'expired';
   decidedAt?: number;
   by?: Party;
   // When the response carried out ends.
@@ -37,6 +37,8 @@ const endOf = (tracked: Tracked, now: number): number | null => {
   switch (tracked.state) {
     case 'pending':
       return now <= tracked.expiresAt ? null : tracked.expiresAt;
+    case 'expired':
+      return tracked.expiresAt;
     case 'approved':
     case 'applied':
     case 'unknown':
@@ -94,6 +96,13 @@ export class RequestBook {
         tracked.decidedAt = at;
         tracked.by = entry.by;
         if (entry.type === 'approved') tracked.endsAt = entry.endsAt;
+        return null;
+      }
+      case 'expired': {
+        const tracked = this.byId.get(entry.id);
+        if (tracked?.state !== 'pending') return `expired the request ${entry.id}, not pending`;
+        tracked.state = 'expired';
+        tracked.decidedAt = at;
         return null;
       }
       case 'applied':
@@ -182,6 +191,13 @@ export class RequestBook {
     return tracked
       .filter((other) => other.endsAt !== undefined && (other.decidedAt ?? 0) > now - DAY_MS)
       .reduce((sum, other) => sum + other.request.seconds, 0);
+  }
+
+  // The requests pending whose evidence grew too old, which the journal does not say yet.
+  lapsed(now: number): Tracked[] {
+    return [...this.byId.values()].filter(
+      (tracked) => tracked.state === 'pending' && now > tracked.expiresAt,
+    );
   }
 
   pending(now: number): Tracked[] {

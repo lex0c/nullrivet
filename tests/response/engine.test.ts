@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DryRunAdapter } from '../../src/response/adapters/dry-run.ts';
-import { type ResponseAdapter, ResponseEngine } from '../../src/response/engine.ts';
+import { MAX_WAITING, type ResponseAdapter, ResponseEngine } from '../../src/response/engine.ts';
 import type { HostView } from '../../src/response/host.ts';
 import { Journal } from '../../src/response/journal.ts';
 import type { BrokerPolicy } from '../../src/response/policy.ts';
@@ -31,14 +31,20 @@ afterEach(async () => {
 });
 
 // A broker on a journal of its own, which `restart` closes and opens again as a new start does.
+// `clock.now` runs both clocks; `clock.step` moves the system's alone, as a clock set by hand does.
 const setUp = (
-  options: { policy?: BrokerPolicy; adapter?: ResponseAdapter; host?: HostView } = {},
+  options: {
+    policy?: BrokerPolicy;
+    adapter?: ResponseAdapter;
+    host?: HostView;
+    stop?: string;
+  } = {},
 ) => {
   directory = mkdtempSync(join(tmpdir(), 'broker-'));
   const journalPath = join(directory, 'journal.jsonl');
-  const stopPath = join(directory, 'stopped');
+  const stopPath = join(directory, options.stop ?? 'stopped');
   const log: string[] = [];
-  const clock = { now: T0 + 60_000 };
+  const clock = { now: T0 + 60_000, step: 0 };
   const adapter = options.adapter ?? new DryRunAdapter((line) => log.push(line));
   const host: { view: HostView } = {
     view: options.host ?? { addresses: ['10.0.0.5'], gateways: ['10.0.0.1'] },
@@ -50,7 +56,8 @@ const setUp = (
       stopPath,
       adapter,
       host: () => host.view,
-      now: () => clock.now,
+      now: () => clock.now + clock.step,
+      monotonic: () => clock.now,
       log: (line) => log.push(line),
       adapterTimeoutMs: 200,
     });
@@ -136,6 +143,17 @@ describe.if(process.platform === 'linux')('a request', () => {
         refusal,
       });
     }
+  });
+
+  test('is refused for a private address, unless the policy allows its range', async () => {
+    const of = (address: string) => request({ address }, evidence({ address, flow: address }));
+    const b = setUp();
+    for (const address of ['10.1.2.3', '172.20.0.9', '192.168.1.20', '100.64.0.7', 'fd00::7']) {
+      expect(await b.engine.request(CLIENT, of(address))).toMatchObject({ refusal: 'private' });
+    }
+    await b.restart(policyOf({ allowedPrivate: ['10.1.0.0/16'] }));
+    expect((await b.engine.request(CLIENT, of('10.1.2.3'))).state).toBe('pending');
+    expect(await b.engine.request(CLIENT, of('10.2.0.1'))).toMatchObject({ refusal: 'private' });
   });
 
   test('is refused for an address the broker or the policy protects', async () => {
@@ -348,6 +366,20 @@ describe.if(process.platform === 'linux')('an approval', () => {
     });
   });
 
+  test('of a client the policy no longer names is refused', async () => {
+    const b = setUp();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.restart(policyOf({}, undefined, { clients: ['other'], admins: ['root'] }));
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      ok: false,
+      refusal: 'client',
+      error: 'secops, which asked for it, is no longer a client',
+    });
+    // It may still be denied.
+    expect((await b.engine.deny(ADMIN, asked.id as string)).ok).toBe(true);
+  });
+
   test('is checked under the policy the broker runs with now, not the one it was asked under', async () => {
     const b = setUp();
     const longer = request();
@@ -442,6 +474,141 @@ describe.if(process.platform === 'linux')('the emergency stop', () => {
     });
     expect((await b.engine.resume(ADMIN)).ok).toBe(true);
     expect((await b.engine.approve(ADMIN, waiting.id as string)).ok).toBe(true);
+  });
+
+  test('refuses at once the operations waiting behind the one under way', async () => {
+    let release: () => void = () => {};
+    let called: () => void = () => {};
+    const blocking = new Promise<void>((resolve) => {
+      called = resolve;
+    });
+    const slow: ResponseAdapter = {
+      name: 'slow',
+      block: () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+          called();
+        }),
+    };
+    const b = setUp({ adapter: slow });
+    const of = (address: string) => request({ address }, evidence({ address, flow: address }));
+    const first = of('203.0.113.8');
+    const second = of('203.0.113.9');
+    await b.engine.request(CLIENT, first);
+    await b.engine.request(CLIENT, second);
+    const underWay = b.engine.approve(ADMIN, first.id as string);
+    await blocking;
+    const queued = b.engine.approve(ADMIN, second.id as string);
+    const asked = b.engine.request(CLIENT, of('203.0.113.10'));
+    const stopped = b.engine.stop(ADMIN);
+    release();
+    // The approval under way ends; what waited behind it is refused.
+    expect(await underWay).toMatchObject({ ok: true, request: { state: 'applied' } });
+    expect(await queued).toMatchObject({ ok: false, refusal: 'stopped' });
+    expect(await asked).toMatchObject({ refusal: 'stopped' });
+    expect((await stopped).ok).toBe(true);
+  });
+
+  test('holds in this run when its file cannot be written, and says a restart would end it', async () => {
+    const b = setUp({ stop: join('missing', 'stopped') });
+    expect(await b.engine.stop(ADMIN)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('stopped in this run only'),
+    });
+    expect(await b.engine.request(CLIENT, request())).toMatchObject({ refusal: 'stopped' });
+    expect(await b.engine.status()).toMatchObject({
+      status: {
+        stopped: true,
+        stopProblem: expect.stringContaining('a restart would end it'),
+      },
+    });
+    await b.restart();
+    expect(await b.engine.status()).toMatchObject({
+      status: { stopped: false, stopProblem: null },
+    });
+  });
+});
+
+describe.if(process.platform === 'linux')('the waiting operations', () => {
+  test('of clients are bounded, and leave the administrators theirs', async () => {
+    const silent: ResponseAdapter = { name: 'silent', block: () => new Promise(() => {}) };
+    const b = setUp({ adapter: silent });
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    // An approval holds the queue until its adapter times out.
+    const underWay = b.engine.approve(ADMIN, asked.id as string);
+    const waiting = Array.from({ length: MAX_WAITING.client }, (_, index) =>
+      b.engine.request(CLIENT, { v: 1, type: 'request', index }),
+    );
+    const extra = request();
+    expect(await b.engine.request(CLIENT, extra)).toEqual({
+      v: 1,
+      id: extra.id as string,
+      state: 'refused',
+      refusal: 'busy',
+    });
+    // The administrators' operations are let in, and the stop holds at once.
+    const status = b.engine.status();
+    const stopped = b.engine.stop(ADMIN);
+    expect((await stopped).ok).toBe(true);
+    expect((await status).ok).toBe(true);
+    await underWay;
+    expect((await Promise.all(waiting)).every((answer) => answer.state === 'refused')).toBe(true);
+    // Room again, once they ran.
+    expect(await b.engine.request(CLIENT, request())).toMatchObject({ refusal: 'stopped' });
+  });
+});
+
+describe.if(process.platform === 'linux')('the clock', () => {
+  test('of the system set back makes no lapsed request pending again, in this run or the next', async () => {
+    const b = setUp();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    // Past the evidence's age, the lapse is written.
+    b.clock.now = T0 + 1_000_000;
+    expect(await b.engine.status()).toMatchObject({ status: { pending: 0 } });
+    expect(b.log).toContain(`expired without a decision: ${asked.id}`);
+    b.clock.step = -600_000;
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'expired' });
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({ refusal: 'clock' });
+    expect(await b.engine.status()).toMatchObject({
+      status: { clock: "the system clock is 600 seconds behind the broker's" },
+    });
+    await b.restart();
+    // The journal's last entry is later than the system's clock: the broker's time starts there.
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'expired' });
+    expect(await b.engine.status()).toMatchObject({
+      status: { pending: 0, clock: expect.stringContaining('behind') },
+    });
+    const types = readFileSync(b.journalPath, 'utf8')
+      .trimEnd()
+      .split('\n')
+      .map((line) => JSON.parse(line).type);
+    expect(types).toEqual(['requested', 'expired']);
+  });
+
+  test('of the system set forward ends no cooldown, until a restart takes the new time', async () => {
+    const b = setUp();
+    const of = (flow: string, observedAt: number) =>
+      request({}, evidence({ flow, observedAt: new Date(observedAt).toISOString() }));
+    const asked = of('1', T0);
+    await b.engine.request(CLIENT, asked);
+    await b.engine.deny(ADMIN, asked.id as string);
+    // Two hours ahead, past the hour of cooldown by the system's clock alone.
+    b.clock.step = 7_200_000;
+    expect(await b.engine.request(CLIENT, of('2', b.clock.now + b.clock.step))).toMatchObject({
+      refusal: 'clock',
+    });
+    b.clock.step = 30_000;
+    expect(await b.engine.request(CLIENT, of('3', b.clock.now))).toMatchObject({
+      refusal: 'cooldown',
+    });
+    expect(b.log).toContain("the system clock agrees with the broker's again");
+    b.clock.step = 7_200_000;
+    await b.restart();
+    expect((await b.engine.request(CLIENT, of('4', b.clock.now + b.clock.step))).state).toBe(
+      'pending',
+    );
   });
 });
 

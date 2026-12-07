@@ -35,6 +35,8 @@ export const BROKER_PATHS: BrokerPaths = {
 
 export const EXIT = { stopped: 0, failure: 1, configuration: 2 } as const;
 
+const TICK_MS = 30_000;
+
 export interface ServeOptions {
   paths: BrokerPaths;
   // The owner the policy file must have: root, but for the tests.
@@ -158,6 +160,7 @@ export const serve = async (options: ServeOptions): Promise<number> => {
       adapter: new DryRunAdapter(log),
       host: readHost,
       now: Date.now,
+      monotonic: () => performance.now(),
       log,
     });
   } catch (error) {
@@ -223,7 +226,13 @@ export const serve = async (options: ServeOptions): Promise<number> => {
     `serving ${paths.clientSocket} and ${paths.adminSocket} with the dry-run adapter: no response changes the host`,
   );
   options.ready?.();
+  // Requests that lapse are written as expired, and a moved system clock is told, between the
+  // operations as well.
+  const ticker = setInterval(() => {
+    engine.tick().catch((error) => log(`error: ${errorMessage(error)}`));
+  }, TICK_MS);
   const reason = await Promise.race([options.stop, socketFailed]);
+  clearInterval(ticker);
   log(`stopping: ${reason}`);
   for (const socket of sockets) {
     try {

@@ -137,9 +137,11 @@ const requestFields = (request: BrokerRequest): unknown[] => [
 // broker's own state, then of the evidence, then of the policy's limits.
 export const BROKER_REFUSALS = [
   'malformed',
+  'busy',
   'id-reused',
   'stopped',
   'journal',
+  'clock',
   'action',
   'seconds',
   'unsigned',
@@ -157,11 +159,13 @@ export const BROKER_REFUSALS = [
   'ahead',
   'consumed',
   'protected',
+  'private',
   'active',
   'cooldown',
   'daily',
   'hourly',
   'max-active',
+  'client',
   'not-pending',
 ] as const;
 export type BrokerRefusal = (typeof BROKER_REFUSALS)[number];

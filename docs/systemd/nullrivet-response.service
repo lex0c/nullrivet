@@ -17,6 +17,9 @@
 
 [Unit]
 Description=nullrivet response broker
+# The broker's time starts at the system's clock: a clock stepped after it started keeps it from
+# taking requests until it is restarted.
+After=time-sync.target
 StartLimitIntervalSec=3600
 StartLimitBurst=20
 

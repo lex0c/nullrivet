@@ -70,6 +70,12 @@ const describeRequest = (request: RequestAnswer): string => {
 const describeStatus = (status: StatusView): string =>
   [
     `stopped: ${status.stopped ? 'yes; resume to take requests again' : 'no'}`,
+    ...(status.stopProblem === null
+      ? []
+      : [`the stop holds in this run only: ${status.stopProblem}`]),
+    ...(status.clock === null
+      ? []
+      : [`takes no request: ${status.clock}; restart the broker once the system clock is right`]),
     ...(status.problem === null
       ? []
       : [

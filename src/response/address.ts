@@ -37,6 +37,16 @@ export const parseRange = (text: unknown): Network | null => {
   return network !== null && written?.address === network.address ? network : null;
 };
 
+// The addresses of private networks: those of RFC 1918, the carrier-grade NAT range and IPv6 unique
+// local addresses.
+export const PRIVATE_RANGES: readonly Network[] = [
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  '100.64.0.0/10',
+  'fc00::/7',
+].map((range) => parseRange(range) as Network);
+
 // Whether `address`, as parseAddress writes it, lies in `range`.
 export const inRange = (address: string, range: Network): boolean =>
   within(address, `${range.address}/${range.prefix}`);
