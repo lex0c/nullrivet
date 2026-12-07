@@ -75,6 +75,9 @@ const FOLLOW_GRACE_MS = 120_000;
 // Requests followed at once. Past it, a new request is not sent: one the stage could not follow
 // would be carried out with no record of what became of it.
 export const MAX_FOLLOWED = 1024;
+// How often a removal the broker has not read back is told again while it stays so. It is first
+// told FOLLOW_GRACE_MS after it was recorded, and never let go by its time.
+const UNREMOVED_REPEAT_MS = 3_600_000;
 
 export interface ResponseRecord extends OutputRecord {
   v: 1;
@@ -87,12 +90,13 @@ export interface ResponseRecord extends OutputRecord {
   seconds: number;
   // The number of the session's finding the proposal rests on, from 1.
   finding: number;
-  // Pending, taken, failed and outcome are of the approval mode: the broker took the request and it
-  // waits for an administrator; the broker took it, and it no longer waited when its answer
-  // reached the daemon, as when an answer was lost and the request sent again; the request did not
-  // reach the broker or the broker refused it; or a later state of a request the broker took, as
-  // the stage followed it.
-  decision: 'recommended' | 'refused' | 'pending' | 'taken' | 'failed' | 'outcome';
+  // Pending, taken, failed, outcome and unremoved are of the approval mode: the broker took the
+  // request and it waits for an administrator; the broker took it, and it no longer waited when
+  // its answer reached the daemon, as when an answer was lost and the request sent again; the
+  // request did not reach the broker or the broker refused it; a later state of a request the
+  // broker took, as the stage followed it; or a response reverted or cleared whose block the
+  // broker has not read back removed in time.
+  decision: 'recommended' | 'refused' | 'pending' | 'taken' | 'failed' | 'outcome' | 'unremoved';
   refusal?: ResponseRefusal;
   // What the broker answered, or why it did not: of the approval mode.
   broker?: {
@@ -183,8 +187,10 @@ export interface ResponseStageDeps {
 }
 
 // The time past which a request in `outcome`'s state is no longer followed: its evidence's age while
-// it waits, its response's end once approved, and the grace after either.
+// it waits, its response's end once approved, and the grace after either. Of a removal the broker
+// has not read back, the time it is told at.
 const untilOf = (outcome: BrokerOutcome, record: AskedRequest, now: number): number => {
+  if ('state' in outcome && REMOVED_STATES.includes(outcome.state)) return now + FOLLOW_GRACE_MS;
   const end =
     'state' in outcome && outcome.state !== 'pending' && outcome.state !== 'refused'
       ? outcome.endsAt
@@ -236,6 +242,7 @@ export class ResponseStage {
     taken: 0,
     failed: 0,
     outcomes: 0,
+    unremoved: 0,
     // Requests no longer followed once their time ran out.
     unfollowed: 0,
     refused: Object.fromEntries(RESPONSE_REFUSALS.map((refusal) => [refusal, 0])) as Record<
@@ -525,7 +532,7 @@ export class ResponseStage {
       // A request the broker took and no longer knows: it forgot it long since, or it runs on a new
       // journal. One it never recorded a state of may still be taken from the broker's queue, and
       // is asked again until its time.
-      const moved =
+      let moved =
         outcome.state === 'refused'
           ? state !== null
           : outcome.state !== state || !followedOf(outcome);
@@ -543,7 +550,14 @@ export class ResponseStage {
           until = untilOf(outcome, followed.request, now);
         }
       }
-      if (held && now > until) {
+      if (held && now > until && state !== null && REMOVED_STATES.includes(state)) {
+        // A removal the broker has not read back is never let go: it is told, and told again
+        // while it stays so. The broker approves nothing meanwhile.
+        this.counts.unremoved += 1;
+        this.deps.write(recordOf(followed.request, 'unremoved', outcome, now));
+        until = now + UNREMOVED_REPEAT_MS;
+        moved = true;
+      } else if (held && now > until) {
         held = false;
         this.counts.unfollowed += 1;
         // Sent as the daemon stopped, and never taken: the request has no record otherwise.
@@ -580,6 +594,7 @@ export class ResponseStage {
       taken: this.counts.taken,
       failed: this.counts.failed,
       outcomes: this.counts.outcomes,
+      unremoved: this.counts.unremoved,
       following: this.followed.size,
       unfollowed: this.counts.unfollowed,
       refused: { ...this.counts.refused },

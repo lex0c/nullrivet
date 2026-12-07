@@ -458,6 +458,34 @@ describe('notificationsOf, of responses', () => {
     expect(derive(response({ decision: 'taken', broker: { state: 'denied' } }))).toEqual([]);
   });
 
+  test('tells a request its first answer found carried out or ended, as a later state is told', () => {
+    const taken = (broker: Record<string, unknown>) =>
+      derive(response({ decision: 'taken', broker }))[0]?.notification;
+    expect(taken({ state: 'applied', endsAt: '2026-12-01T12:30:00.000Z' })).toMatchObject({
+      type: 'response.applied',
+    });
+    expect(taken({ state: 'failed' })).toMatchObject({ type: 'response.failed' });
+    expect(taken({ state: 'reverted', removed: true })).toMatchObject({
+      type: 'response.reverted',
+    });
+    expect(taken({ state: 'reverted', removed: false })).toBeUndefined();
+  });
+
+  test('tells a removal the broker has not read back in time as an outcome it cannot tell', () => {
+    const unremoved = (state: string) =>
+      derive(response({ decision: 'unremoved', broker: { state, removed: false } }))[0];
+    expect(unremoved('reverted')?.notification).toMatchObject({
+      type: 'response.unknown',
+      severity: 'high',
+      title:
+        'the response broker has not read back removed firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, which an administrator reverted; it approves nothing until it can',
+    });
+    expect(unremoved('cleared')?.notification.title).toContain('which the emergency stop ended');
+    // Not a repeat of the approval's outcome not known.
+    const unknown = derive(response({ decision: 'outcome', broker: { state: 'unknown' } }))[0];
+    expect(unremoved('reverted')?.fingerprint).not.toBe(unknown?.fingerprint as string);
+  });
+
   test('tells what became of a request the broker took, of that request alone', () => {
     const outcome = (state: string, id?: string, removed: boolean | null = true) =>
       derive(

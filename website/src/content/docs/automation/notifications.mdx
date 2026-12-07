@@ -62,7 +62,7 @@ credential never reaches a task.
 | `response.pending` | The [response broker](/automation/response-broker/) took a request of the daemon, which waits for an administrator. | `high` |
 | `response.failed` | The response broker refused a request of the daemon, the request did not reach it, or the broker could not carry out a block you approved. | `medium` |
 | `response.applied` | The response broker blocked an address you approved, until the time the notification gives. | `medium` |
-| `response.unknown` | The response broker cannot tell yet whether a block you approved went in, and approves nothing until it can. | `high` |
+| `response.unknown` | The response broker cannot tell yet whether a block you approved went in, or, two minutes after a revert or a stop, whether a block it ended was removed. It approves nothing until it can, and the second is told again every hour while it lasts. | `high` |
 | `response.lost` | A block left the firewall before its end, as when the firewall was reloaded. The broker does not put it back. | `high` |
 | `response.reverted` | An administrator ended a block before its end, or the broker's emergency stop did, and the broker saw the block gone from the firewall. | `medium` |
 

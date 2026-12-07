@@ -76,8 +76,9 @@ const SEVERITY: Record<Exclude<NotificationType, 'finding'>, FindingSeverity> = 
   'response.reverted': 'medium',
 };
 
-// A request the broker took that no longer waited when its answer came makes no notification:
-// an administrator decided it already, or its evidence grew too old, and its record tells which.
+// A request the broker took that no longer waited when its answer came, `taken`, is told as a later
+// state is: an answer lost, and the request sent again, may find it carried out already. A removal
+// the broker has not read back in time is told as an outcome it cannot tell.
 const RESPONSE_TYPES: Record<
   Exclude<ResponseRecord['decision'], 'taken' | 'outcome'>,
   NotificationType
@@ -86,6 +87,7 @@ const RESPONSE_TYPES: Record<
   refused: 'response.refused',
   pending: 'response.pending',
   failed: 'response.failed',
+  unremoved: 'response.unknown',
 };
 
 // The later states of a request the broker took that are told. The others ask nothing of a
@@ -121,13 +123,15 @@ const responseNotification = (
   secrets: readonly Secret[],
   at: string,
 ): Derived | null => {
-  const ending = record.broker?.state === 'reverted' || record.broker?.state === 'cleared';
-  const found =
-    record.decision === 'taken' || (ending && record.broker?.removed !== true)
+  const { decision } = record;
+  const state = record.broker?.state ?? 'refused';
+  const later = decision === 'outcome' || decision === 'taken';
+  const ending = state === 'reverted' || state === 'cleared';
+  const found = later
+    ? ending && record.broker?.removed !== true
       ? undefined
-      : record.decision === 'outcome'
-        ? OUTCOME_TYPES[record.broker?.state ?? 'refused']
-        : RESPONSE_TYPES[record.decision];
+      : OUTCOME_TYPES[state]
+    : RESPONSE_TYPES[decision];
   if (found === undefined) return null;
   const type = found as Exclude<NotificationType, 'finding'>;
   const rule = config.rules.find((candidate) => candidate.id === record.rule);
@@ -142,9 +146,10 @@ const responseNotification = (
     reverted: `${response}, ${asked}, was reverted by an administrator of the response broker, which read its block back removed`,
     cleared: `${response}, ${asked}, was ended by the emergency stop of the response broker, which read its block back removed`,
   };
-  const title =
-    record.decision === 'outcome'
-      ? (outcomes[record.broker?.state ?? 'refused'] as string)
+  const title = later
+    ? (outcomes[state] as string)
+    : record.decision === 'unremoved'
+      ? `the response broker has not read back removed ${response}, ${asked}, which ${state === 'cleared' ? 'the emergency stop ended' : 'an administrator reverted'}; it approves nothing until it can`
       : record.decision === 'recommended'
         ? `the rule ${record.rule} recommends ${response}, observed by ${record.evidence?.issuer} at ${record.evidence?.observedAt}`
         : record.decision === 'pending'
@@ -170,9 +175,11 @@ const responseNotification = (
     // Repeats are proposals of the same action on the same address, whichever session made them.
     // What became of a request is told of that request alone.
     fingerprint: digest(
-      record.decision === 'outcome'
+      later
         ? [type, record.id]
-        : [type, record.rule, record.action, record.address],
+        : record.decision === 'unremoved'
+          ? [type, record.id, record.decision]
+          : [type, record.rule, record.action, record.address],
     ),
   };
 };

@@ -259,8 +259,10 @@ The answer is the request's, as to the request sent again, with its state:
 
 `reverted` and `cleared` are decisions, which the journal holds before the block is removed:
 `removed` is `true` once a reading of the firewall taken since shows none of the block, in a table
-as root makes it with no element the broker cannot read, or no table at all; `false` until then,
-as while a block could not be removed. The dry run, which has no firewall, answers `true`.
+as root makes it with no element the broker cannot read, or no table at all, while no `nft` the
+broker gave up on still runs, before that reading or since, which could add the block back;
+`false` until then, as while a block could not be removed. The dry run, which has no firewall,
+answers `true`.
 
 ## Approval
 
@@ -339,7 +341,7 @@ for a table changed.
   | A response `applied` whose block is gone before its end, less 15 seconds | Writes it `lost`. It is not added again. |
   | A response `applied` whose block is gone at its end | Writes it `ended`. |
   | A block still there 15 seconds past its response's end | Removes it, and writes the response `ended`. |
-  | A response `unknown`, once no `nft` may still change the firewall | Writes it `applied` if its block is there and ends no later than the response, as an approval reads it; `failed` if it is not there, or ends later or never, and removes it; `ended` past its end. |
+  | A response `unknown`, once no `nft` may still change the firewall | Writes it `applied` if its block is there and ends no later than the response, in a table as root makes it, as an approval reads it; `failed` if it is not there, ends later or never, or the table is not as root makes it, and removes it; `ended` past its end. |
   | A block of a response `failed`, `ended`, `reverted`, `cleared` or `lost` | Removes it. One it cannot remove keeps it from approving, and `active` lists it, until a later reading removes it. |
   | A block that ends more than 15 seconds after its response, or has no timeout | Approves nothing until a person looks at it. |
   | A block whose comment names no request, or no response of the journal at its address | Approves nothing until a person removes it. |

@@ -865,7 +865,11 @@ action's `allowedPrivate` lists its range.
   broker failed to carry out a response approved: its log says why.
 - **`response.unknown`:** an `nft` did not end in time. The broker reads the set back once no `nft`
   it started may still change it, and the next record says whether the block was there. Until
-  then it approves nothing.
+  then it approves nothing. Of an `unremoved` record, the broker has not read back removed a block
+  that a revert or the stop ended, two minutes after the daemon recorded it: `nullrivet-response
+  status` says what keeps it from approving, as a table changed by hand, and `active` lists a block
+  still there. The daemon tells it again every hour until the broker reads the block back
+  removed.
 - **`response.lost`:** the block left the set before its end, as when the host's firewall was
   reloaded with `flush ruleset`, which removes the broker's table with the rest. The broker does
   not add it back, and approves nothing while its table is missing: `systemctl restart
@@ -874,7 +878,7 @@ action's `allowedPrivate` lists its range.
 - **`response.reverted`:** an administrator reverted the response, or the emergency stop ended
   it, and the broker read its block back removed. A revert whose block the broker could not remove
   is recorded with `broker.removed` `false`, and notified once a later reading shows the block
-  gone: `nullrivet-response active` lists a block still there, and why.
+  gone; past two minutes, it is told as `response.unknown` meanwhile.
 
 ## Limitations
 

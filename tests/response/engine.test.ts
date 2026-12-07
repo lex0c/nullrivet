@@ -1280,6 +1280,25 @@ describe.if(process.platform === 'linux')('an outcome not known in time', () => 
     expect(firewall.blocks).toEqual([]);
   });
 
+  test('is failed, and its block removed, when the late block is read back in a table changed since', async () => {
+    const { b, firewall } = withFirewall();
+    firewall.hold = () => new Promise((resolve) => setTimeout(resolve, 400));
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      request: { state: 'unknown' },
+    });
+    await Bun.sleep(400);
+    firewall.problem =
+      'the table inet nullrivet_response is not as root makes it: it holds a chain extra it should not';
+    await b.engine.tick();
+    expect(entriesOf(b.journalPath).at(-1)).toMatchObject({
+      type: 'failed',
+      error: `the firewall held it, and ${firewall.problem}`,
+    });
+    expect(firewall.blocks).toEqual([]);
+  });
+
   // The late block as a process that renewed it, or added it with no timeout, left it.
   for (const [what, extend] of [
     ['with no timeout', () => null],
@@ -1343,11 +1362,16 @@ describe.if(process.platform === 'linux')('the emergency stop of the firewall', 
       ok: false,
       error: expect.stringContaining('may still add one after they were removed'),
     });
+    // The sets were read back empty, and the late call may still add the block back.
+    const question = { v: 1, type: 'state', id: asked.id };
+    expect(b.engine.state(CLIENT, question)).toMatchObject({ state: 'cleared', removed: false });
     await Bun.sleep(400);
     expect(firewall.blocks).toHaveLength(1);
+    expect(b.engine.state(CLIENT, question)).toMatchObject({ removed: false });
     await b.engine.tick();
     expect(firewall.blocks).toEqual([]);
     expect(b.log).toContain('removed 1 blocks under the stop');
+    expect(b.engine.state(CLIENT, question)).toMatchObject({ state: 'cleared', removed: true });
   });
 
   test('removes the blocks at once while a late call may still add one', async () => {

@@ -194,8 +194,10 @@ export class ResponseEngine {
   // still change it. The broker approves nothing while it holds.
   private firewallProblem: string | null = null;
   private unaccounted: UnaccountedView[] = [];
+  // `settled` says no process of the adapter given up on was running when the firewall was read:
+  // one that was may have changed it after the reading.
   private lastReading:
-    | ({ at: number; seq: number } & Pick<
+    | ({ at: number; seq: number; settled: boolean } & Pick<
         FirewallReading,
         'blocks' | 'others' | 'problem' | 'missing'
       >)
@@ -426,16 +428,31 @@ export class ResponseEngine {
 
   // Whether the block of a response a revert or a stop ended was read back removed: by a reading
   // of the firewall taken since it ended, which holds none of it, in a table as root makes it, or
-  // no table. Its end in the journal is the decision; until a reading shows it, the block may
-  // still drop. One ended before this run is read back by its first reading. An adapter with no
-  // firewall removes nothing.
+  // no table, while no process of the adapter may still add it back. Its end in the journal is the
+  // decision; until a reading shows it, the block may still drop. One ended before this run is
+  // read back by its first reading. An adapter with no firewall removes nothing.
   private removed(tracked: Tracked): boolean {
-    if (this.firewallless) return true;
+    return this.unremovedWhy(tracked) === null;
+  }
+
+  // Why the block of a response a revert or a stop ended is not read back removed, or null.
+  private unremovedWhy(tracked: Tracked): string | null {
+    if (this.busy()) return BUSY;
+    if (this.firewallless) return null;
+    if (this.readFailure !== null) return `the firewall cannot be read back: ${this.readFailure}`;
     const reading = this.lastReading;
+    if (reading === null || reading.seq <= this.endedAtReading) {
+      return 'the firewall was not read back since';
+    }
+    if (!reading.settled) {
+      return 'the firewall was last read while a process of the adapter could still change it';
+    }
+    if (holdsNone(reading, { id: tracked.request.id, address: tracked.request.address })) {
+      return null;
+    }
     return (
-      reading !== null &&
-      reading.seq > this.endedAtReading &&
-      holdsNone(reading, { id: tracked.request.id, address: tracked.request.address })
+      reading.problem ??
+      'the firewall was read back holding it, or an element the broker cannot read'
     );
   }
 
@@ -566,6 +583,7 @@ export class ResponseEngine {
     const before = this.firewallProblem;
     if (this.isStopped()) this.journalStop();
     let reading: FirewallReading | null;
+    let settled = !this.busy();
     try {
       reading = await this.bounded(this.deps.adapter.read());
     } catch (error) {
@@ -582,6 +600,7 @@ export class ResponseEngine {
       }
       changes.push(line);
       this.deps.log(line);
+      settled = !this.busy();
       try {
         reading = await this.bounded(this.deps.adapter.read());
       } catch (error) {
@@ -658,6 +677,14 @@ export class ResponseEngine {
             'found carried out, ending later than its response',
           );
         }
+      } else if (!applied && reading.problem !== null) {
+        // As at its approval: a table changed since may not drop by the block, which is removed.
+        if (writes) leftovers.push({ tracked, block: held });
+        change(
+          { type: 'failed', id, error: `the firewall held it, and ${reading.problem}` },
+          tracked,
+          'found carried out in a table not as root makes it',
+        );
       } else if (!applied) {
         change({ type: 'applied', id }, tracked, 'found carried out');
       }
@@ -709,6 +736,7 @@ export class ResponseEngine {
     this.lastReading = {
       at: now,
       seq: this.readings,
+      settled,
       blocks,
       others: reading.others,
       problem: reading.problem,
@@ -959,12 +987,7 @@ export class ResponseEngine {
       // block removed as soon as it is: the set without it proves nothing of a table changed since.
       if (why === null) {
         await this.reconcile();
-        if (!this.removed(tracked)) {
-          why =
-            this.readFailure ??
-            this.lastReading?.problem ??
-            'the firewall was read back holding an element the broker cannot read';
-        }
+        why = this.unremovedWhy(tracked);
       }
       return why === null
         ? { v: 1, ok: true, request: this.answerOf(tracked, this.now()) }

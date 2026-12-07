@@ -299,15 +299,17 @@ the [response broker](/automation/response-broker/), which checks it against you
 sensor's signature and waits for an administrator. It notifies `response.pending`, at `high`, or
 `response.failed`, at `medium`, when the broker refused it or could not be reached. A request an
 administrator had decided already when the broker's answer reached the daemon, as after an answer
-lost on the way, is recorded as `taken`, with what the broker said, and notifies nothing. The
+lost on the way, is recorded as `taken`, with what the broker said, and notified as an outcome of that state. The
 daemon then asks the broker every 10 seconds what became of each request it sent, and records each
 change as an `outcome`: it notifies `response.applied` once the block is in place,
 `response.unknown`, `response.failed`, `response.lost` and `response.reverted`. A revert, or the
 broker's emergency stop, is a decision the broker writes before it removes the block: the record
 says `"removed": false` until the broker sees the block gone, and `response.reverted` waits for
-that. A broker started on a new journal no longer knows the requests: the daemon records it, and
-stops following them. The daemon follows 1,024 requests at most: past that, a new one is recorded
-as `failed` and not sent, since nothing would record what became of it.
+that. A removal still not seen two minutes later is recorded as `unremoved` and notified as
+`response.unknown`, then every hour until the broker sees the block gone: the daemon never stops
+following it. A broker started on a new journal no longer knows the requests: the daemon records it,
+and stops following them. The daemon follows 1,024 requests at most: past that, a new one is
+recorded as `failed` and not sent, since nothing would record what became of it.
 
 With `followFile` in `broker`, a file the daemon keeps beside its budget file, a restarted daemon
 asks the broker at once about the requests it was following, and records where each one got to

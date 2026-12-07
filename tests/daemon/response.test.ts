@@ -568,6 +568,39 @@ describe('ResponseStage in the approval mode', () => {
     expect(stage.stats()).toMatchObject({ following: 0, outcomes: 2 });
   });
 
+  test('never lets go of a removal the broker has not read back, and records it in time, then each hour', async () => {
+    const { written, sent, propose, stage, states, clock } = setUpBroker();
+    propose();
+    const id = sent[0]?.id as string;
+    const endsAt = '2026-12-07T13:17:00.000Z';
+    sent[0]?.settle({ state: 'applied', endsAt });
+    states.set(id, { state: 'cleared', endsAt, removed: false });
+    await stage.follow();
+    const decisions = () => written.map((record) => record.decision);
+    clock.now += 60_000;
+    await stage.follow();
+    expect(decisions()).toEqual(['taken', 'outcome']);
+    // Two minutes after it was recorded, and far past the response's end.
+    clock.now = Date.parse(endsAt) + 600_000;
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      decision: 'unremoved',
+      broker: { state: 'cleared', removed: false },
+    });
+    await stage.follow();
+    clock.now += 3_000_000;
+    await stage.follow();
+    expect(decisions()).toEqual(['taken', 'outcome', 'unremoved']);
+    clock.now += 700_000;
+    await stage.follow();
+    expect(decisions()).toEqual(['taken', 'outcome', 'unremoved', 'unremoved']);
+    expect(stage.stats()).toMatchObject({ following: 1, unremoved: 2, unfollowed: 0 });
+    states.set(id, { state: 'cleared', endsAt, removed: true });
+    await stage.follow();
+    expect(decisions().at(-1)).toBe('outcome');
+    expect(stage.stats()).toMatchObject({ following: 0, unfollowed: 0 });
+  });
+
   test('asks the broker about the requests a previous run followed, and records what became of each', async () => {
     const request = (id: string) => ({
       id,
