@@ -212,6 +212,15 @@ describe('processReader', () => {
     expect(await read(observed)).toEqual({ ok: true, value: 'ended' });
   });
 
+  test('takes a zombie, which keeps its entry and its start until it is reaped, as ended', async () => {
+    const { proc, cgroups, observed } = host();
+    const stat = join(proc, '1842', 'stat');
+    writeFileSync(stat, readFileSync(stat, 'utf8').replace(') S ', ') Z '));
+    expect(await processReader(proc, cgroups)(observed)).toEqual({ ok: true, value: 'ended' });
+    writeFileSync(stat, readFileSync(stat, 'utf8').replace(') Z ', ') X '));
+    expect(await processReader(proc, cgroups)(observed)).toEqual({ ok: true, value: 'ended' });
+  });
+
   test('takes a group made again under the same path as another', async () => {
     const { proc, cgroups, observed } = host();
     rmSync(join(cgroups, GROUP), { recursive: true });

@@ -446,9 +446,11 @@ value() {
 run=$(systemctl show -P InvocationID suricata.service)
 [[ -n $run ]] || fail "suricata.service is not running"
 pid=$(systemctl show -P MainPID suricata.service)
-started=$(systemctl show --timestamp=unix -P ExecMainStartTimestamp suricata.service)
-started=${started#@}
-[[ $started =~ ^[0-9]+$ ]] || fail "the start of suricata.service is unknown"
+# The start to the microsecond: to the second, a file written in the second the sensor started,
+# before it, would pass for one changed after it, and fail every check of the run.
+started=$(systemctl show --timestamp=us+utc -P ExecMainStartTimestamp suricata.service)
+[[ -n $started ]] && started=$(date -d "$started" +%s.%6N) \
+  && [[ $started =~ ^[0-9]+\.[0-9]{6}$ ]] || fail "the start of suricata.service is unknown"
 
 # The files as they were pinned, untouched since: a rules file changed, reloaded and restored
 # between two checks has the hash it was pinned with, and a later change time.
@@ -486,7 +488,7 @@ suricatasc -c ruleset-failed-rules \
 # The checks above answered for the run of the start.
 [[ $(systemctl show -P InvocationID suricata.service) == "$run" ]] || fail "suricata.service restarted"
 
-printf '{"v":1,"at":%s,"sensor":"%s","startedAt":%s}\n' "$(date +%s)" "$run" "$started" > "$proof.new"
+printf '{"v":1,"at":%s,"sensor":"%s","startedAt":%s}\n' "$(date +%s)" "$run" "${started%.*}" > "$proof.new"
 mv -f "$proof.new" "$proof"
 # A file changed while the check ran, after it was looked at, is found here, once the proof is
 # written, and the proof removed: a change after this point is the path unit's to remove.

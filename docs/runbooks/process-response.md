@@ -490,9 +490,18 @@ jq -r --unbuffered --argjson conf "$(< "$settings")" -f /usr/local/lib/falco-att
         || ! resolved=$(resolve "$claims" "$pid" "$started" "$at" "$uid" "$group"); then
         log "the alert at $at is sent without attestation"
         printf '%s\n' "$event"
+      elif ! signed=$(attested "$event" "$resolved" "$run"); then
+        log "an alert could not be signed; it is sent without attestation"
+        printf '%s\n' "$event"
+      # The proof and the run of Falco again, once the attestation is signed and before it is sent:
+      # a proof removed, lapsed or of another run while the process was read, which takes systemd's
+      # answers, leaves the alert without attestation, and the signed one is dropped.
+      elif [[ $(sensor "$at") != "$run" ]]; then
+        log "the proof of the run of $falco ended while the alert at $at was attested"
+        log "the alert at $at is sent without attestation"
+        printf '%s\n' "$event"
       else
-        attested "$event" "$resolved" "$run" \
-          || { log "an alert could not be signed; it is sent without attestation"; printf '%s\n' "$event"; }
+        printf '%s\n' "$signed"
       fi
     else
       printf '%s\n' "$event"
@@ -562,6 +571,11 @@ def cgroup():
     fail(f'process {pid} is in no control group of cgroup v2')
 
 
+def effective_user():
+    uids = [line.split() for line in proc('status').splitlines() if line.startswith('Uid:')]
+    return uids[0][2] if uids and len(uids[0]) > 2 else ''
+
+
 def busctl(*arguments, fds=()):
     try:
         done = subprocess.run(
@@ -582,8 +596,7 @@ def busctl(*arguments, fds=()):
 stat = proc('stat')
 fields = stat[stat.rfind(')') + 2:].split(' ')
 starttime = fields[19] if len(fields) > 19 else ''
-uids = [line.split() for line in proc('status').splitlines() if line.startswith('Uid:')]
-euid = uids[0][2] if uids and len(uids[0]) > 2 else ''
+euid = effective_user()
 group = cgroup()
 if not running():
     fail(f'process {pid} ended while it was attested')
@@ -616,9 +629,10 @@ try:
     inode = os.stat(f'/sys/fs/cgroup{group}').st_ino
 except FileNotFoundError:
     fail(f'process {pid} changed while it was attested')
-# Last, the process still runs in the group read first: the group, its inode and the unit are its
-# own.
-if cgroup() != group or not running():
+# Last, the process still runs in the group and as the user read first: the group, its inode and
+# the unit are its own, and the user one it did not change from while systemd was asked, as a
+# process may by running a set-user-ID program or by setting its user itself.
+if cgroup() != group or effective_user() != euid or not running():
     fail(f'process {pid} changed while it was attested')
 
 print(json.dumps({
@@ -647,9 +661,11 @@ print(json.dumps({
   another took its pid; a pidfd cannot. The helper opens a pidfd of the process, reads its start,
   its user and its control group from `/proc` while the pidfd says it runs, and asks systemd for
   the unit of the pidfd itself, `GetUnitByPIDFD`, which gives the unit's invocation with it. It
-  reads the unit's control group and the last change of its state, then the invocation again and
-  the process's group: the same, every fact is of the process and of one run of its unit. The unit
-  must be a service or a scope whose control group holds the process's.
+  reads the unit's control group and the last change of its state, then the invocation again, and
+  the process's group and effective user: the same, every fact is of the process and of one run of
+  its unit, and the process kept its user while systemd answered, which a pidfd does not show: a
+  process changes it by running a set-user-ID program, or by setting it itself. The unit must be a
+  service or a scope whose control group holds the process's.
 - **The unit's run** is its `InvocationID`, which systemd gives each start of the unit: the daemon
   compares it with the unit's when it decides, and a unit started again since is no longer the one
   the sensor observed.
@@ -667,7 +683,9 @@ print(json.dumps({
   see [Proof of Falco's configuration](#proof-of-falcos-configuration). systemd gives the start of
   the run to the second, so an alert in the second a run began is not attested; Falco is still
   loading its rules then. An alert of an earlier run is sent without attestation, and the shim's
-  journal says so.
+  journal says so. The run and its proof are checked again once the attestation is signed, before
+  it is sent: a proof removed or lapsed, or a new run of Falco, while the process was read leaves
+  the alert without attestation, and the signed attestation is dropped.
 - **The clock.** Falco turns its kernel clock into the epoch when it starts, and the shim turns
   `/proc`'s with the clock it reads at each alert. A step of the system's clock since Falco
   started, as an NTP correction past 250 ms, puts the two apart: alerts are sent without
@@ -762,9 +780,11 @@ fail() {
 run=$(systemctl show -P InvocationID "$falco")
 [[ -n $run ]] || fail "$falco is not running"
 pid=$(systemctl show -P MainPID "$falco")
-started=$(systemctl show --timestamp=unix -P ExecMainStartTimestamp "$falco")
-started=${started#@}
-[[ $started =~ ^[0-9]+$ ]] || fail "the start of $falco is unknown"
+# The start to the microsecond: to the second, a file written in the second the sensor started,
+# before it, would pass for one changed after it, and fail every check of the run.
+started=$(systemctl show --timestamp=us+utc -P ExecMainStartTimestamp "$falco")
+[[ -n $started ]] && started=$(date -d "$started" +%s.%6N) \
+  && [[ $started =~ ^[0-9]+\.[0-9]{6}$ ]] || fail "the start of $falco is unknown"
 
 # The files as they were pinned, untouched since: a rules file changed, reloaded and restored
 # between two checks has the hash it was pinned with, and a later change time.
@@ -795,7 +815,7 @@ unchanged
 # The checks above answered for the run of the start.
 [[ $(systemctl show -P InvocationID "$falco") == "$run" ]] || fail "$falco restarted"
 
-printf '{"v":1,"at":%s,"sensor":"falco:%s","startedAt":%s}\n' "$(date +%s)" "$run" "$started" \
+printf '{"v":1,"at":%s,"sensor":"falco:%s","startedAt":%s}\n' "$(date +%s)" "$run" "${started%.*}" \
   > "$proof.new"
 mv -f "$proof.new" "$proof"
 # A file changed while the check ran, after it was looked at, is found here, once the proof is
@@ -1180,6 +1200,9 @@ same eligibility, within 10 minutes: the records hold each.
   restarts.
 - **The start of a run.** A run of Falco has no attestations until the next check proves it,
   within 30 seconds, and a unit none in the first tens of milliseconds after a change of its state.
+- **A revocation takes nothing back.** A proof removed stops the attestations from then on: one
+  the shim sent before stays valid for the daemon, until the observation is older than the rule's
+  `maxEventAgeSeconds`.
 - **The pins.** An update of Falco's rules or configuration, by its packages or by `falcoctl`,
   stops the attestations until it is reviewed, pinned again and Falco restarted. The proof does not
   read Falco's program, its plugins or its unit's environment.

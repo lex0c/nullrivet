@@ -16,6 +16,9 @@ const SYSTEMCTL_LOCATIONS = [
 ];
 const READ_TIMEOUT_MS = 5_000;
 const MAX_OUTPUT_CHARS = 8192;
+// The states of /proc/<pid>/stat of a process that ended: a zombie, and a dead one, which older
+// kernels write in lower case.
+const ENDED_STATES = new Set(['Z', 'X', 'x']);
 // A systemctl killed at its timeout that has not ended, as one held in an uninterruptible wait, is
 // counted until it ends: past this many, no other is started.
 const MAX_UNENDED_READS = 4;
@@ -185,12 +188,15 @@ export const processReader =
           error: `the daemon's user cannot see the processes of others in ${proc}`,
         };
       }
-      const before = await starttime(proc, claims.pid);
-      if (before !== claims.starttime) return { ok: true, value: 'ended' };
+      if ((await liveStart(proc, claims.pid)) !== claims.starttime) {
+        return { ok: true, value: 'ended' };
+      }
       const group = await cgroupOf(proc, claims.pid);
       const inode = group === null ? null : await inodeOf(`${cgroups}${group}`);
       // The same start after: the group read was the process's, not another's that took its pid.
-      if ((await starttime(proc, claims.pid)) !== before) return { ok: true, value: 'ended' };
+      if ((await liveStart(proc, claims.pid)) !== claims.starttime) {
+        return { ok: true, value: 'ended' };
+      }
       return { ok: true, value: inode === claims.cgroupId ? 'running' : 'moved' };
     } catch (error) {
       return { ok: false, error: `the process could not be read: ${errorText(error)}` };
@@ -214,8 +220,10 @@ const exists = async (path: string): Promise<boolean> => {
 };
 
 // The start of process `pid` in clock ticks since the boot, the 22nd field of its stat, read after
-// the last ")" since the command name before it may hold any character; null once it ended.
-const starttime = async (proc: string, pid: number): Promise<string | null> => {
+// the last ")" since the command name before it may hold any character; null once it ended. A
+// zombie keeps its entry, with its start, until its parent reaps it: its state, the third field,
+// says it ended.
+const liveStart = async (proc: string, pid: number): Promise<string | null> => {
   let text: string;
   try {
     text = await readFile(`${proc}/${pid}/stat`, 'utf8');
@@ -224,6 +232,7 @@ const starttime = async (proc: string, pid: number): Promise<string | null> => {
     throw error;
   }
   const fields = text.slice(text.lastIndexOf(')') + 2).split(' ');
+  if (ENDED_STATES.has(fields[0] ?? '')) return null;
   return fields[19] ?? null;
 };
 
