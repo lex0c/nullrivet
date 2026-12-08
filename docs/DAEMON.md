@@ -46,11 +46,12 @@ Non-goals:
 - **A source of events that lies.** The shims are trusted for `source`, `key` and `severity`: a
   compromised shim can raise severities, spend the budget and start sessions, within the limits
   above. A producer is trusted for its attestations the same way: a compromised producer can attest
-  any address for its sources, and a recommendation rests on it.
+  any address for its sources, and a recommendation, or a request to the broker, rests on it.
 - **An attestation's signature.** The daemon checks the form of a key id and a signature, not the
   signature's validity: in the recommend mode nothing is carried out, and the socket is what keeps
-  another program from attesting. In the approval mode the [response broker](RESPONSE.md), which
-  holds the producers' keys, verifies it, and trusts the daemon for nothing.
+  another program from attesting. In the approval and automatic modes the
+  [response broker](RESPONSE.md), which holds the producers' keys, verifies it, and trusts the
+  daemon for nothing.
 - **The truth of a finding.** `report_finding` checks a finding's form, not that it is true: a
   model can invent one or describe it wrongly. The record keeps the evidence the model gave, for a
   person to check.
@@ -588,7 +589,7 @@ proposal; when none does, the refusal is that of the latest.
 - **The task is not told** what became of its proposal, so that a task its input turned cannot
   learn the policy by trying addresses.
 - **Nothing is carried out by the daemon.** A recommended response is what a person decides on; a
-  response of the approval mode is the broker's to carry out.
+  response of the approval or the automatic mode is the broker's to carry out.
 
 A decision is written as a `response` record:
 
@@ -598,14 +599,14 @@ A decision is written as a `response` record:
 | `session`, `rule` | The session that proposed it, and its rule. |
 | `action`, `address`, `seconds` | As proposed. |
 | `finding` | The number of the session's finding the proposal rests on, from 1. |
-| `decision` | `recommended` or `refused`; in the approval mode, `pending`, `taken` or `failed` for a proposal the daemon accepted, `outcome` for each state the broker gave it later, and `unremoved` for a response reverted or cleared whose block the broker has not read back removed in time. |
+| `decision` | `recommended` or `refused`; in the approval and automatic modes, `pending`, `taken` or `failed` for a proposal the daemon accepted, `outcome` for each state the broker gave it later, and `unremoved` for a response reverted or cleared whose block the broker has not read back removed in time. |
 | `refusal` | Why it was refused, as above. |
 | `broker` | In the approval and automatic modes: what the broker answered, `state` with `expiresAt` while it waits and `endsAt` once approved, `authorization`, `automatic`, when the broker approved it on its automatic policy, and `removed` once `reverted` or `cleared`; or `state` `refused` and its `refusal`; or the `error` that kept the request from it. The states are the broker's: see [Requests](RESPONSE.md#requests). |
 | `evidence` | The observation the decision rests on, the one consumed or, for a refusal, the latest of the address, absent when none: `issuer`, `sensor`, `flow`, `rule`, `source`, `severity`, `observedAt`, and `keyId` when it was signed. |
 | `rationale` | The model's reason, written after reading the events: kept in the record, never sent to a channel. |
-| `at` | When the daemon decided, or, in the approval mode, when the broker answered. |
+| `at` | When the daemon decided, or, in the approval and automatic modes, when the broker answered. |
 
-A record of the approval mode is written again, with the same `id`, for each state the broker gives
+A record of the approval or the automatic mode is written again, with the same `id`, for each state the broker gives
 the request later.
 
 ### The approval mode

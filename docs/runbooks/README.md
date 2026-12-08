@@ -16,7 +16,7 @@ ships.
 | [Linux host hardening](linux-host-hardening.md) | `defensive` | `inspect` | Assess a host's configuration against the organization's hardening baseline, from a collection the operator reviewed, and propose the changes that close each deviation; in a public cloud or at a VPS provider. |
 | [Known vulnerabilities and compensating controls](known-vulnerabilities.md) | `defensive`; `monitor` through the daemon | `inspect` | Assess the known vulnerabilities of a host, legacy ones included, against what it exposes, from a scan of a copy of its package database; propose the update or the compensating controls, and track the accepted risks through the daemon. |
 | [Monitoring a virtual machine](vm-monitoring.md) | `monitor` | `inspect` | Watch a server with the daemon on it: failed units, logins and `sudo`, changes to an approved baseline, and its health. |
-| [Active response from attested alerts](active-response.md) | `monitor` | `inspect` | Recommend blocking the address that attacked a VM, from Suricata's alerts and the attestations of a shim, through the daemon; the operator decides. |
+| [Active response from attested alerts](active-response.md) | `monitor` | `inspect` | Block the address that attacked a VM, from Suricata's alerts and the attestations of a shim, through the daemon: recommended to the operator, or carried out by the response broker once an administrator, or its narrower automatic policy, approves. |
 | [Failed systemd unit](unit-failure-triage.md) | `monitor` | `inspect` | Explain why a unit failed, from what a collector gathers on the host, through the daemon. |
 | [Infrastructure troubleshooting](infrastructure-troubleshooting.md) | `defensive`; `monitor` through the daemon | `inspect` | Find the cause of an operational problem from its symptoms, with the operator's reviewed observations of the host and its dependencies. |
 | [Suspicious sample in a virtual machine](sample-in-vm.md) | None, `auto` mode | `security`, `--vm` | Examine a suspected malicious file, statically and by running it, in a guest without network. |
@@ -27,7 +27,8 @@ ships.
   detects, and starts a task when something needs interpretation. Stopping a process, deleting a
   file, blocking an address or restarting a host is the operator's decision; no unattended task is
   given a way to do it. A daemon rule may let its tasks propose blocking an address a sensor
-  attested, which the daemon checks and recommends to the operator: see
+  attested, which the daemon checks and recommends to the operator, or sends to the response
+  broker, which blocks it once an administrator, or its own automatic policy, approves: see
   [Active response from attested alerts](active-response.md). In an interactive session, the
   operator decides when the agent may change the system: see
   [Applying a runbook through the agent](#applying-a-runbook-through-the-agent).
