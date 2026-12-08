@@ -423,7 +423,9 @@ and last request, how often the evaluation agreed with the administrators, the r
 eligible that were denied, those it declined that were approved, those that lapsed, the count of
 those still pending, and each request where the two differ. A policy changed is measured apart
 from the one before, of the requests the broker still keeps: those that ended within a day and the
-longest cooldown. An administrator's decision is
+longest cooldown. The requests are the model's proposals, and `shadow` does not tell one model's
+from another's: a change of the daemon's model, its version or its reasoning effort, with the
+policy unchanged, is counted with the requests before it. An administrator's decision is
 no ground truth either: a divergence is a request to read again, and the measure is how the policy
 is refined before it approves anything.
 

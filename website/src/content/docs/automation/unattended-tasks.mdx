@@ -150,7 +150,11 @@ to check and decide. Without `--json`, it is shown on stderr with its reason.
 ## Where its guarantees end
 
 - The preset bounds what the tools can do, not the model's judgment. The conduct of a preset is a
-  request.
+  request. Nothing checks a finding against the material: a task can record no finding of a real
+  threat, give one the wrong severity, join events that are unrelated, or end before it read all of
+  its material, and still exit with `0`. How often it does depends on the model:
+  [evaluate it](/using/models-and-providers/#choosing-a-model) on events like the ones it will
+  read.
 - With `offensive`, the scope, the rate and the window limit where, how fast and when commands
   reach the targets, not what a command does to a target in scope. Run it in laboratories and
   disposable environments.

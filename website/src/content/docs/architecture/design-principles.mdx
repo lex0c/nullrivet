@@ -44,6 +44,16 @@ less likely to succeed; it does not stop one. What a successful injection can do
 execution mode and, when you ask for one, the sandbox. See
 [Threat model](/security/threat-model/#data-and-instructions).
 
+## Bounded authority is not correct judgment
+
+The execution mode, the sandbox, the attestations and the broker's policy bound what a task can do
+and what it can ask for. None of them checks that the model read the evidence right, or that a
+response the policy allows is the one the incident calls for. nullrivet runs any model that calls
+tools; the quality of its investigations, its findings and its proposals is the model's, and it
+differs between models, their versions and their reasoning efforts. A more capable model does not
+replace those bounds, and the bounds do not correct a model's errors. See
+[Choosing a model](/using/models-and-providers/#choosing-a-model).
+
 ## Not a sandbox by default
 
 Without a sandbox, the tools run with your privileges: the working directory is a starting point,

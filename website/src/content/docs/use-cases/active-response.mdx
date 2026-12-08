@@ -88,6 +88,13 @@ to an action of the approval mode waits for an administrator. The model never ch
 
 ## Safe rollout
 
+Each step measures the model as well as the policy: the requests that reach the broker are the
+model's proposals. Choose the model before the rollout, and
+[evaluate it](/using/models-and-providers/#choosing-a-model) on events like the ones the rule will
+send, misleading ones among them. `nullrivet-response shadow` tells the versions of the policy
+apart, not the models: after a change of the model, its provider, its version or its reasoning
+effort, go back to the shadow step before the automatic mode decides again.
+
 <Steps>
 
 1. **Dry run.** With `"adapter": "dry-run"`, an approval is recorded and logged, and nothing on the
@@ -139,7 +146,9 @@ timer, even with the broker stopped. The broker holds `CAP_NET_ADMIN` alone, and
 table alone.
 
 What rests on judgment: that the signature's match was an attack, the model's reading of the alert,
-and the operator's confirmation.
+and the operator's confirmation. The broker decides whether a block is allowed, not whether it is
+right: a model that misreads alerts proposes blocks the incident does not need, and in the
+automatic mode the policy is all that stands between those proposals and the firewall.
 
 Outside this use case:
 

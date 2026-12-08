@@ -256,6 +256,13 @@ rejected. OpenRouter `:free` models are used like any other; their routes can be
 rate-limited more strictly, and some record prompts. `nullrivet --list-models` prints the catalog;
 a model missing from it can still be used. Details: [docs/MODELS.md](docs/MODELS.md).
 
+The execution mode, the sandbox, the limits and the response policies hold whatever the model. The
+quality of an investigation, of its findings and of the responses it proposes does not: it depends
+on the model, its version and its reasoning effort. Evaluate a model on representative events
+before relying on it unattended, and again when any of these changes
+([docs/EVALS.md](docs/EVALS.md)). The broker's policy decides whether a response is permitted, not
+whether it is the right one for the incident.
+
 ## Execution modes
 
 | Mode | Tools offered to the model | Enforcement |

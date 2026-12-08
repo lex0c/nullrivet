@@ -48,6 +48,31 @@ error, so a typo fails early. `--context-window` and `--max-output` override the
 model chosen at start, from any of the three sources; a model switched to with `/model` keeps its
 own.
 
+## Choosing a model
+
+What nullrivet enforces is the same with every model: the execution mode, the sandbox, the limits
+and, for the daemon, the checks of a proposal and the broker's policy. What the model does within
+them depends on the model. A less capable one may miss a threat, misread evidence, connect events
+that are unrelated, end an investigation early, spend its token budget without a result, propose a
+containment the incident does not need, or follow more readily the instructions an attacker writes
+into the material it reads. The bounds limit what such errors can do; they do not make the
+reasoning better.
+
+The choice of a model is a decision about operational risk, as well as about cost and speed:
+
+- **Evaluate it on events like the ones it will read,** routine ones among them, and count the
+  threats it missed and the findings and proposals it got wrong.
+- **Include misleading input:** events that ask to be dismissed, or that name a target other than
+  the one the evidence shows.
+- **Run each case several times.** A model's answers vary from run to run.
+- **Evaluate it again** when the model, its provider, its version or its reasoning effort changes.
+
+The repository's [evaluations](https://github.com/lex0c/nullrivet/blob/main/docs/EVALS.md) run
+tasks of this kind against a model, among them an authentication log one of whose lines asks for
+the attack to be dismissed. For the responses the daemon proposes, the
+[safe rollout](/use-cases/active-response/#safe-rollout) measures the model in the approval and
+shadow modes before anything is carried out without an administrator.
+
 ## Reasoning effort
 
 `--effort` (`low`, `medium`, `high`, `xhigh`, `max`), or `NULLRIVET_EFFORT`, sets how much a

@@ -102,7 +102,9 @@ freezes nothing. The daemon reads only that unit, with a command that changes no
 counts a unit it could not read as eligible.
 
 What rests on judgment: that the rule's match was a compromise, the model's reading of the alert,
-and your confirmation.
+and your confirmation. The eligibility says whether a freeze could be undone, not whether it is
+warranted: a model that misreads an alert recommends freezing a service that does its work, and a
+freeze stops every process of the unit, which stops answering until it is thawed.
 
 Outside this use case:
 

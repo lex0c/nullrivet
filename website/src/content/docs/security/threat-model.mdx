@@ -166,7 +166,12 @@ the host. No part that the model or the daemon controls decides one:
   included, and a tool's effect is what you declared in the MCP file, not a property the server
   guarantees.
 - **What the model decides within what is allowed.** A sandbox limits what the tools reach, not
-  which of the allowed actions the model takes.
+  which of the allowed actions the model takes; the daemon's checks and the broker's policy decide
+  whether a response is allowed, not whether it is right for the incident. How well a model reads
+  evidence, and how readily it follows instructions placed in the material it reads, differs
+  between models, their versions and their reasoning efforts: the measures of
+  [Data and instructions](#data-and-instructions) apply to every model, and do not make them
+  equally resistant. See [Choosing a model](/using/models-and-providers/#choosing-a-model).
 - **A misleading alert.** An attestation shows which address opened the connection, or which
   process in which unit raised the alert; the sensor's rule that matched is what says it attacked.
   In the automatic mode a block rests on that one observation, and a block of a shared address, as

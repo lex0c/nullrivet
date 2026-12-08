@@ -26,6 +26,13 @@ with the one privilege it needs to change the firewall, `CAP_NET_ADMIN`. It trus
 nothing: whatever reaches it from the daemon's user, even a daemon an attacker took over, a request
 whose evidence your sensor's key did not sign is refused.
 
+The broker decides whether a block is allowed: its evidence signed, its detection and its address
+within your policy. It does not decide whether the block is the right response to the incident.
+That rests on the sensor's rule that matched, on the model that proposed it, and on you when you
+approve; in the automatic mode, on the policy alone. Measure the model's proposals in the approval
+and shadow modes before the broker blocks on its own: see
+[Choosing a model](/using/models-and-providers/#choosing-a-model).
+
 <ResponseBrokerDiagram />
 
 <Aside type="tip" title="Try it without blocking">
@@ -240,7 +247,9 @@ there in three steps.
    model sees the verdict before you decide. After a while, `nullrivet-response shadow` shows how
    often it agreed with your decisions, and each request where it did not. Each version of your
    policy file is measured apart, the one in force first, so that a change is judged on its own
-   requests.
+   requests. The requests are the model's proposals, and the report does not tell one model's from
+   another's: keep the daemon's model, its provider, its version and its reasoning effort unchanged
+   while you measure, and measure again after a change of any of them.
 
    ```json
    "firewall.block_ip": {
