@@ -267,7 +267,8 @@ there in three steps.
 - **The breaker** stops the automatic blocks, and leaves yours, on a burst of requests, on blocks
   that fail in a row, on one whose outcome is not known, on the emergency stop, and when you run
   `nullrivet-response trip`, which holds at once, over the requests already waiting. It holds
-  across restarts until you run `nullrivet-response rearm`.
+  across restarts, once `trip` exits with 0, until you run `nullrivet-response rearm`. If `trip`
+  does not exit with 0, run it again.
   `status` tells whether it holds, and why. Its `maxRequests` must be lower than the action's
   `perHour`, which refuses the extra requests before the breaker counts them.
 - **Who blocked it.** `active` says "approved on the automatic policy" with the detection it rested

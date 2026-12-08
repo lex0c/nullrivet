@@ -1156,6 +1156,37 @@ describe.if(process.platform === 'linux')('an outcome not known in time', () => 
     expect(await b.engine.status()).toMatchObject({ status: { firewall: null } });
   });
 
+  test('is not settled by a reading made while the late call ran, though the call ended since', async () => {
+    const { b, firewall } = withFirewall();
+    // Given up on after 200 milliseconds, the call ends 100 later.
+    firewall.hold = () => new Promise((resolve) => setTimeout(resolve, 300));
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      request: { state: 'unknown' },
+    });
+    // The reading is taken while the late call runs, and returns once the call added its block.
+    const read = firewall.read.bind(firewall);
+    firewall.read = async () => {
+      const reading = await read();
+      await Bun.sleep(180);
+      return reading;
+    };
+    expect(await b.engine.reconcileNow()).toMatchObject({
+      reconciled: {
+        changes: [],
+        firewall: expect.stringContaining('may still change the firewall'),
+      },
+    });
+    expect(typesOf(b.journalPath).at(-1)).toBe('approved');
+    expect(firewall.blocks).toHaveLength(1);
+    firewall.read = read;
+    await b.engine.tick();
+    expect(typesOf(b.journalPath).at(-1)).toBe('applied');
+    expect(firewall.blocks).toHaveLength(1);
+    expect(await b.engine.status()).toMatchObject({ status: { firewall: null } });
+  });
+
   test('is failed when the call ended without the block', async () => {
     const { b, firewall } = withFirewall();
     firewall.hold = () => new Promise((resolve) => setTimeout(resolve, 400));

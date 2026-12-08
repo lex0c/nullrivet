@@ -290,7 +290,9 @@ approval to the journal, with when the response ends, and only then calls the ad
   may still change it: a response whose block is there is `applied`, one whose block is not is
   `failed`, and one past its end is `ended`. An `nft` not seen to end once killed keeps the broker
   from approving, and from reading the firewall as settled, until it ends; a restart ends it with
-  the unit's control group. A response of an outcome not known counts as in force until it would
+  the unit's control group. A reading begun while such an `nft` ran settles nothing, even when the
+  `nft` ended during it, as it may have changed the firewall after the reading: the next reading
+  does. A response of an outcome not known counts as in force until it would
   have ended. Nothing is ever carried out again: the broker never adds a block it did not add at
   its approval.
 - **One at a time.** Requests, approvals, denials, and the stop's entry in the journal run one
@@ -389,7 +391,10 @@ The breaker suspends the automatic approvals, and leaves those of administrators
   while carrying out, which it finds when it starts again;
 - the emergency stop, which a `resume` does not rearm;
 - an administrator's `trip`, which holds from the moment the broker reads the command, as the stop
-  does: the requests already waiting are evaluated with it.
+  does: the requests already waiting are evaluated with it. Unlike the stop, which has a file of its
+  own, the trip is held in memory alone until the journal holds it, after the operations already
+  waiting; the command answers ok only then. A broker that ends before then has not kept it: a
+  `trip` that did not exit with 0 must be run again.
 
 A trip suspends the automatic approvals of every action.
 
@@ -474,7 +479,7 @@ for a table changed.
   | A response `applied` whose block is gone before its end, less 15 seconds | Writes it `lost`. It is not added again. |
   | A response `applied` whose block is gone at its end | Writes it `ended`. |
   | A block still there 15 seconds past its response's end | Removes it, and writes the response `ended`. |
-  | A response `unknown`, once no `nft` may still change the firewall | Writes it `applied` if its block is there and ends no later than the response, in a table as root makes it, as an approval reads it; `failed` if it is not there, ends later or never, or the table is not as root makes it, and removes it; `ended` past its end. |
+  | A response `unknown`, in a reading begun once no `nft` may still change the firewall | Writes it `applied` if its block is there and ends no later than the response, in a table as root makes it, as an approval reads it; `failed` if it is not there, ends later or never, or the table is not as root makes it, and removes it; `ended` past its end. |
   | A block of a response `failed`, `ended`, `reverted`, `cleared` or `lost` | Removes it. One it cannot remove keeps it from approving, and `active` lists it, until a later reading removes it. |
   | A block that ends more than 15 seconds after its response, or has no timeout | Approves nothing until a person looks at it. |
   | A block whose comment names no request, or no response of the journal at its address | Approves nothing until a person removes it. |

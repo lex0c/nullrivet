@@ -879,7 +879,9 @@ export class ResponseEngine {
       this.logFirewall(before);
       return changes;
     }
-    const busy = this.busy();
+    // A call that ended during the reading may have changed the firewall after it: the reading then
+    // settles no outcome, and approves nothing, until the next.
+    const busy = !settled || this.busy();
     const writes = this.problem === null;
     const stopped = this.isStopped();
     const matched = new Set<FirewallBlock>();
