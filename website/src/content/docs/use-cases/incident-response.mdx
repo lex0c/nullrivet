@@ -10,7 +10,9 @@ After a detection, two questions often follow: what happened on a host, and what
 does. In both runbooks, nullrivet works on a copy, on a trusted workstation, never on the suspect
 host: a host compromised with privileges can falsify its programs, its logs and what its commands
 answer. nullrivet acquires nothing and contains nothing. Isolating a host, rotating credentials and
-blocking indicators are the operator's decisions, taken once the findings are confirmed.
+blocking indicators are the operator's decisions, taken once the findings are confirmed. This
+examination is read-only and after the fact; blocking the address of an attack while it happens,
+on the host that sees it, is [active threat containment](/use-cases/active-response/).
 
 | | Compromised host | Suspicious sample |
 |---|---|---|

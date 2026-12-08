@@ -30,7 +30,8 @@ sound. When one is compromised, the protections that rest on it no longer hold.
 | The programs the sandbox runs | Bubblewrap and, for the network scope and the virtual machine, nftables, passt and QEMU. nullrivet runs them only from directories that root owns and no other user can write, so that no other user can put a program in their place. |
 | Your configuration | The execution mode, the sandbox profile, the engagement file, the MCP file and the daemon's rules are enforced as written: a scope that is too wide is enforced as wide, and an MCP tool does what its server does, whatever effect you declared for it. |
 | The host's clock | The engagement's window is checked against it. |
-| The daemon's producers | A [response](/automation/daemon/#response-proposals) the daemon recommends rests on what a producer attests its sensor observed: a compromised producer can attest any address for its sources. |
+| The daemon's producers | A [response](/automation/daemon/#response-proposals) rests on what a producer attests its sensor observed: a compromised producer, or whoever holds its signing key, can attest any address for its sources. |
+| The response broker and its policy | A block is carried out by the broker, within the policy root writes; see [Active response](#active-response). |
 
 Not trusted, and the protections are built for them:
 
@@ -40,6 +41,8 @@ Not trusted, and the protections are built for them:
   return can be written to steer it.
 - **The sandbox's worker.** The host validates every message it sends and stops the sandbox on a
   violation.
+- **The daemon, for the response broker.** A request is taken only with evidence a producer's key
+  signed: a daemon an attacker took over can ask, never forge an observation.
 
 The model provider, MCP servers and notification channels receive what is sent to them and keep it
 under their own policies; see [What stays outside](#what-stays-outside).
@@ -97,7 +100,9 @@ can do is bounded by the checks below.
 - **A task proposes, it does not contain.** `propose_response` records a proposal and carries
   nothing out. The daemon recommends one only when an attestation of an event the task was given,
   taken from a producer it identifies by its user, names the address, and it uses each observation
-  once: an address that the events' text names, chosen by an attacker, is refused.
+  once: an address that the events' text names, chosen by an attacker, is refused. The response
+  broker blocks only on a producer's signature it verified, within its policy, once an
+  administrator, or its automatic policy, approved.
 
 ## With a sandbox
 
@@ -116,6 +121,37 @@ model, decides what they reach.
 | A kernel exploit | A sample attacks the kernel | `--vm`, with the `security` profile on x86-64 hosts with KVM, which gives the commands a kernel of their own |
 | A processor flaw | A command reads, through a flaw the threads of a core share, what another process holds | In `security`, [core scheduling](/security/sandbox-profiles/#core-scheduling) keeps your other processes off a core while the sandbox's run on it; the kernel's own work there is not covered, which only turning SMT off closes |
 
+## Active response
+
+With the [response broker](/automation/response-broker/), a block of an address is carried out on
+the host. No part that the model or the daemon controls decides one:
+
+| Part | Holds | Trusted for |
+|---|---|---|
+| The model | `propose_response`, in the task's sandbox | Nothing: it proposes, and only an address an attestation of its events holds |
+| The daemon | The broker's client socket, through its group | Nothing, by the broker: a request it forged or changed holds no producer's signature |
+| A producer's shim | Its signing key | What its sensor observed |
+| The broker | A user of its own, `CAP_NET_ADMIN` alone, a table of its own | Checking each request against the policy, and blocking within it |
+| The policy, root's | The keys, the detections, the limits, the protected ranges and the automatic policy | What may be blocked, and what without an administrator |
+| The administrators | The administration socket, through its group | Approving, denying, reverting, stopping and tripping |
+
+- **The executor's privileges.** The broker runs as a user of its own, with `CAP_NET_ADMIN` alone,
+  no network but its Unix sockets and netlink, and runs `nft` alone, with commands that change its
+  own table, `inet nullrivet_response`, alone. Root makes that table before the broker starts.
+  What the capability allows beyond the table, the broker's code does not do.
+- **The producers' keys.** A key the policy names is what lets an observation stand. Keep the
+  shim's private key readable by its own user alone. When a key may have leaked, remove it from the
+  policy and restart the broker: requests signed with it are then refused, and a block already in
+  force runs to its end unless reverted.
+- **Limits no approval passes.** The host's own addresses, its gateways, the link-local ranges,
+  private addresses outside `allowedPrivate` and the `protected` ranges are never blocked; a block
+  lasts no longer than the policy allows, and the kernel removes it at its end.
+- **The journal.** Each request and decision is written and synced before the broker acts, each
+  line chained to the one before by its hash. The chain shows a line changed, removed or put
+  between two others; it does not show the last lines removed together, or an older copy put in
+  place of the file, which would let an observation be used again. The file is the broker's
+  alone, and root is outside the broker's model.
+
 ## What stays outside
 
 - **Running without a sandbox.** The tools act with your privileges, as stated above.
@@ -130,6 +166,9 @@ model, decides what they reach.
   guarantees.
 - **What the model decides within what is allowed.** A sandbox limits what the tools reach, not
   which of the allowed actions the model takes.
+- **A misleading alert.** An attestation shows which address opened the connection; the sensor's
+  rule that matched is what says it attacked. In the automatic mode a block rests on that one
+  observation, and a block of a shared address, as a NAT's, blocks everyone behind it.
 - **Offensive capability and hiding activity.** nullrivet ships no exploits, evasion or persistence,
   and does not hide what it does: providers keep prompts, targets log connections, and the operating
   system may swap memory to disk.

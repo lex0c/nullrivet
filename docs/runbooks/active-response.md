@@ -4,8 +4,10 @@ Let the daemon's tasks propose blocking an address that attacked a VM, and the d
 block to the operator, when Suricata on the VM attested what the address did. The model reads the
 alert and judges whether a block is warranted; Suricata, through a shim of its own, states which
 address opened the connection; the daemon checks the one against the other and the rule's limits.
-In this version the daemon carries nothing out: each recommendation reaches the operator, who
-decides.
+The daemon carries nothing out: each recommendation reaches the operator, who decides. The
+[response broker](#approval-through-the-response-broker) can take the proposals instead, for an
+administrator to approve, or for a narrower policy of its own to
+[approve on its own](#automatic-response).
 
 | | |
 |---|---|
@@ -36,9 +38,9 @@ The model never decides what an address did: it may name only an address an atte
 and the attestation is the shim's, made from what Suricata observed. The task is not told what
 became of its proposal.
 
-Nothing in this runbook blocks an address. A recommendation is what the daemon would carry out in a
-mode that executes, which this version does not have; the operator confirms the attack and blocks
-the address with the host's or the provider's firewall.
+Until [Approval through the response broker](#approval-through-the-response-broker), nothing in this
+runbook blocks an address: the operator confirms the attack and blocks the address with the host's
+or the provider's firewall.
 
 ## Trust
 
@@ -54,9 +56,10 @@ the address with the host's or the provider's firewall.
 - **Who attests.** Only the shim's user reaches the attestation socket, and the daemon takes events
   there only from the users its configuration names, each for its own sources. The shim takes
   alerts on a socket that only Suricata's group reaches.
-- **The signature.** The shim signs each attestation with its key, for a verifier that receives the
-  attestation from the daemon to check. In this version none receives it: the daemon checks the
-  signature's form, not its validity, and the socket is what keeps another program from attesting.
+- **The signature.** The shim signs each attestation with its key. The daemon checks the
+  signature's form, not its validity, and its socket is what keeps another program from attesting
+  to it; the response broker verifies the signature with the shim's public key before it takes a
+  request.
 - **Untrusted:** what the alert carries. The URL, the headers and the user agent are written by the
   client; the daemon gives them to the task as data. The model's reason for a proposal, written
   after reading them, is kept in the `response` record and never sent to a channel.

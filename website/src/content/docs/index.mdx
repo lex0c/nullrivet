@@ -11,7 +11,7 @@ import BoundaryDiagram from '../../components/diagrams/BoundaryDiagram.astro';
   <p class="hero-tagline">An ephemeral AI agent for infrastructure and security</p>
   <p class="hero-subline">
     Model-agnostic. Runtime-enforced permissions. Sandboxed execution on demand. Autonomous
-    investigations.
+    investigations and policy-controlled response.
   </p>
 </div>
 
@@ -47,6 +47,12 @@ only.
     findings. Linux only.
 
     <a class="more" href="/automation/unattended-tasks/">Unattended tasks</a>
+  </Card>
+  <Card title="Active response" icon="approve-check-circle">
+    Block the address of a confirmed attack for a bounded time, once a broker of its own checked
+    your policy and your sensor's signature. Linux only.
+
+    <a class="more" href="/use-cases/active-response/">Active threat containment</a>
   </Card>
   <Card title="Software engineering" icon="laptop">
     Read and change code, run builds and tests, review diffs and history.

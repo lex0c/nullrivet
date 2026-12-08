@@ -1,0 +1,66 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#automatic-response-arrow)';
+---
+
+<Diagram
+  id="automatic-response"
+  title="One evaluation for the shadow and the automatic mode"
+  description="A request first passes every check an approval passes: the shim's signature, your policy and its limits, the protected and private addresses, then a reading of the firewall and the checks again. It is then evaluated against the automatic policy: its detections, severity, age and length, its own protected ranges, its hour and its responses in force, no renewal of an address blocked in the last day, and the breaker. The shadow and the automatic mode use this same evaluation. In the shadow, of an action of the approval mode, the verdict is written to the journal, shown to no one, and the request waits for an administrator; nullrivet-response shadow later compares the verdicts with the decisions. In the automatic mode, when the rule asks for it, a request the policy holds eligible is approved and carried out with no administrator and notified as response.automatic; one it declines waits for an administrator, or is refused when fallback says refuse. A trip of the breaker suspends the automatic approvals and leaves those of administrators."
+  width={480}
+  height={540}
+>
+  <rect class="d-box" x="24" y="10" width="432" height="70" rx="6"></rect>
+  <text x="240" y="32" text-anchor="middle">The checks of every request</text>
+  <text class="d-small" x="240" y="52" text-anchor="middle">signature, policy, limits, protected addresses,</text>
+  <text class="d-small" x="240" y="70" text-anchor="middle">then a reading of the firewall and the checks again</text>
+
+  <path class="d-line" d="M240 80 V110" marker-end={arrow}></path>
+
+  <rect class="d-sandbox" x="24" y="112" width="432" height="88" rx="8"></rect>
+  <text x="240" y="134" text-anchor="middle">The automatic evaluation, one for both</text>
+  <text class="d-small" x="240" y="154" text-anchor="middle">detections, severity, age, length, its own protected,</text>
+  <text class="d-small" x="240" y="172" text-anchor="middle">its hour and responses in force, no renewal,</text>
+  <text class="d-small" x="240" y="190" text-anchor="middle">and the breaker</text>
+
+  <path class="d-line" d="M240 200 V216 M130 216 H350"></path>
+  <path class="d-line" d="M130 216 V238" marker-end={arrow}></path>
+  <path class="d-line" d="M350 216 V238" marker-end={arrow}></path>
+
+  <rect class="d-box" x="24" y="240" width="212" height="70" rx="6"></rect>
+  <text x="130" y="262" text-anchor="middle">Shadow</text>
+  <text class="d-small" x="130" y="282" text-anchor="middle">approval mode, with shadow:</text>
+  <text class="d-small" x="130" y="300" text-anchor="middle">approves nothing</text>
+
+  <rect class="d-box" x="244" y="240" width="212" height="70" rx="6"></rect>
+  <text x="350" y="262" text-anchor="middle">Automatic</text>
+  <text class="d-small" x="350" y="282" text-anchor="middle">automatic mode, and the</text>
+  <text class="d-small" x="350" y="300" text-anchor="middle">rule asks for it</text>
+
+  <path class="d-line" d="M130 310 V338" marker-end={arrow}></path>
+  <rect class="d-box" x="24" y="340" width="212" height="70" rx="6"></rect>
+  <text x="130" y="362" text-anchor="middle">Verdict to the journal</text>
+  <text class="d-small" x="130" y="382" text-anchor="middle">shown to no one; the request</text>
+  <text class="d-small" x="130" y="400" text-anchor="middle">waits for an administrator</text>
+
+  <path class="d-line" d="M130 410 V438" marker-end={arrow}></path>
+  <rect class="d-box" x="24" y="440" width="212" height="70" rx="6"></rect>
+  <text x="130" y="462" text-anchor="middle">nullrivet-response shadow</text>
+  <text class="d-small" x="130" y="482" text-anchor="middle">the verdicts beside the</text>
+  <text class="d-small" x="130" y="500" text-anchor="middle">decisions, by policy version</text>
+
+  <path class="d-line" d="M350 310 V338" marker-end={arrow}></path>
+  <rect class="d-box" x="244" y="340" width="212" height="70" rx="6"></rect>
+  <text x="350" y="362" text-anchor="middle">Eligible</text>
+  <text class="d-small" x="350" y="382" text-anchor="middle">approved and carried out,</text>
+  <text class="d-small" x="350" y="400" text-anchor="middle">notified response.automatic</text>
+
+  <rect class="d-box" x="244" y="440" width="212" height="70" rx="6"></rect>
+  <text x="350" y="462" text-anchor="middle">Declined</text>
+  <text class="d-small" x="350" y="482" text-anchor="middle">waits for an administrator,</text>
+  <text class="d-small" x="350" y="500" text-anchor="middle">or refused, as fallback says</text>
+  <path class="d-line" d="M456 275 H466 V475 H458" marker-end={arrow}></path>
+
+  <text class="d-small" x="24" y="532">A trip of the breaker suspends the automatic approvals alone.</text>
+</Diagram>

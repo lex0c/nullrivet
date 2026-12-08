@@ -1,0 +1,166 @@
+---
+title: Active threat containment
+searchTitle: Threat containment from attested Suricata alerts
+description: Block the address of a confirmed attack in a Linux host's nftables. The daemon's tasks propose; a broker checks your policy and your sensor's signature.
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import ResponseBrokerDiagram from '../../../components/diagrams/ResponseBrokerDiagram.astro';
+
+An attack on a service a host exposes is often answered by blocking its address for a while. In
+this use case, Suricata on the host detects the attack, a task of the
+[daemon](/automation/daemon/) reads the alert and proposes a block, and the
+[response broker](/automation/response-broker/), a program of its own, checks the proposal and
+blocks the address in the host's nftables until the block's end. The model never blocks anything:
+it proposes, and only an address the sensor attested. Who approves is the operator's choice: an
+administrator for each block or, for the signatures the operator reviewed, a narrower policy of
+the broker's.
+
+| Setting | Value |
+|---|---|
+| Preset | `monitor`: `readonly` mode, the read tools, `report_finding` and `propose_response`, in the `inspect` sandbox |
+| Sensor | Suricata 8 on the host, and a shim, run as a user of its own, that signs an attestation of each alert of the signatures the operator chose |
+| Broker | `nullrivet-response`, a system unit run as a user of its own, with `CAP_NET_ADMIN` alone |
+| Action | `firewall.block_ip`: one address at a time, in the broker's own nftables table, for a bounded time |
+| Platform | Linux with systemd 251 or later, nftables, Suricata 8, Bubblewrap 0.8 or later; root to install the shim and the broker |
+
+## Architecture
+
+<ResponseBrokerDiagram />
+
+- **The sensor states what an address did.** When a signature the operator chose matches, the shim
+  signs, with a key of its own, that this address opened a TCP connection to this host and the host
+  answered. Suricata raises such an alert only on a connection whose handshake it saw both ways,
+  which a forged source address cannot complete.
+- **The task judges whether a block is warranted.** It reads the alert and the request it was
+  raised on, and proposes a block with `propose_response`, naming its finding, the address and a
+  duration. It runs no commands and is not told the outcome.
+- **The daemon checks the proposal** against the attestations of the events the task was given,
+  the rule's limits and the observation's age, and uses each observation once. An address that
+  only the alert's text names, which an attacker chose, is refused.
+- **The broker decides, and trusts the daemon for nothing.** It verifies the shim's signature with
+  the public key in its policy, checks the request against the policy's detections, limits and
+  protected addresses, writes it to its journal, and blocks only once the request is approved.
+
+## Deployment
+
+<Steps>
+
+1. **Suricata** captures on the interface the clients reach, sees each connection from its start,
+   and loads an attested rules file: the signatures whose matches are attacks, not probes any
+   scanner sends.
+2. **The shim** runs as a user of its own, with its signing key. A check of Suricata's running
+   configuration, every 30 seconds, confirms the settings the attestation depends on: while it
+   fails, the shim sends the alerts without attestations, and no block of their addresses is
+   proposed.
+3. **The daemon** takes the attestations on a socket of their own, from the shim's user alone, and
+   its rule of the `monitor` preset gets a `response` block with its limits.
+4. **The broker** gets a policy that names the shim's public key and the detections the operator
+   reviewed, first with `"adapter": "dry-run"`, which changes nothing on the host.
+
+</Steps>
+
+The [runbook](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/active-response.md) gives
+Suricata's settings, the shim, its key, the check of Suricata's configuration, the daemon's rule and
+the broker's policy, with a test of each path.
+
+## Investigation
+
+A task reads each alert, with the HTTP request it was raised on and the operator's `notes.txt`.
+When it records a finding and judges that the address should be blocked, it proposes a block no
+longer than the rule's `maxSeconds`. The daemon refuses a proposal that no attestation supports, as
+`not-attested`, `role`, `asset`, `severity`, `stale` or `consumed`, and records each decision with
+the model's reason; see [Response proposals](/automation/daemon/#response-proposals).
+
+The reason is the model's, written after it read what the client sent. Before a block is approved,
+the operator confirms the attack from the finding and the service's own log.
+
+## Response modes
+
+| Mode | The rule's `mode` | The broker's action | What becomes of a proposal the daemon accepts |
+|---|---|---|---|
+| Recommend | `recommend` | No broker | The daemon notifies `response.recommended`; the operator blocks the address with the host's firewall. |
+| Approval | `approval` | `approval` | It waits in the broker for an administrator, who approves or denies it. |
+| Automatic | `automatic` | `automatic` | The broker blocks on its own what its automatic policy allows, and the daemon notifies `response.automatic`; the rest waits for an administrator. |
+
+The mode in force is the narrower of the rule's and the broker's: a rule of the automatic mode sent
+to an action of the approval mode waits for an administrator. The model never chooses it.
+
+## Safe rollout
+
+<Steps>
+
+1. **Dry run.** With `"adapter": "dry-run"`, an approval is recorded and logged, and nothing on the
+   host changes. It shows which requests reach the broker, and sets the limits.
+2. **Approval.** With `"adapter": "nftables"`, every block waits for an administrator.
+3. **Shadow.** The automatic policy, with `"shadow": true`, evaluates each request as the automatic
+   mode would, and the request still waits for an administrator. `nullrivet-response shadow`
+   compares the verdicts with the decisions, for each version of the policy.
+4. **Automatic, narrow.** One or two detections, short blocks, low limits and a breaker. Each block
+   is notified, for a person to revert it if it is wrong.
+5. **Wider.** One limit, or one detection, at a time, as the journal shows the blocks were right.
+
+</Steps>
+
+[Let it block on its own](/automation/response-broker/#let-it-block-on-its-own) gives the
+automatic policy and its breaker.
+
+## Operational recovery
+
+| Command | What it does |
+|---|---|
+| `nullrivet-response trip` | Suspends the automatic approvals at once, across restarts, until `rearm`; the administrators' approvals go on. |
+| `nullrivet-response rearm` | Lets the automatic policy approve again, once the cause of the trip is understood. |
+| `nullrivet-response revert <id>` | Ends a block before its end, and removes it. |
+| `nullrivet-response stop` | Removes every block, and takes and approves nothing until `resume`, across restarts. |
+| `nullrivet-response reconcile` | Reads the firewall back now, and tells what keeps the broker from approving. |
+| `nullrivet-response status` | Whether the stop or the breaker holds and why, and the requests waiting and in force. |
+
+Each command exits with 0 only when the broker did it: `stop` only once its table was read back
+empty, `revert` only once the block was read back gone. A reload of the host's firewall that
+flushes the whole ruleset removes the broker's table and its blocks: the broker records them as
+lost, notifies `response.lost`, and approves nothing until its table exists again. See
+[Keep the firewall and the broker in step](/automation/response-broker/#keep-the-firewall-and-the-broker-in-step).
+
+## What reaches the model provider
+
+The addresses and ports of the connection, the signature, and the host name, URL, method, user
+agent and status of the HTTP request; the attestations, as the task reads them; and the operator's
+`notes.txt`. The broker sends nothing to the provider. Use a provider whose data handling the
+organization accepts for this material.
+
+## Limits
+
+What the runtime enforces: a task proposes only an address an attestation of its events holds, and
+blocks nothing. The broker verifies the shim's signature, refuses anything its policy does not
+allow, and never blocks the host's own addresses, its gateways, the link-local ranges, the
+`protected` ranges, or private addresses outside `allowedPrivate`. A block ends by the kernel's
+timer, even with the broker stopped. The broker holds `CAP_NET_ADMIN` alone, and changes its own
+table alone.
+
+What rests on judgment: that the signature's match was an attack, the model's reading of the alert,
+and the operator's confirmation.
+
+Outside this use case:
+
+- **False positives.** A client that is not an attacker can send a request that matches the
+  signature. The automatic mode decides on one observation: a specific signature, a high enough
+  severity and the breaker are what stand between a misleading alert and a block.
+- **Shared addresses.** A NAT, a proxy, a mobile network or Tor names many clients with one
+  address: a block blocks them all. Behind a reverse proxy, a CDN or an HTTP load balancer, every
+  alert names the proxy, and this use case does not apply.
+- **Trust in the sensor.** An attestation is as trustworthy as Suricata and its shim. Whoever holds
+  the shim's key can attest any address for its sources, and root on the host can do anything the
+  broker does.
+- **Local scope.** One action, on this host's nftables: no other host, cloud firewall or container
+  network, and at most 4,096 blocks a family.
+- **Requests in cleartext.** Suricata does not see inside TLS: an HTTP signature sees the requests
+  that reach it unencrypted.
+
+## Where to read more
+
+[Active response from attested alerts](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/active-response.md)
+sets up every part on one host, with its tests and escalation.
+[Response broker](/automation/response-broker/) covers the policy, the decisions and the automatic
+mode, and [RESPONSE.md](https://github.com/lex0c/nullrivet/blob/main/docs/RESPONSE.md) every field
+and guarantee of the broker.

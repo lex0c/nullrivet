@@ -1,21 +1,28 @@
 ---
 title: Response broker
-searchTitle: Response broker for approved containment
-description: "Approve the blocks the daemon's tasks propose: a broker checks each against your policy and your sensor's signature, then blocks in nftables until its end."
+searchTitle: Response broker for policy-approved blocks
+description: "Approve the blocks the daemon's tasks propose, or let a narrow policy do it: a broker checks your policy and your sensor's signature, then blocks in nftables."
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
+import AutomaticResponseDiagram from '../../../components/diagrams/AutomaticResponseDiagram.astro';
+import ResponseBrokerDiagram from '../../../components/diagrams/ResponseBrokerDiagram.astro';
+import ResponseLifecycleDiagram from '../../../components/diagrams/ResponseLifecycleDiagram.astro';
 
 `nullrivet-response` is where a containment the daemon's tasks propose waits for you. The
 [daemon](/automation/daemon/#response-proposals) sends it the proposals it accepts, each with the
 attestation your sensor's shim signed; the broker checks the request against a policy you write and
 the shim's public key, keeps it in a journal, and waits for an administrator to approve or deny it.
-An approved block goes into the host's nftables, and the kernel removes it at its end.
+An approved block goes into the host's nftables, and the kernel removes it at its end. For a narrow
+case you reviewed, a second, stricter policy of the broker's may approve a block on its own: see
+[Let it block on its own](#let-it-block-on-its-own).
 
 The broker is a program of its own, run by systemd as a user of its own, without the agent's code,
 with the one privilege it needs to change the firewall, `CAP_NET_ADMIN`. It trusts the daemon for
 nothing: whatever reaches it from the daemon's user, even a daemon an attacker took over, a request
 whose evidence your sensor's key did not sign is refused.
+
+<ResponseBrokerDiagram />
 
 <Aside type="tip" title="Try it without blocking">
   With `"adapter": "dry-run"` in the policy, an approved response is recorded as carried out and
@@ -219,6 +226,8 @@ For a narrow case you reviewed, a signature whose matches are attacks, the broke
 no administrator: the rule asks it to, and a second, stricter policy of the broker's allows it. Get
 there in three steps.
 
+<AutomaticResponseDiagram />
+
 <Steps>
 
 1. **Measure it first.** Keep the action's `"mode": "approval"` and add an `automatic` policy with
@@ -279,6 +288,12 @@ there in three steps.
 The broker reads its table back when it starts, every 30 seconds, and before each approval, and
 compares it with its journal. It never puts a block back.
 
+<ResponseLifecycleDiagram />
+
+A state the journal holds is what the broker decided or read back, not the kernel's own record:
+`applied` means the broker read the block back, and a revert or the stop tells the block removed
+only once a later reading shows it gone.
+
 - **A reload of your firewall** that flushes the whole ruleset, as `systemctl restart nftables`
   does, removes the broker's table and its blocks. The broker records them as lost, notifies
   `response.lost`, and approves nothing until its table exists again: run
@@ -292,8 +307,8 @@ compares it with its journal. It never puts a block back.
   flowtable offloads skips the hook where the broker drops, and would keep going after its source
   was blocked. The broker never changes your flowtable; remove it to use the broker.
 - **A slow nftables.** When `nft` does not answer in 10 seconds, the broker kills it and cannot tell
-  whether the block went in: the response is `unknown` until it reads the table back, and it
-  approves nothing meanwhile.
+  whether the block went in: the response is `unknown` until it reads the table back, in a reading
+  begun once no `nft` it gave up on can still change it, and it approves nothing meanwhile.
 
 <Aside type="caution" title="When the journal breaks">
   The broker writes every request and decision to `/var/lib/nullrivet-response/journal.jsonl`,
@@ -303,5 +318,7 @@ compares it with its journal. It never puts a block back.
   A write that fails, as on a full disk, stops it the same way, across restarts, until you remove
   `journal.jsonl.failed`, which names the entry that failed: see the
   [reference](https://github.com/lex0c/nullrivet/blob/main/docs/RESPONSE.md#journal) for what to
-  do with it. Never put back an older copy of the journal, which would let an alert be used again.
+  do with it. The chain does not tell an older copy put in place of the file, or its last lines
+  removed together: never put back an older copy of the journal, which would let an alert be used
+  again and undercount the day's limits.
 </Aside>

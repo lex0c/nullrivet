@@ -1,0 +1,75 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#response-lifecycle-arrow)';
+const ends = [
+  { x: 24, state: 'ended', why: 'at its end' },
+  { x: 134, state: 'reverted', why: 'a revert' },
+  { x: 244, state: 'cleared', why: 'the stop' },
+  { x: 354, state: 'lost', why: 'gone early' },
+];
+---
+
+<Diagram
+  id="response-lifecycle"
+  title="What becomes of a request in the broker"
+  description="A request is pending until an administrator denies it or it expires, or until it is approved, by an administrator or the automatic policy. The approval is written to the journal before nftables is called. The broker then reads the firewall back: a block it reads there is applied; one nftables failed, or that the firewall does not hold, is failed; when nft did not answer in time, the outcome is unknown until the first reading begun once no nft the broker gave up on still runs, which writes it applied or failed. A response applied ends at its end, by a revert, by the emergency stop, which clears it, or is lost when its block left the firewall without a decision of the broker. A revert and the stop are decisions the journal holds before the block is removed: the block is told removed only once a reading taken since shows it gone, while no late nft can add it back. Each change is a line of the journal."
+  width={480}
+  height={466}
+>
+  <rect class="d-box" x="24" y="10" width="200" height="50" rx="6"></rect>
+  <text x="124" y="31" text-anchor="middle">pending</text>
+  <text class="d-small" x="124" y="50" text-anchor="middle">waits for a decision</text>
+
+  <path class="d-line" d="M224 35 H254" marker-end={arrow}></path>
+  <rect class="d-box" x="256" y="10" width="200" height="50" rx="6"></rect>
+  <text x="356" y="31" text-anchor="middle">denied, expired</text>
+  <text class="d-small" x="356" y="50" text-anchor="middle">a decision, or its time</text>
+
+  <path class="d-line" d="M124 60 V94" marker-end={arrow}></path>
+  <rect class="d-box" x="24" y="96" width="200" height="50" rx="6"></rect>
+  <text x="124" y="117" text-anchor="middle">approved</text>
+  <text class="d-small" x="124" y="136" text-anchor="middle">written before nft runs</text>
+  <text class="d-small" x="240" y="117">by an administrator,</text>
+  <text class="d-small" x="240" y="135">or by the automatic policy</text>
+
+  <path class="d-line" d="M124 146 V176 M92 176 H388"></path>
+  <text class="d-small" x="134" y="166">nft, then a reading of the firewall</text>
+  <path class="d-line" d="M92 176 V194" marker-end={arrow}></path>
+  <path class="d-line" d="M240 176 V194" marker-end={arrow}></path>
+  <path class="d-line" d="M388 176 V194" marker-end={arrow}></path>
+
+  <rect class="d-box" x="24" y="196" width="136" height="50" rx="6"></rect>
+  <text x="92" y="217" text-anchor="middle">applied</text>
+  <text class="d-small" x="92" y="236" text-anchor="middle">read back</text>
+  <rect class="d-box" x="172" y="196" width="136" height="50" rx="6"></rect>
+  <text x="240" y="217" text-anchor="middle">unknown</text>
+  <text class="d-small" x="240" y="236" text-anchor="middle">nft did not answer</text>
+  <rect class="d-box" x="320" y="196" width="136" height="50" rx="6"></rect>
+  <text x="388" y="217" text-anchor="middle">failed</text>
+  <text class="d-small" x="388" y="236" text-anchor="middle">not carried out</text>
+
+  <text class="d-small" x="172" y="268">unknown becomes applied or failed at the</text>
+  <text class="d-small" x="172" y="284">first reading begun once no late nft runs</text>
+
+  <path class="d-line" d="M92 246 V306 M75 306 H405"></path>
+  {
+    ends.map((end) => (
+      <>
+        <path class="d-line" d={`M${end.x + 51} 306 V328`} marker-end={arrow} />
+        <rect class="d-box" x={end.x} y="330" width="102" height="50" rx="6" />
+        <text x={end.x + 51} y="351" text-anchor="middle">
+          {end.state}
+        </text>
+        <text class="d-small" x={end.x + 51} y="370" text-anchor="middle">
+          {end.why}
+        </text>
+      </>
+    ))
+  }
+
+  <path class="d-line" d="M140 386 V394 H340 V386"></path>
+  <text class="d-small" x="24" y="414">A revert and the stop are written first: the block is told</text>
+  <text class="d-small" x="24" y="432">removed once a reading taken since shows it gone.</text>
+  <text class="d-small" x="24" y="456">Each change is a line of the journal.</text>
+</Diagram>

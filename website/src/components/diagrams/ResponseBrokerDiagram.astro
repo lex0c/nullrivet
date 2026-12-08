@@ -1,0 +1,61 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#response-broker-arrow)';
+---
+
+<Diagram
+  id="response-broker"
+  title="The model proposes, the broker decides and blocks"
+  description="Your sensor's shim, run as a user of its own, sends each alert to the daemon with an attestation it signed with its key: this address opened the connection to this host. The daemon gives the alerts to a session in the monitor preset, readonly in the inspect sandbox, where the model may propose a block with propose_response, of an address an attestation holds; the session carries nothing out. The daemon checks the proposal against the attestations and the rule's limits, and sends the ones it accepts to the broker, with the attestation as signed. The broker runs as a user of its own, with CAP_NET_ADMIN alone, and trusts the daemon for nothing: it verifies the shim's signature with its public key, checks your policy and its limits, and writes each request and decision to its journal before it acts. A block is approved by an administrator, on a socket of their own, or, for the cases you reviewed, by a narrower automatic policy behind a breaker. The broker then adds the block to its own nftables table, and the kernel removes it at its end."
+  width={480}
+  height={680}
+>
+  <rect class="d-zone" x="10" y="10" width="460" height="100" rx="8"></rect>
+  <text class="d-label" x="24" y="32">Sensor and shim, each run as a user of its own</text>
+  <rect class="d-box" x="24" y="44" width="432" height="52" rx="6"></rect>
+  <text x="240" y="66" text-anchor="middle">Suricata and its shim</text>
+  <text class="d-small" x="240" y="85" text-anchor="middle">signs: this address opened the connection</text>
+
+  <path class="d-line" d="M240 110 V140" marker-end={arrow}></path>
+  <text class="d-small" x="250" y="130">an alert, with a signed attestation</text>
+
+  <rect class="d-zone" x="10" y="142" width="460" height="190" rx="8"></rect>
+  <text class="d-label" x="24" y="164">Daemon's user: proposes, carries nothing out</text>
+  <rect class="d-box" x="24" y="176" width="432" height="52" rx="6"></rect>
+  <text x="240" y="198" text-anchor="middle">Daemon</text>
+  <text class="d-small" x="240" y="217" text-anchor="middle">checks a proposal against the attestations</text>
+
+  <path class="d-line" d="M150 228 V250" marker-end={arrow}></path>
+  <text class="d-small" x="140" y="244" text-anchor="end">alerts</text>
+  <path class="d-line" d="M330 252 V230" marker-end={arrow}></path>
+  <text class="d-small" x="340" y="244">a proposal</text>
+
+  <rect class="d-sandbox" x="24" y="252" width="432" height="66" rx="8"></rect>
+  <text x="240" y="274" text-anchor="middle">Session, monitor preset</text>
+  <text class="d-small" x="240" y="293" text-anchor="middle">readonly, in the inspect sandbox: the model</text>
+  <text class="d-small" x="240" y="309" text-anchor="middle">proposes a block of an address an attestation holds</text>
+
+  <path class="d-line" d="M240 332 V362" marker-end={arrow}></path>
+  <text class="d-small" x="250" y="352">a request and its signed attestation</text>
+
+  <rect class="d-zone" x="10" y="364" width="460" height="214" rx="8"></rect>
+  <text class="d-label" x="24" y="386">Broker's own user, with CAP_NET_ADMIN alone</text>
+  <rect class="d-box" x="24" y="398" width="432" height="70" rx="6"></rect>
+  <text x="240" y="420" text-anchor="middle">Response broker</text>
+  <text class="d-small" x="240" y="440" text-anchor="middle">verifies the signature, checks your policy and its limits,</text>
+  <text class="d-small" x="240" y="458" text-anchor="middle">writes the journal before it acts</text>
+
+  <path class="d-line" d="M240 468 V490" marker-end={arrow}></path>
+  <rect class="d-box" x="24" y="492" width="432" height="72" rx="6"></rect>
+  <text x="240" y="514" text-anchor="middle">Approval</text>
+  <text class="d-small" x="240" y="534" text-anchor="middle">an administrator, on a socket of their own, or</text>
+  <text class="d-small" x="240" y="552" text-anchor="middle">a narrower automatic policy, behind a breaker</text>
+
+  <path class="d-line" d="M240 578 V608" marker-end={arrow}></path>
+  <text class="d-small" x="250" y="598">a block, until its end</text>
+
+  <rect class="d-box" x="24" y="610" width="432" height="60" rx="6"></rect>
+  <text x="240" y="633" text-anchor="middle">nftables, the broker's own table</text>
+  <text class="d-small" x="240" y="653" text-anchor="middle">the kernel removes the block at its end</text>
+</Diagram>

@@ -224,9 +224,18 @@ The full list of fields and their ranges is in
 ## Response proposals
 
 With `response`, a rule's tasks may propose blocking the address an attack comes from, and the
-daemon checks each proposal and recommends the block to you. The daemon carries nothing out: you
-read the recommendation, confirm the attack and block the address yourself, or, in the `approval`
-mode, decide on it with the [response broker](/automation/response-broker/).
+daemon checks each proposal. The daemon itself carries nothing out; the rule's `mode` says what
+becomes of a proposal it accepts:
+
+- **`recommend`**: the daemon notifies you, and you confirm the attack and block the address
+  yourself.
+- **`approval`**: the daemon sends it to the [response broker](/automation/response-broker/),
+  where it waits for an administrator to approve or deny it.
+- **`automatic`**: the daemon sends it to the broker, which blocks on its own what its automatic
+  policy allows, and leaves the rest to an administrator.
+
+[Active threat containment](/use-cases/active-response/) puts the sensor, the daemon and the
+broker together.
 
 The model decides whether a block is warranted; it does not decide which address did what. That is
 stated by a **producer**: a shim of your sensor, run as a user of its own, that adds an

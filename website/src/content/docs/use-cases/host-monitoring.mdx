@@ -11,8 +11,10 @@ Some events on a server need interpretation, not only measurement: a service tha
 login nobody expected, an account or a key that appeared. In these runbooks, collectors installed by
 root decide what is an event and send it to the [daemon](/automation/daemon/) on the same
 machine. A task explains each event against the operator's description of the host, and the daemon
-routes the findings. Nothing changes the host: restarting a service, containing an access and
-approving a change are the operator's. Metrics over time, such as CPU, latency or disk growth,
+routes the findings. The tasks change nothing on the host: restarting a service, containing an
+access and approving a change are the operator's, and the optional
+[block of an attacking address](#block-recommendations) is carried out by the response broker, on
+the operator's policy. Metrics over time, such as CPU, latency or disk growth,
 belong to a monitoring system.
 
 | Setting | Value |
@@ -87,9 +89,11 @@ service the server exposes. A shim installed by root, run as a user of its own, 
 alerts to the daemon and attests, for the signatures the operator chose, the address that opened
 the connection. A task that confirms an attack proposes a block of that address; the daemon checks
 the proposal against the attestations and notifies `response.recommended` or `response.refused`.
-Nothing is blocked: the operator confirms the attack and blocks the address. With the
-[response broker](/automation/response-broker/), the proposals the daemon accepts wait there for an
-administrator, checked against the operator's policy and the shim's signature.
+In the `recommend` mode nothing is blocked: the operator confirms the attack and blocks the
+address. With the [response broker](/automation/response-broker/), the proposals the daemon accepts
+wait there for an administrator, checked against the operator's policy and the shim's signature,
+or, for the signatures the operator reviewed and measured first in the broker's shadow, are blocked
+by its narrower automatic policy. See [Active threat containment](/use-cases/active-response/).
 
 - **What the shim attests** is the address that opened a TCP connection to one of the server's own
   addresses, which the server answered, when one of the signatures the operator chose raised the

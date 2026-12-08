@@ -18,6 +18,9 @@ with the process, unless you name a session file.
 | Writable layers of the `workspace` and `security` sandboxes | `$XDG_RUNTIME_DIR`, a tmpfs | While the sandbox runs | When the sandbox ends; a `SIGKILL` can leave them until your login session ends or the machine restarts |
 | Evidence log | The directory the engagement file names | During a `security` session that enables it | Never by nullrivet |
 | Daemon records | Standard output, and the file the daemon's configuration names | While the daemon runs | Never by nullrivet |
+| Daemon follow file | The path `response.broker.followFile` names, beside the budget file | Before each request to the response broker is sent, and at each state the daemon records | Never by nullrivet; a request leaves it two minutes past its end, once the broker answered for it |
+| Response broker journal | `/var/lib/nullrivet-response/journal.jsonl`, the broker's alone | Each request and decision, synced before the broker acts or answers | Never by nullrivet; it grows without rotation |
+| Response broker stop | `/var/lib/nullrivet-response/stopped` | When an administrator runs `stop` | By `resume` |
 
 Besides these, what the agent does with its tools persists like any change you make: the files it
 writes, and the effects of its commands. The model provider receives the conversation and may keep
@@ -55,6 +58,25 @@ servers it used, the starting directory and the prompt history.
 
 With the `workspace` or `security` sandbox, a session file inside the project is refused, since
 saving it would change the project under the sandbox's overlay.
+
+## The response broker's journal
+
+The [response broker](/automation/response-broker/) writes every request and decision to its
+journal, and acts or answers only once the line is on disk. When it starts, it reads the journal
+whole and rebuilds from it the requests, the observations they used, the limits they count against
+and the blocks in force. Each line holds the hash of the one before it:
+
+- **What the chain shows.** A line changed, removed or put between two others stops the broker from
+  taking requests and approvals, and `nullrivet-response status` names the line.
+- **What it does not show.** The last lines removed together, or an older copy put in place of the
+  file. Such a copy would let an observation support a block again and undercount the day's
+  limits: the journal is the broker's alone, and is never restored from a copy.
+- **A crash or a full disk.** A last line torn by a crash is removed, since the broker never acted
+  on it. A write that fails stops the broker until a person reads `journal.jsonl.failed`.
+
+The daemon's follow file keeps the requests it sent across its restarts: a restarted daemon asks
+the broker about each, and records the state it reached meanwhile. See
+[Response proposals](/automation/daemon/#response-proposals).
 
 ## Changes held by a sandbox
 
