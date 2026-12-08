@@ -220,13 +220,13 @@ export const processReader =
     }
   };
 
-const missing = (error: unknown): boolean =>
+export const missing = (error: unknown): boolean =>
   error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ESRCH');
 
-const errorText = (error: unknown): string =>
+export const errorText = (error: unknown): string =>
   error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
 
-const exists = async (path: string): Promise<boolean> => {
+export const exists = async (path: string): Promise<boolean> => {
   try {
     await stat(path);
     return true;
@@ -240,7 +240,7 @@ const exists = async (path: string): Promise<boolean> => {
 // the last ")" since the command name before it may hold any character; null once it ended. A
 // zombie keeps its entry, with its start, until its parent reaps it: its state, the third field,
 // says it ended.
-const liveStart = async (proc: string, pid: number): Promise<string | null> => {
+export const liveStart = async (proc: string, pid: number): Promise<string | null> => {
   let text: string;
   try {
     text = await readFile(`${proc}/${pid}/stat`, 'utf8');
@@ -254,7 +254,7 @@ const liveStart = async (proc: string, pid: number): Promise<string | null> => {
 };
 
 // The control group of process `pid` in the unified hierarchy; null once it ended.
-const cgroupOf = async (proc: string, pid: number): Promise<string | null> => {
+export const cgroupOf = async (proc: string, pid: number): Promise<string | null> => {
   let text: string;
   try {
     text = await readFile(`${proc}/${pid}/cgroup`, 'utf8');
@@ -267,7 +267,7 @@ const cgroupOf = async (proc: string, pid: number): Promise<string | null> => {
 };
 
 // The inode of the control group at `path`, as a decimal string; null once it was removed.
-const inodeOf = async (path: string): Promise<string | null> => {
+export const inodeOf = async (path: string): Promise<string | null> => {
   try {
     return (await stat(path, { bigint: true })).ino.toString();
   } catch (error) {

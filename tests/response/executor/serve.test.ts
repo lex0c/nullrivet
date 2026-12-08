@@ -4,6 +4,7 @@ import { createConnection } from 'node:net';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { EXIT } from '../../../src/response/broker.ts';
+import { answerLine } from '../../../src/response/executor/protocol.ts';
 import { type ExecutorPaths, serveExecutor } from '../../../src/response/executor/serve.ts';
 import type { PolicyUsers } from '../../../src/response/policy.ts';
 import { BOOT, FakeSystemd, INVOCATION } from './fake-systemd.ts';
@@ -53,7 +54,14 @@ const start = async (paths: ExecutorPaths) => {
     policyOwner: OWN,
     users: USERS,
     control: systemd,
-    readProcess: async () => ({ ok: true, value: 'running' }),
+    readProcess: async (identity) => ({
+      ok: true,
+      value: {
+        fate: 'running',
+        uids: [1001, 1001, 1001, 1001],
+        cgroup: `/system.slice/${identity.unit}`,
+      },
+    }),
     bootId: BOOT,
     log: (line) => log.push(line),
     stop: new Promise((resolve) => {
@@ -145,6 +153,16 @@ describe('serveExecutor', () => {
     expect(systemd.calls).toEqual([]);
     stop();
     await exited;
+  });
+
+  test('writes a request refused as overloaded as it writes any refusal', () => {
+    const reasons = ["16 of the broker's requests wait, as many as the executor takes"];
+    expect(JSON.parse(answerLine({ state: 'refused', refusal: 'overloaded', reasons }))).toEqual({
+      v: 1,
+      state: 'refused',
+      refusal: 'overloaded',
+      reasons,
+    });
   });
 
   test('answers no user but the broker’s', async () => {

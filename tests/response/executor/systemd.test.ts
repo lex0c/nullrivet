@@ -80,7 +80,67 @@ describe('SystemdControl', () => {
       ok: false,
       error: 'FreezeUnit got no answer in 0.3 seconds, and busctl was killed',
     });
+    // Ended, but not answered: systemd may still carry the freeze out.
+    expect(control.pending('web.service')).toBe(true);
+    control.processed('web.service');
+    expect(control.pending('web.service')).toBe(false);
     expect(control.busy()).toBe(false);
+  });
+
+  test('holds a FreezeUnit that got no answer pending until a later ThawUnit was answered the late time ago', async () => {
+    // busctl's own timeout for a freeze, an answer for a thaw; the method is the eighth argument.
+    const busctl = script(
+      'busctl',
+      `if [ "$8" = FreezeUnit ]; then echo 'Call failed: Connection timed out' >&2; exit 1; fi`,
+    );
+    let now = 0;
+    const control = new SystemdControl(
+      busctl,
+      script('systemctl', 'exit 0'),
+      { ...LIMITS, lateMs: 1000 },
+      5000,
+      () => now,
+    );
+    expect(await control.freeze('web.service')).toEqual({
+      ok: false,
+      error: 'FreezeUnit failed: Call failed: Connection timed out',
+    });
+    expect(control.pending('web.service')).toBe(true);
+    now = 5000;
+    expect(control.pending('web.service')).toBe(true);
+    expect(await control.thaw('web.service')).toEqual({ ok: true });
+    now = 5999;
+    expect(control.busy()).toBe(true);
+    now = 6000;
+    expect(control.pending('web.service')).toBe(false);
+    expect(control.busy()).toBe(false);
+  });
+
+  test('holds a unit taken as having a FreezeUnit with no answer pending as one it sent itself', async () => {
+    let now = 0;
+    const control = new SystemdControl(
+      script('busctl', 'exit 0'),
+      script('systemctl', 'exit 0'),
+      { ...LIMITS, lateMs: 1000 },
+      5000,
+      () => now,
+    );
+    control.assumeUnanswered('web.service');
+    expect(control.pending('web.service')).toBe(true);
+    expect(await control.thaw('web.service')).toEqual({ ok: true });
+    // Taken again once the window is open: the window is kept.
+    control.assumeUnanswered('web.service');
+    now = 999;
+    expect(control.pending('web.service')).toBe(true);
+    now = 1000;
+    expect(control.pending('web.service')).toBe(false);
+  });
+
+  test('takes a FreezeUnit systemd refused as answered', async () => {
+    const busctl = script('busctl', "echo 'Call failed: Access denied' >&2; exit 1");
+    const control = new SystemdControl(busctl, script('systemctl', 'exit 0'), LIMITS);
+    expect(await control.freeze('sshd.service')).toMatchObject({ ok: false });
+    expect(control.pending('sshd.service')).toBe(false);
   });
 
   test('answers at the grace a busctl not seen to end once killed, and holds it pending until it ends', async () => {

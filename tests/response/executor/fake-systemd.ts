@@ -11,6 +11,10 @@ export class FakeSystemd implements UnitControl {
   readonly units = new Map<string, UnitProperties>();
   readonly calls: string[] = [];
   readonly hung = new Set<string>();
+  // Units with a FreezeUnit that got no answer and that systemd may still carry out.
+  readonly late = new Set<string>();
+  // The units the executor took as having a FreezeUnit of an earlier executor that got no answer.
+  readonly assumed: string[] = [];
   freezeCall: (unit: string) => Promise<CallOutcome> = async (unit) => this.apply(unit, 'frozen');
   thawCall: (unit: string) => Promise<CallOutcome> = async (unit) => this.apply(unit, 'running');
 
@@ -59,10 +63,18 @@ export class FakeSystemd implements UnitControl {
   }
 
   pending(unit: string): boolean {
-    return this.hung.has(unit);
+    return this.hung.has(unit) || this.late.has(unit);
+  }
+
+  processed(unit: string): void {
+    this.late.delete(unit);
+  }
+
+  assumeUnanswered(unit: string): void {
+    this.assumed.push(unit);
   }
 
   busy(): boolean {
-    return this.hung.size > 0;
+    return this.hung.size > 0 || this.late.size > 0;
   }
 }

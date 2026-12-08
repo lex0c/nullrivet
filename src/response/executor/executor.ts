@@ -1,15 +1,22 @@
 import { errorMessage } from '../../errors.ts';
-import { eligibilityOf, type ProcessIdentity, type ProcessReader } from '../unit-state.ts';
+import type { Result } from '../evidence.ts';
+import { eligibilityOf, type ProcessFate, type ProcessIdentity } from '../unit-state.ts';
 import type { ExecutorPolicy } from './policy.ts';
+import { type LiveProcessReader, processProblems } from './process.ts';
 import type { FreezeRecord, HeldFreeze, OpenedRecord } from './record.ts';
 import type { UnitControl } from './systemd.ts';
 
 // The executor freezes the units its policy lists, for the broker, and thaws them: when the broker
 // reverts or stops them, and at their end, which it holds itself, the broker running or not. Every
-// freeze is checked against the unit as systemd gives it and the process the sensor observed, right
-// before it is carried out and right after; any doubt ends in a thaw. A thaw counts as done only
-// once systemd was read back thawed after every earlier call of the unit was seen to end: a call
-// that has not ended may still reach systemd after the thaw, and freeze the unit again.
+// freeze is checked against the unit as systemd gives it and the process the sensor observed, as
+// the executor reads it itself, right before it is carried out and right after; any doubt ends in
+// a thaw. A thaw counts as done only once systemd was read back thawed with no call of the unit
+// that systemd may still carry out: such a call may freeze the unit again after the thaw.
+//
+// One operation runs at a time. The thaws the executor owes are taken before anything the broker
+// asks, the emergency stop before the broker's other requests, and its reverts before its freezes
+// and reads; the broker's requests waiting are bounded. The operation under way is not cut short:
+// its calls of systemd end within their limits.
 
 export interface FreezeOrder {
   // The broker's request.
@@ -30,14 +37,20 @@ export type ExecutorRefusal =
   | 'boot'
   // The unit, or the request, has a freeze held already: a freeze is never extended.
   | 'active'
-  // A call of the unit that did not end in time may still reach systemd.
+  // A call of the unit that systemd may still carry out keeps it from being frozen.
   | 'busy'
   // The unit or the process is not as a freeze needs it, or could not be read.
   | 'ineligible'
   // The record cannot be written, and no freeze is carried out without it.
   | 'record'
   // The executor is stopping: it ends the operation under way and begins no freeze.
-  | 'stopping';
+  | 'stopping'
+  // The emergency stop was asked after the freeze, before it was carried out.
+  | 'cleared'
+  // As many of the broker's requests wait as the executor takes.
+  | 'overloaded';
+
+export type Overloaded = { state: 'refused'; refusal: 'overloaded'; reasons: string[] };
 
 export type FreezeAnswer =
   | { state: 'frozen'; tasks: number | null }
@@ -47,7 +60,7 @@ export type FreezeAnswer =
   // The unit may be frozen: the executor thaws it again until it is read back thawed.
   | { state: 'unknown'; error: string };
 
-export type ThawAnswer = { state: 'thawed' } | { state: 'failed'; error: string };
+export type ThawAnswer = { state: 'thawed' } | { state: 'failed'; error: string } | Overloaded;
 
 export interface FreezeView {
   id: string;
@@ -61,8 +74,8 @@ export interface FreezeView {
 
 export interface ExecutorReading {
   freezes: FreezeView[];
-  // Whether a call the executor made has not been seen to end: a reading taken meanwhile may be
-  // changed by it.
+  // Whether a call the executor made may still be carried out by systemd: a reading taken
+  // meanwhile may be changed by it.
   busy: boolean;
   // Why the executor carries out no freeze, or null.
   problem: string | null;
@@ -72,15 +85,24 @@ export interface ExecutorDeps {
   policy: ExecutorPolicy;
   opened: OpenedRecord;
   control: UnitControl;
-  readProcess: ProcessReader;
+  readProcess: LiveProcessReader;
   bootId: string;
   now: () => number;
   log: (line: string) => void;
   // How long after a thaw that could not be read back done it is tried again.
   retryMs?: number;
+  // How many of the broker's reverts and freezes may wait.
+  maxWaiting?: number;
 }
 
 const RETRY_MS = 10_000;
+const MAX_WAITING = 16;
+
+// The lanes of the queue, in the order they are taken: the thaws the executor owes, at a freeze's
+// end, again after one not read back done, and at its start; the emergency stop; the broker's
+// reverts; its freezes and reads.
+const LANES = ['owed', 'stop', 'revert', 'request'] as const;
+type Lane = (typeof LANES)[number];
 
 interface Held extends HeldFreeze {
   timer: ReturnType<typeof setTimeout> | null;
@@ -96,65 +118,94 @@ export class Executor {
   private readonly unaccounted = new Set<string>();
   private readonly record: FreezeRecord;
   private readonly retryMs: number;
+  private readonly maxWaiting: number;
   private problem: string | null = null;
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly waiting = new Map<Lane, (() => Promise<void>)[]>(
+    LANES.map((lane) => [lane, []]),
+  );
+  private draining: Promise<void> | null = null;
+  // A read or an emergency stop asked while one waits is answered with it.
+  private waitingRead: Promise<ExecutorReading> | null = null;
+  private waitingClear: Promise<ThawAnswer> | null = null;
+  // The emergency stops asked so far: a freeze asked before the last is not carried out.
+  private clears = 0;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
   constructor(private readonly deps: ExecutorDeps) {
     this.record = deps.opened.record;
     this.retryMs = deps.retryMs ?? RETRY_MS;
+    this.maxWaiting = deps.maxWaiting ?? MAX_WAITING;
   }
 
   // Thaws what the record holds that may not hold any longer, and keeps the rest until its end: a
   // freeze of another boot ended with it, one whose thaw was asked is thawed, one whose outcome was
-  // not written was never read back, one of a unit the policy no longer lists is no longer the executor's to hold, and one that ends
-  // later than the policy allows from now outlived a clock set back, or a policy that changed. A
-  // record that cannot be read is kept aside, and every unit of the policy thawed.
+  // not written was never read back, one of a unit the policy no longer lists is no longer the
+  // executor's to hold, one that ends later than the policy allows from now outlived a clock set
+  // back or a policy that changed, and one whose unit runs another invocation ended with its run.
+  // The units a record that could not be read may have held frozen are thawed, and so is every
+  // unit a record that cannot be read now may have held: that record is kept aside.
   start(): Promise<void> {
-    return this.enqueue(async () => {
-      const { held, problem, torn } = this.deps.opened;
+    return this.enqueue('owed', async () => {
+      const { held, unaccounted, problem, torn } = this.deps.opened;
+      const { policy, bootId } = this.deps;
       const now = this.deps.now();
       if (torn) {
         this.deps.log(
           'the last line of the record, which a crash cut off before it was synced, was left out',
         );
       }
+      // A FreezeUnit the last executor sent, whose answer the record does not hold, may still be
+      // carried out after the thaw that follows: the thaw is done once systemd can no longer.
       if (problem !== null) {
-        this.deps.log(`the record cannot be read: ${problem}; every unit of the policy is thawed`);
+        const units = [
+          ...new Set([...policy.units, ...held.map((freeze) => freeze.unit), ...unaccounted]),
+        ];
+        for (const unit of units) this.deps.control.assumeUnanswered(unit);
+        this.deps.log(`the record cannot be read: ${problem}; ${units.join(', ')} are thawed`);
         try {
-          this.deps.log(`the record was kept as ${this.record.setAside(now)}`);
+          this.deps.log(`the record was kept as ${this.record.recover(units, now)}`);
         } catch (error) {
           this.recordFailed(error);
         }
-        for (const unit of this.deps.policy.units) this.unaccounted.add(unit);
+        for (const unit of units) this.unaccounted.add(unit);
         await this.thawUnaccounted();
         return;
+      }
+      for (const unit of unaccounted) {
+        this.unaccounted.add(unit);
+        this.deps.control.assumeUnanswered(unit);
       }
       for (const freeze of held) {
         const kept: Held = { ...freeze, timer: null };
         this.held.set(freeze.id, kept);
-        if (freeze.bootId !== this.deps.bootId) {
+        if (freeze.bootId === bootId && !freeze.frozen) {
+          this.deps.control.assumeUnanswered(freeze.unit);
+        }
+        if (freeze.bootId !== bootId) {
           this.thawed(kept, 'it was carried out in another boot, which ended it');
         } else if (freeze.ending !== null) {
           await this.thawHeld(kept, freeze.ending);
         } else if (!freeze.frozen) {
           await this.thawHeld(kept, 'its outcome was not written before the executor stopped');
-        } else if (!this.deps.policy.units.includes(freeze.unit)) {
+        } else if (!policy.units.includes(freeze.unit)) {
           await this.thawHeld(kept, 'its unit is no longer one the policy lists');
         } else if (freeze.endsAt <= now) {
           await this.thawHeld(kept, 'it ended while the executor did not run');
-        } else if (freeze.endsAt - now > this.deps.policy.maxSeconds * 1000) {
+        } else if (freeze.endsAt - now > policy.maxSeconds * 1000) {
           await this.thawHeld(
             kept,
             'it ends later than the policy allows from now: the clock was set back, or the policy changed',
           );
+        } else if (await this.ranAgain(kept)) {
+          await this.thawHeld(kept, 'its unit was started again, which ended it');
         } else {
           this.schedule(kept);
         }
       }
+      await this.thawUnaccounted();
       try {
-        this.record.rewrite([...this.held.values()], now);
+        this.record.rewrite([...this.held.values()], [...this.unaccounted], now);
       } catch (error) {
         this.recordFailed(error);
       }
@@ -162,12 +213,17 @@ export class Executor {
   }
 
   freeze(order: FreezeOrder): Promise<FreezeAnswer> {
-    return this.enqueue(() => this.carryOut(order));
+    const overloaded = this.overloaded();
+    if (overloaded !== null) return Promise.resolve(overloaded);
+    const clears = this.clears;
+    return this.enqueue('request', () => this.carryOut(order, clears));
   }
 
   // Thaws the freezes of these requests, those still held: each is done once read back thawed.
   thaw(ids: readonly string[]): Promise<ThawAnswer> {
-    return this.enqueue(() =>
+    const overloaded = this.overloaded();
+    if (overloaded !== null) return Promise.resolve(overloaded);
+    return this.enqueue('revert', () =>
       this.thawAll(
         ids.flatMap((id) => this.held.get(id) ?? []),
         'the broker reverted it',
@@ -176,9 +232,12 @@ export class Executor {
   }
 
   // Thaws every freeze held, for the emergency stop, and the units a record that could not be read
-  // may have held frozen.
+  // may have held frozen. The broker's freezes waiting are not carried out. It is always taken: a
+  // stop asked while another waits is answered with it.
   clear(): Promise<ThawAnswer> {
-    return this.enqueue(async () => {
+    this.clears += 1;
+    this.waitingClear ??= this.enqueue('stop', async () => {
+      this.waitingClear = null;
       const held = await this.thawAll([...this.held.values()], 'the emergency stop');
       const left = [
         ...(held.state === 'failed' ? [held.error] : []),
@@ -186,10 +245,12 @@ export class Executor {
       ];
       return left.length === 0 ? { state: 'thawed' } : { state: 'failed', error: left.join('; ') };
     });
+    return this.waitingClear;
   }
 
   read(): Promise<ExecutorReading> {
-    return this.enqueue(async () => {
+    this.waitingRead ??= this.enqueue('request', async () => {
+      this.waitingRead = null;
       const freezes: FreezeView[] = [];
       for (const freeze of this.held.values()) {
         const read = await this.deps.control.show(freeze.unit);
@@ -209,23 +270,65 @@ export class Executor {
           : `${left.join(', ')} could not be read back thawed after the record could not be read`);
       return { freezes, busy: this.deps.control.busy(), problem };
     });
+    return this.waitingRead;
   }
 
-  // Ends the timers once the operation under way ended. The freezes held stay in the record, and
-  // are thawed at their end by the next executor, or at its start when they ended meanwhile.
+  // Ends the timers and waits for the operations queued: no freeze is begun among them. The freezes
+  // held stay in the record, and are thawed at their end by the next executor, or at its start
+  // when they ended meanwhile.
   async close(): Promise<void> {
     this.closed = true;
-    await this.queue.catch(() => {});
     for (const freeze of this.held.values()) {
       if (freeze.timer !== null) clearTimeout(freeze.timer);
+      freeze.timer = null;
     }
     if (this.retry !== null) clearTimeout(this.retry);
+    this.retry = null;
+    while (this.draining !== null) await this.draining;
   }
 
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(operation);
-    this.queue = result.catch((error) => this.deps.log(`error: ${errorMessage(error)}`));
-    return result;
+  private overloaded(): Overloaded | null {
+    const count = (['revert', 'request'] as const).reduce(
+      (sum, lane) => sum + (this.waiting.get(lane)?.length ?? 0),
+      0,
+    );
+    if (count < this.maxWaiting) return null;
+    return {
+      state: 'refused',
+      refusal: 'overloaded',
+      reasons: [`${count} of the broker's requests wait, as many as the executor takes`],
+    };
+  }
+
+  private enqueue<T>(lane: Lane, operation: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      this.waiting.get(lane)?.push(async () => {
+        try {
+          resolve(await operation());
+        } catch (error) {
+          this.deps.log(`error: ${errorMessage(error)}`);
+          reject(error);
+        }
+      });
+      this.draining ??= this.drain();
+    });
+  }
+
+  private async drain(): Promise<void> {
+    // No operation begins within the call that queued it: a read or a stop that waits is known
+    // as waiting before it runs.
+    await Promise.resolve();
+    try {
+      for (;;) {
+        const next = LANES.map((lane) => this.waiting.get(lane) ?? [])
+          .find((queue) => queue.length > 0)
+          ?.shift();
+        if (next === undefined) return;
+        await next();
+      }
+    } finally {
+      this.draining = null;
+    }
   }
 
   private recordFailed(error: unknown): string {
@@ -235,16 +338,22 @@ export class Executor {
     return problem;
   }
 
-  private async carryOut(order: FreezeOrder): Promise<FreezeAnswer> {
+  private async carryOut(order: FreezeOrder, clears: number): Promise<FreezeAnswer> {
     const { policy, control, bootId } = this.deps;
     const now = this.deps.now();
     const refused = (refusal: ExecutorRefusal, reason: string): FreezeAnswer => {
       this.deps.log(`refused to freeze ${order.unit} for ${order.id}: ${reason}`);
       return { state: 'refused', refusal, reasons: [reason] };
     };
+    const cleared = (): FreezeAnswer | null =>
+      this.clears === clears
+        ? null
+        : refused('cleared', 'the emergency stop was asked after the freeze');
     // A freeze queued behind the operation under way when the executor was told to stop: its
     // broker's connection is closed, and it would hold a unit no one is told of.
     if (this.closed) return refused('stopping', 'the executor is stopping');
+    const stopped = cleared();
+    if (stopped !== null) return stopped;
     if (!policy.units.includes(order.unit)) {
       return refused('unit', `${order.unit} is not a unit the executor's policy lists`);
     }
@@ -266,7 +375,7 @@ export class Executor {
     if (control.pending(order.unit)) {
       return refused(
         'busy',
-        `a call of ${order.unit} that did not end in time may still reach systemd`,
+        `a call of ${order.unit} that got no answer may still be carried out by systemd`,
       );
     }
     if (this.problem !== null) return refused('record', this.problem);
@@ -278,20 +387,44 @@ export class Executor {
       );
       return { state: 'refused', refusal: 'ineligible', reasons: before.reasons };
     }
-    // Read back running with no call of it pending: a thaw left to retry is done, and must not
-    // reach the unit once this freeze holds it.
-    this.unaccounted.delete(order.unit);
+    // The checks take time of the freeze: one that ended meanwhile is not begun.
+    if (order.endsAt <= this.deps.now()) {
+      return refused('ended', 'the freeze ended while the unit and the process were read');
+    }
+    const stoppedMeanwhile = cleared();
+    if (stoppedMeanwhile !== null) return stoppedMeanwhile;
     const { id, unit, endsAt } = order;
+    const { invocationId } = order.process;
     try {
-      this.record.append({ type: 'freezing', id, unit, endsAt, bootId }, this.deps.now());
+      // Read back running with no call of it pending: a thaw left from a record that could not be
+      // read is done, and must not reach the unit once this freeze holds it.
+      if (this.unaccounted.has(unit)) {
+        this.record.append({ type: 'accounted', unit }, this.deps.now());
+        this.unaccounted.delete(unit);
+      }
+      this.record.append(
+        { type: 'freezing', id, unit, endsAt, bootId, invocationId },
+        this.deps.now(),
+      );
     } catch (error) {
       return refused('record', this.recordFailed(error));
     }
-    const freeze: Held = { id, unit, endsAt, bootId, frozen: false, ending: null, timer: null };
+    const freeze: Held = {
+      id,
+      unit,
+      endsAt,
+      bootId,
+      invocationId,
+      frozen: false,
+      ending: null,
+      timer: null,
+    };
     this.held.set(id, freeze);
     const call = await control.freeze(unit);
     const after = call.ok && !control.pending(unit) ? await this.check(identity, 'frozen') : null;
-    if (after !== null && after.reasons.length === 0) {
+    // A freeze read back once its time ended is not reported as one that holds.
+    const ended = this.deps.now() >= endsAt;
+    if (after !== null && after.reasons.length === 0 && !ended) {
       freeze.frozen = true;
       try {
         this.record.append({ type: 'frozen', id }, this.deps.now());
@@ -307,11 +440,13 @@ export class Executor {
       return { state: 'frozen', tasks: after.tasks };
     }
     const why =
-      after !== null
-        ? `${unit} was not read back as a freeze needs it: ${after.reasons.join('; ')}`
-        : call.ok
+      after === null
+        ? call.ok
           ? `the freeze of ${unit} did not end in time`
-          : call.error;
+          : call.error
+        : after.reasons.length > 0
+          ? `${unit} was not read back as a freeze needs it: ${after.reasons.join('; ')}`
+          : `the freeze of ${unit} ended before it was read back frozen`;
     const thawed = await this.thawHeld(freeze, `its freeze failed: ${why}`);
     return thawed.done
       ? { state: 'failed', error: why }
@@ -322,18 +457,29 @@ export class Executor {
   }
 
   // The reasons the unit and the process are not as a freeze needs them in the freezer state
-  // `freezer`, none when they are, and the unit's tasks.
+  // `freezer`, none when they are, and the unit's tasks. The process is read by the executor: what
+  // the order says of its uid and its control group is checked against it.
   private async check(
     identity: ProcessIdentity,
     freezer: 'running' | 'frozen',
   ): Promise<{ reasons: string[]; tasks: number | null }> {
     const read = await this.deps.control.show(identity.unit);
-    const process = await this.deps.readProcess(identity);
-    const eligibility = eligibilityOf(identity, read, process, freezer);
-    return {
-      reasons: eligibility.status === 'eligible' ? [] : eligibility.reasons,
-      tasks: eligibility.properties?.tasks ?? null,
-    };
+    const live = await this.deps.readProcess(identity);
+    const fate: Result<ProcessFate> = live.ok ? { ok: true, value: live.value.fate } : live;
+    const eligibility = eligibilityOf(identity, read, fate, freezer);
+    const reasons = eligibility.status === 'eligible' ? [] : [...eligibility.reasons];
+    if (read.ok && live.ok && live.value.fate !== 'ended') {
+      reasons.push(...processProblems(identity, live.value, read.value));
+    }
+    return { reasons, tasks: eligibility.properties?.tasks ?? null };
+  }
+
+  // Whether the unit of `freeze` runs another invocation than the one it froze.
+  private async ranAgain(freeze: Held): Promise<boolean> {
+    const read = await this.deps.control.show(freeze.unit);
+    return (
+      read.ok && read.value.invocationId !== '' && read.value.invocationId !== freeze.invocationId
+    );
   }
 
   private schedule(freeze: Held): void {
@@ -341,7 +487,7 @@ export class Executor {
     freeze.timer = setTimeout(
       () => {
         freeze.timer = null;
-        this.enqueue(() => this.thawHeld(freeze, 'it ended'));
+        this.enqueue('owed', () => this.thawHeld(freeze, 'it ended'));
       },
       Math.max(0, freeze.endsAt - this.deps.now()),
     );
@@ -377,7 +523,9 @@ export class Executor {
         this.recordFailed(error);
       }
     }
-    const thawed = await this.thawUnit(freeze.unit);
+    // A freeze not read back frozen may have fallen on a run of the unit started after the one
+    // recorded: its thaw goes to whichever run the unit has.
+    const thawed = await this.thawUnit(freeze.unit, freeze.frozen ? freeze.invocationId : null);
     if (!thawed.done) {
       this.deps.log(`${freeze.unit} of ${freeze.id} is not read back thawed: ${thawed.why}`);
       this.retryLater();
@@ -401,44 +549,66 @@ export class Executor {
     );
   }
 
-  // Thaws `unit` and reads it back: done once it is thawed, or runs nothing, by a thaw sent after
-  // every earlier call of the unit was seen to end.
-  private async thawUnit(unit: string): Promise<Thawed> {
+  // Thaws `unit` and reads it back: done once it is thawed, runs nothing, or runs another
+  // invocation than `invocationId`, the one frozen, with no call of the unit systemd may still
+  // carry out. A run that is not the one frozen is not thawed: its freezer state is not the
+  // executor's, but for a call of the executor's that systemd may still carry out on it.
+  private async thawUnit(unit: string, invocationId: string | null): Promise<Thawed> {
     const { control } = this.deps;
+    const ranAgain = (invocation: string): boolean =>
+      invocationId !== null && invocation !== '' && invocation !== invocationId;
+    const before = await control.show(unit);
+    if (before.ok) {
+      // systemd shows a freeze it took in the freezer state: a FreezeUnit that got no answer and
+      // shows cannot be carried out after a thaw.
+      const { freezerState } = before.value;
+      if (freezerState === 'freezing' || freezerState === 'frozen') control.processed(unit);
+      if (ranAgain(before.value.invocationId) && !control.pending(unit)) {
+        return { done: true, note: `${unit} runs another invocation, which was not thawed` };
+      }
+    }
+    const call = await control.thaw(unit);
+    const read = await control.show(unit);
+    if (!read.ok) return { done: false, why: `${unit} could not be read back: ${read.error}` };
+    const { freezerState, activeState, invocationId: invocation } = read.value;
+    const thawed =
+      freezerState === 'running' ||
+      activeState === 'inactive' ||
+      activeState === 'failed' ||
+      ranAgain(invocation);
+    if (!thawed)
+      return { done: false, why: call.ok ? `${unit} is read back ${freezerState}` : call.error };
     if (control.pending(unit)) {
       return {
         done: false,
-        why: `a call of ${unit} that did not end in time may still reach systemd`,
+        why: `a call of ${unit} that got no answer may still be carried out by systemd`,
       };
     }
-    const call = await control.thaw(unit);
-    if (control.pending(unit))
-      return { done: false, why: `the thaw of ${unit} did not end in time` };
-    const read = await control.show(unit);
-    if (!read.ok) return { done: false, why: `${unit} could not be read back: ${read.error}` };
-    const { freezerState, activeState } = read.value;
     if (freezerState === 'running') return { done: true, note: null };
+    if (ranAgain(invocation)) {
+      return { done: true, note: `${unit} runs another invocation, which was not thawed` };
+    }
     // A frozen unit whose processes ended keeps its freezer state until root resets it, and refuses
     // a thaw: no process of it is held.
-    if (activeState === 'inactive' || activeState === 'failed') {
-      return {
-        done: true,
-        note: `${unit} runs no process, and keeps the freezer state ${freezerState} until root runs systemctl reset-failed ${unit}`,
-      };
-    }
     return {
-      done: false,
-      why: call.ok ? `${unit} is read back ${freezerState}` : call.error,
+      done: true,
+      note: `${unit} runs no process, and keeps the freezer state ${freezerState} until root runs systemctl reset-failed ${unit}`,
     };
   }
 
   // Thaws the units left from a record that could not be read, and returns why each that is not
-  // read back thawed is not.
+  // read back thawed is not. Each read back thawed is written to the record as accounted for.
   private async thawUnaccounted(): Promise<string[]> {
     const left: string[] = [];
     for (const unit of [...this.unaccounted]) {
-      const thawed = await this.thawUnit(unit);
+      const thawed = await this.thawUnit(unit, null);
       if (thawed.done) {
+        try {
+          this.record.append({ type: 'accounted', unit }, this.deps.now());
+        } catch (error) {
+          // The record keeps the unit unaccounted: the next executor thaws it again.
+          this.recordFailed(error);
+        }
         this.unaccounted.delete(unit);
         if (thawed.note !== null) this.deps.log(thawed.note);
       } else {
@@ -454,7 +624,7 @@ export class Executor {
     if (this.retry !== null || this.closed) return;
     this.retry = setTimeout(() => {
       this.retry = null;
-      this.enqueue(async () => {
+      this.enqueue('owed', async () => {
         for (const freeze of [...this.held.values()]) {
           if (freeze.ending !== null) await this.thawHeld(freeze, freeze.ending);
         }

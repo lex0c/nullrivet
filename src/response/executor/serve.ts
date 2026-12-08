@@ -5,9 +5,9 @@ import { groupDirectoryProblem } from '../../unix-socket.ts';
 import { EXIT, logLine, parseLine, stateDirectoryProblem } from '../broker.ts';
 import type { PolicyUsers } from '../policy.ts';
 import { type RequestLimits, RequestSocket } from '../request-socket.ts';
-import { type ProcessReader, processReader } from '../unit-state.ts';
 import { Executor } from './executor.ts';
 import { EXECUTOR_POLICY_PATH, loadExecutorPolicy } from './policy.ts';
+import { type LiveProcessReader, liveProcessReader } from './process.ts';
 import { answerLine, readExecutorRequest } from './protocol.ts';
 import { FreezeRecord, type OpenedRecord } from './record.ts';
 import { findSystemd, SystemdControl, type UnitControl } from './systemd.ts';
@@ -37,7 +37,7 @@ export interface ExecutorServeOptions {
   limits?: Partial<RequestLimits>;
   // systemd, the processes and the boot: the host's, but for the tests.
   control?: UnitControl;
-  readProcess?: ProcessReader;
+  readProcess?: LiveProcessReader;
   bootId?: string;
   retryMs?: number;
   log?: (line: string) => void;
@@ -117,7 +117,7 @@ export const serveExecutor = async (options: ExecutorServeOptions): Promise<numb
     policy: policy.value,
     opened,
     control,
-    readProcess: options.readProcess ?? processReader(),
+    readProcess: options.readProcess ?? liveProcessReader(),
     bootId,
     now: Date.now,
     log,
