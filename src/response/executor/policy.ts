@@ -7,14 +7,15 @@ import { MAX_UNIT_NAME, type Result } from '../evidence.ts';
 import { type PolicyUser, type PolicyUsers, readPolicyFile, systemUsers } from '../policy.ts';
 
 // The executor's policy: the one user whose requests it takes, the broker's, the units it may
-// freeze, by their exact names, and the longest freeze. Root writes it, apart from the broker's
-// policy, and the executor reads it when it starts: whatever the broker asks, no unit outside this
-// list is frozen, and none for longer. systemd checks the same units again, by the polkit rule
-// root writes for the executor's user.
+// freeze, by their exact names, how many of them may be frozen at once, and the longest freeze.
+// Root writes it, apart from the broker's policy, and the executor reads it when it starts:
+// whatever the broker asks, no unit outside this list is frozen, and none for longer. systemd
+// checks the same units again, by the polkit rule root writes for the executor's user.
 
 export interface ExecutorPolicy {
   broker: PolicyUser;
   units: readonly string[];
+  maxActive: number;
   maxSeconds: number;
 }
 
@@ -60,7 +61,7 @@ export const parseExecutorPolicy = (
     return { ok: false, error: `the field "${repeated}" appears twice in one object` };
   }
   try {
-    const root = object(value, 'the policy', ['v', 'broker', 'units', 'maxSeconds']);
+    const root = object(value, 'the policy', ['v', 'broker', 'units', 'maxActive', 'maxSeconds']);
     if (root.v !== 1) fail('v', 'must be 1');
     const user = matching(root.broker, 'broker', USER_NAME, 'a user name');
     let uid: number | null;
@@ -93,13 +94,17 @@ export const parseExecutorPolicy = (
     });
     const twice = units.find((unit, index) => units.indexOf(unit) !== index);
     if (twice !== undefined) fail('units', `repeats ${twice}`);
+    const maxActive = integer(root.maxActive, 'maxActive', 1, units.length);
     const maxSeconds = integer(
       root.maxSeconds,
       'maxSeconds',
       MIN_RESPONSE_SECONDS,
       MAX_RESPONSE_SECONDS,
     );
-    return { ok: true, value: { broker: { user, uid: uid as number }, units, maxSeconds } };
+    return {
+      ok: true,
+      value: { broker: { user, uid: uid as number }, units, maxActive, maxSeconds },
+    };
   } catch (error) {
     if (error instanceof Invalid) return { ok: false, error: error.message };
     throw error;

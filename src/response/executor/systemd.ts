@@ -15,14 +15,12 @@ export interface UnitControl {
   freeze(unit: string): Promise<CallOutcome>;
   thaw(unit: string): Promise<CallOutcome>;
   // Whether a call of `unit` it made may still be carried out by systemd, after a later call, and
-  // undo it: a busctl not seen to end, or a FreezeUnit that got no answer, until systemd was seen
-  // carrying it out or a ThawUnit sent after it was answered `lateMs` ago.
+  // undo it: a busctl not seen to end, or a FreezeUnit or ThawUnit that got no answer, until
+  // systemd answered a call or a read of the unit sent after it `lateMs` ago. The freezer state
+  // does not end it: it does not tell which call made it.
   pending(unit: string): boolean;
-  // Takes the FreezeUnit of `unit` that got no answer as carried out: the unit's freezer state was
-  // read freezing or frozen after it.
-  processed(unit: string): void;
-  // Takes `unit` as having a FreezeUnit that got no answer: one an earlier executor may have sent,
-  // whose answer was not written, and that systemd may still carry out.
+  // Takes `unit` as having a call that got no answer: one an earlier executor may have sent, whose
+  // answer was not written, and that systemd may still carry out.
   assumeUnanswered(unit: string): void;
   // Whether a call of any unit is pending.
   busy(): boolean;
@@ -35,11 +33,13 @@ export interface CallLimits {
   // How long past that a busctl that did not end is killed, and how long after it is waited for.
   killMs: number;
   graceMs: number;
-  // How long after a ThawUnit is answered a FreezeUnit sent before it that got no answer may still
-  // be carried out. systemd takes the calls of the bus in the order they came, asks polkit whether
-  // the caller may make each, and carries a call out once polkit answers, waiting 25 seconds at
-  // most, while it takes the next ones: a FreezeUnit may be carried out after a ThawUnit sent after
-  // it, but not later than 25 seconds after systemd took the ThawUnit.
+  // How long after systemd answers a call or a read a call sent before it that got no answer may
+  // still be carried out. systemd takes the messages of the bus in the order they came, asks polkit
+  // whether the caller may make each call, and carries the call out once polkit answers, whether
+  // its caller is still connected or not, while it takes the next messages. It waits for polkit as
+  // long as its bus waits for any answer, 25 seconds unless SYSTEMD_BUS_TIMEOUT is set in its
+  // environment: a call may be carried out after a later one, but not later than 25 seconds after
+  // systemd took the later one.
   lateMs: number;
 }
 
@@ -75,9 +75,10 @@ export const findSystemd = (): Result<{ busctl: string; systemctl: string }> => 
 export class SystemdControl implements UnitControl {
   // The calls of each unit that have not been seen to end.
   private readonly alive = new Map<string, number>();
-  // The units with a FreezeUnit that got no answer: null until a ThawUnit of the unit is answered,
-  // then the time past which that FreezeUnit can no longer be carried out.
-  private readonly unanswered = new Map<string, number | null>();
+  // The calls of each unit that got no answer: when each was sent, and null until systemd answered
+  // a call or a read of the unit sent after it, then the time past which it can no longer be
+  // carried out.
+  private readonly unanswered = new Map<string, { sentAt: number; until: number | null }[]>();
   private readonly read: (unit: string) => Promise<Result<UnitProperties>>;
   private readonly limits: CallLimits;
 
@@ -93,8 +94,12 @@ export class SystemdControl implements UnitControl {
     this.limits = { ...CALL_LIMITS, ...limits };
   }
 
-  show(unit: string): Promise<Result<UnitProperties>> {
-    return this.read(unit);
+  // systemctl reads the unit through the bus, but for root, which the executor never is.
+  async show(unit: string): Promise<Result<UnitProperties>> {
+    const sentAt = this.clock();
+    const read = await this.read(unit);
+    if (read.ok) this.answered(unit, sentAt);
+    return read;
   }
 
   freeze(unit: string): Promise<CallOutcome> {
@@ -107,25 +112,33 @@ export class SystemdControl implements UnitControl {
 
   pending(unit: string): boolean {
     if ((this.alive.get(unit) ?? 0) > 0) return true;
-    const until = this.unanswered.get(unit);
-    if (until === undefined) return false;
-    if (until !== null && this.clock() >= until) {
-      this.unanswered.delete(unit);
-      return false;
-    }
-    return true;
-  }
-
-  processed(unit: string): void {
-    this.unanswered.delete(unit);
+    const now = this.clock();
+    const left = (this.unanswered.get(unit) ?? []).filter(
+      (call) => call.until === null || now < call.until,
+    );
+    if (left.length === 0) this.unanswered.delete(unit);
+    else this.unanswered.set(unit, left);
+    return left.length > 0;
   }
 
   assumeUnanswered(unit: string): void {
-    if (!this.unanswered.has(unit)) this.unanswered.set(unit, null);
+    this.unanswered.set(unit, [
+      ...(this.unanswered.get(unit) ?? []),
+      { sentAt: Number.NEGATIVE_INFINITY, until: null },
+    ]);
   }
 
   busy(): boolean {
     return this.alive.size > 0 || [...this.unanswered.keys()].some((unit) => this.pending(unit));
+  }
+
+  // systemd answered a message of `unit` sent at `sentAt`: it took every message sent before.
+  private answered(unit: string, sentAt: number): void {
+    for (const call of this.unanswered.get(unit) ?? []) {
+      if (call.until === null && call.sentAt < sentAt) {
+        call.until = this.clock() + this.limits.lateMs;
+      }
+    }
   }
 
   private track(unit: string, change: 1 | -1): void {
@@ -162,18 +175,23 @@ export class SystemdControl implements UnitControl {
         resolve({ ok: false, error: `busctl could not run: ${(error as Error).message}` });
         return;
       }
+      const sentAt = this.clock();
       this.track(unit, 1);
       let ended = false;
       let settled = false;
       let stderr = '';
       let grace: ReturnType<typeof setTimeout> | undefined;
-      // `answered`: systemd answered the call, or it was never sent.
-      const settle = (outcome: CallOutcome, answered: boolean): void => {
+      // `answered`: systemd carried the call out; `failed`: an error came back, from systemd or the
+      // bus, or the call was never sent; `unanswered`: systemd may not have taken it yet.
+      const settle = (outcome: CallOutcome, reach: 'answered' | 'failed' | 'unanswered'): void => {
         if (settled) return;
         settled = true;
-        if (method === 'FreezeUnit' && !answered) this.unanswered.set(unit, null);
-        if (method === 'ThawUnit' && answered && this.unanswered.get(unit) === null) {
-          this.unanswered.set(unit, this.clock() + this.limits.lateMs);
+        if (reach === 'answered') this.answered(unit, sentAt);
+        if (reach === 'unanswered') {
+          this.unanswered.set(unit, [
+            ...(this.unanswered.get(unit) ?? []),
+            { sentAt, until: null },
+          ]);
         }
         resolve(outcome);
       };
@@ -200,33 +218,33 @@ export class SystemdControl implements UnitControl {
                 ok: false,
                 error: `${method} got no answer in ${(answerMs + killMs) / 1000} seconds, and busctl was not seen to end once killed`,
               },
-              false,
+              'unanswered',
             ),
           graceMs,
         );
       }, answerMs + killMs);
       child.once('error', (error) => {
         end();
-        settle({ ok: false, error: `busctl could not run: ${error.message}` }, true);
+        settle({ ok: false, error: `busctl could not run: ${error.message}` }, 'failed');
       });
       child.once('close', (code, signal) => {
         end();
         if (code === 0) {
-          settle({ ok: true }, true);
+          settle({ ok: true }, 'answered');
         } else if (signal !== null) {
           settle(
             {
               ok: false,
               error: `${method} got no answer in ${(answerMs + killMs) / 1000} seconds, and busctl was killed`,
             },
-            false,
+            'unanswered',
           );
         } else {
           const shown = firstLine(stderr);
           // busctl's own timeout, which LC_ALL=C words so: the call may not have been taken yet.
           settle(
             { ok: false, error: `${method} failed: ${shown || `busctl exited with ${code}`}` },
-            !shown.includes('Connection timed out'),
+            shown.includes('Connection timed out') ? 'unanswered' : 'failed',
           );
         }
       });

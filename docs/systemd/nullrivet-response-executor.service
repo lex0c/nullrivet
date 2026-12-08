@@ -19,7 +19,27 @@
 # The policy and the polkit rule list the same units: the policy is read when the executor starts,
 # `systemctl restart nullrivet-response-executor` after a change, and polkit reads its rules when
 # they change. Remove a unit from them only once it is not frozen: the executor thaws through
-# polkit too.
+# polkit too. The policy holds:
+#
+#   {"v": 1, "broker": "nullrivet-response", "units": ["web.service"], "maxActive": 1, "maxSeconds": 3600}
+#
+# What the executor requires of the host, tested with systemd 262, dbus-broker 37 and polkit 127 on
+# Linux 7.2, and its process reader on Linux 6.12 too:
+#
+# - systemd takes the messages of the system bus in the order they came. It asks polkit whether the
+#   caller may make each FreezeUnit and ThawUnit, takes the next messages meanwhile, and carries the
+#   call out once polkit answers, whether its caller is still connected or not: a call that got no
+#   answer may be carried out after a later one, and undo it.
+# - systemd waits for polkit as long as its bus waits for any answer: 25 seconds, unless
+#   SYSTEMD_BUS_TIMEOUT is set in its own environment. It must not be set above 25 seconds. The
+#   executor holds a call that got no answer as one systemd may still carry out until 30 seconds
+#   after systemd answered a later call or read of the unit: until then, it does not take a thaw of
+#   the unit as done, and freezes it for no other request.
+# - The executor is alone in freezing and thawing the units it lists. A unit has one freezer state,
+#   whoever set it: the executor takes a freeze or a thaw by an administrator, or by another
+#   program, as one of its own.
+# - The units are in the cgroup v2 hierarchy, under /sys/fs/cgroup, which the executor reads: a
+#   unit that ended is thawed once its control group holds no process.
 
 [Unit]
 Description=nullrivet response executor

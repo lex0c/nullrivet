@@ -17,6 +17,7 @@ const ID4 = 'd1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const POLICY: ExecutorPolicy = {
   broker: { user: 'nullrivet-response', uid: 990 },
   units: ['web.service', 'batch-worker.service', 'report.service'],
+  maxActive: 3,
   maxSeconds: 3600,
 };
 
@@ -55,6 +56,8 @@ const setUp = async (
     uids: [1001, 1001, 1001, 1001],
     cgroup: null,
   };
+  // Whether the control group of a unit that ended still holds a process.
+  const cgroup = { populated: false };
   const opened = FreezeRecord.open(dir);
   const executor = new Executor({
     policy: options.policy ?? POLICY,
@@ -71,6 +74,7 @@ const setUp = async (
               cgroup: process.cgroup ?? `/system.slice/${identity.unit}`,
             },
     }),
+    readPopulated: async () => ({ ok: true, value: cgroup.populated }),
     bootId: BOOT,
     now: options.now ?? Date.now,
     log: (line) => log.push(line),
@@ -82,7 +86,7 @@ const setUp = async (
     await executor.close();
     opened.record.close();
   };
-  return { executor, systemd, log, process, opened, close };
+  return { executor, systemd, log, process, cgroup, opened, close };
 };
 
 const order = (overrides: Partial<FreezeOrder> = {}): FreezeOrder => ({
@@ -392,6 +396,25 @@ describe('a thaw', () => {
     expect(log.at(-1)).toBe(
       `thawed web.service of ${ID}: the broker reverted it; web.service runs no process, and keeps the freezer state frozen until root runs systemctl reset-failed web.service`,
     );
+    await close();
+  });
+
+  test('of a unit that ended with processes left in its control group is not done until none is', async () => {
+    const { executor, systemd, cgroup, close } = await setUp();
+    await executor.freeze(order());
+    const web = systemd.units.get('web.service') as UnitProperties;
+    web.activeState = 'failed';
+    web.subState = 'failed';
+    systemd.thawCall = async () => ({ ok: false, error: 'ThawUnit failed: Unit is not active' });
+    cgroup.populated = true;
+    expect(await executor.thaw([ID])).toEqual({
+      state: 'failed',
+      error: `web.service of ${ID}: web.service is failed and frozen, and its control group still holds processes`,
+    });
+    await Bun.sleep(80);
+    expect((await executor.read()).freezes).toMatchObject([{ id: ID, state: 'thawing' }]);
+    cgroup.populated = false;
+    await until(async () => (await executor.read()).freezes.length === 0);
     await close();
   });
 
@@ -725,47 +748,79 @@ describe('a freeze that got no answer', () => {
     };
   };
 
-  test('and shows in the freezer state is thawed for good at once', async () => {
+  test.each(['freezing', 'running'])(
+    'whose unit reads %s is held thawing until systemd can no longer carry it out',
+    async (freezer) => {
+      const { executor, systemd, close } = await setUp();
+      unanswered(systemd, freezer);
+      const answer = await executor.freeze(order());
+      expect(answer).toMatchObject({ state: 'unknown' });
+      expect(answer.state === 'unknown' && answer.error).toContain(
+        'a call of web.service that got no answer may still be carried out by systemd',
+      );
+      expect(systemd.units.get('web.service')?.freezerState).toBe('running');
+      // The freezer state does not tell which call made it: the freeze may still come.
+      (systemd.units.get('web.service') as UnitProperties).freezerState = 'frozen';
+      await Bun.sleep(120);
+      expect((await executor.read()).freezes).toMatchObject([
+        { id: ID, state: 'thawing', freezer: 'running' },
+      ]);
+      // The time systemd gives polkit passed after a later call was answered.
+      systemd.late.delete('web.service');
+      await until(async () => (await executor.read()).freezes.length === 0);
+      expect(systemd.units.get('web.service')?.freezerState).toBe('running');
+      expect(recordLines().map((line) => line.type)).toEqual(['freezing', 'thawing', 'thawed']);
+      await close();
+    },
+  );
+});
+
+describe('a thaw that got no answer', () => {
+  const unanswered = (systemd: FakeSystemd) => {
+    const thawCall = systemd.thawCall;
+    systemd.thawCall = async (unit) => {
+      systemd.late.add(unit);
+      return { ok: false, error: 'ThawUnit failed: Call failed: Connection timed out' };
+    };
+    return () => {
+      systemd.thawCall = thawCall;
+    };
+  };
+
+  test('keeps its freeze, and the unit from another, until systemd can no longer carry it out', async () => {
     const { executor, systemd, close } = await setUp();
-    unanswered(systemd, 'freezing');
-    expect(await executor.freeze(order())).toEqual({
-      state: 'failed',
-      error: 'FreezeUnit failed: Call failed: Connection timed out',
+    await executor.freeze(order());
+    const answered = unanswered(systemd);
+    expect(await executor.thaw([ID])).toMatchObject({ state: 'failed' });
+    // A later try thaws the unit, but the first ThawUnit may still be carried out, and undo a
+    // freeze carried out after it.
+    answered();
+    await until(async () => systemd.units.get('web.service')?.freezerState === 'running');
+    await Bun.sleep(80);
+    expect((await executor.read()).freezes).toMatchObject([{ id: ID, state: 'thawing' }]);
+    expect(await executor.freeze(order({ id: ID2 }))).toMatchObject({
+      state: 'refused',
+      refusal: 'active',
     });
-    expect(systemd.busy()).toBe(false);
-    expect(systemd.units.get('web.service')?.freezerState).toBe('running');
-    await close();
-  });
-
-  test('and does not show is thawed again, and for good once systemd carries it out', async () => {
-    const { executor, systemd, close } = await setUp();
-    unanswered(systemd, 'running');
-    const answer = await executor.freeze(order());
-    expect(answer).toMatchObject({ state: 'unknown' });
-    expect(answer.state === 'unknown' && answer.error).toContain(
-      'a call of web.service that got no answer may still be carried out by systemd',
-    );
-    // systemd carries the freeze out after the thaw, as it may once polkit answers: a later try
-    // reads it frozen, takes the call as carried out, and thaws it for good.
-    (systemd.units.get('web.service') as UnitProperties).freezerState = 'frozen';
-    await until(async () => (await executor.read()).freezes.length === 0);
-    expect(systemd.units.get('web.service')?.freezerState).toBe('running');
-    expect(systemd.busy()).toBe(false);
-    await close();
-  });
-
-  test('and does not show is held thawing until systemd can no longer carry it out', async () => {
-    const { executor, systemd, close } = await setUp();
-    unanswered(systemd, 'running');
-    expect(await executor.freeze(order())).toMatchObject({ state: 'unknown' });
-    await Bun.sleep(120);
-    expect((await executor.read()).freezes).toMatchObject([
-      { id: ID, state: 'thawing', freezer: 'running' },
-    ]);
-    // The time systemd gives polkit passed after the thaw was answered.
     systemd.late.delete('web.service');
     await until(async () => (await executor.read()).freezes.length === 0);
-    expect(recordLines().map((line) => line.type)).toEqual(['freezing', 'thawing', 'thawed']);
+    expect(await executor.freeze(order({ id: ID2 }))).toMatchObject({ state: 'frozen' });
+    await close();
+  });
+
+  test('of a unit left from a record that could not be read keeps it from being frozen', async () => {
+    const { executor, systemd, close } = await setUp({
+      record: 'not an entry\n',
+      prepare: (systemd) => {
+        unanswered(systemd);
+      },
+    });
+    expect(systemd.busy()).toBe(true);
+    expect(await executor.freeze(order())).toEqual({
+      state: 'refused',
+      refusal: 'busy',
+      reasons: ['a call of web.service that got no answer may still be carried out by systemd'],
+    });
     await close();
   });
 });
@@ -939,6 +994,8 @@ describe('crashes', () => {
     await first.close();
     for (let index = 0; index < 2; index += 1) {
       const again = await setUp({ prepare: frozenAndStuck });
+      // Its thaw was begun: the last executor may have left a ThawUnit with no answer.
+      expect(again.systemd.assumed).toEqual(['web.service']);
       expect(again.systemd.calls).toEqual(['thaw web.service']);
       expect((await again.executor.read()).freezes).toMatchObject([{ id: ID, state: 'thawing' }]);
       await again.close();
@@ -952,5 +1009,109 @@ describe('crashes', () => {
     expect((await last.executor.read()).freezes).toEqual([]);
     expect(last.log).toContain(`thawed web.service of ${ID}: the broker reverted it`);
     await last.close();
+  });
+});
+
+describe('the policy', () => {
+  test('bounds how many units are frozen at once, a unit left from an unreadable record counted', async () => {
+    const { executor, close } = await setUp({
+      policy: { ...POLICY, maxActive: 1 },
+      record: 'not an entry\n',
+      prepare: (systemd) => {
+        (systemd.units.get('report.service') as UnitProperties).freezerState = 'frozen';
+        const thaw = systemd.thawCall;
+        systemd.thawCall = async (unit) =>
+          unit === 'report.service'
+            ? { ok: false, error: 'ThawUnit failed: Access denied' }
+            : thaw(unit);
+      },
+    });
+    const reasons = ['as many units are held frozen as the policy allows at once, 1'];
+    expect(await executor.freeze(order())).toEqual({ state: 'refused', refusal: 'limit', reasons });
+    await close();
+    const again = await setUp({ policy: { ...POLICY, maxActive: 1 } });
+    expect(await again.executor.freeze(order())).toMatchObject({ state: 'frozen' });
+    expect(await again.executor.freeze(order({ id: ID2, unit: 'report.service' }))).toEqual({
+      state: 'refused',
+      refusal: 'limit',
+      reasons,
+    });
+    await again.close();
+  });
+});
+
+describe('a freeze whose record took its time', () => {
+  test('is not begun, and its record ends it', async () => {
+    let clock = Date.now();
+    const { executor, systemd, close } = await setUp({ now: () => clock });
+    const append = FreezeRecord.prototype.append;
+    FreezeRecord.prototype.append = function (entry, at) {
+      append.call(this, entry, at);
+      if (entry.type === 'freezing') clock += 2000;
+    };
+    try {
+      expect(await executor.freeze(order({ endsAt: clock + 1000 }))).toEqual({
+        state: 'refused',
+        refusal: 'ended',
+        reasons: ['the freeze ended while its record was written'],
+      });
+    } finally {
+      FreezeRecord.prototype.append = append;
+    }
+    expect(systemd.calls).toEqual([]);
+    expect(recordLines().map((line) => [line.type, line.why])).toEqual([
+      ['freezing', undefined],
+      ['thawed', 'it ended before it was carried out'],
+    ]);
+    expect((await executor.read()).freezes).toEqual([]);
+    await close();
+  });
+});
+
+describe('an operation over many units', () => {
+  test('lets a thaw owed run between two of them', async () => {
+    const { executor, systemd, close } = await setUp();
+    await executor.freeze(order({ endsAt: Date.now() + 300 }));
+    await executor.freeze(order({ id: ID2, unit: 'batch-worker.service' }));
+    await executor.freeze(order({ id: ID3, unit: 'report.service' }));
+    const seen: string[] = [];
+    const show = systemd.show.bind(systemd);
+    // The read's first unit takes until web.service's freeze ended.
+    systemd.show = async (unit) => {
+      seen.push(`show ${unit}`);
+      if (seen.length === 1) await Bun.sleep(500);
+      return show(unit);
+    };
+    const thawCall = systemd.thawCall;
+    systemd.thawCall = async (unit) => {
+      seen.push(`thaw ${unit}`);
+      return thawCall(unit);
+    };
+    const reading = await executor.read();
+    // The read began before web.service's freeze ended, which was thawed before the read went on.
+    expect(seen[0]).toBe('show web.service');
+    expect(seen.indexOf('thaw web.service')).toBeLessThan(
+      seen.indexOf('show batch-worker.service'),
+    );
+    expect(reading.freezes.map((freeze) => freeze.id)).toEqual([ID2, ID3]);
+    await close();
+  });
+
+  test('lets a thaw owed run between two units of a revert', async () => {
+    const { executor, systemd, close } = await setUp();
+    await executor.freeze(order({ endsAt: Date.now() + 300 }));
+    await executor.freeze(order({ id: ID2, unit: 'batch-worker.service' }));
+    await executor.freeze(order({ id: ID3, unit: 'report.service' }));
+    const thawed: string[] = [];
+    const thawCall = systemd.thawCall;
+    // The revert's first unit takes until web.service's freeze ended.
+    systemd.thawCall = async (unit) => {
+      thawed.push(unit);
+      if (thawed.length === 1) await Bun.sleep(500);
+      return thawCall(unit);
+    };
+    expect(await executor.thaw([ID2, ID3])).toEqual({ state: 'thawed' });
+    expect(thawed).toEqual(['batch-worker.service', 'web.service', 'report.service']);
+    await close();
   });
 });

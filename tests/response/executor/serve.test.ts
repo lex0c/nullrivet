@@ -35,7 +35,7 @@ const layout = (broker = ME): ExecutorPaths => {
   const policy = join(base, 'policy.json');
   writeFileSync(
     policy,
-    JSON.stringify({ v: 1, broker, units: ['web.service'], maxSeconds: 3600 }),
+    JSON.stringify({ v: 1, broker, units: ['web.service'], maxActive: 1, maxSeconds: 3600 }),
     { mode: 0o600 },
   );
   return { policy, state: join(base, 'state'), socket: join(base, 'executor', 'executor.sock') };
@@ -124,7 +124,7 @@ describe('serveExecutor', () => {
     expect(await ask(paths.socket, '{"v":1,"type":"clear"}')).toBe('{"v":1,"state":"thawed"}\n');
     expect(systemd.units.get('web.service')?.freezerState).toBe('running');
     expect(log).toContain(
-      `serving ${paths.socket} to ${ME}, freezing web.service for at most 3600 seconds`,
+      `serving ${paths.socket} to ${ME}, freezing web.service, 1 at most at once, for at most 3600 seconds`,
     );
     stop();
     expect(await exited).toBe(EXIT.stopped);

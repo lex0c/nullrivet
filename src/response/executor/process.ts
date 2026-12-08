@@ -172,3 +172,24 @@ export const processProblems = (
   }
   return reasons;
 };
+
+// A reader of whether a control group, as systemd names it, holds a process, by the cgroup.events
+// the kernel keeps under `cgroups`. A group that was removed holds none.
+export const populatedReader =
+  (cgroups = '/sys/fs/cgroup') =>
+  async (group: string): Promise<Result<boolean>> => {
+    if (group === '') return { ok: true, value: false };
+    if (!group.startsWith('/') || group.split('/').some((part) => part === '.' || part === '..')) {
+      return { ok: false, error: `the control group ${group} is not a path below ${cgroups}` };
+    }
+    const path = `${cgroups}${group}/cgroup.events`;
+    try {
+      const events = await readOrNull(path);
+      if (events === null) return { ok: true, value: false };
+      const populated = /^populated ([01])$/m.exec(events);
+      if (populated === null) return { ok: false, error: `${path} holds no populated line` };
+      return { ok: true, value: populated[1] === '1' };
+    } catch (error) {
+      return { ok: false, error: `the control group could not be read: ${errorText(error)}` };
+    }
+  };

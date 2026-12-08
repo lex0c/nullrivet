@@ -3,11 +3,12 @@ import { errorMessage } from '../../errors.ts';
 import { peerCredentialsProblem } from '../../peer-credentials.ts';
 import { groupDirectoryProblem } from '../../unix-socket.ts';
 import { EXIT, logLine, parseLine, stateDirectoryProblem } from '../broker.ts';
+import type { Result } from '../evidence.ts';
 import type { PolicyUsers } from '../policy.ts';
 import { type RequestLimits, RequestSocket } from '../request-socket.ts';
 import { Executor } from './executor.ts';
 import { EXECUTOR_POLICY_PATH, loadExecutorPolicy } from './policy.ts';
-import { type LiveProcessReader, liveProcessReader } from './process.ts';
+import { type LiveProcessReader, liveProcessReader, populatedReader } from './process.ts';
 import { answerLine, readExecutorRequest } from './protocol.ts';
 import { FreezeRecord, type OpenedRecord } from './record.ts';
 import { findSystemd, SystemdControl, type UnitControl } from './systemd.ts';
@@ -38,6 +39,7 @@ export interface ExecutorServeOptions {
   // systemd, the processes and the boot: the host's, but for the tests.
   control?: UnitControl;
   readProcess?: LiveProcessReader;
+  readPopulated?: (controlGroup: string) => Promise<Result<boolean>>;
   bootId?: string;
   retryMs?: number;
   log?: (line: string) => void;
@@ -72,6 +74,12 @@ export const serveExecutor = async (options: ExecutorServeOptions): Promise<numb
   const log = (line: string): void => sink(logLine(line));
   if (process.platform !== 'linux') {
     log('error: the executor runs on Linux only');
+    return EXIT.configuration;
+  }
+  // Its D-Bus policy and polkit rule are what confine it, and the order of its calls and reads
+  // that it relies on is the bus's: as root, systemctl reads through systemd's own socket.
+  if (options.control === undefined && process.getuid?.() === 0) {
+    log('error: the executor runs as a user of its own, not as root');
     return EXIT.configuration;
   }
   const { paths } = options;
@@ -118,6 +126,7 @@ export const serveExecutor = async (options: ExecutorServeOptions): Promise<numb
     opened,
     control,
     readProcess: options.readProcess ?? liveProcessReader(),
+    readPopulated: options.readPopulated ?? populatedReader(),
     bootId,
     now: Date.now,
     log,
@@ -154,7 +163,7 @@ export const serveExecutor = async (options: ExecutorServeOptions): Promise<numb
     return EXIT.failure;
   }
   log(
-    `serving ${paths.socket} to ${policy.value.broker.user}, freezing ${policy.value.units.join(', ')} for at most ${policy.value.maxSeconds} seconds`,
+    `serving ${paths.socket} to ${policy.value.broker.user}, freezing ${policy.value.units.join(', ')}, ${policy.value.maxActive} at most at once, for at most ${policy.value.maxSeconds} seconds`,
   );
   options.ready?.();
   const reason = await Promise.race([options.stop, failure]);

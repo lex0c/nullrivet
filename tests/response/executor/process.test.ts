@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { readFileSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   liveProcessReader,
   type Pidfds,
+  populatedReader,
   processProblems,
   systemPidfds,
 } from '../../../src/response/executor/process.ts';
@@ -143,5 +146,37 @@ describe('processProblems', () => {
         controlGroup: '',
       } as UnitProperties),
     ).toEqual(['the process observed is not in the control group of web.service']);
+  });
+});
+
+describe.if(process.platform === 'linux')('populatedReader', () => {
+  let root = '';
+  afterEach(() => {
+    if (root !== '') rmSync(root, { recursive: true, force: true });
+    root = '';
+  });
+
+  test('reads populated from cgroup.events, and takes a group removed or unnamed as empty', async () => {
+    root = mkdtempSync(join(tmpdir(), 'cgroups-'));
+    mkdirSync(join(root, 'system.slice/web.service'), { recursive: true });
+    const events = join(root, 'system.slice/web.service/cgroup.events');
+    const read = populatedReader(root);
+    writeFileSync(events, 'populated 1\nfrozen 1\n');
+    expect(await read('/system.slice/web.service')).toEqual({ ok: true, value: true });
+    writeFileSync(events, 'populated 0\nfrozen 1\n');
+    expect(await read('/system.slice/web.service')).toEqual({ ok: true, value: false });
+    expect(await read('/system.slice/gone.service')).toEqual({ ok: true, value: false });
+    expect(await read('')).toEqual({ ok: true, value: false });
+    writeFileSync(events, 'frozen 1\n');
+    expect(await read('/system.slice/web.service')).toEqual({
+      ok: false,
+      error: `${events} holds no populated line`,
+    });
+    expect(await read('/system.slice/../../etc')).toMatchObject({ ok: false });
+    expect(await read('system.slice/web.service')).toMatchObject({ ok: false });
+  });
+
+  test('reads the group of this process as holding one', async () => {
+    expect(await populatedReader()(cgroupOf(process.pid))).toEqual({ ok: true, value: true });
   });
 });

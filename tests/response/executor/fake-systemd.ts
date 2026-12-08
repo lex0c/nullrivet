@@ -66,10 +66,6 @@ export class FakeSystemd implements UnitControl {
     return this.hung.has(unit) || this.late.has(unit);
   }
 
-  processed(unit: string): void {
-    this.late.delete(unit);
-  }
-
   assumeUnanswered(unit: string): void {
     this.assumed.push(unit);
   }

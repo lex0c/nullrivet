@@ -16,6 +16,7 @@ const POLICY = {
   v: 1,
   broker: 'nullrivet-response',
   units: ['web.service', 'worker@1.service'],
+  maxActive: 2,
   maxSeconds: 3600,
 };
 
@@ -29,6 +30,7 @@ describe('parseExecutorPolicy', () => {
       value: {
         broker: { user: 'nullrivet-response', uid: 990 },
         units: ['web.service', 'worker@1.service'],
+        maxActive: 2,
         maxSeconds: 3600,
       },
     });
@@ -85,6 +87,9 @@ describe('parseExecutorPolicy', () => {
     ]),
     [{ units: ['web.service', 'web.service'] }, 'units: repeats web.service'],
     [{ maxSeconds: 30 }, 'maxSeconds: must be an integer from 60 to 86400'],
+    [{ maxActive: 0 }, 'maxActive: must be an integer from 1 to 2'],
+    [{ maxActive: 3 }, 'maxActive: must be an integer from 1 to 2'],
+    [{ maxActive: undefined }, 'maxActive: must be an integer from 1 to 2'],
   ])('refuses %j', (changes, error) => {
     expect(parse(changes)).toEqual({ ok: false, error });
   });
