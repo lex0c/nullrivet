@@ -132,6 +132,11 @@ src/
     actions.ts             the actions a task may propose, those the broker carries out, and
                            their bounds
     address.ts             the one form an address is compared in
+    engine.ts              a request's lifecycle, the same for every action: the checks, the
+                           journal, the approvals, the automatic policy, its breaker, the stop
+    handlers/              what differs by action, in a static registry: what a response never
+                           falls on, how it is carried out and undone, and how the host is read
+                           back against the journal; firewall.ts for firewall.block_ip
   mcp/
     config.ts              the MCP file: validation, credentials read from the environment
     client.ts              JSON-RPC messages, the transport contract, handshake, listing, calls
