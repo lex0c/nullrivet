@@ -626,11 +626,16 @@ the latest.
   response of the approval or the automatic mode is the broker's to carry out.
 - **A freeze's eligibility.** Of a freeze it recommends, the daemon reads the unit the attestation
   names, never one the model named, with `systemctl show`, which changes nothing, through a
-  `systemctl` owned by root, within 5 seconds. The record's `eligibility` says whether a freeze of
-  the unit could be undone: `eligible` when the unit is loaded and active, runs the run the sensor
-  observed, is not frozen, has `Restart=no` or is a scope, does not delegate its control group, and
-  the process observed is not root's; `ineligible` otherwise, with the reasons; `unknown` when the
-  unit could not be read, with the error, which is never taken as eligible. A unit with a restart
+  `systemctl` owned by root, and answers within 5 seconds whether `systemctl` ended or not; past
+  four reads killed at their timeout that have not ended, it starts no other until one does. It
+  reads the process the attestation names from `/proc` too: the pid with the start observed, in the
+  boot observed, and the inode of the control group it is in now. The record's `eligibility` says
+  whether a freeze of the unit could be undone: `eligible` when the unit is loaded and active, runs
+  the run the sensor observed, is not frozen, has `Restart=no` or is a scope, does not delegate its
+  control group, the process observed still runs in the control group it was observed in, and it is
+  not root's; `ineligible` otherwise, with the reasons; `unknown` when the unit or the process could
+  not be read, as under `hidepid`, and nothing else was found against the freeze, with the error,
+  which is never taken as eligible. A unit with a restart
   setting is ineligible: when its processes die while it is frozen, as a process of the same user
   can make them, systemd keeps it frozen and refuses to start, stop or thaw it until the host
   reboots. A freeze is recommended whatever its eligibility: the operator decides, and may contain

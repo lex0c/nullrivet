@@ -6,6 +6,7 @@ import {
   attestationIdentity,
   attestedTarget,
   type ProcessClaims,
+  type Result,
 } from '../response/evidence.ts';
 import type { BrokerRefusal, RequestState } from '../response/protocol.ts';
 import { type Proposal, proposalTarget } from '../tools/propose-response.ts';
@@ -14,7 +15,12 @@ import type { DaemonRule, RuleResponseAction } from './config.ts';
 import { severityRank } from './events.ts';
 import type { BrokerClient, BrokerOutcome } from './response-client.ts';
 import type { OutputRecord } from './supervisor.ts';
-import { eligibilityOf, type UnitEligibility, type UnitReader } from './unit-state.ts';
+import {
+  eligibilityOf,
+  type ProcessReader,
+  type UnitEligibility,
+  type UnitReader,
+} from './unit-state.ts';
 
 // The response stage: what the daemon makes of a proposal a task recorded. The task only proposed;
 // the stage checks the proposal against what the producers attested and the rule allows, and
@@ -208,10 +214,22 @@ export interface ResponseStageDeps {
   recordsKept?: () => boolean;
   // How a unit a freeze is recommended for is read. Without it, its eligibility is unknown.
   readUnit?: UnitReader;
+  // How the process its attestation names is read. Without it, a unit nothing else is found against
+  // is of unknown eligibility.
+  readProcess?: ProcessReader;
   now?: () => number;
   // For tests: a smaller limit than MAX_CONSUMED.
   maxConsumed?: number;
 }
+
+// What `read` gives, or why there was nothing of the `what` to read.
+const readOrSay = <T>(
+  read: (() => Promise<Result<T>>) | undefined,
+  what: string,
+): Promise<Result<T>> =>
+  read === undefined
+    ? Promise.resolve({ ok: false, error: `the daemon reads no ${what}` })
+    : read().catch((error: unknown) => ({ ok: false, error: errorMessage(error) }));
 
 // What names a unit's invocation within a session.
 const unitKey = (session: string, claims: ProcessClaims): string =>
@@ -480,20 +498,17 @@ export class ResponseStage {
     return record;
   }
 
-  // Records the recommendation of a freeze once its unit was read: whatever the reading finds,
-  // the recommendation stands, and says whether the unit could be frozen and thawed again.
+  // Records the recommendation of a freeze once its unit and its process were read: whatever the
+  // reading finds, the recommendation stands, and says whether the unit could be frozen and thawed
+  // again.
   private recommendFreeze(record: ResponseRecord, claims: ProcessClaims): void {
-    const read = this.deps.readUnit;
-    const reading = (
-      read === undefined
-        ? Promise.resolve({ ok: false as const, error: 'the daemon reads no unit' })
-        : read(claims.unit).catch((error: unknown) => ({
-            ok: false as const,
-            error: errorMessage(error),
-          }))
-    )
-      .then((unit) => {
-        this.deps.write({ ...record, eligibility: eligibilityOf(claims, unit) });
+    const { readUnit, readProcess } = this.deps;
+    const reading = Promise.all([
+      readOrSay(readUnit === undefined ? undefined : () => readUnit(claims.unit), 'unit'),
+      readOrSay(readProcess === undefined ? undefined : () => readProcess(claims), 'process'),
+    ])
+      .then(([unit, process]) => {
+        this.deps.write({ ...record, eligibility: eligibilityOf(claims, unit, process) });
       })
       .finally(() => {
         this.reading.delete(reading);

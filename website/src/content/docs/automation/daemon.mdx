@@ -326,12 +326,12 @@ it recommends one, the daemon reads the unit from systemd, only the unit the att
 tells you whether a freeze of it could be undone:
 
 - **eligible**: the unit still runs the run the sensor observed, is not frozen already, does not
-  restart by itself, does not hand its control group to its processes, and the process does not
-  run as root.
+  restart by itself, does not hand its control group to its processes, and the process observed
+  still runs in the control group it was observed in, not as root.
 - **ineligible**, with the reasons. A unit with a `Restart=` setting is never eligible: if its
   processes die while it is frozen, as another process of the same user can make them, systemd
   keeps it frozen and refuses to start, stop or thaw it until the host reboots.
-- **unknown**: the daemon could not read the unit, which never counts as eligible.
+- **unknown**: the daemon could not read the unit or the process, which never counts as eligible.
 
 The recommendation is made whatever the answer, and its notification ends with the facts you decide
 on:

@@ -18,15 +18,20 @@ The model proposes, and only a unit the sensor attested.
 | Preset | `monitor`: `readonly` mode, the read tools, `report_finding` and `propose_response`, in the `inspect` sandbox |
 | Sensor | Falco 0.45 or later on the host, with its modern eBPF probe, and a shim, run as a user of its own, that signs an attestation of each alert of the rules you chose |
 | Action | `systemd.freeze_unit`, recommended only: every process of one unit, for the duration you hold it to |
-| Platform | Linux with systemd 251 or later and cgroup v2, Falco, Bubblewrap 0.8 or later, `jq` 1.7 or later; root to install the shim |
+| Platform | Linux 5.3 or later with systemd 253 or later and cgroup v2, Falco, Python 3.9 or later, Bubblewrap 0.8 or later, `jq` 1.7 or later; root to install the shim |
 
 ## Architecture
 
 - **The sensor states which process did what.** When a rule you chose fires, the shim checks that
   the process is still the one Falco observed, by its start, its user and its control group, asks
-  systemd which unit it runs in, and signs, with a key of its own, that this process, of this user
-  and this executable, in this run of this unit, raised this rule. A process that ended, or whose
-  pid another took since, is not attested.
+  systemd which unit it runs in through a pidfd, which names that process and no other, and signs,
+  with a key of its own, that this process, of this user and this executable, in this run of this
+  unit, raised this rule. A process that ended, or whose pid another took since, is not attested,
+  nor one whose unit started, stopped or restarted after the alert.
+- **The rules are the ones you reviewed.** Every 30 seconds, a check proves that the running Falco
+  loaded the configuration and rules files you pinned, and no other. A file changed or added stops
+  the attestations until you review it, pin it again and restart Falco: a rule's name means what
+  you read.
 - **The task judges whether a freeze is warranted.** It reads the alert and proposes a freeze with
   `propose_response`, naming its finding, the unit and a duration. It runs no commands and is not
   told the outcome.
@@ -65,9 +70,9 @@ could be undone:
 
 | Eligibility | When |
 |---|---|
-| Eligible | The unit still runs the run the sensor observed, is not frozen already, does not restart by itself, does not hand its control group to its processes, and the process does not run as root. |
+| Eligible | The unit still runs the run the sensor observed, is not frozen already, does not restart by itself, does not hand its control group to its processes, and the process observed still runs in the control group it was observed in, not as root. |
 | Ineligible | Any of these fails; the reasons say which. |
-| Unknown | The daemon could not read the unit. It never counts as eligible. |
+| Unknown | The daemon could not read the unit or the process. It never counts as eligible. |
 
 The recommendation is made whatever the answer, and its notification ends with the process, the
 unit and the answer: see [Freeze recommendations](/automation/daemon/#freeze-recommendations).
@@ -80,8 +85,8 @@ unit and the answer: see [Freeze recommendations](/automation/daemon/#freeze-rec
 - **Ineligible because of `Restart=`:** do not freeze it. If its processes die while it is frozen,
   as another process of the same user can make them, systemd keeps the unit frozen, and refuses to
   start, stop or thaw it, until the host reboots. Stop the unit, or isolate the host.
-- **Ineligible because the unit runs another run, or none:** the process observed is gone. Look at
-  what runs in the unit now before you act.
+- **Ineligible because the unit runs another run, or none, or the process observed ended:** the
+  process observed is gone. Look at what runs in the unit now before you act.
 
 ## What reaches the model provider
 
@@ -104,7 +109,11 @@ Outside this use case:
 - **Freezing.** Neither the daemon nor the [response broker](/automation/response-broker/) freezes
   a unit.
 - **Short processes.** A process that ends before the shim reads its alert, within tens of
-  milliseconds, is not attested.
+  milliseconds, is not attested, nor an alert in the first tens of milliseconds after its unit
+  starts or changes state.
+- **Updates of the rules.** An update of Falco's rules or configuration, by its packages or by
+  `falcoctl`, stops the attestations until you review it and pin it again. A run of Falco has none
+  until the next check proves it, within 30 seconds.
 - **Containers.** A process of another PID namespace is not attested.
 - **The executable** is the image Falco saw the process run, not the file at that path now.
 - **Trust in the sensor.** An attestation is as trustworthy as Falco and its shim. Root on the host

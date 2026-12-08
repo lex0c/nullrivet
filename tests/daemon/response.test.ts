@@ -10,7 +10,7 @@ import {
   type ResponseStageDeps,
 } from '../../src/daemon/response.ts';
 import type { BrokerOutcome } from '../../src/daemon/response-client.ts';
-import type { UnitProperties, UnitReader } from '../../src/daemon/unit-state.ts';
+import type { ProcessReader, UnitProperties, UnitReader } from '../../src/daemon/unit-state.ts';
 import type { InboundSourceClaims, ProcessClaims } from '../../src/response/evidence.ts';
 import type { Proposal } from '../../src/tools/propose-response.ts';
 
@@ -825,7 +825,7 @@ describe('ResponseStage of a freeze', () => {
     controlGroup: '/system.slice/batch-worker.service',
   };
 
-  const setUpFreeze = (readUnit?: UnitReader) => {
+  const setUpFreeze = (readUnit?: UnitReader, readProcess?: ProcessReader) => {
     const written: ResponseRecord[] = [];
     const read: string[] = [];
     const stage = new ResponseStage(
@@ -839,6 +839,7 @@ describe('ResponseStage of a freeze', () => {
             read.push(unit);
             return { ok: true, value: RUNNING };
           }),
+        readProcess: readProcess ?? (async () => ({ ok: true, value: 'running' })),
       },
       300_000,
     );
@@ -991,6 +992,28 @@ describe('ResponseStage of a freeze', () => {
     expect(await decide([first, second, tie])).toMatchObject({
       refusal: 'repeated',
       evidence: { process: { pid: 1900 } },
+    });
+  });
+
+  test('records the unit as ineligible once the process observed is gone from it', async () => {
+    const seen: number[] = [];
+    const { decide } = setUpFreeze(undefined, async (claims) => {
+      seen.push(claims.pid);
+      return { ok: true, value: 'ended' };
+    });
+    const record = await decide([process()]);
+    expect(record).toMatchObject({
+      decision: 'recommended',
+      eligibility: { status: 'ineligible', reasons: ['the process observed ended'] },
+    });
+    // The process the attestation names, read with its unit.
+    expect(seen).toEqual([1842]);
+    const unread = setUpFreeze(undefined, async () => {
+      throw new Error('EACCES: permission denied');
+    });
+    expect((await unread.decide([process()])).eligibility).toMatchObject({
+      status: 'unknown',
+      reasons: ['EACCES: permission denied'],
     });
   });
 

@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { readFile, stat } from 'node:fs/promises';
 import type { ProcessClaims, Result } from '../response/evidence.ts';
 import { trustedExecutable } from '../sandbox/bwrap.ts';
 
@@ -15,6 +16,9 @@ const SYSTEMCTL_LOCATIONS = [
 ];
 const READ_TIMEOUT_MS = 5_000;
 const MAX_OUTPUT_CHARS = 8192;
+// A systemctl killed at its timeout that has not ended, as one held in an uninterruptible wait, is
+// counted until it ends: past this many, no other is started.
+const MAX_UNENDED_READS = 4;
 
 const PROPERTIES = [
   'LoadState',
@@ -48,9 +52,10 @@ export interface UnitProperties {
   controlGroup: string;
 }
 
-// Eligible: the unit runs the invocation the sensor observed, and none of its properties keeps a
-// freeze from being undone. Ineligible: one does, as `reasons` say. Unknown: the unit could not be
-// read, which is never taken as eligible.
+// Eligible: the unit runs the invocation the sensor observed, the process observed still runs in
+// the control group it was observed in, and none of the unit's properties keeps a freeze from being
+// undone. Ineligible: one of these fails, as `reasons` say. Unknown: the unit or the process could
+// not be read, and nothing else was found against the freeze; it is never taken as eligible.
 export interface UnitEligibility {
   status: 'eligible' | 'ineligible' | 'unknown';
   reasons: string[];
@@ -58,6 +63,12 @@ export interface UnitEligibility {
 }
 
 export type UnitReader = (unit: string) => Promise<Result<UnitProperties>>;
+
+// What became of the process an attestation names: it runs in the control group it was observed
+// in, it ended, or it runs in another.
+export type ProcessFate = 'running' | 'ended' | 'moved';
+
+export type ProcessReader = (claims: ProcessClaims) => Promise<Result<ProcessFate>>;
 
 // The properties `systemctl show` printed of `unit`, or what is wrong with them.
 export const parseUnitProperties = (text: string, unit: string): Result<UnitProperties> => {
@@ -125,10 +136,15 @@ export const parseUnitProperties = (text: string, unit: string): Result<UnitProp
 export const eligibilityOf = (
   claims: ProcessClaims,
   read: Result<UnitProperties>,
+  process: Result<ProcessFate>,
 ): UnitEligibility => {
   if (!read.ok) return { status: 'unknown', reasons: [read.error] };
   const unit = read.value;
   const reasons: string[] = [];
+  if (process.ok && process.value === 'ended') reasons.push('the process observed ended');
+  if (process.ok && process.value === 'moved') {
+    reasons.push('the process observed left the control group it was observed in');
+  }
   if (unit.loadState !== 'loaded') reasons.push(`the unit is ${unit.loadState}`);
   if (unit.invocationId !== claims.invocationId) {
     reasons.push('the unit runs another invocation than the one the sensor observed');
@@ -146,7 +162,92 @@ export const eligibilityOf = (
   }
   if (unit.delegate !== 'no') reasons.push('the unit delegates its control group');
   if (claims.uid === 0) reasons.push('the process observed runs as root');
-  return { status: reasons.length === 0 ? 'eligible' : 'ineligible', reasons, properties: unit };
+  if (reasons.length > 0) return { status: 'ineligible', reasons, properties: unit };
+  if (!process.ok) return { status: 'unknown', reasons: [process.error], properties: unit };
+  return { status: 'eligible', reasons, properties: unit };
+};
+
+// A reader of the process of an attestation through `/proc` and the cgroup file system, which it
+// only reads. The process is the one observed when its pid has the start observed, in the boot
+// observed; its control group, when the group it is in now has the inode observed: a group removed
+// and made again under the same path has another.
+export const processReader =
+  (proc = '/proc', cgroups = '/sys/fs/cgroup'): ProcessReader =>
+  async (claims) => {
+    try {
+      const boot = (await readFile(`${proc}/sys/kernel/random/boot_id`, 'utf8')).trim();
+      if (boot !== claims.bootId) return { ok: true, value: 'ended' };
+      // With hidepid, a process of another user is missing from /proc as one that ended is: the
+      // first process, root's, tells the two apart.
+      if (!(await exists(`${proc}/1/stat`))) {
+        return {
+          ok: false,
+          error: `the daemon's user cannot see the processes of others in ${proc}`,
+        };
+      }
+      const before = await starttime(proc, claims.pid);
+      if (before !== claims.starttime) return { ok: true, value: 'ended' };
+      const group = await cgroupOf(proc, claims.pid);
+      const inode = group === null ? null : await inodeOf(`${cgroups}${group}`);
+      // The same start after: the group read was the process's, not another's that took its pid.
+      if ((await starttime(proc, claims.pid)) !== before) return { ok: true, value: 'ended' };
+      return { ok: true, value: inode === claims.cgroupId ? 'running' : 'moved' };
+    } catch (error) {
+      return { ok: false, error: `the process could not be read: ${errorText(error)}` };
+    }
+  };
+
+const missing = (error: unknown): boolean =>
+  error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ESRCH');
+
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
+
+const exists = async (path: string): Promise<boolean> => {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    if (missing(error)) return false;
+    throw error;
+  }
+};
+
+// The start of process `pid` in clock ticks since the boot, the 22nd field of its stat, read after
+// the last ")" since the command name before it may hold any character; null once it ended.
+const starttime = async (proc: string, pid: number): Promise<string | null> => {
+  let text: string;
+  try {
+    text = await readFile(`${proc}/${pid}/stat`, 'utf8');
+  } catch (error) {
+    if (missing(error)) return null;
+    throw error;
+  }
+  const fields = text.slice(text.lastIndexOf(')') + 2).split(' ');
+  return fields[19] ?? null;
+};
+
+// The control group of process `pid` in the unified hierarchy; null once it ended.
+const cgroupOf = async (proc: string, pid: number): Promise<string | null> => {
+  let text: string;
+  try {
+    text = await readFile(`${proc}/${pid}/cgroup`, 'utf8');
+  } catch (error) {
+    if (missing(error)) return null;
+    throw error;
+  }
+  const line = text.split('\n').find((entry) => entry.startsWith('0::'));
+  return line === undefined ? null : line.slice(3);
+};
+
+// The inode of the control group at `path`, as a decimal string; null once it was removed.
+const inodeOf = async (path: string): Promise<string | null> => {
+  try {
+    return (await stat(path, { bigint: true })).ino.toString();
+  } catch (error) {
+    if (missing(error)) return null;
+    throw error;
+  }
 };
 
 // A reader of units through the systemctl at one of `locations` owned by root, or one that says
@@ -160,23 +261,38 @@ export const systemctlReader = (locations: readonly string[] = SYSTEMCTL_LOCATIO
   return unitReader(systemctl);
 };
 
-// A reader of units through `systemctl`, which the caller found trusted, each read given
-// `timeoutMs` to end.
-export const unitReader =
-  (systemctl: string, timeoutMs = READ_TIMEOUT_MS): UnitReader =>
-  async (unit) => {
-    const shown = await show(systemctl, unit, timeoutMs);
+// A reader of units through `systemctl`, which the caller found trusted, each read answered within
+// `timeoutMs`.
+export const unitReader = (systemctl: string, timeoutMs = READ_TIMEOUT_MS): UnitReader => {
+  const unended = new Set<ChildProcess>();
+  return async (unit) => {
+    if (unended.size >= MAX_UNENDED_READS) {
+      return {
+        ok: false,
+        error: `${unended.size} reads of systemctl killed at their timeout have not ended`,
+      };
+    }
+    const shown = await show(systemctl, unit, timeoutMs, unended);
     return shown.ok ? parseUnitProperties(shown.value, unit) : shown;
   };
+};
 
-// What `systemctl show` printed of the properties of `unit`, with the empty ones, or why not.
-const show = (systemctl: string, unit: string, timeoutMs: number): Promise<Result<string>> =>
+// What `systemctl show` printed of the properties of `unit`, with the empty ones, or why not. The
+// answer is given at the timeout, without waiting for the process to end: it stays in `unended`
+// until it does.
+const show = (
+  systemctl: string,
+  unit: string,
+  timeoutMs: number,
+  unended: Set<ChildProcess>,
+): Promise<Result<string>> =>
   new Promise((resolve) => {
     const child = spawn(
       systemctl,
       ['show', '--no-pager', '--all', `--property=${PROPERTIES.join(',')}`, '--', unit],
       { stdio: ['ignore', 'pipe', 'pipe'], env: { LC_ALL: 'C' } },
     );
+    unended.add(child);
     let stdout = '';
     let stderr = '';
     let overflow = false;
@@ -190,23 +306,19 @@ const show = (systemctl: string, unit: string, timeoutMs: number): Promise<Resul
     child.stderr.on('data', (chunk: Buffer) => {
       if (stderr.length < 1024) stderr += chunk.toString();
     });
-    let timedOut = false;
     const timer = setTimeout(() => {
-      timedOut = true;
       child.kill('SIGKILL');
+      resolve({ ok: false, error: `systemctl gave no answer within ${timeoutMs / 1000} s` });
     }, timeoutMs);
     child.once('error', (error) => {
       clearTimeout(timer);
+      unended.delete(child);
       resolve({ ok: false, error: `systemctl could not run: ${error.message}` });
     });
     child.once('close', (code) => {
       clearTimeout(timer);
-      if (timedOut) {
-        resolve({
-          ok: false,
-          error: `systemctl gave no answer within ${timeoutMs / 1000} s`,
-        });
-      } else if (overflow) {
+      unended.delete(child);
+      if (overflow) {
         resolve({ ok: false, error: `systemctl printed more than ${MAX_OUTPUT_CHARS} characters` });
       } else if (code !== 0) {
         const first = stderr.trim().split('\n')[0]?.slice(0, 200) ?? '';

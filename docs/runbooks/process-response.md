@@ -44,12 +44,13 @@ what systemd says of the process. The task is not told what became of its propos
 
 ## Trust
 
-- **Trusted:** Falco, its configuration and every rules file it loads; the shim, its filter, its
-  settings, its key and its unit, all owned by root or by the user this runbook creates for them;
-  and the priority Falco gives each alert, through its rule. No proof checks Falco's configuration,
-  as one checks Suricata's in [Active response from attested alerts](active-response.md): a rules
-  file root adds can define a rule of the same name, and a recommendation rests on what the name
-  means.
+- **Trusted:** Falco, its configuration and every rules file it loads, as they were pinned; the
+  shim, its helper, its filter, its settings, its key and its units, all owned by root or by the
+  user this runbook creates for them; and the priority Falco gives each alert, through its rule. A
+  recommendation rests on what a rule's name means: a proof checks every 30 seconds that the
+  running Falco loaded the files pinned and no other, and a file changed or added, which could
+  define a rule of an attested name, stops the attestations until it is reviewed, pinned again and
+  Falco restarted. See [Proof of Falco's configuration](#proof-of-falcos-configuration).
 - **What an attestation states.** A process Falco observed, named by the boot, its pid and its
   start; its effective user; its executable, as Falco observed it; the unit systemd gives it, with
   the unit's run, its `InvocationID`; and its control group. It states nothing more. Whether the
@@ -96,9 +97,14 @@ Use a provider whose data handling the organization accepts for this material.
   JSON, which every output of Falco then writes, its journal too, and takes its file output, of
   which Falco has one.
 - cgroup v2, which systemd needs to freeze a unit and current distributions mount alone.
+- systemd 253 or later, whose `GetUnitByPIDFD` names the unit of a pidfd, and Python 3.9 or later
+  on Linux 5.3 or later, whose `os.pidfd_open` opens one: the shim's helper reads each process
+  through one. Tested with systemd 262 and Python 3.15.
 - `/proc` mounted without `hidepid`: the shim reads the start, the user and the control group of
-  processes of other users.
-- `kernel.pid_max` at 4194304, as systemd sets it on 64-bit hosts: see [Shim](#shim).
+  processes of other users, and the daemon reads the process of each freeze it recommends. With
+  `hidepid`, the daemon records the freeze's eligibility as unknown.
+- `kernel.pid_max` at 4194304 or more, as systemd sets it on 64-bit hosts: below it, the shim
+  attests nothing. See [Shim](#shim).
 - The processes the rules are about run in services or scopes of systemd, in the host's PID
   namespace: a process of a container with a namespace of its own is not attested.
 
@@ -121,16 +127,18 @@ daemon's socket. `-f` leaves the group as it is when
 `/etc/tmpfiles.d/falco-attest.conf` makes the directories at each boot:
 
 ```text
-d /var/log/falco-attest 2750 root   falco-attest     -
-d /run/nullrivet-attest 2750 secops nullrivet-attest -
+d /var/log/falco-attest   2750 root         falco-attest     -
+d /run/falco-attest-proof 0750 falco-attest falco-attest     -
+d /run/nullrivet-attest   2750 secops       nullrivet-attest -
 ```
 
-Leave the second line out when `/etc/tmpfiles.d/suricata-attest.conf` holds it: systemd-tmpfiles
+Leave the last line out when `/etc/tmpfiles.d/suricata-attest.conf` holds it: systemd-tmpfiles
 takes one line a path.
 
 | Directory | Holds | Written by | Reached by |
 |---|---|---|---|
 | `/var/log/falco-attest` | Falco's alerts, one JSON record a line | Falco, as root | The group `falco-attest`, to read |
+| `/run/falco-attest-proof` | The proof of Falco's configuration | The proof's checks, as `falco-attest` | The shim |
 | `/run/nullrivet-attest` | The daemon's attestation socket | The daemon | The group `nullrivet-attest` |
 
 The set-group-ID bit gives the files Falco writes there the group `falco-attest`. Only root writes
@@ -210,9 +218,13 @@ attestation may rest on:
   observation rests on.
 
 Falco does not start with rules it cannot load: check them before restarting.
+`falcoctl-artifact-follow.service`, which Falco's unit starts, replaces the rules files while Falco
+runs: each update stops the attestations, as any change, until it is reviewed and pinned again and
+Falco restarted. Masking it keeps it from starting; update the rules as part of the review.
 
 ```sh
 falco -V /etc/falco/rules.d/nullrivet-attested.yaml
+systemctl mask falcoctl-artifact-follow.service
 systemctl daemon-reload
 systemctl restart falco-modern-bpf.service
 ```
@@ -361,6 +373,7 @@ def attestable:
 set -euo pipefail
 
 settings=/etc/falco-attest/shim.json
+proof=/run/falco-attest-proof/proof.json
 work=$RUNTIME_DIRECTORY
 key_id=$(jq -er '.keyId' "$settings")
 falco=$(jq -er '.falcoUnit' "$settings")
@@ -371,36 +384,17 @@ ticks=$(getconf CLK_TCK)
 # counts in. A process that started later than this after the alert took the pid of the one
 # observed.
 tolerance=250000000
+# How far the start the shim makes of /proc's may be from the true one: its ticks and the uptime
+# it is counted from are each of 10 ms.
+precision=20000000
 
 log() { printf '%s\n' "$*" >&2; }
 
-# The start of process `$1` in clock ticks since boot: the 22nd field of /proc/<pid>/stat, read
-# after the last ")", as the command name before it may hold spaces and parentheses.
-starttime() {
-  local stat fields
-  { stat=$(< "/proc/$1/stat"); } 2>/dev/null || return 1
-  read -r -a fields <<<"${stat##*) }"
-  [[ ${fields[19]:-} =~ ^[0-9]+$ ]] || return 1
-  printf '%s' "${fields[19]}"
-}
-
-# The control group of process `$1`, from its cgroup v2 line.
-cgroup_of() {
-  local line
-  while IFS= read -r line; do
-    if [[ $line == 0::/* ]]; then
-      printf '%s' "${line#0::}"
-      return 0
-    fi
-  done < "/proc/$1/cgroup"
-  return 1
-}
-
 # The run of Falco that observed an alert at `$1` nanoseconds since the epoch: the invocation of
-# its unit running now, which began before the alert. An alert of an earlier run, read again, is
-# never given the run of this one. systemd gives the start in whole seconds, rounded down: an alert
-# is taken as of this run only after the second the run began in, when Falco is still loading its
-# rules and has none.
+# its unit running now, which began before the alert, and whose configuration a proof of the last
+# 60 seconds checked. An alert of an earlier run, read again, is never given the run of this one.
+# systemd gives the start in whole seconds, rounded down: an alert is taken as of this run only
+# after the second the run began in, when Falco is still loading its rules and has none.
 sensor() {
   local name value run='' since=''
   while IFS='=' read -r name value; do
@@ -409,21 +403,42 @@ sensor() {
       ExecMainStartTimestamp) since=${value#@} ;;
     esac
   done < <(systemctl show --timestamp=unix -p InvocationID,ExecMainStartTimestamp "$falco")
-  [[ $run =~ ^[0-9a-f]{32}$ && $since =~ ^[0-9]+$ ]] || return 1
-  (( $1 >= (since + 1) * 1000000000 )) || return 1
+  if [[ ! $run =~ ^[0-9a-f]{32}$ || ! $since =~ ^[0-9]+$ ]]; then
+    log "$falco is not running"
+    return 1
+  fi
+  if (( $1 < (since + 1) * 1000000000 )); then
+    log "the alert at $1 is not of the run of $falco running now"
+    return 1
+  fi
+  if ! jq -e --arg sensor "falco:$run" --argjson now "$EPOCHSECONDS" \
+      '.v == 1 and .sensor == $sensor and (.at | type == "number") and .at <= $now
+       and $now - .at <= 60' "$proof" >/dev/null 2>&1; then
+    log "no proof of the last 60 seconds covers the run of $falco running now"
+    return 1
+  fi
   printf 'falco:%s' "$run"
 }
 
-# The claims `$1` of alerts.jq completed with the process `$2` and its unit, as the shim finds them
-# now, or nothing when it is no longer the process Falco observed: it ended, another took its
-# pid, or it changed user or control group. `$3` is Falco's start of it and `$4` the alert's time,
-# in nanoseconds since the epoch; `$5` its effective user and `$6` its control group at the alert.
-# Its start is read again once systemd named its unit, so that the unit is the one of the process
-# read before, which lived throughout.
+# The claims `$1` of alerts.jq completed with the process `$2` and its unit, as the helper reads
+# them through a pidfd now, or nothing when it is no longer the process Falco observed, or its unit
+# no longer the run it was in at the alert: the process ended, another took its pid, it changed
+# user or control group, or its unit changed state since the alert. `$3` is Falco's start of it
+# and `$4` the alert's time, in nanoseconds since the epoch; `$5` its effective user and `$6` its
+# control group at the alert.
 resolve() {
   local claims=$1 pid=$2 started=$3 at=$4 uid=$5 group=$6
-  local before after up now start euid current inode path unit invocation control
-  before=$(starttime "$pid") || { log "process $pid ended before it was attested"; return 1; }
+  local process before euid current inode unit invocation changed up now start skew
+  # Another process could pass for the one observed only by taking its pid within the tolerance
+  # of its start, which takes the pids to wrap around kernel.pid_max in that time.
+  if (( $(< /proc/sys/kernel/pid_max) < 4194304 )); then
+    log "kernel.pid_max is below 4194304"
+    return 1
+  fi
+  process=$(/usr/local/lib/falco-attest/process "$pid") || return 1
+  IFS=$'\t' read -r before euid current inode unit invocation changed < <(
+    jq -er '[.starttime, .euid, .cgroup, .cgroupId, .unit, .invocationId, .changedAt]
+            | map(tostring) | join("\t")' <<<"$process") || return 1
   read -r up _ < /proc/uptime
   now=${EPOCHREALTIME//[!0-9]/}
   # The ticks taken apart by the second, so that no product passes 2^63: the ticks times 10^9
@@ -434,33 +449,16 @@ resolve() {
     log "process $pid started at $start, not as Falco observed it: at $started, before its alert at $at"
     return 1
   fi
-  euid=$(awk '/^Uid:/ { print $3 }' "/proc/$pid/status" 2>/dev/null) || return 1
   [[ $euid == "$uid" ]] || { log "process $pid runs as $euid, not as its alert says, $uid"; return 1; }
-  current=$(cgroup_of "$pid" 2>/dev/null) || return 1
   [[ $current == "$group" ]] || { log "process $pid is in $current, not in $group"; return 1; }
-  inode=$(stat -c %i "/sys/fs/cgroup$current") || return 1
-  path=$(busctl --json=short call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
-    org.freedesktop.systemd1.Manager GetUnitByPID u "$pid" | jq -er '.data[0]') || return 1
-  IFS=$'\t' read -r unit invocation < <(
-    busctl --json=short get-property org.freedesktop.systemd1 "$path" \
-      org.freedesktop.systemd1.Unit Id InvocationID \
-    | jq -ers '[.[0].data, (.[1].data | map("0123456789abcdef"[. / 16 | floor:(. / 16 | floor) + 1]
-        + "0123456789abcdef"[. % 16:. % 16 + 1]) | join(""))] | join("\t")') || return 1
-  case $unit in
-    *.service) control=Service ;;
-    *.scope) control=Scope ;;
-    *) log "process $pid runs in $unit, neither a service nor a scope"; return 1 ;;
-  esac
-  control=$(busctl --json=short get-property org.freedesktop.systemd1 "$path" \
-    "org.freedesktop.systemd1.$control" ControlGroup | jq -er '.data') || return 1
-  if [[ $current != "$control" && $current != "$control"/* ]]; then
-    log "process $pid is in $current, outside $unit, whose group is $control"
-    return 1
-  fi
-  [[ $invocation =~ ^[0-9a-f]{32}$ ]] || { log "$unit has no invocation"; return 1; }
-  after=$(starttime "$pid") || { log "process $pid ended while it was attested"; return 1; }
-  if [[ $after != "$before" || $(cgroup_of "$pid" 2>/dev/null) != "$current" ]]; then
-    log "process $pid changed while it was attested"
+  # A unit runs another run only after a change of its state: none since the alert, the run it
+  # runs now is the one whose group held the process at the alert. A process left in the group by
+  # an earlier run, observed before a restart and read after it, is not given the new run. systemd
+  # times the change by the system's clock, and Falco the alert by its own, which may have drifted
+  # from it since Falco started: as far as the process's start by each, within /proc's precision.
+  skew=$(( start > started ? start - started : started - start ))
+  if (( changed * 1000 + skew + precision > at )); then
+    log "$unit changed state at ${changed}000, too late for the alert at $at"
     return 1
   fi
   jq -c --arg bootId "$boot_id" --arg starttime "$before" --arg unit "$unit" \
@@ -488,11 +486,9 @@ attested() {
 jq -r --unbuffered --argjson conf "$(< "$settings")" -f /usr/local/lib/falco-attest/alerts.jq \
 | while IFS=$'\t' read -r kind event claims pid started at uid group; do
     if [[ $kind == attest ]]; then
-      if ! run=$(sensor "$at"); then
-        log "the alert at $at is not of the run of $falco running now; it is sent without attestation"
-        printf '%s\n' "$event"
-      elif ! resolved=$(resolve "$claims" "$pid" "$started" "$at" "$uid" "$group"); then
-        log "the process of an alert could not be attested; it is sent without attestation"
+      if ! run=$(sensor "$at") \
+        || ! resolved=$(resolve "$claims" "$pid" "$started" "$at" "$uid" "$group"); then
+        log "the alert at $at is sent without attestation"
         printf '%s\n' "$event"
       else
         attested "$event" "$resolved" "$run" \
@@ -504,6 +500,138 @@ jq -r --unbuffered --argjson conf "$(< "$settings")" -f /usr/local/lib/falco-att
   done
 ```
 
+`/usr/local/lib/falco-attest/process`, owned by root, mode 0755, the helper that reads a process
+through a pidfd:
+
+```python
+#!/usr/bin/python3 -I
+# Prints, as one JSON object, process `argv[1]` as the kernel and systemd give it now: its start in
+# clock ticks since the boot, its effective user, its control group and the group's inode, and the
+# unit systemd says it runs in, with the unit's invocation and the last change of the unit's state.
+# Every fact is of one process: the pidfd opened first names it, and no process that takes its pid
+# later; /proc is read only while it runs; and systemd names the unit of the pidfd itself. Exits
+# with 1, saying why on stderr, when the process ended or changed before every fact was read.
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+
+BUSCTL_TIMEOUT_SECONDS = 5
+SYSTEMD = 'org.freedesktop.systemd1'
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+
+if len(sys.argv) != 2 or re.fullmatch(r'[1-9][0-9]{0,9}', sys.argv[1]) is None:
+    fail('usage: process <pid>')
+pid = int(sys.argv[1])
+try:
+    pidfd = os.pidfd_open(pid)
+except ProcessLookupError:
+    fail(f'process {pid} ended before it was attested')
+poller = select.poll()
+poller.register(pidfd, select.POLLIN)
+
+
+def running():
+    # A pidfd turns readable once its process ended: until then, the pid is the process's own, and
+    # what /proc gave of the pid was of the process.
+    return not poller.poll(0)
+
+
+def proc(name):
+    try:
+        with open(f'/proc/{pid}/{name}', encoding='utf-8', errors='replace') as file:
+            return file.read()
+    except (FileNotFoundError, ProcessLookupError):
+        fail(f'process {pid} ended while it was attested')
+
+
+def cgroup():
+    for line in proc('cgroup').splitlines():
+        if line.startswith('0::'):
+            group = line[3:]
+            if re.fullmatch(r'/[\x21-\x7e]{0,1023}', group) is None:
+                fail(f'process {pid} is in a control group of a name the shim does not take')
+            return group
+    fail(f'process {pid} is in no control group of cgroup v2')
+
+
+def busctl(*arguments, fds=()):
+    try:
+        done = subprocess.run(
+            ['busctl', '--json=short', *arguments],
+            pass_fds=fds,
+            capture_output=True,
+            text=True,
+            timeout=BUSCTL_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        fail(f'busctl gave no answer within {BUSCTL_TIMEOUT_SECONDS} s')
+    if done.returncode != 0:
+        fail(f'busctl failed: {done.stderr.strip()[:200]}')
+    return [json.loads(line)['data'] for line in done.stdout.splitlines()]
+
+
+stat = proc('stat')
+fields = stat[stat.rfind(')') + 2:].split(' ')
+starttime = fields[19] if len(fields) > 19 else ''
+uids = [line.split() for line in proc('status').splitlines() if line.startswith('Uid:')]
+euid = uids[0][2] if uids and len(uids[0]) > 2 else ''
+group = cgroup()
+if not running():
+    fail(f'process {pid} ended while it was attested')
+if not starttime.isascii() or not starttime.isdigit() or not euid.isascii() or not euid.isdigit():
+    fail(f'process {pid} has a stat or a status the shim cannot read')
+
+[[path, unit, invocation]] = busctl(
+    'call', SYSTEMD, '/org/freedesktop/systemd1', f'{SYSTEMD}.Manager',
+    'GetUnitByPIDFD', 'h', str(pidfd), fds=(pidfd,),
+)
+invocation = bytes(invocation).hex()
+if unit.endswith('.service'):
+    kind = 'Service'
+elif unit.endswith('.scope'):
+    kind = 'Scope'
+else:
+    fail(f'process {pid} runs in {unit}, neither a service nor a scope')
+if re.fullmatch(r'[0-9a-f]{32}', invocation) is None:
+    fail(f'{unit} has no invocation')
+[control] = busctl('get-property', SYSTEMD, path, f'{SYSTEMD}.{kind}', 'ControlGroup')
+again, changed = busctl(
+    'get-property', SYSTEMD, path, f'{SYSTEMD}.Unit', 'InvocationID', 'StateChangeTimestamp',
+)
+# The same invocation after: the control group and the change read are of the run systemd named.
+if bytes(again).hex() != invocation:
+    fail(f'{unit} started again while it was attested')
+if group != control and not group.startswith(f'{control}/'):
+    fail(f'process {pid} is in {group}, outside {unit}, whose group is {control}')
+try:
+    inode = os.stat(f'/sys/fs/cgroup{group}').st_ino
+except FileNotFoundError:
+    fail(f'process {pid} changed while it was attested')
+# Last, the process still runs in the group read first: the group, its inode and the unit are its
+# own.
+if cgroup() != group or not running():
+    fail(f'process {pid} changed while it was attested')
+
+print(json.dumps({
+    'starttime': starttime,
+    'euid': int(euid),
+    'cgroup': group,
+    'cgroupId': str(inode),
+    'unit': unit,
+    'invocationId': invocation,
+    'changedAt': changed,
+}))
+```
+
 - **The process, still the one Falco observed.** Falco gives the process's start in nanoseconds
   since the epoch; `/proc` gives it in ticks of 10 ms since the boot, which the shim turns to the
   same clock. The two must agree within 250 ms, and the process must have started no later than
@@ -511,24 +639,35 @@ jq -r --unbuffered --argjson conf "$(< "$settings")" -f /usr/local/lib/falco-att
   The two clocks were measured a few milliseconds apart; the 250 ms leave room for the tick and the
   conversion. Another process could pass for the one observed only by taking its pid within 250 ms
   of its start, which takes the pids to wrap around `kernel.pid_max` in that time: 4,194,304 of
-  them, as systemd sets it on 64-bit hosts.
+  them, as systemd sets it on 64-bit hosts. Below that, the shim attests nothing.
 - **Its user and its group.** The process's effective user and its control group must be the
   alert's: a process that changed user since, as by running a set-user-ID program, or was moved to
   another group, is not attested.
-- **Its unit.** systemd names the unit of a pid. A pid can name another process by the time
-  systemd reads it, once the process ended and another took its pid. systemd also names the unit
-  of a pidfd, `GetUnitByPIDFD`, which cannot, but a shell holds no pidfd. The shim reads the
-  process's start and its control group before it asks and again after: the same after, the pid
-  named the same process throughout, and the unit is its own. A process that took the pid between
-  the two reads would have another start. The unit must be a service or a scope whose control group
-  holds the process's.
+- **Its unit.** A pid can name another process by the time it is read, once the process ended and
+  another took its pid; a pidfd cannot. The helper opens a pidfd of the process, reads its start,
+  its user and its control group from `/proc` while the pidfd says it runs, and asks systemd for
+  the unit of the pidfd itself, `GetUnitByPIDFD`, which gives the unit's invocation with it. It
+  reads the unit's control group and the last change of its state, then the invocation again and
+  the process's group: the same, every fact is of the process and of one run of its unit. The unit
+  must be a service or a scope whose control group holds the process's.
 - **The unit's run** is its `InvocationID`, which systemd gives each start of the unit: the daemon
   compares it with the unit's when it decides, and a unit started again since is no longer the one
   the sensor observed.
+- **The unit's run at the alert.** A unit runs another run only after a change of its state, which
+  systemd times as `StateChangeTimestamp`. The last change must precede the alert: the run the unit
+  runs then is the one whose group held the process when Falco observed it. A process an earlier
+  run left in the group, as `KillMode=process` allows, observed before a restart and read after it,
+  is not attested. systemd times the change by the system's clock and Falco the alert by its own:
+  the change must precede the alert by how far the two clocks put the process's start apart, and
+  the 20 ms of `/proc`'s ticks and uptime besides. An alert within that margin of a change of its
+  unit, as one of a process that connects in the first tens of milliseconds of its unit, is not
+  attested.
 - **The sensor's run** is the invocation of `falco-modern-bpf.service` running when the shim reads
-  the alert, which must have begun before the alert. systemd gives the start of the run to the
-  second, so an alert in the second a run began is not attested; Falco is still loading its rules
-  then. An alert of an earlier run is sent without attestation, and the shim's journal says so.
+  the alert, which must have begun before the alert, and which a proof of the last 60 seconds names:
+  see [Proof of Falco's configuration](#proof-of-falcos-configuration). systemd gives the start of
+  the run to the second, so an alert in the second a run began is not attested; Falco is still
+  loading its rules then. An alert of an earlier run is sent without attestation, and the shim's
+  journal says so.
 - **The clock.** Falco turns its kernel clock into the epoch when it starts, and the shim turns
   `/proc`'s with the clock it reads at each alert. A step of the system's clock since Falco
   started, as an NTP correction past 250 ms, puts the two apart: alerts are sent without
@@ -571,6 +710,205 @@ WantedBy=multi-user.target
   [Monitoring a virtual machine](vm-monitoring.md#logins-and-sudo): it waits up to two minutes for
   the socket, and once the daemon stops, `socat` ends at its next write, with the shim: the first
   alert after each stop or restart of the daemon is lost.
+
+### Proof of Falco's configuration
+
+The shim attests only alerts of a run of Falco whose files were checked in the last 60 seconds,
+with no pinned file changed since. The checks run as `falco-attest`, which reads Falco's files and
+its command line, and change nothing.
+
+Once Falco runs with the configuration above, and every file it loads was reviewed, as root, the
+pins:
+
+```sh
+sha256sum /etc/falco/falco.yaml /etc/falco/falco_rules.yaml /etc/falco/falco_rules.local.yaml \
+  /etc/falco/config.d/* /etc/falco/rules.d/* > /etc/falco-attest/pins.sha256
+sha256sum < "/proc/$(systemctl show -P MainPID falco-modern-bpf.service)/cmdline" | cut -d ' ' -f 1 \
+  > /etc/falco-attest/cmdline.sha256
+chmod 0644 /etc/falco-attest/pins.sha256 /etc/falco-attest/cmdline.sha256
+```
+
+The pins are what the attestations stand for: what a rule's name means, in the files Falco loads.
+A configuration that names other files, in `rules_files` or `config_files`, needs them pinned here,
+in the proof's `directories` when they are directories, and in the path unit below.
+
+`/usr/local/lib/falco-attest/proof`, owned by root, mode 0755:
+
+```bash
+#!/bin/bash
+# Checks that the running Falco loaded the configuration and the rules pinned, and writes the proof
+# the shim reads: the run of Falco's unit checked, and when. A check that does not pass removes the
+# proof, and the shim sends its alerts without attestation until one passes.
+set -euo pipefail
+
+proof=/run/falco-attest-proof/proof.json
+pins=/etc/falco-attest/pins.sha256
+falco=$(jq -er '.falcoUnit' /etc/falco-attest/shim.json)
+# The directories Falco reads every file of, as falco.yaml names them in config_files and
+# rules_files.
+directories=(/etc/falco/config.d /etc/falco/rules.d)
+
+# Whatever ends a check before it passes, a command that failed unexpectedly or a signal among
+# them, removes the proof, of the check before or of this one: it would vouch for what this one did
+# not prove.
+trap '(( $? == 0 )) || rm -f "$proof" "$proof.new"' EXIT
+trap 'exit 1' TERM INT HUP
+
+fail() {
+  printf 'no proof: %s\n' "$*" >&2
+  exit 1
+}
+
+run=$(systemctl show -P InvocationID "$falco")
+[[ -n $run ]] || fail "$falco is not running"
+pid=$(systemctl show -P MainPID "$falco")
+started=$(systemctl show --timestamp=unix -P ExecMainStartTimestamp "$falco")
+started=${started#@}
+[[ $started =~ ^[0-9]+$ ]] || fail "the start of $falco is unknown"
+
+# The files as they were pinned, untouched since: a rules file changed, reloaded and restored
+# between two checks has the hash it was pinned with, and a later change time.
+sha256sum --check --quiet --strict "$pins" || fail "a pinned file changed; review it and pin it again"
+declare -A pinned=()
+while IFS= read -r file; do pinned[$file]=1; done < <(cut -d ' ' -f 3- "$pins")
+# Every file of the directories is pinned: a rules file added there can define a rule of a name the
+# shim attests, and a configuration file can name other rules files.
+while IFS= read -r -d '' file; do
+  [[ -n ${pinned[$file]:-} ]] || fail "$file is not pinned"
+done < <(find "${directories[@]}" -mindepth 1 -print0)
+# Falco reads the files when it starts, and again when one changes, as watch_config_files makes it:
+# unchanged since it started, what it holds is what was pinned. A change, even pinned again, takes
+# a restart: a new run, which a new check proves. A directory changes as a file is added to it or
+# removed from it.
+unchanged() {
+  local changed
+  changed=$(find "${!pinned[@]}" "${directories[@]}" -maxdepth 0 -cnewer "$pins")
+  [[ -z $changed ]] || fail "a pinned file was changed after it was pinned"
+  changed=$(find "${!pinned[@]}" "${directories[@]}" -maxdepth 0 -newerct "@$started")
+  [[ -z $changed ]] || fail "a pinned file changed after $falco started; restart it"
+}
+unchanged
+# The arguments Falco runs with, which can name other configuration and rules files, or override
+# any key.
+[[ $(sha256sum < "/proc/$pid/cmdline" | cut -d ' ' -f 1) == "$(< /etc/falco-attest/cmdline.sha256)" ]] \
+  || fail "$falco runs with other arguments than the pinned ones"
+# The checks above answered for the run of the start.
+[[ $(systemctl show -P InvocationID "$falco") == "$run" ]] || fail "$falco restarted"
+
+printf '{"v":1,"at":%s,"sensor":"falco:%s","startedAt":%s}\n' "$(date +%s)" "$run" "$started" \
+  > "$proof.new"
+mv -f "$proof.new" "$proof"
+# A file changed while the check ran, after it was looked at, is found here, once the proof is
+# written, and the proof removed: a change after this point is the path unit's to remove.
+unchanged
+```
+
+- **Restarts.** The proof names the run it checked; a restarted Falco is a new run, which no proof
+  covers until the next check, within 30 seconds.
+- **What Falco loaded.** Falco reads its files when it starts, and again when one of them changes,
+  as `watch_config_files` makes it, without a new run. The pinned files and the directories must
+  have no change since the pins were written or since Falco started, so that what Falco holds is
+  what was pinned, even after a file changed and restored between two checks. A file changed and
+  pinned again takes a restart of Falco, whose new run the next check proves.
+- **Every file of the directories.** Falco reads every file of `config.d` and `rules.d`. A file
+  there that is not pinned stops the proof: a rules file could define a rule of a name the shim
+  attests, and Falco loads the rules files in order, a later rule taking the place of an earlier
+  one of the same name. A file added and removed again changes its directory, which takes a pin and
+  a restart as well.
+- **The command line** is pinned whole, since it can name other files or override any key.
+- **Failures.** A check that fails, stops on a command that failed unexpectedly, or does not end
+  within 20 seconds removes the proof: none outlives the check after it. A check killed before its
+  own trap runs has the proof removed by its unit, once it stopped.
+- **A change.** A pinned file, a file of the directories, or the pins, written, replaced, touched or
+  changed in mode or owner, has the proof removed by the path unit below, without waiting for a
+  check: an alert the shim takes in the moment between, tens of milliseconds, may still be
+  attested. A change the path unit misses is found by the next check, within 30 seconds, and a
+  proof that the checks stopped renewing lapses after 60 seconds.
+- **What no check sees.** Falco's program and its plugins, which its packages replace, and the
+  environment its unit gives it. Root can change all of them, and every file the proof reads.
+
+`/etc/systemd/system/falco-attest-proof.service`:
+
+```ini
+[Unit]
+Description=A proof of Falco's configuration for the attestation shim
+After=falco-modern-bpf.service
+
+[Service]
+Type=oneshot
+User=falco-attest
+UMask=0027
+TimeoutStartSec=20s
+TimeoutStopSec=5s
+ExecStart=/usr/local/lib/falco-attest/proof
+# Removes the proof after a check that did not pass, killed before its own trap ran. systemd
+# reads $$ as a $ for the shell.
+ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || rm -f /run/falco-attest-proof/proof.json'
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/falco-attest-proof
+ProtectHome=yes
+PrivateTmp=yes
+```
+
+and `/etc/systemd/system/falco-attest-proof.timer` runs it:
+
+```ini
+[Unit]
+Description=A proof of Falco's configuration every 30 seconds
+
+[Timer]
+OnActiveSec=10s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+```
+
+A check that fails leaves the service failed, listed by `systemctl --failed`, until one passes; its
+journal says why, and the timer runs it again 30 seconds later.
+
+`/etc/systemd/system/falco-attest-revoke.service` removes the proof after a change:
+
+```ini
+[Unit]
+Description=The removal of the proof of Falco's configuration after a change
+
+[Service]
+Type=oneshot
+User=falco-attest
+ExecStart=/usr/bin/rm -f /run/falco-attest-proof/proof.json
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/falco-attest-proof
+ProtectHome=yes
+PrivateTmp=yes
+```
+
+and `/etc/systemd/system/falco-attest-revoke.path` runs it when a pinned file, a file of the
+directories, or the pins change:
+
+```ini
+[Unit]
+Description=The removal of the proof of Falco's configuration when a pinned file changes
+
+[Path]
+PathModified=/etc/falco/falco.yaml
+PathModified=/etc/falco/falco_rules.yaml
+PathModified=/etc/falco/falco_rules.local.yaml
+PathModified=/etc/falco/config.d
+PathModified=/etc/falco/rules.d
+PathModified=/etc/falco-attest/pins.sha256
+PathModified=/etc/falco-attest/cmdline.sha256
+Unit=falco-attest-revoke.service
+
+[Install]
+WantedBy=paths.target
+```
+
+A directory's `PathModified=` takes a change of any file in it. A file pinned outside these needs a
+line of its own.
 
 ### Rotation
 
@@ -673,7 +1011,7 @@ As root:
 
 ```sh
 systemctl daemon-reload
-systemctl enable --now falco-attest.service
+systemctl enable --now falco-attest-revoke.path falco-attest-proof.timer falco-attest.service
 ```
 
 As `secops`:
@@ -687,11 +1025,13 @@ As `secops`:
 systemctl --user restart nullrivet-daemon
 ```
 
-As root, a unit whose process connects to a pool's port, here of an address of documentation that
-no host answers, and stays:
+As root, once `/run/falco-attest-proof/proof.json` names the run of Falco, within 30 seconds, a
+unit whose process connects to a pool's port, here of an address of documentation that no host
+answers, and stays. It waits a second first: an alert in the first tens of milliseconds of its unit
+is not attested.
 
 ```sh
-systemd-run --unit=freeze-test -p User=nobody python3 -I -c 'import socket, time; s = socket.socket(); s.setblocking(False); s.connect_ex(("192.0.2.1", 3333)); time.sleep(600)'
+systemd-run --unit=freeze-test -p User=nobody python3 -I -c 'import socket, time; time.sleep(1); s = socket.socket(); s.setblocking(False); s.connect_ex(("192.0.2.1", 3333)); time.sleep(600)'
 ```
 
 The alert reaches the rule `processes` attested; its finding, the recommendation and their
@@ -761,7 +1101,8 @@ journalctl -u falco-attest --since today
 
 The recommendations are in place when:
 
-- `--check` passes, and `systemctl is-active falco-attest` says `active`;
+- `--check` passes, `systemctl is-active falco-attest` says `active`, and
+  `/run/falco-attest-proof/proof.json` names `falco:` and the run of `falco-modern-bpf.service`;
 - the test above gave a `processes` session with a finding, a `response` record `recommended`
   whose `evidence.process.pid` is the test's process and whose `eligibility.status` is `eligible`,
   and a `response.recommended` notification on the channel with the lines above;
@@ -770,6 +1111,9 @@ The recommendations are in place when:
 - after `systemctl restart falco-modern-bpf.service`, the test gave a record whose
   `evidence.sensor` is `falco:` and the new `systemctl show -P InvocationID falco-modern-bpf.service`,
   and after `logrotate -f /etc/logrotate.d/falco-attest` an attested one again;
+- a line appended to the attested rules file removed the proof at once, and the next alert was sent
+  without attestation; the file restored, pinned again and Falco restarted, the next check wrote a
+  proof, and the test gave an attested record again;
 - after a day, the shim's journal holds no `not as Falco observed it`, and the `stats` records show
   no `unauthorized` connection.
 
@@ -788,14 +1132,24 @@ same eligibility, within 10 minutes: the records hold each.
   until the host reboots. Contain it otherwise, as by stopping it or isolating the host. A unit
   that runs another invocation, or none, no longer holds the process observed: look at what runs
   in it now before acting.
-- **`response.recommended`, unknown:** the daemon could not read the unit, as the reason says;
-  `systemctl show <unit>` reads it.
+- **`response.recommended`, ineligible because the process observed ended or left its control
+  group:** the unit may still run other processes of the compromise, or none; `systemd-cgls -u
+  <unit>` lists them.
+- **`response.recommended`, unknown:** the daemon could not read the unit or the process, as the
+  reason says; `systemctl show <unit>` reads the unit.
 - **`response.refused`:** most often `not-attested`, of an alert the shim could not attest, which
   its journal says, or of a unit the alert does not name. `repeated` is a second proposal of the
   same run of a unit in a session, which adds nothing to the first. A refused proposal of a unit
   that is compromised is still the operator's to judge, from the finding.
 - **The shim's journal says processes did not start as Falco observed them,** for every alert: the
   clock stepped since Falco started. Restart `falco-modern-bpf.service`.
+- **The shim's journal says no proof covers the run of Falco:** `journalctl -u
+  falco-attest-proof.service` says why the last check failed. A pinned file that changed is
+  reviewed first: a change no administrator made is an incident. Once reviewed, pin again, as in
+  [Proof of Falco's configuration](#proof-of-falcos-configuration), and restart Falco.
+- **The shim's journal says a unit changed state too late for an alert:** the unit started,
+  stopped or restarted around the alert. An alert of a process that keeps running comes again;
+  `systemd-cgls -u <unit>` shows what the unit runs now.
 - **`unauthorized` connections** on the attestation socket: a program of a user that is not a
   producer reached the socket's directory, which only root, `secops` and the group
   `nullrivet-attest` enter. The incident process.
@@ -824,5 +1178,10 @@ same eligibility, within 10 minutes: the records hold each.
   file of one file system only.
 - **A step of the clock** after Falco started leaves the alerts without attestation until Falco
   restarts.
+- **The start of a run.** A run of Falco has no attestations until the next check proves it,
+  within 30 seconds, and a unit none in the first tens of milliseconds after a change of its state.
+- **The pins.** An update of Falco's rules or configuration, by its packages or by `falcoctl`,
+  stops the attestations until it is reviewed, pinned again and Falco restarted. The proof does not
+  read Falco's program, its plugins or its unit's environment.
 - **Falco and root.** Falco runs as root, and root can change everything this runbook installs:
   the attestation is as trustworthy as Falco on the VM.

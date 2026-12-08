@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   eligibilityOf,
   parseUnitProperties,
+  processReader,
   systemctlReader,
   unitReader,
 } from '../../src/daemon/unit-state.ts';
@@ -94,9 +95,10 @@ describe('parseUnitProperties', () => {
 
 describe('eligibilityOf', () => {
   const read = parseUnitProperties(SHOWN, 'batch-worker.service');
+  const running = { ok: true, value: 'running' } as const;
 
   test('takes a running unit of the invocation observed, with no restart setting and no delegation', () => {
-    expect(eligibilityOf(claims, read)).toMatchObject({ status: 'eligible', reasons: [] });
+    expect(eligibilityOf(claims, read, running)).toMatchObject({ status: 'eligible', reasons: [] });
   });
 
   test('gives every reason a freeze of the unit could not be undone', () => {
@@ -104,7 +106,7 @@ describe('eligibilityOf', () => {
       .replace('Delegate=no', 'Delegate=yes')
       .replace('FreezerState=running', 'FreezerState=frozen');
     expect(
-      eligibilityOf({ ...claims, uid: 0 }, parseUnitProperties(shown, claims.unit)),
+      eligibilityOf({ ...claims, uid: 0 }, parseUnitProperties(shown, claims.unit), running),
     ).toMatchObject({
       status: 'ineligible',
       reasons: [
@@ -116,12 +118,117 @@ describe('eligibilityOf', () => {
     });
   });
 
-  test('is unknown, never eligible, of a unit that could not be read', () => {
+  test('takes no unit whose process observed ended or left its control group', () => {
+    expect(eligibilityOf(claims, read, { ok: true, value: 'ended' })).toMatchObject({
+      status: 'ineligible',
+      reasons: ['the process observed ended'],
+    });
+    expect(eligibilityOf(claims, read, { ok: true, value: 'moved' })).toMatchObject({
+      status: 'ineligible',
+      reasons: ['the process observed left the control group it was observed in'],
+    });
+  });
+
+  test('is unknown, never eligible, of a unit or a process that could not be read', () => {
     expect(
-      eligibilityOf(claims, { ok: false, error: 'systemctl gave no answer within 5 s' }),
+      eligibilityOf(claims, { ok: false, error: 'systemctl gave no answer within 5 s' }, running),
     ).toEqual({
       status: 'unknown',
       reasons: ['systemctl gave no answer within 5 s'],
+    });
+    const hidden = {
+      ok: false,
+      error: "the daemon's user cannot see the processes of others",
+    } as const;
+    expect(eligibilityOf(claims, read, hidden)).toMatchObject({
+      status: 'unknown',
+      reasons: [hidden.error],
+      properties: { invocationId: claims.invocationId },
+    });
+    // A reason against the freeze, found in the unit, makes it ineligible all the same.
+    const restarting = parseUnitProperties(
+      SHOWN.replace('Restart=no', 'Restart=always'),
+      claims.unit,
+    );
+    expect(eligibilityOf(claims, restarting, hidden).status).toBe('ineligible');
+  });
+});
+
+describe('processReader', () => {
+  let dir: string;
+  const BOOT = 'd915e035-1f2a-4c3b-9d4e-5f6a7b8c9d0e';
+  const GROUP = '/system.slice/batch-worker.service';
+  // A /proc and a cgroup file system of the test's own, with process 1842 in GROUP.
+  const host = (): { proc: string; cgroups: string; observed: ProcessClaims } => {
+    const proc = join(dir, 'proc');
+    const cgroups = join(dir, 'cgroup');
+    mkdirSync(join(proc, 'sys/kernel/random'), { recursive: true });
+    writeFileSync(join(proc, 'sys/kernel/random/boot_id'), `${BOOT}\n`);
+    for (const [pid, start] of [
+      ['1', '2'],
+      ['1842', '12938742'],
+    ] as const) {
+      mkdirSync(join(proc, pid));
+      // The command name holds ") " as a process may name itself.
+      writeFileSync(join(proc, pid, 'stat'), `${pid} (k) S) S ${'0 '.repeat(18)}${start} 0 0\n`);
+      writeFileSync(join(proc, pid, 'cgroup'), `0::${pid === '1' ? '/init.scope' : GROUP}\n`);
+    }
+    mkdirSync(join(cgroups, GROUP), { recursive: true });
+    const cgroupId = statSync(join(cgroups, GROUP), { bigint: true }).ino.toString();
+    const observed = {
+      ...claims,
+      bootId: BOOT,
+      pid: 1842,
+      starttime: '12938742',
+      cgroupId,
+    } as ProcessClaims;
+    return { proc, cgroups, observed };
+  };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'process-'));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('finds the process observed running in the control group observed', async () => {
+    const { proc, cgroups, observed } = host();
+    expect(await processReader(proc, cgroups)(observed)).toEqual({ ok: true, value: 'running' });
+  });
+
+  test('takes a process gone, another of its pid, or one of another boot, as ended', async () => {
+    const { proc, cgroups, observed } = host();
+    const read = processReader(proc, cgroups);
+    expect(await read({ ...observed, starttime: '12938741' })).toEqual({
+      ok: true,
+      value: 'ended',
+    });
+    expect(await read({ ...observed, bootId: 'e915e035-1f2a-4c3b-9d4e-5f6a7b8c9d0e' })).toEqual({
+      ok: true,
+      value: 'ended',
+    });
+    rmSync(join(proc, '1842'), { recursive: true });
+    expect(await read(observed)).toEqual({ ok: true, value: 'ended' });
+  });
+
+  test('takes a group made again under the same path as another', async () => {
+    const { proc, cgroups, observed } = host();
+    rmSync(join(cgroups, GROUP), { recursive: true });
+    // Another directory first, so that the new one cannot take the inode the old one had.
+    mkdirSync(join(cgroups, 'other'));
+    mkdirSync(join(cgroups, GROUP));
+    expect(await processReader(proc, cgroups)(observed)).toEqual({ ok: true, value: 'moved' });
+    rmSync(join(cgroups, GROUP), { recursive: true });
+    expect(await processReader(proc, cgroups)(observed)).toEqual({ ok: true, value: 'moved' });
+  });
+
+  test('says when /proc hides the processes of others, which would pass for ended', async () => {
+    const { proc, cgroups, observed } = host();
+    rmSync(join(proc, '1'), { recursive: true });
+    expect(await processReader(proc, cgroups)(observed)).toEqual({
+      ok: false,
+      error: `the daemon's user cannot see the processes of others in ${proc}`,
     });
   });
 });
@@ -191,5 +298,22 @@ describe('systemctlReader', () => {
     const missing = await unitReader(join(dir, 'missing'))('a.service');
     expect(missing.ok).toBe(false);
     expect(missing.ok ? '' : missing.error).toStartWith('systemctl could not run: ');
+  });
+
+  test('answers at the timeout though the process does not end, and starts no fifth', async () => {
+    // A process the kill does not end at once, as one in an uninterruptible wait: the child that
+    // holds its output open keeps the read from closing for 2 seconds.
+    const held = systemctl('sleep 2 & wait');
+    const read = unitReader(held, 100);
+    const started = Date.now();
+    const answers = await Promise.all([1, 2, 3, 4].map(() => read('a.service')));
+    expect(Date.now() - started).toBeLessThan(1_500);
+    for (const answer of answers) {
+      expect(answer).toEqual({ ok: false, error: 'systemctl gave no answer within 0.1 s' });
+    }
+    expect(await read('a.service')).toEqual({
+      ok: false,
+      error: '4 reads of systemctl killed at their timeout have not ended',
+    });
   });
 });
