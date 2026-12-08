@@ -7,13 +7,13 @@ import {
   OutcomeUnknown,
   type ResponseAdapter,
 } from '../adapters/adapter.ts';
-import { isPrivate, isProtected } from '../authorization.ts';
+import { inRange, PRIVATE_RANGES } from '../address.ts';
 import type { StatusView, UnaccountedView } from '../engine.ts';
-import type { HostView } from '../host.ts';
+import { type HostView, hostProtects } from '../host.ts';
 import type { JournalEntry } from '../journal.ts';
 import type { Tracked } from '../limits.ts';
-import type { ActionPolicy } from '../policy.ts';
-import type { BrokerRefusal, BrokerRequest } from '../protocol.ts';
+import type { BlockAutomaticPolicy, BlockPolicy } from '../policy.ts';
+import type { BlockRequest, BrokerRefusal } from '../protocol.ts';
 import type { ActionHandler, HandlerContext } from './handler.ts';
 
 // The blocks of `firewall.block_ip`, in a table of the broker's own, by its adapter: nftables, or
@@ -41,7 +41,20 @@ const BUSY = 'a process of the adapter that did not end in time may still change
 
 const iso = (time: number): string => new Date(time).toISOString();
 
-export class FirewallHandler implements ActionHandler {
+// Whether a response may never fall on `address`: one the host always protects, or one in a
+// range the policy protects.
+const isProtected = (address: string, limits: BlockPolicy, host: HostView): boolean =>
+  hostProtects(host, address) || limits.protected.some((range) => inRange(address, range));
+
+// Whether `address` is private, in no range the policy allows to be blocked. A host's neighbours,
+// its clients behind a NAT and its own services are found in private networks, and a block of one
+// cuts the host off from them: an operator allows the ranges where an internal threat may be
+// contained.
+const isPrivate = (address: string, limits: BlockPolicy): boolean =>
+  PRIVATE_RANGES.some((range) => inRange(address, range)) &&
+  !limits.allowedPrivate.some((range) => inRange(address, range));
+
+export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
   readonly action = 'firewall.block_ip';
   // Why the firewall is not as the broker expects it: its table differs from root's, it holds
   // blocks the journal does not account for, it cannot be read, or a process of the adapter may
@@ -77,7 +90,7 @@ export class FirewallHandler implements ActionHandler {
   // Whether the address is one the broker never blocks, or a private one the policy does not allow.
   // A host it cannot read is one whose addresses it cannot tell apart from the request's: the
   // request is refused.
-  protection(request: BrokerRequest, limits: ActionPolicy): BrokerRefusal | null {
+  protection(request: BlockRequest, limits: BlockPolicy): BrokerRefusal | null {
     try {
       if (isProtected(request.address, limits, this.deps.host())) return 'protected';
     } catch (error) {
@@ -85,6 +98,10 @@ export class FirewallHandler implements ActionHandler {
       return 'protected';
     }
     return isPrivate(request.address, limits) ? 'private' : null;
+  }
+
+  automaticallyProtected(request: BlockRequest, automatic: BlockAutomaticPolicy): boolean {
+    return automatic.protected.some((range) => inRange(request.address, range));
   }
 
   problem(): string | null {

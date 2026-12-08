@@ -55,9 +55,6 @@ export interface AutomaticPolicy {
   // Responses approved on the policy in force at once, and in the last hour.
   maxActive: number;
   perHour: number;
-  // Ranges only an administrator may block, such as the proxies, balancers, resolvers and gateways
-  // a block of which would cut the host off.
-  protected: readonly Network[];
   // What becomes of a request the policy does not approve: it waits for an administrator, or it is
   // refused.
   fallback: 'approval' | 'refuse';
@@ -67,6 +64,13 @@ export interface AutomaticPolicy {
   breaker: { maxRequests: number; windowSeconds: number; maxFailures: number };
 }
 
+export interface BlockAutomaticPolicy extends AutomaticPolicy {
+  // Ranges only an administrator may block, such as the proxies, balancers, resolvers and gateways
+  // a block of which would cut the host off.
+  protected: readonly Network[];
+}
+
+// What the policy of every action holds.
 export interface ActionPolicy {
   // Whether each response waits for an administrator's approval, or the broker approves those its
   // automatic policy allows, when the client asks it to.
@@ -85,16 +89,28 @@ export interface ActionPolicy {
   perHour: number;
   // Responses in force at once.
   maxActive: number;
-  // How long after a response of an address ends, or its request is denied or lapses, a new request
-  // of the address is refused.
+  // How long after a response of a target ends, or its request is denied or lapses, a new request
+  // of the target is refused.
   cooldownSeconds: number;
-  // The seconds of responses of one address the last 24 hours may hold, the new one with them.
-  maxBlockedSecondsPerAddressPerDay: number;
+  // The seconds of responses of one target the last 24 hours may hold, the new one with them.
+  maxSecondsPerTargetPerDay: number;
+}
+
+// Of firewall.block_ip, besides: its daily limit is named maxBlockedSecondsPerAddressPerDay.
+export interface BlockPolicy extends ActionPolicy {
+  automatic?: BlockAutomaticPolicy;
   // Ranges no response may fall on, besides those the broker always protects.
   protected: readonly Network[];
   // Ranges of private addresses a response may fall on, which it otherwise may not.
   allowedPrivate: readonly Network[];
 }
+
+// The policy of each action the broker carries out.
+export interface ActionPolicies {
+  'firewall.block_ip': BlockPolicy;
+}
+
+export type PolicyOf<A extends BrokerAction> = ActionPolicies[A];
 
 export interface BrokerPolicy {
   // How the responses are carried out: in the host's nftables, or by the dry run, which changes
@@ -110,7 +126,7 @@ export interface BrokerPolicy {
   issuers: ReadonlyMap<string, IssuerPolicy>;
   // The keys of all issuers by key id, which no two issuers share.
   keys: ReadonlyMap<string, TrustedKey>;
-  actions: Partial<Record<BrokerAction, ActionPolicy>>;
+  actions: Partial<ActionPolicies>;
   // The SHA-256 of the policy's text, as `sha256:<hex>`: written with each decision of its
   // automatic policy, to tell which policy made it.
   hash: string;
@@ -274,26 +290,29 @@ const rangesOf = (value: unknown, at: string): Network[] => {
   );
 };
 
-// The automatic policy of an action, which may only narrow what the action allows.
+const AUTOMATIC_FIELDS = [
+  'shadow',
+  'detections',
+  'minSeverity',
+  'maxEventAgeSeconds',
+  'maxSeconds',
+  'maxActive',
+  'perHour',
+  'fallback',
+  'breaker',
+];
+
+// The automatic policy of an action, which may only narrow what the action allows, with the fields
+// of the action's own, `own`, left for its reader.
 const automaticOf = (
   value: unknown,
   at: string,
   mode: ActionPolicy['mode'],
   action: Omit<ActionPolicy, 'automatic'>,
   issuers: ReadonlyMap<string, IssuerPolicy>,
-): AutomaticPolicy => {
-  const automatic = object(value, at, [
-    'shadow',
-    'detections',
-    'minSeverity',
-    'maxEventAgeSeconds',
-    'maxSeconds',
-    'maxActive',
-    'perHour',
-    'protected',
-    'fallback',
-    'breaker',
-  ]);
+  own: readonly string[],
+): { policy: AutomaticPolicy; fields: Record<string, unknown> } => {
+  const automatic = object(value, at, [...AUTOMATIC_FIELDS, ...own]);
   if (automatic.shadow !== undefined && typeof automatic.shadow !== 'boolean') {
     fail(`${at}.shadow`, 'must be true or false');
   }
@@ -354,43 +373,47 @@ const automaticOf = (
     );
   }
   return {
-    shadow,
-    detections,
-    minSeverity,
-    maxEventAgeSeconds: narrower('maxEventAgeSeconds', 10, action.maxEventAgeSeconds),
-    maxSeconds: narrower('maxSeconds', MIN_RESPONSE_SECONDS, action.maxSeconds),
-    maxActive: narrower('maxActive', 1, action.maxActive),
-    perHour: narrower('perHour', 1, action.perHour),
-    protected: rangesOf(automatic.protected, `${at}.protected`),
-    fallback: fallback as AutomaticPolicy['fallback'],
-    breaker: {
-      maxRequests,
-      windowSeconds: integer(breaker.windowSeconds, `${at}.breaker.windowSeconds`, 60, 86_400),
-      maxFailures: integer(breaker.maxFailures, `${at}.breaker.maxFailures`, 1, 100),
+    policy: {
+      shadow,
+      detections,
+      minSeverity,
+      maxEventAgeSeconds: narrower('maxEventAgeSeconds', 10, action.maxEventAgeSeconds),
+      maxSeconds: narrower('maxSeconds', MIN_RESPONSE_SECONDS, action.maxSeconds),
+      maxActive: narrower('maxActive', 1, action.maxActive),
+      perHour: narrower('perHour', 1, action.perHour),
+      fallback: fallback as AutomaticPolicy['fallback'],
+      breaker: {
+        maxRequests,
+        windowSeconds: integer(breaker.windowSeconds, `${at}.breaker.windowSeconds`, 60, 86_400),
+        maxFailures: integer(breaker.maxFailures, `${at}.breaker.maxFailures`, 1, 100),
+      },
     },
+    fields: automatic,
   };
 };
 
+const ACTION_FIELDS = [
+  'mode',
+  'scope',
+  'maxSeconds',
+  'minSeverity',
+  'maxEventAgeSeconds',
+  'perHour',
+  'maxActive',
+  'allowRenewal',
+  'cooldownSeconds',
+  'automatic',
+];
+
+// The fields of every action's policy, with the action's own, `own`, left for its reader, and its
+// daily limit read from the field `daily`.
 const actionOf = (
   value: unknown,
   at: string,
-  issuers: ReadonlyMap<string, IssuerPolicy>,
-): ActionPolicy => {
-  const action = object(value, at, [
-    'mode',
-    'scope',
-    'maxSeconds',
-    'minSeverity',
-    'maxEventAgeSeconds',
-    'perHour',
-    'maxActive',
-    'allowRenewal',
-    'cooldownSeconds',
-    'maxBlockedSecondsPerAddressPerDay',
-    'protected',
-    'allowedPrivate',
-    'automatic',
-  ]);
+  own: readonly string[],
+  daily: string,
+): { policy: Omit<ActionPolicy, 'automatic'>; fields: Record<string, unknown> } => {
+  const action = object(value, at, [...ACTION_FIELDS, daily, ...own]);
   if (action.mode !== 'approval' && action.mode !== 'automatic') {
     fail(`${at}.mode`, 'must be "approval" or "automatic"');
   }
@@ -399,13 +422,66 @@ const actionOf = (
     fail(`${at}.automatic`, 'is required in the automatic mode');
   }
   if (action.scope !== 'host') fail(`${at}.scope`, 'must be "host"');
-  // A block in force is never extended: a new request of its address is refused until it ends.
+  // A response in force is never extended: a new request of its target is refused until it ends.
   if (action.allowRenewal !== undefined && action.allowRenewal !== false) {
     fail(`${at}.allowRenewal`, 'must be false: a response in force is never extended');
   }
   if (!(FINDING_SEVERITIES as readonly unknown[]).includes(action.minSeverity)) {
     fail(`${at}.minSeverity`, `must be one of ${FINDING_SEVERITIES.join(', ')}`);
   }
+  const maxSeconds = integer(
+    action.maxSeconds,
+    `${at}.maxSeconds`,
+    MIN_RESPONSE_SECONDS,
+    MAX_RESPONSE_SECONDS,
+  );
+  const maxSecondsPerTargetPerDay = integer(
+    action[daily],
+    `${at}.${daily}`,
+    MIN_RESPONSE_SECONDS,
+    86_400,
+  );
+  // A response longer than a target may have in a day would be refused every time, as over the
+  // daily limit, which would not name this setting.
+  if (maxSeconds > maxSecondsPerTargetPerDay) {
+    fail(
+      `${at}.maxSeconds`,
+      `is ${maxSeconds}, more than ${daily}, ${maxSecondsPerTargetPerDay}: every request that long would be refused`,
+    );
+  }
+  return {
+    policy: {
+      mode,
+      scope: 'host',
+      maxSeconds,
+      minSeverity: action.minSeverity as FindingSeverity,
+      maxEventAgeSeconds: integer(
+        action.maxEventAgeSeconds,
+        `${at}.maxEventAgeSeconds`,
+        60,
+        86_400,
+      ),
+      perHour: integer(action.perHour, `${at}.perHour`, 1, 1000),
+      maxActive: integer(action.maxActive, `${at}.maxActive`, 1, MAX_ACTIVE),
+      cooldownSeconds: integer(action.cooldownSeconds, `${at}.cooldownSeconds`, 0, 7 * 86_400),
+      maxSecondsPerTargetPerDay,
+    },
+    fields: action,
+  };
+};
+
+// The policy of firewall.block_ip.
+const blockOf = (
+  value: unknown,
+  at: string,
+  issuers: ReadonlyMap<string, IssuerPolicy>,
+): BlockPolicy => {
+  const { policy, fields: action } = actionOf(
+    value,
+    at,
+    ['protected', 'allowedPrivate'],
+    'maxBlockedSecondsPerAddressPerDay',
+  );
   const protectedRanges = rangesOf(action.protected, `${at}.protected`);
   const allowedPrivate = rangesOf(action.allowedPrivate, `${at}.allowedPrivate`);
   for (const [index, range] of allowedPrivate.entries()) {
@@ -422,43 +498,28 @@ const actionOf = (
       );
     }
   }
-  const maxSeconds = integer(
-    action.maxSeconds,
-    `${at}.maxSeconds`,
-    MIN_RESPONSE_SECONDS,
-    MAX_RESPONSE_SECONDS,
-  );
-  const maxBlockedSecondsPerAddressPerDay = integer(
-    action.maxBlockedSecondsPerAddressPerDay,
-    `${at}.maxBlockedSecondsPerAddressPerDay`,
-    MIN_RESPONSE_SECONDS,
-    86_400,
-  );
-  // A response longer than an address may be blocked in a day would be refused every time, as
-  // over the daily limit, which would not name this setting.
-  if (maxSeconds > maxBlockedSecondsPerAddressPerDay) {
-    fail(
-      `${at}.maxSeconds`,
-      `is ${maxSeconds}, more than maxBlockedSecondsPerAddressPerDay, ${maxBlockedSecondsPerAddressPerDay}: every request that long would be refused`,
-    );
-  }
-  const read: Omit<ActionPolicy, 'automatic'> = {
-    mode,
-    scope: 'host',
-    maxSeconds,
-    minSeverity: action.minSeverity as FindingSeverity,
-    maxEventAgeSeconds: integer(action.maxEventAgeSeconds, `${at}.maxEventAgeSeconds`, 60, 86_400),
-    perHour: integer(action.perHour, `${at}.perHour`, 1, 1000),
-    maxActive: integer(action.maxActive, `${at}.maxActive`, 1, MAX_ACTIVE),
-    cooldownSeconds: integer(action.cooldownSeconds, `${at}.cooldownSeconds`, 0, 7 * 86_400),
-    maxBlockedSecondsPerAddressPerDay,
-    protected: protectedRanges,
-    allowedPrivate,
+  const read = { ...policy, protected: protectedRanges, allowedPrivate };
+  if (action.automatic === undefined) return read;
+  const automatic = automaticOf(action.automatic, `${at}.automatic`, policy.mode, policy, issuers, [
+    'protected',
+  ]);
+  return {
+    ...read,
+    automatic: {
+      ...automatic.policy,
+      protected: rangesOf(automatic.fields.protected, `${at}.automatic.protected`),
+    },
   };
-  return action.automatic === undefined
-    ? read
-    : { ...read, automatic: automaticOf(action.automatic, `${at}.automatic`, mode, read, issuers) };
 };
+
+// The reader of each action's policy.
+const ACTION_READERS: {
+  [A in BrokerAction]: (
+    value: unknown,
+    at: string,
+    issuers: ReadonlyMap<string, IssuerPolicy>,
+  ) => PolicyOf<A>;
+} = { 'firewall.block_ip': blockOf };
 
 // Reads the policy's text, or says which field fails.
 export const parsePolicy = (
@@ -505,7 +566,7 @@ export const parsePolicy = (
     }
     const { issuers, keys } = issuersOf(root.issuers);
     const given = named(root.actions ?? fail('actions', 'is required'), 'actions');
-    const actions: Partial<Record<BrokerAction, ActionPolicy>> = {};
+    const actions: Partial<ActionPolicies> = {};
     for (const name of Object.keys(given)) {
       if (isResponseAction(name) && !isBrokerAction(name)) {
         fail(
@@ -514,7 +575,8 @@ export const parsePolicy = (
         );
       }
       if (!isBrokerAction(name)) fail('actions', `unknown action "${name}"`);
-      actions[name as BrokerAction] = actionOf(given[name], `actions.${name}`, issuers);
+      const action = name as BrokerAction;
+      actions[action] = ACTION_READERS[action](given[name], `actions.${name}`, issuers);
     }
     if (Object.keys(actions).length === 0) fail('actions', 'must allow at least one action');
     const hash = `sha256:${createHash('sha256').update(text, 'utf8').digest('hex')}`;

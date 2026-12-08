@@ -1,17 +1,16 @@
 import { FINDING_SEVERITIES } from '../tools/report-finding.ts';
 import { ACTION_TARGETS } from './actions.ts';
-import { inRange, PRIVATE_RANGES } from './address.ts';
 import { type AttestationClaims, attestedTarget, readClaims } from './evidence.ts';
-import { type HostView, hostProtects } from './host.ts';
 import type { ActionPolicy, BrokerPolicy } from './policy.ts';
-import type { BrokerRefusal, BrokerRequest } from './protocol.ts';
+import { type BrokerRefusal, type BrokerRequest, targetOf } from './protocol.ts';
 import { signerOf } from './signatures.ts';
 
-// What the broker checks of a request on its own, whatever the client checked before: that a
-// producer it trusts signed the evidence, that the evidence names this host and the address the
-// request names in the role its action needs, from a detection the operator reviewed, grave enough
-// and fresh enough, and that the address is none the broker protects. A client that forged or
-// changed the evidence holds no producer's key, and its request fails here.
+// What the broker checks of a request on its own, whatever the client checked before, the same for
+// every action: that a producer it trusts signed the evidence, and that the evidence names this
+// host and the target the request names in the role its action needs, from a detection the
+// operator reviewed, grave enough and fresh enough. What a response of an action may never fall on
+// is its handler's to check. A client that forged or changed the evidence holds no producer's key,
+// and its request fails here.
 
 // How far ahead of the broker's clock an observation may be dated, for clocks a little apart.
 export const MAX_AHEAD_MS = 60_000;
@@ -44,7 +43,7 @@ export const authorizeEvidence = (
   if (!issuer.detections.includes(claims.rule)) return { ok: false, refusal: 'detection' };
   if (claims.asset !== policy.asset) return { ok: false, refusal: 'asset' };
   if (claims.role !== ACTION_TARGETS[request.action].role) return { ok: false, refusal: 'role' };
-  if (attestedTarget(claims) !== request.address) return { ok: false, refusal: 'address' };
+  if (attestedTarget(claims) !== targetOf(request)) return { ok: false, refusal: 'address' };
   if (severityRank(claims.severity) < severityRank(limits.minSeverity))
     return { ok: false, refusal: 'severity' };
   if (claims.observedAt > now + MAX_AHEAD_MS) return { ok: false, refusal: 'ahead' };
@@ -53,16 +52,3 @@ export const authorizeEvidence = (
   }
   return { ok: true, claims };
 };
-
-// Whether a response may never fall on `address`: one the host always protects, or one in a
-// range the policy protects.
-export const isProtected = (address: string, limits: ActionPolicy, host: HostView): boolean =>
-  hostProtects(host, address) || limits.protected.some((range) => inRange(address, range));
-
-// Whether `address` is private, in no range the policy allows to be blocked. A host's neighbours,
-// its clients behind a NAT and its own services are found in private networks, and a block of one
-// cuts the host off from them: an operator allows the ranges where an internal threat may be
-// contained.
-export const isPrivate = (address: string, limits: ActionPolicy): boolean =>
-  PRIVATE_RANGES.some((range) => inRange(address, range)) &&
-  !limits.allowedPrivate.some((range) => inRange(address, range));

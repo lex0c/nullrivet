@@ -1,4 +1,5 @@
 import { errorMessage } from '../errors.ts';
+import type { BrokerAction } from './actions.ts';
 import type { ResponseAdapter } from './adapters/adapter.ts';
 import { authorizeEvidence, MAX_AHEAD_MS } from './authorization.ts';
 import { type AutomaticReason, evaluateAutomatic } from './automatic.ts';
@@ -17,7 +18,7 @@ import {
   writeStop,
 } from './journal.ts';
 import { horizonOf, RequestBook, type Tracked } from './limits.ts';
-import type { ActionPolicy, AutomaticPolicy, BrokerPolicy } from './policy.ts';
+import type { ActionPolicy, AutomaticPolicy, BrokerPolicy, PolicyOf } from './policy.ts';
 import {
   type BrokerRefusal,
   type BrokerRequest,
@@ -26,6 +27,7 @@ import {
   readRequest,
   readStateQuery,
   sameRequest,
+  targetOf,
 } from './protocol.ts';
 
 // The broker's decisions. A client asks for a response on the evidence of a producer it does not
@@ -506,7 +508,7 @@ export class ResponseEngine {
       return this.refuse(idOf(value), 'malformed', `a request of ${client.user}: ${read.error}`);
     }
     const request = read.value;
-    const why = `the request ${request.id} of ${client.user} for ${request.address}`;
+    const why = `the request ${request.id} of ${client.user} for ${targetOf(request)}`;
     const known = this.book.get(request.id);
     if (known !== undefined) {
       // A request sent again, as by a client that lost the answer or follows what became of it, is
@@ -613,7 +615,7 @@ export class ResponseEngine {
   // The checks of a request at `now` that need no reading of the firewall.
   private checkRequest(
     request: BrokerRequest,
-    limits: ActionPolicy,
+    limits: PolicyOf<BrokerAction>,
     now: number,
   ): { ok: true; claims: AttestationClaims } | { ok: false; refusal: BrokerRefusal } {
     if (request.seconds > limits.maxSeconds) return { ok: false, refusal: 'seconds' };
@@ -631,10 +633,11 @@ export class ResponseEngine {
   private evaluate(
     request: BrokerRequest,
     claims: AttestationClaims,
-    limits: ActionPolicy,
-    automatic: NonNullable<ActionPolicy['automatic']>,
+    limits: PolicyOf<BrokerAction>,
+    automatic: NonNullable<PolicyOf<BrokerAction>['automatic']>,
     now: number,
   ): AutomaticReason {
+    const handler = this.handlers[request.action];
     const inForce = this.book
       .inForce(now)
       .filter((tracked) => tracked.request.action === request.action).length;
@@ -643,9 +646,10 @@ export class ResponseEngine {
       claims,
       policy: automatic,
       ledger: this.book.automaticLedger(request, automatic, now),
-      unhealthy: this.handlers[request.action].problem(),
+      unhealthy: handler.problem(),
       tripped: (automatic.shadow ? this.book.shadowTripped : this.book.tripped) ?? this.tripAsked(),
       actionFull: inForce >= limits.maxActive,
+      protected: handler.automaticallyProtected(request, automatic),
       now,
     });
   }
@@ -834,7 +838,7 @@ export class ResponseEngine {
       return refused('journal', this.journalFailed(error));
     }
     this.deps.log(
-      `approved by ${admin.user}: ${id} for ${tracked.request.address} until ${iso(endsAt)}`,
+      `approved by ${admin.user}: ${id} for ${targetOf(tracked.request)} until ${iso(endsAt)}`,
     );
     await handler.carryOut(tracked, endsAt);
     return { v: 1, ok: true, request: this.answerOf(tracked, this.now()) };
@@ -895,7 +899,7 @@ export class ResponseEngine {
         return { v: 1, ok: false, refusal: 'journal', error: this.problem ?? 'the journal failed' };
       }
       this.responsesEnded();
-      this.deps.log(`reverted by ${admin.user}: ${id}, the block of ${tracked.request.address}`);
+      this.deps.log(`reverted by ${admin.user}: ${id}, the block of ${targetOf(tracked.request)}`);
       const handler = this.handlerOf(tracked);
       let why = await handler.undo([tracked]);
       // Read back whole, so that the answer, and the client that follows the request, tell the

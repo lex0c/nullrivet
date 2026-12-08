@@ -22,12 +22,10 @@ const RULE_ID = /^[a-z0-9-]{1,64}$/;
 export const MAX_RATIONALE_CHARS = 200;
 
 // A response a client asks for: the proposal of one of its sessions, and the attestation, as its
-// producer wrote it, of the observation the proposal rests on.
-export interface BrokerRequest {
+// producer wrote it, of the observation the proposal rests on. Each action names its target in a
+// field of its own.
+interface RequestFields {
   id: string;
-  action: BrokerAction;
-  // As parseAddress writes it.
-  address: string;
   seconds: number;
   // The rule and the session of the client that made the proposal, and the session's finding it
   // rests on: for an administrator to find them in the client's records.
@@ -43,6 +41,25 @@ export interface BrokerRequest {
   // response waits for an administrator. It never widens what the broker's policy allows.
   mode?: 'automatic';
 }
+
+export interface BlockRequest extends RequestFields {
+  action: 'firewall.block_ip';
+  // As parseAddress writes it.
+  address: string;
+}
+
+export type BrokerRequest = BlockRequest;
+
+// The request of `action`.
+export type RequestOf<A extends BrokerAction> = Extract<BrokerRequest, { action: A }>;
+
+// What a request's response falls on, as the attestation it rests on must name it.
+export const targetOf = (request: BrokerRequest): string => {
+  switch (request.action) {
+    case 'firewall.block_ip':
+      return request.address;
+  }
+};
 
 const REQUEST_FIELDS = [
   'v',
@@ -64,16 +81,31 @@ const refused = (error: string): { ok: false; error: string } => ({ ok: false, e
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// The fields of a request but its evidence, or which one fails: the address as parseAddress writes
-// it.
+// The target of a request of `action`, in the field the action names it by.
+const readTarget = (
+  action: BrokerAction,
+  value: Record<string, unknown>,
+): Result<Pick<BlockRequest, 'address'>> => {
+  switch (action) {
+    case 'firewall.block_ip': {
+      const parsed = parseAddress(value.address);
+      return parsed.ok
+        ? { ok: true, value: { address: parsed.value } }
+        : refused(`address ${parsed.error}`);
+    }
+  }
+};
+
+// The fields of a request but its evidence, or which one fails: the target in the one form it is
+// compared in.
 export const readRequestFields = (
   value: Record<string, unknown>,
 ): Result<Omit<BrokerRequest, 'evidence'>> => {
-  const { id, action, address, seconds, rule, session, finding, rationale } = value;
+  const { id, action, seconds, rule, session, finding, rationale } = value;
   if (typeof id !== 'string' || !REQUEST_ID.test(id)) return refused('id must be a random UUID');
   if (!isBrokerAction(action)) return refused('action is not one the broker carries out');
-  const parsed = parseAddress(address);
-  if (!parsed.ok) return refused(`address ${parsed.error}`);
+  const target = readTarget(action, value);
+  if (!target.ok) return target;
   if (
     typeof seconds !== 'number' ||
     !Number.isInteger(seconds) ||
@@ -101,12 +133,12 @@ export const readRequestFields = (
   }
   return {
     ok: true,
-    value: { id, action, address: parsed.value, seconds, rule, session, finding, rationale },
+    value: { id, action, ...target.value, seconds, rule, session, finding, rationale },
   };
 };
 
-// Reads a request, or says which field fails. The address is written as parseAddress writes it,
-// so that two writings of one address are one request.
+// Reads a request, or says which field fails. The target is written in one form, as parseAddress
+// writes an address, so that two writings of one target are one request.
 export const readRequest = (value: unknown): Result<BrokerRequest> => {
   if (!isObject(value)) return refused('a request must be an object');
   const unknown = Object.keys(value).find((key) => !REQUEST_FIELDS.includes(key));
@@ -152,7 +184,7 @@ export const sameRequest = (a: BrokerRequest, b: BrokerRequest): boolean =>
 const requestFields = (request: BrokerRequest): unknown[] => [
   request.id,
   request.action,
-  request.address,
+  targetOf(request),
   request.seconds,
   request.rule,
   request.session,

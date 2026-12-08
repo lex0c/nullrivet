@@ -1,4 +1,3 @@
-import { inRange } from './address.ts';
 import { severityRank } from './authorization.ts';
 import type { AttestationClaims } from './evidence.ts';
 import type { AutomaticPolicy } from './policy.ts';
@@ -23,7 +22,7 @@ export const AUTOMATIC_REASONS = [
   'stale',
   'seconds',
   'protected',
-  // The address had a response in force in the last day: a block is never renewed with no
+  // The target had a response in force in the last day: a response is never renewed with no
   // administrator.
   'renewal',
   'hourly',
@@ -46,7 +45,7 @@ export interface AutomaticLedger {
   active: number;
   // Requests of the action taken in the breaker's window, the one evaluated with them.
   inWindow: number;
-  // Whether the address had a response in force in the last day, whoever approved it, or one held
+  // Whether the target had a response in force in the last day, whoever approved it, or one held
   // eligible.
   renewal: boolean;
 }
@@ -62,6 +61,9 @@ export interface AutomaticContext {
   tripped: string | null;
   // Whether the action's responses in force, whoever approved them, reach its own limit.
   actionFull: boolean;
+  // Whether the target is one only an administrator may respond on, by the action's automatic
+  // policy.
+  protected: boolean;
   now: number;
 }
 
@@ -76,7 +78,7 @@ export const evaluateAutomatic = (context: AutomaticContext): AutomaticReason =>
   if (severityRank(claims.severity) < severityRank(policy.minSeverity)) return 'severity';
   if (now - claims.observedAt > policy.maxEventAgeSeconds * 1000) return 'stale';
   if (request.seconds > policy.maxSeconds) return 'seconds';
-  if (policy.protected.some((range) => inRange(request.address, range))) return 'protected';
+  if (context.protected) return 'protected';
   if (ledger.renewal) return 'renewal';
   if (ledger.lastHour >= policy.perHour) return 'hourly';
   if (ledger.active >= policy.maxActive || context.actionFull) return 'max-active';

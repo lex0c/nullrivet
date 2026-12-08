@@ -3,7 +3,7 @@ import type { AutomaticLedger, AutomaticReason } from './automatic.ts';
 import { type AttestationClaims, attestationIdentity, readClaims } from './evidence.ts';
 import type { Authorization, JournalRecord, Party } from './journal.ts';
 import type { ActionPolicy, AutomaticPolicy } from './policy.ts';
-import type { BrokerRefusal, BrokerRequest, RequestState } from './protocol.ts';
+import { type BrokerRefusal, type BrokerRequest, type RequestState, targetOf } from './protocol.ts';
 
 // The requests the broker took, rebuilt from its journal when it starts and kept as it writes:
 // what each became, the observations they consumed, and what counts against the policy's limits.
@@ -52,11 +52,14 @@ export interface Tracked {
 export const isResponse = (tracked: Tracked): boolean =>
   tracked.state === 'approved' || tracked.state === 'applied' || tracked.state === 'unknown';
 
+// Whether two requests of one action fall on one target.
+const sameTarget = (a: BrokerRequest, b: BrokerRequest): boolean => targetOf(a) === targetOf(b);
+
 // A response that may be in force: approved, carried out, or of an outcome not known.
 const inForce = (tracked: Tracked, now: number): boolean =>
   isResponse(tracked) && now < (tracked.endsAt ?? 0);
 
-// When a request stopped holding its address: its response's end, its denial or failure, or its
+// When a request stopped holding its target: its response's end, its denial or failure, or its
 // lapse. Null while it still holds it.
 const endOf = (tracked: Tracked, now: number): number | null => {
   switch (tracked.state) {
@@ -102,7 +105,7 @@ export class RequestBook {
   // out, or the last rearm.
   private readonly automaticFailures = new Map<string, number>();
 
-  // `horizonMs`: how long after it stopped holding its address a request is kept, past every
+  // `horizonMs`: how long after it stopped holding its target a request is kept, past every
   // window the policy counts: a day, the longest cooldown, and the longest age of an observation.
   constructor(private readonly horizonMs: number) {}
 
@@ -268,7 +271,7 @@ export class RequestBook {
     // When each was approved, or would have been: in a shadow, as it was evaluated.
     const decided = (tracked: Tracked): number =>
       policy.shadow ? tracked.requestedAt : (tracked.decidedAt ?? tracked.requestedAt);
-    const ofAddress = ofAction.filter((tracked) => tracked.request.address === request.address);
+    const ofTarget = ofAction.filter((tracked) => sameTarget(tracked.request, request));
     return {
       lastHour: counted.filter((tracked) => decided(tracked) > now - HOUR_MS).length,
       active: counted.filter((tracked) =>
@@ -282,7 +285,7 @@ export class RequestBook {
         ).length + 1,
       // By when each response ended, or would have: a long one approved more than a day ago may
       // have ended only a moment ago.
-      renewal: ofAddress.some(
+      renewal: ofTarget.some(
         (tracked) =>
           (tracked.endsAt !== undefined && (endOf(tracked, now) ?? now) > now - DAY_MS) ||
           (policy.shadow &&
@@ -347,21 +350,19 @@ export class RequestBook {
     return [...this.byId.values()].filter((tracked) => tracked.request.action === request.action);
   }
 
-  // Why a new request of `request.address` is refused now, by what the requests before it hold.
+  // Why a new request of the target of `request` is refused now, by what the requests before it
+  // hold.
   requestRefusal(request: BrokerRequest, limits: ActionPolicy, now: number): BrokerRefusal | null {
     const ofAction = this.ofAction(request);
-    const ofAddress = ofAction.filter((tracked) => tracked.request.address === request.address);
-    // A request of the address waits, or its response is in force: a response is never extended.
-    if (ofAddress.some((tracked) => endOf(tracked, now) === null)) return 'active';
+    const ofTarget = ofAction.filter((tracked) => sameTarget(tracked.request, request));
+    // A request of the target waits, or its response is in force: a response is never extended.
+    if (ofTarget.some((tracked) => endOf(tracked, now) === null)) return 'active';
     const lastEnd = Math.max(
       Number.NEGATIVE_INFINITY,
-      ...ofAddress.map((tracked) => endOf(tracked, now) as number),
+      ...ofTarget.map((tracked) => endOf(tracked, now) as number),
     );
     if (now < lastEnd + limits.cooldownSeconds * 1000) return 'cooldown';
-    if (
-      this.dailySeconds(ofAddress, now) + request.seconds >
-      limits.maxBlockedSecondsPerAddressPerDay
-    ) {
+    if (this.dailySeconds(ofTarget, now) + request.seconds > limits.maxSecondsPerTargetPerDay) {
       return 'daily';
     }
     const lastHour = ofAction.filter((tracked) => tracked.requestedAt > now - HOUR_MS).length;
@@ -372,10 +373,10 @@ export class RequestBook {
   // Why the approval of `tracked` is refused now by the responses in force.
   approvalRefusal(tracked: Tracked, limits: ActionPolicy, now: number): BrokerRefusal | null {
     const others = this.ofAction(tracked.request).filter((other) => other !== tracked);
-    const ofAddress = others.filter((other) => other.request.address === tracked.request.address);
+    const ofTarget = others.filter((other) => sameTarget(other.request, tracked.request));
     if (
-      this.dailySeconds(ofAddress, now) + tracked.request.seconds >
-      limits.maxBlockedSecondsPerAddressPerDay
+      this.dailySeconds(ofTarget, now) + tracked.request.seconds >
+      limits.maxSecondsPerTargetPerDay
     ) {
       return 'daily';
     }

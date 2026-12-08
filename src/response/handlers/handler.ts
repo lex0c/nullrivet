@@ -2,8 +2,8 @@ import type { BrokerAction } from '../actions.ts';
 import type { ActiveView } from '../engine.ts';
 import type { JournalEntry } from '../journal.ts';
 import type { Tracked } from '../limits.ts';
-import type { ActionPolicy } from '../policy.ts';
-import type { BrokerRefusal, BrokerRequest } from '../protocol.ts';
+import type { PolicyOf } from '../policy.ts';
+import type { BrokerRefusal, RequestOf } from '../protocol.ts';
 
 // What carries out the responses of one action, and holds what it carried out against the
 // journal. The engine owns a request's lifecycle, the same for every action: the checks of its
@@ -33,10 +33,16 @@ export interface HandlerContext {
   reconcile(): Promise<string[]>;
 }
 
-export interface ActionHandler {
-  readonly action: BrokerAction;
+export interface ActionHandler<A extends BrokerAction = BrokerAction> {
+  readonly action: A;
   // Why a response of `request` may never fall on its target, or null.
-  protection(request: BrokerRequest, limits: ActionPolicy): BrokerRefusal | null;
+  protection(request: RequestOf<A>, limits: PolicyOf<A>): BrokerRefusal | null;
+  // Whether the target of `request` is one only an administrator may respond on, by the action's
+  // automatic policy.
+  automaticallyProtected(
+    request: RequestOf<A>,
+    automatic: NonNullable<PolicyOf<A>['automatic']>,
+  ): boolean;
   // Carries out a response the journal holds approved, until `endsAt`, and writes its outcome.
   carryOut(tracked: Tracked, endsAt: number): Promise<void>;
   // Undoes the responses the journal ended, and says why they could not be read back undone, or

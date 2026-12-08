@@ -7,6 +7,6 @@ import type { ActionHandler, HandlerContext } from './handler.ts';
 export const actionHandlers = (deps: FirewallDeps, context: HandlerContext) =>
   ({
     'firewall.block_ip': new FirewallHandler(deps, context),
-  }) satisfies { readonly [A in BrokerAction]: ActionHandler & { readonly action: A } };
+  }) satisfies { readonly [A in BrokerAction]: ActionHandler<A> };
 
 export type ActionHandlers = ReturnType<typeof actionHandlers>;
