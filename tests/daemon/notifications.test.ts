@@ -471,6 +471,34 @@ describe('notificationsOf, of responses', () => {
     expect(taken({ state: 'reverted', removed: false })).toBeUndefined();
   });
 
+  test('tells a response the broker carried out on its automatic policy apart, as one no administrator approved', () => {
+    const automatic = (decision: string) =>
+      derive(
+        response({
+          decision,
+          broker: {
+            state: 'applied',
+            endsAt: '2026-12-01T12:30:00.000Z',
+            authorization: 'automatic',
+          },
+        }),
+      )[0]?.notification;
+    const told = {
+      type: 'response.automatic',
+      severity: 'high',
+      title:
+        'the response broker carried out on its automatic policy firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, until 2026-12-01T12:30:00.000Z',
+    };
+    expect(automatic('taken')).toMatchObject(told);
+    expect(automatic('outcome')).toMatchObject(told);
+    // Its other states are told as those of any response.
+    expect(
+      derive(
+        response({ decision: 'outcome', broker: { state: 'failed', authorization: 'automatic' } }),
+      )[0]?.notification,
+    ).toMatchObject({ type: 'response.failed' });
+  });
+
   test('tells a removal the broker has not read back in time as an outcome it cannot tell', () => {
     const unremoved = (state: string) =>
       derive(response({ decision: 'unremoved', broker: { state, removed: false } }))[0];

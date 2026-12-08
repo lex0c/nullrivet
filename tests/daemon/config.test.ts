@@ -1120,21 +1120,24 @@ describe.if(producerUser !== undefined)('loadConfig response', () => {
     });
   });
 
-  test('reads the approval mode, which asks the response broker at its socket', async () => {
-    const { dir, path } = setUp(
-      valid(
-        [rule({ source: 'suricata', response: { ...ruleResponse(), mode: 'approval' } })],
-        response({ broker: { socket: '/run/nullrivet-response/client/broker.sock' } }),
-      ),
-    );
-    attestDirectory(dir);
-    const loaded = await loadConfig(path);
-    if (!loaded.ok) throw new Error(loaded.error);
-    expect(loaded.value.rules[0]?.response?.mode).toBe('approval');
-    expect(loaded.value.response?.broker).toEqual({
-      socket: '/run/nullrivet-response/client/broker.sock',
-    });
-  });
+  test.each(['approval', 'automatic'])(
+    'reads the %s mode, which asks the response broker at its socket',
+    async (mode) => {
+      const { dir, path } = setUp(
+        valid(
+          [rule({ source: 'suricata', response: { ...ruleResponse(), mode } })],
+          response({ broker: { socket: '/run/nullrivet-response/client/broker.sock' } }),
+        ),
+      );
+      attestDirectory(dir);
+      const loaded = await loadConfig(path);
+      if (!loaded.ok) throw new Error(loaded.error);
+      expect(loaded.value.rules[0]?.response?.mode).toBe(mode);
+      expect(loaded.value.response?.broker).toEqual({
+        socket: '/run/nullrivet-response/client/broker.sock',
+      });
+    },
+  );
 
   test("refuses a rule's responses its tasks could not rest on an attested event, or out of their limits", async () => {
     const at = 'rules[0].response';
@@ -1150,8 +1153,12 @@ describe.if(producerUser !== undefined)('loadConfig response', () => {
         `${at}: is given only with a source`,
       ],
       [
+        valid([suricata({ response: { ...ruleResponse(), mode: 'unattended' } })], response()),
+        `${at}.mode: must be "recommend", "approval" or "automatic"`,
+      ],
+      [
         valid([suricata({ response: { ...ruleResponse(), mode: 'automatic' } })], response()),
-        `${at}.mode: must be "recommend" or "approval"`,
+        `${at}.mode: is "automatic", which needs response.broker`,
       ],
       [
         valid([suricata({ response: { ...ruleResponse(), mode: 'approval' } })], response()),

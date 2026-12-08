@@ -38,6 +38,10 @@ export interface BrokerRequest {
   // administrator as such, and never a reason to approve on its own.
   rationale: string;
   evidence: SignedAttestation;
+  // The most the client lets the broker decide on its own: `automatic` when the client's rule
+  // allows a response approved on the broker's automatic policy. Absent, as `approval`, every
+  // response waits for an administrator. It never widens what the broker's policy allows.
+  mode?: 'automatic';
 }
 
 const REQUEST_FIELDS = [
@@ -52,6 +56,7 @@ const REQUEST_FIELDS = [
   'finding',
   'rationale',
   'evidence',
+  'mode',
 ];
 
 const refused = (error: string): { ok: false; error: string } => ({ ok: false, error });
@@ -112,7 +117,17 @@ export const readRequest = (value: unknown): Result<BrokerRequest> => {
   if (!fields.ok) return fields;
   const evidence = readSignedAttestation(value.evidence);
   if (!evidence.ok) return refused(`evidence: ${evidence.error}`);
-  return { ok: true, value: { ...fields.value, evidence: evidence.value.signed } };
+  if (value.mode !== undefined && value.mode !== 'approval' && value.mode !== 'automatic') {
+    return refused('mode must be "approval" or "automatic"');
+  }
+  return {
+    ok: true,
+    value: {
+      ...fields.value,
+      evidence: evidence.value.signed,
+      ...(value.mode === 'automatic' ? { mode: 'automatic' as const } : {}),
+    },
+  };
 };
 
 // A client's question of what became of a request it made, by its id: the broker answers it with
@@ -146,6 +161,7 @@ const requestFields = (request: BrokerRequest): unknown[] => [
   request.evidence.payload,
   request.evidence.keyId ?? null,
   request.evidence.signature ?? null,
+  request.mode ?? 'approval',
 ];
 
 // Why the broker refused a request or an approval. The first are of the request's form and the
@@ -182,6 +198,7 @@ export const BROKER_REFUSALS = [
   'hourly',
   'max-active',
   'client',
+  'automatic',
   'not-pending',
   'not-active',
   'not-known',
@@ -223,6 +240,8 @@ export interface RequestAnswer {
   // Of a response reverted or cleared: whether its block was read back removed since. Its state is
   // the decision, which the broker writes before it removes the block.
   removed?: boolean;
+  // Of a response the broker approved on its automatic policy, with no administrator.
+  authorization?: 'automatic';
 }
 
 export const ADMIN_COMMANDS = [
@@ -235,6 +254,9 @@ export const ADMIN_COMMANDS = [
   'reconcile',
   'stop',
   'resume',
+  'trip',
+  'rearm',
+  'shadow',
 ] as const;
 export type AdminCommand = (typeof ADMIN_COMMANDS)[number];
 

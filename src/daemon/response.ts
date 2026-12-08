@@ -19,7 +19,9 @@ import type { OutputRecord } from './supervisor.ts';
 // its notification and decides. In the approval mode a proposal the stage accepts is sent to the
 // response broker, with the attestation as its producer signed it, and recorded once the broker
 // answered: the broker checks it again under its own policy, and an administrator of the broker
-// approves it or not. The stage then follows the request, asking the broker for its state, and
+// approves it or not. In the automatic mode it is sent the same, and the broker may approve it on
+// its own automatic policy, when its policy is of the automatic mode as well; the rule never
+// widens what the broker's policy allows. The stage then follows the request, asking the broker for its state, and
 // records each state it reaches: carried out, not known, failed, lost, ended or reverted. It asks
 // by the request's id alone, which the broker never takes as a request. With a follow file, the
 // requests it follows are kept across restarts, each before it is sent, and a request the file
@@ -108,6 +110,8 @@ export interface ResponseRecord extends OutputRecord {
     endsAt?: string;
     // Of a response reverted or cleared: whether the broker read its block back removed.
     removed?: boolean;
+    // Of a response the broker approved on its automatic policy, with no administrator.
+    authorization?: 'automatic';
     error?: string;
   };
   // The observation the decision rests on: the one consumed, or for a refusal the latest the task
@@ -168,7 +172,7 @@ export interface ResponseStageDeps {
   // The host the responses are about, as the configuration names it.
   asset: string;
   write: (record: ResponseRecord) => void;
-  // The broker the rules of the approval mode ask.
+  // The broker the rules of the approval and automatic modes ask.
   broker?: Pick<BrokerClient, 'submit' | 'check'>;
   // The follow file: the requests a previous run followed, and how to keep those followed now,
   // which resolves once they are written, null, or why they could not be. Without it, a restart
@@ -240,6 +244,8 @@ export class ResponseStage {
     recommended: 0,
     pending: 0,
     taken: 0,
+    // Taken and approved by the broker on its automatic policy.
+    automatic: 0,
     failed: 0,
     outcomes: 0,
     unremoved: 0,
@@ -383,8 +389,9 @@ export class ResponseStage {
       rationale: proposal.reason,
       at: new Date(now).toISOString(),
     };
-    if (refusal === null && chosen !== undefined && context.rule.response?.mode === 'approval') {
-      this.ask(record, chosen.attestation);
+    const mode = context.rule.response?.mode;
+    if (refusal === null && chosen !== undefined && (mode === 'approval' || mode === 'automatic')) {
+      this.ask(record, chosen.attestation, mode);
       return null;
     }
     if (refusal === null) this.counts.recommended += 1;
@@ -397,7 +404,11 @@ export class ResponseStage {
   // records its answer. With a follow file, the request is kept there before it is sent, whether
   // the file could be written or not: a file that cannot be written is told, and costs a restart
   // the request's later states, never the request.
-  private ask(record: ResponseRecord, attestation: Attestation): void {
+  private ask(
+    record: ResponseRecord,
+    attestation: Attestation,
+    mode: 'approval' | 'automatic',
+  ): void {
     const broker = this.deps.broker;
     if (broker === undefined) throw new Error(`the rule ${record.rule} asks a broker none names`);
     const request = {
@@ -417,6 +428,8 @@ export class ResponseStage {
         ...(attestation.keyId === undefined ? {} : { keyId: attestation.keyId }),
         ...(attestation.signature === undefined ? {} : { signature: attestation.signature }),
       },
+      // The most the rule lets the broker decide on its own.
+      ...(mode === 'automatic' ? { mode } : {}),
     };
     const asked: AskedRequest = {
       id: record.id,
@@ -472,6 +485,9 @@ export class ResponseStage {
           ? 'pending'
           : 'taken';
     this.counts[decision] += 1;
+    if ('authorization' in outcome && outcome.authorization === 'automatic') {
+      this.counts.automatic += 1;
+    }
     const now = (this.deps.now ?? Date.now)();
     this.deps.write(recordOf(asked, decision, outcome, now));
     const followed = this.followed.get(asked.id);
@@ -542,6 +558,11 @@ export class ResponseStage {
         const decision = state === null && outcome.state === 'pending' ? 'pending' : 'outcome';
         if (decision === 'pending') this.counts.pending += 1;
         else this.counts.outcomes += 1;
+        // An approval of the broker's automatic policy is counted once, by its first state recorded:
+        // the answer's, or, when it was lost, the first the broker was asked for.
+        if (state === null && 'authorization' in outcome && outcome.authorization === 'automatic') {
+          this.counts.automatic += 1;
+        }
         this.deps.write(recordOf(followed.request, decision, outcome, now));
         recorded = true;
         held = followedOf(outcome);
@@ -592,6 +613,7 @@ export class ResponseStage {
       recommended: this.counts.recommended,
       pending: this.counts.pending,
       taken: this.counts.taken,
+      automatic: this.counts.automatic,
       failed: this.counts.failed,
       outcomes: this.counts.outcomes,
       unremoved: this.counts.unremoved,

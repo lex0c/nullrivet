@@ -5,7 +5,9 @@ it out. The daemon's rules of the `approval` mode send it the proposals they acc
 attestation it rests on as its producer signed it; the broker checks the request against a policy
 of its own, writes it to a journal, and waits for an administrator to approve or deny it. An
 approval is checked again, written, and only then carried out: a block of the address in the host's
-nftables, which the kernel removes at the response's end.
+nftables, which the kernel removes at the response's end. An action of the `automatic` mode lets the
+broker approve on its own, for the rules of the daemon's `automatic` mode, the requests a narrower
+policy of its own allows: see [Automatic mode](#automatic-mode).
 
 The broker is a separate executable, run as a user of its own. It holds none of the agent's code,
 reads no model's output but the one line of rationale it shows the administrator, and trusts the
@@ -17,6 +19,7 @@ alone, or `dry-run`, which writes what it would do and changes nothing on the ho
 - [Policy](#policy)
 - [Requests](#requests)
 - [Approval](#approval)
+- [Automatic mode](#automatic-mode)
 - [Firewall](#firewall)
 - [Administration](#administration)
 - [Journal](#journal)
@@ -133,7 +136,8 @@ sandbox would show it.
 | `issuers.*.keys` | 1 to 16 Ed25519 public keys, by key id, each the base64 of its DER SubjectPublicKeyInfo, as `openssl pkey -pubout -outform DER \| base64 -w0` writes it. A key id names one key of one issuer. |
 | `issuers.*.detections` | 1 to 1,024 of the sensor's rules, as the claims' `rule` names them, that a response may rest on: those the operator reviewed as evidence enough. |
 | `actions` | By action, `firewall.block_ip`: its limits. |
-| `mode` | `approval`: each response waits for an administrator. |
+| `mode` | `approval`: each response waits for an administrator. `automatic`: the broker approves on its own the responses its `automatic` policy allows, of a client that asks it to: see [Automatic mode](#automatic-mode). |
+| `automatic` | The automatic policy: required in the `automatic` mode, and taken in the `approval` mode only with `"shadow": true`. |
 | `scope` | `host`: the firewall of the host the broker runs on. |
 | `maxSeconds` | The longest response, 60 to 86,400, and no more than `maxBlockedSecondsPerAddressPerDay`. |
 | `minSeverity` | The least severity of the attesting event, as its producer signed it. |
@@ -176,6 +180,7 @@ requests:
 | `rule`, `session`, `finding` | Where the proposal comes from, for the administrator to find it in the daemon's records. |
 | `rationale` | The model's reason: one line of at most 200 characters, shown to the administrator as the model's. |
 | `evidence` | The attestation, as the producer wrote it: see [Attestations](DAEMON.md#attestations). |
+| `mode` | `automatic` when the daemon's rule lets the broker approve on its own; `approval`, or left out, when every response waits for an administrator. It never widens what the policy allows. |
 
 A line is at most 16 KiB and must be written within 5 seconds of the connection; a field the table
 does not name, or written twice, is refused. The broker checks, in order:
@@ -201,7 +206,9 @@ does not name, or written twice, is refused. The broker checks, in order:
 8. The requests of the last hour.
 
 A request that passes is written to the journal and answered `pending`, with `expiresAt`: the time
-its evidence grows older than `maxEventAgeSeconds`, past which it can no longer be approved. A
+its evidence grows older than `maxEventAgeSeconds`, past which it can no longer be approved. One the
+automatic policy approves is answered with its outcome instead, as an approval is: see
+[Automatic mode](#automatic-mode). A
 request refused is answered with its `refusal`, written to the broker's log, and not to the
 journal. The log writes a control character, a line break or a direction override a client sent as
 an escape, as `\u{a}`, so that each of its lines is one the broker wrote.
@@ -231,6 +238,7 @@ an escape, as `\u{a}`, so that each of its lines is one the broker wrote.
 | `active`, `cooldown`, `daily`, `hourly` | A request of the address waits or is in force, its cooldown runs, its day is full, or the hour's requests are. |
 | `max-active`, `client`, `not-pending` | At an approval: too many responses in force, the client that asked is no longer one the policy names, or the request no longer waits. |
 | `firewall` | At an approval: the firewall is not as the journal holds it: see [Firewall](#firewall). |
+| `automatic` | The automatic policy declines the request, and its `fallback` is `refuse`. |
 | `not-active` | At a revert: the request is no response in force. |
 | `not-known` | To a question of a request's state: the broker does not know the request, or it is another client's. |
 
@@ -242,13 +250,14 @@ answers `not-known`, and adds no request. The daemon asks it to follow its reque
 {"v":1,"type":"state","id":"0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11"}
 ```
 
-The answer is the request's, as to the request sent again, with its state:
+The answer is the request's, as to the request sent again, with its state, and with
+`"authorization":"automatic"` when the automatic policy approved it:
 
 | State | What |
 |---|---|
 | `pending` | It waits for an administrator, until `expiresAt`. |
 | `expired`, `denied` | It lapsed, or an administrator denied it. |
-| `approved` | An administrator approved it, and the adapter runs. |
+| `approved` | An administrator, or the automatic policy, approved it, and the adapter runs. |
 | `applied` | Carried out, and read back in the firewall, until `endsAt`. |
 | `failed` | The adapter failed to carry it out, or the firewall was read back without it. |
 | `unknown` | Whether it was carried out is not known yet: see [Approval](#approval). |
@@ -292,6 +301,125 @@ approval to the journal, with when the response ends, and only then calls the ad
 - **A request not decided** lapses at its `expiresAt`, and its address is in cooldown from then.
   The broker writes `expired` to the journal once it sees the lapse, at its next operation or
   within 30 seconds.
+
+## Automatic mode
+
+An action of the `automatic` mode lets the broker approve a request with no administrator, when its
+client asks it to and its automatic policy allows it. The policy narrows what an administrator may
+approve, and never widens it: a request it approves has passed every check of
+[Requests](#requests) first, and its response is carried out as an approval's is, by the same
+adapter, with the same outcomes.
+
+```json
+"firewall.block_ip": {
+  "mode": "automatic",
+  "maxSeconds": 3600,
+  "...": "the limits of the action, as in the approval mode",
+  "automatic": {
+    "detections": { "suricata-vm01": ["1000001:1"] },
+    "minSeverity": "critical",
+    "maxEventAgeSeconds": 120,
+    "maxSeconds": 900,
+    "maxActive": 10,
+    "perHour": 5,
+    "protected": ["192.0.2.0/28"],
+    "fallback": "approval",
+    "breaker": { "maxRequests": 10, "windowSeconds": 600, "maxFailures": 2 }
+  }
+}
+```
+
+| Field | Rule |
+|---|---|
+| `shadow` | `true` in the `approval` mode only: see [Shadow](#shadow). Left out, `false`. |
+| `detections` | By issuer, the detections a response may rest on with no administrator: each among the issuer's own `detections`, those the operator reviewed as specific enough. |
+| `minSeverity` | The least severity of the attesting event, the action's or graver. |
+| `maxEventAgeSeconds` | The oldest observation, 10 seconds to the action's. |
+| `maxSeconds` | The longest response, 60 seconds to the action's. |
+| `maxActive` | Responses the automatic policy approved in force at once, 1 to the action's. |
+| `perHour` | Responses the automatic policy approved in the last hour, 1 to the action's. |
+| `protected` | Up to 256 addresses or ranges only an administrator may block: the proxies, balancers, resolvers, gateways and partners a block of which would cut the host off. |
+| `fallback` | What becomes of a request the policy declines: `approval`, the default, waits for an administrator; `refuse` refuses it `automatic`. |
+| `breaker.maxRequests`, `breaker.windowSeconds` | More requests of the action taken than `maxRequests`, 1 to 1,000, in `windowSeconds`, 60 to 86,400, trip the breaker: those refused are not counted. `maxRequests` is less than the action's `perHour`, which refuses the requests past it before they are counted. |
+| `breaker.maxFailures` | Responses of the action the policy approved that fail in a row, 1 to 100, trip the breaker. |
+
+The mode in force is the narrower of the policy's and the client's: a client that asks for an
+administrator, as a rule of the daemon's `approval` mode does, has its request wait, and a policy
+of the `approval` mode approves nothing on its own, whatever a client asks. The model never chooses
+the mode: the daemon's rule and the broker's policy do.
+
+| Policy | Client | What becomes of a request |
+|---|---|---|
+| `approval` | any | It waits for an administrator. |
+| `approval`, with `shadow` | any | It is evaluated, the result written, and it waits for an administrator. |
+| `automatic` | `approval` | It waits for an administrator. |
+| `automatic` | `automatic` | It is evaluated: approved and carried out, or as `fallback` says. |
+
+**Evaluation.** The broker checks the request as any other, then reads the firewall back, as for an
+approval, and checks the request again at that moment, then evaluates it against the automatic
+policy, and approves it only when every check holds. A request it refuses has no reading made on
+its account. The first that does not is written with the request, and shown to
+the administrators in `pending`:
+
+| Reason | Why the automatic policy does not approve it |
+|---|---|
+| `client` | Its client asks for an administrator. |
+| `firewall` | The firewall is not as the journal holds it, or an `nft` the broker gave up on may still change it. |
+| `breaker` | The breaker holds. |
+| `volume` | More requests than the breaker takes in its window: the breaker trips. |
+| `detection`, `severity`, `stale`, `seconds`, `protected` | Out of the automatic policy's detections, severity, age, length or protected ranges. |
+| `renewal` | The address had a response in force at any time in the last day, whoever approved it: the automatic policy never renews a block. |
+| `hourly`, `max-active` | The automatic policy's hour or responses in force are full, or the action's responses in force, whoever approved them. |
+
+The approval is written as an administrator's is, with `authorization` in place of the
+administrator: the automatic mode, the SHA-256 of the policy's text, and the issuer and detection
+of the evidence. No automatic approval is ever written as an administrator's. The stop, a broken
+journal, a clock that moved, and the protections of the host hold the automatic mode as they hold
+the administrators, and an administrator approving a request the automatic policy declined passes
+every check an approval passes.
+
+### Breaker
+
+The breaker suspends the automatic approvals, and leaves those of administrators. It trips on:
+
+- more requests of the action taken than `breaker.maxRequests` in `breaker.windowSeconds`;
+- `breaker.maxFailures` responses of the action it approved that failed in a row;
+- a response it approved whose adapter did not answer in time, even once a reading of the firewall
+  settled it, or whose outcome is not known, as one the broker ended while carrying out, which it
+  finds when it starts again;
+- the emergency stop, which a `resume` does not rearm;
+- an administrator's `trip`.
+
+A trip suspends the automatic approvals of every action.
+
+The journal holds the trip, so that a restart keeps it, until an administrator rearms it with
+`rearm`, once the cause is understood; a stop must be resumed first. While it holds, the requests of
+the automatic mode wait for an administrator, or are refused, as `fallback` says.
+
+### Shadow
+
+An action of the `approval` mode whose `automatic` policy has `"shadow": true` evaluates each
+request as the automatic mode would, by the same evaluation, and approves nothing. The result is
+written to the journal, `shadow-evaluated`, before the request is shown to any administrator, and
+the request then waits as any other. The evaluation counts apart: the hour, the responses in force
+and the renewals of the automatic policy are counted over the requests it held eligible, as though
+they had been carried out when evaluated, and its breaker over its own evaluations, so that no
+evaluation spends the capacity of the approvals. The shadow's own breaker trips on volume alone, as
+a response it never carried out cannot fail; the breaker's trips, by the stop or an
+administrator's `trip`, hold its evaluations as they would hold the automatic mode, until `rearm`.
+`status` and `shadow` tell when one holds.
+
+The client is answered as with no shadow, and the model is never told the evaluation. `pending`
+does not show it either, so that it does not lead an administrator's decision. `shadow` prints, for
+the requests decided since, how often the evaluation agreed with the administrators, the requests
+it held eligible that were denied, those it declined that were approved, those that lapsed, the
+count of those still pending, and each request where the two differ. An administrator's decision is
+no ground truth either: a divergence is a request to read again, and the measure is how the policy
+is refined before it approves anything.
+
+A rollout goes through the shadow first, then the automatic mode on a few detections with low
+limits, then wider limits as the journal shows them right: see the
+[runbook](runbooks/active-response.md).
 
 ## Firewall
 
@@ -367,6 +495,9 @@ nullrivet-response revert 0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11
 nullrivet-response reconcile
 nullrivet-response stop
 nullrivet-response resume
+nullrivet-response trip
+nullrivet-response rearm
+nullrivet-response shadow
 ```
 
 Each command connects to the administrators' socket, `--socket <path>` in place of the default, and
@@ -380,10 +511,13 @@ that is not one.
   not be written, why its journal takes no entry if it does not, how far the system's clock is from
   the broker's when that keeps it from taking requests, what keeps it from approving in the
   firewall, its adapter and when it last read the firewall back, and the requests pending, in
-  force and of the last hour.
+  force and of the last hour. With an automatic policy: each action's mode, whether the breaker
+  holds and why, the responses the automatic policy approved in the last hour and in force, and the
+  failures in a row of each action.
 - **`active`**: the firewall read back, then each response in force, with its address, end,
-  administrator, whether its block was there, and the packets it dropped; and the blocks no
-  response in force accounts for, with why.
+  administrator, or the issuer and detection of the automatic policy's approval, whether its block
+  was there, and the packets it dropped; and the blocks no response in force accounts for, with
+  why.
 - **`revert`**: ends a response in force before its end. The journal holds `reverted` before the
   block is removed, and the broker reads its table back after: the command exits with 1 when the
   block could not be read back gone, in a table as root makes it, and the broker removes it at
@@ -392,8 +526,9 @@ that is not one.
 - **`reconcile`**: reads the firewall back now, and prints what changed and what keeps the broker
   from approving.
 - **`pending`**: each request waiting, with its client, rule, session and finding, the evidence's
-  issuer, detection, severity and time, until when it may be approved, and the model's reason,
-  marked as not checked: the model read material anyone may have written.
+  issuer, detection, severity and time, until when it may be approved, the model's reason,
+  marked as not checked, as the model read material anyone may have written, and why the automatic
+  policy declined it, in the automatic mode. Never the shadow's evaluation.
 - **`stop`**: the emergency stop. No request is taken and none approved until `resume`, and every
   block is removed. It holds from the moment the broker reads the command: the operation under
   way, as an approval whose `nft` runs, ends, and the requests and approvals waiting behind it are
@@ -416,15 +551,24 @@ that is not one.
   while it holds.
 - **`resume`** ends the stop after the operations already waiting, which stay refused. A stop asked
   while the resume waits is the later decision: the resume is refused, and exits with 1. The blocks
-  the stop removed are not added again.
+  the stop removed are not added again, and the breaker the stop tripped holds until `rearm`.
+- **`trip`** suspends the automatic approvals: see [Breaker](#breaker).
+- **`rearm`** lets the automatic policy approve again, and clears the shadow's breaker; refused
+  while the broker is stopped.
+- **`shadow`**: the shadow's evaluations beside the decisions of the administrators: see
+  [Shadow](#shadow).
 
 ## Journal
 
 `journal.jsonl` holds one JSON line an entry, each written and synced to the disk before the
 broker acts on it or answers: `opened`, the first, with the adapter the journal is of; `requested`
-with the request and its evidence as signed, `approved` with its administrator and end, `applied`,
-`failed`, `denied`, `expired`, `reverted` with its administrator, `ended`, `lost`, `stopped` with
-its administrator and when it was asked, `askedAt`, and `resumed`. A `stopped` the broker wrote on
+with the request and its evidence as signed, `approved` with its administrator, or its
+`authorization` by the automatic policy, and its end, `applied`, `failed`, `denied`, `expired`,
+`reverted` with its administrator, `ended`, `lost`, `stopped` with its administrator and when it was
+asked, `askedAt`, and `resumed`. The automatic mode adds `automatic-declined`, with why the policy
+did not approve a request, `shadow-evaluated`, with what the shadow held of one, `tripped`, with
+why and the administrator who tripped it, if one did, and `rearmed` with its administrator; each
+decision of the automatic policy names the SHA-256 of the policy's text. A `stopped` the broker wrote on
 the account of its stop file names the administrator the file names, and none when the file names
 no one, as one a full disk left empty. Each line has `seq`, from 1,
 `at`, when it was written, which no line before it passes, and `prev`, the SHA-256 of the line
@@ -499,7 +643,12 @@ The unit starts after `time-sync.target`, which waits for the clock to be synchr
 - **One action, on this host.** `firewall.block_ip` alone, of one address at a time, in the host's
   own nftables: no other host, cloud firewall or container network.
 - **At most 4,096 blocks** a family, the size of each set; `maxActive` bounds them first.
-- **No automatic mode.** Every response waits for an administrator.
+- **The automatic mode rests on one observation.** A request carries one attestation, and the
+  automatic policy decides on it: a detection specific enough, a severity high enough and a
+  breaker are what stand between a misleading alert and a block. Several observations of one
+  address, which would make a misleading one harder, are not taken together.
+- **The shadow does not tell the failures** the automatic mode would have met: its breaker trips on
+  volume alone.
 - **The daemon records the last state of a request across its restarts, not every one.** With its
   follow file, a daemon restarted asks the broker about the requests it followed, and records the
   state each reached meanwhile: a request approved, carried out and ended while it was down is

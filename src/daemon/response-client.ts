@@ -17,6 +17,10 @@ export interface BrokerClientLimits {
   maxQueued: number;
   // How long the broker has to answer a request.
   answerMs: number;
+  // How long the broker has to answer a request of the automatic mode, which it answers once it
+  // read the firewall, carried the response out and read it back: three calls of its adapter at
+  // most, each given 30 seconds.
+  automaticAnswerMs: number;
   // The wait before a request is sent again, once, after it was not answered: the broker answers a
   // request it took already with its state, so that a lost answer costs no second request.
   retryMs: number;
@@ -25,6 +29,7 @@ export interface BrokerClientLimits {
 export const BROKER_CLIENT_LIMITS: BrokerClientLimits = {
   maxQueued: 64,
   answerMs: 10_000,
+  automaticAnswerMs: 100_000,
   retryMs: 1_000,
 };
 
@@ -38,6 +43,8 @@ export type BrokerOutcome =
       endsAt?: string;
       // Of a response reverted or cleared: whether the broker read its block back removed.
       removed?: boolean;
+      // Of a response the broker approved on its automatic policy, with no administrator.
+      authorization?: 'automatic';
     }
   | { state: 'refused'; refusal: BrokerRefusal }
   | { error: string };
@@ -45,6 +52,7 @@ export type BrokerOutcome =
 interface Queued {
   id: string;
   line: string;
+  answerMs: number;
   settle: (outcome: BrokerOutcome) => void;
   settled: boolean;
 }
@@ -63,7 +71,7 @@ export const readAnswer = (text: string, id: string): BrokerOutcome => {
   if (!isObject(value) || value.v !== 1 || value.id !== id) {
     return { error: 'the broker answered with a line that is not the answer to the request' };
   }
-  const { state, refusal, expiresAt, endsAt, removed } = value;
+  const { state, refusal, expiresAt, endsAt, removed, authorization } = value;
   if (state === 'refused') {
     return BROKER_REFUSALS.includes(refusal as BrokerRefusal)
       ? { state, refusal: refusal as BrokerRefusal }
@@ -77,6 +85,7 @@ export const readAnswer = (text: string, id: string): BrokerOutcome => {
     ...(typeof expiresAt === 'string' ? { expiresAt } : {}),
     ...(typeof endsAt === 'string' ? { endsAt } : {}),
     ...(typeof removed === 'boolean' ? { removed } : {}),
+    ...(authorization === 'automatic' ? { authorization } : {}),
   };
 };
 
@@ -138,7 +147,13 @@ export class BrokerClient {
     request: Record<string, unknown>,
     settle: (outcome: BrokerOutcome) => void,
   ): void {
-    const queued: Queued = { id, line: JSON.stringify(request), settle, settled: false };
+    const queued: Queued = {
+      id,
+      line: JSON.stringify(request),
+      answerMs: request.mode === 'automatic' ? this.limits.automaticAnswerMs : this.limits.answerMs,
+      settle,
+      settled: false,
+    };
     if (this.stopping) {
       this.finish(queued, { error: 'the daemon is stopping' });
       return;
@@ -181,10 +196,7 @@ export class BrokerClient {
         await new Promise((resolve) => setTimeout(resolve, this.limits.retryMs));
       }
       try {
-        return readAnswer(
-          await exchange(this.socket, queued.line, this.limits.answerMs),
-          queued.id,
-        );
+        return readAnswer(await exchange(this.socket, queued.line, queued.answerMs), queued.id);
       } catch (error) {
         last = errorMessage(error);
       }

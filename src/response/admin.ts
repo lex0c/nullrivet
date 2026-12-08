@@ -4,6 +4,7 @@ import type {
   ActiveView,
   AdminAnswer,
   PendingView,
+  ShadowView,
   StatusView,
   UnaccountedView,
 } from './engine.ts';
@@ -67,9 +68,10 @@ export const sendCommand = (
   });
 
 const describeRequest = (request: RequestAnswer): string => {
+  const by = request.authorization === 'automatic' ? ' on the automatic policy' : '';
   switch (request.state) {
     case 'applied':
-      return `${request.id}: carried out, until ${request.endsAt}`;
+      return `${request.id}: carried out${by}, until ${request.endsAt}`;
     case 'unknown':
       return `${request.id}: approved, its outcome not known; it counts as in force until ${request.endsAt}`;
     case 'failed':
@@ -102,6 +104,39 @@ const describeStatus = (status: StatusView): string =>
     `pending: ${status.pending}`,
     `in force: ${status.active}`,
     `requests in the last hour: ${status.lastHour}`,
+    ...describeAutomatic(status.automatic),
+  ].join('\n');
+
+// A broker of a release before the automatic mode, still running after an upgrade until its
+// restart, answers with none of its fields.
+const describeAutomatic = (automatic: StatusView['automatic'] | undefined): string[] => {
+  if (automatic === undefined) return [];
+  const modes = Object.entries(automatic.modes);
+  if (!modes.some(([, mode]) => mode !== 'approval')) return [];
+  return [
+    `modes: ${modes.map(([action, mode]) => `${action} ${mode}`).join(', ')}`,
+    automatic.tripped === null
+      ? 'automatic approvals: armed'
+      : `automatic approvals: suspended (${automatic.tripped}); rearm once the cause is understood`,
+    `approved automatically in the last hour: ${automatic.lastHour}, in force: ${automatic.active}`,
+    ...Object.entries(automatic.failuresInARow)
+      .filter(([, failures]) => failures > 0)
+      .map(([action, failures]) => `automatic responses of ${action} failed in a row: ${failures}`),
+  ];
+};
+
+const describeShadow = (shadow: ShadowView): string =>
+  [
+    `agreed with the administrators: ${shadow.agreed}`,
+    `eligible, and denied: ${shadow.eligibleDenied}`,
+    `declined, and approved: ${shadow.declinedApproved}`,
+    `lapsed undecided: ${shadow.lapsed}`,
+    `still pending, not shown: ${shadow.pending}`,
+    ...(shadow.tripped === null ? [] : [`the breaker would hold: ${shadow.tripped}`]),
+    ...shadow.divergent.map(
+      (request) =>
+        `  ${request.id}  ${request.address}, ${request.issuer} ${request.detection}: ${request.eligible ? 'eligible' : `declined (${request.reason})`}, ${request.decision}${request.by === null ? '' : ` by ${request.by}`}`,
+    ),
   ].join('\n');
 
 const describePending = (pending: PendingView[]): string =>
@@ -114,6 +149,9 @@ const describePending = (pending: PendingView[]): string =>
             `  asked by ${request.client} at ${request.requestedAt}: rule ${request.rule}, session ${request.session}, finding ${request.finding}`,
             `  evidence: ${request.issuer}, detection ${request.detection}, ${request.severity}, observed at ${request.observedAt}`,
             `  may be approved until ${request.expiresAt}`,
+            ...(request.declined === undefined
+              ? []
+              : [`  the automatic policy declined it: ${request.declined}`]),
             // The model read material anyone may have written: its reason is its own claim.
             `  the model's reason, not checked: ${request.rationale}`,
           ].join('\n'),
@@ -122,6 +160,13 @@ const describePending = (pending: PendingView[]): string =>
 
 const describeUnaccounted = (block: UnaccountedView): string =>
   `  ${block.address}${block.id === null ? '' : ` (${block.id})`}, ${block.endsIn === null ? 'with no timeout' : `${block.endsIn} seconds left`}: ${block.why}`;
+
+// By whom a response was approved. A broker of a release before the automatic mode answers with no
+// `authorization`.
+const describeApproval = (response: ActiveView): string =>
+  response.authorization === null || response.authorization === undefined
+    ? `by ${response.approvedBy}`
+    : `on the automatic policy (${response.authorization.issuer} ${response.authorization.rule})`;
 
 const describeActive = (active: {
   responses: ActiveView[];
@@ -134,7 +179,7 @@ const describeActive = (active: {
       : active.responses.map((response) =>
           [
             `${response.id}  ${response.action} ${response.address} until ${response.endsAt}`,
-            `  approved by ${response.approvedBy} at ${response.approvedAt}${response.state === 'unknown' ? ', its outcome not known' : ''}`,
+            `  approved ${describeApproval(response)} at ${response.approvedAt}${response.state === 'unknown' ? ', its outcome not known' : ''}`,
             ...(response.held === false
               ? ['  not in the firewall when it was last read back']
               : []),
@@ -163,7 +208,7 @@ const describeReconciled = (reconciled: { changes: string[]; firewall: string | 
 const USAGE = [
   'usage: nullrivet-response serve [--policy <path>] [--state <dir>] [--client-socket <path>] [--admin-socket <path>]',
   '       nullrivet-response firewall',
-  '       nullrivet-response <status|pending|active|approve <id>|deny <id>|revert <id>|reconcile|stop|resume> [--socket <path>] [--json]',
+  '       nullrivet-response <status|pending|active|approve <id>|deny <id>|revert <id>|reconcile|stop|resume|trip|rearm|shadow> [--socket <path>] [--json]',
 ].join('\n');
 
 // Runs an administrator's command and returns the exit code: 0 when the broker did it, 1 when it
@@ -241,9 +286,11 @@ export const runAdmin = async (
           ? describeActive(answer.active)
           : answer.reconciled !== undefined
             ? describeReconciled(answer.reconciled)
-            : answer.status !== undefined
-              ? describeStatus(answer.status)
-              : 'done';
+            : answer.shadow !== undefined
+              ? describeShadow(answer.shadow)
+              : answer.status !== undefined
+                ? describeStatus(answer.status)
+                : 'done';
   io.out(`${text}\n`);
   return done ? 0 : 1;
 };

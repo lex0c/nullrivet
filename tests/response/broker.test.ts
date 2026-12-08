@@ -24,7 +24,7 @@ import { Journal } from '../../src/response/journal.ts';
 import type { PolicyUsers } from '../../src/response/policy.ts';
 import { readRequest } from '../../src/response/protocol.ts';
 import { namespaceTestsRun, PEER_ADDRESSES, startNamespaces } from '../helpers/netns.ts';
-import { evidence, policyDocument, request, stranger } from './fixtures.ts';
+import { AUTOMATIC, evidence, policyDocument, request, stranger } from './fixtures.ts';
 
 const OWN = process.getuid?.() as number;
 const ME = userInfo().username;
@@ -68,12 +68,13 @@ const start = async (
   paths: BrokerPaths,
   role: 'client' | 'admin',
   firewall?: { nft: string[] },
+  action: Record<string, unknown> = {},
 ) => {
   const { users, names } = usersWith(role);
   writeFileSync(
     paths.policy,
     JSON.stringify(
-      policyDocument({}, ['1000001:1'], names, firewall === undefined ? 'dry-run' : 'nftables'),
+      policyDocument(action, ['1000001:1'], names, firewall === undefined ? 'dry-run' : 'nftables'),
     ),
     { mode: 0o600 },
   );
@@ -233,6 +234,49 @@ describe.if(process.platform === 'linux')('the broker', () => {
     await broker.exited;
   });
 
+  test('approves on its automatic policy the request of a client that allows it, and says so', async () => {
+    const paths = layout();
+    const broker = await start(paths, 'client', undefined, {
+      mode: 'automatic',
+      automatic: AUTOMATIC,
+    });
+    const asked = request(
+      { mode: 'automatic' },
+      evidence({ observedAt: new Date().toISOString() }),
+    );
+    expect(JSON.parse(await ask(paths.clientSocket, JSON.stringify(asked)))).toMatchObject({
+      id: asked.id,
+      state: 'applied',
+      authorization: 'automatic',
+    });
+    expect(broker.log.join('\n')).toContain('approved automatically: the request');
+    broker.stop();
+    await broker.exited;
+  });
+
+  test('suspends and rearms the automatic approvals, and measures the shadow, at the command of an administrator', async () => {
+    const paths = layout();
+    const broker = await start(paths, 'admin', undefined, {
+      automatic: { ...AUTOMATIC, shadow: true },
+    });
+    const status = (await admin(paths, 'status')).out;
+    expect(status).toContain('modes: firewall.block_ip shadow');
+    expect(status).toContain('automatic approvals: armed');
+    expect(await admin(paths, 'trip')).toMatchObject({
+      code: 0,
+      out: expect.stringContaining(`automatic approvals: suspended (an administrator's trip, at `),
+    });
+    expect((await admin(paths, 'rearm')).out).toContain('automatic approvals: armed');
+    const shadow = await admin(paths, 'shadow');
+    expect(shadow.code).toBe(0);
+    expect(shadow.out).toContain('agreed with the administrators: 0');
+    expect(shadow.out).toContain('still pending, not shown: 0');
+    expect((await admin(paths, 'shadow', '--json')).out).toContain('"shadow":{"agreed":0');
+    expect(await admin(paths, 'rearm', crypto.randomUUID())).toMatchObject({ code: 2 });
+    broker.stop();
+    await broker.exited;
+  });
+
   // Root writes in any directory: the stop file could not be kept from being written.
   test.if(OWN !== 0)(
     'ends itself on a stop neither its file nor the journal holds, once its answer is written',
@@ -344,6 +388,64 @@ describe.if(process.platform === 'linux')('the broker', () => {
       expect((await admin(paths, 'approve', id, '--socket', socket, '--json')).code).toBe(code);
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+
+  test('reads the answers of a broker of a release before the automatic mode, which runs until its restart', async () => {
+    const paths = layout();
+    const socket = join(base, 'admin', 'older.sock');
+    const at = '2026-12-07T13:00:00.000Z';
+    const answers: Record<string, unknown> = {
+      stop: {
+        stopped: true,
+        stopProblem: null,
+        clock: null,
+        problem: null,
+        firewall: null,
+        adapter: 'nftables',
+        readAt: at,
+        pending: 0,
+        active: 0,
+        lastHour: 1,
+      },
+      active: {
+        responses: [
+          {
+            id: crypto.randomUUID(),
+            action: 'firewall.block_ip',
+            address: '203.0.113.77',
+            seconds: 900,
+            state: 'applied',
+            approvedBy: 'root',
+            approvedAt: at,
+            endsAt: at,
+            held: true,
+            dropped: 0,
+          },
+        ],
+        unaccounted: [],
+        readAt: at,
+      },
+    };
+    const server = createServer({ allowHalfOpen: true }, (connection) => {
+      connection.on('data', (line) => {
+        const { command } = JSON.parse(line.toString());
+        const key = command === 'stop' ? 'status' : command;
+        connection.end(`${JSON.stringify({ v: 1, ok: true, [key]: answers[command] })}\n`);
+      });
+      connection.on('error', () => {});
+    });
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+    expect(await admin(paths, 'stop', '--socket', socket)).toEqual({
+      code: 0,
+      out: expect.stringContaining('stopped: yes'),
+      err: '',
+    });
+    expect(await admin(paths, 'active', '--socket', socket)).toEqual({
+      code: 0,
+      out: expect.stringContaining(`approved by root at ${at}`),
+      err: '',
+    });
+    await new Promise((resolve) => server.close(resolve));
   });
 
   test('makes its table with no argument but the command', async () => {

@@ -103,6 +103,113 @@ describe.if(process.platform === 'linux')('Journal', () => {
     ]);
   });
 
+  test('gives back the decisions of the automatic policy, apart from those of administrators', () => {
+    const path = fresh();
+    const hash = `sha256:${'a'.repeat(64)}`;
+    const other = '5d1f0c2a-3b4e-4f6a-8b7c-9d0e1f2a3b4c';
+    const entries: JournalEntry[] = [
+      {
+        type: 'requested',
+        client: { uid: 1001, user: 'secops' },
+        request: { ...request, mode: 'automatic' },
+        expiresAt: T0 + 900_000,
+      },
+      {
+        type: 'approved',
+        id: ID,
+        authorization: {
+          mode: 'automatic',
+          policyHash: hash,
+          issuer: 'suricata-vm01',
+          rule: '1000001:1',
+        },
+        endsAt: T0 + 300_000,
+      },
+      {
+        type: 'requested',
+        client: { uid: 1001, user: 'secops' },
+        request: { ...request, id: other },
+        expiresAt: T0 + 900_000,
+      },
+      { type: 'shadow-evaluated', id: other, eligible: false, reason: 'renewal', policyHash: hash },
+      { type: 'automatic-declined', id: other, reason: 'hourly', policyHash: hash },
+      { type: 'tripped', why: '3 responses failed in a row' },
+      { type: 'tripped', why: 'suspended by root', by: { uid: 0, user: 'root' } },
+      { type: 'rearmed', by: { uid: 0, user: 'root' } },
+    ];
+    const opened = Journal.open(path);
+    for (const [index, entry] of entries.entries()) opened.journal.append(entry, T0 + index);
+    opened.journal.close();
+    expect(Journal.open(path).records.map((record) => record.entry)).toEqual(entries);
+  });
+
+  test.each([
+    [
+      'an approval by an administrator and the automatic policy at once',
+      (line: Record<string, unknown>) => ({ ...line, by: { uid: 0, user: 'root' } }),
+    ],
+    [
+      'an automatic approval of another mode',
+      (line: Record<string, unknown>) => ({
+        ...line,
+        authorization: { ...(line.authorization as object), mode: 'approval' },
+      }),
+    ],
+    [
+      'an automatic approval with no policy hash',
+      (line: Record<string, unknown>) => ({
+        ...line,
+        authorization: { ...(line.authorization as object), policyHash: 'sha256:00' },
+      }),
+    ],
+  ])('breaks at %s', (_name, change) => {
+    const path = fresh();
+    const opened = Journal.open(path);
+    opened.journal.append(ENTRIES[0] as JournalEntry, T0);
+    opened.journal.append(
+      {
+        type: 'approved',
+        id: ID,
+        authorization: {
+          mode: 'automatic',
+          policyHash: `sha256:${'b'.repeat(64)}`,
+          issuer: 'suricata-vm01',
+          rule: '1000001:1',
+        },
+        endsAt: T0 + 300_000,
+      },
+      T0 + 1,
+    );
+    opened.journal.close();
+    const lines = readFileSync(path, 'utf8').trimEnd().split('\n');
+    const { v, seq, at, prev, ...line } = JSON.parse(lines[1] as string);
+    lines[1] = JSON.stringify({ v, seq, at, prev, ...change(line) });
+    writeFileSync(path, `${lines.join('\n')}\n`);
+    expect(Journal.open(path).journal.problem()).toBe(
+      `${path} line 2: not an entry the broker writes`,
+    );
+  });
+
+  test('breaks at a shadow evaluation whose eligibility its reason contradicts', () => {
+    const path = fresh();
+    const opened = Journal.open(path);
+    opened.journal.append(ENTRIES[0] as JournalEntry, T0);
+    opened.journal.append(
+      {
+        type: 'shadow-evaluated',
+        id: ID,
+        eligible: false,
+        reason: 'policy-satisfied',
+        policyHash: `sha256:${'c'.repeat(64)}`,
+      },
+      T0 + 1,
+    );
+    opened.journal.close();
+    expect(Journal.open(path).journal.problem()).toBe(
+      `${path} line 2: not an entry the broker writes`,
+    );
+  });
+
   test('chains each line to the one before by its hash', () => {
     const path = fresh();
     written(path);

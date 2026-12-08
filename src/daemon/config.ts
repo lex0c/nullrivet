@@ -77,9 +77,10 @@ export interface DaemonRule {
   // The responses its tasks may propose, each with its limits. In the recommend mode the daemon
   // checks, records and notifies each proposal, and carries none out; in the approval mode it asks
   // the response broker for the proposals it accepts, which an administrator of the broker
-  // approves or not.
+  // approves or not; in the automatic mode it asks the same, and lets the broker approve those its
+  // own automatic policy allows. The broker decides in the narrower of its mode and the rule's.
   response?: {
-    mode: 'recommend' | 'approval';
+    mode: 'recommend' | 'approval' | 'automatic';
     actions: Partial<Record<ResponseAction, RuleResponseAction>>;
   };
 }
@@ -113,6 +114,7 @@ export const NOTIFICATION_TYPES = [
   'response.pending',
   'response.failed',
   'response.applied',
+  'response.automatic',
   'response.unknown',
   'response.lost',
   'response.reverted',
@@ -592,8 +594,8 @@ const ruleResponse = (
   }
   const response = object(value, at, ['mode', 'actions']);
   const mode = response.mode;
-  if (mode !== 'recommend' && mode !== 'approval') {
-    fail(`${at}.mode`, 'must be "recommend" or "approval"');
+  if (mode !== 'recommend' && mode !== 'approval' && mode !== 'automatic') {
+    fail(`${at}.mode`, 'must be "recommend", "approval" or "automatic"');
   }
   const given = object(response.actions ?? fail(`${at}.actions`, 'is required'), `${at}.actions`, [
     ...RESPONSE_ACTIONS,
@@ -625,7 +627,7 @@ const ruleResponse = (
   if (Object.keys(actions).length === 0) {
     fail(`${at}.actions`, `must name one or more of ${RESPONSE_ACTIONS.join(', ')}`);
   }
-  return { mode: mode as 'recommend' | 'approval', actions };
+  return { mode: mode as NonNullable<DaemonRule['response']>['mode'], actions };
 };
 
 // The MCP file of a rule, read as its tasks will read it, with the checks of the daemon's own files
@@ -1388,10 +1390,10 @@ export const loadConfig = async (
           `needs a producer of the source ${rule.source} in response.attestations.producers, since a proposal rests on an attested event`,
         );
       }
-      if (rule.response.mode === 'approval' && config.response?.broker === undefined) {
+      if (rule.response.mode !== 'recommend' && config.response?.broker === undefined) {
         fail(
           `rules[${index}].response.mode`,
-          'is "approval", which needs response.broker, the response broker the daemon asks',
+          `is "${rule.response.mode}", which needs response.broker, the response broker the daemon asks`,
         );
       }
     }

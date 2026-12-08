@@ -68,6 +68,9 @@ const SEVERITY: Record<Exclude<NotificationType, 'finding'>, FindingSeverity> = 
   'response.failed': 'medium',
   // The broker carried out a response approved, and read the firewall back holding it.
   'response.applied': 'medium',
+  // The broker carried out a response it approved on its automatic policy, with no
+  // administrator: one may revert it.
+  'response.automatic': 'high',
   // The broker cannot tell whether it carried out a response: a person may have to look.
   'response.unknown': 'high',
   // A block left the firewall before its end, as by a reload, and is not added again.
@@ -127,10 +130,13 @@ const responseNotification = (
   const state = record.broker?.state ?? 'refused';
   const later = decision === 'outcome' || decision === 'taken';
   const ending = state === 'reverted' || state === 'cleared';
+  const automatic = later && state === 'applied' && record.broker?.authorization === 'automatic';
   const found = later
     ? ending && record.broker?.removed !== true
       ? undefined
-      : OUTCOME_TYPES[state]
+      : automatic
+        ? 'response.automatic'
+        : OUTCOME_TYPES[state]
     : RESPONSE_TYPES[decision];
   if (found === undefined) return null;
   const type = found as Exclude<NotificationType, 'finding'>;
@@ -146,19 +152,21 @@ const responseNotification = (
     reverted: `${response}, ${asked}, was reverted by an administrator of the response broker, which read its block back removed`,
     cleared: `${response}, ${asked}, was ended by the emergency stop of the response broker, which read its block back removed`,
   };
-  const title = later
-    ? (outcomes[state] as string)
-    : record.decision === 'unremoved'
-      ? `the response broker has not read back removed ${response}, ${asked}, which ${state === 'cleared' ? 'the emergency stop ended' : 'an administrator reverted'}; it approves nothing until it can`
-      : record.decision === 'recommended'
-        ? `the rule ${record.rule} recommends ${response}, observed by ${record.evidence?.issuer} at ${record.evidence?.observedAt}`
-        : record.decision === 'pending'
-          ? `the rule ${record.rule} asks the response broker for ${response}; an administrator may approve it until ${record.broker?.expiresAt}`
-          : record.decision === 'failed'
-            ? record.broker?.refusal === undefined
-              ? `the rule ${record.rule} could not ask the response broker for ${response}: ${record.broker?.error}`
-              : `the response broker refused ${response}, which the rule ${record.rule} asked for: ${record.broker.refusal}`
-            : `the rule ${record.rule} refused a proposal of ${record.action} of ${address}: ${REFUSALS[record.refusal as ResponseRefusal]}`;
+  const title = automatic
+    ? `the response broker carried out on its automatic policy ${response}, ${asked}, until ${record.broker?.endsAt}`
+    : later
+      ? (outcomes[state] as string)
+      : record.decision === 'unremoved'
+        ? `the response broker has not read back removed ${response}, ${asked}, which ${state === 'cleared' ? 'the emergency stop ended' : 'an administrator reverted'}; it approves nothing until it can`
+        : record.decision === 'recommended'
+          ? `the rule ${record.rule} recommends ${response}, observed by ${record.evidence?.issuer} at ${record.evidence?.observedAt}`
+          : record.decision === 'pending'
+            ? `the rule ${record.rule} asks the response broker for ${response}; an administrator may approve it until ${record.broker?.expiresAt}`
+            : record.decision === 'failed'
+              ? record.broker?.refusal === undefined
+                ? `the rule ${record.rule} could not ask the response broker for ${response}: ${record.broker?.error}`
+                : `the response broker refused ${response}, which the rule ${record.rule} asked for: ${record.broker.refusal}`
+              : `the rule ${record.rule} refused a proposal of ${record.action} of ${address}: ${REFUSALS[record.refusal as ResponseRefusal]}`;
   return {
     notification: {
       id: notificationId(),

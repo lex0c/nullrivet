@@ -136,6 +136,12 @@ const answerAdmin = async (
       return engine.stop(admin);
     case 'resume':
       return engine.resume(admin);
+    case 'trip':
+      return engine.trip(admin);
+    case 'rearm':
+      return engine.rearm(admin);
+    case 'shadow':
+      return engine.shadow();
   }
 };
 

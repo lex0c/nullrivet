@@ -213,6 +213,63 @@ and 2 when the command is not one. An approval whose block was not carried out, 
 failed or did not answer in time, exits with 1 as well. `--json` prints the broker's answer as it
 is.
 
+## Let it block on its own
+
+For a narrow case you reviewed, a signature whose matches are attacks, the broker can block with
+no administrator: the rule asks it to, and a second, stricter policy of the broker's allows it. Get
+there in three steps.
+
+<Steps>
+
+1. **Measure it first.** Keep the action's `"mode": "approval"` and add an `automatic` policy with
+   `"shadow": true`. Each request is judged as the automatic mode would judge it, the verdict goes
+   to the journal, and the request waits for you as before. Neither you, in `pending`, nor the
+   model sees the verdict before you decide. After a while, `nullrivet-response shadow` shows how
+   often it agreed with your decisions, and each request where it did not.
+
+   ```json
+   "firewall.block_ip": {
+     "mode": "approval",
+     "...": "your limits, as before",
+     "automatic": {
+       "shadow": true,
+       "detections": { "suricata-vm01": ["1000001:1"] },
+       "minSeverity": "high",
+       "maxEventAgeSeconds": 120,
+       "maxSeconds": 600,
+       "maxActive": 5,
+       "perHour": 5,
+       "protected": ["192.0.2.50"],
+       "breaker": { "maxRequests": 10, "windowSeconds": 600, "maxFailures": 2 }
+     }
+   }
+   ```
+
+2. **Let it block, on a short leash.** Set the action's `"mode": "automatic"` and remove `shadow`;
+   in the daemon, set the rule's `"mode": "automatic"` and route `response.automatic`. A request
+   the automatic policy allows is blocked at once, and you are told; one it does not allow waits for
+   you, and `pending` says why it was not blocked. Set `"fallback": "refuse"` to refuse those
+   instead.
+3. **Widen it slowly.** Raise one limit, or add one detection, at a time, as the journal shows the
+   blocks were right.
+
+</Steps>
+
+- **It can only narrow.** The automatic policy names detections your issuer already lists, a
+  severity no lower, and limits no wider than the action's. A request still passes every check
+  an approval would, and the host's own addresses, its gateways and your `protected` stay
+  unblockable.
+- **Its own `protected`** lists what only you may block: proxies, load balancers, resolvers and
+  partners, whose block would cut the host off.
+- **No renewal.** An address blocked at any time in the last day, by anyone, waits for you.
+- **The breaker** stops the automatic blocks, and leaves yours, on a burst of requests, on blocks
+  that fail in a row, on one whose outcome is not known, on the emergency stop, and when you run
+  `nullrivet-response trip`. It holds across restarts until you run `nullrivet-response rearm`.
+  `status` tells whether it holds, and why. Its `maxRequests` must be lower than the action's
+  `perHour`, which refuses the extra requests before the breaker counts them.
+- **Who blocked it.** `active` says "approved on the automatic policy" with the detection it rested
+  on, and the journal writes the hash of the policy that decided, never a user.
+
 ## Keep the firewall and the broker in step
 
 The broker reads its table back when it starts, every 30 seconds, and before each approval, and

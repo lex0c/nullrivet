@@ -54,12 +54,34 @@ const POLICY = {
   },
 };
 
+const AUTOMATIC = {
+  detections: { 'suricata-vm01': ['1000001:1'] },
+  minSeverity: 'critical',
+  maxEventAgeSeconds: 120,
+  maxSeconds: 300,
+  maxActive: 5,
+  perHour: 10,
+  protected: ['192.0.2.53'],
+  breaker: { maxRequests: 15, windowSeconds: 600, maxFailures: 3 },
+};
+
 type Policy = typeof POLICY;
 const errorOf = (change: (policy: Policy) => unknown): string | null => {
   const result = parsePolicy(JSON.stringify(change(structuredClone(POLICY))), users);
   return result.ok ? null : result.error;
 };
 const action = (policy: Policy) => policy.actions['firewall.block_ip'] as Record<string, unknown>;
+const automatic = (
+  policy: Policy,
+  change: (automatic: Record<string, unknown>) => void = () => {},
+  mode = 'automatic',
+): Policy => {
+  const block: Record<string, unknown> = structuredClone(AUTOMATIC);
+  change(block);
+  action(policy).mode = mode;
+  action(policy).automatic = block;
+  return policy;
+};
 
 describe('parsePolicy', () => {
   test('reads the users, the issuers with their keys, and the limits of each action', () => {
@@ -169,12 +191,98 @@ describe('parsePolicy', () => {
       'issuers.suricata-vm01.detections: must list 1 to 1024 entries',
     ],
     [
-      'the automatic mode',
+      'a mode the broker does not know',
+      (p: Policy) => {
+        action(p).mode = 'manual';
+        return p;
+      },
+      'actions.firewall.block_ip.mode: must be "approval" or "automatic"',
+    ],
+    [
+      'the automatic mode without its policy',
       (p: Policy) => {
         action(p).mode = 'automatic';
         return p;
       },
-      'actions.firewall.block_ip.mode: must be "approval": the automatic mode is not taken before the broker passes its adversarial tests',
+      'actions.firewall.block_ip.automatic: is required in the automatic mode',
+    ],
+    [
+      'an automatic policy in the approval mode, out of its shadow',
+      (p: Policy) => automatic(p, () => {}, 'approval'),
+      'actions.firewall.block_ip.automatic: is of the automatic mode, or of the approval mode with "shadow": true, which evaluates it and approves nothing',
+    ],
+    [
+      'a shadow in the automatic mode',
+      (p: Policy) => automatic(p, (a) => Object.assign(a, { shadow: true })),
+      'actions.firewall.block_ip.automatic.shadow: is of the approval mode: the automatic mode approves what it evaluates',
+    ],
+    [
+      'an automatic detection the issuer does not list',
+      (p: Policy) =>
+        automatic(p, (a) => Object.assign(a, { detections: { 'suricata-vm01': ['2'] } })),
+      'actions.firewall.block_ip.automatic.detections.suricata-vm01[0]: must be one of the detections of the issuer suricata-vm01',
+    ],
+    [
+      'an automatic issuer the policy does not name',
+      (p: Policy) =>
+        automatic(p, (a) => Object.assign(a, { detections: { other: ['1000001:1'] } })),
+      'actions.firewall.block_ip.automatic.detections.other: names no issuer of the policy',
+    ],
+    [
+      'no automatic detection',
+      (p: Policy) => automatic(p, (a) => Object.assign(a, { detections: {} })),
+      'actions.firewall.block_ip.automatic.detections: must name one or more issuers',
+    ],
+    [
+      'an automatic severity below that of the action',
+      (p: Policy) => automatic(p, (a) => Object.assign(a, { minSeverity: 'medium' })),
+      "actions.firewall.block_ip.automatic.minSeverity: must be high or graver, as the action's",
+    ],
+    [
+      'automatic responses longer than those of the action',
+      (p: Policy) => automatic(p, (a) => Object.assign(a, { maxSeconds: 3600 })),
+      'actions.firewall.block_ip.automatic.maxSeconds: must be an integer from 60 to 1800',
+    ],
+    [
+      'more automatic responses in force than the action allows',
+      (p: Policy) => automatic(p, (a) => Object.assign(a, { maxActive: 101 })),
+      'actions.firewall.block_ip.automatic.maxActive: must be an integer from 1 to 100',
+    ],
+    [
+      'more automatic responses an hour than the action allows',
+      (p: Policy) => automatic(p, (a) => Object.assign(a, { perHour: 21 })),
+      'actions.firewall.block_ip.automatic.perHour: must be an integer from 1 to 20',
+    ],
+    [
+      'older automatic evidence than the action takes',
+      (p: Policy) => automatic(p, (a) => Object.assign(a, { maxEventAgeSeconds: 901 })),
+      'actions.firewall.block_ip.automatic.maxEventAgeSeconds: must be an integer from 10 to 900',
+    ],
+    [
+      'a fallback the broker does not know',
+      (p: Policy) => automatic(p, (a) => Object.assign(a, { fallback: 'allow' })),
+      'actions.firewall.block_ip.automatic.fallback: must be "approval" or "refuse"',
+    ],
+    [
+      'no breaker',
+      (p: Policy) => automatic(p, (a) => delete a.breaker),
+      'actions.firewall.block_ip.automatic.breaker: is required',
+    ],
+    [
+      'a breaker that takes as many requests as the action',
+      (p: Policy) =>
+        automatic(p, (a) =>
+          Object.assign(a, { breaker: { ...AUTOMATIC.breaker, maxRequests: 20 } }),
+        ),
+      "actions.firewall.block_ip.automatic.breaker.maxRequests: must be less than the action's perHour, 20, which refuses the requests past it before the breaker counts them",
+    ],
+    [
+      'a breaker that never trips on failures',
+      (p: Policy) =>
+        automatic(p, (a) =>
+          Object.assign(a, { breaker: { ...AUTOMATIC.breaker, maxFailures: 0 } }),
+        ),
+      'actions.firewall.block_ip.automatic.breaker.maxFailures: must be an integer from 1 to 100',
     ],
     [
       'another scope',
@@ -251,6 +359,43 @@ describe('parsePolicy', () => {
     expect(parsePolicy(text, users)).toEqual({
       ok: false,
       error: 'the field "asset" appears twice in one object',
+    });
+  });
+
+  test('reads an automatic policy, narrower than the action, and the hash of the text', () => {
+    const text = JSON.stringify(automatic(structuredClone(POLICY)));
+    const result = parsePolicy(text, users);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const block = result.value.actions['firewall.block_ip'];
+    expect(block?.mode).toBe('automatic');
+    expect(block?.automatic).toEqual({
+      shadow: false,
+      detections: new Map([['suricata-vm01', ['1000001:1']]]),
+      minSeverity: 'critical',
+      maxEventAgeSeconds: 120,
+      maxSeconds: 300,
+      maxActive: 5,
+      perHour: 10,
+      protected: [{ family: 4, address: '192.0.2.53', prefix: 32 }],
+      fallback: 'approval',
+      breaker: { maxRequests: 15, windowSeconds: 600, maxFailures: 3 },
+    });
+    expect(result.value.hash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    const other = parsePolicy(text.replace('"perHour":10', '"perHour":9'), users);
+    expect(other.ok && other.value.hash).not.toBe(result.value.hash);
+  });
+
+  test('reads the shadow of an automatic policy in the approval mode', () => {
+    const result = parsePolicy(
+      JSON.stringify(
+        automatic(structuredClone(POLICY), (a) => Object.assign(a, { shadow: true }), 'approval'),
+      ),
+      users,
+    );
+    expect(result.ok && result.value.actions['firewall.block_ip']).toMatchObject({
+      mode: 'approval',
+      automatic: { shadow: true },
     });
   });
 

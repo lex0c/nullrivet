@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { fail, Invalid, integer, isObject, matching, object } from '../config-fields.ts';
@@ -14,6 +15,7 @@ import {
 } from './actions.ts';
 import type { AdapterName } from './adapters/adapter.ts';
 import { inRange, PRIVATE_RANGES, parseRange } from './address.ts';
+import { severityRank } from './authorization.ts';
 import { ATTESTED_NAME, type Result, SOURCE, TOKEN } from './evidence.ts';
 import { readPublicKey, type TrustedKey } from './signatures.ts';
 
@@ -35,10 +37,41 @@ export interface IssuerPolicy {
   detections: readonly string[];
 }
 
+// What the broker may approve on its own policy, with no administrator: a narrower authority than
+// an administrator's, under which every limit of the action still holds. A request outside it
+// waits for an administrator, or is refused, as `fallback` says.
+export interface AutomaticPolicy {
+  // Of the approval mode: each request is evaluated as the automatic mode would, and the result
+  // written to the journal, while it waits for an administrator as any other. Nothing is approved
+  // by it.
+  shadow: boolean;
+  // The detections of each issuer a response may rest on with no administrator: of those the
+  // issuer's own list names, the operator reviewed these as specific enough.
+  detections: ReadonlyMap<string, readonly string[]>;
+  minSeverity: FindingSeverity;
+  maxEventAgeSeconds: number;
+  maxSeconds: number;
+  // Responses approved on the policy in force at once, and in the last hour.
+  maxActive: number;
+  perHour: number;
+  // Ranges only an administrator may block, such as the proxies, balancers, resolvers and gateways
+  // a block of which would cut the host off.
+  protected: readonly Network[];
+  // What becomes of a request the policy does not approve: it waits for an administrator, or it is
+  // refused.
+  fallback: 'approval' | 'refuse';
+  // When the broker suspends its automatic approvals until an administrator rearms them: more
+  // requests of the action than `maxRequests` in `windowSeconds`, or `maxFailures` responses it
+  // approved that failed in a row.
+  breaker: { maxRequests: number; windowSeconds: number; maxFailures: number };
+}
+
 export interface ActionPolicy {
-  // Each response waits for an administrator's approval. The automatic mode comes after the
-  // adversarial tests the broker is to pass.
-  mode: 'approval';
+  // Whether each response waits for an administrator's approval, or the broker approves those its
+  // automatic policy allows, when the client asks it to.
+  mode: 'approval' | 'automatic';
+  // Of the automatic mode, or of the approval mode in its shadow.
+  automatic?: AutomaticPolicy;
   // The host the broker runs on, whose own firewall a response changes.
   scope: 'host';
   maxSeconds: number;
@@ -77,6 +110,9 @@ export interface BrokerPolicy {
   // The keys of all issuers by key id, which no two issuers share.
   keys: ReadonlyMap<string, TrustedKey>;
   actions: Partial<Record<ResponseAction, ActionPolicy>>;
+  // The SHA-256 of the policy's text, as `sha256:<hex>`: written with each decision of its
+  // automatic policy, to tell which policy made it.
+  hash: string;
 }
 
 const MAX_POLICY_BYTES = 1024 * 1024;
@@ -237,7 +273,108 @@ const rangesOf = (value: unknown, at: string): Network[] => {
   );
 };
 
-const actionOf = (value: unknown, at: string): ActionPolicy => {
+// The automatic policy of an action, which may only narrow what the action allows.
+const automaticOf = (
+  value: unknown,
+  at: string,
+  mode: ActionPolicy['mode'],
+  action: Omit<ActionPolicy, 'automatic'>,
+  issuers: ReadonlyMap<string, IssuerPolicy>,
+): AutomaticPolicy => {
+  const automatic = object(value, at, [
+    'shadow',
+    'detections',
+    'minSeverity',
+    'maxEventAgeSeconds',
+    'maxSeconds',
+    'maxActive',
+    'perHour',
+    'protected',
+    'fallback',
+    'breaker',
+  ]);
+  if (automatic.shadow !== undefined && typeof automatic.shadow !== 'boolean') {
+    fail(`${at}.shadow`, 'must be true or false');
+  }
+  const shadow = automatic.shadow === true;
+  if (mode === 'approval' && !shadow) {
+    fail(
+      at,
+      'is of the automatic mode, or of the approval mode with "shadow": true, which evaluates it and approves nothing',
+    );
+  }
+  if (mode === 'automatic' && shadow) {
+    fail(`${at}.shadow`, 'is of the approval mode: the automatic mode approves what it evaluates');
+  }
+  const given = named(
+    automatic.detections ?? fail(`${at}.detections`, 'is required'),
+    `${at}.detections`,
+  );
+  if (Object.keys(given).length === 0) fail(`${at}.detections`, 'must name one or more issuers');
+  const detections = new Map<string, readonly string[]>();
+  for (const [name, listed] of Object.entries(given)) {
+    const where = `${at}.detections.${name}`;
+    const issuer = issuers.get(name) ?? fail(where, 'names no issuer of the policy');
+    const rules = list(listed, where, MAX_DETECTIONS).map((rule, index) => {
+      if (typeof rule !== 'string' || !issuer.detections.includes(rule)) {
+        fail(`${where}[${index}]`, `must be one of the detections of the issuer ${name}`);
+      }
+      return rule as string;
+    });
+    distinct(rules, where);
+    detections.set(name, rules);
+  }
+  if (!(FINDING_SEVERITIES as readonly unknown[]).includes(automatic.minSeverity)) {
+    fail(`${at}.minSeverity`, `must be one of ${FINDING_SEVERITIES.join(', ')}`);
+  }
+  const minSeverity = automatic.minSeverity as FindingSeverity;
+  if (severityRank(minSeverity) < severityRank(action.minSeverity)) {
+    fail(`${at}.minSeverity`, `must be ${action.minSeverity} or graver, as the action's`);
+  }
+  // Each is at most the action's: the automatic policy narrows what an administrator may approve.
+  const narrower = (field: string, min: number, max: number): number =>
+    integer(automatic[field], `${at}.${field}`, min, max);
+  const fallback = automatic.fallback ?? 'approval';
+  if (fallback !== 'approval' && fallback !== 'refuse') {
+    fail(`${at}.fallback`, 'must be "approval" or "refuse"');
+  }
+  const breaker = object(
+    automatic.breaker ?? fail(`${at}.breaker`, 'is required'),
+    `${at}.breaker`,
+    ['maxRequests', 'windowSeconds', 'maxFailures'],
+  );
+  // The requests past the action's perHour are refused before they are evaluated, and are not
+  // counted: a breaker that takes as many as the action never trips on volume.
+  const maxRequests = integer(breaker.maxRequests, `${at}.breaker.maxRequests`, 1, 1000);
+  if (maxRequests >= action.perHour) {
+    fail(
+      `${at}.breaker.maxRequests`,
+      `must be less than the action's perHour, ${action.perHour}, which refuses the requests past it before the breaker counts them`,
+    );
+  }
+  return {
+    shadow,
+    detections,
+    minSeverity,
+    maxEventAgeSeconds: narrower('maxEventAgeSeconds', 10, action.maxEventAgeSeconds),
+    maxSeconds: narrower('maxSeconds', MIN_RESPONSE_SECONDS, action.maxSeconds),
+    maxActive: narrower('maxActive', 1, action.maxActive),
+    perHour: narrower('perHour', 1, action.perHour),
+    protected: rangesOf(automatic.protected, `${at}.protected`),
+    fallback: fallback as AutomaticPolicy['fallback'],
+    breaker: {
+      maxRequests,
+      windowSeconds: integer(breaker.windowSeconds, `${at}.breaker.windowSeconds`, 60, 86_400),
+      maxFailures: integer(breaker.maxFailures, `${at}.breaker.maxFailures`, 1, 100),
+    },
+  };
+};
+
+const actionOf = (
+  value: unknown,
+  at: string,
+  issuers: ReadonlyMap<string, IssuerPolicy>,
+): ActionPolicy => {
   const action = object(value, at, [
     'mode',
     'scope',
@@ -251,12 +388,14 @@ const actionOf = (value: unknown, at: string): ActionPolicy => {
     'maxBlockedSecondsPerAddressPerDay',
     'protected',
     'allowedPrivate',
+    'automatic',
   ]);
-  if (action.mode !== 'approval') {
-    fail(
-      `${at}.mode`,
-      'must be "approval": the automatic mode is not taken before the broker passes its adversarial tests',
-    );
+  if (action.mode !== 'approval' && action.mode !== 'automatic') {
+    fail(`${at}.mode`, 'must be "approval" or "automatic"');
+  }
+  const mode = action.mode as ActionPolicy['mode'];
+  if (mode === 'automatic' && action.automatic === undefined) {
+    fail(`${at}.automatic`, 'is required in the automatic mode');
   }
   if (action.scope !== 'host') fail(`${at}.scope`, 'must be "host"');
   // A block in force is never extended: a new request of its address is refused until it ends.
@@ -302,8 +441,8 @@ const actionOf = (value: unknown, at: string): ActionPolicy => {
       `is ${maxSeconds}, more than maxBlockedSecondsPerAddressPerDay, ${maxBlockedSecondsPerAddressPerDay}: every request that long would be refused`,
     );
   }
-  return {
-    mode: 'approval',
+  const read: Omit<ActionPolicy, 'automatic'> = {
+    mode,
     scope: 'host',
     maxSeconds,
     minSeverity: action.minSeverity as FindingSeverity,
@@ -315,6 +454,9 @@ const actionOf = (value: unknown, at: string): ActionPolicy => {
     protected: protectedRanges,
     allowedPrivate,
   };
+  return action.automatic === undefined
+    ? read
+    : { ...read, automatic: automaticOf(action.automatic, `${at}.automatic`, mode, read, issuers) };
 };
 
 // Reads the policy's text, or says which field fails.
@@ -365,10 +507,11 @@ export const parsePolicy = (
     const actions: Partial<Record<ResponseAction, ActionPolicy>> = {};
     for (const name of Object.keys(given)) {
       if (!isResponseAction(name)) fail('actions', `unknown action "${name}"`);
-      actions[name as ResponseAction] = actionOf(given[name], `actions.${name}`);
+      actions[name as ResponseAction] = actionOf(given[name], `actions.${name}`, issuers);
     }
     if (Object.keys(actions).length === 0) fail('actions', 'must allow at least one action');
-    return { ok: true, value: { adapter, asset, clients, admins, issuers, keys, actions } };
+    const hash = `sha256:${createHash('sha256').update(text, 'utf8').digest('hex')}`;
+    return { ok: true, value: { adapter, asset, clients, admins, issuers, keys, actions, hash } };
   } catch (error) {
     if (error instanceof Invalid) return { ok: false, error: error.message };
     throw error;

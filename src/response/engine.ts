@@ -8,8 +8,11 @@ import {
   type ResponseAdapter,
 } from './adapters/adapter.ts';
 import { authorizeEvidence, isPrivate, isProtected, MAX_AHEAD_MS } from './authorization.ts';
+import { type AutomaticReason, evaluateAutomatic } from './automatic.ts';
+import type { AttestationClaims } from './evidence.ts';
 import type { HostView } from './host.ts';
 import {
+  type Authorization,
   clearStop,
   isStopped,
   type JournalEntry,
@@ -19,7 +22,7 @@ import {
   writeStop,
 } from './journal.ts';
 import { horizonOf, RequestBook, type Tracked } from './limits.ts';
-import type { ActionPolicy, BrokerPolicy } from './policy.ts';
+import type { ActionPolicy, AutomaticPolicy, BrokerPolicy } from './policy.ts';
 import {
   type BrokerRefusal,
   type BrokerRequest,
@@ -79,6 +82,9 @@ export interface PendingView {
   expiresAt: string;
   // The model's reason, as the client sent it.
   rationale: string;
+  // Why the automatic policy did not approve it, when the client allowed it to. What its shadow
+  // held of a request is not shown until an administrator decides it.
+  declined?: AutomaticReason;
 }
 
 export interface ActiveView {
@@ -88,7 +94,9 @@ export interface ActiveView {
   seconds: number;
   // Applied, or approved without a known outcome.
   state: string;
-  approvedBy: string;
+  // The administrator who approved it, or null when the automatic policy did.
+  approvedBy: string | null;
+  authorization: Authorization | null;
   approvedAt: string;
   endsAt: string;
   // Whether the last reading of the firewall held its block, or null when there is no firewall to
@@ -127,6 +135,46 @@ export interface StatusView {
   pending: number;
   active: number;
   lastHour: number;
+  automatic: {
+    // How each action is decided: by an administrator, by one with the automatic policy evaluated
+    // in its shadow, or by the automatic policy.
+    modes: Record<string, 'approval' | 'shadow' | 'automatic'>;
+    // Why the automatic approvals are suspended, or null.
+    tripped: string | null;
+    // Responses the automatic policy approved in the last hour, and those in force.
+    lastHour: number;
+    active: number;
+    // By action with an automatic policy, its responses the policy approved that failed in a row.
+    failuresInARow: Record<string, number>;
+  };
+}
+
+// What the shadow of the automatic policy held of the requests an administrator decided, beside
+// the decision: a measure of the policy before it approves anything, not a verdict, since an
+// administrator's decision is no ground truth either.
+export interface ShadowView {
+  // Eligible and approved, or declined and denied.
+  agreed: number;
+  // Eligible, and denied: a response the automatic mode would have carried out.
+  eligibleDenied: number;
+  // Declined, and approved: the policy may be narrower than the administrators.
+  declinedApproved: number;
+  // Lapsed before an administrator decided: no measure.
+  lapsed: number;
+  // Evaluated and still waiting, whose evaluation is not shown.
+  pending: number;
+  // Why the breaker would hold in the automatic mode, or null.
+  tripped: string | null;
+  divergent: {
+    id: string;
+    address: string;
+    issuer: string;
+    detection: string;
+    eligible: boolean;
+    reason: AutomaticReason;
+    decision: string;
+    by: string | null;
+  }[];
 }
 
 export type AdminAnswer =
@@ -138,6 +186,7 @@ export type AdminAnswer =
       pending?: PendingView[];
       active?: { responses: ActiveView[]; unaccounted: UnaccountedView[]; readAt: string | null };
       reconciled?: { changes: string[]; firewall: string | null };
+      shadow?: ShadowView;
     }
   | { v: 1; ok: false; refusal?: BrokerRefusal; error: string };
 
@@ -396,8 +445,30 @@ export class ResponseEngine {
   // Reads the firewall back when the broker starts, before it serves.
   start(): Promise<void> {
     return this.serial(async () => {
+      this.tripOnStart(this.now());
       await this.reconcile();
     });
+  }
+
+  // Trips the breaker on what the journal holds that would have tripped it before the broker
+  // ended: a response the automatic policy approved whose outcome the journal does not hold, as one
+  // the broker ended while carrying out, or failures in a row whose trip was not written. Made
+  // before the reading settles the outcome, which tells nothing of why it was not known.
+  private tripOnStart(now: number): void {
+    // A journal that takes no entry cannot hold the trip; the broker takes no request meanwhile.
+    if (this.problem !== null) return;
+    const unknown = this.book
+      .responses()
+      .find((tracked) => tracked.state === 'unknown' && tracked.authorization !== undefined);
+    if (unknown !== undefined) {
+      this.tripBreaker(
+        `the outcome of the automatic response ${unknown.request.id} was not known`,
+        now,
+      );
+    }
+    for (const [action, limits] of Object.entries(this.deps.policy.actions)) {
+      this.tripOnFailures(action, limits.automatic, now);
+    }
   }
 
   // Keeps the broker's view of time, of lapsed requests and of the firewall current between
@@ -423,6 +494,7 @@ export class ResponseEngine {
       ...(state === 'pending' ? { expiresAt: iso(tracked.expiresAt) } : {}),
       ...(tracked.endsAt === undefined ? {} : { endsAt: iso(tracked.endsAt) }),
       ...(state === 'reverted' || state === 'cleared' ? { removed: this.removed(tracked) } : {}),
+      ...(tracked.authorization === undefined ? {} : { authorization: 'automatic' as const }),
     };
   }
 
@@ -491,8 +563,8 @@ export class ResponseEngine {
     return this.answerOf(known, this.now());
   }
 
-  private takeRequest(client: Party, value: unknown): RequestAnswer {
-    const now = this.now();
+  private async takeRequest(client: Party, value: unknown): Promise<RequestAnswer> {
+    let now = this.now();
     this.expire(now);
     this.book.prune(now);
     const read = readRequest(value);
@@ -516,14 +588,51 @@ export class ResponseEngine {
     if (this.clockProblem !== null) return this.refuse(request.id, 'clock', why);
     const limits = this.deps.policy.actions[request.action];
     if (limits === undefined) return this.refuse(request.id, 'action', why);
-    if (request.seconds > limits.maxSeconds) return this.refuse(request.id, 'seconds', why);
-    const evidence = authorizeEvidence(request, this.deps.policy, limits, now);
-    if (!evidence.ok) return this.refuse(request.id, evidence.refusal, why);
-    if (this.book.isConsumed(evidence.claims)) return this.refuse(request.id, 'consumed', why);
-    const refusal =
-      this.protection(request, limits) ?? this.book.requestRefusal(request, limits, now);
-    if (refusal !== null) return this.refuse(request.id, refusal, why);
-    const expiresAt = evidence.claims.observedAt + limits.maxEventAgeSeconds * 1000;
+    let checked = this.checkRequest(request, limits, now);
+    if (!checked.ok) return this.refuse(request.id, checked.refusal, why);
+    // What the automatic policy holds of it: in the automatic mode, when the client allows it,
+    // whether it is approved now; in the approval mode's shadow, what the automatic mode would
+    // have done. The effective mode is the narrower of the client's and the broker's.
+    const automatic = limits.automatic;
+    const evaluated =
+      automatic !== undefined && (limits.mode === 'approval' || request.mode === 'automatic');
+    if (evaluated) {
+      // The firewall as an approval reads it, so that the automatic policy approves nothing the
+      // broker would refuse an administrator at that moment. It is read only for a request that
+      // passed every other check, so that requests the broker refuses run no nft; those checks are
+      // made again after it, as time passed and the reading may have ended responses.
+      await this.reconcile();
+      now = this.now();
+      if (this.isStopped()) return this.refuse(request.id, 'stopped', why);
+      if (this.problem !== null) return this.refuse(request.id, 'journal', why);
+      if (this.clockProblem !== null) return this.refuse(request.id, 'clock', why);
+      checked = this.checkRequest(request, limits, now);
+      if (!checked.ok) return this.refuse(request.id, checked.refusal, why);
+    }
+    const { claims } = checked;
+    let reason: AutomaticReason | null = null;
+    if (automatic !== undefined) {
+      reason = evaluated ? this.evaluate(request, claims, limits, automatic, now) : 'client';
+      if (limits.mode === 'automatic' && reason === 'volume') {
+        this.tripBreaker(
+          `more than ${automatic.breaker.maxRequests} requests in ${automatic.breaker.windowSeconds} seconds`,
+          now,
+        );
+      }
+      if (
+        limits.mode === 'automatic' &&
+        reason !== 'policy-satisfied' &&
+        reason !== 'client' &&
+        automatic.fallback === 'refuse'
+      ) {
+        return this.refuse(
+          request.id,
+          'automatic',
+          `${why}, which the automatic policy declines: ${reason}`,
+        );
+      }
+    }
+    const expiresAt = claims.observedAt + limits.maxEventAgeSeconds * 1000;
     try {
       const record = this.deps.opened.journal.append(
         { type: 'requested', client, request, expiresAt },
@@ -533,8 +642,117 @@ export class ResponseEngine {
     } catch (error) {
       return this.refuse(request.id, 'journal', `${why}: ${this.journalFailed(error)}`);
     }
-    this.deps.log(`pending ${why} of ${request.seconds} seconds, until ${iso(expiresAt)}`);
-    return this.answerOf(this.book.get(request.id) as Tracked, now);
+    // Taken, the request is pending whatever follows: an entry that cannot be written after it
+    // stops the broker, and leaves the request as the journal holds it.
+    const tracked = this.book.get(request.id) as Tracked;
+    if (automatic !== undefined && reason !== null) {
+      const { hash } = this.deps.policy;
+      if (limits.mode === 'approval') {
+        // Written before an administrator can see the request, and never shown to one before the
+        // decision.
+        this.note(
+          {
+            type: 'shadow-evaluated',
+            id: request.id,
+            eligible: reason === 'policy-satisfied',
+            reason,
+            policyHash: hash,
+          },
+          now,
+        );
+      } else if (reason === 'policy-satisfied') {
+        return this.approveAutomatically(tracked, claims, now, why);
+      } else {
+        this.note({ type: 'automatic-declined', id: request.id, reason, policyHash: hash }, now);
+      }
+    }
+    this.deps.log(
+      `pending ${why} of ${request.seconds} seconds, until ${iso(expiresAt)}${
+        reason !== null && limits.mode === 'automatic'
+          ? `; the automatic policy declines it: ${reason}`
+          : ''
+      }`,
+    );
+    return this.answerOf(tracked, now);
+  }
+
+  // The checks of a request at `now` that need no reading of the firewall.
+  private checkRequest(
+    request: BrokerRequest,
+    limits: ActionPolicy,
+    now: number,
+  ): { ok: true; claims: AttestationClaims } | { ok: false; refusal: BrokerRefusal } {
+    if (request.seconds > limits.maxSeconds) return { ok: false, refusal: 'seconds' };
+    const evidence = authorizeEvidence(request, this.deps.policy, limits, now);
+    if (!evidence.ok) return evidence;
+    if (this.book.isConsumed(evidence.claims)) return { ok: false, refusal: 'consumed' };
+    const refusal =
+      this.protection(request, limits) ?? this.book.requestRefusal(request, limits, now);
+    return refusal === null ? evidence : { ok: false, refusal };
+  }
+
+  // What the automatic policy holds of `request` now, by the one evaluation of the automatic mode
+  // and its shadow.
+  private evaluate(
+    request: BrokerRequest,
+    claims: AttestationClaims,
+    limits: ActionPolicy,
+    automatic: NonNullable<ActionPolicy['automatic']>,
+    now: number,
+  ): AutomaticReason {
+    const inForce = this.book
+      .inForce(now)
+      .filter((tracked) => tracked.request.action === request.action).length;
+    return evaluateAutomatic({
+      request,
+      claims,
+      policy: automatic,
+      ledger: this.book.automaticLedger(request, automatic, now),
+      unhealthy: this.firewallProblem,
+      tripped: automatic.shadow ? this.book.shadowTripped : this.book.tripped,
+      actionFull: inForce >= limits.maxActive,
+      now,
+    });
+  }
+
+  // Approves `tracked` on the automatic policy, as an administrator's approval is written, with the
+  // policy that made it in place of the administrator, and carries it out.
+  private async approveAutomatically(
+    tracked: Tracked,
+    claims: AttestationClaims,
+    now: number,
+    why: string,
+  ): Promise<RequestAnswer> {
+    const { id } = tracked.request;
+    const endsAt = now + tracked.request.seconds * 1000;
+    const authorization: Authorization = {
+      mode: 'automatic',
+      policyHash: this.deps.policy.hash,
+      issuer: claims.issuer,
+      rule: claims.rule,
+    };
+    if (!this.note({ type: 'approved', id, authorization, endsAt }, now)) {
+      return this.answerOf(tracked, now);
+    }
+    this.deps.log(
+      `approved automatically: ${why} until ${iso(endsAt)}, on ${claims.issuer}'s detection ${claims.rule}, by the policy ${this.deps.policy.hash}`,
+    );
+    const timedOut = await this.carryOut(tracked, endsAt);
+    if (timedOut || tracked.state === 'unknown') {
+      // An adapter that did not answer in time, or a response whose outcome is not known, is no
+      // ground to approve another on its own, even once a reading settled it as failed.
+      this.tripBreaker(`the outcome of the automatic response ${id} was not known`, this.now());
+    }
+    return this.answerOf(tracked, this.now());
+  }
+
+  // Suspends the automatic approvals until an administrator rearms them. Written once: a trip that
+  // holds already keeps its first cause.
+  private tripBreaker(why: string, now: number, by?: Party): void {
+    if (this.book.tripped !== null) return;
+    if (this.note({ type: 'tripped', why, ...(by === undefined ? {} : { by }) }, now)) {
+      this.deps.log(`the automatic approvals are suspended: ${why}`);
+    }
   }
 
   // Stops the broker on an entry the journal could not write, and gives what failed. The journal
@@ -549,10 +767,34 @@ export class ResponseEngine {
   private note(entry: JournalEntry, now: number): boolean {
     try {
       this.book.take(this.deps.opened.journal.append(entry, now));
-      return true;
     } catch (error) {
       this.deps.log(`the ${entry.type} entry could not be written: ${this.journalFailed(error)}`);
       return false;
+    }
+    if (entry.type === 'failed') {
+      const tracked = this.book.get(entry.id);
+      if (tracked?.authorization !== undefined) {
+        const { action } = tracked.request;
+        this.tripOnFailures(action, this.deps.policy.actions[action]?.automatic, now);
+      }
+    }
+    return true;
+  }
+
+  // Trips the breaker once the responses of `action` the automatic policy approved fail as many
+  // times in a row as its policy takes: an adapter that fails each time is no ground to go on
+  // approving. The trip suspends the automatic approvals of every action.
+  private tripOnFailures(
+    action: string,
+    automatic: AutomaticPolicy | undefined,
+    now: number,
+  ): void {
+    const failures = this.book.failuresInARow(action);
+    if (automatic !== undefined && failures >= automatic.breaker.maxFailures) {
+      this.tripBreaker(
+        `${failures} responses of ${action} the automatic policy approved failed in a row`,
+        now,
+      );
     }
   }
 
@@ -897,15 +1139,17 @@ export class ResponseEngine {
   // Carries `tracked` out and writes its outcome. One not known in time is read back from the
   // firewall at once, when no process of the adapter may still change it; until then the
   // response is unknown, and counts as in force until it would have ended. A block added and
-  // then not read back as asked fails the response, and that reading removes it.
-  private async carryOut(tracked: Tracked, endsAt: number): Promise<void> {
+  // then not read back as asked fails the response, and that reading removes it. Returns whether
+  // the outcome was not known when the adapter's call ended, however the reading settled it then.
+  private async carryOut(tracked: Tracked, endsAt: number): Promise<boolean> {
     const { id, address } = tracked.request;
     // The time left of the response, so that the kernel ends its block no later than its end.
     const seconds = Math.max(1, Math.floor((endsAt - this.now()) / 1000));
     try {
       await this.bounded(this.deps.adapter.block({ id, address, seconds }));
     } catch (error) {
-      if (error instanceof OutcomeUnknown) {
+      const unknown = error instanceof OutcomeUnknown;
+      if (unknown) {
         this.deps.log(`the outcome of ${id} is not known: ${errorMessage(error)}`);
         tracked.state = 'unknown';
       } else {
@@ -921,9 +1165,10 @@ export class ResponseEngine {
       } else {
         await this.reconcile();
       }
-      return;
+      return unknown;
     }
     if (!this.note({ type: 'applied', id }, this.now())) tracked.state = 'unknown';
+    return false;
   }
 
   deny(admin: Party, id: string): Promise<AdminAnswer> {
@@ -1031,7 +1276,8 @@ export class ResponseEngine {
               address: tracked.request.address,
               seconds: tracked.request.seconds,
               state: tracked.state,
-              approvedBy: tracked.by?.user ?? '',
+              approvedBy: tracked.by?.user ?? null,
+              authorization: tracked.authorization ?? null,
               approvedAt: iso(tracked.decidedAt ?? 0),
               endsAt: iso(tracked.endsAt ?? 0),
               held: blocks === undefined ? null : held !== undefined,
@@ -1187,7 +1433,115 @@ export class ResponseEngine {
       firewall: this.firewallProblem,
       readAt: this.lastReading === null ? null : iso(this.lastReading.at),
       ...(({ held: _, ...counts }) => counts)(this.book.counts(now)),
+      automatic: {
+        modes: Object.fromEntries(
+          Object.entries(this.deps.policy.actions).map(([action, limits]) => [
+            action,
+            limits.mode === 'automatic'
+              ? 'automatic'
+              : limits.automatic?.shadow
+                ? 'shadow'
+                : 'approval',
+          ]),
+        ),
+        tripped: this.book.tripped,
+        ...this.book.automaticCounts(now),
+        failuresInARow: Object.fromEntries(
+          Object.entries(this.deps.policy.actions)
+            .filter(([, limits]) => limits.automatic !== undefined)
+            .map(([action]) => [action, this.book.failuresInARow(action)]),
+        ),
+      },
     };
+  }
+
+  // Suspends the automatic approvals until an administrator rearms them. The approvals of
+  // administrators go on.
+  trip(admin: Party): Promise<AdminAnswer> {
+    return this.administered(() => {
+      const now = this.now();
+      if (this.problem !== null)
+        return { v: 1, ok: false, refusal: 'journal', error: this.problem };
+      this.tripBreaker("an administrator's trip", now, admin);
+      if (this.problem !== null)
+        return { v: 1, ok: false, refusal: 'journal', error: this.problem };
+      return { v: 1, ok: true, status: this.statusOf(now) };
+    });
+  }
+
+  // Lets the automatic policy approve again, once its cause is understood. A stop holds until it is
+  // resumed first, so that no rearm meets a broker still stopped.
+  rearm(admin: Party): Promise<AdminAnswer> {
+    return this.administered(() => {
+      const now = this.now();
+      if (this.isStopped()) {
+        return {
+          v: 1,
+          ok: false,
+          refusal: 'stopped',
+          error: 'the broker is stopped; resume it first',
+        };
+      }
+      if (this.problem !== null)
+        return { v: 1, ok: false, refusal: 'journal', error: this.problem };
+      if (this.book.tripped !== null || this.book.shadowTripped !== null) {
+        if (!this.note({ type: 'rearmed', by: admin }, now)) {
+          return {
+            v: 1,
+            ok: false,
+            refusal: 'journal',
+            error: this.problem ?? 'the journal failed',
+          };
+        }
+        this.deps.log(`the automatic approvals are rearmed by ${admin.user}`);
+      }
+      return { v: 1, ok: true, status: this.statusOf(now) };
+    });
+  }
+
+  // What the shadow of the automatic policy held of the requests decided since, beside their
+  // decision.
+  shadow(): Promise<AdminAnswer> {
+    return this.administered(() => {
+      const now = this.now();
+      this.expire(now);
+      const { decided, pending } = this.book.shadowed(now);
+      const view: ShadowView = {
+        agreed: 0,
+        eligibleDenied: 0,
+        declinedApproved: 0,
+        lapsed: 0,
+        pending,
+        tripped: this.book.shadowTripped,
+        divergent: [],
+      };
+      for (const tracked of decided) {
+        const shadow = tracked.shadow as NonNullable<Tracked['shadow']>;
+        const state = this.book.stateOf(tracked, now);
+        if (state === 'expired') {
+          view.lapsed += 1;
+          continue;
+        }
+        const approved = state !== 'denied';
+        if (approved === shadow.eligible) {
+          view.agreed += 1;
+          continue;
+        }
+        if (shadow.eligible) view.eligibleDenied += 1;
+        else view.declinedApproved += 1;
+        view.divergent.push({
+          id: tracked.request.id,
+          address: tracked.request.address,
+          issuer: tracked.claims.issuer,
+          detection: tracked.claims.rule,
+          eligible: shadow.eligible,
+          reason: shadow.reason,
+          decision: approved ? 'approved' : 'denied',
+          by: tracked.by?.user ?? null,
+        });
+      }
+      return { v: 1, ok: true, shadow: view };
+    });
   }
 
   status(): Promise<AdminAnswer> {
@@ -1221,6 +1575,7 @@ export class ResponseEngine {
           requestedAt: iso(tracked.requestedAt),
           expiresAt: iso(tracked.expiresAt),
           rationale: tracked.request.rationale,
+          ...(tracked.declined === undefined ? {} : { declined: tracked.declined }),
         })),
       };
     });

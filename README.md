@@ -441,7 +441,8 @@ collector's real path, renews a check of its own when it arrives in time, so tha
 stops delivering, or delivers late, makes its check alert. With `response`, a rule's tasks may
 propose blocking an address, which the daemon checks against what a sensor's shim attested on a
 socket of its own, and records and recommends to the operator, or, in the `approval` mode, sends
-to the response broker for an administrator to approve, and follows what became of it, across
+to the response broker for an administrator to approve, or, in the `automatic` mode, for the
+broker to approve on its own policy when that policy allows it, and follows what became of it, across
 its restarts with `response.broker.followFile`, sending no request it could not follow or keep
 there; the daemon carries nothing out.
 `--check` validates the configuration, and `--test-notifications` sends a
@@ -468,7 +469,12 @@ alone; the kernel removes the block at its end, whether the broker runs or not. 
 table back before it counts a block as carried out, or as removed after a revert or a stop, and
 holds it against its journal at start, every 30 seconds and before each approval; it never adds
 back a block that was lost. `dry-run`
-changes nothing on the host. Build it with `bash scripts/build.sh '' dist/nullrivet-response
+changes nothing on the host. An action of the `automatic` mode lets the broker approve with no
+administrator the requests of the `automatic` mode that a narrower policy of its own allows, behind
+a breaker that a burst, failures in a row, an outcome not known or the stop trip, and that only an
+administrator rearms; with `shadow`, the approval mode evaluates each request the same way, writes
+the result to the journal, approves nothing, and measures it against the administrators'
+decisions. Build it with `bash scripts/build.sh '' dist/nullrivet-response
 nullrivet-response`; [docs/systemd/](docs/systemd/) holds its unit. See
 [docs/RESPONSE.md](docs/RESPONSE.md).
 
@@ -482,6 +488,8 @@ nullrivet-response active                 # the responses in force, and the bloc
 nullrivet-response revert <id>            # ends a response in force, and removes its block
 nullrivet-response reconcile              # reads the firewall back now
 nullrivet-response stop                   # the emergency stop: removes every block, until `resume`
+nullrivet-response trip                   # suspends the automatic approvals, until `rearm`
+nullrivet-response shadow                 # the shadow's evaluations beside the decisions
 nullrivet-response status --json
 ```
 
@@ -681,8 +689,8 @@ documentation and commits of a contribution: [CONTRIBUTING.md](CONTRIBUTING.md).
   on a socket, periodic rules, batches, budget, sessions, records, notifications and running it as
   a unit.
 - [docs/RESPONSE.md](docs/RESPONSE.md): the response broker: its policy, its protocol, the checks
-  of a request and of an approval, its firewall and how it is read back, its administration and its
-  journal.
+  of a request and of an approval, its automatic mode, breaker and shadow, its firewall and how it
+  is read back, its administration and its journal.
 - [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the
   stdio and Streamable HTTP transports, results and their errors, credentials, the `inspect` and
   `workspace` sandboxes, unattended tasks and the daemon, and the servers verified.

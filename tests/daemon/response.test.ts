@@ -236,6 +236,7 @@ describe('ResponseStage in the approval mode', () => {
   const setUpBroker = (
     follow?: ResponseStageDeps['follow'],
     recordsKept?: ResponseStageDeps['recordsKept'],
+    mode: 'approval' | 'automatic' = 'approval',
   ) => {
     const written: ResponseRecord[] = [];
     const sent: {
@@ -266,9 +267,59 @@ describe('ResponseStage in the approval mode', () => {
     );
     const signed = { ...attestation({}, 'suricata-2026-12'), signature: 'c2lnbmF0dXJl' };
     const propose = (attested: Attestation[] = [signed]) =>
-      stage.propose(proposal, { session: '1a2b3c4d5e6f', rule: approval(), attested });
+      stage.propose(proposal, {
+        session: '1a2b3c4d5e6f',
+        rule: {
+          ...approval(),
+          response: { ...(approval().response as NonNullable<DaemonRule['response']>), mode },
+        },
+        attested,
+      });
     return { stage, written, sent, propose, states, checked, clock };
   };
+
+  test('in the automatic mode lets the broker approve on its own policy, and records that it did', () => {
+    const { written, sent, propose, stage } = setUpBroker(undefined, undefined, 'automatic');
+    expect(propose()).toBeNull();
+    const [asked] = sent;
+    expect(asked?.request).toMatchObject({ type: 'request', mode: 'automatic' });
+    asked?.settle({
+      state: 'applied',
+      endsAt: '2026-12-07T13:16:00.000Z',
+      authorization: 'automatic',
+    });
+    expect(written).toEqual([
+      expect.objectContaining({
+        decision: 'taken',
+        broker: {
+          state: 'applied',
+          endsAt: '2026-12-07T13:16:00.000Z',
+          authorization: 'automatic',
+        },
+      }),
+    ]);
+    expect(stage.stats()).toMatchObject({ taken: 1, automatic: 1 });
+  });
+
+  test('counts an automatic approval whose answer was lost once, by the first state it follows', async () => {
+    const { sent, propose, stage, states } = setUpBroker(undefined, undefined, 'automatic');
+    propose();
+    const [asked] = sent;
+    asked?.settle({ error: 'the broker did not answer in 100 seconds' });
+    const approved = { endsAt: '2026-12-07T13:16:00.000Z', authorization: 'automatic' as const };
+    states.set(asked?.id as string, { state: 'applied', ...approved });
+    await stage.follow();
+    expect(stage.stats()).toMatchObject({ failed: 1, outcomes: 1, automatic: 1 });
+    states.set(asked?.id as string, { state: 'reverted', removed: true, ...approved });
+    await stage.follow();
+    expect(stage.stats()).toMatchObject({ outcomes: 2, automatic: 1 });
+  });
+
+  test('in the approval mode asks for an administrator, by naming no mode', () => {
+    const { sent, propose } = setUpBroker();
+    propose();
+    expect(sent[0]?.request).not.toHaveProperty('mode');
+  });
 
   test('asks the broker on the attestation as its producer signed it, and records its answer', () => {
     const { written, sent, propose, stage } = setUpBroker();

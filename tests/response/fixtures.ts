@@ -229,3 +229,45 @@ export const request = (
   evidence: given,
   ...over,
 });
+
+// The automatic policy of the broker's tests, narrower than ACTION.
+export const AUTOMATIC = {
+  detections: { 'suricata-vm01': ['1000001:1'] },
+  minSeverity: 'high',
+  maxEventAgeSeconds: 300,
+  maxSeconds: 900,
+  maxActive: 5,
+  perHour: 10,
+  protected: ['203.0.113.128/25'],
+  breaker: { maxRequests: 15, windowSeconds: 600, maxFailures: 2 },
+};
+
+// The issuer lists two detections, of which the automatic policy takes the first alone.
+const DETECTIONS = ['1000001:1', '1000002:1'];
+
+export const automaticPolicy = (
+  automatic: Record<string, unknown> = {},
+  action: Record<string, unknown> = {},
+) =>
+  policyOf({ mode: 'automatic', automatic: { ...AUTOMATIC, ...automatic }, ...action }, DETECTIONS);
+
+export const shadowPolicy = (
+  automatic: Record<string, unknown> = {},
+  action: Record<string, unknown> = {},
+) =>
+  policyOf(
+    { mode: 'approval', automatic: { ...AUTOMATIC, shadow: true, ...automatic }, ...action },
+    DETECTIONS,
+  );
+
+// A request of a client whose rule allows the automatic mode, for `address`, on evidence of it
+// with the claims `observed`.
+export const automaticOf = (
+  address = '203.0.113.77',
+  observed: Record<string, unknown> = {},
+  over: Record<string, unknown> = {},
+) =>
+  request(
+    { address, mode: 'automatic', ...over },
+    evidence({ address, flow: address, ...observed }),
+  );

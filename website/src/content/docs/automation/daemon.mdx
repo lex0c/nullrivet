@@ -311,6 +311,12 @@ following it. A broker started on a new journal no longer knows the requests: th
 and stops following them. The daemon follows 1,024 requests at most: past that, a new one is
 recorded as `failed` and not sent, since nothing would record what became of it.
 
+With `"mode": "automatic"`, the daemon sends the same requests and lets the broker block on its own
+those that the broker's automatic policy allows: the broker decides, and a broker whose policy is
+of the approval mode still waits for an administrator. A block the broker made on its own is
+notified as `response.automatic`, at `high`, so that someone can revert it if it is wrong. See
+[Let it block on its own](/automation/response-broker/#let-it-block-on-its-own).
+
 With `followFile` in `broker`, a file the daemon keeps beside its budget file, a restarted daemon
 asks the broker at once about the requests it was following, and records where each one got to
 meanwhile: the last state, not every step. A request is written to the file before it is sent: one

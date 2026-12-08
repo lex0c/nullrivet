@@ -82,6 +82,32 @@ describe('BrokerClient', () => {
     expect(silent.stats()).toMatchObject({ sent: 1, failed: 1 });
   });
 
+  test('gives a request of the automatic mode, which the broker carries out before it answers, longer', async () => {
+    base = mkdtempSync(join(tmpdir(), 'broker-client-'));
+    const path = join(base, 'slow.sock');
+    const server = createServer({ allowHalfOpen: true }, (connection: Socket) => {
+      connection.on('data', (chunk) => {
+        const { id } = JSON.parse(chunk.toString());
+        setTimeout(
+          () => connection.end(`${JSON.stringify({ v: 1, id, state: 'applied' })}\n`),
+          150,
+        );
+      });
+      connection.on('error', () => {});
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+    const client = new BrokerClient(path, { answerMs: 50, automaticAnswerMs: 1_000, retryMs: 10 });
+    const id = randomUUID();
+    const automatic = await new Promise<BrokerOutcome>((resolve) =>
+      client.submit(id, { v: 1, type: 'request', id, mode: 'automatic' }, resolve),
+    );
+    expect(automatic).toEqual({ state: 'applied' });
+    expect(await outcomeOf(client)).toEqual({
+      error: expect.stringContaining('did not answer in 0.05 seconds'),
+    });
+  });
+
   test('fails at once a request the queue cannot hold', async () => {
     const { path } = await broker(() => null);
     const client = new BrokerClient(path, { maxQueued: 1, answerMs: 200, retryMs: 10 });
@@ -155,5 +181,19 @@ describe('readAnswer', () => {
     expect(readAnswer(JSON.stringify({ v: 1, id, state: 'cleared', removed: 'yes' }), id)).toEqual({
       state: 'cleared',
     });
+  });
+
+  test('takes that the broker approved a response on its automatic policy, and nothing else as such', () => {
+    const id = randomUUID();
+    const endsAt = '2026-12-07T13:30:00.000Z';
+    expect(
+      readAnswer(
+        JSON.stringify({ v: 1, id, state: 'applied', endsAt, authorization: 'automatic' }),
+        id,
+      ),
+    ).toEqual({ state: 'applied', endsAt, authorization: 'automatic' });
+    expect(
+      readAnswer(JSON.stringify({ v: 1, id, state: 'applied', endsAt, authorization: 'root' }), id),
+    ).toEqual({ state: 'applied', endsAt });
   });
 });

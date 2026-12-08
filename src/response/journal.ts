@@ -17,6 +17,8 @@ import { tryLock } from '../sandbox/changeset/dirfd.ts';
 import { USER_NAME } from '../users.ts';
 import { utcTime } from '../utc-time.ts';
 import type { AdapterName } from './adapters/adapter.ts';
+import { type AutomaticReason, isAutomaticReason } from './automatic.ts';
+import { TOKEN } from './evidence.ts';
 import { type BrokerRequest, REQUEST_ID, readRequest } from './protocol.ts';
 
 // The broker's journal: what it was asked, what was decided and by whom, and what it carried out,
@@ -34,14 +36,41 @@ export interface Party {
   user: string;
 }
 
+// What approved a response with no administrator: the broker's automatic policy, by the hash of
+// its text, on the evidence of this issuer's detection.
+export interface Authorization {
+  mode: 'automatic';
+  policyHash: string;
+  issuer: string;
+  rule: string;
+}
+
 export type JournalEntry =
   // The first entry of a journal: the adapter its responses are carried out by. A journal of the
   // dry run, whose responses changed nothing, is never taken as one of blocks in force.
   | { type: 'opened'; adapter: AdapterName }
   | { type: 'requested'; client: Party; request: BrokerRequest; expiresAt: number }
   // Written before the response is carried out: an approval with no outcome after it is one whose
-  // outcome is not known.
+  // outcome is not known. An administrator approved it, `by`, or the broker's automatic policy,
+  // `authorization`: never both.
   | { type: 'approved'; id: string; by: Party; endsAt: number }
+  | { type: 'approved'; id: string; authorization: Authorization; endsAt: number }
+  // A request evaluated by the automatic policy in its shadow, written before it waits for an
+  // administrator: what the automatic mode would have done, which approves nothing.
+  | {
+      type: 'shadow-evaluated';
+      id: string;
+      eligible: boolean;
+      reason: AutomaticReason;
+      policyHash: string;
+    }
+  // A request of a client that allows the automatic mode, which the automatic policy did not
+  // approve: it waits for an administrator.
+  | { type: 'automatic-declined'; id: string; reason: AutomaticReason; policyHash: string }
+  // The automatic approvals are suspended until an administrator rearms them: by the breaker, by
+  // an administrator, `by`, or by the emergency stop, whose own entry holds it.
+  | { type: 'tripped'; why: string; by?: Party }
+  | { type: 'rearmed'; by: Party }
   | { type: 'applied'; id: string }
   | { type: 'failed'; id: string; error: string }
   | { type: 'denied'; id: string; by: Party }
@@ -93,6 +122,21 @@ const partyOf = (value: unknown): Party | null =>
 const idOf = (value: unknown): string | null =>
   typeof value === 'string' && REQUEST_ID.test(value) ? value : null;
 
+const isPolicyHash = (value: unknown): value is string =>
+  typeof value === 'string' && /^sha256:[0-9a-f]{64}$/.test(value);
+
+const authorizationOf = (value: unknown): Authorization | null =>
+  isObject(value) &&
+  Object.keys(value).sort().join(',') === 'issuer,mode,policyHash,rule' &&
+  value.mode === 'automatic' &&
+  isPolicyHash(value.policyHash) &&
+  typeof value.issuer === 'string' &&
+  TOKEN.test(value.issuer) &&
+  typeof value.rule === 'string' &&
+  TOKEN.test(value.rule)
+    ? { mode: 'automatic', policyHash: value.policyHash, issuer: value.issuer, rule: value.rule }
+    : null;
+
 // The fields of an entry as its line writes them, besides v, seq, at and prev.
 const fieldsOf = (entry: JournalEntry): Record<string, unknown> => {
   switch (entry.type) {
@@ -108,7 +152,20 @@ const fieldsOf = (entry: JournalEntry): Record<string, unknown> => {
       };
     }
     case 'approved':
-      return { type: entry.type, id: entry.id, by: entry.by, endsAt: iso(entry.endsAt) };
+      return 'by' in entry
+        ? { type: entry.type, id: entry.id, by: entry.by, endsAt: iso(entry.endsAt) }
+        : {
+            type: entry.type,
+            id: entry.id,
+            authorization: entry.authorization,
+            endsAt: iso(entry.endsAt),
+          };
+    case 'tripped':
+      return {
+        type: entry.type,
+        why: entry.why.slice(0, MAX_ERROR_CHARS),
+        ...(entry.by === undefined ? {} : { by: entry.by }),
+      };
     case 'failed':
       return { type: entry.type, id: entry.id, error: entry.error.slice(0, MAX_ERROR_CHARS) };
     case 'stopped':
@@ -138,11 +195,56 @@ const readEntry = (fields: Record<string, unknown>): JournalEntry | null => {
       return request.ok ? { type: 'requested', client, request: request.value, expiresAt } : null;
     }
     case 'approved': {
-      const by = partyOf(fields.by);
       const endsAt = utcTime(fields.endsAt);
-      return keys === 'by,endsAt,id,type' && id !== null && by !== null && endsAt !== null
+      if (id === null || endsAt === null) return null;
+      if (keys === 'authorization,endsAt,id,type') {
+        const authorization = authorizationOf(fields.authorization);
+        return authorization === null ? null : { type: 'approved', id, authorization, endsAt };
+      }
+      const by = partyOf(fields.by);
+      return keys === 'by,endsAt,id,type' && by !== null
         ? { type: 'approved', id, by, endsAt }
         : null;
+    }
+    case 'shadow-evaluated':
+      return keys === 'eligible,id,policyHash,reason,type' &&
+        id !== null &&
+        typeof fields.eligible === 'boolean' &&
+        isAutomaticReason(fields.reason) &&
+        fields.eligible === (fields.reason === 'policy-satisfied') &&
+        isPolicyHash(fields.policyHash)
+        ? {
+            type: 'shadow-evaluated',
+            id,
+            eligible: fields.eligible,
+            reason: fields.reason,
+            policyHash: fields.policyHash,
+          }
+        : null;
+    case 'automatic-declined':
+      return keys === 'id,policyHash,reason,type' &&
+        id !== null &&
+        isAutomaticReason(fields.reason) &&
+        fields.reason !== 'policy-satisfied' &&
+        isPolicyHash(fields.policyHash)
+        ? {
+            type: 'automatic-declined',
+            id,
+            reason: fields.reason,
+            policyHash: fields.policyHash,
+          }
+        : null;
+    case 'tripped': {
+      if (typeof fields.why !== 'string') return null;
+      if (keys === 'type,why') return { type: 'tripped', why: fields.why };
+      const by = partyOf(fields.by);
+      return keys === 'by,type,why' && by !== null
+        ? { type: 'tripped', why: fields.why, by }
+        : null;
+    }
+    case 'rearmed': {
+      const by = partyOf(fields.by);
+      return keys === 'by,type' && by !== null ? { type: 'rearmed', by } : null;
     }
     case 'opened':
       return keys === 'adapter,type' &&

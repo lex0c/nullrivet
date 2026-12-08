@@ -1,13 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DryRunAdapter } from '../../src/response/adapters/dry-run.ts';
-import { MAX_WAITING, type ResponseAdapter, ResponseEngine } from '../../src/response/engine.ts';
-import type { HostView } from '../../src/response/host.ts';
+import { MAX_WAITING } from '../../src/response/engine.ts';
 import { Journal, writeStop } from '../../src/response/journal.ts';
-import type { BrokerPolicy } from '../../src/response/policy.ts';
 import {
   ADMIN,
   CLIENT,
@@ -21,109 +18,18 @@ import {
   stranger,
   T0,
 } from './fixtures.ts';
+import {
+  cutAfter,
+  entriesOf,
+  heldAdapter,
+  setUp,
+  silentAdapter,
+  tearDown,
+  typesOf,
+  withFirewall,
+} from './harness.ts';
 
-let directory = '';
-let opened: ResponseEngine | null = null;
-afterEach(async () => {
-  await opened?.close();
-  opened = null;
-  if (directory !== '') rmSync(directory, { recursive: true, force: true });
-  directory = '';
-});
-
-// A firewall whose next block holds the queue until `release`: `called` resolves once the broker
-// calls it.
-const heldAdapter = () => {
-  const held = { release: () => {} };
-  let called: () => void = () => {};
-  const blocking = new Promise<void>((resolve) => {
-    called = resolve;
-  });
-  const adapter = (now: () => number) => {
-    const firewall = new MemoryFirewall(now);
-    firewall.hold = () =>
-      new Promise<void>((resolve) => {
-        held.release = () => {
-          firewall.hold = null;
-          resolve();
-        };
-        called();
-      });
-    return firewall;
-  };
-  return { adapter, called: blocking, release: () => held.release() };
-};
-
-// A firewall whose blocks never answer.
-const silentAdapter = (now: () => number): ResponseAdapter => {
-  const firewall = new MemoryFirewall(now);
-  firewall.hold = () => new Promise(() => {});
-  return firewall;
-};
-
-const entriesOf = (path: string): Record<string, unknown>[] =>
-  readFileSync(path, 'utf8')
-    .trimEnd()
-    .split('\n')
-    .map((line) => JSON.parse(line));
-
-// A broker on a journal of its own, which `restart` closes and opens again as a new start does.
-// `clock.now` runs both clocks; `clock.step` moves the system's alone, as a clock set by hand does.
-const setUp = (
-  options: {
-    policy?: BrokerPolicy;
-    // An adapter, or one made with the broker's monotonic clock, as a firewall's timers run.
-    adapter?: ResponseAdapter | ((now: () => number) => ResponseAdapter);
-    host?: HostView;
-    stop?: string;
-  } = {},
-) => {
-  directory = mkdtempSync(join(tmpdir(), 'broker-'));
-  const journalPath = join(directory, 'journal.jsonl');
-  const stopPath = join(directory, options.stop ?? 'stopped');
-  const log: string[] = [];
-  const halted: string[] = [];
-  const clock = { now: T0 + 60_000, step: 0 };
-  const adapter =
-    typeof options.adapter === 'function'
-      ? options.adapter(() => clock.now)
-      : (options.adapter ?? new DryRunAdapter((line) => log.push(line)));
-  const host: { view: HostView } = {
-    view: options.host ?? { addresses: ['10.0.0.5'], gateways: ['10.0.0.1'] },
-  };
-  const open = (policy = options.policy ?? policyOf(), given = adapter) => {
-    opened = new ResponseEngine({
-      policy,
-      opened: Journal.open(journalPath),
-      stopPath,
-      adapter: given,
-      host: () => host.view,
-      now: () => clock.now + clock.step,
-      monotonic: () => clock.now,
-      log: (line) => log.push(line),
-      adapterTimeoutMs: 200,
-      halt: (why) => halted.push(why),
-    });
-    return opened;
-  };
-  const state = { engine: open() };
-  return {
-    get engine() {
-      return state.engine;
-    },
-    // With another adapter, when one is given, as a broker whose policy names another does.
-    async restart(policy?: BrokerPolicy, other?: ResponseAdapter) {
-      await state.engine.close();
-      state.engine = open(policy, other);
-    },
-    clock,
-    log,
-    halted,
-    host,
-    adapter,
-    journalPath,
-  };
-};
+afterEach(tearDown);
 
 describe.if(process.platform === 'linux')('a request', () => {
   test('is taken pending on evidence a trusted producer signed, with the evidence kept as signed', async () => {
@@ -857,21 +763,6 @@ describe.if(process.platform === 'linux')('a broken journal', () => {
 });
 
 // A broker whose adapter is a firewall in memory, which it reads back as it reads the kernel's sets.
-const withFirewall = () => {
-  const b = setUp({ adapter: (now) => new MemoryFirewall(now) });
-  return { b, firewall: b.adapter as MemoryFirewall };
-};
-
-const typesOf = (path: string): unknown[] => entriesOf(path).map((entry) => entry.type);
-
-// Cuts the journal after its entry of `type`, as a crash right after that entry was written leaves
-// it.
-const cutAfter = (path: string, type: string): void => {
-  const lines = readFileSync(path, 'utf8').trimEnd().split('\n');
-  const at = lines.findIndex((line) => JSON.parse(line).type === type);
-  writeFileSync(path, `${lines.slice(0, at + 1).join('\n')}\n`);
-};
-
 describe.if(process.platform === 'linux')('the firewall', () => {
   test('holds a response approved once read back, until the kernel ends its block at its end', async () => {
     const { b, firewall } = withFirewall();
@@ -1405,7 +1296,7 @@ describe.if(process.platform === 'linux')('the emergency stop of the firewall', 
     await b.engine.approve(ADMIN, asked.id as string);
     await b.engine.close();
     const askedAt = b.clock.now;
-    writeStop(join(directory, 'stopped'), ADMIN, askedAt);
+    writeStop(b.stopPath, ADMIN, askedAt);
     b.clock.now += 5_000;
     await b.restart();
     await b.engine.start();
@@ -1432,7 +1323,7 @@ describe.if(process.platform === 'linux')('the emergency stop of the firewall', 
 
   test('held by a file that names no one is written without who asked it', async () => {
     const { b } = withFirewall();
-    writeFileSync(join(directory, 'stopped'), '');
+    writeFileSync(b.stopPath, '');
     await b.engine.start();
     const entry = entriesOf(b.journalPath).at(-1);
     expect(entry).toMatchObject({ type: 'stopped', askedAt: new Date(b.clock.now).toISOString() });

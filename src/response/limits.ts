@@ -1,7 +1,8 @@
 import { MAX_AHEAD_MS } from './authorization.ts';
+import type { AutomaticLedger, AutomaticReason } from './automatic.ts';
 import { type AttestationClaims, attestationIdentity, readClaims } from './evidence.ts';
-import type { JournalRecord, Party } from './journal.ts';
-import type { ActionPolicy } from './policy.ts';
+import type { Authorization, JournalRecord, Party } from './journal.ts';
+import type { ActionPolicy, AutomaticPolicy } from './policy.ts';
 import type { BrokerRefusal, BrokerRequest, RequestState } from './protocol.ts';
 
 // The requests the broker took, rebuilt from its journal when it starts and kept as it writes:
@@ -32,7 +33,14 @@ export interface Tracked {
     | 'cleared'
     | 'lost';
   decidedAt?: number;
+  // The administrator who approved or denied it. A response the automatic policy approved has its
+  // `authorization` instead.
   by?: Party;
+  authorization?: Authorization;
+  // What the automatic policy held of it in its shadow, which approved nothing.
+  shadow?: { eligible: boolean; reason: AutomaticReason; policyHash: string };
+  // Why the automatic policy did not approve it, as it waited for an administrator.
+  declined?: AutomaticReason;
   // When the response carried out ends.
   endsAt?: number;
   // When a response stopped being in force before its end: reverted, cleared by a stop, or lost.
@@ -85,6 +93,14 @@ export class RequestBook {
   // Whether the journal's last stop or resumption is a stop: the journal holds the stop as well as
   // its file, so that one of the two that could not be written leaves it held.
   private journalStopped = false;
+  // Why the automatic approvals are suspended, or null: the journal holds the trip until a rearm.
+  private trip: { why: string; at: number; by?: Party } | null = null;
+  // The trip the shadow's evaluations would have made, which suspends nothing: its later
+  // evaluations are of a breaker that holds, as the automatic mode's would be.
+  private shadowTrip: { why: string; at: number } | null = null;
+  // The responses approved on the automatic policy that failed since the last that was carried
+  // out, or the last rearm.
+  private readonly automaticFailures = new Map<string, number>();
 
   // `horizonMs`: how long after it stopped holding its address a request is kept, past every
   // window the policy counts: a day, the longest cooldown, and the longest age of an observation.
@@ -122,10 +138,34 @@ export class RequestBook {
           return `${entry.type} the request ${entry.id}, not pending`;
         tracked.state = entry.type;
         tracked.decidedAt = at;
-        tracked.by = entry.by;
+        if ('by' in entry) tracked.by = entry.by;
+        else tracked.authorization = entry.authorization;
         if (entry.type === 'approved') tracked.endsAt = entry.endsAt;
         return null;
       }
+      case 'shadow-evaluated':
+      case 'automatic-declined': {
+        const tracked = this.byId.get(entry.id);
+        if (tracked?.state !== 'pending' || tracked.shadow !== undefined || tracked.declined) {
+          return `${entry.type} the request ${entry.id}, not pending or evaluated already`;
+        }
+        if (entry.type === 'shadow-evaluated') {
+          const { eligible, reason, policyHash } = entry;
+          tracked.shadow = { eligible, reason, policyHash };
+          if (reason === 'volume') this.shadowTrip ??= { why: 'more requests than it takes', at };
+        } else {
+          tracked.declined = entry.reason;
+        }
+        return null;
+      }
+      case 'tripped':
+        this.trip = { why: entry.why, at, ...(entry.by === undefined ? {} : { by: entry.by }) };
+        return null;
+      case 'rearmed':
+        this.trip = null;
+        this.shadowTrip = null;
+        this.automaticFailures.clear();
+        return null;
       case 'expired': {
         const tracked = this.byId.get(entry.id);
         if (tracked?.state !== 'pending') return `expired the request ${entry.id}, not pending`;
@@ -140,6 +180,13 @@ export class RequestBook {
           return `${entry.type} the request ${entry.id}, not approved`;
         }
         tracked.state = entry.type;
+        if (tracked.authorization !== undefined) {
+          const { action } = tracked.request;
+          this.automaticFailures.set(
+            action,
+            entry.type === 'failed' ? this.failuresInARow(action) + 1 : 0,
+          );
+        }
         return null;
       }
       case 'reverted':
@@ -157,12 +204,14 @@ export class RequestBook {
         }
         tracked.state = entry.type;
         if (entry.type !== 'ended') tracked.endedAt = at;
-        if (entry.type === 'reverted') tracked.by = entry.by;
         return null;
       }
       case 'stopped':
         this.journalStopped = true;
         this.clear(at);
+        // A resume does not rearm the automatic approvals: an administrator does, once the
+        // emergency is understood.
+        this.trip ??= { why: 'the emergency stop', at };
         return null;
       case 'resumed':
         this.journalStopped = false;
@@ -185,6 +234,84 @@ export class RequestBook {
   // Whether the journal holds a stop no resumption followed.
   get stopped(): boolean {
     return this.journalStopped;
+  }
+
+  // Why the automatic approvals are suspended, or null.
+  get tripped(): string | null {
+    if (this.trip === null) return null;
+    const { why, at, by } = this.trip;
+    return `${why}, at ${new Date(at).toISOString()}${by === undefined ? '' : `, by ${by.user}`}`;
+  }
+
+  // Why the breaker would hold in the shadow, or null: the breaker's own trip, or the one the
+  // shadow's evaluations would have made.
+  get shadowTripped(): string | null {
+    if (this.shadowTrip === null) return this.tripped;
+    return (
+      this.tripped ?? `${this.shadowTrip.why}, at ${new Date(this.shadowTrip.at).toISOString()}`
+    );
+  }
+
+  // The responses of `action` the automatic policy approved that failed in a row, since the last
+  // that was carried out or the last rearm.
+  failuresInARow(action: string): number {
+    return this.automaticFailures.get(action) ?? 0;
+  }
+
+  // What the requests before `request` hold against the automatic policy: the approvals it made,
+  // or in a shadow the evaluations it held eligible, which approved nothing.
+  automaticLedger(request: BrokerRequest, policy: AutomaticPolicy, now: number): AutomaticLedger {
+    const ofAction = this.ofAction(request);
+    const counted = ofAction.filter((tracked) =>
+      policy.shadow ? tracked.shadow?.eligible === true : tracked.authorization !== undefined,
+    );
+    // When each was approved, or would have been: in a shadow, as it was evaluated.
+    const decided = (tracked: Tracked): number =>
+      policy.shadow ? tracked.requestedAt : (tracked.decidedAt ?? tracked.requestedAt);
+    const ofAddress = ofAction.filter((tracked) => tracked.request.address === request.address);
+    return {
+      lastHour: counted.filter((tracked) => decided(tracked) > now - HOUR_MS).length,
+      active: counted.filter((tracked) =>
+        policy.shadow
+          ? now < tracked.requestedAt + tracked.request.seconds * 1000
+          : inForce(tracked, now),
+      ).length,
+      inWindow:
+        ofAction.filter(
+          (tracked) => tracked.requestedAt > now - policy.breaker.windowSeconds * 1000,
+        ).length + 1,
+      // By when each response ended, or would have: a long one approved more than a day ago may
+      // have ended only a moment ago.
+      renewal: ofAddress.some(
+        (tracked) =>
+          (tracked.endsAt !== undefined && (endOf(tracked, now) ?? now) > now - DAY_MS) ||
+          (policy.shadow &&
+            tracked.shadow?.eligible === true &&
+            tracked.requestedAt + tracked.request.seconds * 1000 > now - DAY_MS),
+      ),
+    };
+  }
+
+  // The requests evaluated in the shadow that an administrator decided, or that lapsed: what the
+  // automatic policy would have done beside what was done. Those still pending are counted alone,
+  // so that no administrator reads the evaluation before deciding.
+  shadowed(now: number): { decided: Tracked[]; pending: number } {
+    const evaluated = [...this.byId.values()].filter((tracked) => tracked.shadow !== undefined);
+    return {
+      decided: evaluated.filter((tracked) => this.stateOf(tracked, now) !== 'pending'),
+      pending: evaluated.filter((tracked) => this.stateOf(tracked, now) === 'pending').length,
+    };
+  }
+
+  // The responses the automatic policy approved in the last hour, and those in force.
+  automaticCounts(now: number): { lastHour: number; active: number } {
+    const automatic = [...this.byId.values()].filter(
+      (tracked) => tracked.authorization !== undefined,
+    );
+    return {
+      lastHour: automatic.filter((tracked) => (tracked.decidedAt ?? 0) > now - HOUR_MS).length,
+      active: automatic.filter((tracked) => inForce(tracked, now)).length,
+    };
   }
 
   // The responses approved that have not ended in the journal, in force or past their end.
@@ -297,7 +424,13 @@ export class RequestBook {
   prune(now: number): void {
     for (const [id, tracked] of this.byId) {
       const end = endOf(tracked, now);
-      if (end === null || now - end <= this.horizonMs) continue;
+      // One the shadow held eligible counts against a renewal a day past the end its response
+      // would have had, which may come after the request ended.
+      const simulated =
+        tracked.shadow?.eligible === true
+          ? tracked.requestedAt + tracked.request.seconds * 1000
+          : Number.NEGATIVE_INFINITY;
+      if (end === null || now - Math.max(end, simulated) <= this.horizonMs) continue;
       this.byId.delete(id);
       this.identities.delete(attestationIdentity(tracked.claims));
       this.lowWater = Math.max(this.lowWater, tracked.claims.observedAt);

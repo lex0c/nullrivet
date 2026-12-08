@@ -235,8 +235,8 @@ the file's directory.
 | `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
 | `heartbeat` | `urlEnv`, required, `secretEnv`, and `intervalSeconds`, 30 to 3,600 (default 60); see [Heartbeat](#heartbeat). |
 | `canaries` | 1 to 256 checks: `source`, `key` and `urlEnv`, required, `secretEnv`, and `maxAgeSeconds`, 60 to 86,400 (default 600); see [Canaries](#canaries). |
-| `rules[].response` | With `monitor` or `defensive`, and a `source`: the responses its tasks may propose. `mode`, `"recommend"` or `"approval"`, which needs `response.broker`, and `actions`, by action, `firewall.block_ip`: `maxSeconds`, 60 to 86,400, `minSourceSeverity` and `maxEventAgeSeconds`, 1 to 86,400, all required. A producer in `response.attestations` must give the rule's source. See [Responses](#responses). |
-| `response` | `asset`, the name of the host, 1 to 128 lower-case letters, digits, dots, underscores or hyphens, as the producers' attestations give it; and `attestations`: `socket`, the attestation socket, and `producers`, 1 to 16, each a `user` and its `sources`, 1 to 64; and `broker`, for the rules of the approval mode: `socket`, the response broker's client socket, at most 107 bytes, and `followFile`, optional, the file the daemon keeps the requests it follows in across restarts, created with mode 0600 beside its lock `<file>.lock`, under the same rules as `budget.file`, which it may not be. See [Responses](#responses). |
+| `rules[].response` | With `monitor` or `defensive`, and a `source`: the responses its tasks may propose. `mode`, `"recommend"`, `"approval"` or `"automatic"`, both of which need `response.broker`, and `actions`, by action, `firewall.block_ip`: `maxSeconds`, 60 to 86,400, `minSourceSeverity` and `maxEventAgeSeconds`, 1 to 86,400, all required. A producer in `response.attestations` must give the rule's source. See [Responses](#responses). |
+| `response` | `asset`, the name of the host, 1 to 128 lower-case letters, digits, dots, underscores or hyphens, as the producers' attestations give it; and `attestations`: `socket`, the attestation socket, and `producers`, 1 to 16, each a `user` and its `sources`, 1 to 64; and `broker`, for the rules of the approval and automatic modes: `socket`, the response broker's client socket, at most 107 bytes, and `followFile`, optional, the file the daemon keeps the requests it follows in across restarts, created with mode 0600 beside its lock `<file>.lock`, under the same rules as `budget.file`, which it may not be. See [Responses](#responses). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
 unattended offensive task belongs in laboratories and disposable environments. The scope, the rate
@@ -464,7 +464,9 @@ task may name only an address an attestation of an event it was given holds. In 
 mode nothing is carried out: each decision reaches the records and the channels, and the operator
 acts. In the `approval` mode, a proposal the daemon accepts is sent to the
 [response broker](RESPONSE.md), which an administrator of the broker approves or not; see
-[The approval mode](#the-approval-mode). [Active response from attested alerts](runbooks/active-response.md) sets it up
+[The approval mode](#the-approval-mode). In the `automatic` mode it is sent the same, and the
+broker may approve it on its own, when its own policy allows it; see
+[The automatic mode](#the-automatic-mode). [Active response from attested alerts](runbooks/active-response.md) sets it up
 with Suricata.
 
 ```json
@@ -598,7 +600,7 @@ A decision is written as a `response` record:
 | `finding` | The number of the session's finding the proposal rests on, from 1. |
 | `decision` | `recommended` or `refused`; in the approval mode, `pending`, `taken` or `failed` for a proposal the daemon accepted, `outcome` for each state the broker gave it later, and `unremoved` for a response reverted or cleared whose block the broker has not read back removed in time. |
 | `refusal` | Why it was refused, as above. |
-| `broker` | In the approval mode: what the broker answered, `state` with `expiresAt` while it waits and `endsAt` once approved, and `removed` once `reverted` or `cleared`; or `state` `refused` and its `refusal`; or the `error` that kept the request from it. The states are the broker's: see [Requests](RESPONSE.md#requests). |
+| `broker` | In the approval and automatic modes: what the broker answered, `state` with `expiresAt` while it waits and `endsAt` once approved, `authorization`, `automatic`, when the broker approved it on its automatic policy, and `removed` once `reverted` or `cleared`; or `state` `refused` and its `refusal`; or the `error` that kept the request from it. The states are the broker's: see [Requests](RESPONSE.md#requests). |
 | `evidence` | The observation the decision rests on, the one consumed or, for a refusal, the latest of the address, absent when none: `issuer`, `sensor`, `flow`, `rule`, `source`, `severity`, `observedAt`, and `keyId` when it was signed. |
 | `rationale` | The model's reason, written after reading the events: kept in the record, never sent to a channel. |
 | `at` | When the daemon decided, or, in the approval mode, when the broker answered. |
@@ -676,14 +678,28 @@ broker's `clients`, and in the group of the broker's client socket.
   held are not followed. Without the file, a restart of the daemon ends the follow: the broker's
   `active` and its journal still hold the requests.
 - **A broker down does not stop the daemon.** The requests wait in a queue of their own, 64 at most
-  besides the one being sent, and are sent one at a time; the broker has 10 seconds to answer, and
-  a request not answered is sent again once, a second later, with the same id, which the broker
+  besides the one being sent, and are sent one at a time; the broker has 10 seconds to answer, 100
+  seconds a request of the automatic mode, which it carries out and reads back before it answers,
+  and a request not answered is sent again once, a second later, with the same id, which the broker
   answers with its state. A request the queue cannot hold, or not answered, is recorded as
   `failed`. At the stop, the requests are given 10 seconds, and those still waiting are recorded as
   `failed`.
 - **The broker's directory** must be outside every sandbox, as the daemon's sockets are: a task that
   could reach it could ask for responses its rule would refuse. A directory that does not exist
   yet, as before the broker is installed, stops no session.
+
+### The automatic mode
+
+A rule with `"mode": "automatic"` asks the broker as the approval mode does, and tells it that the
+rule lets it approve on its own: the request carries `"mode": "automatic"`. The broker approves it
+only when its own policy for the action is of the automatic mode as well, and its automatic policy
+allows the request; otherwise the request waits for an administrator, or is refused, as the
+broker's policy says. The rule never widens what the broker allows, and the model chooses neither:
+see [Automatic mode](RESPONSE.md#automatic-mode).
+
+A request the broker approved and carried out at once is recorded `taken`, with `broker.state`
+`applied` and `broker.authorization` `automatic`, and notified as `response.automatic`, `high`: a
+response no administrator approved, which one may revert. The daemon follows it as any other.
 
 ## Records
 
@@ -706,7 +722,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `canary.refused` | A canary renewed nothing, after one in time or one refused for another cause | `source`, `key`, `reason` |
 | `canary.failed` | A canary's check did not take a post, after a post it took | `source`, `key`, `error` |
 | `canary.restored` | A canary's check took a post after a refusal or a failure was told, while its canaries come in time | `source`, `key` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket or an attestation socket `inputs`: for `socket` and `attestations`, the open `connections`, those `refused`, those `evicted` for a new one, and for `attestations` those `unauthorized`, of a user that is not a producer; with `response`, `responses`: the proposals `recommended`, `pending`, `taken` and `failed`, the `outcomes` recorded, the `unremoved` records, the requests the daemon is `following` and those `unfollowed`, past their time, those `refused` by refusal, the observations `consumed` the daemon holds, and with `response.broker` `broker`: the requests `queued`, `sent`, `answered` and `failed`; with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket or an attestation socket `inputs`: for `socket` and `attestations`, the open `connections`, those `refused`, those `evicted` for a new one, and for `attestations` those `unauthorized`, of a user that is not a producer; with `response`, `responses`: the proposals `recommended`, `pending`, `taken` and `failed`, those of them the broker approved on its own policy, `automatic`, the `outcomes` recorded, the `unremoved` records, the requests the daemon is `following` and those `unfollowed`, past their time, those `refused` by refusal, the observations `consumed` the daemon holds, and with `response.broker` `broker`: the requests `queued`, `sent`, `answered` and `failed`; with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
 
 A `session` record holds:
 
@@ -761,6 +777,7 @@ recipient and no format.
 | `response.pending` | A `response` record the broker took: an administrator of the broker is to decide on it before it expires | `high` |
 | `response.failed` | A `response` record the broker refused, or that did not reach it, or an `outcome` the broker failed to carry out | `medium` |
 | `response.applied` | An `outcome` record: the broker carried the response out, and read the firewall back holding it | `medium` |
+| `response.automatic` | An `outcome` or `taken` record: the broker carried the response out on its automatic policy, with no administrator, who may revert it | `high` |
 | `response.unknown` | An `outcome` record: the broker cannot tell yet whether it carried the response out; or an `unremoved` record: two minutes after a revert or a stop, and every hour after, the broker has not read the block back removed | `high` |
 | `response.lost` | An `outcome` record: the response's block left the firewall before its end, as by a reload, and is not added again | `high` |
 | `response.reverted` | An `outcome` record: an administrator reverted the response, or the broker's emergency stop ended it, and the broker read its block back removed | `medium` |

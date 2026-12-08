@@ -880,11 +880,64 @@ action's `allowedPrivate` lists its range.
   is recorded with `broker.removed` `false`, and notified once a later reading shows the block
   gone; past two minutes, it is told as `response.unknown` meanwhile.
 
+## Automatic response
+
+The broker may approve on its own the requests of a narrow, reviewed case: a signature specific
+enough that its matches are attacks, of a severity high enough, with short blocks and low limits.
+It never does so before its policy was measured against the administrators' decisions. Roll it out
+in three steps, and go back a step whenever the journal shows a block an administrator would not
+have made.
+
+1. **Shadow.** Keep `"mode": "approval"`, and add the automatic policy to the action, with
+   `"shadow": true`. Each request is evaluated as the automatic mode would, written to the journal,
+   and waits for an administrator as before: neither the administrator nor the model sees the
+   evaluation. After a period with enough requests, `nullrivet-response shadow` shows how often it
+   agreed with the decisions, and each request where they differ. Read each: a request it held
+   eligible that was denied is a block the automatic mode would have made.
+
+   ```json
+   "automatic": {
+     "shadow": true,
+     "detections": { "suricata-vm01": ["1000001:1"] },
+     "minSeverity": "high",
+     "maxEventAgeSeconds": 120,
+     "maxSeconds": 600,
+     "maxActive": 5,
+     "perHour": 5,
+     "protected": ["192.0.2.50"],
+     "breaker": { "maxRequests": 10, "windowSeconds": 600, "maxFailures": 2 }
+   }
+   ```
+
+   The breaker's `maxRequests` is less than the action's `perHour`, which refuses the requests past
+   it before the breaker counts them.
+
+2. **Controlled.** Set the action's `"mode": "automatic"`, drop `shadow`, and keep the limits low.
+   In the daemon's configuration, set the rule's `"mode": "automatic"`, and add
+   `response.automatic` to the route: each response the broker carries out on its own is notified,
+   `high`, for a person to revert it if it is wrong. A request the automatic policy declines waits
+   for an administrator, as `pending` shows with why. `nullrivet-response status` shows the
+   breaker, and `nullrivet-response trip` suspends the automatic approvals at once, leaving those
+   of the administrators.
+3. **Expanded.** Raise the limits, or add a detection, one at a time, as the journal shows them
+   right. Each change is a new policy, whose SHA-256 the journal writes with each decision it makes.
+
+- **The breaker trips** on a burst of requests, on responses that fail in a row, on an outcome not
+  known, on the emergency stop, and on `trip`. It holds across restarts: after reading why in
+  `status` and the broker's log, `nullrivet-response rearm` lets the automatic policy approve
+  again.
+- **`protected` of the automatic policy** holds the addresses only an administrator may block: the
+  proxies, balancers, resolvers and partners whose block would cut the VM off. The broker still
+  refuses the VM's own addresses, its gateways and the action's `protected` to everyone.
+- **No renewal.** An address a block of the broker held at any time in the last day, whoever
+  approved it, waits for an administrator.
+
 ## Limitations
 
-- **Nothing is blocked without a person.** Nothing is blocked by the daemon or its tasks: a
-  recommendation waits for the operator, and a request of the approval mode for an administrator
-  of the broker.
+- **Nothing is blocked without a person, unless the broker's policy says so.** Nothing is blocked
+  by the daemon or its tasks: a recommendation waits for the operator, and a request of the
+  approval mode for an administrator of the broker. A request of the automatic mode is blocked
+  without one only when the broker's own automatic policy allows it.
 - **The daemon's memory.** Which observations a response rested on is kept in memory: after the
   daemon restarts, an observation younger than `maxEventAgeSeconds` that the task is given again
   can support a second recommendation.

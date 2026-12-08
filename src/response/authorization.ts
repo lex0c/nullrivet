@@ -21,7 +21,7 @@ const REQUIRED_ROLE: Record<ResponseAction, AttestationRole> = {
 // How far ahead of the broker's clock an observation may be dated, for clocks a little apart.
 export const MAX_AHEAD_MS = 60_000;
 
-const rank = (severity: AttestationClaims['severity']): number =>
+export const severityRank = (severity: AttestationClaims['severity']): number =>
   FINDING_SEVERITIES.indexOf(severity);
 
 export type Authorized =
@@ -50,7 +50,8 @@ export const authorizeEvidence = (
   if (claims.asset !== policy.asset) return { ok: false, refusal: 'asset' };
   if (claims.role !== REQUIRED_ROLE[request.action]) return { ok: false, refusal: 'role' };
   if (claims.address !== request.address) return { ok: false, refusal: 'address' };
-  if (rank(claims.severity) < rank(limits.minSeverity)) return { ok: false, refusal: 'severity' };
+  if (severityRank(claims.severity) < severityRank(limits.minSeverity))
+    return { ok: false, refusal: 'severity' };
   if (claims.observedAt > now + MAX_AHEAD_MS) return { ok: false, refusal: 'ahead' };
   if (now - claims.observedAt > limits.maxEventAgeSeconds * 1000) {
     return { ok: false, refusal: 'stale' };
