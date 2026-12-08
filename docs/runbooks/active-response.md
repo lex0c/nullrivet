@@ -404,7 +404,8 @@ WantedBy=multi-user.target
   the shim's user enters.
 - The connection to the daemon's socket behaves as `auth-shim`'s in
   [Monitoring a virtual machine](vm-monitoring.md#logins-and-sudo): it waits up to two minutes for
-  the socket, the shim ends when the daemon stops, and the alert it was writing is lost.
+  the socket, and once the daemon stops, `socat` ends at its next write, with the shim: the first
+  alert after each stop or restart of the daemon is lost.
 
 ### Proof of Suricata's configuration
 
@@ -951,8 +952,8 @@ have made.
 - **What the signature tells.** The handshake shows the address was the client's; the signature's
   match is what says the request was an attack, and a client that is not an attacker can send a
   request that matches it.
-- **Lost alerts.** Suricata drops the alerts it cannot write to the shim at once, as while the
-  shim restarts or falls behind, and the shim loses the event it was writing when the daemon
+- **Lost alerts.** Suricata drops the alerts it cannot write to the shim at once, as while the shim
+  restarts or falls behind, and the shim loses the first alert it writes after the daemon stops or
   restarts. A lost alert is one recommendation fewer, never one more.
 - **The first 30 seconds of a run** of Suricata have no attestations.
 - **A change to a pinned file** stops the attestations within tens of milliseconds, and one the
