@@ -1107,6 +1107,7 @@ journalctl -u falco-attest --since today
 | Reason | Meaning |
 |---|---|
 | `the unit is <state>` | systemd has not loaded the unit, as one removed since. |
+| `the unit's name is an alias of <unit>` | The name the attestation gives is an alias: systemd would freeze the other unit. |
 | `the unit runs another invocation than the one the sensor observed` | The unit stopped, or started again, since the alert: the process observed is not in it. |
 | `the unit is <state> (<sub-state>)` | The unit does not run. |
 | `the unit's freezer state is <state>` | The unit is frozen already, or being frozen or thawed. |

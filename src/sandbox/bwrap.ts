@@ -4,6 +4,7 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { JobSession } from '../tools/jobs.ts';
 import { isWithinDirectory } from '../tools/paths.ts';
+import { trustedExecutable, trustedFile } from '../trusted-file.ts';
 import type { NetworkTools } from './network/namespace.ts';
 import { inNewNamespacesWithTmpfs } from './network/namespace.ts';
 import { HOST_TO_WORKER_FD, WORKER_TO_HOST_FD } from './protocol.ts';
@@ -64,43 +65,7 @@ const MIN_BWRAP_VERSION = [0, 8, 0];
 // The overlay options the workspace profile mounts the project with came in Bubblewrap 0.10.0.
 export const OVERLAY_BWRAP_VERSION = [0, 10, 0];
 
-// The real path of `path` when it is a file that only root can replace, and an executable when
-// `executable` says so: the file and every directory above it owned by root and writable by no one
-// else, unless the directory is sticky, where an entry owned by root cannot be replaced either.
-// Null otherwise.
-export const trustedFile = (path: string, executable = false): string | null => {
-  let real: string;
-  try {
-    real = realpathSync(path);
-  } catch {
-    return null;
-  }
-  const levels: string[] = [];
-  for (let current = real; ; current = dirname(current)) {
-    levels.push(current);
-    if (dirname(current) === current) break;
-  }
-  for (const level of levels) {
-    let info: Stats;
-    try {
-      info = lstatSync(level);
-    } catch {
-      return null;
-    }
-    if (info.uid !== 0) return null;
-    const writableByOthers = (info.mode & 0o022) !== 0;
-    if (level === real) {
-      if (!info.isFile() || writableByOthers || (executable && (info.mode & 0o111) === 0)) {
-        return null;
-      }
-    } else if (!info.isDirectory() || (writableByOthers && (info.mode & 0o1000) === 0)) {
-      return null;
-    }
-  }
-  return real;
-};
-
-export const trustedExecutable = (path: string): string | null => trustedFile(path, true);
+export { trustedExecutable, trustedFile };
 
 export const findBwrap = (locations: readonly string[] = BWRAP_LOCATIONS): string | null => {
   for (const location of locations) {

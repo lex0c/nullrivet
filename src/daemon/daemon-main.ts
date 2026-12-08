@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { peerCredentialsProblem } from '../peer-credentials.ts';
+import { processReader, systemctlReader } from '../response/unit-state.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
 import { nullrivetCommand } from '../sandbox/worker-command.ts';
 import { type KeptBudget, keptBudget } from './budget-file.ts';
@@ -27,7 +28,6 @@ import { BrokerClient } from './response-client.ts';
 import { DEFAULT_TIMING, evidenceVerifier, StalledChecks, startSession } from './session.ts';
 import { EventSocket } from './socket.ts';
 import { type OutputRecord, Supervisor } from './supervisor.ts';
-import { processReader, systemctlReader } from './unit-state.ts';
 import { DAEMON_USAGE } from './usage.ts';
 
 // `nullrivet --daemon <config.json> [--check | --test-notifications]`: runs a session for the

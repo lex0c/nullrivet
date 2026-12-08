@@ -9,18 +9,18 @@ import {
   type Result,
 } from '../response/evidence.ts';
 import type { BrokerRefusal, RequestState } from '../response/protocol.ts';
+import {
+  eligibilityOf,
+  type ProcessReader,
+  type UnitEligibility,
+  type UnitReader,
+} from '../response/unit-state.ts';
 import { type Proposal, proposalTarget } from '../tools/propose-response.ts';
 import type { Attestation } from './attestation.ts';
 import type { DaemonRule, RuleResponseAction } from './config.ts';
 import { severityRank } from './events.ts';
 import type { BrokerClient, BrokerOutcome } from './response-client.ts';
 import type { OutputRecord } from './supervisor.ts';
-import {
-  eligibilityOf,
-  type ProcessReader,
-  type UnitEligibility,
-  type UnitReader,
-} from './unit-state.ts';
 
 // The response stage: what the daemon makes of a proposal a task recorded. The task only proposed;
 // the stage checks the proposal against what the producers attested and the rule allows, and

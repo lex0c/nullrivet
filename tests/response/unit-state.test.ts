@@ -2,16 +2,17 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { ProcessClaims } from '../../src/response/evidence.ts';
 import {
   eligibilityOf,
   parseUnitProperties,
   processReader,
   systemctlReader,
   unitReader,
-} from '../../src/daemon/unit-state.ts';
-import type { ProcessClaims } from '../../src/response/evidence.ts';
+} from '../../src/response/unit-state.ts';
 
 const SHOWN = [
+  'Id=batch-worker.service',
   'LoadState=loaded',
   'ActiveState=active',
   'SubState=running',
@@ -36,6 +37,7 @@ describe('parseUnitProperties', () => {
     expect(parseUnitProperties(SHOWN, 'batch-worker.service')).toEqual({
       ok: true,
       value: {
+        id: 'batch-worker.service',
         loadState: 'loaded',
         activeState: 'active',
         subState: 'running',
@@ -73,6 +75,11 @@ describe('parseUnitProperties', () => {
   test.each([
     [SHOWN.replace('Restart=no\n', ''), 'systemctl did not print Restart'],
     [SHOWN.replace('FreezerState=running\n', ''), 'systemctl did not print FreezerState'],
+    [SHOWN.replace('Id=batch-worker.service\n', ''), 'systemctl did not print Id'],
+    [
+      SHOWN.replace('Id=batch-worker.service', 'Id=batch worker'),
+      'systemctl printed an invalid Id',
+    ],
     [`${SHOWN}MainPID=1842\n`, 'systemctl printed a property not asked for: MainPID'],
     [`${SHOWN}Delegate=yes\n`, 'systemctl printed Delegate twice'],
     [SHOWN.replace('Restart=no', 'Restart=on failure'), 'systemctl printed an invalid Restart'],
@@ -118,6 +125,17 @@ describe('eligibilityOf', () => {
     });
   });
 
+  test('takes no alias: the unit frozen would be another than the one attested', () => {
+    const alias = parseUnitProperties(
+      SHOWN.replace('Id=batch-worker.service', 'Id=sshd.service'),
+      claims.unit,
+    );
+    expect(eligibilityOf(claims, alias, running)).toMatchObject({
+      status: 'ineligible',
+      reasons: ["the unit's name is an alias of sshd.service"],
+    });
+  });
+
   test('takes no unit whose process observed ended or left its control group', () => {
     expect(eligibilityOf(claims, read, { ok: true, value: 'ended' })).toMatchObject({
       status: 'ineligible',
@@ -138,7 +156,7 @@ describe('eligibilityOf', () => {
     });
     const hidden = {
       ok: false,
-      error: "the daemon's user cannot see the processes of others",
+      error: 'this user cannot see the processes of other users',
     } as const;
     expect(eligibilityOf(claims, read, hidden)).toMatchObject({
       status: 'unknown',
@@ -237,7 +255,7 @@ describe('processReader', () => {
     rmSync(join(proc, '1'), { recursive: true });
     expect(await processReader(proc, cgroups)(observed)).toEqual({
       ok: false,
-      error: `the daemon's user cannot see the processes of others in ${proc}`,
+      error: `this user cannot see the processes of other users in ${proc}`,
     });
   });
 });
@@ -278,7 +296,7 @@ describe('systemctlReader', () => {
       'show',
       '--no-pager',
       '--all',
-      '--property=LoadState,ActiveState,SubState,FreezerState,Restart,Delegate,TasksCurrent,InvocationID,ControlGroup',
+      '--property=Id,LoadState,ActiveState,SubState,FreezerState,Restart,Delegate,TasksCurrent,InvocationID,ControlGroup',
       '--',
       'batch-worker.service',
       '',

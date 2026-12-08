@@ -10,8 +10,8 @@ import {
   type ResponseStageDeps,
 } from '../../src/daemon/response.ts';
 import type { BrokerOutcome } from '../../src/daemon/response-client.ts';
-import type { ProcessReader, UnitProperties, UnitReader } from '../../src/daemon/unit-state.ts';
 import type { InboundSourceClaims, ProcessClaims } from '../../src/response/evidence.ts';
+import type { ProcessReader, UnitProperties, UnitReader } from '../../src/response/unit-state.ts';
 import type { Proposal } from '../../src/tools/propose-response.ts';
 
 const T0 = Date.parse('2026-12-07T13:00:00Z');
@@ -814,6 +814,7 @@ describe('ResponseStage of a freeze', () => {
   };
 
   const RUNNING: UnitProperties = {
+    id: 'batch-worker.service',
     loadState: 'loaded',
     activeState: 'active',
     subState: 'running',

@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
-import type { ProcessClaims, Result } from '../response/evidence.ts';
-import { trustedExecutable } from '../sandbox/bwrap.ts';
+import { trustedExecutable } from '../trusted-file.ts';
+import type { ProcessClaims, Result } from './evidence.ts';
 
 // What the daemon reads of a unit a freeze is recommended for, and whether a freeze of it would be
 // one a later executor could undo: the unit's own state, read from systemd when the recommendation
@@ -9,7 +9,7 @@ import { trustedExecutable } from '../sandbox/bwrap.ts';
 // alone, never one the model named, and only through systemctl show, which asks systemd for the
 // unit's properties and changes nothing.
 
-const SYSTEMCTL_LOCATIONS = [
+export const SYSTEMCTL_LOCATIONS = [
   '/usr/bin/systemctl',
   '/bin/systemctl',
   '/run/current-system/sw/bin/systemctl',
@@ -24,6 +24,7 @@ const ENDED_STATES = new Set(['Z', 'X', 'x']);
 const MAX_UNENDED_READS = 4;
 
 const PROPERTIES = [
+  'Id',
   'LoadState',
   'ActiveState',
   'SubState',
@@ -36,11 +37,14 @@ const PROPERTIES = [
 ] as const;
 
 const STATE = /^[a-z-]{1,32}$/;
+const UNIT_ID = /^[A-Za-z0-9:_.\\@-]{1,255}$/;
 const INVOCATION_ID = /^(?:[0-9a-f]{32})?$/;
 const CONTROL_GROUP = /^(?:\/[\x21-\x7e]{0,1023})?$/;
 const TASKS = /^[0-9]{1,15}$/;
 
 export interface UnitProperties {
+  // The unit's own name: of an alias, the name of the unit it stands for.
+  id: string;
   loadState: string;
   activeState: string;
   subState: string;
@@ -71,7 +75,13 @@ export type UnitReader = (unit: string) => Promise<Result<UnitProperties>>;
 // in, it ended, or it runs in another.
 export type ProcessFate = 'running' | 'ended' | 'moved';
 
-export type ProcessReader = (claims: ProcessClaims) => Promise<Result<ProcessFate>>;
+// What names the process an attestation observed, and the run of the unit it ran in.
+export type ProcessIdentity = Pick<
+  ProcessClaims,
+  'bootId' | 'pid' | 'starttime' | 'uid' | 'cgroupId' | 'unit' | 'invocationId'
+>;
+
+export type ProcessReader = (claims: ProcessIdentity) => Promise<Result<ProcessFate>>;
 
 // The properties `systemctl show` printed of `unit`, or what is wrong with them.
 export const parseUnitProperties = (text: string, unit: string): Result<UnitProperties> => {
@@ -106,6 +116,7 @@ export const parseUnitProperties = (text: string, unit: string): Result<UnitProp
   if (restart !== undefined && !STATE.test(restart)) {
     return { ok: false, error: 'systemctl printed an invalid Restart' };
   }
+  if (!UNIT_ID.test(get('Id'))) return { ok: false, error: 'systemctl printed an invalid Id' };
   if (!INVOCATION_ID.test(get('InvocationID'))) {
     return { ok: false, error: 'systemctl printed an invalid InvocationID' };
   }
@@ -118,6 +129,7 @@ export const parseUnitProperties = (text: string, unit: string): Result<UnitProp
   return {
     ok: true,
     value: {
+      id: get('Id'),
       loadState: get('LoadState'),
       activeState: get('ActiveState'),
       subState: get('SubState'),
@@ -131,15 +143,17 @@ export const parseUnitProperties = (text: string, unit: string): Result<UnitProp
   };
 };
 
-// Whether the unit of `claims`, as `read` found it, may be frozen and thawed again. A unit with a
+// Whether the unit of `claims`, as `read` found it, may be frozen and thawed again, in the freezer
+// state `freezer`: running before a freeze, frozen once it was carried out. A unit with a
 // restart setting is refused: when its processes die while it is frozen, as another process of
 // the same user may make them, systemd keeps it frozen and refuses to start, stop or thaw it until
 // the host reboots. A delegated unit hands its control group to its own processes, and a process
 // of root may undo what a freeze holds.
 export const eligibilityOf = (
-  claims: ProcessClaims,
+  claims: ProcessIdentity,
   read: Result<UnitProperties>,
   process: Result<ProcessFate>,
+  freezer: 'running' | 'frozen' = 'running',
 ): UnitEligibility => {
   if (!read.ok) return { status: 'unknown', reasons: [read.error] };
   const unit = read.value;
@@ -149,13 +163,16 @@ export const eligibilityOf = (
     reasons.push('the process observed left the control group it was observed in');
   }
   if (unit.loadState !== 'loaded') reasons.push(`the unit is ${unit.loadState}`);
+  // A freeze falls on the unit systemd names, which an alias does not: the attestation's name
+  // would not be the unit frozen.
+  if (unit.id !== claims.unit) reasons.push(`the unit's name is an alias of ${unit.id}`);
   if (unit.invocationId !== claims.invocationId) {
     reasons.push('the unit runs another invocation than the one the sensor observed');
   }
   if (unit.activeState !== 'active') {
     reasons.push(`the unit is ${unit.activeState} (${unit.subState})`);
   }
-  if (unit.freezerState !== 'running') {
+  if (unit.freezerState !== freezer) {
     reasons.push(`the unit's freezer state is ${unit.freezerState}`);
   }
   if (unit.restart !== undefined && unit.restart !== 'no') {
@@ -185,7 +202,7 @@ export const processReader =
       if (!(await exists(`${proc}/1/stat`))) {
         return {
           ok: false,
-          error: `the daemon's user cannot see the processes of others in ${proc}`,
+          error: `this user cannot see the processes of other users in ${proc}`,
         };
       }
       if ((await liveStart(proc, claims.pid)) !== claims.starttime) {

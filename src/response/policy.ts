@@ -150,7 +150,7 @@ export interface PolicyUsers {
   overflowUid: number;
 }
 
-const systemUsers = (): PolicyUsers => ({
+export const systemUsers = (): PolicyUsers => ({
   uidOf,
   ownUid: process.getuid?.() ?? -1,
   overflowUid: overflowUid(),
@@ -587,13 +587,9 @@ export const parsePolicy = (
   }
 };
 
-// Reads the policy file, opened without following a link: a regular file of `owner`, root when the
-// broker runs as a unit, which neither its group nor others can write, with one link.
-export const loadPolicy = async (
-  path: string,
-  owner = 0,
-  users: PolicyUsers = systemUsers(),
-): Promise<Result<BrokerPolicy>> => {
+// The text of a policy file, opened without following a link: a regular file of `owner`, root when
+// it is read by a unit, which neither its group nor others can write, with one link.
+export const readPolicyFile = async (path: string, owner: number): Promise<Result<string>> => {
   let text: string;
   try {
     const handle = await open(
@@ -621,6 +617,16 @@ export const loadPolicy = async (
   } catch (error) {
     return { ok: false, error: `cannot read the policy ${path}: ${errorMessage(error)}` };
   }
-  const policy = parsePolicy(text, users);
+  return { ok: true, value: text };
+};
+
+export const loadPolicy = async (
+  path: string,
+  owner = 0,
+  users: PolicyUsers = systemUsers(),
+): Promise<Result<BrokerPolicy>> => {
+  const text = await readPolicyFile(path, owner);
+  if (!text.ok) return text;
+  const policy = parsePolicy(text.value, users);
   return policy.ok ? policy : { ok: false, error: `the policy ${path}: ${policy.error}` };
 };

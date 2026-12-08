@@ -1,0 +1,14 @@
+// The units the executor's user may freeze and thaw, the same the executor's policy lists. systemd
+// asks polkit with the verb "stop" for a freeze and "start" for a thaw, which StopUnit and
+// StartUnit ask with too: the executor's D-Bus policy is what keeps its user from calling those.
+// Installed as /etc/polkit-1/rules.d/50-nullrivet-response-executor.rules, readable by polkitd.
+polkit.addRule(function (action, subject) {
+  if (subject.user !== "nullrivet-response-executor") return polkit.Result.NOT_HANDLED;
+  if (action.id !== "org.freedesktop.systemd1.manage-units") return polkit.Result.NO;
+  var units = ["web.service"];
+  var verb = action.lookup("verb");
+  if (units.indexOf(action.lookup("unit")) >= 0 && (verb === "stop" || verb === "start")) {
+    return polkit.Result.YES;
+  }
+  return polkit.Result.NO;
+});

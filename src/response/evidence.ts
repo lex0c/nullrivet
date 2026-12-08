@@ -125,14 +125,14 @@ export const TOKEN = /^[A-Za-z0-9._:-]{1,128}$/;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 // The name of a detection rule, which may hold spaces, as a sensor's rule names do.
 const RULE_NAME = /^[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?$/;
-const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const INVOCATION_ID = /^[0-9a-f]{32}$/;
+export const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const INVOCATION_ID = /^[0-9a-f]{32}$/;
 // A systemd service or scope, as systemd names it: a template's instance included, escapes as
 // systemd writes them.
 export const UNIT_NAME = /^[A-Za-z0-9:_.\\-]+(?:@[A-Za-z0-9:_.\\-]*)?\.(?:service|scope)$/;
 export const MAX_UNIT_NAME = 255;
 // The highest pid Linux gives, PID_MAX_LIMIT on 64-bit systems.
-const MAX_PID = 4_194_304;
+export const MAX_PID = 4_194_304;
 const MAX_EXE_CHARS = 1024;
 const DECIMAL = /^(?:0|[1-9][0-9]{0,19})$/;
 const MAX_U64 = 2n ** 64n - 1n;
@@ -307,7 +307,7 @@ const readInboundSourceClaims = (
 };
 
 // Whether `value` is decimal text of an unsigned 64-bit number, as the shim writes one.
-const isU64 = (value: unknown): value is string =>
+export const isU64 = (value: unknown): value is string =>
   typeof value === 'string' && DECIMAL.test(value) && BigInt(value) <= MAX_U64;
 
 const readProcessClaims = (

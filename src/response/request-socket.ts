@@ -49,6 +49,8 @@ export class RequestSocket {
     handlers: RequestHandlers<Party>,
     directoryProblem: (directory: string) => string | null,
     limits: Partial<RequestLimits> = {},
+    // The program that serves, as its errors name it.
+    owner = 'broker',
   ): Promise<RequestSocket> {
     const { maxConnections, requestMs } = { ...REQUEST_LIMITS, ...limits };
     const connections: Connections = { open: new Set(), answering: new Set(), idle: null };
@@ -120,7 +122,7 @@ export class RequestSocket {
       });
     });
     const bound = await BoundSocket.bind(path, server, {
-      owner: 'broker',
+      owner,
       activity: 'serves on',
       makeDirectory: false,
       directoryProblem,

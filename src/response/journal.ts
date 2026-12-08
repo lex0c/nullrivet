@@ -284,7 +284,7 @@ const readEntry = (fields: Record<string, unknown>): JournalEntry | null => {
 };
 
 // Syncs a directory, so that a file made, renamed or removed in it stays so after a crash.
-const syncDirectory = (directory: string): void => {
+export const syncDirectory = (directory: string): void => {
   const fd = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     fsyncSync(fd);
@@ -355,7 +355,7 @@ const failureOf = (marker: string): string | null => {
 };
 
 // A file of this user that neither its group nor others can open, with one link.
-const fileProblem = (fd: number, path: string): string | null => {
+export const fileProblem = (fd: number, path: string): string | null => {
   const info = fstatSync(fd);
   return !info.isFile()
     ? `${path} is not a regular file`

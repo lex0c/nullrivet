@@ -95,7 +95,9 @@ const partyOf = (users: readonly PolicyUser[], uid: number): Party | null => {
 
 // The JSON of a line, or why it is none: a field written twice is refused, since JSON.parse would
 // keep one of the two without a word.
-const parsed = (line: string): { ok: true; value: unknown } | { ok: false; error: string } => {
+export const parseLine = (
+  line: string,
+): { ok: true; value: unknown } | { ok: false; error: string } => {
   try {
     const value: unknown = JSON.parse(line);
     const repeated = repeatedKey(line);
@@ -112,7 +114,7 @@ const answerAdmin = async (
   admin: Party,
   line: string,
 ): Promise<AdminAnswer> => {
-  const value = parsed(line);
+  const value = parseLine(line);
   if (!value.ok) return { v: 1, ok: false, refusal: 'malformed', error: value.error };
   const read = readAdminCommand(value.value);
   if (!read.ok) return { v: 1, ok: false, refusal: 'malformed', error: read.error };
@@ -224,7 +226,7 @@ export const serve = async (options: ServeOptions): Promise<number> => {
         {
           authorize: (peer) => partyOf(policy.value.clients, peer.uid),
           answer: async (line, client) => {
-            const value = parsed(line);
+            const value = parseLine(line);
             if (!value.ok) {
               log(`refused a request of ${client.user}: ${value.error}: malformed`);
               return JSON.stringify({ v: 1, state: 'refused', refusal: 'malformed' });

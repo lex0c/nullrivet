@@ -1,0 +1,85 @@
+# The executor of the response broker, as a system unit under a user of its own: it freezes the
+# units its policy lists when the broker carries out an approved freeze, and thaws them when the
+# broker reverts or stops them, and at their end, which it holds itself, the broker running or not.
+# It holds no capability: systemd lets its user call FreezeUnit and ThawUnit alone, by the D-Bus
+# policy below, and on the units the polkit rule lists alone.
+#
+#   install -m 0755 dist/nullrivet-response /usr/local/bin/
+#   install -D -m 0644 docs/systemd/nullrivet-response-sysusers.conf /etc/sysusers.d/nullrivet-response.conf
+#   install -D -m 0644 docs/systemd/nullrivet-response-tmpfiles.conf /etc/tmpfiles.d/nullrivet-response.conf
+#   systemd-sysusers && systemd-tmpfiles --create
+#   install -d -m 0750 -o root -g nullrivet-response-executor /etc/nullrivet-response-executor
+#   install -m 0640 -o root -g nullrivet-response-executor policy.json /etc/nullrivet-response-executor/
+#   install -m 0644 docs/systemd/nullrivet-response-executor-dbus.conf /etc/dbus-1/system.d/nullrivet-response-executor.conf
+#   install -m 0640 -o root -g polkitd docs/systemd/nullrivet-response-executor.rules /etc/polkit-1/rules.d/50-nullrivet-response-executor.rules
+#   busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
+#   install -m 0644 docs/systemd/nullrivet-response-executor.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now nullrivet-response-executor
+#
+# The policy and the polkit rule list the same units: the policy is read when the executor starts,
+# `systemctl restart nullrivet-response-executor` after a change, and polkit reads its rules when
+# they change. Remove a unit from them only once it is not frozen: the executor thaws through
+# polkit too.
+
+[Unit]
+Description=nullrivet response executor
+# It thaws, when it starts, the freezes of its record that ended while it did not run: through the
+# bus, and by a time the clock gives once it is synchronized.
+After=time-sync.target dbus.service
+# No limit to its starts, which RestartSec spaces: an executor that does not run thaws nothing, and
+# the freezes of its record would outlive their end.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=nullrivet-response-executor
+Group=nullrivet-response-executor
+ExecStart=/usr/local/bin/nullrivet-response executor
+# The record of its freezes, of this user alone.
+StateDirectory=nullrivet-response-executor
+StateDirectoryMode=0700
+UMask=0077
+# SIGTERM to the executor alone, which ends the operation under way, and writes its outcome, before
+# it exits, and begins no freeze: a freeze reads the unit and the process, waits for systemd at
+# most 35 seconds, reads them again, and on a failure thaws it the same way. A busctl or systemctl
+# that receives SIGTERM too would fail the call it makes. A busctl still running once the executor
+# exited is killed with the unit's control group, so that no call of an earlier run reaches systemd
+# after the next executor read it.
+TimeoutStopSec=150
+KillMode=mixed
+# The executor holds the end of every freeze: it comes back after any failure but an invalid policy,
+# which stays invalid however often it starts.
+Restart=always
+RestartSec=5
+RestartPreventExitStatus=2
+
+# No capability and no privilege to gain. It reaches the system bus, its socket and the processes
+# of /proc it reads, and nothing on the network.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectSystem=strict
+ReadWritePaths=/run/nullrivet-response/executor
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# MemoryDenyWriteExecute= is left out: under it the runtime cannot load the C library it reads a
+# connection's credentials with.
+
+[Install]
+WantedBy=multi-user.target

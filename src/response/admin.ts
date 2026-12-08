@@ -214,6 +214,7 @@ const describeReconciled = (reconciled: { changes: string[]; firewall: string | 
 const USAGE = [
   'usage: nullrivet-response serve [--policy <path>] [--state <dir>] [--client-socket <path>] [--admin-socket <path>]',
   '       nullrivet-response firewall',
+  '       nullrivet-response executor [--policy <path>] [--state <dir>] [--socket <path>]',
   '       nullrivet-response <status|pending|active|approve <id>|deny <id>|revert <id>|reconcile|stop|resume|trip|rearm|shadow> [--socket <path>] [--json]',
 ].join('\n');
 
