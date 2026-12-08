@@ -153,6 +153,21 @@ export interface StatusView {
 // the decision: a measure of the policy before it approves anything, not a verdict, since an
 // administrator's decision is no ground truth either.
 export interface ShadowView {
+  // Why the breaker would hold in the automatic mode, or null.
+  tripped: string | null;
+  // The policy the broker runs first, then the others it still holds evaluations of, the latest
+  // evaluated first: a policy changed is measured apart from the one before it.
+  policies: ShadowPolicyView[];
+}
+
+// The evaluations of one version of the policy, named by the SHA-256 of its text.
+export interface ShadowPolicyView {
+  policyHash: string;
+  // Whether it is the policy the broker runs.
+  current: boolean;
+  // When the first and the last request it evaluated were taken, or null when it evaluated none.
+  first: string | null;
+  last: string | null;
   // Eligible and approved, or declined and denied.
   agreed: number;
   // Eligible, and denied: a response the automatic mode would have carried out.
@@ -163,8 +178,6 @@ export interface ShadowView {
   lapsed: number;
   // Evaluated and still waiting, whose evaluation is not shown.
   pending: number;
-  // Why the breaker would hold in the automatic mode, or null.
-  tripped: string | null;
   divergent: {
     id: string;
     address: string;
@@ -234,6 +247,14 @@ export class ResponseEngine {
   private stoppedHere = false;
   // Counts the stops asked, so that a resume asked before a stop cannot end it.
   private stopGeneration = 0;
+  // An administrator's trip asked in this run, which holds from the moment it is asked, before its
+  // entry is written and before the operations already waiting run; null once the journal holds a
+  // trip.
+  private tripHere: { why: string; at: number; by: Party } | null = null;
+  // Counts the trips asked, so that a rearm asked before a trip cannot end it.
+  private tripGeneration = 0;
+  // The journal entry and answer of the trips asked while one waits to be written.
+  private tripNote: Promise<AdminAnswer> | null = null;
   // The journal entry and answer of the stops asked while one waits to be written.
   private stopNote: Promise<AdminAnswer> | null = null;
   private stopProblem: string | null = null;
@@ -709,7 +730,7 @@ export class ResponseEngine {
       policy: automatic,
       ledger: this.book.automaticLedger(request, automatic, now),
       unhealthy: this.firewallProblem,
-      tripped: automatic.shadow ? this.book.shadowTripped : this.book.tripped,
+      tripped: (automatic.shadow ? this.book.shadowTripped : this.book.tripped) ?? this.tripAsked(),
       actionFull: inForce >= limits.maxActive,
       now,
     });
@@ -737,10 +758,9 @@ export class ResponseEngine {
     this.deps.log(
       `approved automatically: ${why} until ${iso(endsAt)}, on ${claims.issuer}'s detection ${claims.rule}, by the policy ${this.deps.policy.hash}`,
     );
-    const timedOut = await this.carryOut(tracked, endsAt);
-    if (timedOut || tracked.state === 'unknown') {
-      // An adapter that did not answer in time, or a response whose outcome is not known, is no
-      // ground to approve another on its own, even once a reading settled it as failed.
+    await this.carryOut(tracked, endsAt);
+    // Still unknown, as when the journal could not take its outcome.
+    if (tracked.state === 'unknown') {
       this.tripBreaker(`the outcome of the automatic response ${id} was not known`, this.now());
     }
     return this.answerOf(tracked, this.now());
@@ -1139,19 +1159,23 @@ export class ResponseEngine {
   // Carries `tracked` out and writes its outcome. One not known in time is read back from the
   // firewall at once, when no process of the adapter may still change it; until then the
   // response is unknown, and counts as in force until it would have ended. A block added and
-  // then not read back as asked fails the response, and that reading removes it. Returns whether
-  // the outcome was not known when the adapter's call ended, however the reading settled it then.
-  private async carryOut(tracked: Tracked, endsAt: number): Promise<boolean> {
+  // then not read back as asked fails the response, and that reading removes it.
+  private async carryOut(tracked: Tracked, endsAt: number): Promise<void> {
     const { id, address } = tracked.request;
     // The time left of the response, so that the kernel ends its block no later than its end.
     const seconds = Math.max(1, Math.floor((endsAt - this.now()) / 1000));
     try {
       await this.bounded(this.deps.adapter.block({ id, address, seconds }));
     } catch (error) {
-      const unknown = error instanceof OutcomeUnknown;
-      if (unknown) {
+      if (error instanceof OutcomeUnknown) {
         this.deps.log(`the outcome of ${id} is not known: ${errorMessage(error)}`);
         tracked.state = 'unknown';
+        // An adapter that did not answer in time is no ground to approve another on its own, even
+        // once a reading settles the outcome. The trip is written before that reading writes the
+        // outcome: a crash between the two would leave a journal that no longer tells it.
+        if (tracked.authorization !== undefined) {
+          this.tripBreaker(`the outcome of the automatic response ${id} was not known`, this.now());
+        }
       } else {
         this.deps.log(`the ${this.deps.adapter.name} adapter failed ${id}: ${errorMessage(error)}`);
         if (!this.note({ type: 'failed', id, error: errorMessage(error) }, this.now())) {
@@ -1165,10 +1189,9 @@ export class ResponseEngine {
       } else {
         await this.reconcile();
       }
-      return unknown;
+      return;
     }
     if (!this.note({ type: 'applied', id }, this.now())) tracked.state = 'unknown';
-    return false;
   }
 
   deny(admin: Party, id: string): Promise<AdminAnswer> {
@@ -1371,6 +1394,10 @@ export class ResponseEngine {
     if (this.busy()) {
       return 'a process of the adapter that did not end in time may still add one after they were removed';
     }
+    // One that ended since may have added its block after the reading, which then holds none.
+    if (this.lastReading !== null && !this.lastReading.settled) {
+      return 'the firewall was read back while a process of the adapter could still change it';
+    }
     if (this.lastReading !== null) {
       this.deps.log('removed every block for the stop, and read the firewall back holding none');
     }
@@ -1444,7 +1471,7 @@ export class ResponseEngine {
                 : 'approval',
           ]),
         ),
-        tripped: this.book.tripped,
+        tripped: this.book.tripped ?? this.tripAsked(),
         ...this.book.automaticCounts(now),
         failuresInARow: Object.fromEntries(
           Object.entries(this.deps.policy.actions)
@@ -1457,22 +1484,47 @@ export class ResponseEngine {
 
   // Suspends the automatic approvals until an administrator rearms them. The approvals of
   // administrators go on.
+  // The trip holds from the moment it is asked, as the stop does: the requests already waiting are
+  // evaluated with it. The trips asked while one waits for its entry share that entry, the
+  // first's, and its answer.
   trip(admin: Party): Promise<AdminAnswer> {
-    return this.administered(() => {
+    this.tripGeneration += 1;
+    this.tripHere ??= { why: "an administrator's trip", at: this.now(), by: admin };
+    this.tripNote ??= this.serial(() => {
+      this.tripNote = null;
       const now = this.now();
       if (this.problem !== null)
         return { v: 1, ok: false, refusal: 'journal', error: this.problem };
-      this.tripBreaker("an administrator's trip", now, admin);
+      const { why, by } = this.tripHere ?? { why: "an administrator's trip", by: admin };
+      this.tripBreaker(why, now, by);
       if (this.problem !== null)
         return { v: 1, ok: false, refusal: 'journal', error: this.problem };
+      this.tripHere = null;
       return { v: 1, ok: true, status: this.statusOf(now) };
     });
+    return this.tripNote;
+  }
+
+  // The trip an administrator asked that the journal does not hold yet, as the status tells it.
+  private tripAsked(): string | null {
+    if (this.tripHere === null) return null;
+    const { why, at, by } = this.tripHere;
+    return `${why}, at ${iso(at)}, by ${by.user}`;
   }
 
   // Lets the automatic policy approve again, once its cause is understood. A stop holds until it is
   // resumed first, so that no rearm meets a broker still stopped.
   rearm(admin: Party): Promise<AdminAnswer> {
+    const generation = this.tripGeneration;
     return this.administered(() => {
+      if (this.tripGeneration !== generation) {
+        this.deps.log(`refused the rearm by ${admin.user}: a trip was asked after it`);
+        return {
+          v: 1,
+          ok: false,
+          error: 'a trip was asked after this rearm, and holds; rearm again to end it',
+        };
+      }
       const now = this.now();
       if (this.isStopped()) {
         return {
@@ -1505,19 +1557,39 @@ export class ResponseEngine {
     return this.administered(() => {
       const now = this.now();
       this.expire(now);
-      const { decided, pending } = this.book.shadowed(now);
-      const view: ShadowView = {
-        agreed: 0,
-        eligibleDenied: 0,
-        declinedApproved: 0,
-        lapsed: 0,
-        pending,
-        tripped: this.book.shadowTripped,
-        divergent: [],
+      const { hash } = this.deps.policy;
+      const byHash = new Map<string, ShadowPolicyView>();
+      const viewOf = (policyHash: string): ShadowPolicyView => {
+        const known = byHash.get(policyHash);
+        if (known !== undefined) return known;
+        const fresh: ShadowPolicyView = {
+          policyHash,
+          current: policyHash === hash,
+          first: null,
+          last: null,
+          agreed: 0,
+          eligibleDenied: 0,
+          declinedApproved: 0,
+          lapsed: 0,
+          pending: 0,
+          divergent: [],
+        };
+        byHash.set(policyHash, fresh);
+        return fresh;
       };
-      for (const tracked of decided) {
+      viewOf(hash);
+      const evaluated = this.book.shadowed().sort((a, b) => a.requestedAt - b.requestedAt);
+      for (const tracked of evaluated) {
         const shadow = tracked.shadow as NonNullable<Tracked['shadow']>;
+        const view = viewOf(shadow.policyHash);
+        view.first ??= iso(tracked.requestedAt);
+        view.last = iso(tracked.requestedAt);
         const state = this.book.stateOf(tracked, now);
+        // Its evaluation is not shown to an administrator before the decision.
+        if (state === 'pending') {
+          view.pending += 1;
+          continue;
+        }
         if (state === 'expired') {
           view.lapsed += 1;
           continue;
@@ -1540,7 +1612,14 @@ export class ResponseEngine {
           by: tracked.by?.user ?? null,
         });
       }
-      return { v: 1, ok: true, shadow: view };
+      const policies = [...byHash.values()].sort((a, b) =>
+        a.current === b.current ? (b.last ?? '').localeCompare(a.last ?? '') : a.current ? -1 : 1,
+      );
+      return {
+        v: 1,
+        ok: true,
+        shadow: { tripped: this.book.shadowTripped ?? this.tripAsked(), policies },
+      };
     });
   }
 

@@ -292,15 +292,9 @@ export class RequestBook {
     };
   }
 
-  // The requests evaluated in the shadow that an administrator decided, or that lapsed: what the
-  // automatic policy would have done beside what was done. Those still pending are counted alone,
-  // so that no administrator reads the evaluation before deciding.
-  shadowed(now: number): { decided: Tracked[]; pending: number } {
-    const evaluated = [...this.byId.values()].filter((tracked) => tracked.shadow !== undefined);
-    return {
-      decided: evaluated.filter((tracked) => this.stateOf(tracked, now) !== 'pending'),
-      pending: evaluated.filter((tracked) => this.stateOf(tracked, now) === 'pending').length,
-    };
+  // The requests evaluated in the shadow, decided or not.
+  shadowed(): Tracked[] {
+    return [...this.byId.values()].filter((tracked) => tracked.shadow !== undefined);
   }
 
   // The responses the automatic policy approved in the last hour, and those in force.

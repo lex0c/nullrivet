@@ -4,6 +4,7 @@ import type {
   ActiveView,
   AdminAnswer,
   PendingView,
+  ShadowPolicyView,
   ShadowView,
   StatusView,
   UnaccountedView,
@@ -125,18 +126,23 @@ const describeAutomatic = (automatic: StatusView['automatic'] | undefined): stri
   ];
 };
 
+const describeShadowPolicy = (policy: ShadowPolicyView): string[] => [
+  `policy ${policy.policyHash}${policy.current ? ', in force' : ''}: ${policy.first === null ? 'no request evaluated' : `requests evaluated from ${policy.first} to ${policy.last}`}`,
+  `  agreed with the administrators: ${policy.agreed}`,
+  `  eligible, and denied: ${policy.eligibleDenied}`,
+  `  declined, and approved: ${policy.declinedApproved}`,
+  `  lapsed undecided: ${policy.lapsed}`,
+  `  still pending, not shown: ${policy.pending}`,
+  ...policy.divergent.map(
+    (request) =>
+      `    ${request.id}  ${request.address}, ${request.issuer} ${request.detection}: ${request.eligible ? 'eligible' : `declined (${request.reason})`}, ${request.decision}${request.by === null ? '' : ` by ${request.by}`}`,
+  ),
+];
+
 const describeShadow = (shadow: ShadowView): string =>
   [
-    `agreed with the administrators: ${shadow.agreed}`,
-    `eligible, and denied: ${shadow.eligibleDenied}`,
-    `declined, and approved: ${shadow.declinedApproved}`,
-    `lapsed undecided: ${shadow.lapsed}`,
-    `still pending, not shown: ${shadow.pending}`,
     ...(shadow.tripped === null ? [] : [`the breaker would hold: ${shadow.tripped}`]),
-    ...shadow.divergent.map(
-      (request) =>
-        `  ${request.id}  ${request.address}, ${request.issuer} ${request.detection}: ${request.eligible ? 'eligible' : `declined (${request.reason})`}, ${request.decision}${request.by === null ? '' : ` by ${request.by}`}`,
-    ),
+    ...shadow.policies.flatMap(describeShadowPolicy),
   ].join('\n');
 
 const describePending = (pending: PendingView[]): string =>

@@ -489,7 +489,7 @@ nullrivet-response revert <id>            # ends a response in force, and remove
 nullrivet-response reconcile              # reads the firewall back now
 nullrivet-response stop                   # the emergency stop: removes every block, until `resume`
 nullrivet-response trip                   # suspends the automatic approvals, until `rearm`
-nullrivet-response shadow                 # the shadow's evaluations beside the decisions
+nullrivet-response shadow                 # the shadow's evaluations beside the decisions, by policy
 nullrivet-response status --json
 ```
 

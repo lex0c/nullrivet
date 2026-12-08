@@ -893,7 +893,9 @@ have made.
    and waits for an administrator as before: neither the administrator nor the model sees the
    evaluation. After a period with enough requests, `nullrivet-response shadow` shows how often it
    agreed with the decisions, and each request where they differ. Read each: a request it held
-   eligible that was denied is a block the automatic mode would have made.
+   eligible that was denied is a block the automatic mode would have made. Each change of the
+   policy file is measured apart, the policy in force first, so that a refinement is read on the
+   requests it evaluated alone.
 
    ```json
    "automatic": {

@@ -384,16 +384,18 @@ The breaker suspends the automatic approvals, and leaves those of administrators
 
 - more requests of the action taken than `breaker.maxRequests` in `breaker.windowSeconds`;
 - `breaker.maxFailures` responses of the action it approved that failed in a row;
-- a response it approved whose adapter did not answer in time, even once a reading of the firewall
-  settled it, or whose outcome is not known, as one the broker ended while carrying out, which it
-  finds when it starts again;
+- a response it approved whose adapter did not answer in time, the trip written before the reading
+  of the firewall that settles the outcome, or whose outcome is not known, as one the broker ended
+  while carrying out, which it finds when it starts again;
 - the emergency stop, which a `resume` does not rearm;
-- an administrator's `trip`.
+- an administrator's `trip`, which holds from the moment the broker reads the command, as the stop
+  does: the requests already waiting are evaluated with it.
 
 A trip suspends the automatic approvals of every action.
 
 The journal holds the trip, so that a restart keeps it, until an administrator rearms it with
-`rearm`, once the cause is understood; a stop must be resumed first. While it holds, the requests of
+`rearm`, once the cause is understood; a stop must be resumed first, and a rearm asked before a
+`trip` is refused, the trip being the later decision. While it holds, the requests of
 the automatic mode wait for an administrator, or are refused, as `fallback` says.
 
 ### Shadow
@@ -410,10 +412,13 @@ administrator's `trip`, hold its evaluations as they would hold the automatic mo
 `status` and `shadow` tell when one holds.
 
 The client is answered as with no shadow, and the model is never told the evaluation. `pending`
-does not show it either, so that it does not lead an administrator's decision. `shadow` prints, for
-the requests decided since, how often the evaluation agreed with the administrators, the requests
-it held eligible that were denied, those it declined that were approved, those that lapsed, the
-count of those still pending, and each request where the two differ. An administrator's decision is
+does not show it either, so that it does not lead an administrator's decision. `shadow` prints, by
+version of the policy, the SHA-256 of its text, the one in force first: when it evaluated its first
+and last request, how often the evaluation agreed with the administrators, the requests it held
+eligible that were denied, those it declined that were approved, those that lapsed, the count of
+those still pending, and each request where the two differ. A policy changed is measured apart
+from the one before, of the requests the broker still keeps: those that ended within a day and the
+longest cooldown. An administrator's decision is
 no ground truth either: a divergence is a request to read again, and the measure is how the policy
 is refined before it approves anything.
 
@@ -536,7 +541,8 @@ that is not one.
   `cleared`, flushes both sets, and reads the firewall back holding none: its table as root makes
   it, with no element in its sets or any other, or no table at all. A reading that fails, or that
   the broker cannot read, is no reading of a firewall holding none, and neither is a table changed
-  since, which may drop by a chain, a rule or a set of its own. The command exits with 0 only then: with 1, it says why the blocks could not be read back removed, as an `nft` not seen
+  since, which may drop by a chain, a rule or a set of its own, nor a reading taken while an `nft`
+  not seen to end ran, which may have added a block after it. The command exits with 0 only then: with 1, it says why the blocks could not be read back removed, as an `nft` not seen
   to end that could still add one, whose sets are flushed all the same, and the broker removes any
   block it reads at its next reading while the stop holds. The stop is kept in a file of its own,
   `stopped` in the state directory, and in the journal: a restart keeps it while either holds it,
@@ -552,11 +558,11 @@ that is not one.
 - **`resume`** ends the stop after the operations already waiting, which stay refused. A stop asked
   while the resume waits is the later decision: the resume is refused, and exits with 1. The blocks
   the stop removed are not added again, and the breaker the stop tripped holds until `rearm`.
-- **`trip`** suspends the automatic approvals: see [Breaker](#breaker).
+- **`trip`** suspends the automatic approvals at once: see [Breaker](#breaker).
 - **`rearm`** lets the automatic policy approve again, and clears the shadow's breaker; refused
-  while the broker is stopped.
-- **`shadow`**: the shadow's evaluations beside the decisions of the administrators: see
-  [Shadow](#shadow).
+  while the broker is stopped, and when a `trip` was asked after it.
+- **`shadow`**: the shadow's evaluations beside the decisions of the administrators, by version of
+  the policy: see [Shadow](#shadow).
 
 ## Journal
 

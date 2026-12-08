@@ -1265,6 +1265,35 @@ describe.if(process.platform === 'linux')('the emergency stop of the firewall', 
     expect(b.engine.state(CLIENT, question)).toMatchObject({ state: 'cleared', removed: true });
   });
 
+  test("takes no reading made while a late call ran as the stop's, though the call ended since", async () => {
+    const { b, firewall } = withFirewall();
+    // Given up on after 200 milliseconds, the call ends 100 later.
+    firewall.hold = () => new Promise((resolve) => setTimeout(resolve, 300));
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      request: { state: 'unknown' },
+    });
+    // The stop's reading is taken while the late call runs, and returns, within the time the
+    // broker gives it, once the call added its block.
+    const read = firewall.read.bind(firewall);
+    firewall.read = async () => {
+      const reading = await read();
+      await Bun.sleep(180);
+      return reading;
+    };
+    expect(await b.engine.stop(ADMIN)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(
+        'the firewall was read back while a process of the adapter could still change it',
+      ),
+    });
+    expect(firewall.blocks).toHaveLength(1);
+    firewall.read = read;
+    await b.engine.tick();
+    expect(firewall.blocks).toEqual([]);
+  });
+
   test('removes the blocks at once while a late call may still add one', async () => {
     const { b, firewall } = withFirewall();
     const first = request();

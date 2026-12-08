@@ -225,7 +225,9 @@ there in three steps.
    `"shadow": true`. Each request is judged as the automatic mode would judge it, the verdict goes
    to the journal, and the request waits for you as before. Neither you, in `pending`, nor the
    model sees the verdict before you decide. After a while, `nullrivet-response shadow` shows how
-   often it agreed with your decisions, and each request where it did not.
+   often it agreed with your decisions, and each request where it did not. Each version of your
+   policy file is measured apart, the one in force first, so that a change is judged on its own
+   requests.
 
    ```json
    "firewall.block_ip": {
@@ -264,7 +266,8 @@ there in three steps.
 - **No renewal.** An address blocked at any time in the last day, by anyone, waits for you.
 - **The breaker** stops the automatic blocks, and leaves yours, on a burst of requests, on blocks
   that fail in a row, on one whose outcome is not known, on the emergency stop, and when you run
-  `nullrivet-response trip`. It holds across restarts until you run `nullrivet-response rearm`.
+  `nullrivet-response trip`, which holds at once, over the requests already waiting. It holds
+  across restarts until you run `nullrivet-response rearm`.
   `status` tells whether it holds, and why. Its `maxRequests` must be lower than the action's
   `perHour`, which refuses the extra requests before the breaker counts them.
 - **Who blocked it.** `active` says "approved on the automatic policy" with the detection it rested

@@ -14,7 +14,7 @@ import {
   stranger,
   T0,
 } from './fixtures.ts';
-import { entriesOf, setUp, silentAdapter, tearDown, typesOf } from './harness.ts';
+import { cutAfter, entriesOf, setUp, silentAdapter, tearDown, typesOf } from './harness.ts';
 
 afterEach(tearDown);
 
@@ -317,6 +317,77 @@ describe.if(process.platform === 'linux')('the breaker', () => {
     });
   });
 
+  test('writes the trip of an outcome not known before the reading writes the outcome', async () => {
+    const policy = automaticPolicy();
+    const { b, firewall } = withFirewall(policy);
+    firewall.hold = async () => {
+      throw new OutcomeUnknown('nft did not end in 10 seconds, and was killed');
+    };
+    await b.engine.request(CLIENT, automaticOf('203.0.113.1'));
+    expect(typesOf(b.journalPath).slice(-3)).toEqual(['approved', 'tripped', 'failed']);
+    // A broker that ended once the outcome was written finds the trip when it starts again.
+    await b.engine.close();
+    cutAfter(b.journalPath, 'failed');
+    firewall.hold = null;
+    await b.restart(policy);
+    await b.engine.start();
+    expect(await b.engine.status()).toMatchObject({
+      status: { automatic: { tripped: expect.stringContaining('was not known') } },
+    });
+    expect((await b.engine.request(CLIENT, automaticOf('203.0.113.2'))).state).toBe('pending');
+  });
+
+  test('tripped by an administrator holds at once, over the requests already waiting', async () => {
+    const { b, firewall } = withFirewall();
+    let release: () => void = () => {};
+    const reading = new Promise<void>((started) => {
+      firewall.readHold = () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+          started();
+        });
+    });
+    const asked = ['203.0.113.1', '203.0.113.2', '203.0.113.3'].map((address) =>
+      b.engine.request(CLIENT, automaticOf(address)),
+    );
+    // The first request reads the firewall, the others wait behind it.
+    await reading;
+    const tripped = b.engine.trip(ADMIN);
+    firewall.readHold = null;
+    release();
+    expect((await Promise.all(asked)).map((answer) => answer.state)).toEqual([
+      'pending',
+      'pending',
+      'pending',
+    ]);
+    expect(await tripped).toMatchObject({ ok: true });
+    expect(firewall.blocks).toEqual([]);
+    expect(pendingOf(await b.engine.pending()).map((request) => request.declined)).toEqual([
+      'breaker',
+      'breaker',
+      'breaker',
+    ]);
+    expect(typesOf(b.journalPath).filter((type) => type === 'tripped')).toHaveLength(1);
+  });
+
+  test('tripped after a rearm was asked holds over that rearm', async () => {
+    const { b } = withFirewall();
+    await b.engine.trip(ADMIN);
+    const rearming = b.engine.rearm(ADMIN);
+    const tripping = b.engine.trip(ADMIN);
+    expect(await rearming).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('a trip was asked after this rearm'),
+    });
+    expect(await tripping).toMatchObject({ ok: true });
+    expect((await b.engine.request(CLIENT, automaticOf())).state).toBe('pending');
+    expect(typesOf(b.journalPath)).not.toContain('rearmed');
+    expect(await b.engine.rearm(ADMIN)).toMatchObject({
+      ok: true,
+      status: { automatic: { tripped: null } },
+    });
+  });
+
   test('tripped by an administrator suspends the automatic approvals, and leaves those of administrators', async () => {
     const { b } = withFirewall();
     expect(await b.engine.trip(ADMIN)).toMatchObject({
@@ -380,7 +451,9 @@ describe.if(process.platform === 'linux')('the shadow', () => {
     // Nor is it shown to an administrator before the decision.
     const [pending] = pendingOf(await b.engine.pending());
     expect(JSON.stringify(pending)).not.toMatch(/eligible|policy-satisfied|declined|shadow/);
-    expect(await b.engine.shadow()).toMatchObject({ shadow: { pending: 1, divergent: [] } });
+    expect(await b.engine.shadow()).toMatchObject({
+      shadow: { policies: [{ policyHash: policy.hash, pending: 1, divergent: [] }] },
+    });
     expect(await b.engine.status()).toMatchObject({
       status: { automatic: { modes: { 'firewall.block_ip': 'shadow' }, lastHour: 0 } },
     });
@@ -397,6 +470,7 @@ describe.if(process.platform === 'linux')('the shadow', () => {
 
   test('is measured against the decisions of administrators once they are made', async () => {
     const { b } = withFirewall(shadowPolicy());
+    const startedAt = new Date(b.clock.now).toISOString();
     const eligibleDenied = automaticOf('203.0.113.1');
     const declinedApproved = automaticOf('203.0.113.2', { rule: '1000002:1' });
     const agreed = automaticOf('203.0.113.3');
@@ -412,26 +486,72 @@ describe.if(process.platform === 'linux')('the shadow', () => {
     b.clock.now = T0 + 901_000;
     expect(await b.engine.shadow()).toMatchObject({
       shadow: {
-        agreed: 1,
-        eligibleDenied: 1,
-        declinedApproved: 1,
-        lapsed: 1,
-        pending: 0,
         tripped: null,
-        divergent: [
+        policies: [
           {
-            id: eligibleDenied.id,
-            eligible: true,
-            reason: 'policy-satisfied',
-            decision: 'denied',
-            by: 'root',
+            current: true,
+            first: startedAt,
+            last: startedAt,
+            agreed: 1,
+            eligibleDenied: 1,
+            declinedApproved: 1,
+            lapsed: 1,
+            pending: 0,
+            divergent: [
+              {
+                id: eligibleDenied.id,
+                eligible: true,
+                reason: 'policy-satisfied',
+                decision: 'denied',
+                by: 'root',
+              },
+              {
+                id: declinedApproved.id,
+                eligible: false,
+                reason: 'detection',
+                decision: 'approved',
+                by: 'root',
+              },
+            ],
+          },
+        ],
+      },
+    });
+  });
+
+  test('measures each version of its policy apart, the one in force first', async () => {
+    const before = shadowPolicy();
+    const { b } = withFirewall(before);
+    const startedAt = new Date(b.clock.now).toISOString();
+    const first = automaticOf('203.0.113.1');
+    await b.engine.request(CLIENT, first);
+    await b.engine.deny(ADMIN, first.id as string);
+    // Changed, and the broker restarted on it: another policy, of another hash.
+    const after = shadowPolicy({ perHour: 9 });
+    await b.restart(after);
+    b.clock.now += 60_000;
+    const second = automaticOf('203.0.113.2', {
+      observedAt: new Date(b.clock.now - 10_000).toISOString(),
+    });
+    await b.engine.request(CLIENT, second);
+    await b.engine.deny(ADMIN, second.id as string);
+    expect(await b.engine.shadow()).toMatchObject({
+      shadow: {
+        policies: [
+          {
+            policyHash: after.hash,
+            current: true,
+            first: new Date(b.clock.now).toISOString(),
+            eligibleDenied: 1,
+            divergent: [{ id: second.id }],
           },
           {
-            id: declinedApproved.id,
-            eligible: false,
-            reason: 'detection',
-            decision: 'approved',
-            by: 'root',
+            policyHash: before.hash,
+            current: false,
+            first: startedAt,
+            last: startedAt,
+            eligibleDenied: 1,
+            divergent: [{ id: first.id }],
           },
         ],
       },

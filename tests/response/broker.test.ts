@@ -269,9 +269,12 @@ describe.if(process.platform === 'linux')('the broker', () => {
     expect((await admin(paths, 'rearm')).out).toContain('automatic approvals: armed');
     const shadow = await admin(paths, 'shadow');
     expect(shadow.code).toBe(0);
-    expect(shadow.out).toContain('agreed with the administrators: 0');
-    expect(shadow.out).toContain('still pending, not shown: 0');
-    expect((await admin(paths, 'shadow', '--json')).out).toContain('"shadow":{"agreed":0');
+    expect(shadow.out).toMatch(/^policy sha256:[0-9a-f]{64}, in force: no request evaluated$/m);
+    expect(shadow.out).toContain('  agreed with the administrators: 0');
+    expect(shadow.out).toContain('  still pending, not shown: 0');
+    expect(JSON.parse((await admin(paths, 'shadow', '--json')).out)).toMatchObject({
+      shadow: { tripped: null, policies: [{ current: true, first: null, agreed: 0 }] },
+    });
     expect(await admin(paths, 'rearm', crypto.randomUUID())).toMatchObject({ code: 2 });
     broker.stop();
     await broker.exited;
