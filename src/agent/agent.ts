@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { contextBudget } from '../context/budget.ts';
 import type { InstructionFile, InstructionsLoader } from '../instructions/agents-loader.ts';
 import type { Provider, ProviderEffort } from '../providers/types.ts';
-import type { ResponseActionLimits } from '../response/actions.ts';
+import { RESPONSE_ACTIONS, type ResponseActionLimits } from '../response/actions.ts';
 import {
   type BackgroundJobs,
   createJobTools,
@@ -328,7 +328,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
       ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
       ...(options.unattended === undefined || responseActions === undefined
         ? {}
-        : { response: true }),
+        : { response: RESPONSE_ACTIONS.filter((action) => responseActions[action] !== undefined) }),
       ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
     });
   // Rendered when the instructions are loaded, not for every request.

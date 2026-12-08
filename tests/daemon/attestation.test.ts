@@ -62,7 +62,7 @@ describe('parseAttestation', () => {
   test('refuses an envelope or claims of the wrong form, as the shared reader does', () => {
     expect(errorOf({ ...attestation(), extra: 1 })).toBe('unknown attestation field "extra"');
     expect(errorOf(attestation({ ...CLAIMS, role: 'outbound-destination' }))).toBe(
-      'attestation role must be one of inbound-source',
+      'attestation role must be one of inbound-source, process',
     );
   });
 

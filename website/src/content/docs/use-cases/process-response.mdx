@@ -1,0 +1,120 @@
+---
+title: Process containment recommendations
+searchTitle: Freeze recommendations from Falco alerts
+description: Be told which systemd unit to freeze when Falco catches a process, and whether a freeze of it could be undone. The daemon's tasks propose; nothing is frozen.
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+A process that mines, or calls a server it never should, is often contained by stopping it where
+it is: its memory and open files stay for an investigation. In this use case, Falco on the host
+catches the process, a task of the [daemon](/automation/daemon/) reads the alert and proposes to
+freeze the systemd unit the process runs in, and the daemon recommends the freeze to you, with what
+systemd says of the unit and whether a freeze of it could be undone. Nothing is frozen: you decide.
+The model proposes, and only a unit the sensor attested.
+
+| Setting | Value |
+|---|---|
+| Preset | `monitor`: `readonly` mode, the read tools, `report_finding` and `propose_response`, in the `inspect` sandbox |
+| Sensor | Falco 0.45 or later on the host, with its modern eBPF probe, and a shim, run as a user of its own, that signs an attestation of each alert of the rules you chose |
+| Action | `systemd.freeze_unit`, recommended only: every process of one unit, for the duration you hold it to |
+| Platform | Linux with systemd 251 or later and cgroup v2, Falco, Bubblewrap 0.8 or later, `jq` 1.7 or later; root to install the shim |
+
+## Architecture
+
+- **The sensor states which process did what.** When a rule you chose fires, the shim checks that
+  the process is still the one Falco observed, by its start, its user and its control group, asks
+  systemd which unit it runs in, and signs, with a key of its own, that this process, of this user
+  and this executable, in this run of this unit, raised this rule. A process that ended, or whose
+  pid another took since, is not attested.
+- **The task judges whether a freeze is warranted.** It reads the alert and proposes a freeze with
+  `propose_response`, naming its finding, the unit and a duration. It runs no commands and is not
+  told the outcome.
+- **The daemon checks the proposal** against the attestations of the events the task was given,
+  the rule's limits and the observation's age, and uses each observation once. A unit that only
+  the alert's text names, such as `sshd.service`, is refused.
+- **The daemon reads the unit** from systemd, the unit the attestation names and no other, and
+  recommends the freeze with what it found. It changes nothing.
+
+## Deployment
+
+<Steps>
+
+1. **Falco** writes its alerts as JSON to a file that only root writes and only the shim's group
+   reads, with the fields the shim checks each process by. An attested rules file holds the rules
+   whose matches are a compromise, such as a connection to a mining pool from a host that runs no
+   miner.
+2. **The shim** runs as a user of its own, with its signing key, and follows the file: each alert
+   is read once, across the shim's restarts and the file's rotations, and an alert of an earlier
+   run of Falco is sent without attestation.
+3. **The daemon** takes the attestations on a socket of their own, from the shim's user alone, and
+   its rule of the `monitor` preset gets a `response` block of the `recommend` mode with its
+   limits.
+
+</Steps>
+
+The [runbook](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/process-response.md) gives
+Falco's settings, the rules file, the shim, its key and its unit, the rotation, and the daemon's
+rule, with a test of each path.
+
+## Eligibility
+
+A freeze stops every process of the unit, not only the one Falco caught, and the service stops
+answering. Before it recommends one, the daemon reads the unit and says whether a freeze of it
+could be undone:
+
+| Eligibility | When |
+|---|---|
+| Eligible | The unit still runs the run the sensor observed, is not frozen already, does not restart by itself, does not hand its control group to its processes, and the process does not run as root. |
+| Ineligible | Any of these fails; the reasons say which. |
+| Unknown | The daemon could not read the unit. It never counts as eligible. |
+
+The recommendation is made whatever the answer, and its notification ends with the process, the
+unit and the answer: see [Freeze recommendations](/automation/daemon/#freeze-recommendations).
+
+## What you do
+
+- **Eligible:** confirm the compromise from the finding and the unit's processes, as
+  `systemd-cgls -u <unit>` lists them. `systemctl freeze <unit>` holds them where they are;
+  `systemctl thaw <unit>` lets them run again. Nothing ends a freeze by itself.
+- **Ineligible because of `Restart=`:** do not freeze it. If its processes die while it is frozen,
+  as another process of the same user can make them, systemd keeps the unit frozen, and refuses to
+  start, stop or thaw it, until the host reboots. Stop the unit, or isolate the host.
+- **Ineligible because the unit runs another run, or none:** the process observed is gone. Look at
+  what runs in the unit now before you act.
+
+## What reaches the model provider
+
+The rule, its priority and time, and the fields Falco gives: the connection, the executable's path
+and inode, the user's name and id, the process ids and start, and the control groups; the
+attestations, as the task reads them; and the operator's `notes.txt`. Use a provider whose data
+handling the organization accepts for this material.
+
+## Limits
+
+What the runtime enforces: a task proposes only a unit an attestation of its events holds, and
+freezes nothing. The daemon reads only that unit, with a command that changes nothing, and never
+counts a unit it could not read as eligible.
+
+What rests on judgment: that the rule's match was a compromise, the model's reading of the alert,
+and your confirmation.
+
+Outside this use case:
+
+- **Freezing.** Neither the daemon nor the [response broker](/automation/response-broker/) freezes
+  a unit.
+- **Short processes.** A process that ends before the shim reads its alert, within tens of
+  milliseconds, is not attested.
+- **Containers.** A process of another PID namespace is not attested.
+- **The executable** is the image Falco saw the process run, not the file at that path now.
+- **Trust in the sensor.** An attestation is as trustworthy as Falco and its shim. Root on the host
+  can change everything the runbook installs.
+- **One freezer state a unit.** Any thaw of a unit undoes a freeze, whoever made it.
+
+## Where to read more
+
+[Freeze recommendations from attested process alerts](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/process-response.md)
+sets up every part on one host, with its tests and escalation.
+[Response proposals](/automation/daemon/#response-proposals) covers the daemon's checks, refusals
+and records, and [Active threat containment](/use-cases/active-response/) the blocks of addresses
+that the broker carries out.

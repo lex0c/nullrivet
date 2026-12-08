@@ -197,7 +197,7 @@ describe('an unattended task', () => {
       isGitRepo: true,
       sandbox: { profile: 'inspect', root: '/work' },
       unattended: 'monitor',
-      response: true,
+      response: ['firewall.block_ip'],
     });
     expect(text).toContain('# Response proposals');
     expect(text).toContain("Propose only an address an event's attestation gives");
@@ -206,6 +206,24 @@ describe('an unattended task', () => {
       text.indexOf('# Project instructions'),
     );
     expect(unattended('monitor', 'readonly')).not.toContain('# Response proposals');
+    expect(text).not.toContain('freeze');
+    const freeze = buildSystemPrompt({
+      cwd: '/work',
+      mode: 'readonly',
+      platform: 'linux',
+      date: '2026-01-02',
+      isGitRepo: true,
+      sandbox: { profile: 'inspect', root: '/work' },
+      unattended: 'monitor',
+      response: ['systemd.freeze_unit'],
+    });
+    expect(freeze).toContain(
+      'Propose a freeze only of the unit an attestation of the role process gives',
+    );
+    expect(freeze).not.toContain("Propose only an address an event's attestation gives");
+    // The example is of the actions offered alone.
+    expect(freeze).toContain('such as freezing the unit of a process, when');
+    expect(freeze).not.toContain('blocking');
   });
 
   test('in offensive, is not told by the sandbox section to report findings in replies', () => {

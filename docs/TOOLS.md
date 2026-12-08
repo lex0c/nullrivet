@@ -395,7 +395,7 @@ tool, so the request prefix of other sessions stays the same.
 ## propose_response
 
 Proposes a containment of an attack that a finding of the task confirmed, such as blocking the
-address it comes from. It is offered only to an unattended task of `monitor` or `defensive` started
+address it comes from or freezing the unit of a process it caught. It is offered only to an unattended task of `monitor` or `defensive` started
 with `--response`, which names the actions offered and the longest duration of each, after
 `report_finding`. The task carries nothing out: the proposal is its output, as a finding is, and
 the program that started the task decides what becomes of it. The daemon checks it against what a
@@ -403,9 +403,10 @@ sensor attested; see [Responses](DAEMON.md#responses).
 
 | Parameter | Description |
 |---|---|
-| `action` | One of the actions `--response` offers. `firewall.block_ip`: block the traffic of an address to the host. |
+| `action` | One of the actions `--response` offers. `firewall.block_ip`: block the traffic of an address to the host. `systemd.freeze_unit`: freeze every process of a systemd unit, which stops the service it runs. |
 | `finding` | The number of the finding the proposal rests on, as `report_finding`'s result gave it. |
-| `address` | One IPv4 or IPv6 address, as an event's attestation in the input gives it. |
+| `address` | Of `firewall.block_ip`: one IPv4 or IPv6 address, as an event's attestation in the input gives it. |
+| `unit` | Of `systemd.freeze_unit`: the name of a systemd service or scope, at most 255 characters, as an event's attestation of the role `process` in the input gives it. |
 | `seconds` | How long the containment lasts: from 60 to the longest `--response` gives the action. |
 | `reason` | One line, 1 to 200 characters: why the containment is needed. |
 
@@ -418,16 +419,21 @@ sensor attested; see [Responses](DAEMON.md#responses).
   `64:ff9b::/96` is taken: a host behind a stateless translator sees its IPv4 clients there. The
   tool does not check where the address came from; its description and the system prompt tell the
   model to propose only an address an event's attestation gives, and the daemon refuses any other.
+- **The unit.** A service or a scope, as systemd names it: letters, digits, `:`, `_`, `.`, `\` and
+  `-`, a template's instance after an `@`, and `.service` or `.scope` at the end. A freeze falls on
+  every process of the unit, not only on the process observed. As for an address, the tool checks
+  the name's form, and the daemon refuses a unit no attestation of the task's events names.
 - **The finding first.** A proposal names a finding the task already recorded: one for a finding
   number the task has not reached is refused with `proposal.finding`, and records nothing.
 - **Result.** `Proposal <n> recorded.`, and that the operator's policy decides outside the task and
   the model is not told. The result is the same whatever becomes of the proposal, so that a model
-  its input turned cannot learn the policy by trying addresses. The proposal, as validated, goes in
+  its input turned cannot learn the policy by trying targets. The proposal, as validated, goes in
   the result's `meta`, which the model never reads back; with `--json` it is in the call's
   `tool:end` event.
 - **Limit.** 5 proposals per task, counted anew for each task of an agent; past that, the call is
-  refused with `proposal.limit`. A call with an invalid field, or a field besides these five, is
-  refused with `input.invalid` and counts for nothing.
+  refused with `proposal.limit`. A call with an invalid field, or a field besides the five of its
+  action, as `unit` with `firewall.block_ip`, is refused with `input.invalid` and counts for
+  nothing.
 - **No other field.** A field the tool would not read, as a scope or a port, is refused rather than
   left out: the proposal kept would be another than the one the model made. The daemon takes a
   recorded proposal with any other field as a task that broke its protocol.

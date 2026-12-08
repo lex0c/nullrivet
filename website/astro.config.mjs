@@ -102,6 +102,7 @@ export default defineConfig({
             'use-cases/alert-triage',
             'use-cases/host-monitoring',
             'use-cases/active-response',
+            'use-cases/process-response',
             'use-cases/host-hardening',
             'use-cases/infrastructure-troubleshooting',
             'use-cases/incident-response',

@@ -17,6 +17,7 @@ ships.
 | [Known vulnerabilities and compensating controls](known-vulnerabilities.md) | `defensive`; `monitor` through the daemon | `inspect` | Assess the known vulnerabilities of a host, legacy ones included, against what it exposes, from a scan of a copy of its package database; propose the update or the compensating controls, and track the accepted risks through the daemon. |
 | [Monitoring a virtual machine](vm-monitoring.md) | `monitor` | `inspect` | Watch a server with the daemon on it: failed units, logins and `sudo`, changes to an approved baseline, and its health. |
 | [Active response from attested alerts](active-response.md) | `monitor` | `inspect` | Block the address that attacked a VM, from Suricata's alerts and the attestations of a shim, through the daemon: recommended to the operator, or carried out by the response broker once an administrator, or its narrower automatic policy, approves. |
+| [Freeze recommendations from attested process alerts](process-response.md) | `monitor` | `inspect` | Recommend freezing the systemd unit of a process that Falco caught on a VM, from its alerts and the attestations of a shim, through the daemon, with whether a freeze of the unit could be undone; nothing is frozen. |
 | [Failed systemd unit](unit-failure-triage.md) | `monitor` | `inspect` | Explain why a unit failed, from what a collector gathers on the host, through the daemon. |
 | [Infrastructure troubleshooting](infrastructure-troubleshooting.md) | `defensive`; `monitor` through the daemon | `inspect` | Find the cause of an operational problem from its symptoms, with the operator's reviewed observations of the host and its dependencies. |
 | [Suspicious sample in a virtual machine](sample-in-vm.md) | None, `auto` mode | `security`, `--vm` | Examine a suspected malicious file, statically and by running it, in a guest without network. |
@@ -29,8 +30,10 @@ ships.
   given a way to do it. A daemon rule may let its tasks propose blocking an address a sensor
   attested, which the daemon checks and recommends to the operator, or sends to the response
   broker, which blocks it once an administrator, or its own automatic policy, approves: see
-  [Active response from attested alerts](active-response.md). In an interactive session, the
-  operator decides when the agent may change the system: see
+  [Active response from attested alerts](active-response.md). A rule may also let them propose
+  freezing the unit of a process a sensor attested, which the daemon recommends to the operator
+  alone: see [Freeze recommendations from attested process alerts](process-response.md). In an
+  interactive session, the operator decides when the agent may change the system: see
   [Applying a runbook through the agent](#applying-a-runbook-through-the-agent).
 - **What the model reads reaches the provider.** Alerts, logs, files and command output are sent to
   the provider of the model. Each runbook says what its material holds; material with personal data

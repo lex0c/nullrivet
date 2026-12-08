@@ -38,6 +38,9 @@ The URLs, the chat and the variable names are examples. `nullrivet --daemon daem
 | `ntfy` | `url` of the topic, optional `tokenEnv` | A message with a title and a priority from 1 for `info` to 5 for `critical`. |
 | `telegram` | `tokenEnv`, `chat`, optional `url` of a Bot API server | A plain message, without formatting or link previews. |
 
+A message longer than ntfy shows, 1,024 characters, or Telegram, 4,096, has its longest lines cut
+to one length: every line keeps its start, and the short ones stay whole.
+
 Each request is an HTTP POST to an `https://` URL, or to an `http://` URL of this host. Redirects
 are not followed. `tokenEnv` and `secretEnv` name environment variables of the daemon, read when it
 starts; a variable the daemon gives its tasks, such as a provider key, is refused, so a channel's
@@ -92,8 +95,11 @@ the model wrote after reading the events. It is made plain before it is sent: th
 removed, control characters removed, links disabled (`hxxps://`, dots between letters written
 `[.]`), mentions broken, at most 200 characters. The summary, the evidence and the report stay in
 the records. A response's notification holds no text of the model: the action and the address, with
-its dots written `[.]`, and the duration and the observation's issuer and time for a recommendation,
-or why the proposal was refused; the model's reason stays in the record.
+its dots written `[.]`, or the unit, as systemd names it, and the duration and the observation's
+issuer and time for a recommendation, or why the proposal was refused. A unit no attestation names,
+which only the model wrote, and the model's reason stay in the record. A freeze recommended adds
+the facts of the process and of its unit; the executable's path, which whoever started the process
+chose, is made plain as a finding's title is.
 
 <Aside type="caution" title="A title can carry what the model read">
   A title can still hold something the model read in the project, such as a credential no redaction
@@ -106,7 +112,8 @@ or why the proposal was refused; the model's reason stays in the record.
 
 - **Repeats.** A channel does not get a repeat of a notification it delivered in the last 10
   minutes, unless the repeat routes higher. A finding repeats one of the same rule, category and
-  title, from events of the same keys; a response, one of the same rule, action and address.
+  title, from events of the same keys; a response, one of the same rule, action and address or
+  unit, and a freeze recommended, of the same run of the unit read with the same eligibility.
 - **Rate.** A channel sends `perMinute` notifications a minute, 10 by default, with a fifth of them
   kept for `critical` ones. What a minute held back is summarized in one message at its end.
 - **Queue.** Each channel sends from a queue of its own, so a channel that does not answer holds back

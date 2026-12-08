@@ -8,10 +8,11 @@ import type { Network } from '../sandbox/network/ruleset.ts';
 import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
 import { overflowUid, USER_NAME, uidOf } from '../users.ts';
 import {
+  type BrokerAction,
+  isBrokerAction,
   isResponseAction,
   MAX_RESPONSE_SECONDS,
   MIN_RESPONSE_SECONDS,
-  type ResponseAction,
 } from './actions.ts';
 import type { AdapterName } from './adapters/adapter.ts';
 import { inRange, PRIVATE_RANGES, parseRange } from './address.ts';
@@ -109,7 +110,7 @@ export interface BrokerPolicy {
   issuers: ReadonlyMap<string, IssuerPolicy>;
   // The keys of all issuers by key id, which no two issuers share.
   keys: ReadonlyMap<string, TrustedKey>;
-  actions: Partial<Record<ResponseAction, ActionPolicy>>;
+  actions: Partial<Record<BrokerAction, ActionPolicy>>;
   // The SHA-256 of the policy's text, as `sha256:<hex>`: written with each decision of its
   // automatic policy, to tell which policy made it.
   hash: string;
@@ -504,10 +505,16 @@ export const parsePolicy = (
     }
     const { issuers, keys } = issuersOf(root.issuers);
     const given = named(root.actions ?? fail('actions', 'is required'), 'actions');
-    const actions: Partial<Record<ResponseAction, ActionPolicy>> = {};
+    const actions: Partial<Record<BrokerAction, ActionPolicy>> = {};
     for (const name of Object.keys(given)) {
-      if (!isResponseAction(name)) fail('actions', `unknown action "${name}"`);
-      actions[name as ResponseAction] = actionOf(given[name], `actions.${name}`, issuers);
+      if (isResponseAction(name) && !isBrokerAction(name)) {
+        fail(
+          'actions',
+          `"${name}" is recommended to a person only: the broker does not carry it out`,
+        );
+      }
+      if (!isBrokerAction(name)) fail('actions', `unknown action "${name}"`);
+      actions[name as BrokerAction] = actionOf(given[name], `actions.${name}`, issuers);
     }
     if (Object.keys(actions).length === 0) fail('actions', 'must allow at least one action');
     const hash = `sha256:${createHash('sha256').update(text, 'utf8').digest('hex')}`;

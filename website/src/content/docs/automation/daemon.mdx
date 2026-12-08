@@ -223,26 +223,31 @@ The full list of fields and their ranges is in
 
 ## Response proposals
 
-With `response`, a rule's tasks may propose blocking the address an attack comes from, and the
-daemon checks each proposal. The daemon itself carries nothing out; the rule's `mode` says what
-becomes of a proposal it accepts:
+With `response`, a rule's tasks may propose blocking the address an attack comes from, or
+freezing the systemd unit of a process your sensor caught, and the daemon checks each proposal.
+The daemon itself carries nothing out; the rule's `mode` says what becomes of a proposal it
+accepts:
 
-- **`recommend`**: the daemon notifies you, and you confirm the attack and block the address
-  yourself.
+- **`recommend`**: the daemon notifies you, and you confirm the attack and block the address, or
+  freeze the unit, yourself.
 - **`approval`**: the daemon sends it to the [response broker](/automation/response-broker/),
   where it waits for an administrator to approve or deny it.
 - **`automatic`**: the daemon sends it to the broker, which blocks on its own what its automatic
   policy allows, and leaves the rest to an administrator.
 
+The broker carries out blocks only. A freeze is always a recommendation: a rule that offers
+`systemd.freeze_unit` must be of the `recommend` mode, or the daemon does not start.
+
 [Active threat containment](/use-cases/active-response/) puts the sensor, the daemon and the
 broker together.
 
-The model decides whether a block is warranted; it does not decide which address did what. That is
-stated by a **producer**: a shim of your sensor, run as a user of its own, that adds an
-`attestation` to the events it writes, such as "this address opened a TCP connection to this host,
-which the host answered". A task may name only an address an attestation of an event it was given
-holds, since an address in an event's data, a log line or a header can be any address an attacker
-chose, such as your gateway or a client.
+The model decides whether a containment is warranted; it does not decide which address or process
+did what. That is stated by a **producer**: a shim of your sensor, run as a user of its own, that
+adds an `attestation` to the events it writes, such as "this address opened a TCP connection to
+this host, which the host answered", or "this process, of this user and this executable, running
+in this run of this unit, raised this rule". A task may name only an address or a unit an
+attestation of an event it was given holds, since one in an event's data, a log line or a header
+can be any an attacker chose, such as your gateway or `sshd.service`.
 
 ```json title="daemon.json (excerpt)"
 "response": {
@@ -263,6 +268,15 @@ chose, such as your gateway or a client.
 }
 ```
 
+```json title="A rule with freeze recommendations (excerpt)"
+"response": {
+  "mode": "recommend",
+  "actions": {
+    "systemd.freeze_unit": { "maxSeconds": 3600, "minSourceSeverity": "high", "maxEventAgeSeconds": 300 }
+  }
+}
+```
+
 - **The attestation socket** takes the producers' events, attested or not, and an event with an
   attestation is dropped anywhere else. A connection is taken only from the users `producers`
   names, as the kernel identifies them, and each only for its own `sources`; root and the daemon's
@@ -272,29 +286,30 @@ chose, such as your gateway or a client.
   `d /run/nullrivet-attest 2750 secops nullrivet-attest -`. The daemon refuses to start without it.
 - **`asset`** names your host as the producers' attestations name it: an observation of another
   host supports nothing here.
-- **The rule's limits.** `maxSeconds` is the longest block a proposal may ask, and the only limit
-  the task is told. `minSourceSeverity` is the least severity of the event that attests the address,
-  as the producer graded it. `maxEventAgeSeconds` is how old that observation may be when the task
+- **The rule's limits.** `maxSeconds` is the longest block or freeze a proposal may ask, and the
+  only limit the task is told. `minSourceSeverity` is the least severity of the event that attests
+  the address or the process, as the producer graded it. `maxEventAgeSeconds` is how old that observation may be when the task
   proposes.
 
 The task proposes with [`propose_response`](/automation/unattended-tasks/#response-proposals), and
-is not told the outcome. The daemon looks for an attestation of the proposed address among the
-events the task was given, and refuses the proposal when none fits:
+is not told the outcome. The daemon looks for an attestation of the proposed address or unit among
+the events the task was given, and refuses the proposal when none fits:
 
 | Refusal | Meaning |
 |---|---|
-| `not-attested` | No event the task was given attests the address. |
-| `role` | No attestation says the address did what the action needs: opened the connection, for a block. |
-| `asset` | The address was observed on another host. |
+| `not-attested` | No event the task was given attests the address, or the unit. |
+| `role` | No attestation says the target did what the action needs: opened the connection, for a block; ran the process observed, for a freeze. |
+| `asset` | The address or the process was observed on another host. |
 | `severity` | The event that attests it is below the rule's `minSourceSeverity`. |
 | `stale`, `ahead` | The observation is older than the rule takes, or dated ahead of the daemon's clock. |
-| `consumed` | The same alert, of the same sensor run, connection and time, already supported a response. |
+| `consumed` | The same alert, of the same sensor run, connection or process, and time, already supported a response. |
+| `repeated` | The session already recommended a freeze of the same run of the unit, from another alert. |
 
 Each decision is a `response` record, with the proposal, the observation it rested on and the
 model's reason, and a notification: `response.recommended`, at `high`, or `response.refused`, at
 `medium`. Route them as you route findings. A notification carries the rule, the action and the
-address, with its dots written `[.]`, and the duration and the observation for a recommendation, or
-the refusal; the model's reason stays in the record.
+address, with its dots written `[.]`, or the unit, and the duration and the observation for a
+recommendation, or the refusal; the model's reason stays in the record.
 
 <Aside type="caution" title="A recommendation is not a verdict">
   An attestation shows which address opened the connection, not that the request was an attack:
@@ -302,6 +317,44 @@ the refusal; the model's reason stays in the record.
   stands for many clients. A restart of the daemon forgets which observations it used. Confirm the
   attack before you block an address.
 </Aside>
+
+### Freeze recommendations
+
+A freeze stops every process of a unit where it is, the one your sensor caught among them, until
+the unit is thawed: the processes stay for you to examine, and the service stops answering. Before
+it recommends one, the daemon reads the unit from systemd, only the unit the attestation names, and
+tells you whether a freeze of it could be undone:
+
+- **eligible**: the unit still runs the run the sensor observed, is not frozen already, does not
+  restart by itself, does not hand its control group to its processes, and the process does not
+  run as root.
+- **ineligible**, with the reasons. A unit with a `Restart=` setting is never eligible: if its
+  processes die while it is frozen, as another process of the same user can make them, systemd
+  keeps it frozen and refuses to start, stop or thaw it until the host reboots.
+- **unknown**: the daemon could not read the unit, which never counts as eligible.
+
+The recommendation is made whatever the answer, and its notification ends with the facts you decide
+on:
+
+```text title="The end of a freeze recommendation"
+Action: systemd.freeze_unit
+Target: batch-worker.service
+PID: 5835
+Executable: /var/tmp/kworkerd
+UID: 988
+Sensor: falco-vm01, rule Outbound connection to a mining pool, at 2026-12-08T14:45:30.066Z
+Restart: no
+Delegated: no
+Tasks: 1
+Eligible: yes
+Requested duration: 600 s
+Freezes every process of the unit. The service may become unavailable.
+Recommendation only. No action was executed.
+```
+
+Nothing ends a freeze by itself: `systemctl freeze <unit>` holds it, and `systemctl thaw <unit>`
+undoes it, whoever made it. The executable is the one the sensor saw the process run, not the file
+at that path now.
 
 With `"mode": "approval"` and `broker` in `response`, the daemon sends each proposal it accepts to
 the [response broker](/automation/response-broker/), which checks it against your policy and your
@@ -337,7 +390,10 @@ restart stops following the requests; `nullrivet-response active` still lists th
 
 The [active response runbook](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/active-response.md)
 sets this up with Suricata on the host: the producer's shim, its signing key, and a check of
-Suricata's running configuration without which the shim attests nothing.
+Suricata's running configuration without which the shim attests nothing. The
+[process response runbook](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/process-response.md)
+sets up freeze recommendations with Falco: its shim checks that each process is still the one Falco
+observed, and names its unit.
 
 ## Records
 

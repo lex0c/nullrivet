@@ -8,7 +8,7 @@ import {
 import type { EvidenceFact, SecurityNoticeCode } from '../sandbox/security.ts';
 import { terminalText } from '../sanitize/display.ts';
 import { readFileDiff } from '../tools/line-diff.ts';
-import type { Proposal } from '../tools/propose-response.ts';
+import { type Proposal, proposalTarget } from '../tools/propose-response.ts';
 import type { Finding } from '../tools/report-finding.ts';
 import { exitLabel, failureSummary, oneLine, toolSubject } from '../tui/tool-labels.ts';
 import type { ChangesEvent } from './workspace-changes.ts';
@@ -164,7 +164,7 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
           if (proposal !== null) {
             diagnostic(
               yellow(
-                `  proposal: ${proposal.action} of ${proposal.address} for ${proposal.seconds} seconds, on finding ${proposal.finding}`,
+                `  proposal: ${proposal.action} of ${proposalTarget(proposal)} for ${proposal.seconds} seconds, on finding ${proposal.finding}`,
               ),
             );
             diagnostic(`    ${terminalText(proposal.reason)}`);

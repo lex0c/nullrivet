@@ -1,17 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import type { ResponseAction } from '../response/actions.ts';
+import { errorMessage } from '../errors.ts';
+import { ACTION_TARGETS, type BrokerAction, type ResponseAction } from '../response/actions.ts';
 import {
   type AttestationClaims,
-  type AttestationRole,
   attestationIdentity,
+  attestedTarget,
+  type ProcessClaims,
 } from '../response/evidence.ts';
 import type { BrokerRefusal, RequestState } from '../response/protocol.ts';
-import type { Proposal } from '../tools/propose-response.ts';
+import { type Proposal, proposalTarget } from '../tools/propose-response.ts';
 import type { Attestation } from './attestation.ts';
 import type { DaemonRule, RuleResponseAction } from './config.ts';
 import { severityRank } from './events.ts';
 import type { BrokerClient, BrokerOutcome } from './response-client.ts';
 import type { OutputRecord } from './supervisor.ts';
+import { eligibilityOf, type UnitEligibility, type UnitReader } from './unit-state.ts';
 
 // The response stage: what the daemon makes of a proposal a task recorded. The task only proposed;
 // the stage checks the proposal against what the producers attested and the rule allows, and
@@ -27,6 +30,9 @@ import type { OutputRecord } from './supervisor.ts';
 // requests it follows are kept across restarts, each before it is sent, and a request the file
 // cannot keep is not sent: a restart, or an answer lost, costs the records of the states a request
 // went through meanwhile, never the last.
+//
+// A freeze of a unit is recommended only: the broker does not carry it out. Its record waits for
+// the daemon to read the unit from systemd, and says whether a freeze of it could be undone.
 
 // Why a proposal was refused. A proposal the task's tool would refuse, or for a finding it did not
 // record, never reaches the stage: the session takes it as a broken protocol.
@@ -38,13 +44,9 @@ export const RESPONSE_REFUSALS = [
   'stale',
   'ahead',
   'consumed',
+  'repeated',
 ] as const;
 export type ResponseRefusal = (typeof RESPONSE_REFUSALS)[number];
-
-// What an attestation must say the address did for each action to fall on it.
-const REQUIRED_ROLE: Record<ResponseAction, AttestationRole> = {
-  'firewall.block_ip': 'inbound-source',
-};
 
 // How far ahead of the daemon's clock an observation may be dated, for clocks a little apart.
 const MAX_AHEAD_MS = 60_000;
@@ -81,6 +83,36 @@ export const MAX_FOLLOWED = 1024;
 // told FOLLOW_GRACE_MS after it was recorded, and never let go by its time.
 const UNREMOVED_REPEAT_MS = 3_600_000;
 
+// The observation a decision rests on, as a record names it.
+type RecordedEvidence = {
+  issuer: string;
+  sensor: string;
+  rule: string;
+  source: string;
+  severity: AttestationClaims['severity'];
+  observedAt: string;
+  keyId?: string;
+};
+
+export type InboundSourceEvidence = RecordedEvidence & { flow: string };
+
+// The process the sensor observed, and the invocation of the unit it ran in.
+export type ProcessEvidence = RecordedEvidence & {
+  process: Pick<
+    ProcessClaims,
+    | 'bootId'
+    | 'pid'
+    | 'starttime'
+    | 'startedAt'
+    | 'uid'
+    | 'exe'
+    | 'exeIno'
+    | 'exeCtime'
+    | 'invocationId'
+    | 'cgroupId'
+  >;
+};
+
 export interface ResponseRecord extends OutputRecord {
   v: 1;
   type: 'response';
@@ -88,7 +120,9 @@ export interface ResponseRecord extends OutputRecord {
   session: string;
   rule: string;
   action: ResponseAction;
-  address: string;
+  // The target, as the action names it: the address of a block, the unit of a freeze.
+  address?: string;
+  unit?: string;
   seconds: number;
   // The number of the session's finding the proposal rests on, from 1.
   finding: number;
@@ -115,17 +149,10 @@ export interface ResponseRecord extends OutputRecord {
     error?: string;
   };
   // The observation the decision rests on: the one consumed, or for a refusal the latest the task
-  // was given of the address. Absent when none attests it.
-  evidence?: {
-    issuer: string;
-    sensor: string;
-    flow: string;
-    rule: string;
-    source: string;
-    severity: AttestationClaims['severity'];
-    observedAt: string;
-    keyId?: string;
-  };
+  // was given of the target. Absent when none attests it.
+  evidence?: InboundSourceEvidence | ProcessEvidence;
+  // Of a freeze recommended: the unit as the daemon read it from systemd.
+  eligibility?: UnitEligibility;
   // Text of the model, which read events anyone may have written: kept in the record, never sent
   // to a channel.
   rationale: string;
@@ -133,18 +160,12 @@ export interface ResponseRecord extends OutputRecord {
 }
 
 // What the stage keeps of a request it asked the broker for: the fields of its records.
-export type AskedRequest = Pick<
-  ResponseRecord,
-  | 'id'
-  | 'session'
-  | 'rule'
-  | 'action'
-  | 'address'
-  | 'seconds'
-  | 'finding'
-  | 'evidence'
-  | 'rationale'
->;
+export interface AskedRequest
+  extends Pick<ResponseRecord, 'id' | 'session' | 'rule' | 'seconds' | 'finding' | 'rationale'> {
+  action: BrokerAction;
+  address: string;
+  evidence?: InboundSourceEvidence;
+}
 
 // A request the stage follows, as the follow file keeps it.
 export interface FollowedRequest {
@@ -185,10 +206,16 @@ export interface ResponseStageDeps {
   // one: the follow file moves past a state only once its record is. Without it, a record is
   // taken as kept once written.
   recordsKept?: () => boolean;
+  // How a unit a freeze is recommended for is read. Without it, its eligibility is unknown.
+  readUnit?: UnitReader;
   now?: () => number;
   // For tests: a smaller limit than MAX_CONSUMED.
   maxConsumed?: number;
 }
+
+// What names a unit's invocation within a session.
+const unitKey = (session: string, claims: ProcessClaims): string =>
+  JSON.stringify([session, claims.unit, claims.invocationId]);
 
 // The time past which a request in `outcome`'s state is no longer followed: its evidence's age while
 // it waits, its response's end once approved, and the grace after either. Of a removal the broker
@@ -203,6 +230,42 @@ const untilOf = (outcome: BrokerOutcome, record: AskedRequest, now: number): num
         : undefined;
   const at = end === undefined ? Number.NaN : Date.parse(end);
   return (Number.isNaN(at) ? now + record.seconds * 1000 : at) + FOLLOW_GRACE_MS;
+};
+
+// The evidence a record names of `claims`.
+const evidenceOf = (
+  claims: AttestationClaims,
+  keyId: string | undefined,
+): InboundSourceEvidence | ProcessEvidence => {
+  const observedAt = new Date(claims.observedAt).toISOString();
+  const key = keyId === undefined ? {} : { keyId };
+  const { issuer, sensor, rule, source, severity } = claims;
+  if (claims.role === 'inbound-source') {
+    return { issuer, sensor, flow: claims.flow, rule, source, severity, observedAt, ...key };
+  }
+  const { bootId, pid, starttime, startedAt, uid, exe, exeIno, exeCtime, invocationId, cgroupId } =
+    claims;
+  return {
+    issuer,
+    sensor,
+    rule,
+    source,
+    severity,
+    observedAt,
+    process: {
+      bootId,
+      pid,
+      starttime,
+      startedAt,
+      uid,
+      exe,
+      exeIno,
+      exeCtime,
+      invocationId,
+      cgroupId,
+    },
+    ...key,
+  };
 };
 
 // The record of a request the broker was asked, as `decision` and `broker` tell what became of it.
@@ -231,6 +294,12 @@ const recordOf = (
 export class ResponseStage {
   // Observations a response rested on, by identity, with their time.
   private readonly consumed = new Map<string, number>();
+  // The units' invocations a session had a freeze recommended for, with the time of the
+  // observation consumed: a session that proposes the same unit again, on another alert of it,
+  // repeats the recommendation it made.
+  private readonly recommendedUnits = new Map<string, number>();
+  // The recommendations waiting for their unit to be read before they are recorded.
+  private readonly reading = new Set<Promise<void>>();
   // The latest time of an observation forgotten: one no later than it is refused as consumed,
   // whatever the clock says now, which may have gone back.
   private lowWater = Number.NEGATIVE_INFINITY;
@@ -292,20 +361,26 @@ export class ResponseStage {
     );
   }
 
-  // Why `claims` cannot support `proposal` now, or null.
+  // Why `claims` cannot support `proposal` of `session` now, or null.
   private refusalOf(
     claims: AttestationClaims,
     proposal: Proposal,
     limits: RuleResponseAction,
     now: number,
+    session: string,
   ): ResponseRefusal | null {
-    if (claims.role !== REQUIRED_ROLE[proposal.action]) return 'role';
+    if (claims.role !== ACTION_TARGETS[proposal.action].role) return 'role';
     if (claims.asset !== this.deps.asset) return 'asset';
     // The severity of the event that attested the address, as its producer gave it: the floor of
     // the batch would let a minor event of the same batch name any address.
     if (severityRank(claims.severity) < severityRank(limits.minSourceSeverity)) return 'severity';
     if (claims.observedAt > now + MAX_AHEAD_MS) return 'ahead';
     if (now - claims.observedAt > limits.maxEventAgeSeconds * 1000) return 'stale';
+    // Before consumed: a second proposal of a run finds the latest observation consumed by the
+    // session's first, and the refusal told is the latest's: repeated says why.
+    if (claims.role === 'process' && this.recommendedUnits.has(unitKey(session, claims))) {
+      return 'repeated';
+    }
     if (claims.observedAt <= this.lowWater || this.consumed.has(attestationIdentity(claims))) {
       return 'consumed';
     }
@@ -322,18 +397,26 @@ export class ResponseStage {
       if (now - observedAt > this.windowMs + MAX_AHEAD_MS) forget(identity, observedAt);
     }
     const limit = this.deps.maxConsumed ?? MAX_CONSUMED;
-    if (this.consumed.size <= limit) return;
-    const oldest = [...this.consumed].sort((a, b) => a[1] - b[1]);
-    for (const [identity, observedAt] of oldest.slice(0, this.consumed.size - limit)) {
-      forget(identity, observedAt);
+    if (this.consumed.size > limit) {
+      const oldest = [...this.consumed].sort((a, b) => a[1] - b[1]);
+      for (const [identity, observedAt] of oldest.slice(0, this.consumed.size - limit)) {
+        forget(identity, observedAt);
+      }
+    }
+    // A unit's invocation is forgotten with the observation it was recommended on: the session's
+    // other observations of it are as old or older, as the latest is the one taken, and the
+    // low-water mark refuses them.
+    for (const [key, observedAt] of this.recommendedUnits) {
+      if (observedAt <= this.lowWater) this.recommendedUnits.delete(key);
     }
   }
 
   // Decides on a proposal of a session of `context.rule`, which the session checked against the
-  // rule's actions, and records the decision: at once, or in the approval mode for a proposal it
-  // accepts, once the broker answered, when it returns null. Of the observations of the address
-  // the task was given, the latest that supports the proposal is consumed: each observation
-  // supports one response at most, whichever rule or proposal names it again.
+  // rule's actions, and records the decision: at once, or, when it returns null, once the broker
+  // answered a request of the approval or automatic mode, or once the unit of a freeze was read.
+  // Of the observations of the target the task was given, the latest that supports the proposal
+  // is consumed, and of those observed at the same time the first the task was given: each
+  // observation supports one response at most, whichever rule or proposal names it again.
   propose(proposal: Proposal, context: ProposalContext): ResponseRecord | null {
     const now = (this.deps.now ?? Date.now)();
     this.prune(now);
@@ -341,24 +424,25 @@ export class ResponseStage {
     if (limits === undefined) {
       throw new Error(`the rule ${context.rule.id} has no limits of ${proposal.action}`);
     }
+    const target = proposalTarget(proposal);
     const candidates = context.attested
-      .filter((attestation) => attestation.claims.address === proposal.address)
+      .filter((attestation) => attestedTarget(attestation.claims) === target)
       .sort((a, b) => b.claims.observedAt - a.claims.observedAt);
     const judged = candidates.map((attestation) => ({
       attestation,
-      refusal: this.refusalOf(attestation.claims, proposal, limits, now),
+      refusal: this.refusalOf(attestation.claims, proposal, limits, now, context.session),
     }));
     const chosen = judged.find((candidate) => candidate.refusal === null) ?? judged[0];
     const refusal: ResponseRefusal | null = chosen === undefined ? 'not-attested' : chosen.refusal;
-    if (refusal === null && chosen !== undefined) {
-      this.consumed.set(
-        attestationIdentity(chosen.attestation.claims),
-        chosen.attestation.claims.observedAt,
-      );
+    const claims = chosen?.attestation.claims;
+    if (refusal === null && claims !== undefined) {
+      this.consumed.set(attestationIdentity(claims), claims.observedAt);
+      if (claims.role === 'process') {
+        this.recommendedUnits.set(unitKey(context.session, claims), claims.observedAt);
+      }
       // Held to its limit at once: an observation forgotten now is refused by the low-water mark.
       this.prune(now);
     }
-    const claims = chosen?.attestation.claims;
     const keyId = chosen?.attestation.keyId;
     const record: ResponseRecord = {
       v: 1,
@@ -367,37 +451,54 @@ export class ResponseStage {
       session: context.session,
       rule: context.rule.id,
       action: proposal.action,
-      address: proposal.address,
+      ...(proposal.action === 'systemd.freeze_unit'
+        ? { unit: proposal.unit }
+        : { address: proposal.address }),
       seconds: proposal.seconds,
       finding: proposal.finding,
       decision: refusal === null ? 'recommended' : 'refused',
       ...(refusal === null ? {} : { refusal }),
-      ...(claims === undefined
-        ? {}
-        : {
-            evidence: {
-              issuer: claims.issuer,
-              sensor: claims.sensor,
-              flow: claims.flow,
-              rule: claims.rule,
-              source: claims.source,
-              severity: claims.severity,
-              observedAt: new Date(claims.observedAt).toISOString(),
-              ...(keyId === undefined ? {} : { keyId }),
-            },
-          }),
+      ...(claims === undefined ? {} : { evidence: evidenceOf(claims, keyId) }),
       rationale: proposal.reason,
       at: new Date(now).toISOString(),
     };
     const mode = context.rule.response?.mode;
     if (refusal === null && chosen !== undefined && (mode === 'approval' || mode === 'automatic')) {
-      this.ask(record, chosen.attestation, mode);
+      if (proposal.action !== 'firewall.block_ip') {
+        throw new Error(`the rule ${context.rule.id} asks the broker for ${proposal.action}`);
+      }
+      this.ask(record, proposal.address, chosen.attestation, mode);
       return null;
     }
     if (refusal === null) this.counts.recommended += 1;
     else this.counts.refused[refusal] += 1;
+    if (refusal === null && claims?.role === 'process') {
+      this.recommendFreeze(record, claims);
+      return null;
+    }
     this.deps.write(record);
     return record;
+  }
+
+  // Records the recommendation of a freeze once its unit was read: whatever the reading finds,
+  // the recommendation stands, and says whether the unit could be frozen and thawed again.
+  private recommendFreeze(record: ResponseRecord, claims: ProcessClaims): void {
+    const read = this.deps.readUnit;
+    const reading = (
+      read === undefined
+        ? Promise.resolve({ ok: false as const, error: 'the daemon reads no unit' })
+        : read(claims.unit).catch((error: unknown) => ({
+            ok: false as const,
+            error: errorMessage(error),
+          }))
+    )
+      .then((unit) => {
+        this.deps.write({ ...record, eligibility: eligibilityOf(claims, unit) });
+      })
+      .finally(() => {
+        this.reading.delete(reading);
+      });
+    this.reading.add(reading);
   }
 
   // Asks the broker for the response of `record`, on the attestation as its producer wrote it, and
@@ -406,17 +507,21 @@ export class ResponseStage {
   // the request's later states, never the request.
   private ask(
     record: ResponseRecord,
+    address: string,
     attestation: Attestation,
     mode: 'approval' | 'automatic',
   ): void {
+    if (record.evidence !== undefined && !('flow' in record.evidence)) {
+      throw new Error(`the rule ${record.rule} asks the broker on evidence of a process`);
+    }
     const broker = this.deps.broker;
     if (broker === undefined) throw new Error(`the rule ${record.rule} asks a broker none names`);
     const request = {
       v: 1,
       type: 'request',
       id: record.id,
-      action: record.action,
-      address: record.address,
+      action: 'firewall.block_ip',
+      address,
       seconds: record.seconds,
       rule: record.rule,
       session: record.session,
@@ -435,8 +540,8 @@ export class ResponseStage {
       id: record.id,
       session: record.session,
       rule: record.rule,
-      action: record.action,
-      address: record.address,
+      action: 'firewall.block_ip',
+      address,
       seconds: record.seconds,
       finding: record.finding,
       ...(record.evidence === undefined ? {} : { evidence: record.evidence }),
@@ -509,9 +614,9 @@ export class ResponseStage {
   }
 
   // Resolves once the requests waiting for the follow file to be written were handed to the
-  // broker's client.
+  // broker's client, and the recommendations waiting for their unit to be read were recorded.
   async sent(): Promise<void> {
-    await Promise.all(this.keeping);
+    await Promise.all([...this.keeping, ...this.reading]);
   }
 
   // Resolves once the round under way, if one is, ended.

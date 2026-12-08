@@ -115,7 +115,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |
 | `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. The interactive session uses `/apply` instead. |
 | `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor`, `defensive` or `offensive`. See [Unattended tasks](#unattended-tasks). |
-| `--response <actions>` | With `--unattended monitor` or `defensive`: offer `propose_response` for these actions, each with the longest duration a proposal may ask, in seconds from 60 to 86,400, separated by commas: `firewall.block_ip=1800`. The task only proposes; see [Unattended tasks](#unattended-tasks). |
+| `--response <actions>` | With `--unattended monitor` or `defensive`: offer `propose_response` for these actions, each with the longest duration a proposal may ask, in seconds from 60 to 86,400, separated by commas: `firewall.block_ip=1800`, `systemd.freeze_unit=600`. The task only proposes; see [Unattended tasks](#unattended-tasks). |
 | `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. With `--sandbox inspect` or `workspace`, and `--unattended monitor` or `defensive`, every server must be an HTTP one the file opts in to that sandbox, with a read tool, or the session does not start; only the read tools are offered. Refused with `--sandbox security` and `--unattended offensive`. See [MCP servers](#mcp-servers). |
 | `--mcp-sha256 <hash>` | With `--mcp`: the SHA-256 the file must have; a file whose text, as it is read, has another is refused. |
 | `--max-mcp-calls <n>` | With `--mcp`: the calls a session may make to its servers, all of them together; 50 with `--unattended`. A call the server never received is not counted. |
@@ -417,10 +417,11 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
   `actionRequired` and `action`. The model never reads `meta` back. Without `--json`, each
   finding's severity, title and references are shown on stderr.
 - With `--response`, the model may also propose a containment of an attack a finding of the task
-  confirmed, such as blocking an address, with `propose_response`, at most 5 times. The task carries
-  nothing out and is not told what becomes of its proposal: with `--json`, the proposal is in the
-  `tool:end` event of the call, in `meta.proposal` (`action`, `finding`, the number of the finding
-  it rests on, `address`, `seconds` and `reason`), for the program that started the task to check
+  confirmed, blocking an address or freezing a systemd unit, with `propose_response`, at most 5
+  times. The task carries nothing out and is not told what becomes of its proposal: with `--json`,
+  the proposal is in the `tool:end` event of the call, in `meta.proposal` (`action`, `finding`, the
+  number of the finding it rests on, `address` or `unit`, `seconds` and `reason`), for the program
+  that started the task to check
   and decide; without `--json`, it is shown on stderr with its reason. The daemon checks it against
   what a sensor attested; see [Responses](docs/DAEMON.md#responses).
 
@@ -444,7 +445,9 @@ socket of its own, and records and recommends to the operator, or, in the `appro
 to the response broker for an administrator to approve, or, in the `automatic` mode, for the
 broker to approve on its own policy when that policy allows it, and follows what became of it, across
 its restarts with `response.broker.followFile`, sending no request it could not follow or keep
-there; the daemon carries nothing out.
+there. They may also propose freezing the systemd unit of a process a shim attested, which the
+daemon recommends to the operator alone, with the unit's state as it reads it from systemd and
+whether a freeze of it could be undone; the daemon carries nothing out.
 `--check` validates the configuration, and `--test-notifications` sends a
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
@@ -509,7 +512,7 @@ nullrivet-response status --json
 | `bash_kill` | exec | Stop a background job and its process group. |
 | `delegate` | read | Start a read-only subagent in the background on a self-contained investigation; only its report enters the conversation. |
 | `report_finding` | read | Record a finding of an [unattended task](#unattended-tasks), offered only with `--unattended`. |
-| `propose_response` | read | Propose a containment, such as blocking an address, for a finding of an [unattended task](#unattended-tasks), offered only with `--response`; the task carries nothing out. |
+| `propose_response` | read | Propose a containment, blocking an address or freezing a systemd unit, for a finding of an [unattended task](#unattended-tasks), offered only with `--response`; the task carries nothing out. |
 
 Building, testing and git operations that change state go through `bash`. Background jobs run
 until they end, are stopped, or nullrivet exits, and the model is told when one ends or becomes

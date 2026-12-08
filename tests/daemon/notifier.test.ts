@@ -128,6 +128,51 @@ describe('sendNotification', () => {
     });
   });
 
+  test('keeps every line of a long freeze recommended within what ntfy shows', async () => {
+    const { url, received } = receiver();
+    const channel: DaemonChannel = {
+      id: 'phone',
+      type: 'ntfy',
+      url,
+      topic: 'sec',
+      perMinute: 10,
+    };
+    const long = (label: string): string => `${label}: ${'x'.repeat(200 - label.length - 2)}`;
+    const details = [
+      'Action: systemd.freeze_unit',
+      long('Target'),
+      'PID: 1842',
+      long('Executable'),
+      'UID: 1001',
+      long('Sensor'),
+      'Restart: always',
+      'Delegated: yes',
+      'Tasks: 3',
+      long('Eligible'),
+      'Requested duration: 600 s',
+      'Freezes every process of the unit. The service may become unavailable.',
+      'Recommendation only. No action was executed.',
+    ];
+    const record = '/home/secops/.local/state/nullrivet/records.jsonl';
+    await sendNotification(
+      channel,
+      notification({ type: 'response.recommended', title: 't'.repeat(200), details }),
+      record,
+      signal(),
+    );
+    const message: string = JSON.parse(received[0]?.body ?? '{}').message;
+    expect([...message].length).toBeLessThanOrEqual(1024);
+    const lines = message.split('\n');
+    // The long lines are cut, each keeping its start; the short ones, and the last, stay whole.
+    expect(lines).toContain('Recommendation only. No action was executed.');
+    expect(lines).toContain(
+      'Freezes every process of the unit. The service may become unavailable.',
+    );
+    expect(lines).toContain('Restart: always');
+    expect(lines.at(-1)).toBe(`record: ${record}`);
+    expect(lines.find((line) => line.startsWith('Executable: x'))).toEndWith('…');
+  });
+
   test('sends to Telegram as plain text, without a link preview', async () => {
     const { url, received } = receiver();
     const channel: DaemonChannel = {

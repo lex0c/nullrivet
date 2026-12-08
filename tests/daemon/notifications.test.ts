@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { DaemonRule } from '../../src/daemon/config.ts';
 import type { Batch } from '../../src/daemon/events.ts';
 import {
+  fittedLines,
   inertText,
   notificationsOf,
   notificationText,
@@ -417,6 +418,163 @@ describe('notificationsOf, of responses', () => {
     expect(derived[0]?.notification.titleFromModel).toBeUndefined();
   });
 
+  const freeze = (extra: Record<string, unknown> = {}): OutputRecord =>
+    response({
+      action: 'systemd.freeze_unit',
+      address: undefined,
+      unit: 'batch-worker.service',
+      seconds: 600,
+      evidence: {
+        issuer: 'falco-vm-prod-01',
+        sensor: 'falco:run-1',
+        rule: 'Outbound connection to a mining pool',
+        source: 'falco',
+        severity: 'critical',
+        observedAt: '2026-12-01T12:00:00.000Z',
+        process: {
+          bootId: 'd915e035-1f2a-4c3b-9d4e-5f6a7b8c9d0e',
+          pid: 1842,
+          starttime: '12938742',
+          startedAt: '1796734777123456789',
+          uid: 1001,
+          exe: '/tmp/http://evil.example/kworker',
+          exeIno: '8391827',
+          exeCtime: '1796734770000000001',
+          invocationId: 'd130ee06d6054a7ab209d417989ae883',
+          cgroupId: '98217',
+        },
+      },
+      eligibility: {
+        status: 'eligible',
+        reasons: [],
+        properties: {
+          loadState: 'loaded',
+          activeState: 'active',
+          subState: 'running',
+          freezerState: 'running',
+          restart: 'no',
+          delegate: 'no',
+          tasks: 3,
+          invocationId: 'd130ee06d6054a7ab209d417989ae883',
+          controlGroup: '/system.slice/batch-worker.service',
+        },
+      },
+      ...extra,
+    });
+
+  test('tells a freeze recommended with the process, the unit as systemd shows it, and what it stops', () => {
+    const derived = derive(freeze());
+    const notification = derived[0]?.notification;
+    expect(notification).toMatchObject({
+      type: 'response.recommended',
+      severity: 'high',
+      title:
+        'the rule ssh recommends systemd.freeze_unit of batch-worker.service for 600 seconds, observed by falco-vm-prod-01 at 2026-12-01T12:00:00.000Z',
+      details: [
+        'Action: systemd.freeze_unit',
+        'Target: batch-worker.service',
+        'PID: 1842',
+        // The path whoever started the process chose, made inert as the model's text is.
+        'Executable: /tmp/hxxp://evil[.]example/kworker',
+        'UID: 1001',
+        'Sensor: falco-vm-prod-01, rule Outbound connection to a mining pool, at 2026-12-01T12:00:00.000Z',
+        'Restart: no',
+        'Delegated: no',
+        'Tasks: 3',
+        'Eligible: yes',
+        'Requested duration: 600 s',
+        'Freezes every process of the unit. The service may become unavailable.',
+        'Recommendation only. No action was executed.',
+      ],
+    });
+    expect(JSON.stringify(notification)).not.toContain('rationale');
+    const { lines } = notificationText(notification as never, 'stdout');
+    expect(lines).toContain('Recommendation only. No action was executed.');
+    expect(lines.at(-1)).toBe('record: stdout');
+    // A block is told as before, with no details.
+    expect(derive(response())[0]?.notification.details).toBeUndefined();
+  });
+
+  test('tells a freeze of a unit that could not be read as of unknown eligibility', () => {
+    const unknown = derive(
+      freeze({ eligibility: { status: 'unknown', reasons: ['systemctl exited with 1: x'] } }),
+    )[0]?.notification.details;
+    expect(unknown).toContain('Restart: unknown');
+    expect(unknown).toContain('Delegated: unknown');
+    expect(unknown).toContain('Tasks: unknown');
+    expect(unknown).toContain('Eligible: unknown: systemctl exited with 1: x');
+    const restart = derive(
+      freeze({
+        eligibility: {
+          status: 'ineligible',
+          reasons: [
+            'Restart=on-failure: a frozen unit whose processes die stays frozen until the host reboots',
+          ],
+          properties: {
+            ...(freeze().eligibility as { properties: object }).properties,
+            restart: 'on-failure',
+          },
+        },
+      }),
+    )[0]?.notification.details;
+    expect(restart).toContain('Restart: on-failure');
+    expect(restart).toContain(
+      'Eligible: no: Restart=on-failure: a frozen unit whose processes die stays frozen until the host reboots',
+    );
+  });
+
+  test('tells a refused freeze without a unit only the model named, and repeats as one', () => {
+    const refused = derive(
+      freeze({
+        decision: 'refused',
+        refusal: 'not-attested',
+        unit: 'AKIAIOSFODNN7EXAMPLE-wJalrXUtnFEMIK7MDENG.service',
+        evidence: undefined,
+        eligibility: undefined,
+      }),
+    );
+    // The unit is the model's alone, which a channel kept from the model's text would get in the
+    // title: it stays in the record.
+    expect(refused[0]?.notification).toMatchObject({
+      type: 'response.refused',
+      title:
+        'the rule ssh refused a proposal of systemd.freeze_unit: no event the task was given attests the unit; the unit proposed is in the record',
+    });
+    expect(refused[0]?.notification.titleFromModel).toBeUndefined();
+    expect(refused[0]?.notification.details).toBeUndefined();
+    // A unit an attestation names is systemd's, written as it named it.
+    const repeated = derive(freeze({ decision: 'refused', refusal: 'repeated' }));
+    expect(repeated[0]?.notification.title).toBe(
+      'the rule ssh refused a proposal of systemd.freeze_unit of batch-worker.service: the session recommended a freeze of the same run of the unit already',
+    );
+    // One unit's repeats are one, apart from an address's.
+    expect(
+      derive(freeze({ decision: 'refused', refusal: 'stale', session: 'b' }))[0]?.fingerprint,
+    ).toBe(repeated[0]?.fingerprint as string);
+  });
+
+  test('repeats a freeze recommended of one run of a unit read alike, and no other', () => {
+    const fingerprint = (extra: Record<string, unknown> = {}): string =>
+      derive(freeze(extra))[0]?.fingerprint as string;
+    const first = fingerprint();
+    // Another session of the same run, the unit read alike: a repeat.
+    expect(fingerprint({ session: 'b', seconds: 300 })).toBe(first);
+    // The unit read otherwise, as one that could not be read before and now can: told again.
+    expect(
+      fingerprint({ eligibility: { status: 'unknown', reasons: ['systemctl gave no answer'] } }),
+    ).not.toBe(first);
+    // Another run of the unit: told again.
+    const evidence = freeze().evidence as { process: object };
+    expect(
+      fingerprint({
+        evidence: {
+          ...evidence,
+          process: { ...evidence.process, invocationId: 'e130ee06d6054a7ab209d417989ae883' },
+        },
+      }),
+    ).not.toBe(first);
+  });
+
   test('tells a refused response with why, and repeats of one action on one address as one', () => {
     const refused = derive(
       response({ decision: 'refused', refusal: 'not-attested', evidence: undefined }),
@@ -628,6 +786,24 @@ describe('inertText', () => {
     expect(inertText('leaked token.with.dots', secrets)).toBe(
       'leaked [removed: credential of the channel tg]',
     );
+  });
+});
+
+describe('fittedLines', () => {
+  test('joins lines that fit as they are', () => {
+    expect(fittedLines(['a', 'bc'], 4)).toBe('a\nbc');
+    expect(fittedLines([], 4)).toBe('');
+  });
+
+  test('cuts the longest lines to one length, keeping the short ones and every start', () => {
+    const fitted = fittedLines(['x'.repeat(30), 'short', 'y'.repeat(20), 'end'], 40);
+    expect([...fitted].length).toBeLessThanOrEqual(40);
+    // 5 and 3 whole, and the two long ones cut to 14 each, with three line breaks: 15 would take 41.
+    expect(fitted).toBe(`${'x'.repeat(13)}…\nshort\n${'y'.repeat(13)}…\nend`);
+  });
+
+  test('cuts the text itself when no length of the lines fits', () => {
+    expect(fittedLines(['aaaa', 'bbbb', 'cccc'], 4)).toBe('…\n……');
   });
 });
 

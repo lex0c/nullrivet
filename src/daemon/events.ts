@@ -25,10 +25,13 @@ export interface Envelope {
 export type EventOrigin = { producer: { uid: number; sources: ReadonlySet<string> } } | null;
 
 // The attestation as the session reads it: the claims a proposal may rest on, without the
-// encoded payload and signature, which the model has no use for.
+// encoded payload and signature, which the model has no use for, nor the boot, start time and run
+// that name a process and a unit to the daemon.
 const claimsForSession = (claims: AttestationClaims) => ({
   role: claims.role,
-  address: claims.address,
+  ...(claims.role === 'process'
+    ? { unit: claims.unit, pid: claims.pid, exe: claims.exe, uid: claims.uid }
+    : { address: claims.address }),
   asset: claims.asset,
   rule: claims.rule,
   observedAt: new Date(claims.observedAt).toISOString(),

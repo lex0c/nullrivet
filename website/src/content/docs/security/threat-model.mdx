@@ -99,10 +99,11 @@ can do is bounded by the checks below.
   what they return before the model sees it.
 - **A task proposes, it does not contain.** `propose_response` records a proposal and carries
   nothing out. The daemon recommends one only when an attestation of an event the task was given,
-  taken from a producer it identifies by its user, names the address, and it uses each observation
-  once: an address that the events' text names, chosen by an attacker, is refused. The response
-  broker blocks only on a producer's signature it verified, within its policy, once an
-  administrator, or its automatic policy, approved.
+  taken from a producer it identifies by its user, names the address or the unit, and it uses each
+  observation once: an address or a unit that the events' text names, chosen by an attacker, is
+  refused. The response broker blocks only on a producer's signature it verified, within its
+  policy, once an administrator, or its automatic policy, approved. A freeze of a unit is never
+  carried out: the daemon recommends it, with whether it could be undone, and you decide.
 
 ## With a sandbox
 
@@ -128,7 +129,7 @@ the host. No part that the model or the daemon controls decides one:
 
 | Part | Holds | Trusted for |
 |---|---|---|
-| The model | `propose_response`, in the task's sandbox | Nothing: it proposes, and only an address an attestation of its events holds |
+| The model | `propose_response`, in the task's sandbox | Nothing: it proposes, and only an address or a unit an attestation of its events holds |
 | The daemon | The broker's client socket, through its group | Nothing, by the broker: a request it forged or changed holds no producer's signature |
 | A producer's shim | Its signing key | What its sensor observed |
 | The broker | A user of its own, `CAP_NET_ADMIN` alone, a table of its own | Checking each request against the policy, and blocking within it |
@@ -166,9 +167,11 @@ the host. No part that the model or the daemon controls decides one:
   guarantees.
 - **What the model decides within what is allowed.** A sandbox limits what the tools reach, not
   which of the allowed actions the model takes.
-- **A misleading alert.** An attestation shows which address opened the connection; the sensor's
-  rule that matched is what says it attacked. In the automatic mode a block rests on that one
-  observation, and a block of a shared address, as a NAT's, blocks everyone behind it.
+- **A misleading alert.** An attestation shows which address opened the connection, or which
+  process in which unit raised the alert; the sensor's rule that matched is what says it attacked.
+  In the automatic mode a block rests on that one observation, and a block of a shared address, as
+  a NAT's, blocks everyone behind it. A freeze stops every process of the unit, not only the one
+  observed.
 - **Offensive capability and hiding activity.** nullrivet ships no exploits, evasion or persistence,
   and does not hide what it does: providers keep prompts, targets log connections, and the operating
   system may swap memory to disk.

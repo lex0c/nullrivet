@@ -341,6 +341,11 @@ describe('parsePolicy', () => {
       'actions.firewall.block_ip.protected[0]: must be an address, or a range as address/prefix whose address is its first',
     ],
     [
+      'a freeze, which the broker does not carry out',
+      (p: Policy) => ({ ...p, actions: { ...p.actions, 'systemd.freeze_unit': {} } }),
+      'actions: "systemd.freeze_unit" is recommended to a person only: the broker does not carry it out',
+    ],
+    [
       'an action the broker does not know',
       (p: Policy) => ({ ...p, actions: { ...p.actions, 'host.isolate': {} } }),
       'actions: unknown action "host.isolate"',

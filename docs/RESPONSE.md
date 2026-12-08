@@ -135,7 +135,7 @@ sandbox would show it.
 | `issuers.*.sources` | 1 to 64 sources its attestations may be of. |
 | `issuers.*.keys` | 1 to 16 Ed25519 public keys, by key id, each the base64 of its DER SubjectPublicKeyInfo, as `openssl pkey -pubout -outform DER \| base64 -w0` writes it. A key id names one key of one issuer. |
 | `issuers.*.detections` | 1 to 1,024 of the sensor's rules, as the claims' `rule` names them, that a response may rest on: those the operator reviewed as evidence enough. |
-| `actions` | By action, `firewall.block_ip`: its limits. |
+| `actions` | By action, `firewall.block_ip`: its limits. A policy that names `systemd.freeze_unit` is refused: the broker does not carry out a freeze, which the daemon recommends to a person alone. |
 | `mode` | `approval`: each response waits for an administrator. `automatic`: the broker approves on its own the responses its `automatic` policy allows, of a client that asks it to: see [Automatic mode](#automatic-mode). |
 | `automatic` | The automatic policy: required in the `automatic` mode, and taken in the `approval` mode only with `"shadow": true`. |
 | `scope` | `host`: the firewall of the host the broker runs on. |
@@ -176,7 +176,7 @@ requests:
 | Field | Rule |
 |---|---|
 | `id` | A random UUID, the daemon's record's. |
-| `action`, `address`, `seconds` | As proposed: the address as [`propose_response`](TOOLS.md#propose_response) takes one, `seconds` 60 to 86,400. |
+| `action`, `address`, `seconds` | As proposed: `firewall.block_ip`, the one action the broker carries out, any other refused as `malformed`; the address as [`propose_response`](TOOLS.md#propose_response) takes one; `seconds` 60 to 86,400. |
 | `rule`, `session`, `finding` | Where the proposal comes from, for the administrator to find it in the daemon's records. |
 | `rationale` | The model's reason: one line of at most 200 characters, shown to the administrator as the model's. |
 | `evidence` | The attestation, as the producer wrote it: see [Attestations](DAEMON.md#attestations). |
@@ -652,7 +652,8 @@ The unit starts after `time-sync.target`, which waits for the clock to be synchr
 ## Limitations
 
 - **One action, on this host.** `firewall.block_ip` alone, of one address at a time, in the host's
-  own nftables: no other host, cloud firewall or container network.
+  own nftables: no other host, cloud firewall or container network. A freeze of a unit, which the
+  daemon recommends, is never carried out by the broker.
 - **At most 4,096 blocks** a family, the size of each set; `maxActive` bounds them first.
 - **The automatic mode rests on one observation.** A request carries one attestation, and the
   automatic policy decides on it: a detection specific enough, a severity high enough and a

@@ -17,6 +17,10 @@ An approved block goes into the host's nftables, and the kernel removes it at it
 case you reviewed, a second, stricter policy of the broker's may approve a block on its own: see
 [Let it block on its own](#let-it-block-on-its-own).
 
+The broker carries out blocks only. A freeze of a systemd unit is a
+[recommendation of the daemon](/automation/daemon/#freeze-recommendations) to you: the broker
+refuses a policy that names `systemd.freeze_unit`, and a request of it.
+
 The broker is a program of its own, run by systemd as a user of its own, without the agent's code,
 with the one privilege it needs to change the firewall, `CAP_NET_ADMIN`. It trusts the daemon for
 nothing: whatever reaches it from the daemon's user, even a daemon an attacker took over, a request

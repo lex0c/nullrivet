@@ -1,9 +1,9 @@
 import { NOT_ONE_LINE } from '../tools/report-finding.ts';
 import {
-  isResponseAction,
+  type BrokerAction,
+  isBrokerAction,
   MAX_RESPONSE_SECONDS,
   MIN_RESPONSE_SECONDS,
-  type ResponseAction,
 } from './actions.ts';
 import { parseAddress } from './address.ts';
 import { type Result, readSignedAttestation, type SignedAttestation, TOKEN } from './evidence.ts';
@@ -25,7 +25,7 @@ export const MAX_RATIONALE_CHARS = 200;
 // producer wrote it, of the observation the proposal rests on.
 export interface BrokerRequest {
   id: string;
-  action: ResponseAction;
+  action: BrokerAction;
   // As parseAddress writes it.
   address: string;
   seconds: number;
@@ -71,7 +71,7 @@ export const readRequestFields = (
 ): Result<Omit<BrokerRequest, 'evidence'>> => {
   const { id, action, address, seconds, rule, session, finding, rationale } = value;
   if (typeof id !== 'string' || !REQUEST_ID.test(id)) return refused('id must be a random UUID');
-  if (!isResponseAction(action)) return refused('action is not one the broker knows');
+  if (!isBrokerAction(action)) return refused('action is not one the broker carries out');
   const parsed = parseAddress(address);
   if (!parsed.ok) return refused(`address ${parsed.error}`);
   if (

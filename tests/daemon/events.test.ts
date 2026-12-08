@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { reducePiped, STDIN_MAX_BYTES } from '../../src/cli/stdin.ts';
+import type { Attestation } from '../../src/daemon/attestation.ts';
 import type { DaemonRule } from '../../src/daemon/config.ts';
 import { batchInput, type Envelope, parseEnvelope, RuleBatcher } from '../../src/daemon/events.ts';
 
@@ -106,6 +107,47 @@ describe('parseEnvelope, attested', () => {
         observedAt: '2026-12-07T13:00:00.000Z',
       },
       data: { alert: 'x' },
+    });
+  });
+
+  test('gives the session the unit and process of a process attestation, not what names them to the daemon', () => {
+    const process = Buffer.from(
+      JSON.stringify({
+        issuer: 'falco-vm-prod-01',
+        sensor: 'falco:run-1',
+        asset: 'vm-prod-01',
+        source: 'suricata',
+        severity: 'high',
+        role: 'process',
+        rule: 'Outbound connection to a mining pool',
+        observedAt: '2026-12-07T13:00:00.123456789Z',
+        bootId: 'd915e035-1f2a-4c3b-9d4e-5f6a7b8c9d0e',
+        pid: 1842,
+        starttime: '12938742',
+        startedAt: '1796734777123456789',
+        uid: 1001,
+        exe: '/tmp/.x/kworker',
+        exeIno: '8391827',
+        exeCtime: '1796734770000000001',
+        unit: 'batch-worker.service',
+        invocationId: 'd130ee06d6054a7ab209d417989ae883',
+        cgroupId: '98217',
+      }),
+    ).toString('base64url');
+    const parsed = parseEnvelope(
+      attested({ attestation: { v: 1, payload: process, keyId: 'k1', signature } }),
+      producer,
+    );
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(JSON.parse(parsed.value.line).attestation).toEqual({
+      role: 'process',
+      unit: 'batch-worker.service',
+      pid: 1842,
+      exe: '/tmp/.x/kworker',
+      uid: 1001,
+      asset: 'vm-prod-01',
+      rule: 'Outbound connection to a mining pool',
+      observedAt: '2026-12-07T13:00:00.123Z',
     });
   });
 
@@ -312,8 +354,10 @@ describe('batchInput', () => {
     if (!parsed.ok) throw new Error(parsed.error);
     return parsed.value;
   };
-  const flows = (attested: { claims: { flow: string } }[]): string[] =>
-    attested.map((attestation) => attestation.claims.flow);
+  const flows = (attested: readonly Attestation[]): string[] =>
+    attested.map((attestation) =>
+      attestation.claims.role === 'inbound-source' ? attestation.claims.flow : '',
+    );
 
   test('names the attestations of every attested event of a batch given whole', () => {
     const input = batchInput({
@@ -400,7 +444,7 @@ describe('batchInput', () => {
     expect(flows(input.attested)).toEqual(
       head
         .filter((one) => read.includes(one.line))
-        .map((one) => one.attestation?.claims.flow ?? ''),
+        .map((one) => (one.attestation === undefined ? '' : (flows([one.attestation])[0] ?? ''))),
     );
   });
 });

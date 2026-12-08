@@ -93,6 +93,22 @@ describe.if(process.platform === 'linux')('the automatic mode, adversarially', (
     expect(typesOf(b.journalPath)).toEqual(['opened']);
   });
 
+  test('refuses a freeze, which it does not carry out, before it reads its evidence', async () => {
+    const { b, firewall } = withFirewall();
+    for (const target of [
+      { address: '203.0.113.77' },
+      { address: undefined, unit: 'batch-worker.service' },
+    ]) {
+      const asked = request({ mode: 'automatic', action: 'systemd.freeze_unit', ...target });
+      expect(await b.engine.request(CLIENT, asked)).toMatchObject({
+        state: 'refused',
+        refusal: 'malformed',
+      });
+    }
+    expect(firewall.blocks).toEqual([]);
+    expect(typesOf(b.journalPath)).toEqual(['opened']);
+  });
+
   test('leaves valid evidence of a detection outside its list to an administrator', async () => {
     const { b, firewall } = withFirewall();
     // The issuer lists the detection, and signed it: the automatic policy does not take it.
@@ -135,6 +151,26 @@ describe.if(process.platform === 'linux')('the automatic mode, adversarially', (
       'evidence',
     ],
     ['of another address', { address: '203.0.113.99' }, 'address'],
+    [
+      'of a process, whose unit no block may rest on',
+      {
+        role: 'process',
+        address: undefined,
+        flow: undefined,
+        bootId: 'd915e035-1f2a-4c3b-9d4e-5f6a7b8c9d0e',
+        pid: 1842,
+        starttime: '12938742',
+        startedAt: '1796734777123456789',
+        uid: 1001,
+        exe: '/tmp/.x/kworker',
+        exeIno: '8391827',
+        exeCtime: '1796734770000000001',
+        unit: 'batch-worker.service',
+        invocationId: 'd130ee06d6054a7ab209d417989ae883',
+        cgroupId: '98217',
+      },
+      'role',
+    ],
     ['below the severity of the action', { severity: 'medium' }, 'severity'],
     ['of a source the issuer does not speak for', { source: 'wazuh' }, 'source'],
   ])('refuses a signed alert %s, as it would any request', async (_name, claims, refusal) => {

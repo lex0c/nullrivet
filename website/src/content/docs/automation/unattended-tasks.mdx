@@ -105,8 +105,9 @@ nullrivet --json --unattended monitor "Classify the alerts in the input" < alert
 ## Response proposals
 
 With `--response`, a `monitor` or `defensive` task may also propose a containment of an attack that
-one of its findings confirmed, such as blocking the address it comes from. You name the actions it
-may propose, each with the longest duration a proposal may ask, in seconds:
+one of its findings confirmed: blocking the address it comes from, `firewall.block_ip`, or
+freezing every process of the systemd unit a process it caught runs in, `systemd.freeze_unit`. You
+name the actions it may propose, each with the longest duration a proposal may ask, in seconds:
 
 ```bash
 nullrivet --json --unattended monitor --response firewall.block_ip=1800 \
@@ -115,21 +116,24 @@ nullrivet --json --unattended monitor --response firewall.block_ip=1800 \
 ```
 
 The model records the finding first, then calls `propose_response` with the action, the number of
-that finding, one IPv4 or IPv6 address of a remote host, a duration from 60 seconds to the one you
-gave, and a one-line reason, and nothing else: a call with another field is refused. An
-unspecified, loopback, multicast or broadcast address is refused, and so is an IPv4 address written
-as IPv6. A task makes at most 5 proposals.
+that finding, the target, a duration from 60 seconds to the one you gave, and a one-line reason,
+and nothing else: a call with another field is refused. The target of a block is `address`, one
+IPv4 or IPv6 address of a remote host: an unspecified, loopback, multicast or broadcast address is
+refused, and so is an IPv4 address written as IPv6. The target of a freeze is `unit`, the name of
+a service or a scope as systemd writes it, such as `batch-worker.service`. A task makes at most 5
+proposals.
 
 The task carries nothing out, and is not told what becomes of a proposal: the answer is the same
 whatever your program decides, so that a model its input misled cannot probe your policy. The
 proposal is in `meta.proposal` of the call's `tool:end` event, for the program that started the task
 to check and decide. Without `--json`, it is shown on stderr with its reason.
 
-<Aside type="caution" title="The address is the model's choice">
-  `propose_response` checks the form of the address, not where it came from. The model is told to
-  propose only an address that an event's attestation gives, but material written by an attacker
-  can name any address, such as your gateway or a client. Check a proposal against what your sensor
-  observed before acting on it, as the [daemon](/automation/daemon/#response-proposals) does.
+<Aside type="caution" title="The target is the model's choice">
+  `propose_response` checks the form of the address or the unit, not where it came from. The model
+  is told to propose only one that an event's attestation gives, but material written by an
+  attacker can name any, such as your gateway or `sshd.service`. Check a proposal against what your
+  sensor observed before acting on it, as the [daemon](/automation/daemon/#response-proposals)
+  does.
 </Aside>
 
 ## Exit codes

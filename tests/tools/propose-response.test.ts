@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import type { ResponseActionLimits } from '../../src/response/actions.ts';
 import { InvalidArgumentError } from '../../src/tools/args.ts';
 import {
   createProposeResponseTool,
@@ -33,9 +34,9 @@ const tools = (records: TaskRecords = { findings: 0 }) => ({
 describe('parseProposal', () => {
   test('reads a proposal, with its address as a response compares it', () => {
     expect(parseProposal(valid, actions)).toEqual(valid);
-    expect(parseProposal({ ...valid, address: ' 2001:DB8::1 ' }, actions).address).toBe(
-      '2001:db8:0:0:0:0:0:1',
-    );
+    expect(parseProposal({ ...valid, address: ' 2001:DB8::1 ' }, actions)).toMatchObject({
+      address: '2001:db8:0:0:0:0:0:1',
+    });
   });
 
   test('refuses a field out of what the operator offered, naming it', () => {
@@ -114,5 +115,105 @@ describe('propose_response', () => {
     expect(propose.inputSchema).toMatchObject({ additionalProperties: false });
     expect(propose.inputSchema.required).toEqual(Object.keys(properties));
     expect(propose).toMatchObject({ effect: 'read', runsOnHost: true });
+  });
+});
+
+describe('propose_response of a freeze', () => {
+  const both = {
+    'firewall.block_ip': { maxSeconds: 1800 },
+    'systemd.freeze_unit': { maxSeconds: 3600 },
+  };
+  const freeze = {
+    action: 'systemd.freeze_unit' as const,
+    finding: 1,
+    unit: 'batch-worker.service',
+    seconds: 3600,
+    reason: 'A miner runs in this unit.',
+  };
+
+  test('reads a freeze by its unit, and a block by its address, each with its own limit', () => {
+    expect(parseProposal(freeze, both)).toEqual(freeze);
+    expect(parseProposal({ ...freeze, unit: ' getty@tty1.service ' }, both)).toMatchObject({
+      unit: 'getty@tty1.service',
+    });
+    expect(parseProposal(valid, both)).toEqual(valid);
+    expect(() => parseProposal({ ...valid, seconds: 3600 }, both)).toThrow(
+      "'seconds' must be an integer from 60 to 1800",
+    );
+  });
+
+  test("refuses the other action's target, a unit not named as systemd names one, and an action not offered", () => {
+    const cases: [Record<string, unknown>, ResponseActionLimits, string][] = [
+      [
+        { ...freeze, address: '203.0.113.77' },
+        both,
+        "'address' is not a field of a proposal of systemd.freeze_unit, which has action, finding, unit, seconds, reason",
+      ],
+      [
+        { ...valid, unit: 'batch-worker.service' },
+        both,
+        "'unit' is not a field of a proposal of firewall.block_ip, which has action, finding, address, seconds, reason",
+      ],
+      [{ ...freeze, unit: undefined }, both, "'unit' "],
+      [
+        { ...freeze, unit: 'batch-worker' },
+        both,
+        "'unit' must be the name of a systemd service or scope",
+      ],
+      [
+        { ...freeze, unit: 'user.slice' },
+        both,
+        "'unit' must be the name of a systemd service or scope",
+      ],
+      [
+        { ...freeze, unit: '203.0.113.77' },
+        both,
+        "'unit' must be the name of a systemd service or scope",
+      ],
+      [
+        { ...freeze, unit: `${'a'.repeat(248)}.service` },
+        both,
+        "'unit' must be the name of a systemd service or scope",
+      ],
+      [
+        { ...freeze, unit: 'a;b.service' },
+        both,
+        "'unit' must be the name of a systemd service or scope",
+      ],
+      [freeze, actions, "'action' must be one of firewall.block_ip, got 'systemd.freeze_unit'"],
+    ];
+    for (const [input, offered, why] of cases) {
+      expect(() => parseProposal(input, offered)).toThrow(InvalidArgumentError);
+      expect(() => parseProposal(input, offered)).toThrow(why);
+    }
+  });
+
+  test('states the unit in its schema when a freeze is offered, required when it alone is', () => {
+    const records = { findings: 0 };
+    const alone = createProposeResponseTool(
+      { 'systemd.freeze_unit': { maxSeconds: 600 } },
+      records,
+    );
+    const properties = alone.inputSchema.properties as Record<string, Record<string, unknown>>;
+    expect(Object.keys(properties)).toEqual(['action', 'finding', 'unit', 'seconds', 'reason']);
+    expect(alone.inputSchema.required).toEqual(Object.keys(properties));
+    expect(alone.description).toContain('A freeze stops every process of the unit');
+    expect(alone.description).not.toContain('The address must be');
+    expect(alone.description).toContain('such as freezing the unit of a process it caught.');
+    expect(alone.description).not.toContain('blocking');
+    const offered = createProposeResponseTool(both, records);
+    const schema = offered.inputSchema.properties as Record<string, Record<string, unknown>>;
+    expect(Object.keys(schema)).toEqual([
+      'action',
+      'finding',
+      'address',
+      'unit',
+      'seconds',
+      'reason',
+    ]);
+    expect(schema.action?.enum).toEqual(['firewall.block_ip', 'systemd.freeze_unit']);
+    expect(offered.inputSchema.required).toEqual(['action', 'finding', 'seconds', 'reason']);
+    // A block alone is offered as before.
+    expect(tools().propose.description).not.toContain('freeze');
   });
 });

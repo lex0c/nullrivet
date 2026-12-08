@@ -3,7 +3,7 @@ import { errorMessage } from '../errors.ts';
 import type { Secret } from '../sandbox/redaction.ts';
 import type { FindingSeverity } from '../tools/report-finding.ts';
 import type { DaemonChannel } from './config.ts';
-import { type Notification, notificationText, plainText, truncated } from './notifications.ts';
+import { fittedLines, type Notification, notificationText, plainText } from './notifications.ts';
 
 // One attempt to send a notification to a channel. Every channel is an HTTP POST; they differ in
 // URL, headers and body.
@@ -90,7 +90,7 @@ const requestOf = (
       body: JSON.stringify({
         topic: channel.topic,
         title: headline,
-        message: truncated(lines.join('\n'), NTFY_MAX_CHARS),
+        message: fittedLines(lines, NTFY_MAX_CHARS),
         priority: NTFY_PRIORITY[notification.routeSeverity],
       }),
     };
@@ -101,7 +101,7 @@ const requestOf = (
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       chat_id: channel.chat,
-      text: truncated([headline, ...lines].join('\n'), TELEGRAM_MAX_CHARS),
+      text: fittedLines([headline, ...lines], TELEGRAM_MAX_CHARS),
       link_preview_options: { is_disabled: true },
     }),
   };

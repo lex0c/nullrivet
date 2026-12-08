@@ -1139,6 +1139,35 @@ describe.if(producerUser !== undefined)('loadConfig response', () => {
     },
   );
 
+  test('reads a freeze of the recommend mode, and refuses it in a mode the broker decides', async () => {
+    const limits = { maxSeconds: 3600, minSourceSeverity: 'critical', maxEventAgeSeconds: 120 };
+    const freeze = { mode: 'recommend', actions: { 'systemd.freeze_unit': limits } };
+    const broker = response({ broker: { socket: '/run/nullrivet-response/client/broker.sock' } });
+    const read = setUp(valid([rule({ source: 'suricata', response: freeze })], response()));
+    attestDirectory(read.dir);
+    const loaded = await loadConfig(read.path);
+    expect(loaded.ok ? loaded.value.rules[0]?.response : loaded.error).toEqual(freeze as never);
+    // A block and a freeze both recommended.
+    const both = { mode: 'recommend', actions: { ...ruleResponse().actions, ...freeze.actions } };
+    const mixed = setUp(valid([rule({ source: 'suricata', response: both })], response()));
+    attestDirectory(mixed.dir);
+    expect((await loadConfig(mixed.path)).ok).toBe(true);
+    // Never one action recommended in place of the mode written: the whole rule is refused.
+    for (const mode of ['approval', 'automatic']) {
+      for (const response of [
+        { ...freeze, mode },
+        { ...both, mode },
+      ]) {
+        const { dir, path } = setUp(valid([rule({ source: 'suricata', response })], broker));
+        attestDirectory(dir);
+        const refused = await loadConfig(path);
+        expect(refused.ok ? 'accepted' : refused.error).toContain(
+          `rules[0].response.mode: is "${mode}", but systemd.freeze_unit is given in the recommend mode only: the response broker does not carry it out`,
+        );
+      }
+    }
+  });
+
   test("refuses a rule's responses its tasks could not rest on an attested event, or out of their limits", async () => {
     const at = 'rules[0].response';
     const suricata = (extra: Record<string, unknown>) => rule({ source: 'suricata', ...extra });

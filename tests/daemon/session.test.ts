@@ -596,6 +596,96 @@ describe('the proposals of a task', () => {
     expect(written[1]?.evidence).toBeUndefined();
   });
 
+  test('passes a freeze to the response stage, which records it once the unit was read', async () => {
+    const freezing = rule({
+      response: {
+        mode: 'recommend',
+        actions: {
+          'systemd.freeze_unit': {
+            maxSeconds: 3600,
+            minSourceSeverity: 'high',
+            maxEventAgeSeconds: 300,
+          },
+        },
+      },
+    });
+    const payload = Buffer.from(
+      JSON.stringify({
+        issuer: 'falco-vm-prod-01',
+        sensor: 'falco:run-1',
+        asset: 'vm-prod-01',
+        source: 'wazuh',
+        severity: 'critical',
+        role: 'process',
+        rule: 'Outbound connection to a mining pool',
+        observedAt: '2026-12-07T13:00:00.123456789Z',
+        bootId: 'd915e035-1f2a-4c3b-9d4e-5f6a7b8c9d0e',
+        pid: 1842,
+        starttime: '12938742',
+        startedAt: '1796734777123456789',
+        uid: 1001,
+        exe: '/tmp/.x/kworker',
+        exeIno: '8391827',
+        exeCtime: '1796734770000000001',
+        unit: 'batch-worker.service',
+        invocationId: 'd130ee06d6054a7ab209d417989ae883',
+        cgroupId: '98217',
+      }),
+    ).toString('base64url');
+    const parsed = parseEnvelope(
+      JSON.stringify({
+        source: 'wazuh',
+        severity: 'critical',
+        attestation: { v: 1, payload },
+        data: { unit: 'sshd.service' },
+      }),
+      { producer: { uid: 990, sources: new Set(['wazuh']) } },
+    );
+    if (!parsed.ok) throw new Error(parsed.error);
+    const written: ResponseRecord[] = [];
+    const read: string[] = [];
+    const responses = new ResponseStage(
+      {
+        asset: 'vm-prod-01',
+        write: (record) => written.push(record),
+        now: () => Date.parse('2026-12-07T13:01:00Z'),
+        readUnit: async (unit) => {
+          read.push(unit);
+          return { ok: false, error: 'systemctl exited with 1: x' };
+        },
+      },
+      300_000,
+    );
+    const { session, given } = run(
+      'freeze-proposals',
+      freezing,
+      undefined,
+      { respond: (proposal, context) => responses.propose(proposal, context) },
+      [parsed.value],
+    );
+    const record = await session.record;
+    await responses.sent();
+    expect(record.failure).toBeUndefined();
+    expect(
+      given().args.slice(
+        given().args.indexOf('--response'),
+        given().args.indexOf('--response') + 2,
+      ),
+    ).toEqual(['--response', 'systemd.freeze_unit=3600']);
+    // The refusal is recorded at once, the recommendation once its unit was read.
+    expect(written).toMatchObject([
+      { unit: 'sshd.service', decision: 'refused', refusal: 'not-attested' },
+      {
+        session: record.id,
+        unit: 'batch-worker.service',
+        decision: 'recommended',
+        evidence: { process: { pid: 1842, starttime: '12938742' } },
+        eligibility: { status: 'unknown', reasons: ['systemctl exited with 1: x'] },
+      },
+    ]);
+    expect(read).toEqual(['batch-worker.service']);
+  });
+
   test('ends a task whose proposal the tool would not have recorded', async () => {
     const timing = { marginMs: 60_000, interruptMs: 2_000, terminateMs: 1_000 };
     const cases: [string, DaemonRule][] = [
@@ -605,6 +695,8 @@ describe('the proposals of a task', () => {
       ['bad-proposal', responding],
       ['widened-proposal', responding],
       ['many-proposals', responding],
+      // A freeze the rule does not offer, as a task its input led past its tool.
+      ['unoffered-freeze', responding],
     ];
     for (const [scenario, batchRule] of cases) {
       const proposed: unknown[] = [];

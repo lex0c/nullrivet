@@ -27,6 +27,7 @@ import { BrokerClient } from './response-client.ts';
 import { DEFAULT_TIMING, evidenceVerifier, StalledChecks, startSession } from './session.ts';
 import { EventSocket } from './socket.ts';
 import { type OutputRecord, Supervisor } from './supervisor.ts';
+import { systemctlReader } from './unit-state.ts';
 import { DAEMON_USAGE } from './usage.ts';
 
 // `nullrivet --daemon <config.json> [--check | --test-notifications]`: runs a session for the
@@ -293,6 +294,7 @@ const run = async (args: readonly string[]): Promise<number> => {
             asset: config.response.asset,
             write: (written) => record(written),
             ...(broker === null ? {} : { broker }),
+            readUnit: systemctlReader(),
             ...(follow === null
               ? {}
               : {

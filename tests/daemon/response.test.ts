@@ -10,7 +10,8 @@ import {
   type ResponseStageDeps,
 } from '../../src/daemon/response.ts';
 import type { BrokerOutcome } from '../../src/daemon/response-client.ts';
-import type { AttestationClaims } from '../../src/response/evidence.ts';
+import type { UnitProperties, UnitReader } from '../../src/daemon/unit-state.ts';
+import type { InboundSourceClaims, ProcessClaims } from '../../src/response/evidence.ts';
 import type { Proposal } from '../../src/tools/propose-response.ts';
 
 const T0 = Date.parse('2026-12-07T13:00:00Z');
@@ -35,7 +36,7 @@ const rule = (id = 'suricata-alerts'): DaemonRule => ({
   },
 });
 
-const attestation = (claims: Partial<AttestationClaims> = {}, keyId?: string): Attestation => ({
+const attestation = (claims: Partial<InboundSourceClaims> = {}, keyId?: string): Attestation => ({
   payload: 'e30',
   ...(keyId === undefined ? {} : { keyId }),
   claims: {
@@ -70,10 +71,11 @@ const setUp = (options: { maxConsumed?: number } = {}) => {
   );
   // A rule of the recommend mode, whose decisions are recorded at once.
   const decide = (attested: Attestation[], given: Partial<Proposal> = {}, of = rule()) =>
-    stage.propose(
-      { ...proposal, ...given },
-      { session: 's1', rule: of, attested },
-    ) as ResponseRecord;
+    stage.propose({ ...proposal, ...given } as Proposal, {
+      session: 's1',
+      rule: of,
+      attested,
+    }) as ResponseRecord;
   return {
     stage,
     written,
@@ -129,10 +131,10 @@ describe('ResponseStage', () => {
 
   test('refuses an observation of another host, role, lesser severity, or out of its time', () => {
     const { decide, stage } = setUp();
-    const cases: [Partial<AttestationClaims>, string][] = [
+    const cases: [Partial<InboundSourceClaims>, string][] = [
       [{ asset: 'vm-prod-02' }, 'asset'],
       // An attestation of another role, which a later version may give.
-      [{ role: 'outbound-destination' as AttestationClaims['role'] }, 'role'],
+      [{ role: 'outbound-destination' as InboundSourceClaims['role'] }, 'role'],
       // The event's own severity: a batch whose floor is critical does not lift it.
       [{ severity: 'medium' }, 'severity'],
       [{ observedAt: T0 + 60_000 - 300_001 }, 'stale'],
@@ -757,5 +759,305 @@ describe('ResponseStage in the approval mode', () => {
     });
     expect(sent).toEqual([]);
     expect(written).toHaveLength(1);
+  });
+});
+
+describe('ResponseStage of a freeze', () => {
+  const freezeRule = (id = 'falco-alerts'): DaemonRule => ({
+    ...rule(id),
+    source: 'falco',
+    response: {
+      mode: 'recommend',
+      actions: {
+        'systemd.freeze_unit': {
+          maxSeconds: 3600,
+          minSourceSeverity: 'high',
+          maxEventAgeSeconds: 300,
+        },
+      },
+    },
+  });
+
+  const process = (claims: Partial<ProcessClaims> = {}): Attestation => ({
+    payload: 'e30',
+    keyId: 'falco-2026-12',
+    claims: {
+      issuer: 'falco-vm-prod-01',
+      sensor: 'falco:run-1',
+      asset: 'vm-prod-01',
+      source: 'falco',
+      severity: 'critical',
+      role: 'process',
+      rule: 'Outbound connection to a mining pool',
+      observedAt: T0,
+      bootId: 'd915e035-1f2a-4c3b-9d4e-5f6a7b8c9d0e',
+      pid: 1842,
+      starttime: '12938742',
+      startedAt: '1796734777123456789',
+      uid: 1001,
+      exe: '/tmp/.x/kworker',
+      exeIno: '8391827',
+      exeCtime: '1796734770000000001',
+      unit: 'batch-worker.service',
+      invocationId: 'd130ee06d6054a7ab209d417989ae883',
+      cgroupId: '98217',
+      ...claims,
+    },
+  });
+
+  const freeze: Proposal = {
+    action: 'systemd.freeze_unit',
+    finding: 1,
+    unit: 'batch-worker.service',
+    seconds: 600,
+    reason: 'A miner runs in this unit.',
+  };
+
+  const RUNNING: UnitProperties = {
+    loadState: 'loaded',
+    activeState: 'active',
+    subState: 'running',
+    freezerState: 'running',
+    restart: 'no',
+    delegate: 'no',
+    tasks: 3,
+    invocationId: 'd130ee06d6054a7ab209d417989ae883',
+    controlGroup: '/system.slice/batch-worker.service',
+  };
+
+  const setUpFreeze = (readUnit?: UnitReader) => {
+    const written: ResponseRecord[] = [];
+    const read: string[] = [];
+    const stage = new ResponseStage(
+      {
+        asset: 'vm-prod-01',
+        write: (record) => written.push(record),
+        now: () => T0 + 60_000,
+        readUnit:
+          readUnit ??
+          (async (unit) => {
+            read.push(unit);
+            return { ok: true, value: RUNNING };
+          }),
+      },
+      300_000,
+    );
+    const decide = async (
+      attested: Attestation[],
+      given: Record<string, unknown> = {},
+      session = 's1',
+      of = freezeRule(),
+    ): Promise<ResponseRecord> => {
+      const before = written.length;
+      const now = stage.propose({ ...freeze, ...given } as Proposal, {
+        session,
+        rule: of,
+        attested,
+      });
+      await stage.sent();
+      const recorded = written[before];
+      if (written.length !== before + 1 || recorded === undefined) {
+        throw new Error(`the stage wrote ${written.length - before} records`);
+      }
+      // A refusal is returned at once; a recommendation once its unit was read.
+      expect(now).toBe(recorded.decision === 'refused' ? recorded : null);
+      return recorded;
+    };
+    return { stage, written, read, decide };
+  };
+
+  test('recommends a freeze of the unit a process attestation gives, with the unit as systemd shows it', async () => {
+    const { decide, read, stage } = setUpFreeze();
+    expect(await decide([process()])).toEqual({
+      v: 1,
+      type: 'response',
+      id: expect.any(String),
+      session: 's1',
+      rule: 'falco-alerts',
+      action: 'systemd.freeze_unit',
+      unit: 'batch-worker.service',
+      seconds: 600,
+      finding: 1,
+      decision: 'recommended',
+      evidence: {
+        issuer: 'falco-vm-prod-01',
+        sensor: 'falco:run-1',
+        rule: 'Outbound connection to a mining pool',
+        source: 'falco',
+        severity: 'critical',
+        observedAt: '2026-12-07T13:00:00.000Z',
+        process: {
+          bootId: 'd915e035-1f2a-4c3b-9d4e-5f6a7b8c9d0e',
+          pid: 1842,
+          starttime: '12938742',
+          startedAt: '1796734777123456789',
+          uid: 1001,
+          exe: '/tmp/.x/kworker',
+          exeIno: '8391827',
+          exeCtime: '1796734770000000001',
+          invocationId: 'd130ee06d6054a7ab209d417989ae883',
+          cgroupId: '98217',
+        },
+        keyId: 'falco-2026-12',
+      },
+      eligibility: { status: 'eligible', reasons: [], properties: RUNNING },
+      rationale: 'A miner runs in this unit.',
+      at: '2026-12-07T13:01:00.000Z',
+    });
+    // The unit the attestation names, read once the proposal was accepted.
+    expect(read).toEqual(['batch-worker.service']);
+    expect(stage.stats()).toMatchObject({ recommended: 1, consumed: 1 });
+  });
+
+  test('refuses a unit no attestation gives, as one the model made up, without reading it', async () => {
+    const { decide, read } = setUpFreeze();
+    expect(await decide([process()], { unit: 'sshd.service' })).toMatchObject({
+      decision: 'refused',
+      refusal: 'not-attested',
+      unit: 'sshd.service',
+    });
+    expect(read).toEqual([]);
+  });
+
+  test('takes no attestation of an address for a freeze, nor of a process for a block', async () => {
+    const { decide, stage } = setUpFreeze();
+    // An address attestation names no unit, whatever its address.
+    expect(await decide([attestation()])).toMatchObject({ refusal: 'not-attested' });
+    // A block of the process's address, had the model taken its pid or unit for one: no process
+    // attestation names an address.
+    const block = rule();
+    const both: DaemonRule = {
+      ...block,
+      response: {
+        mode: 'recommend',
+        actions: {
+          ...(block.response as NonNullable<DaemonRule['response']>).actions,
+          ...(freezeRule().response as NonNullable<DaemonRule['response']>).actions,
+        },
+      },
+    };
+    expect(
+      stage.propose(proposal, { session: 's1', rule: both, attested: [process()] }),
+    ).toMatchObject({ refusal: 'not-attested', address: '203.0.113.77' });
+  });
+
+  test('refuses an observation of another host, lesser severity, or out of its time', async () => {
+    const { decide } = setUpFreeze();
+    const cases: [Partial<ProcessClaims>, string][] = [
+      [{ asset: 'vm-prod-02' }, 'asset'],
+      [{ severity: 'medium' }, 'severity'],
+      [{ observedAt: T0 + 60_000 - 300_001 }, 'stale'],
+      [{ observedAt: T0 + 60_000 + 60_001 }, 'ahead'],
+    ];
+    for (const [claims, refusal] of cases) {
+      expect(await decide([process(claims)])).toMatchObject({ decision: 'refused', refusal });
+    }
+  });
+
+  test('rests a freeze on one observation, and recommends a unit run once per session', async () => {
+    const { decide } = setUpFreeze();
+    // A session given two alerts of one run of the unit, as a miner that connects again.
+    const first = process({ observedAt: T0 });
+    const another = process({ pid: 1900, starttime: '12940000', observedAt: T0 + 1_000 });
+    expect(await decide([first, another])).toMatchObject({
+      decision: 'recommended',
+      evidence: { process: { pid: 1900 } },
+    });
+    // Proposed again, the run is a repeat, although the first alert was not consumed.
+    expect(await decide([first, another])).toMatchObject({
+      refusal: 'repeated',
+      evidence: { process: { pid: 1900 } },
+    });
+    // The alert consumed, replayed to another session: consumed.
+    expect(await decide([another], {}, 's2')).toMatchObject({ refusal: 'consumed' });
+    // The alert not consumed, in another session, or another run of the unit: recommended.
+    expect((await decide([first], {}, 's2')).decision).toBe('recommended');
+    const restarted = process({
+      invocationId: 'e130ee06d6054a7ab209d417989ae883',
+      observedAt: T0 + 2_000,
+    });
+    expect((await decide([restarted])).decision).toBe('recommended');
+  });
+
+  test('takes, of the alerts of a session, the latest the unit was not recommended on', async () => {
+    const { decide } = setUpFreeze();
+    const first = process({ observedAt: T0 });
+    const second = process({ pid: 1900, starttime: '12940000', observedAt: T0 + 1_000 });
+    // The same time: the first the task was given.
+    const tie = process({ pid: 1901, starttime: '12940001', observedAt: T0 + 1_000 });
+    const record = await decide([first, second, tie]);
+    expect(record.evidence).toMatchObject({ process: { pid: 1900 } });
+    // None supports it again: the latest is told, whose run the session recommended.
+    expect(await decide([first, second, tie])).toMatchObject({
+      refusal: 'repeated',
+      evidence: { process: { pid: 1900 } },
+    });
+  });
+
+  test('records the unit as eligible only when systemd shows it may be frozen and thawed again', async () => {
+    const cases: [Partial<UnitProperties>, string][] = [
+      [{ restart: 'on-failure' }, 'Restart=on-failure'],
+      [{ restart: 'always' }, 'Restart=always'],
+      [{ delegate: 'yes' }, 'the unit delegates its control group'],
+      [{ freezerState: 'frozen' }, "the unit's freezer state is frozen"],
+      [{ activeState: 'activating', subState: 'auto-restart' }, 'the unit is activating'],
+      [{ loadState: 'not-found' }, 'the unit is not-found'],
+      // Restarted since the alert: the process observed is gone, and the unit runs another.
+      [{ invocationId: 'e130ee06d6054a7ab209d417989ae883' }, 'another invocation'],
+    ];
+    for (const [changed, reason] of cases) {
+      const { decide } = setUpFreeze(async () => ({ ok: true, value: { ...RUNNING, ...changed } }));
+      const record = await decide([process()]);
+      expect(record.decision).toBe('recommended');
+      expect(record.eligibility?.status).toBe('ineligible');
+      expect(record.eligibility?.reasons.join('; ')).toContain(reason);
+    }
+    const { decide } = setUpFreeze();
+    const root = await decide([process({ uid: 0 })]);
+    expect(root.eligibility).toMatchObject({
+      status: 'ineligible',
+      reasons: ['the process observed runs as root'],
+    });
+  });
+
+  test('records the eligibility as unknown when the unit cannot be read, never as eligible', async () => {
+    const failed = setUpFreeze(async () => ({ ok: false, error: 'systemctl exited with 1: x' }));
+    expect((await failed.decide([process()])).eligibility).toEqual({
+      status: 'unknown',
+      reasons: ['systemctl exited with 1: x'],
+    });
+    const thrown = setUpFreeze(async () => {
+      throw new Error('spawn EACCES');
+    });
+    expect((await thrown.decide([process()])).eligibility).toEqual({
+      status: 'unknown',
+      reasons: ['spawn EACCES'],
+    });
+    const written: ResponseRecord[] = [];
+    const none = new ResponseStage(
+      { asset: 'vm-prod-01', write: (record) => written.push(record), now: () => T0 + 60_000 },
+      300_000,
+    );
+    none.propose(freeze, { session: 's1', rule: freezeRule(), attested: [process()] });
+    await none.sent();
+    expect(written[0]?.eligibility).toEqual({
+      status: 'unknown',
+      reasons: ['the daemon reads no unit'],
+    });
+  });
+
+  test('never asks the broker for a freeze, whatever the rule says', () => {
+    const { stage } = setUpFreeze();
+    const approval = freezeRule();
+    const asked: DaemonRule = {
+      ...approval,
+      response: {
+        ...(approval.response as NonNullable<DaemonRule['response']>),
+        mode: 'approval',
+      },
+    };
+    expect(() =>
+      stage.propose(freeze, { session: 's1', rule: asked, attested: [process()] }),
+    ).toThrow('the rule falco-alerts asks the broker for systemd.freeze_unit');
   });
 });

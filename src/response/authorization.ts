@@ -1,7 +1,7 @@
 import { FINDING_SEVERITIES } from '../tools/report-finding.ts';
-import type { ResponseAction } from './actions.ts';
+import { ACTION_TARGETS } from './actions.ts';
 import { inRange, PRIVATE_RANGES } from './address.ts';
-import { type AttestationClaims, type AttestationRole, readClaims } from './evidence.ts';
+import { type AttestationClaims, attestedTarget, readClaims } from './evidence.ts';
 import { type HostView, hostProtects } from './host.ts';
 import type { ActionPolicy, BrokerPolicy } from './policy.ts';
 import type { BrokerRefusal, BrokerRequest } from './protocol.ts';
@@ -12,11 +12,6 @@ import { signerOf } from './signatures.ts';
 // request names in the role its action needs, from a detection the operator reviewed, grave enough
 // and fresh enough, and that the address is none the broker protects. A client that forged or
 // changed the evidence holds no producer's key, and its request fails here.
-
-// What an attestation must say the address did for each action to fall on it.
-const REQUIRED_ROLE: Record<ResponseAction, AttestationRole> = {
-  'firewall.block_ip': 'inbound-source',
-};
 
 // How far ahead of the broker's clock an observation may be dated, for clocks a little apart.
 export const MAX_AHEAD_MS = 60_000;
@@ -48,8 +43,8 @@ export const authorizeEvidence = (
   if (!issuer.sources.includes(claims.source)) return { ok: false, refusal: 'source' };
   if (!issuer.detections.includes(claims.rule)) return { ok: false, refusal: 'detection' };
   if (claims.asset !== policy.asset) return { ok: false, refusal: 'asset' };
-  if (claims.role !== REQUIRED_ROLE[request.action]) return { ok: false, refusal: 'role' };
-  if (claims.address !== request.address) return { ok: false, refusal: 'address' };
+  if (claims.role !== ACTION_TARGETS[request.action].role) return { ok: false, refusal: 'role' };
+  if (attestedTarget(claims) !== request.address) return { ok: false, refusal: 'address' };
   if (severityRank(claims.severity) < severityRank(limits.minSeverity))
     return { ok: false, refusal: 'severity' };
   if (claims.observedAt > now + MAX_AHEAD_MS) return { ok: false, refusal: 'ahead' };

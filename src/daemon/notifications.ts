@@ -28,6 +28,9 @@ export interface Notification {
   // closed, and what the daemon's verifier found of it, null when it could not run.
   evidence?: { hash: string | null; verified: VerdictStatus | null };
   title: string;
+  // Lines of facts of the runtime a person decides on, each as plainText makes it: of a freeze
+  // recommended, the process the sensor observed and the unit as the daemon read it.
+  details?: string[];
   // The title is the model's: a finding's. A channel may be kept from it.
   titleFromModel?: true;
   at: string;
@@ -107,19 +110,59 @@ const OUTCOME_TYPES: Partial<Record<RequestState, NotificationType>> = {
   cleared: 'response.reverted',
 };
 
-const REFUSALS: Record<ResponseRefusal, string> = {
-  'not-attested': 'no event the task was given attests the address',
-  role: 'no attestation gives the address the role the action needs',
-  asset: 'the address was observed on another host',
-  severity: "the event that attests the address is below the rule's least severity",
-  stale: 'the observation is older than the rule takes',
-  ahead: "the observation is dated ahead of the daemon's clock",
-  consumed: 'the observation supported another response already',
+const refusalText = (refusal: ResponseRefusal, target: 'address' | 'unit'): string =>
+  ({
+    'not-attested': `no event the task was given attests the ${target}`,
+    role: `no attestation gives the ${target} the role the action needs`,
+    asset: `the ${target} was observed on another host`,
+    severity: `the event that attests the ${target} is below the rule's least severity`,
+    stale: 'the observation is older than the rule takes',
+    ahead: "the observation is dated ahead of the daemon's clock",
+    consumed: 'the observation supported another response already',
+    repeated: 'the session recommended a freeze of the same run of the unit already',
+  })[refusal];
+
+// The facts of a freeze recommended, from the attestation the shim signed and the unit as the
+// daemon read it. The executable's path is the process's, which whoever started it chose: it is
+// written as text of the model is, so that no chat makes a link of it.
+const freezeDetails = (
+  record: ResponseRecord,
+  unit: string,
+  secrets: readonly Secret[],
+): string[] => {
+  const evidence = record.evidence;
+  const process = evidence !== undefined && 'process' in evidence ? evidence.process : undefined;
+  const eligibility = record.eligibility;
+  const properties = eligibility?.properties;
+  const eligible =
+    eligibility === undefined
+      ? 'unknown'
+      : eligibility.status === 'eligible'
+        ? 'yes'
+        : `${eligibility.status === 'ineligible' ? 'no' : 'unknown'}: ${eligibility.reasons.join('; ')}`;
+  return [
+    `Action: ${record.action}`,
+    `Target: ${unit}`,
+    `PID: ${process?.pid ?? 'unknown'}`,
+    `Executable: ${process === undefined ? 'unknown' : inertText(process.exe, secrets)}`,
+    `UID: ${process?.uid ?? 'unknown'}`,
+    `Sensor: ${evidence === undefined ? 'unknown' : `${evidence.issuer}, rule ${evidence.rule}, at ${evidence.observedAt}`}`,
+    `Restart: ${properties === undefined ? 'unknown' : (properties.restart ?? 'none, a scope')}`,
+    `Delegated: ${properties?.delegate ?? 'unknown'}`,
+    `Tasks: ${properties?.tasks ?? 'unknown'}`,
+    `Eligible: ${eligible}`,
+    `Requested duration: ${record.seconds} s`,
+    'Freezes every process of the unit. The service may become unavailable.',
+    'Recommendation only. No action was executed.',
+  ].map((line) => plainText(line, secrets));
 };
 
 // The notification of a response record, of the runtime's facts alone: the rationale is the
 // model's, and stays in the record. The address is written as alerts write one an attacker may
-// have used, its dots bracketed, so that no chat makes a link of it.
+// have used, its dots bracketed, so that no chat makes a link of it. A unit an attestation names
+// is written as systemd named it. A unit no attestation names is the model's alone, up to 255
+// characters it chose: it stays in the record, since a channel kept from the model's text would
+// otherwise get it in the title.
 const responseNotification = (
   record: ResponseRecord,
   config: Pick<DaemonConfig, 'rules'>,
@@ -141,7 +184,9 @@ const responseNotification = (
   if (found === undefined) return null;
   const type = found as Exclude<NotificationType, 'finding'>;
   const rule = config.rules.find((candidate) => candidate.id === record.rule);
-  const address = record.address.replaceAll('.', '[.]');
+  const unit = record.unit;
+  const target = unit ?? record.address ?? '';
+  const address = unit ?? target.replaceAll('.', '[.]');
   const response = `${record.action} of ${address} for ${record.seconds} seconds`;
   const asked = `which the rule ${record.rule} asked for`;
   const outcomes: Partial<Record<RequestState, string>> = {
@@ -166,7 +211,16 @@ const responseNotification = (
               ? record.broker?.refusal === undefined
                 ? `the rule ${record.rule} could not ask the response broker for ${response}: ${record.broker?.error}`
                 : `the response broker refused ${response}, which the rule ${record.rule} asked for: ${record.broker.refusal}`
-              : `the rule ${record.rule} refused a proposal of ${record.action} of ${address}: ${REFUSALS[record.refusal as ResponseRefusal]}`;
+              : unit !== undefined && record.evidence === undefined
+                ? `the rule ${record.rule} refused a proposal of ${record.action}: ${refusalText(record.refusal as ResponseRefusal, 'unit')}; the unit proposed is in the record`
+                : `the rule ${record.rule} refused a proposal of ${record.action} of ${address}: ${refusalText(record.refusal as ResponseRefusal, unit === undefined ? 'address' : 'unit')}`;
+  const evidence = record.evidence;
+  // A freeze recommended repeats one of the same run of the unit, read with the same eligibility:
+  // a new run, or a unit that could not be read before and can now, is told again.
+  const run =
+    decision === 'recommended' && evidence !== undefined && 'process' in evidence
+      ? [evidence.process.invocationId, record.eligibility?.status ?? 'unknown']
+      : [];
   return {
     notification: {
       id: notificationId(),
@@ -178,16 +232,19 @@ const responseNotification = (
       ...(rule?.source === undefined ? {} : { source: rule.source }),
       session: record.session,
       title: plainText(title, secrets),
+      ...(unit !== undefined && record.decision === 'recommended'
+        ? { details: freezeDetails(record, unit, secrets) }
+        : {}),
       at,
     },
-    // Repeats are proposals of the same action on the same address, whichever session made them.
+    // Repeats are proposals of the same action on the same target, whichever session made them.
     // What became of a request is told of that request alone.
     fingerprint: digest(
       later
         ? [type, record.id]
         : record.decision === 'unremoved'
           ? [type, record.id, record.decision]
-          : [type, record.rule, record.action, record.address],
+          : [type, record.rule, record.action, target, ...run],
     ),
   };
 };
@@ -214,6 +271,26 @@ const MAX_TITLE_CHARS = 200;
 export const truncated = (text: string, max: number): string => {
   const characters = [...text];
   return characters.length > max ? `${characters.slice(0, max - 1).join('')}…` : text;
+};
+
+// `lines` joined by line breaks within `max` characters. Past it, the longest lines are cut, each
+// to the same length, so that every line keeps its start and the short ones stay whole: a cut at
+// the end would take the last lines away, which say where the record is and, of a freeze
+// recommended, that nothing was carried out.
+export const fittedLines = (lines: readonly string[], max: number): string => {
+  const lengths = lines.map((line) => [...line].length);
+  const breaks = Math.max(lines.length - 1, 0);
+  const total = (cap: number): number =>
+    lengths.reduce((sum, length) => sum + Math.min(length, cap), breaks);
+  if (total(Number.POSITIVE_INFINITY) <= max) return lines.join('\n');
+  let low = 1;
+  let high = Math.max(...lengths);
+  while (low < high) {
+    const cap = Math.ceil((low + high) / 2);
+    if (total(cap) <= max) low = cap;
+    else high = cap - 1;
+  }
+  return truncated(lines.map((line) => truncated(line, low)).join('\n'), max);
 };
 
 // `text` as one line a chat or a phone shows as it is: the daemon's secrets taken out, and
@@ -545,6 +622,7 @@ export const notificationText = (
       : [
           `evidence ${notification.evidence.hash ?? 'not closed'} · verified ${notification.evidence.verified ?? 'not run'}`,
         ]),
+    ...(notification.details ?? []),
     `record: ${record}`,
   ],
 });

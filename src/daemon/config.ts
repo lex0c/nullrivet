@@ -16,6 +16,7 @@ import { type McpSandbox, mcpSandboxProblem, mcpSecrets, readMcpConfig } from '.
 import { isProviderFamily } from '../providers/resolve.ts';
 import type { ProviderEffort } from '../providers/types.ts';
 import {
+  isBrokerAction,
   isResponseAction,
   MAX_RESPONSE_SECONDS,
   MIN_RESPONSE_SECONDS,
@@ -79,6 +80,7 @@ export interface DaemonRule {
   // the response broker for the proposals it accepts, which an administrator of the broker
   // approves or not; in the automatic mode it asks the same, and lets the broker approve those its
   // own automatic policy allows. The broker decides in the narrower of its mode and the rule's.
+  // An action the broker does not carry out, as a freeze, is given in the recommend mode only.
   response?: {
     mode: 'recommend' | 'approval' | 'automatic';
     actions: Partial<Record<ResponseAction, RuleResponseAction>>;
@@ -88,8 +90,8 @@ export interface DaemonRule {
 export interface RuleResponseAction {
   // The longest duration a proposal may ask.
   maxSeconds: number;
-  // The least severity the event that attested the address must have, as its producer gave it: the
-  // floor of the batch is not enough, since a minor event of the same batch could name any address.
+  // The least severity the event that attested the target must have, as its producer gave it: the
+  // floor of the batch is not enough, since a minor event of the same batch could name any target.
   minSourceSeverity: FindingSeverity;
   // How old the observation may be when the proposal is checked.
   maxEventAgeSeconds: number;
@@ -626,6 +628,16 @@ const ruleResponse = (
   }
   if (Object.keys(actions).length === 0) {
     fail(`${at}.actions`, `must name one or more of ${RESPONSE_ACTIONS.join(', ')}`);
+  }
+  // Refused rather than recommended in the rule's place: a rule that holds a block in the
+  // approval mode and a freeze besides would otherwise have one action decided in a mode other
+  // than the one written.
+  const recommendedOnly = Object.keys(actions).find((action) => !isBrokerAction(action));
+  if (mode !== 'recommend' && recommendedOnly !== undefined) {
+    fail(
+      `${at}.mode`,
+      `is "${mode}", but ${recommendedOnly} is given in the recommend mode only: the response broker does not carry it out`,
+    );
   }
   return { mode: mode as NonNullable<DaemonRule['response']>['mode'], actions };
 };

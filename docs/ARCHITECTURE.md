@@ -120,8 +120,11 @@ src/
     canary.ts              the canaries passed on to their checks: their time, limit and posts
     attestation.ts         what a producer attested of an event: its claims and their form
     response.ts            the response stage: a proposal checked against the attestations
+    unit-state.ts          the unit of a freeze recommended, read from systemd, and whether
+                           a freeze of it could be undone
   response/
-    actions.ts             the actions a task may propose, and their bounds
+    actions.ts             the actions a task may propose, those the broker carries out, and
+                           their bounds
     address.ts             the one form an address is compared in
   mcp/
     config.ts              the MCP file: validation, credentials read from the environment

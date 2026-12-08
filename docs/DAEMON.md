@@ -34,8 +34,9 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back, a session runs past every limit it holds, a rule's checks are held by its filesystem, or the budget or follow file cannot be written |
 | A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
 | A block of the wrong address | An event's data names the host's gateway or a client, so that a task proposes to block it | A proposal may name only an address that an attestation of an event the task was given holds, in the role the action needs, about this host, from an event the producer graded at the rule's floor or above; nothing is carried out, and the operator decides. See [Responses](#responses) |
-| An attestation forged | A program of the daemon's user, or a task, writes events that attest an address | Attestations are taken on the attestation socket alone, from the users the configuration names, told apart by the credentials the kernel gives for the connection, each for its own sources; an event with one on stdin or the other socket is dropped |
-| An observation used again | The same attested event, sent again or named by many proposals, supports one block after another | Each observation, one alert by its issuer, sensor run, host, flow and time, supports one response at most, and one older than the rule takes supports none |
+| A freeze of the wrong unit | An event's data names a unit, such as `sshd.service`, so that a task proposes to freeze it | A proposal may name only a unit that an attestation of an event the task was given holds, in the role `process`, about this host; the daemon reads from systemd only that unit, never one the model named; a freeze is recommended alone, and the operator decides. See [Proposals](#proposals) |
+| An attestation forged | A program of the daemon's user, or a task, writes events that attest an address or a process | Attestations are taken on the attestation socket alone, from the users the configuration names, told apart by the credentials the kernel gives for the connection, each for its own sources; an event with one on stdin or the other socket is dropped |
+| An observation used again | The same attested event, sent again or named by many proposals, supports one block after another | Each observation, one alert by its issuer, sensor run, host, and its flow or its process, rule and time, supports one response at most, and one older than the rule takes supports none |
 
 Non-goals:
 
@@ -46,7 +47,8 @@ Non-goals:
 - **A source of events that lies.** The shims are trusted for `source`, `key` and `severity`: a
   compromised shim can raise severities, spend the budget and start sessions, within the limits
   above. A producer is trusted for its attestations the same way: a compromised producer can attest
-  any address for its sources, and a recommendation, or a request to the broker, rests on it.
+  any address or process for its sources, and a recommendation, or a request to the broker, rests
+  on it.
 - **An attestation's signature.** The daemon checks the form of a key id and a signature, not the
   signature's validity: in the recommend mode nothing is carried out, and the socket is what keeps
   another program from attesting. In the approval and automatic modes the
@@ -236,7 +238,7 @@ the file's directory.
 | `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
 | `heartbeat` | `urlEnv`, required, `secretEnv`, and `intervalSeconds`, 30 to 3,600 (default 60); see [Heartbeat](#heartbeat). |
 | `canaries` | 1 to 256 checks: `source`, `key` and `urlEnv`, required, `secretEnv`, and `maxAgeSeconds`, 60 to 86,400 (default 600); see [Canaries](#canaries). |
-| `rules[].response` | With `monitor` or `defensive`, and a `source`: the responses its tasks may propose. `mode`, `"recommend"`, `"approval"` or `"automatic"`, both of which need `response.broker`, and `actions`, by action, `firewall.block_ip`: `maxSeconds`, 60 to 86,400, `minSourceSeverity` and `maxEventAgeSeconds`, 1 to 86,400, all required. A producer in `response.attestations` must give the rule's source. See [Responses](#responses). |
+| `rules[].response` | With `monitor` or `defensive`, and a `source`: the responses its tasks may propose. `mode`, `"recommend"`, `"approval"` or `"automatic"`, both of which need `response.broker`, and `actions`, by action, `firewall.block_ip` or `systemd.freeze_unit`: `maxSeconds`, 60 to 86,400, `minSourceSeverity` and `maxEventAgeSeconds`, 1 to 86,400, all required. `systemd.freeze_unit`, which the broker does not carry out, is taken in the `recommend` mode only. A producer in `response.attestations` must give the rule's source. See [Responses](#responses). |
 | `response` | `asset`, the name of the host, 1 to 128 lower-case letters, digits, dots, underscores or hyphens, as the producers' attestations give it; and `attestations`: `socket`, the attestation socket, and `producers`, 1 to 16, each a `user` and its `sources`, 1 to 64; and `broker`, for the rules of the approval and automatic modes: `socket`, the response broker's client socket, at most 107 bytes, and `followFile`, optional, the file the daemon keeps the requests it follows in across restarts, created with mode 0600 beside its lock `<file>.lock`, under the same rules as `budget.file`, which it may not be. See [Responses](#responses). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
@@ -457,18 +459,21 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
 
 ## Responses
 
-With `response`, a rule's tasks may propose a containment, such as blocking the address an attack
-comes from, and the daemon checks each proposal and records its decision. The task reads the events
-and judges whether a block is warranted; which address did what is stated by a producer, a shim of
-a sensor run as a user of its own, in an attestation the daemon takes on a socket of its own. A
-task may name only an address an attestation of an event it was given holds. In the `recommend`
-mode nothing is carried out: each decision reaches the records and the channels, and the operator
-acts. In the `approval` mode, a proposal the daemon accepts is sent to the
-[response broker](RESPONSE.md), which an administrator of the broker approves or not; see
-[The approval mode](#the-approval-mode). In the `automatic` mode it is sent the same, and the
-broker may approve it on its own, when its own policy allows it; see
-[The automatic mode](#the-automatic-mode). [Active response from attested alerts](runbooks/active-response.md) sets it up
-with Suricata.
+With `response`, a rule's tasks may propose a containment, blocking the address an attack comes
+from or freezing the unit of a process a sensor caught, and the daemon checks each proposal and
+records its decision. The task reads the events and judges whether a containment is warranted;
+which address or process did what is stated by a producer, a shim of a sensor run as a user of its
+own, in an attestation the daemon takes on a socket of its own. A task may name only an address or
+a unit an attestation of an event it was given holds. In the `recommend` mode nothing is carried
+out: each decision reaches the records and the channels, and the operator acts. In the `approval`
+mode, a proposal the daemon accepts is sent to the [response broker](RESPONSE.md), which an
+administrator of the broker approves or not; see [The approval mode](#the-approval-mode). In the
+`automatic` mode it is sent the same, and the broker may approve it on its own, when its own policy
+allows it; see [The automatic mode](#the-automatic-mode). The broker carries out blocks alone: a
+freeze is recommended, and a rule that offers `systemd.freeze_unit` must be of the `recommend`
+mode. [Active response from attested alerts](runbooks/active-response.md) sets up blocks with
+Suricata, and [Freeze recommendations from attested process alerts](runbooks/process-response.md)
+freezes with Falco.
 
 ```json
 {
@@ -521,15 +526,39 @@ bytes it wrote, in base64url, with an optional key id and Ed25519 signature.
 | `sensor` | The sensor's run, which changes when the sensor restarts: its flow ids repeat across runs. 1 to 128 letters, digits, dots, underscores, colons or hyphens. |
 | `asset` | The host observed, as `issuer` is written. |
 | `source`, `severity` | The event's own, repeated: an attested event must have a severity. |
-| `role` | What the address did: `inbound-source`, the remote end that opened a connection the host accepted, seen in both directions. |
-| `address` | One IPv4 or IPv6 address of a remote host, refused and kept as [`propose_response`](TOOLS.md#propose_response) refuses and keeps one. |
-| `rule` | The sensor's rule that raised the event, such as a signature and its revision; as `sensor` is written. |
-| `flow` | The sensor's flow; as `sensor` is written. |
-| `observedAt` | A UTC time, as `2026-01-31T12:00:00Z`. |
+| `role` | What the attestation is of: `inbound-source`, an address that opened a connection the host accepted, seen in both directions; or `process`, a process the sensor observed on the host. |
+| `rule` | The sensor's rule that raised the event: of `inbound-source`, such as a signature and its revision, as `sensor` is written; of `process`, a rule's name, 1 to 128 printable ASCII characters with no space at either end. |
+| `observedAt` | A UTC time, as `2026-01-31T12:00:00Z`, with up to nine digits of a fraction, read to the millisecond. |
 
-- **Every claim** is required, and no other is taken; a key repeated in the payload is refused,
-  since a verifier that kept another of the two would read other claims from the same bytes. An
-  attestation refused drops its whole event, counted as `invalid`.
+The role `inbound-source` adds:
+
+| Claim | Rule |
+|---|---|
+| `address` | One IPv4 or IPv6 address of a remote host, refused and kept as [`propose_response`](TOOLS.md#propose_response) refuses and keeps one. |
+| `flow` | The sensor's flow; as `sensor` is written. |
+
+The role `process` adds:
+
+| Claim | Rule |
+|---|---|
+| `bootId` | The boot, as `/proc/sys/kernel/random/boot_id` gives it. |
+| `pid` | The process's id in the host's PID namespace, 1 to 4,194,304. |
+| `starttime` | Its start in clock ticks since the boot, the 22nd field of `/proc/<pid>/stat`: with `bootId` and `pid`, it names one process. |
+| `startedAt` | Its start as the sensor gave it, in nanoseconds since the epoch. |
+| `uid` | Its effective user id, 0 to 4,294,967,294. |
+| `exe` | The path of the executable the sensor observed it run: absolute, at most 1,024 characters, with no control character. Of the image observed, not of the file at that path now. |
+| `exeIno`, `exeCtime` | The inode of that executable, which names a file of one file system only, and its change time in nanoseconds since the epoch, as the sensor observed them. |
+| `unit` | The systemd service or scope the process runs in, as systemd names it, at most 255 characters. |
+| `invocationId` | The unit's run, its `InvocationID`, which systemd gives each start of the unit: 32 lower-case hexadecimal digits. |
+| `cgroupId` | The id of the process's control group, the inode of its directory. |
+
+`starttime`, `startedAt`, `exeIno`, `exeCtime` and `cgroupId` are decimal strings of unsigned 64-bit
+numbers: a JSON number past 2^53 loses its last digits in most readers.
+
+- **Every claim** of the common ones and of the role is required, and no other is taken; a key
+  repeated in the payload is refused, since a verifier that kept another of the two would read
+  other claims from the same bytes. An attestation refused drops its whole event, counted as
+  `invalid`.
 - **The bytes, not a form of JSON.** A signature covers the text `nullrivet.attestation.v1` and a
   line break, then the payload's bytes: a verifier checks the bytes and reads the same claims,
   without a canonical form of JSON, which a shim written in shell could not produce. The prefix
@@ -537,7 +566,9 @@ bytes it wrote, in base64url, with an optional key id and Ed25519 signature.
   checks the form of the key id and the signature, not the signature, and keeps the key id alone,
   which a response's record names.
 - **What the task reads.** The event's line gives the task `role`, `address`, `asset`, `rule` and
-  `observedAt` under `attestation`, in place of the payload and the signature.
+  `observedAt` under `attestation`, in place of the payload and the signature; of the role
+  `process`, `unit`, `pid`, `exe` and `uid` in place of `address`. The boot, the starts, the runs
+  and the ids name the process to the daemon, and the task has no use for them.
 
 The attestation socket, `response.attestations.socket`, takes the events of the producers, with or
 without attestations; an event with one is dropped on stdin and on `socket`. The producers are
@@ -565,31 +596,45 @@ A session of a rule with `response` gives each proposal of its task, once it che
 response stage, with the attestations of the events the task was given whole: a reduced batch
 gives the attestations of the lines it kept whole only, each event told by its place in the text,
 since two events can make one line with attestations the task does not read. The stage looks at the
-attestations of the proposed address, the latest first, and takes the first one that supports the
-proposal; when none does, the refusal is that of the latest.
+attestations of the proposed target, the address of a block or the unit of a freeze, the latest
+first, and takes the first one that supports the proposal; when none does, the refusal is that of
+the latest.
 
 | Refusal | The attestation |
 |---|---|
-| `not-attested` | None of an event the task was given names the address. |
-| `role` | Gives the address another role than the action needs: `inbound-source` for `firewall.block_ip`. |
+| `not-attested` | None of an event the task was given names the address, or the unit. |
+| `role` | Gives the target another role than the action needs: `inbound-source` for `firewall.block_ip`, `process` for `systemd.freeze_unit`. |
 | `asset` | Is about another host than `response.asset`. |
 | `severity` | Is of an event whose own severity is under the rule's `minSourceSeverity`: a batch's floor would let a minor event of the same batch name any address. |
 | `ahead` | Is dated more than a minute after the daemon's clock. |
 | `stale` | Is older than the rule's `maxEventAgeSeconds`. |
 | `consumed` | Supported a response already. |
+| `repeated` | Is of a run of a unit, by its `invocationId`, that the session recommended a freeze of already: another alert of the same process adds nothing to the first. |
 
-- **One response per observation.** An observation is one alert: its issuer, sensor run, host,
-  flow and time. The one a response rested on supports no other, whichever rule, session or event
-  names it again; a later alert of the same flow is another observation, of activity that goes on.
-  A flow is not bounded in time, so the flow alone would not do: once its first alert was
-  forgotten, a later one would be taken as unused. The daemon keeps them in memory, for the longest
-  `maxEventAgeSeconds` of its rules and a minute, past which every rule refuses them as `stale`, and
-  100,000 at most, the oldest forgotten first; one as old as an observation forgotten, or older, is
-  refused as `consumed`, so that forgetting refuses more, never less. A restart forgets them.
+- **One response per observation.** An observation is one alert: its issuer, sensor run, host, flow
+  and time, or of a process, its issuer, sensor run, host, boot, pid, start, rule and time. The one
+  a response rested on supports no other, whichever rule, session or event names it again; a later
+  alert of the same flow is another observation, of activity that goes on. A flow is not bounded in
+  time, so the flow alone would not do: once its first alert was forgotten, a later one would be
+  taken as unused. The daemon keeps them in memory, for the longest `maxEventAgeSeconds` of its
+  rules and a minute, past which every rule refuses them as `stale`, and 100,000 at most, the oldest
+  forgotten first; one as old as an observation forgotten, or older, is refused as `consumed`, so
+  that forgetting refuses more, never less. A restart forgets them.
 - **The task is not told** what became of its proposal, so that a task its input turned cannot
   learn the policy by trying addresses.
 - **Nothing is carried out by the daemon.** A recommended response is what a person decides on; a
   response of the approval or the automatic mode is the broker's to carry out.
+- **A freeze's eligibility.** Of a freeze it recommends, the daemon reads the unit the attestation
+  names, never one the model named, with `systemctl show`, which changes nothing, through a
+  `systemctl` owned by root, within 5 seconds. The record's `eligibility` says whether a freeze of
+  the unit could be undone: `eligible` when the unit is loaded and active, runs the run the sensor
+  observed, is not frozen, has `Restart=no` or is a scope, does not delegate its control group, and
+  the process observed is not root's; `ineligible` otherwise, with the reasons; `unknown` when the
+  unit could not be read, with the error, which is never taken as eligible. A unit with a restart
+  setting is ineligible: when its processes die while it is frozen, as a process of the same user
+  can make them, systemd keeps it frozen and refuses to start, stop or thaw it until the host
+  reboots. A freeze is recommended whatever its eligibility: the operator decides, and may contain
+  an ineligible unit otherwise.
 
 A decision is written as a `response` record:
 
@@ -597,12 +642,13 @@ A decision is written as a `response` record:
 |---|---|
 | `id` | The response. |
 | `session`, `rule` | The session that proposed it, and its rule. |
-| `action`, `address`, `seconds` | As proposed. |
+| `action`, `address` or `unit`, `seconds` | As proposed: the address of a block, the unit of a freeze. |
 | `finding` | The number of the session's finding the proposal rests on, from 1. |
 | `decision` | `recommended` or `refused`; in the approval and automatic modes, `pending`, `taken` or `failed` for a proposal the daemon accepted, `outcome` for each state the broker gave it later, and `unremoved` for a response reverted or cleared whose block the broker has not read back removed in time. |
 | `refusal` | Why it was refused, as above. |
 | `broker` | In the approval and automatic modes: what the broker answered, `state` with `expiresAt` while it waits and `endsAt` once approved, `authorization`, `automatic`, when the broker approved it on its automatic policy, and `removed` once `reverted` or `cleared`; or `state` `refused` and its `refusal`; or the `error` that kept the request from it. The states are the broker's: see [Requests](RESPONSE.md#requests). |
-| `evidence` | The observation the decision rests on, the one consumed or, for a refusal, the latest of the address, absent when none: `issuer`, `sensor`, `flow`, `rule`, `source`, `severity`, `observedAt`, and `keyId` when it was signed. |
+| `evidence` | The observation the decision rests on, the one consumed or, for a refusal, the latest of the target, absent when none: `issuer`, `sensor`, `flow`, `rule`, `source`, `severity`, `observedAt`, and `keyId` when it was signed. Of a process, `process` in place of `flow`: its `bootId`, `pid`, `starttime`, `startedAt`, `uid`, `exe`, `exeIno`, `exeCtime`, `invocationId` and `cgroupId`, as the claims give them. |
+| `eligibility` | Of a freeze recommended: `status`, `eligible`, `ineligible` or `unknown`, its `reasons`, and the unit's `properties` as the daemon read them, `loadState`, `activeState`, `subState`, `freezerState`, `restart`, absent of a scope, `delegate`, `tasks`, absent when systemd does not count them, `invocationId` and `controlGroup`. A record of a freeze recommended is written once the unit was read, within 5 seconds: a later decision of the same session, as a refusal, can be written before it. |
 | `rationale` | The model's reason, written after reading the events: kept in the record, never sent to a channel. |
 | `at` | When the daemon decided, or, in the approval and automatic modes, when the broker answered. |
 
@@ -773,7 +819,7 @@ recipient and no format.
 | `input.closed` | The record of that type | `low` |
 | `daemon.started` | The record of that type | `info` |
 | `daemon.stopping` | The record of that type | `info`, or `high` when the daemon stops for a failure: `output failed`, `socket failed` or `internal error` |
-| `response.recommended` | A `response` record that recommends: a person is to decide on it | `high` |
+| `response.recommended` | A `response` record that recommends: a person is to decide on it; of a freeze, once the unit was read, with its facts in `details` | `high` |
 | `response.refused` | A `response` record that refuses: the task proposed what the attestations or the rule do not support, which its input may have led it to | `medium` |
 | `response.pending` | A `response` record the broker took: an administrator of the broker is to decide on it before it expires | `high` |
 | `response.failed` | A `response` record the broker refused, or that did not reach it, or an `outcome` the broker failed to carry out | `medium` |
@@ -809,11 +855,12 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
   higher. The 10 minutes run from the delivery. One the channel failed to send, or dropped from its
   queue, holds nothing back: its repeat is given to the channel again, while a channel that
   delivered it holds the repeat back. A finding repeats one of the same rule, category and title,
-  the title compared without case or punctuation, from events of the same keys; a batch without
-  keys has nothing that tells a repeat, and a finding worded otherwise is sent again, which costs
-  less than a finding held back. A notification of the daemon repeats one of the same type and
-  rule; each corrupted evidence log is told. A response's repeats one of the same type, rule,
-  action and address, whichever session proposed it; what became of a request the broker took
+  the title compared without case or punctuation, from events of the same keys; a batch without keys
+  has nothing that tells a repeat, and a finding worded otherwise is sent again, which costs less
+  than a finding held back. A notification of the daemon repeats one of the same type and rule; each
+  corrupted evidence log is told. A response's repeats one of the same type, rule, action and
+  target, its address or its unit, whichever session proposed it, and a freeze recommended one of
+  the same run of the unit, read with the same eligibility; what became of a request the broker took
   repeats only one of the same type of that request.
 - **Limit.** A channel sends `perMinute` notifications a minute, 1 to 600, 10 by default. A fifth
   of them, rounded down, is kept for `critical` notifications: the others take the rest, so that a
@@ -849,16 +896,32 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
 | `ntfy` | `url` (the topic's), `tokenEnv` optional | A JSON message to the server: `topic`, `title`, `message`, `priority` (1 for `info` to 5 for `critical`). No text reaches a header. |
 | `telegram` | `tokenEnv`, `chat`, `url` optional (a Bot API server; `https://api.telegram.org` by default) | `sendMessage` without `parse_mode` and without a link preview. |
 
+A text past its channel's limit, 1,024 characters for ntfy and 4,096 for Telegram, has its longest
+lines cut, each to one length: every line keeps its start and the short ones stay whole, so that
+the last lines, which say where the record is and, of a freeze, that nothing was carried out, are
+not lost.
+
 **Text.** Every field but one is a fact of the runtime: the type, the severity, the rule, its
 preset and source, the session's id and the reason its task ended, the hash the task declared its
 evidence log ends with and what the daemon's verifier found of the log, and where the full record
-is, and for a response its action and address, the address's dots written `[.]`, with the duration
-and the issuer and time of its observation when it is recommended, until when it may be approved when it is pending, until when it holds when it is applied, or the refusal or the failure when it is neither. The one text of the model is a
+is, and for a response its action and its target: an address, its dots written `[.]`, or a unit,
+as systemd names it, a unit no attestation names, which the model alone wrote, being left out and
+kept in the record; with the duration and the issuer and time of its observation when it is recommended, until
+when it may be approved when it is pending, until when it holds when it is applied, or the refusal
+or the failure when it is neither. The one text of the model is a
 finding's title, made plain: the daemon's secrets taken out, control and format characters removed, links disabled (`hxxps://`, and every dot between letters
 or digits written `[.]`, since chats make links of host names without a scheme too), mentions
 broken (`@` and `<` replaced by look-alikes), at most 200 characters. The summary, the evidence and
 the report stay in the records. Each channel is a way out to a third party, and the title was
 written by a model that read the events.
+
+**Details of a freeze.** A freeze recommended carries `details`, lines of the runtime's facts that
+the text of every channel gives before the record, and a webhook as a field: the action and the
+unit; the process's pid, executable and user; the sensor's issuer, rule and time; the unit's
+restart setting, whether it delegates its control group, and its tasks, as the daemon read them;
+whether it is eligible, and why not; the duration; and that a freeze stops every process of the
+unit and that nothing was carried out. The executable's path is the process's, which whoever
+started it chose: it is written as a finding's title is.
 
 A title can still carry what the model read in the project, a credential of its own among it,
 which no redaction knows. Every channel takes `"modelText": false`, by which it gets no text of the

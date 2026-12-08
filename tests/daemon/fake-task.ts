@@ -79,6 +79,22 @@ switch (scenario) {
     emit({ type: 'text:delta', text: 'proposed' });
     emit({ type: 'agent:end', reason: 'done' });
     break;
+  case 'freeze-proposals': {
+    const freeze = { action: 'systemd.freeze_unit', address: undefined, seconds: 600 };
+    emit({ type: 'agent:start' });
+    reportFinding();
+    propose('p1', { ...freeze, unit: 'batch-worker.service' });
+    // A unit the events' data may name, which no attestation gives.
+    propose('p2', { ...freeze, unit: 'sshd.service' });
+    emit({ type: 'text:delta', text: 'proposed' });
+    emit({ type: 'agent:end', reason: 'done' });
+    break;
+  }
+  case 'unoffered-freeze':
+    reportFinding();
+    propose('p1', { action: 'systemd.freeze_unit', address: undefined, unit: 'a.service' });
+    await Bun.sleep(30_000);
+    break;
   case 'proposal-without-finding':
     propose('p1');
     await Bun.sleep(30_000);

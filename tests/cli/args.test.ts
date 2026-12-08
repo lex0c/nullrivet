@@ -485,6 +485,22 @@ describe('--response', () => {
         '/tmp',
       ).responseActions,
     ).toEqual({ 'firewall.block_ip': { maxSeconds: 60 } });
+    expect(
+      parseCli(
+        [
+          '--unattended',
+          'monitor',
+          '--response',
+          'firewall.block_ip=900,systemd.freeze_unit=600',
+          'go',
+        ],
+        {},
+        '/tmp',
+      ).responseActions,
+    ).toEqual({
+      'firewall.block_ip': { maxSeconds: 900 },
+      'systemd.freeze_unit': { maxSeconds: 600 },
+    });
     expect(parseCli(['--unattended', 'monitor', 'go'], {}, '/tmp').responseActions).toBeUndefined();
   });
 
