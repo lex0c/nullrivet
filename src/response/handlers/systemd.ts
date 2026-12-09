@@ -105,6 +105,9 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
   // response by a revert or a stop: a reading taken before may still hold its freeze.
   private readings = 0;
   private endedAtReading = 0;
+  // The responses carried out since the last reading, which shows nothing of their freezes: the
+  // approval reads the executor before it freezes.
+  private readonly carriedSinceReading = new Set<string>();
   // Why the last reading of the executor failed, or null.
   private readFailure: string | null = null;
 
@@ -220,6 +223,9 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     if (reading === null || reading.seq <= this.endedAtReading) {
       return 'the executor was not read back since';
     }
+    if (this.carriedSinceReading.has(tracked.request.id)) {
+      return 'the executor was not read back since the freeze was carried out';
+    }
     if (reading.freezes.some((freeze) => freeze.id === tracked.request.id)) {
       return 'the executor has not read its unit back thawed';
     }
@@ -252,6 +258,7 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     const { context } = this;
     const { executor } = this.deps;
     const { id, unit } = tracked.request;
+    this.carriedSinceReading.add(id);
     const fail = async (error: string): Promise<void> => {
       context.log(`the freeze of ${unit} for ${id} failed: ${error}`);
       if (!context.note({ type: 'failed', id, error }, context.now())) tracked.state = 'unknown';
@@ -356,6 +363,17 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
       this.lastReading = null;
       this.readFailure = null;
       this.logExecutor(before);
+      // The dry run froze nothing: a freeze ends at its end, which no reading has to show.
+      if (executor === null && context.writes()) {
+        const now = context.now();
+        for (const tracked of this.responses()) {
+          const { id, unit } = tracked.request;
+          if (now < (tracked.endsAt ?? 0) || !context.note({ type: 'ended', id }, now)) continue;
+          const line = `ended at its end, with the dry run: ${id}, the freeze of ${unit}`;
+          changes.push(line);
+          context.log(line);
+        }
+      }
       return changes;
     }
     let reading: ExecutorReading;
@@ -526,6 +544,7 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     }
     this.unaccountedFreezes = unaccounted;
     this.readings += 1;
+    this.carriedSinceReading.clear();
     this.lastReading = {
       at: now,
       seq: this.readings,

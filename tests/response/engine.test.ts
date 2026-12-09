@@ -472,6 +472,7 @@ describe.if(process.platform === 'linux')('the emergency stop', () => {
       'approved',
       'applied',
       'stopped',
+      'undone',
     ]);
     // A resume asked after it ends it.
     expect(await b.engine.resume(ADMIN)).toMatchObject({ ok: true, status: { stopped: false } });
@@ -494,15 +495,17 @@ describe.if(process.platform === 'linux')('the emergency stop', () => {
     const entries = entriesOf(b.journalPath);
     const times = entries.map((entry) => Date.parse(entry.at as string));
     expect(times).toEqual([...times].sort((x, y) => x - y));
-    expect(entries.at(-2)).toMatchObject({
+    expect(entries.at(-3)).toMatchObject({
       type: 'applied',
       at: new Date(b.clock.now).toISOString(),
     });
-    expect(entries.at(-1)).toMatchObject({
+    expect(entries.at(-2)).toMatchObject({
       type: 'stopped',
       at: new Date(b.clock.now).toISOString(),
       askedAt: new Date(askedAt).toISOString(),
     });
+    // The block the stop cleared, read back removed.
+    expect(entries.at(-1)).toMatchObject({ type: 'undone', id: asked.id });
   });
 
   test('asked again while its entry waits shares that entry, beyond the room of the administrators', async () => {
@@ -655,6 +658,25 @@ describe.if(process.platform === 'linux')('the clock', () => {
     });
   });
 
+  test('takes no undone entry of a response the journal does not hold ended', async () => {
+    const b = setUp();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    await b.engine.approve(ADMIN, asked.id as string);
+    await b.engine.close();
+    const journal = Journal.open(b.journalPath).journal;
+    journal.append({ type: 'undone', id: asked.id as string }, b.clock.now);
+    journal.close();
+    await b.restart();
+    expect(await b.engine.status()).toMatchObject({
+      status: {
+        problem: expect.stringContaining(
+          `undone the request ${asked.id as string}, not ended or undone already`,
+        ),
+      },
+    });
+  });
+
   test('of the system set forward ends no cooldown, until a restart takes the new time', async () => {
     const b = setUp();
     const of = (flow: string, observedAt: number) =>
@@ -780,6 +802,19 @@ describe.if(process.platform === 'linux')('the firewall', () => {
     expect(typesOf(b.journalPath).at(-1)).toBe('ended');
     expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'ended' });
     expect(await b.engine.status()).toMatchObject({ status: { active: 0, firewall: null } });
+  });
+
+  test('keeps a block in force past every window while no reading since its approval shows it', async () => {
+    const { b } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    // The approval reads the firewall before it blocks, and no reading follows.
+    await b.engine.approve(ADMIN, asked.id as string);
+    b.clock.now += 2 * 86_400_000;
+    await b.engine.request(CLIENT, { v: 1, type: 'request' });
+    expect(b.engine.state(CLIENT, { v: 1, type: 'state', id: asked.id })).toMatchObject({
+      state: 'applied',
+    });
   });
 
   test('that lost a block before its end, as a reload does, records it lost and never adds it again', async () => {
@@ -994,7 +1029,8 @@ describe.if(process.platform === 'linux')('a revert', () => {
       state: 'reverted',
       removed: true,
     });
-    expect(entriesOf(b.journalPath).at(-1)).toMatchObject({ type: 'reverted', by: ADMIN });
+    expect(entriesOf(b.journalPath).at(-2)).toMatchObject({ type: 'reverted', by: ADMIN });
+    expect(entriesOf(b.journalPath).at(-1)).toMatchObject({ type: 'undone', id: asked.id });
     expect(await b.engine.revert(ADMIN, asked.id as string)).toMatchObject({
       refusal: 'not-active',
     });
@@ -1367,8 +1403,9 @@ describe.if(process.platform === 'linux')('the emergency stop of the firewall', 
       'approved',
       'applied',
       'stopped',
+      'undone',
     ]);
-    expect(entriesOf(b.journalPath).at(-1)).toMatchObject({
+    expect(entriesOf(b.journalPath).at(-2)).toMatchObject({
       by: ADMIN,
       askedAt: new Date(askedAt).toISOString(),
     });
@@ -1423,6 +1460,7 @@ describe.if(process.platform === 'linux')('the emergency stop of the firewall', 
       'approved',
       'applied',
       'stopped',
+      'undone',
     ]);
     expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'cleared' });
   });

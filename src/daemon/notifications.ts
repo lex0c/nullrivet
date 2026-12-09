@@ -240,7 +240,9 @@ const responseNotification = (
     : later
       ? (outcomes[state] as string)
       : record.decision === 'unremoved'
-        ? `the response broker has not read back ${freeze ? 'thawed' : 'removed'} ${response}, ${asked}, ${ended[state]}; ${freeze ? 'the unit may still be frozen' : 'it approves no block until it can'}`
+        ? record.broker?.error === undefined
+          ? `the response broker has not read back ${freeze ? 'thawed' : 'removed'} ${response}, ${asked}, ${ended[state]}; ${freeze ? 'the unit may still be frozen' : 'it approves no block until it can'}`
+          : `the response broker could not be asked whether it read back ${freeze ? 'thawed' : 'removed'} ${response}, ${asked}, which it last answered ${state}: ${record.broker.error}; ${freeze ? 'the unit may still be frozen' : 'the block may still drop'}`
         : record.decision === 'recommended'
           ? `the rule ${record.rule} recommends ${response}, observed by ${record.evidence?.issuer} at ${record.evidence?.observedAt}`
           : record.decision === 'pending'

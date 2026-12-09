@@ -160,8 +160,8 @@ export interface ResponseRecord extends OutputRecord {
   // request and it waits for an administrator; the broker took it, and it no longer waited when
   // its answer reached the daemon, as when an answer was lost and the request sent again; the
   // request did not reach the broker or the broker refused it; a later state of a request the
-  // broker took, as the stage followed it; or a response reverted or cleared whose block the
-  // broker has not read back removed in time.
+  // broker took, as the stage followed it; or a response that may still be in force on the host
+  // past its time: the broker has not read it back undone, or could not be asked.
   decision: 'recommended' | 'refused' | 'pending' | 'taken' | 'failed' | 'outcome' | 'unremoved';
   refusal?: ResponseRefusal;
   // What the broker answered, or why it did not: of the approval mode.
@@ -177,6 +177,7 @@ export interface ResponseRecord extends OutputRecord {
     removed?: boolean;
     // Of a response the broker approved on its automatic policy, with no administrator.
     authorization?: 'automatic';
+    // Why the broker gave no answer. Of an unremoved record, `state` is then the last it gave.
     error?: string;
   };
   // The observation the decision rests on: the one consumed, or for a refusal the latest the task
@@ -695,11 +696,26 @@ export class ResponseStage {
     for (const [id, followed] of [...this.followed]) {
       if (followed.sending) continue;
       const outcome = await broker.check(id);
-      // A broker that does not answer, or refuses for now, as one whose operations wait too many,
-      // is asked again at the next round.
-      if (!('state' in outcome)) continue;
-      if (outcome.state === 'refused' && outcome.refusal !== 'not-known') continue;
       const now = (this.deps.now ?? Date.now)();
+      // A broker that does not answer, or refuses for now, as one whose operations wait too many,
+      // is asked again at the next round. A response that may still be in force on the host past
+      // its time is told all the same, by the state last recorded: a broker that cannot be asked
+      // shows nothing undone.
+      if (
+        !('state' in outcome) ||
+        (outcome.state === 'refused' && outcome.refusal !== 'not-known')
+      ) {
+        const { state, until } = followed;
+        if (state === null || now <= until || !unremovedPast(followed.request, state)) continue;
+        const error =
+          'error' in outcome
+            ? outcome.error
+            : `the broker refused the question for now: ${outcome.refusal}`;
+        this.counts.unremoved += 1;
+        this.deps.write(recordOf(followed.request, 'unremoved', { state, error }, now));
+        moves.push(() => Object.assign(followed, { until: now + UNREMOVED_REPEAT_MS }));
+        continue;
+      }
       let { state, recorded, until } = followed;
       let held = true;
       // A request the broker took and no longer knows: it forgot it long since, or it runs on a new

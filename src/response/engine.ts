@@ -538,7 +538,7 @@ export class ResponseEngine {
       ...(state === 'pending' ? { expiresAt: iso(tracked.expiresAt) } : {}),
       ...(tracked.endsAt === undefined ? {} : { endsAt: iso(tracked.endsAt) }),
       ...(handler.undoneStates.includes(state)
-        ? { removed: handler.undoneWhy(tracked) === null }
+        ? { removed: tracked.undoneAt !== undefined || handler.undoneWhy(tracked) === null }
         : {}),
       ...(tracked.authorization === undefined ? {} : { authorization: 'automatic' as const }),
     };
@@ -836,6 +836,7 @@ export class ResponseEngine {
         this.deps.log(`error: ${why}`);
       }
     }
+    this.noteUndone();
     return changes;
   }
 
@@ -1150,16 +1151,28 @@ export class ResponseEngine {
   }
 
   // Forgets the requests past the horizon, but for those whose response the host may still hold:
-  // approved and in force in the journal, or ended in a state their handler reads back undone,
-  // while no reading showed them undone.
+  // one in force in the journal while no reading shows it undone, and one ended in a state its
+  // handler reads back undone until the journal holds that it was.
   private prune(now: number): void {
     this.book.prune(now, (tracked) => {
       const handler = this.handlerOf(tracked);
-      return (
-        (isResponse(tracked) || handler.undoneStates.includes(tracked.state)) &&
-        handler.undoneWhy(tracked) !== null
-      );
+      if (handler.undoneStates.includes(tracked.state)) return tracked.undoneAt === undefined;
+      return isResponse(tracked) && handler.undoneWhy(tracked) !== null;
     });
+  }
+
+  // Writes when a reading first showed undone a response ended in a state its handler reads back
+  // undone, so that the request is kept for the horizon past that time across restarts.
+  private noteUndone(): void {
+    if (this.problem !== null) return;
+    const now = this.now();
+    for (const tracked of this.book.approved()) {
+      if (tracked.undoneAt !== undefined) continue;
+      const handler = this.handlerOf(tracked);
+      if (!handler.undoneStates.includes(tracked.state)) continue;
+      if (handler.undoneWhy(tracked) !== null) continue;
+      if (!this.note({ type: 'undone', id: tracked.request.id }, now)) return;
+    }
   }
 
   private handlerOf(tracked: Tracked): ActionHandler {

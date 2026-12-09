@@ -330,8 +330,8 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
       ok: true,
       request: { state: 'failed' },
     });
-    expect(typesOf(id)).toEqual(['requested', 'approved', 'failed']);
-    expect(entriesOf(b.journalPath).at(-1)?.error).toContain('the executor refused it (unit)');
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'failed', 'undone']);
+    expect(entriesOf(b.journalPath).at(-2)?.error).toContain('the executor refused it (unit)');
     expect(systemd.calls).toEqual([]);
   });
 
@@ -429,19 +429,21 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
     writeFileSync(
       b.journalPath,
       `${entriesOf(b.journalPath)
-        .filter((entry) => !(entry.type === 'failed' && entry.id === id))
+        .filter(
+          (entry) => !((entry.type === 'failed' || entry.type === 'undone') && entry.id === id),
+        )
         .map((entry) => JSON.stringify(entry))
         .join('\n')}\n`,
     );
     await b.restart();
     await b.engine.start();
-    expect(stateOf(id)).toMatchObject({ state: 'failed' });
-    expect(entriesOf(b.journalPath).at(-1)).toMatchObject({
+    expect(stateOf(id)).toMatchObject({ state: 'failed', removed: true });
+    expect(entriesOf(b.journalPath).at(-2)).toMatchObject({
       type: 'failed',
       id,
       error: 'the executor does not hold it',
     });
-    expect(typesOf(id)).toEqual(['requested', 'approved', 'failed']);
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'failed', 'undone']);
     expect(systemd.calls).toEqual([]);
   });
 
@@ -485,7 +487,7 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
     await b.restart();
     await b.engine.start();
     expect(stateOf(id)).toMatchObject({ state: 'ended' });
-    expect(typesOf(id)).toEqual(['requested', 'approved', 'applied', 'ended']);
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'applied', 'ended', 'undone']);
     expect(systemd.calls).toEqual([`freeze ${UNIT}`, `thaw ${UNIT}`]);
   });
 
@@ -589,6 +591,12 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
     await b.engine.tick();
     expect(freezerOf()).toBe('running');
     expect(stateOf(id)).toMatchObject({ state: 'ended', removed: true });
+    // Kept for those windows past the reading that showed it thawed, across a restart, so that a
+    // client following it is told: then forgotten.
+    await b.restart();
+    await b.engine.start();
+    expect(stateOf(id)).toMatchObject({ state: 'ended', removed: true });
+    b.clock.now += 2 * 86_400_000;
     await b.restart();
     await b.engine.start();
     expect(stateOf(id)).toMatchObject({ state: 'refused', refusal: 'not-known' });
@@ -675,7 +683,7 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
     systemd.apply(UNIT, 'running');
     await b.engine.tick();
     await b.engine.tick();
-    expect(typesOf(id)).toEqual(['requested', 'approved', 'applied', 'lost']);
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'applied', 'lost', 'undone']);
     expect(link.calls.filter((call) => call === 'freeze')).toHaveLength(1);
     expect(systemd.calls.filter((call) => call.startsWith('freeze'))).toEqual([`freeze ${UNIT}`]);
     expect(freezerOf()).toBe('running');
@@ -860,6 +868,41 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
     expect(b.engine.state(CLIENT, { v: 1, type: 'state', id: block.id })).toMatchObject({
       state: 'applied',
     });
+  });
+
+  test('tells a freeze read back thawed as such after a restart that cannot read the executor', async () => {
+    const { b, pendingFreeze, stateOf, stopExecutor, typesOf } = await withExecutor();
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    await b.engine.revert(ADMIN, id);
+    expect(typesOf(id).at(-1)).toBe('undone');
+    await stopExecutor();
+    await b.restart();
+    await b.engine.start();
+    expect(stateOf(id)).toMatchObject({ state: 'reverted', removed: true });
+  });
+
+  test('ends a freeze of the dry run at its end, with nothing to read back', async () => {
+    const { b, pendingFreeze, stateOf, typesOf } = await withExecutor({ executor: false });
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    await b.engine.tick();
+    expect(stateOf(id)).toMatchObject({ state: 'applied' });
+    b.clock.now += 120_000;
+    await b.engine.tick();
+    expect(stateOf(id)).toMatchObject({ state: 'ended', removed: true });
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'applied', 'ended', 'undone']);
+  });
+
+  test('keeps a freeze in force past every window while no reading since its approval shows it', async () => {
+    const { b, link, pendingFreeze, stateOf } = await withExecutor();
+    const id = await pendingFreeze();
+    // The approval reads the executor before it freezes, and no reading follows.
+    await b.engine.approve(ADMIN, id);
+    expect(link.calls.slice(-2)).toEqual(['read', 'freeze']);
+    b.clock.now += 2 * 86_400_000;
+    await b.engine.request(CLIENT, { v: 1, type: 'request' });
+    expect(stateOf(id)).toMatchObject({ state: 'applied' });
   });
 
   test('freezes nothing with the dry run, which names no executor', async () => {

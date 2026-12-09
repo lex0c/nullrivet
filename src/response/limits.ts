@@ -52,6 +52,8 @@ export interface Tracked<R extends BrokerRequest = BrokerRequest> {
   endsAt?: number;
   // When a response stopped being in force before its end: reverted, cleared by a stop, or lost.
   endedAt?: number;
+  // When a response ended was first read back undone, as the journal holds it.
+  undoneAt?: number;
 }
 
 // A request of `action`.
@@ -222,6 +224,19 @@ export class RequestBook {
         }
         tracked.state = entry.type;
         if (entry.type !== 'ended') tracked.endedAt = at;
+        return null;
+      }
+      case 'undone': {
+        const tracked = this.byId.get(entry.id);
+        if (
+          tracked === undefined ||
+          tracked.endsAt === undefined ||
+          isResponse(tracked) ||
+          tracked.undoneAt !== undefined
+        ) {
+          return `undone the request ${entry.id}, not ended or undone already`;
+        }
+        tracked.undoneAt = at;
         return null;
       }
       case 'stopped':
@@ -436,8 +451,9 @@ export class RequestBook {
 
   // Forgets the requests past the horizon: none of them counts against a limit any more, and the
   // observations they consumed are too old for any action to take. One whose response the host
-  // may still hold, by `held`, is kept whatever its age, until a reading shows it undone: a client
-  // following it is never told the broker no longer knows it while its effect may stand.
+  // may still hold, by `held`, is kept whatever its age, and one read back undone for the horizon
+  // past that: a client following it is told it undone, and never that the broker no longer knows
+  // it while its effect may stand.
   prune(now: number, held: (tracked: Tracked) => boolean = () => false): void {
     for (const [id, tracked] of this.byId) {
       const end = endOf(tracked, now);
@@ -447,7 +463,8 @@ export class RequestBook {
         tracked.shadow?.eligible === true
           ? tracked.requestedAt + tracked.request.seconds * 1000
           : Number.NEGATIVE_INFINITY;
-      if (end === null || now - Math.max(end, simulated) <= this.horizonMs) continue;
+      const undone = tracked.undoneAt ?? Number.NEGATIVE_INFINITY;
+      if (end === null || now - Math.max(end, simulated, undone) <= this.horizonMs) continue;
       if (held(tracked)) continue;
       this.byId.delete(id);
       this.identities.delete(attestationIdentity(tracked.claims));

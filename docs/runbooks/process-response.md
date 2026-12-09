@@ -1303,10 +1303,13 @@ a restart setting as `ineligible`: the daemon's record is `failed` with that ref
   response that ended, by a revert, the stop, its end, or as it was lost or failed, two minutes
   after the daemon recorded it, or it still holds the freeze in force two minutes past its end, as
   while it cannot read the executor: the unit may still be frozen. `nullrivet-response status`
-  says whether it can read the executor. `nullrivet-response active` lists a
-  freeze the executor still holds, `systemctl show -P FreezerState <unit>` reads the unit, and
+  says whether it can read the executor. `nullrivet-response active` lists a freeze the executor
+  still holds, `systemctl show -P FreezerState <unit>` reads the unit, and
   `journalctl -u nullrivet-response-executor` says why its thaw did not end. The daemon tells it
-  again every hour until the broker reads the unit back thawed.
+  again every hour until the broker reads the unit back thawed. A record with `broker.error` is one
+  the daemon could not ask the broker about: `state` is the last the broker gave, and
+  `systemctl status nullrivet-response` says whether the broker runs. Read the unit's freezer
+  state yourself meanwhile.
 - **`response.lost`:** the unit was thawed before its end with no decision of the broker, as by an
   administrator's `systemctl thaw`, or by the executor at a start after its policy stopped listing
   the unit or its record could not be read. The broker does not freeze it again. Decide again from

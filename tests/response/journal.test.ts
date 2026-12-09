@@ -103,6 +103,21 @@ describe.if(process.platform === 'linux')('Journal', () => {
     ]);
   });
 
+  test('gives back when a response ended was read back undone', () => {
+    const path = fresh();
+    const opened = Journal.open(path);
+    for (const [index, entry] of ENTRIES.slice(0, 3).entries()) {
+      opened.journal.append(entry, T0 + index * 1000);
+    }
+    opened.journal.append({ type: 'ended', id: ID }, T0 + 960_000);
+    opened.journal.append({ type: 'undone', id: ID }, T0 + 990_000);
+    opened.journal.close();
+    expect(Journal.open(path).records.slice(-2)).toEqual([
+      { seq: 4, at: T0 + 960_000, entry: { type: 'ended', id: ID } },
+      { seq: 5, at: T0 + 990_000, entry: { type: 'undone', id: ID } },
+    ]);
+  });
+
   test('gives back the decisions of the automatic policy, apart from those of administrators', () => {
     const path = fresh();
     const hash = `sha256:${'a'.repeat(64)}`;

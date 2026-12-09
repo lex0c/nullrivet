@@ -85,6 +85,10 @@ export type JournalEntry =
   // A request no one decided before its evidence grew too old: written once the broker sees it,
   // so that no clock set back after a restart makes it pending again.
   | { type: 'expired'; id: string }
+  // A response ended, as its action may leave it on the host, that a reading first showed undone:
+  // its block removed or its unit thawed. The broker keeps the request for its horizon past it,
+  // whatever restarts between, so that a client following it is told it undone.
+  | { type: 'undone'; id: string }
   // The stop holds from when it was asked, `askedAt`; its entry is written once the operation under
   // way ends, and its `at` is that time, so that the journal's times never go back. A stop its file
   // held and the journal did not, as after a crash before its entry, is written once the broker
@@ -255,6 +259,7 @@ const readEntry = (fields: Record<string, unknown>): JournalEntry | null => {
     case 'expired':
     case 'lost':
     case 'ended':
+    case 'undone':
       return keys === 'id,type' && id !== null ? { type: fields.type, id } : null;
     case 'failed':
       return keys === 'error,id,type' && id !== null && typeof fields.error === 'string'

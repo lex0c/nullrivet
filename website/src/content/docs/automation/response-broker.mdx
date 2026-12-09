@@ -326,9 +326,10 @@ $ nullrivet-response pending
   reading tells.
 - **An ended freeze is not a thawed unit.** Whatever ends a freeze, its end, a revert, the stop, or
   a failure, the unit stays frozen until the executor thaws it. The broker keeps the freeze in
-  view, whatever its age, until it sees the unit thawed, and tells the daemon whether it did. The
-  daemon tells you when it did not within two minutes, or when a freeze is still in force for the
-  broker two minutes past its end, as while it cannot reach the executor, then every hour.
+  view, whatever its age, until it sees the unit thawed, then for at least a day, across restarts, and
+  tells the daemon whether it did. The daemon tells you when it did not within two minutes, or
+  when a freeze is still in force for the broker two minutes past its end, as while it cannot reach
+  the executor, then every hour.
 - **A freeze the broker cannot account for**, one the executor holds with no response in force
   behind it, is thawed, and the broker approves no freeze until it reads it thawed.
   `nullrivet-response reconcile` reads the executor again and tells what stands in the way.

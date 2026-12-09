@@ -82,6 +82,9 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
   // still hold its block.
   private readings = 0;
   private endedAtReading = 0;
+  // The responses carried out since the last reading, which shows nothing of their blocks: the
+  // approval reads the firewall before it blocks.
+  private readonly carriedSinceReading = new Set<string>();
   // Whether the adapter has no firewall to read, as the dry run: it removes no block.
   private firewallless = false;
   // Why the last reading of the firewall failed, or null: its blocks are then not known, and not
@@ -210,6 +213,9 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
     const reading = this.lastReading;
     if (reading === null || reading.seq <= this.endedAtReading) {
       return 'the firewall was not read back since';
+    }
+    if (this.carriedSinceReading.has(tracked.request.id)) {
+      return 'the firewall was not read back since the block was carried out';
     }
     if (!reading.settled) {
       return 'the firewall was last read while a process of the adapter could still change it';
@@ -390,6 +396,7 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
     }
     this.unaccountedBlocks = unaccounted;
     this.readings += 1;
+    this.carriedSinceReading.clear();
     this.lastReading = {
       at: now,
       seq: this.readings,
@@ -469,6 +476,7 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
   async carryOut(tracked: Block, endsAt: number): Promise<void> {
     const { context } = this;
     const { id, address } = tracked.request;
+    this.carriedSinceReading.add(id);
     // The time left of the response, so that the kernel ends its block no later than its end.
     const seconds = Math.max(1, Math.floor((endsAt - context.now()) / 1000));
     try {

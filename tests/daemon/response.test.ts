@@ -654,6 +654,44 @@ describe('ResponseStage in the approval mode', () => {
     expect(stage.stats()).toMatchObject({ following: 0, unfollowed: 0 });
   });
 
+  test('tells a removal past its time while the broker cannot be asked, by the state last recorded', async () => {
+    const { written, sent, propose, stage, states, clock } = setUpBroker();
+    propose();
+    const id = sent[0]?.id as string;
+    const endsAt = '2026-12-07T13:17:00.000Z';
+    sent[0]?.settle({ state: 'applied', endsAt });
+    states.set(id, { state: 'reverted', endsAt, removed: false });
+    await stage.follow();
+    states.delete(id);
+    clock.now += 130_000;
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      decision: 'unremoved',
+      broker: { state: 'reverted', error: 'the broker at /run/b.sock cannot be reached' },
+    });
+    // Refused for now, as a broker whose operations wait too many.
+    states.set(id, { state: 'refused', refusal: 'busy' });
+    clock.now += 3_610_000;
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      decision: 'unremoved',
+      broker: { state: 'reverted', error: 'the broker refused the question for now: busy' },
+    });
+    expect(stage.stats()).toMatchObject({ following: 1, unremoved: 2, unfollowed: 0 });
+  });
+
+  test('neither tells nor lets go of a block in force past its time while the broker cannot be asked', async () => {
+    // The kernel removes a block at its end.
+    const { written, sent, propose, stage, clock } = setUpBroker();
+    propose();
+    const endsAt = '2026-12-07T13:17:00.000Z';
+    sent[0]?.settle({ state: 'applied', endsAt });
+    clock.now = Date.parse(endsAt) + 3_600_000;
+    await stage.follow();
+    expect(written.map((record) => record.decision)).toEqual(['taken']);
+    expect(stage.stats()).toMatchObject({ following: 1, unremoved: 0, unfollowed: 0 });
+  });
+
   test('follows a response ended, lost or failed while the broker answers it not read back undone', async () => {
     // As a freeze is answered, which no timer of the host thaws.
     const { written, sent, propose, stage, states, clock } = setUpBroker();
@@ -1244,5 +1282,52 @@ describe('ResponseStage of a freeze', () => {
       broker: { state: 'ended', removed: true },
     });
     expect(stage.stats()).toMatchObject({ following: 0, unfollowed: 0 });
+  });
+
+  test('tells a freeze past its end while the broker cannot be asked, by the state last recorded', async () => {
+    const written: ResponseRecord[] = [];
+    const sent: { request: Record<string, unknown>; settle: (o: BrokerOutcome) => void }[] = [];
+    const clock = { now: T0 + 60_000 };
+    const stage = new ResponseStage(
+      {
+        asset: 'vm-prod-01',
+        write: (record) => written.push(record),
+        now: () => clock.now,
+        broker: {
+          submit: (_id, request, settle) => sent.push({ request, settle }),
+          check: async () => ({ error: 'the broker cannot be reached' }),
+        },
+        readUnit: async () => ({ ok: true, value: RUNNING }),
+      },
+      300_000,
+    );
+    const rule = freezeRule();
+    stage.propose(freeze, {
+      session: 's1',
+      rule: {
+        ...rule,
+        response: { ...(rule.response as NonNullable<DaemonRule['response']>), mode: 'approval' },
+      },
+      attested: [{ ...process(), signature: 'c2lnbmF0dXJl' }],
+    });
+    const endsAt = '2026-12-07T13:15:00.000Z';
+    sent[0]?.settle({ state: 'applied', endsAt });
+    clock.now = Date.parse(endsAt) + 60_000;
+    await stage.follow();
+    expect(written.map((record) => record.decision)).toEqual(['taken']);
+    clock.now = Date.parse(endsAt) + 180_000;
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      decision: 'unremoved',
+      unit: 'batch-worker.service',
+      broker: { state: 'applied', error: 'the broker cannot be reached' },
+    });
+    clock.now += 3_000_000;
+    await stage.follow();
+    expect(written).toHaveLength(2);
+    clock.now += 700_000;
+    await stage.follow();
+    expect(written.map((record) => record.decision)).toEqual(['taken', 'unremoved', 'unremoved']);
+    expect(stage.stats()).toMatchObject({ following: 1, unremoved: 2, unfollowed: 0 });
   });
 });

@@ -379,8 +379,11 @@ followed the same way, since nothing but the executor thaws a unit: its `respons
 `response.failed` waits until the broker sees the unit thawed. One still not seen undone two
 minutes later, or a freeze the broker still holds in force two minutes past its end, as while it
 cannot reach the executor, is recorded as `unremoved` and notified as `response.unknown`, then
-every hour until the broker sees it undone: the daemon never stops following it. A broker started
-on a new journal no longer knows the requests: the daemon records it, and stops following them.
+every hour until the broker sees it undone: the daemon never stops following it. A broker that
+cannot be reached is no sign that anything was undone: such a response past its time is recorded
+as `unremoved` all the same, with the last state the broker gave and why it could not be asked. A
+broker started on a new journal no longer knows the requests: the daemon records it, and stops
+following them.
 The daemon follows 1,024 requests at most: past that, a new one is recorded as `failed` and not
 sent, since nothing would record what became of it.
 

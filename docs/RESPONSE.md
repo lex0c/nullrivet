@@ -321,8 +321,11 @@ of the block, in a table as root makes it with no element the broker cannot read
 all, while no `nft` the broker gave up on still runs, before that reading or since, which could add
 the block back. Of a freeze, it is `true` once a reading of the executor taken since no longer holds
 the freeze, while no call the executor made of systemd may still be carried out, and says it holds
-no unit it cannot name. It is `false` until then, as while a block could not be removed or a unit
-thawed. The dry run, which changes nothing, answers `true`.
+no unit it cannot name. A reading taken before the response was carried out, as the one an
+approval takes before it blocks or freezes, shows nothing of it. It is `false` until then, as while
+a block could not be removed or a unit thawed, and `true` from then on: the journal holds `undone`
+once a reading first showed it, and a broker started again, which cannot read its host, still
+answers `true`. The dry run, which changes nothing, answers `true`.
 
 A freeze has `removed` in every state it ends in: `ended`, `lost` and `failed` as well. No timer of
 the host thaws a unit, and a freeze ended, at its end, before it or as it failed, stays frozen until
@@ -687,7 +690,7 @@ it reads while the stop holds is thawed. Under a broken journal, the executor is
 is written or thawed on the journal's account.
 
 With the dry run, the broker asks no executor: a freeze approved is written `applied`, and nothing
-is frozen.
+is frozen. It is written `ended` at its end, with no reading to wait for.
 
 ## Administration
 
@@ -783,8 +786,10 @@ block; the command waits 180 seconds.
 broker acts on it or answers: `opened`, the first, with the adapter the journal is of; `requested`
 with the request and its evidence as signed, `approved` with its administrator, or its
 `authorization` by the automatic policy, and its end, `applied`, `failed`, `denied`, `expired`,
-`reverted` with its administrator, `ended`, `lost`, `stopped` with its administrator and when it was
-asked, `askedAt`, and `resumed`. The automatic mode adds `automatic-declined`, with why the policy
+`reverted` with its administrator, `ended`, `lost`, `undone`, once a reading first showed undone a
+response ended that its action may leave on the host, a block reverted or cleared or a freeze
+whatever ended it, `stopped` with its administrator and when it was asked, `askedAt`, and
+`resumed`. The automatic mode adds `automatic-declined`, with why the policy
 did not approve a request, `shadow-evaluated`, with what the shadow held of one, `tripped`, with
 why and the administrator who tripped it, if one did, and `rearmed` with its administrator; each
 decision of the automatic policy names the SHA-256 of the policy's text. A `stopped` the broker wrote on
@@ -801,9 +806,11 @@ before it, 64 zeros for the first.
 When the broker starts, it reads the journal whole and rebuilds what it needs: the requests and
 their ids, the observations they consumed, and the responses that count against the limits, those
 of the last day, the longest cooldown and a minute. Whatever their age, it keeps too the responses
-that may still stand on the host: one the journal holds in force, a block a revert or the stop
-ended, or a freeze whatever ended it, until a reading shows it undone. A client that follows one is
-never answered `not-known` while its block may still drop or its unit stay frozen.
+that may still stand on the host: one the journal holds in force, until a reading taken since it
+was carried out shows it undone, and a block a revert or the stop ended, or a freeze whatever ended
+it, until the journal holds `undone`, and for as long again past that entry. A client that follows
+one is never answered `not-known` while its block may still drop or its unit stay frozen, and is
+told it undone, across restarts, as long as it asks within that time.
 
 - **A crash during a write** leaves a last line without its line break, which the broker never
   acted on: it is removed, and the broker says so in its log.
