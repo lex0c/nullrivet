@@ -340,13 +340,17 @@ $ nullrivet-response pending
   behind it, is thawed, and the broker approves no freeze until it reads it thawed.
   `nullrivet-response reconcile` reads the executor again and tells what stands in the way.
 - **An executor that does not answer** keeps the broker from approving any freeze, and from
-  telling what it holds; blocks go on. A freeze still ends: the executor thaws each unit at its
-  end, or when it starts again, if it was down then.
+  telling what it holds. Blocks go on, slower: the broker reads the executor every 30 seconds, and
+  each request, approval or revert of a block waits up to 30 seconds for that reading. The daemon
+  waits 10 seconds for an answer, so it may record a request `failed` before it reads it pending.
+  A freeze still ends: the executor thaws each unit at its end, or when it starts again, if it
+  was down then.
 - **One operation at a time.** The broker carries out its operations one after the other, whatever
-  their action: a block's approval or revert waits for a freeze's operation under way, up to two
-  and a half minutes when the executor is slow. The stop holds at once, and removes the blocks
-  once that operation ended. An approval the command stops waiting for goes on: `pending` and
-  `active` tell what became of it.
+  their action: a block's approval or revert waits for each operation of a freeze before it, up to
+  two and a half minutes for a freeze's approval when polkit or the executor is slow. The stop
+  holds at once, and removes the blocks once the operation under way ended, before it thaws the
+  units. An approval the command stops waiting for goes on: `pending` and `active` tell what
+  became of it.
 
 ## Let it block on its own
 

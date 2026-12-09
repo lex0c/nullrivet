@@ -892,14 +892,21 @@ The unit starts after `time-sync.target`, which waits for the clock to be synchr
   nftables: no other host, cloud firewall or container network. `systemd.freeze_unit`, of one
   service the policies list, approved by an administrator alone: no automatic freeze, no scope, no
   process apart from its unit, and no renewal.
-- **One operation at a time, of every action.** The broker carries out its operations one after
-  the other, so that the journal and the limits every action shares stay in one order: a request,
-  an approval, a revert or a reading of a block waits for the operation of a freeze under way, up
-  to 155 seconds for its approval, and up to 120 seconds for a reading of the executor that thaws a
-  freeze. The emergency stop holds at once, and refuses what waits behind the operation under way,
-  but removes the blocks once that operation ended. An approval waiting behind another may be
-  answered past the 180 seconds the command waits: the command then exits with 1, the broker goes
-  on, and `pending` or `active` tells what became of the request.
+- **One operation at a time, of every action.** The broker carries out its operations one after the
+  other, so that the journal and the limits every action shares stay in one order: a request, an
+  approval, a revert or a reading of a block waits for each operation of a freeze queued before it,
+  up to 155 seconds for an approval, up to 120 seconds for a reading of the executor that thaws a
+  freeze, and 30 seconds for a reading the executor does not answer. The broker queues a reading of
+  the host every 30 seconds, of the executor as well while the policy allows freezes or the journal
+  holds one: while the executor does not answer, or a thaw waits for polkit, each operation of a
+  block waits up to 30 seconds for the reading under way. That is past the 10 seconds the daemon
+  waits for the answer to a request: it sends the request once more, and records it `failed` if
+  neither is answered in time, until it reads it pending. The emergency stop holds at once, and
+  refuses what waits behind the operation under way, but removes the blocks once that operation
+  ended. It removes them before it thaws the units: an `nft` that does not answer delays the thaws
+  by its 10 seconds, and an executor that does not answer delays no removal. An approval waiting
+  behind another may be answered past the 180 seconds the command waits: the command then exits with
+  1, the broker goes on, and `pending` or `active` tells what became of the request.
 - **One freezer state a unit.** systemd keeps no owner of a freeze: a thaw by anyone undoes the
   executor's freeze, which the broker then writes `lost`, and a thaw of the executor undoes a
   freeze an administrator made of a unit it lists.

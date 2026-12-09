@@ -4,8 +4,8 @@ The freeze of a systemd unit, tested end to end on a virtual machine: a real Fal
 by the shim, read by the daemon's model, sent to the response broker, approved by an
 administrator, carried out by the executor through systemd and polkit, thawed at its end, and told
 through real notifications. The tests also cover the security boundaries, crashes, calls that
-polkit holds, expiry under load, the emergency stop over both actions, and the network response it
-must leave as it was.
+polkit holds, expiry under load, the emergency stop over both actions, the waits of one action on
+the other, and the network response it must leave as it was.
 
 Each test is recorded with what was expected, what was observed, its measures, its result and its
 evidence. A result is `pass`, `fail`, `limitation` (the behaviour is as designed and documented, and
@@ -26,6 +26,7 @@ the repository.
 - [G. Notifications](#g-notifications)
 - [H. Network response](#h-network-response)
 - [I. Suite, typecheck and builds](#i-suite-typecheck-and-builds)
+- [K. Waits between the two actions](#k-waits-between-the-two-actions)
 - [Not covered](#not-covered)
 
 ## Environment
@@ -116,6 +117,12 @@ Set up as [the process runbook](../runbooks/process-response.md) and
 | H3 | Regression of the automatic mode, its breaker and shadow: the earlier harnesses | pass |
 | H4 | A journal of the broker from before the process response, taken over and handed back | pass |
 | I1–I4 | Suite, typecheck, lint, builds | pass |
+| K1 | A block asked and approved while polkit holds a freeze's call for 20 seconds | pass |
+| K2 | Blocks asked and approved while polkit holds a freeze's call for 120 seconds | limitation |
+| K3 | Blocks asked and approved while the executor does not answer | limitation |
+| K4 | The emergency stop while polkit holds a freeze's call | limitation |
+| K5 | The emergency stop while the executor does not answer | pass |
+| K6 | The emergency stop while nft does not answer | pass, limitation |
 
 ## Findings
 
@@ -125,6 +132,7 @@ Set up as [the process runbook](../runbooks/process-response.md) and
 | N2 | Documentation | The attested Suricata signature matches `-> $HOME_NET`, whose default holds the private ranges alone: a request to a host's public address raises no alert, and nothing is attested. | The network runbook now says to put each address of the shim's `addresses` in `HOME_NET`. |
 | N3 | Known limitation | The first alert a shim writes after the daemon stopped or restarted is lost: `socat` ends at that write, with the shim, which follows its input from the end once started again. Seen once, at A1. | None: both runbooks state it. |
 | N4 | Documentation | A broker of an earlier version stops on the first line it does not write, as `undone`: it takes no request and approves nothing on the journal of a later one (H4). | The broker's documentation now says that a later broker takes an earlier one's journal, and that going back takes a new journal. |
+| N5 | Documentation | The broker's documentation said that an operation of a block waits for the operation of a freeze under way. It waits for each one queued before it, the readings the broker queues every 30 seconds among them, each up to 30 seconds while the executor does not answer or a thaw waits for polkit: past the 10 seconds the daemon waits for an answer (K2, K3). Nor did it say that the stop removes the blocks before it thaws, so that an `nft` that does not answer delays the thaws (K6). | The broker's documentation and the site page now say so. |
 | O1 | Observation | While the executor cannot be read, `status` counts a freeze past its end as not in force, and `active` lists no freeze, though the unit may still be frozen (C2b, D3). The same `status` says that it approves no freeze because the executor cannot be read back, and the daemon records `unremoved` two minutes past the end (C1, D3). | None. |
 | O2 | Observation | A freeze ends at its approval plus its seconds: a freeze call that polkit delays shortens the freeze by the delay (D1: 45 seconds of 60). | None. |
 | O3 | Observation | While a thaw waits for polkit, a reading of the executor can wait as long: the broker gives it up after 30 seconds, and `status` says the executor cannot be read back (D3). | None. |
@@ -789,6 +797,190 @@ observed: >
 result: pass
 evidence: the outputs of the runs.
 limitations: none
+```
+
+## K. Waits between the two actions
+
+The broker carries out one operation at a time, whatever its action. These tests measure how long
+an operation of one action waits on one of the other, and how the emergency stop undoes each
+action while the other's means do not answer. Each ran on a new VM with the chain but the daemon:
+the blocks are asked by direct requests, each resting on a real attestation. The address requests
+`/etc/passwd` of the site, Suricata alerts, and the shim attests the alert as its unit would, its
+unit writing the events to a file in place of the daemon's socket. polkitd and the executor are
+stopped with SIGSTOP; in K6, `nft` is replaced by a wrapper that hangs every call until it is
+killed. T0 is when the fault began.
+
+```yaml
+test: K1
+commit: 28980be
+environment: >
+  VM, direct requests; the freeze of work-a.service approved at T0, polkitd stopped from T0 for 20
+  seconds; at T0+2 s, a pending block of 203.0.113.77 approved and a block of 203.0.113.78 asked
+expected: >
+  The block's approval and the request wait for the freeze's approval, which ends once polkit
+  answers; then the block is carried out and the request taken pending.
+observed: >
+  polkitd continued at T0+20.04 s; the freeze was carried out and its approval answered after
+  20.07 s. The block's approval was answered "carried out" after 18.07 s, and 203.0.113.77 read
+  blocked at 17:46:12.268; the request was answered pending after 17.86 s.
+metrics:
+  block_approval_wait_ms: 18068
+  block_request_answer_ms: 17861
+result: pass
+evidence: >
+  Journal: freeze approved 17:45:52.160, applied 17:46:12.193; block approved 17:46:12.201,
+  applied 17:46:12.209; the second request 17:46:12.211.
+limitations: >
+  A first run stopped no polkitd, which starts on demand and was not running yet: with nothing
+  held, the freeze was carried out in 179 ms, the block in 71 ms, and the request answered in 16
+  ms. The run above started polkitd first.
+```
+
+```yaml
+test: K2
+commit: 28980be
+environment: >
+  As K1, with work-b.service and polkitd stopped from T0 for 120 seconds; pending blocks approved
+  and blocks asked at T0+2 s and at T0+60 s
+expected: >
+  The freeze's call gets no answer and the freeze fails; each operation of a block waits for the
+  operations of the freeze queued before it, within the bounds the broker's documentation gives.
+observed: >
+  The freeze's approval held the broker for 75.2 seconds: FreezeUnit got no answer, the freeze
+  was written failed at T0+50.1 s, "the executor thaws it", and the approval was answered
+  "approved, and it could not be carried out" once the executor's thaw, which polkit held as well,
+  gave up. A reading of the host, queued during the approval, then waited its 30 seconds: "the
+  executor cannot be read back: the executor did not answer in 30 seconds". The block approved at
+  T0+2 s was carried out after 103.3 seconds, and the request asked then was answered pending
+  after 103.1 seconds. The next reading waited until polkitd continued, at T0+120.07 s: the block
+  approved at T0+60 s was carried out after 60.1 seconds, and the request asked then answered
+  after 59.9 seconds. The unit was never frozen; the executor thawed it, its freeze failed, as
+  polkitd continued.
+metrics:
+  freeze_approval_ms: 75248
+  block_approval_wait_ms: [103272, 60110]
+  block_request_answer_ms: [103062, 59887]
+result: limitation
+evidence: >
+  Journal: freeze approved 17:34:24.270, failed 17:35:14.385, undone 17:36:24.339; blocks
+  approved 17:36:09.491 and 17:36:24.348; requests 17:36:09.510 and 17:36:24.360.
+limitations: >
+  A block waits for each operation queued before it: the freeze's approval, then the readings the
+  broker queues every 30 seconds, each up to 30 seconds while a thaw waits for polkit (N5). The
+  daemon waits 10 seconds for the answer to a request, and as long again for the one it sends
+  again: it records a request answered later failed, until it reads it pending. That was not run
+  through the daemon here.
+```
+
+```yaml
+test: K3
+commit: 28980be
+environment: >
+  A new VM as K1's; no freeze in force, the executor stopped from T0 for 145 seconds; pending
+  blocks approved and blocks asked at T0+5 s, T0+60 s and T0+115 s
+expected: >
+  The broker approves no freeze while it cannot read the executor; blocks go on, each operation
+  waiting at most for the reading of the executor under way.
+observed: >
+  At T0+5 s, before a reading began, the approval was answered in 88 ms and the request in 16 ms.
+  The readings that followed each waited 30 seconds for the executor: at T0+60 s the approval
+  waited 14.2 seconds and the request 13.9; at T0+115 s, 19.2 and 19.0. status said "approves no
+  freeze: the executor cannot be read back: the executor did not answer in 30 seconds"; once the
+  executor continued, "the executor is as the journal holds it again".
+metrics:
+  block_approval_wait_ms: [88, 14161, 19211]
+  block_request_answer_ms: [16, 13923, 18980]
+result: limitation
+evidence: >
+  Journal: blocks approved 17:50:45.022, 17:51:54.084 and 17:52:54.181, each applied within 23
+  ms; requests 17:50:45.157, 17:51:54.111 and 17:52:54.202. The chain verified intact.
+limitations: >
+  While the executor does not answer, each operation of a block waits up to 30 seconds, past the
+  10 seconds the daemon waits for the answer to a request (N5).
+```
+
+```yaml
+test: K4
+commit: 28980be
+environment: >
+  VM as K1's; a block of 203.0.113.86 in force; the freeze of work-c.service approved at T0,
+  polkitd stopped from T0 for 60 seconds; stop by root at T0+3 s
+expected: >
+  The stop holds at once; it removes the block once the freeze's approval under way ended, and
+  thaws the unit once no call of it may still be carried out.
+observed: >
+  The broker logged "stopped by root" at T0+3.06 s, and took no request from then. The freeze's
+  approval ended when polkitd continued, at T0+60.06 s: "approved, its outcome not known". The
+  stop was then written, the block removed, and 203.0.113.86 read open at 17:38:15.234, 57.2
+  seconds after the stop was asked. The stop's answer, after 57.1 seconds, said "stopped, and the
+  responses could not be read back undone: systemd.freeze_unit: work-c.service ...: a call of
+  work-c.service that got no answer may still be carried out by systemd". The unit was never
+  frozen; the executor thawed it at 17:38:35.296, and the next reading wrote the freeze undone.
+metrics:
+  stop_to_block_removed_ms: 57189
+  stop_answered_ms: 57127
+result: limitation
+evidence: >
+  Journal: freeze approved 17:37:15.066, stopped 17:38:15.124, block undone 17:38:15.140, freeze
+  undone 17:38:55.424.
+limitations: >
+  The stop removes no block before the operation under way ends: a freeze's approval that polkit
+  holds keeps a block in force for as long, up to 155 seconds, as the broker's documentation says.
+```
+
+```yaml
+test: K5
+commit: 28980be
+environment: >
+  VM as K1's; a block of 203.0.113.87 and a freeze of work-d.service of 300 seconds in force; the
+  executor stopped from T0 for 130 seconds; stop by root at T0+2 s
+expected: >
+  The stop removes the block at once, whatever the executor does; the unit is thawed once the
+  executor answers; the stop says which action it could not read back undone.
+observed: >
+  The block was removed 77 ms after the stop was asked, and 203.0.113.87 read open 167 ms after
+  it. The stop's answer came after 90.1 seconds, the time the broker gives the executor to thaw:
+  "stopped, and the responses could not be read back undone: systemd.freeze_unit: the executor did
+  not answer in 90 seconds". The executor continued at T0+130.02 s and logged "thawed
+  work-d.service ...: the emergency stop" 59 ms later; the broker wrote the freeze undone at once.
+metrics:
+  stop_to_block_removed_ms: 167
+  stop_answered_ms: 90092
+  executor_continued_to_thawed_ms: 59
+result: pass
+evidence: >
+  Journal: stopped 17:39:47.919, block undone 17:39:47.937, freeze undone 17:41:55.935.
+limitations: >
+  The unit stays frozen while the executor does not answer, as at C2b; for those 90 seconds the
+  stop holds the broker, and every other operation waits.
+```
+
+```yaml
+test: K6
+commit: 28980be
+environment: >
+  VM as K1's; a block of 203.0.113.88 and a freeze of work-e.service of 300 seconds in force; every
+  nft call hangs from T0 for 40 seconds; stop by root at T0+1 s
+expected: >
+  The stop thaws the unit whatever the firewall does, removes the block once nft answers, and says
+  which action it could not read back undone.
+observed: >
+  The broker killed the flush of the sets after 10 seconds, then thawed the unit: work-e.service
+  read running 10.25 seconds after the stop was asked. The stop's answer, after 10.1 seconds, said
+  "stopped, and the responses could not be read back undone: firewall.block_ip: nft did not end in
+  10 seconds, and was killed". The reading at T0+29.7 s could not read the firewall either. nft
+  answered again at T0+40.02 s; the next reading removed the block, "removed 1 blocks under the
+  stop", and 203.0.113.88 read open 9.7 seconds after nft answered.
+metrics:
+  stop_to_thawed_ms: 10249
+  stop_answered_ms: 10123
+  nft_back_to_block_removed_ms: 9740
+result: pass, limitation
+evidence: >
+  Journal: stopped 17:43:06.895, freeze undone 17:43:16.964, block undone 17:43:55.542.
+limitations: >
+  The stop removes the blocks before it thaws the units: an nft that does not answer delays the
+  thaws by the 10 seconds the broker gives it, and the broker's documentation now says so (N5).
 ```
 
 ## Not covered
