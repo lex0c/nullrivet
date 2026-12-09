@@ -69,8 +69,9 @@ sockets. As root:
    ```
 
    The daemon keeps the groups it started with: restarting the user's service manager starts it
-   again in the group. Until then, its requests fail with `connect EACCES`. Administrators are in
-   their group from their next login.
+   again in the group. Until then, its requests fail with `connect EACCES`. The restart stops every
+   service of that user and starts again only the enabled ones: if the user runs other services,
+   choose a time when they may stop. Administrators are in their group from their next login.
 
 3. Write the policy below to `/etc/nullrivet-response/policy.json`, root's, of the broker's group,
    mode 0640, then start the broker:

@@ -56,9 +56,10 @@ systemctl daemon-reload && systemctl enable --now nullrivet-response
 
 A process keeps the groups it started with, and the daemon runs as a unit of its user's service
 manager, which a lingering user keeps running: `systemctl restart user@<uid>` starts both again in
-the group of the clients. A daemon started before the `usermod` cannot reach the broker: its
-records are `failed`, with `broker.error` `connect EACCES`. An administrator is in the group of the
-administrators from their next login.
+the group of the clients. The restart stops every unit that manager runs, and starts again only
+those enabled: on a user that runs other services, restart it when they may stop. A daemon started
+before the `usermod` cannot reach the broker: its records are `failed`, with `broker.error`
+`connect EACCES`. An administrator is in the group of the administrators from their next login.
 
 | Path | What |
 |---|---|
@@ -809,6 +810,11 @@ before it, 64 zeros for the first.
   one: what the dry run wrote as carried out never was, and the dry run cannot read back the blocks
   the nftables adapter may have left. Move the journal aside before the policy names another
   adapter, as for [a new journal](#journal).
+- **An earlier broker's journal.** A broker takes over the journal of an earlier version, and its
+  first reading writes `undone` for each block that journal holds reverted or cleared. An earlier
+  broker does not take a journal with an entry it does not write, as `undone`: it stops on that
+  line, as on [any other break](#journal). To go back to an earlier version, start it on a new
+  journal.
 
 When the broker starts, it reads the journal whole and rebuilds what it needs: the requests and
 their ids, the observations they consumed, and the responses that count against the limits, those

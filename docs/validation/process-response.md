@@ -114,16 +114,17 @@ Set up as [the process runbook](../runbooks/process-response.md) and
 | H1 | Suricata alert to block through the model, approval, natural end | pass |
 | H2 | Regression of the approval of blocks: the earlier harness, its outputs compared | pass |
 | H3 | Regression of the automatic mode, its breaker and shadow: the earlier harnesses | pass |
-| H4 | Upgrade of a journal of the broker before its generalization by action | not-run |
+| H4 | A journal of the broker from before the process response, taken over and handed back | pass |
 | I1–I4 | Suite, typecheck, lint, builds | pass |
 
 ## Findings
 
 | Id | Kind | What | Change |
 |---|---|---|---|
-| F1 | Documentation | A daemon run by a lingering user's service manager keeps the groups the manager started with. Added to `nullrivet-response-clients` after it started, it cannot reach the broker: its records are `failed` with `broker.error` `connect EACCES`. | The install of the broker, both runbooks and the site page now restart the user's manager after `usermod`. |
-| F2 | Documentation | The attested Suricata signature matches `-> $HOME_NET`, whose default holds the private ranges alone: a request to a host's public address raises no alert, and nothing is attested. | The network runbook now says to put each address of the shim's `addresses` in `HOME_NET`. |
-| F3 | Known limitation | The first alert a shim writes after the daemon stopped or restarted is lost: `socat` ends at that write, with the shim, which follows its input from the end once started again. Seen once, at A1. | None: both runbooks state it. |
+| N1 | Documentation | A daemon run by a lingering user's service manager keeps the groups the manager started with. Added to `nullrivet-response-clients` after it started, it cannot reach the broker: its records are `failed` with `broker.error` `connect EACCES`. | The install of the broker, both runbooks and the site page now restart the user's manager after `usermod`; the broker's documentation and the site say that the restart stops that user's other services, and starts again only those enabled. |
+| N2 | Documentation | The attested Suricata signature matches `-> $HOME_NET`, whose default holds the private ranges alone: a request to a host's public address raises no alert, and nothing is attested. | The network runbook now says to put each address of the shim's `addresses` in `HOME_NET`. |
+| N3 | Known limitation | The first alert a shim writes after the daemon stopped or restarted is lost: `socat` ends at that write, with the shim, which follows its input from the end once started again. Seen once, at A1. | None: both runbooks state it. |
+| N4 | Documentation | A broker of an earlier version stops on the first line it does not write, as `undone`: it takes no request and approves nothing on the journal of a later one (H4). | The broker's documentation now says that a later broker takes an earlier one's journal, and that going back takes a new journal. |
 | O1 | Observation | While the executor cannot be read, `status` counts a freeze past its end as not in force, and `active` lists no freeze, though the unit may still be frozen (C2b, D3). The same `status` says that it approves no freeze because the executor cannot be read back, and the daemon records `unremoved` two minutes past the end (C1, D3). | None. |
 | O2 | Observation | A freeze ends at its approval plus its seconds: a freeze call that polkit delays shortens the freeze by the delay (D1: 45 seconds of 60). | None. |
 | O3 | Observation | While a thaw waits for polkit, a reading of the executor can wait as long: the broker gives it up after 30 seconds, and `status` says the executor cannot be read back (D3). | None. |
@@ -167,7 +168,7 @@ evidence: >
   16:11:24.304, undone 16:11:24.308. Daemon: pending 16:08:49.505, outcome applied 16:09:24.596,
   outcome ended removed true 16:11:24.609.
 limitations: >
-  The first attempt lost its alert (F3), and the second failed with connect EACCES (F1); both are
+  The first attempt lost its alert (N3), and the second failed with connect EACCES (N1); both are
   covered by Findings.
 ```
 
@@ -636,8 +637,8 @@ observed: >
 result: pass
 evidence: the daemon's stats records.
 limitations: >
-  Delivery is counted by the Bot API's answers, which take a message into the chat; how each
-  message reads there was not part of the check.
+  Delivery is counted by the Bot API's answers. The operator confirmed afterwards that every
+  message reached the chat and read as intended.
 ```
 
 ```yaml
@@ -671,7 +672,7 @@ result: pass
 evidence: >
   Journal: requested 16:57:08.785, approved 16:57:15.790, applied 16:57:15.798, ended
   17:02:30.795. Daemon: pending, outcome applied 16:57:17.679, outcome ended 17:02:37.697.
-limitations: The first attempt raised no alert (F2).
+limitations: The first attempt raised no alert (N2).
 ```
 
 ### H2. Regression of the approval of blocks
@@ -695,9 +696,9 @@ observed: >
   before the block and one between the block and its outcome, the emergency stop during an
   approval, an external reload of the firewall, the clock set forward and back during a block, a
   corrupted journal, a journal of nftables under the dry run, the host's own table unchanged. The
-  differences: a revert is answered "reverted, and read back undone" in place
-  of "reverted, and its block was read back gone"; each revert adds an undone entry, which moves
-  the later sequence numbers by 2; status says "approves no block" in place of "approves nothing".
+  differences: a revert is answered "reverted, and read back undone" in place of "reverted, and its
+  block was read back gone"; each revert adds an undone entry, which moves the later sequence
+  numbers by 2; status says "approves no block" in place of "approves nothing".
 result: pass
 evidence: the two outputs, normalized, and their diff of 7 hunks, each one of the changes above.
 limitations: none
@@ -733,17 +734,46 @@ evidence: the five outputs, normalized, and their diffs against the last run.
 limitations: none
 ```
 
+### H4. A journal of the broker from before the process response
+
 ```yaml
 test: H4
 commit: 28980be
-environment: none
-expected: none
-observed: none
-result: not-run
-evidence: none
+environment: >
+  A new VM of the same image. The harness of H2 ran with the broker of 80ef252, the last before
+  the process response, and left a journal of 28 entries: requests, approvals, blocks, two reverts,
+  an outcome lost and one failed, two stops and their resumes. That broker then added a block in
+  force, a request pending and one denied. This commit's broker was started on that journal, then
+  the broker of 80ef252, then this commit's again.
+expected: >
+  This commit's broker takes the journal and its blocks over, carries on with them, and writes
+  undone for each block the journal holds reverted or cleared once a reading shows it gone. The
+  broker of 80ef252 does not know the undone entry, and must refuse the journal rather than misread
+  it.
+observed: >
+  At its start, this commit's broker read the firewall as the journal holds it and wrote 3 undone
+  entries: one for each reverted block and one for the block the second stop cleared. pending
+  answered as before; status and active as before, with their new fields added: the executor's
+  reading and the unaccounted freezes, both empty. A request for the address in force was refused
+  active, and one for the address denied refused cooldown, on the earlier broker's entries; the
+  block in force was reverted and read back undone; the pending request was approved and carried
+  out. The broker of 80ef252, started on that journal, logged "the broker takes no request:
+  /var/lib/nullrivet-response/journal.jsonl line 35: not an entry the broker writes", line 35 being
+  the first undone; it refused every request and approval with the refusal journal, and named the
+  block approved after line 35 as one the journal does not account for, leaving it in place. This
+  commit's broker, started again, took the journal back and wrote nothing at its start.
+metrics:
+  entries_taken_over: 34
+  undone_written_at_start: 3
+  entries_at_the_end: 42
+result: pass
+evidence: >
+  The harness's output and the journal: 42 entries, seq 1 to 42, each prev the SHA-256 of the line
+  before.
 limitations: >
-  It tested a journal written by a broker from before the generalization by action, which this
-  commit does not change; the parsing of a journal without undone entries is covered by the suite.
+  A broker of before 28980be cannot run on a journal that holds an undone entry: it takes no request
+  and approves nothing. The broker's documentation now says so, and that an earlier version starts
+  on a new journal.
 ```
 
 ## I. Suite, typecheck and builds
