@@ -110,6 +110,18 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
   private readonly carriedSinceReading = new Set<string>();
   // Why the last reading of the executor failed, or null.
   private readFailure: string | null = null;
+  // Counts the calls of the executor made within the broker's queue, at their start and at their
+  // end, and the reverts and stops that ended responses. A reading asked ahead is held against the
+  // journal only while the count has not moved since it was asked: a freeze, a thaw or a reading
+  // under way then, or made since, may have changed what the executor holds or read it later, and
+  // a revert or a stop since needs a reading taken after it.
+  private interventions = 0;
+  // The reading asked ahead, with the count when it was asked and the time it was answered.
+  private ahead: {
+    interventions: number;
+    at: number;
+    reading: Result<ExecutorReading>;
+  } | null = null;
 
   constructor(
     private readonly deps: SystemdDeps,
@@ -191,6 +203,32 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
 
   responsesEnded(): void {
     this.endedAtReading = this.readings;
+    this.interventions += 1;
+  }
+
+  // Makes `call` of the executor within the broker's queue.
+  private async within<T>(call: () => Promise<T>): Promise<T> {
+    this.interventions += 1;
+    try {
+      return await call();
+    } finally {
+      this.interventions += 1;
+    }
+  }
+
+  // Reads the executor for the reading between operations, outside the broker's queue: an executor
+  // that does not answer, or answers once a freeze polkit holds is done, keeps no operation of a
+  // block waiting.
+  async readAhead(): Promise<void> {
+    const { executor } = this.deps;
+    this.ahead = null;
+    if (executor === null || !this.inUse()) return;
+    const { interventions } = this;
+    const reading = await executor.read().then(
+      (value): Result<ExecutorReading> => ({ ok: true, value }),
+      (error: unknown): Result<ExecutorReading> => ({ ok: false, error: errorMessage(error) }),
+    );
+    this.ahead = { interventions, at: this.context.now(), reading };
   }
 
   // The executor is asked while the policy allows freezes, or the journal holds a freeze approved:
@@ -243,7 +281,7 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     const { executor } = this.deps;
     if (executor === null || ids.length === 0) return null;
     try {
-      const answer = await executor.thaw(ids);
+      const answer = await this.within(() => executor.thaw(ids));
       return answer.state === 'thawed' ? null : answerWhy(answer);
     } catch (error) {
       return errorMessage(error);
@@ -276,15 +314,17 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     const { bootId, pid, starttime, uid, cgroupId, invocationId } = claims;
     let answer: FreezeOutcome;
     try {
-      answer = await executor.freeze({
-        id,
-        unit,
-        // The executor ends the freeze by the system's clock, which may be up to a minute apart
-        // from the broker's: it is given the time left from the system's time now, so that it
-        // thaws the unit when the broker's clock reaches the end.
-        endsAt: this.deps.systemNow() + (endsAt - context.now()),
-        process: { bootId, pid, starttime, uid, cgroupId, invocationId },
-      });
+      answer = await this.within(() =>
+        executor.freeze({
+          id,
+          unit,
+          // The executor ends the freeze by the system's clock, which may be up to a minute apart
+          // from the broker's: it is given the time left from the system's time now, so that it
+          // thaws the unit when the broker's clock reaches the end.
+          endsAt: this.deps.systemNow() + (endsAt - context.now()),
+          process: { bootId, pid, starttime, uid, cgroupId, invocationId },
+        }),
+      );
     } catch (error) {
       if (error instanceof ExecutorUnreached) {
         await fail(errorMessage(error));
@@ -318,7 +358,7 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     const { executor } = this.deps;
     if (executor === null || !this.inUse()) return null;
     try {
-      const answer = await executor.clear();
+      const answer = await this.within(() => executor.clear());
       if (answer.state !== 'thawed') return answerWhy(answer);
     } catch (error) {
       return errorMessage(error);
@@ -350,8 +390,9 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
   // responses the journal ended are thawed, and so are those no response accounts for, which keep
   // the broker from approving a freeze until they are read back thawed. Under the stop, every
   // freeze is thawed. No unit is ever frozen again. A broken journal is read, and nothing written
-  // or thawed on its account. Returns what changed.
-  async reconcile(): Promise<string[]> {
+  // or thawed on its account. A reading asked ahead is held as of the time it was answered. Returns
+  // what changed, or null for a reading asked ahead that is not held.
+  async reconcile(ahead = false): Promise<string[] | null> {
     const { context } = this;
     const { executor } = this.deps;
     const changes: string[] = [];
@@ -377,16 +418,31 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
       return changes;
     }
     let reading: ExecutorReading;
-    try {
-      reading = await executor.read();
-    } catch (error) {
-      this.unread(errorMessage(error), before);
-      return changes;
+    // The time the reading shows the executor at, against which the ends are held.
+    let readAt: number;
+    if (ahead) {
+      const taken = this.ahead;
+      this.ahead = null;
+      if (taken === null || taken.interventions !== this.interventions) return null;
+      if (!taken.reading.ok) {
+        this.unread(taken.reading.error, before);
+        return changes;
+      }
+      reading = taken.reading.value;
+      readAt = taken.at;
+    } else {
+      try {
+        reading = await this.within(() => executor.read());
+      } catch (error) {
+        this.unread(errorMessage(error), before);
+        return changes;
+      }
+      readAt = context.now();
     }
     if (context.stopped() && reading.freezes.length > 0) {
       let line = `thawed ${reading.freezes.length} freezes under the stop`;
       try {
-        const answer = await executor.clear();
+        const answer = await this.within(() => executor.clear());
         if (answer.state !== 'thawed') {
           line = `the freezes could not be thawed under the stop: ${answerWhy(answer)}`;
         }
@@ -396,11 +452,12 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
       changes.push(line);
       context.log(line);
       try {
-        reading = await executor.read();
+        reading = await this.within(() => executor.read());
       } catch (error) {
         this.unread(errorMessage(error), before);
         return changes;
       }
+      readAt = context.now();
     }
     this.readFailure = null;
     const now = context.now();
@@ -426,7 +483,7 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
       // Approved and being carried out.
       if (tracked.state === 'approved') continue;
       const applied = tracked.state === 'applied';
-      const early = now < endsAt - END_MARGIN_MS;
+      const early = readAt < endsAt - END_MARGIN_MS;
       const held = reading.freezes.find((freeze) => freeze.id === id && freeze.unit === unit);
       if (held === undefined) {
         if (!settled) continue;
@@ -467,7 +524,7 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
         held.freezer === null ||
         held.freezer === 'freezing'
       ) {
-        if (now >= endsAt + END_MARGIN_MS) {
+        if (readAt >= endsAt + END_MARGIN_MS) {
           change({ type: 'ended', id }, tracked, 'ended, its freeze outliving its end');
         } else if (held.freezer !== 'frozen') {
           // Neither carried out nor undone, as far as the reading shows: the journal stays as it
@@ -546,7 +603,7 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     this.readings += 1;
     this.carriedSinceReading.clear();
     this.lastReading = {
-      at: now,
+      at: readAt,
       seq: this.readings,
       freezes,
       busy: reading.busy,

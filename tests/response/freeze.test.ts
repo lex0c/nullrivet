@@ -138,6 +138,22 @@ class LinkedExecutor implements ExecutorClient {
   readonly lost = new Set<Call>();
   // Run as a freeze is sent.
   sending: () => void = () => {};
+  private heldRead: { answered: () => void; released: Promise<void> } | null = null;
+
+  // Holds the answer of the next reading, as the executor gave it, until `release`: `answered`
+  // resolves once the executor answered.
+  holdNextRead(): { answered: Promise<void>; release: () => void } {
+    let answered: () => void = () => {};
+    let release: () => void = () => {};
+    const told = new Promise<void>((resolve) => {
+      answered = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.heldRead = { answered, released };
+    return { answered: told, release };
+  }
 
   private async call<T>(name: Call, run: (executor: Executor) => Promise<T>): Promise<T> {
     this.calls.push(name);
@@ -163,9 +179,25 @@ class LinkedExecutor implements ExecutorClient {
   }
 
   read(): Promise<ExecutorReading> {
-    return this.call('read', (executor) => executor.read());
+    const held = this.heldRead;
+    this.heldRead = null;
+    return this.call('read', async (executor) => {
+      const reading = await executor.read();
+      if (held !== null) {
+        held.answered();
+        await held.released;
+      }
+      return reading;
+    });
   }
 }
+
+// What `promise` gave, or 'waiting' when it has not settled within a second.
+const soon = <T>(promise: Promise<T>): Promise<T | 'waiting'> =>
+  Promise.race([
+    promise,
+    new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 1000)),
+  ]);
 
 const THAW_FAILS = async (): Promise<CallOutcome> => ({
   ok: false,
@@ -915,5 +947,149 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
     await b.engine.revert(ADMIN, id);
     expect(stateOf(id)).toMatchObject({ state: 'reverted', removed: true });
     expect(systemd.calls).toEqual([]);
+  });
+
+  test('reads the executor between operations outside the queue: a block waits for no reading of it', async () => {
+    const { b, firewall, link } = await withExecutor();
+    const held = link.holdNextRead();
+    const ticked = b.engine.tick();
+    await held.answered;
+    const block = request();
+    expect(await soon(b.engine.request(CLIENT, block))).toMatchObject({ state: 'pending' });
+    expect(await soon(b.engine.approve(ADMIN, block.id as string))).toMatchObject({
+      ok: true,
+      request: { state: 'applied' },
+    });
+    expect(firewall.blocks).toHaveLength(1);
+    held.release();
+    await ticked;
+    expect(await b.engine.status()).toMatchObject({ ok: true, status: { executor: null } });
+  });
+
+  test('adds no reading of a host while its last reading between operations is under way', async () => {
+    const { b, firewall, link } = await withExecutor();
+    const executorReads = () => link.calls.filter((call) => call === 'read').length;
+    const before = executorReads();
+    const held = link.holdNextRead();
+    let firewallReads = 0;
+    let release: () => void = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    firewall.readHold = async () => {
+      firewallReads += 1;
+      await released;
+    };
+    const ticks = [b.engine.tick(), b.engine.tick(), b.engine.tick()];
+    await held.answered;
+    expect(executorReads()).toBe(before + 1);
+    expect(firewallReads).toBe(1);
+    firewall.readHold = null;
+    held.release();
+    release();
+    await Promise.all(ticks);
+    expect(executorReads()).toBe(before + 1);
+    expect(firewallReads).toBe(1);
+    await b.engine.tick();
+    expect(executorReads()).toBe(before + 2);
+  });
+
+  test('holds no reading asked before a freeze was carried out, which would show it lost', async () => {
+    const { b, link, pendingFreeze, typesOf, freezerOf } = await withExecutor();
+    const id = await pendingFreeze();
+    const held = link.holdNextRead();
+    const ticked = b.engine.tick();
+    // The reading holds no freeze; the approval reads the executor again, and freezes.
+    await held.answered;
+    expect(await b.engine.approve(ADMIN, id)).toMatchObject({
+      ok: true,
+      request: { state: 'applied' },
+    });
+    held.release();
+    await ticked;
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'applied']);
+    expect(freezerOf()).toBe('frozen');
+    await b.engine.tick();
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'applied']);
+    expect(await b.engine.active()).toMatchObject({
+      ok: true,
+      active: { responses: [{ id, held: true, freezer: 'frozen' }] },
+    });
+  });
+
+  test('holds no reading asked before a revert, which would thaw the unit again', async () => {
+    const { b, link, pendingFreeze, stateOf } = await withExecutor();
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    const held = link.holdNextRead();
+    const ticked = b.engine.tick();
+    // The reading holds the freeze; the revert thaws it and reads the executor back without it.
+    await held.answered;
+    expect(await b.engine.revert(ADMIN, id)).toMatchObject({
+      ok: true,
+      request: { state: 'reverted', removed: true },
+    });
+    const thaws = link.calls.filter((call) => call === 'thaw').length;
+    held.release();
+    await ticked;
+    expect(link.calls.filter((call) => call === 'thaw')).toHaveLength(thaws);
+    expect(b.log.filter((line) => line.startsWith('thawed the freezes no response'))).toEqual([]);
+    expect(stateOf(id)).toMatchObject({ state: 'reverted', removed: true });
+  });
+
+  test('takes an executor that could not be read as such until a reading asked since tells', async () => {
+    const { b, link } = await withExecutor();
+    const held = link.holdNextRead();
+    const ticked = b.engine.tick();
+    // The reading asked ahead was answered; the one an administrator asks since is not.
+    await held.answered;
+    link.unreached.add('read');
+    expect(await b.engine.reconcileNow()).toMatchObject({
+      ok: true,
+      reconciled: { executor: expect.stringContaining('the executor cannot be read back') },
+    });
+    held.release();
+    await ticked;
+    expect(await b.engine.status()).toMatchObject({
+      ok: true,
+      status: { executor: expect.stringContaining('the executor cannot be read back') },
+    });
+    link.unreached.delete('read');
+    await b.engine.tick();
+    expect(await b.engine.status()).toMatchObject({ ok: true, status: { executor: null } });
+  });
+
+  test('holds a reading asked ahead as of the time the executor answered it, not its turn', async () => {
+    const { b, systemd, firewall, link, pendingFreeze, typesOf } = await withExecutor();
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    // Thawed by hand well before its end of 120 seconds.
+    systemd.apply(UNIT, 'running');
+    // A block being added holds the queue, so that the reading waits for its turn.
+    let release: () => void = () => {};
+    const adding = new Promise<void>((resolve) => {
+      firewall.hold = () =>
+        new Promise<void>((resume) => {
+          firewall.hold = null;
+          release = resume;
+          resolve();
+        });
+    });
+    const block = request();
+    await b.engine.request(CLIENT, block);
+    const approved = b.engine.approve(ADMIN, block.id as string);
+    await adding;
+    const held = link.holdNextRead();
+    const ticked = b.engine.tick();
+    await held.answered;
+    held.release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Its turn comes past the time a freeze not held is taken as ended at.
+    b.clock.now += 110_000;
+    release();
+    expect(await approved).toMatchObject({ ok: true });
+    await ticked;
+    expect(typesOf(id)).toContain('lost');
+    expect(typesOf(id)).not.toContain('ended');
   });
 });

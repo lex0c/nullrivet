@@ -325,6 +325,8 @@ export class ResponseEngine {
   // Why the last reading of a handler failed with an error it does not expect: until one of its
   // readings succeeds, that is its problem, and no response of its action is approved.
   private readonly readFailures = new Map<BrokerAction, string>();
+  // The reading between operations under way of each host, and of a stop this run alone holds.
+  private readonly periodic = new Map<BrokerAction | 'stop', Promise<void>>();
 
   constructor(private readonly deps: EngineDeps) {
     this.book = new RequestBook(horizonOf(Object.values(deps.policy.actions) as ActionPolicy[]));
@@ -514,17 +516,49 @@ export class ResponseEngine {
     }
   }
 
-  // Keeps the broker's view of time, of lapsed requests and of the firewall current between
-  // operations.
+  // Keeps the broker's view of time, of lapsed requests and of each host current between
+  // operations. Each host is read by one such reading at a time: a tick while the last is read or
+  // waits for its turn adds none, so that the readings of a host slow to answer do not pile up
+  // ahead of the operations. A handler that reads its host ahead does so outside the queue, and
+  // holds the reading against the journal in its turn. Under a stop this run alone holds, the
+  // responses are undone at each tick until they are read back undone, then the broker exits.
   tick(): Promise<void> {
-    return this.serial(async () => {
+    if (this.stopHeldHereAlone()) {
+      return this.once('stop', () =>
+        this.serial(async () => {
+          if (this.closing) return;
+          this.expire(this.now());
+          if (!this.stopHeldHereAlone()) {
+            await this.reconcile();
+            return;
+          }
+          if ((await this.clearAll()) === null) this.haltOnStop();
+        }),
+      );
+    }
+    return Promise.all(
+      this.handlerList().map((handler) =>
+        this.once(handler.action, () => this.readBetween(handler)),
+      ),
+    ).then(() => undefined);
+  }
+
+  // Runs `work`, or answers with the one of `key` while it is under way.
+  private once(key: BrokerAction | 'stop', work: () => Promise<void>): Promise<void> {
+    const under = this.periodic.get(key);
+    if (under !== undefined) return under;
+    const run = work().finally(() => this.periodic.delete(key));
+    this.periodic.set(key, run);
+    return run;
+  }
+
+  // Reads the host of `handler` back between operations.
+  private async readBetween(handler: ActionHandler): Promise<void> {
+    if (handler.readAhead !== undefined) await handler.readAhead();
+    await this.serial(async () => {
       if (this.closing) return;
       this.expire(this.now());
-      if (!this.stopHeldHereAlone()) {
-        await this.reconcile();
-        return;
-      }
-      if ((await this.clearAll()) === null) this.haltOnStop();
+      await this.reconcile([handler], true);
     });
   }
 
@@ -820,14 +854,18 @@ export class ResponseEngine {
 
   // Has the handlers read the host back and hold it against the journal, once a stop its file
   // holds and the journal does not is written: all of them, or those of the actions an operation
-  // is about, so that it waits on no other host. Returns what changed.
-  private async reconcile(handlers = this.handlerList()): Promise<string[]> {
+  // is about, so that it waits on no other host. With `ahead`, the reading between operations, a
+  // handler holds what it read ahead. Returns what changed.
+  private async reconcile(handlers = this.handlerList(), ahead = false): Promise<string[]> {
     if (this.isStopped()) this.journalStop();
     const changes: string[] = [];
     // Each handler reads its host whatever became of the others' readings.
     for (const handler of handlers) {
       try {
-        changes.push(...(await handler.reconcile()));
+        const changed = await handler.reconcile(ahead);
+        // A reading ahead the handler did not hold tells nothing of its host.
+        if (changed === null) continue;
+        changes.push(...changed);
         this.readFailures.delete(handler.action);
       } catch (error) {
         const why = `the responses of ${handler.action} could not be read back: ${errorMessage(error)}`;

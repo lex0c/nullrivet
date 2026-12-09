@@ -65,8 +65,15 @@ export interface ActionHandler<A extends BrokerAction = BrokerAction> {
   // Undoes every response for the emergency stop, and says why the host could not be read back
   // holding none, or null.
   clear(): Promise<string | null>;
-  // Reads the host back and holds it against the journal. Returns what changed.
-  reconcile(): Promise<string[]>;
+  // Reads the host back for the reading between operations, outside the broker's queue, so that no
+  // operation waits for a host slow to answer. A handler without it reads its host within the
+  // queue.
+  readAhead?(): Promise<void>;
+  // Reads the host back and holds it against the journal. Returns what changed. With `ahead`, the
+  // reading between operations, it holds what `readAhead` read instead, unless the host was
+  // changed or read within the queue since that reading was asked: it then holds nothing, and
+  // returns null.
+  reconcile(ahead?: boolean): Promise<string[] | null>;
   // Called once the journal ended responses by a revert or a stop: a reading taken before may
   // still hold them.
   responsesEnded(): void;
