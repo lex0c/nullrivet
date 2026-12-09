@@ -5,15 +5,19 @@ it out. The daemon's rules of the `approval` mode send it the proposals they acc
 attestation it rests on as its producer signed it; the broker checks the request against a policy
 of its own, writes it to a journal, and waits for an administrator to approve or deny it. An
 approval is checked again, written, and only then carried out: a block of the address in the host's
-nftables, which the kernel removes at the response's end. An action of the `automatic` mode lets the
-broker approve on its own, for the rules of the daemon's `automatic` mode, the requests a narrower
-policy of its own allows: see [Automatic mode](#automatic-mode).
+nftables, which the kernel removes at the response's end, or a freeze of a systemd unit, which the
+broker's executor, a program of its own, carries out and thaws at the response's end: see
+[Freezes](#freezes). An action of the `automatic` mode lets the broker approve on its own, for the
+rules of the daemon's `automatic` mode, the requests a narrower policy of its own allows: see
+[Automatic mode](#automatic-mode). A freeze is approved by an administrator alone.
 
 The broker is a separate executable, run as a user of its own. It holds none of the agent's code,
 reads no model's output but the one line of rationale it shows the administrator, and trusts the
 daemon for nothing: a client that forged or changed the evidence holds no producer's key, and its
 request is refused. Its policy names its adapter: `nftables`, which blocks, with `CAP_NET_ADMIN`
-alone, or `dry-run`, which writes what it would do and changes nothing on the host.
+alone, or `dry-run`, which writes what it would do and changes nothing on the host. It never
+changes a unit itself: it asks the executor, which runs as a user of its own with no capability,
+under a policy of its own that root writes.
 
 - [Install](#install)
 - [Policy](#policy)
@@ -21,6 +25,7 @@ alone, or `dry-run`, which writes what it would do and changes nothing on the ho
 - [Approval](#approval)
 - [Automatic mode](#automatic-mode)
 - [Firewall](#firewall)
+- [Freezes](#freezes)
 - [Administration](#administration)
 - [Journal](#journal)
 - [Clock](#clock)
@@ -54,9 +59,11 @@ systemctl daemon-reload && systemctl enable --now nullrivet-response
 | `/var/lib/nullrivet-response/` | The journal, `journal.jsonl`, the emergency stop, `stopped`, and the record of a write that failed, `journal.jsonl.failed`: the broker's, mode 0700. |
 | `/run/nullrivet-response/client/broker.sock` | The clients' socket, in a directory of the broker's user and the clients' group, mode 2750. |
 | `/run/nullrivet-response/admin/admin.sock` | The administrators' socket, in a directory of the broker's user and the administrators' group, mode 2750. |
+| `/run/nullrivet-response/executor/executor.sock` | The executor's socket, in a directory of the executor's user and the broker's group, mode 2750: see [Freezes](#freezes). |
 
-`nullrivet-response serve` takes `--policy`, `--state`, `--client-socket` and `--admin-socket`, each
-an absolute path, in place of the ones above. It reads the firewall back before it serves. On
+`nullrivet-response serve` takes `--policy`, `--state`, `--client-socket`, `--admin-socket` and
+`--executor-socket`, each an absolute path, in place of the ones above. It reads the firewall back
+before it serves, and the executor too while its policy allows freezes. On
 SIGTERM or SIGINT it lets the operation under way end, and its outcome be written, and begins none
 of those waiting but a stop; the unit gives it 180 seconds. It exits with 0 once stopped so, 1 on a
 failure, as a journal another broker holds, 2 on a
@@ -71,10 +78,12 @@ The unit runs it before the broker starts, as root, and starts the broker whatev
 the broker reads the table back itself, and approves nothing while it is not as root makes it.
 
 - **The capability.** With the nftables adapter, the unit gives the broker `CAP_NET_ADMIN` and no
-  other, which `nft`, the one program it runs, inherits. The capability allows more than the
-  broker does: it runs `nft` alone, by the path it found, with the commands of its adapter, which
-  name its own table and no other. With the dry run, remove the unit's `ExecStartPre` line and
-  leave `CapabilityBoundingSet=` and `AmbientCapabilities=` empty: it needs neither.
+  other, which the two programs it runs inherit. The capability allows more than the broker does:
+  it runs `nft`, by the path it found, with the commands of its adapter, which name its own table
+  and no other, and `systemctl show`, of a file of root's, which reads the properties of the unit a
+  freeze falls on through the system bus and changes nothing. With the dry run, remove the unit's
+  `ExecStartPre` line and leave `CapabilityBoundingSet=` and `AmbientCapabilities=` empty: it needs
+  neither.
 
 - **The sockets.** Each takes the group of its directory by the set-group-ID bit, with mode 0660:
   the group decides who reaches it, and the broker checks each connection again by the uid the
@@ -134,21 +143,23 @@ sandbox would show it.
 | `issuers` | 1 to 16 producers, by the `issuer` their claims name. |
 | `issuers.*.sources` | 1 to 64 sources its attestations may be of. |
 | `issuers.*.keys` | 1 to 16 Ed25519 public keys, by key id, each the base64 of its DER SubjectPublicKeyInfo, as `openssl pkey -pubout -outform DER \| base64 -w0` writes it. A key id names one key of one issuer. |
-| `issuers.*.detections` | 1 to 1,024 of the sensor's rules, as the claims' `rule` names them, that a response may rest on: those the operator reviewed as evidence enough. |
-| `actions` | By action, `firewall.block_ip`: its limits. A policy that names `systemd.freeze_unit` is refused: the broker does not carry out a freeze, which the daemon recommends to a person alone. |
-| `mode` | `approval`: each response waits for an administrator. `automatic`: the broker approves on its own the responses its `automatic` policy allows, of a client that asks it to: see [Automatic mode](#automatic-mode). |
+| `issuers.*.detections` | 1 to 1,024 of the sensor's rules, as the claims' `rule` names them, that a response may rest on: those the operator reviewed as evidence enough. Each is 1 to 128 printable ASCII characters with no space at either end, as a signature's id and revision or a rule's name, which may hold spaces. |
+| `actions` | By action, `firewall.block_ip` or `systemd.freeze_unit`: its limits. An action the policy does not name is refused. |
+| `mode` | `approval`: each response waits for an administrator. `automatic`: the broker approves on its own the responses its `automatic` policy allows, of a client that asks it to: see [Automatic mode](#automatic-mode). A freeze takes `approval` alone. |
 | `automatic` | The automatic policy: required in the `automatic` mode, and taken in the `approval` mode only with `"shadow": true`. |
 | `scope` | `host`: the firewall of the host the broker runs on. |
-| `maxSeconds` | The longest response, 60 to 86,400, and no more than `maxBlockedSecondsPerAddressPerDay`. |
+| `maxSeconds` | The longest response, 60 to 86,400, and no more than the action's seconds a day. |
 | `minSeverity` | The least severity of the attesting event, as its producer signed it. |
 | `maxEventAgeSeconds` | The oldest observation a response rests on, 60 to 86,400, when it is asked and when it is approved. |
-| `perHour` | Requests taken in the last hour, all addresses together, 1 to 1,000. |
+| `perHour` | Requests of the action taken in the last hour, all targets together, 1 to 1,000. |
 | `maxActive` | Responses in force at once, 1 to 4,096. |
 | `allowRenewal` | `false`, or left out: a response in force is never extended. |
-| `cooldownSeconds` | How long after a response of an address ends, or its request is denied or lapses, the address may not be asked for again, 0 to 604,800. |
-| `maxBlockedSecondsPerAddressPerDay` | The seconds of responses one address may hold in 24 hours, the new one with them, 60 to 86,400. |
-| `protected` | Up to 256 addresses, or ranges as `address/prefix` whose address is the range's first, no response may fall on. |
-| `allowedPrivate` | Up to 256 ranges of private addresses a response may fall on, each within 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7. Left out, no private address is blocked: a host's neighbours, its clients behind a NAT and its own services are found there. List a range only to contain a threat inside it. |
+| `cooldownSeconds` | How long after a response of a target, an address or a unit, ends, or its request is denied or lapses, the target may not be asked for again, 0 to 604,800. |
+| `maxBlockedSecondsPerAddressPerDay` | Of a block: the seconds of responses one address may hold in 24 hours, the new one with them, 60 to 86,400. |
+| `protected` | Of a block: up to 256 addresses, or ranges as `address/prefix` whose address is the range's first, no response may fall on. |
+| `allowedPrivate` | Of a block: up to 256 ranges of private addresses a response may fall on, each within 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7. Left out, no private address is blocked: a host's neighbours, its clients behind a NAT and its own services are found there. List a range only to contain a threat inside it. |
+| `maxFrozenSecondsPerUnitPerDay` | Of a freeze: the seconds of freezes one unit may hold in 24 hours, the new one with them, 60 to 86,400. |
+| `allowedUnits` | Of a freeze, required: 1 to 256 units a freeze may fall on, each the exact name of a service, as `web.service` or `worker@1.service`: no pattern and no scope. `maxActive` is at most their number. A unit whose freeze would cut the host off from its administrators or from the freeze's undoing is refused: the broker's and the executor's own, `dbus.service`, `dbus-broker.service`, `polkit.service`, `sshd.service`, `ssh.service`, `console-getty.service`, and every unit whose name begins with `systemd-`, `sshd@`, `ssh@`, `getty@` or `serial-getty@`. |
 
 A user is resolved to its uid when the broker starts. No list may name the broker's own user or the
 overflow user, which the kernel gives the processes of other user namespaces, and no user may be
@@ -159,6 +170,36 @@ The broker always protects, whatever the policy says, the host's own addresses, 
 routes, and the link-local ranges, where a cloud's metadata service and the neighbours of the host's
 links are. It reads them again at each request and each approval; one it cannot read is taken as
 protecting every address.
+
+A freeze's limits, on Falco's alerts of a process:
+
+```json
+"issuers": {
+  "falco-vm01": {
+    "sources": ["falco"],
+    "keys": { "falco-vm01-1": "MCowBQYDK2VwAyEA..." },
+    "detections": ["Outbound connection to a mining pool"]
+  }
+},
+"actions": {
+  "systemd.freeze_unit": {
+    "mode": "approval",
+    "scope": "host",
+    "maxSeconds": 120,
+    "minSeverity": "high",
+    "maxEventAgeSeconds": 60,
+    "perHour": 5,
+    "maxActive": 2,
+    "allowRenewal": false,
+    "cooldownSeconds": 300,
+    "maxFrozenSecondsPerUnitPerDay": 600,
+    "allowedUnits": ["web.service", "batch-worker.service"]
+  }
+}
+```
+
+The executor's own policy lists the units it freezes again, apart from this one: a unit this policy
+allows and the executor's does not is refused by the executor. See [Freezes](#freezes).
 
 The effective limits of a rule of the daemon are the stricter of the rule's and the policy's: the
 daemon refuses what its rule does not allow before it asks, and the broker refuses what its policy
@@ -171,16 +212,18 @@ requests:
 
 ```json
 {"v":1,"type":"request","id":"0b0e3c1e-8f6a-4c1e-9a43-2a9b1f6f0c11","action":"firewall.block_ip","address":"203.0.113.77","seconds":900,"rule":"inbound","session":"1a2b3c4d5e6f","finding":1,"rationale":"Path traversal from this address.","evidence":{"v":1,"payload":"eyJpc3N1ZXIiOi...","keyId":"suricata-vm01-1","signature":"4Jq..."}}
+{"v":1,"type":"request","id":"5f3a9e21-7c4b-4d8e-a1f0-6b2c9d8e7f10","action":"systemd.freeze_unit","unit":"batch-worker.service","seconds":120,"rule":"falco-alerts","session":"1a2b3c4d5e6f","finding":1,"rationale":"A miner runs in this unit.","evidence":{"v":1,"payload":"eyJpc3N1ZXIiOi...","keyId":"falco-vm01-1","signature":"pQ2..."}}
 ```
 
 | Field | Rule |
 |---|---|
 | `id` | A random UUID, the daemon's record's. |
-| `action`, `address`, `seconds` | As proposed: `firewall.block_ip`, the one action the broker carries out, any other refused as `malformed`; the address as [`propose_response`](TOOLS.md#propose_response) takes one; `seconds` 60 to 86,400. |
+| `action`, `seconds` | As proposed: `firewall.block_ip` or `systemd.freeze_unit`, any other refused as `malformed`; `seconds` 60 to 86,400. |
+| `address` or `unit` | The target, in the field its action names: the address of a block, as [`propose_response`](TOOLS.md#propose_response) takes one; the unit of a freeze, the name of a systemd service or scope. The other field is refused as `malformed`. |
 | `rule`, `session`, `finding` | Where the proposal comes from, for the administrator to find it in the daemon's records. |
 | `rationale` | The model's reason: one line of at most 200 characters, shown to the administrator as the model's. |
 | `evidence` | The attestation, as the producer wrote it: see [Attestations](DAEMON.md#attestations). |
-| `mode` | `automatic` when the daemon's rule lets the broker approve on its own; `approval`, or left out, when every response waits for an administrator. It never widens what the policy allows. |
+| `mode` | `automatic` when the daemon's rule lets the broker approve on its own; `approval`, or left out, when every response waits for an administrator. It never widens what the policy allows: a freeze asked in the `automatic` mode waits for an administrator. |
 
 A line is at most 16 KiB and must be written within 5 seconds of the connection; a field the table
 does not name, or written twice, is refused. The broker checks, in order:
@@ -196,14 +239,17 @@ does not name, or written twice, is refused. The broker checks, in order:
 5. The evidence. The signature is checked over the bytes the producer wrote, before any claim is
    read: a key the policy names, under the key id the attestation gives, must have signed them.
    Then the claims: their issuer must be the key's, of a source and detection the policy allows,
-   about this `asset`, giving the address the role the action needs, `inbound-source` for
-   `firewall.block_ip`, the very address requested, of a severity no lower than `minSeverity`, no
-   more than a minute ahead of the broker's clock, no older than `maxEventAgeSeconds`, and of an
-   observation no request rested on before.
-6. That the address is not protected, and not private unless `allowedPrivate` holds it.
-7. That no request of the address waits or is in force, that it is past its cooldown, and that the
-   day's seconds of the address leave room for this one.
+   about this `asset`, giving the target the role the action needs, `inbound-source` for
+   `firewall.block_ip` and `process` for `systemd.freeze_unit`, the very address or unit requested,
+   of a severity no lower than `minSeverity`, no more than a minute ahead of the broker's clock, no
+   older than `maxEventAgeSeconds`, and of an observation no request rested on before.
+6. That the address is not protected, and not private unless `allowedPrivate` holds it; that the
+   unit is one `allowedUnits` lists.
+7. That no request of the target waits or is in force, that it is past its cooldown, and that the
+   day's seconds of the target leave room for this one.
 8. The requests of the last hour.
+9. Of a freeze, once every other check passed: the unit and the process, as systemd and `/proc`
+   show them now, which must take a freeze: see [Freezes](#freezes).
 
 A request that passes is written to the journal and answered `pending`, with `expiresAt`: the time
 its evidence grows older than `maxEventAgeSeconds`, past which it can no longer be approved. One the
@@ -230,14 +276,17 @@ an escape, as `\u{a}`, so that each of its lines is one the broker wrote.
 | `unsigned`, `key`, `signature` | The evidence has no signature, names a key the policy does not, or its signature does not verify. |
 | `evidence` | The signed payload holds no claims the broker can read. |
 | `issuer`, `source`, `detection` | The claims' issuer is not the key's or the policy's, or their source or detection is not allowed. |
-| `asset`, `role`, `address` | The claims are about another host, give the address another role, or name another address. |
+| `asset`, `role`, `address` | The claims are about another host, give the target another role, or name another address or unit. |
 | `severity`, `stale`, `ahead` | The attesting event is below `minSeverity`, too old, or dated ahead. |
 | `consumed` | The observation supported another request. |
 | `protected` | The address is the host's, a gateway, link-local, in `protected`, or the host's addresses could not be read. |
 | `private` | The address is private, in no range of `allowedPrivate`. |
-| `active`, `cooldown`, `daily`, `hourly` | A request of the address waits or is in force, its cooldown runs, its day is full, or the hour's requests are. |
+| `unit` | The unit is not one `allowedUnits` lists. |
+| `ineligible` | The unit or the process is not as a freeze needs it, or could not be read, when the request is taken or approved: see [Freezes](#freezes). |
+| `active`, `cooldown`, `daily`, `hourly` | A request of the target waits or is in force, its cooldown runs, its day is full, or the hour's requests are. |
 | `max-active`, `client`, `not-pending` | At an approval: too many responses in force, the client that asked is no longer one the policy names, or the request no longer waits. |
-| `firewall` | At an approval: the firewall is not as the journal holds it: see [Firewall](#firewall). |
+| `firewall` | At an approval of a block: the firewall is not as the journal holds it: see [Firewall](#firewall). |
+| `executor` | At an approval of a freeze: the executor cannot be read, says it may hold units it cannot name, or holds a freeze no response in force accounts for: see [Freezes](#freezes). |
 | `automatic` | The automatic policy declines the request, and its `fallback` is `refuse`. |
 | `not-active` | At a revert: the request is no response in force. |
 | `not-known` | To a question of a request's state: the broker does not know the request, or it is another client's. |
@@ -257,32 +306,35 @@ The answer is the request's, as to the request sent again, with its state, and w
 |---|---|
 | `pending` | It waits for an administrator, until `expiresAt`. |
 | `expired`, `denied` | It lapsed, or an administrator denied it. |
-| `approved` | An administrator, or the automatic policy, approved it, and the adapter runs. |
-| `applied` | Carried out, and read back in the firewall, until `endsAt`. |
-| `failed` | The adapter failed to carry it out, or the firewall was read back without it. |
+| `approved` | An administrator, or the automatic policy, approved it, and the adapter or the executor runs. |
+| `applied` | Carried out, and read back in the firewall, or answered frozen or read back held by the executor, until `endsAt`. |
+| `failed` | The adapter failed to carry it out, or the firewall was read back without it; the executor refused or failed the freeze, could not be reached, or was read back without it. |
 | `unknown` | Whether it was carried out is not known yet: see [Approval](#approval). |
 | `ended` | It reached its end, `endsAt`. |
 | `reverted` | An administrator ended it before its end, with `removed`. |
 | `cleared` | The emergency stop ended it, with `removed`. |
-| `lost` | Its block left the firewall before its end, as by a reload of the firewall, without a decision of the broker. It is not carried out again. |
+| `lost` | Its block left the firewall before its end, as by a reload of the firewall, or its unit was thawed before its end, without a decision of the broker. It is not carried out again. |
 
-`reverted` and `cleared` are decisions, which the journal holds before the block is removed:
-`removed` is `true` once a reading of the firewall taken since shows none of the block, in a table
-as root makes it with no element the broker cannot read, or no table at all, while no `nft` the
-broker gave up on still runs, before that reading or since, which could add the block back;
-`false` until then, as while a block could not be removed. The dry run, which has no firewall,
-answers `true`.
+`reverted` and `cleared` are decisions, which the journal holds before the block is removed or the
+unit thawed. Of a block, `removed` is `true` once a reading of the firewall taken since shows none
+of the block, in a table as root makes it with no element the broker cannot read, or no table at
+all, while no `nft` the broker gave up on still runs, before that reading or since, which could add
+the block back. Of a freeze, it is `true` once a reading of the executor taken since no longer holds
+the freeze, and says it holds no unit it cannot name. It is `false` until then, as while a block
+could not be removed or a unit thawed. The dry run, which changes nothing, answers `true`.
 
 ## Approval
 
 An administrator approves a pending request by its id. The broker checks it again as it stands
 then: the stop, the journal, the clock, that its client is still one the policy names, by uid and
-name, and the firewall, which it reads back first. Then the evidence under the policy it runs with
-now, its age, the protected and private addresses, the day's seconds of the address and
-`maxActive`. A policy changed since the request was taken, a client or a key withdrawn, an address
-the host took since, or a firewall not as the journal holds it refuse it. Then it writes the
-approval to the journal, with when the response ends, and only then calls the adapter, then writes
-`applied` once the firewall was read back holding the block, or `failed`.
+name, and the host of its action, which it reads back first: the firewall of a block, the executor
+of a freeze. Then the evidence under the policy it runs with now, its age, the protected and private
+addresses or the units allowed, the day's seconds of the target and `maxActive`, and of a freeze,
+the unit and the process as they are now. A policy changed since the request was taken, a client
+or a key withdrawn, an address the host took since, a unit or a process changed since, or a host
+not as the journal holds it refuse it. Then it writes the approval to the journal, with when the
+response ends, and only then calls the adapter or the executor, then writes `applied` once the
+firewall was read back holding the block, or the executor answered the unit frozen, or `failed`.
 
 - **An outcome not known.** An `nft` that does not end in 10 seconds is killed; whether the firewall
   changed is then not known, and the response is `unknown`, as is an approval the journal holds
@@ -292,9 +344,11 @@ approval to the journal, with when the response ends, and only then calls the ad
   from approving, and from reading the firewall as settled, until it ends; a restart ends it with
   the unit's control group. A reading begun while such an `nft` ran settles nothing, even when the
   `nft` ended during it, as it may have changed the firewall after the reading: the next reading
-  does. A response of an outcome not known counts as in force until it would
+  does. A freeze whose answer the executor did not write within 90 seconds, or that the executor
+  answered it may hold, is `unknown` the same way, and settled by a reading of the executor: see
+  [Freezes](#freezes). A response of an outcome not known counts as in force until it would
   have ended. Nothing is ever carried out again: the broker never adds a block it did not add at
-  its approval.
+  its approval, nor asks for a freeze it did not ask for at its approval.
 - **One at a time.** Requests, approvals, denials, and the stop's entry in the journal run one
   after the other, so that no two decisions count the same limit at once. At most 64 operations of
   clients and 16 of administrators wait; one more is refused `busy` at once, so that a client that
@@ -495,6 +549,137 @@ for a table changed.
   and nothing is written or removed on the journal's account: a block past its response's end is
   left in place, and listed.
 
+## Freezes
+
+The broker carries out a freeze through the executor, `nullrivet-response executor`: a system unit
+of its own, under a user of its own, with no capability. systemd lets that user call `FreezeUnit`
+and `ThawUnit` alone, by a D-Bus policy, and on the units a polkit rule lists alone. The executor
+takes the requests of the broker's user alone, on its socket, and holds a policy of its own, which
+root writes and the broker cannot change: a freeze is carried out only when the broker's policy,
+the executor's, the D-Bus policy and the polkit rule all allow it.
+
+A freeze falls on the whole unit: every process of it stops where it is, the one the sensor caught
+among them, and the service the unit runs stops answering until it is thawed. A freeze is approved
+by an administrator alone: the broker refuses a policy that gives it the `automatic` mode or an
+automatic policy, and the daemon refuses a rule that asks for one in its `automatic` mode.
+
+### The executor
+
+The broker's `sysusers` and `tmpfiles` files make the executor's user and the directory of its
+socket. Then, as root, with polkit installed, which systemd asks about each call of the executor's:
+
+```bash
+install -d -m 0750 -o root -g nullrivet-response-executor /etc/nullrivet-response-executor
+install -m 0640 -o root -g nullrivet-response-executor policy.json /etc/nullrivet-response-executor/
+install -m 0644 docs/systemd/nullrivet-response-executor-dbus.conf /etc/dbus-1/system.d/nullrivet-response-executor.conf
+install -m 0640 -o root -g polkitd docs/systemd/nullrivet-response-executor.rules /etc/polkit-1/rules.d/50-nullrivet-response-executor.rules
+busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
+install -m 0644 docs/systemd/nullrivet-response-executor.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now nullrivet-response-executor
+```
+
+```json
+{ "v": 1, "broker": "nullrivet-response", "units": ["web.service", "batch-worker.service"], "maxActive": 2, "maxSeconds": 3600 }
+```
+
+| Field | Rule |
+|---|---|
+| `v` | `1` |
+| `broker` | The broker's user, the one user whose requests the executor takes: not root, the executor's own user or the overflow user. |
+| `units` | 1 to 256 units it may freeze, each the exact name of a service. The units the broker's `allowedUnits` never takes are refused here too. The polkit rule lists the same units: edit its `units` with the policy. |
+| `maxActive` | Units frozen at once, 1 to the number of `units`. |
+| `maxSeconds` | The longest freeze, 60 to 86,400. |
+
+| Path | What |
+|---|---|
+| `/etc/nullrivet-response-executor/policy.json` | The policy: root's, of the executor's group, mode 0640. Read when the executor starts: restart it after a change. |
+| `/var/lib/nullrivet-response-executor/record.jsonl` | The record of the freezes it holds, of the executor's user alone, synced to the disk before each freeze and thaw it asks of systemd. |
+| `/run/nullrivet-response/executor/executor.sock` | Its socket, in a directory of the executor's user and the broker's group, mode 2750. |
+
+`nullrivet-response executor` takes `--policy`, `--state` and `--socket`, each an absolute path, in
+place of the ones above. It exits with 0 once stopped, 1 on a failure, as a record that cannot be
+opened, and 2 when it cannot start as configured: a policy it refuses, a run as root, a state
+directory written by others, a runtime that cannot read the peer credentials of a connection, or no
+`busctl` and `systemctl` of root's. Its unit restarts it after anything but 2, with no limit to its
+starts: an executor that does not run thaws nothing. Remove a unit from the policy and the polkit
+rule only once it is not frozen, since the executor thaws through polkit too.
+
+The executor's unit file states what it requires of the host: systemd with no
+`SYSTEMD_BUS_TIMEOUT` above 25 seconds in its own environment, which bounds how long it waits for
+polkit, the cgroup v2 hierarchy, and that no other program freezes or thaws the units it lists. A unit has one freezer state, whoever set it: the executor takes a freeze
+or a thaw by an administrator as one of its own.
+
+### What is checked
+
+The broker reads the unit, with `systemctl show`, and the process its evidence names, in `/proc`,
+when it takes the request, at `pending`, and again at the approval. A unit or a process that is not
+as a freeze needs it, or that cannot be read, refuses the request or the approval as `ineligible`,
+with the reasons:
+
+| Reason | Why |
+|---|---|
+| `the process observed ended`, `left the control group it was observed in` | The process is no longer the one the sensor caught in that unit. |
+| `the unit is <load state>`, `the unit's name is an alias of <unit>` | systemd does not know the unit, or would freeze another unit than the one the evidence names. |
+| `the unit runs another invocation than the one the sensor observed` | The unit was started again since. |
+| `the unit is <state> (<sub-state>)` | The unit is not active. |
+| `the unit's freezer state is <state>` | It is frozen already, or being frozen or thawed. |
+| `Restart=<setting>` | A frozen unit whose processes die, as another process of the same user may make them, stays frozen until the host reboots. |
+| `the unit delegates its control group` | Its processes manage their own control groups, and may undo a freeze. |
+| `the process observed runs as root` | A process of root may undo a freeze. |
+
+The executor checks each freeze again, whatever the broker decided: the unit is one its policy
+lists, the freeze ends within `maxSeconds` and has not ended, the process ran in this boot, no
+freeze of the unit or of the request is held, fewer than `maxActive` units are frozen, and no call
+of systemd for the unit may still be carried out. Then it reads the unit and the process, by a
+descriptor of the process that a reused pid cannot name: the same reasons refuse it, and so do a
+process that runs with the uid of root, or with another effective uid than the one observed, or
+outside the unit's control group. It writes the freeze to its record, calls `FreezeUnit`, and reads
+the unit and the process again: it answers `frozen` with the unit's task count, or thaws the unit
+and answers `failed`. A `FreezeUnit` that got no answer, which systemd may still carry out, is
+answered `unknown`: the executor thaws the unit until it reads it back thawed with no call of it
+left that systemd may still carry out.
+
+### Ends and thaws
+
+The executor holds each freeze's end, in its record and by a timer of its own, and thaws the unit
+then, whether the broker runs or not. The broker gives it the end as the time left from the
+system's clock, which may be up to a minute apart from the broker's: see [Clock](#clock). The
+executor also thaws a unit at a revert and at the emergency stop. When it starts, it thaws the
+freezes of its record whose outcome it did not write, whose thaw was begun, whose unit its policy no
+longer lists, that ended while it did not run, that end later than its policy allows from then, as
+after a clock set back, or whose unit was started again; a freeze of another boot ended with it. A
+record it cannot read is kept aside, and every unit it may have held is thawed. A thaw is done once systemd
+shows the unit thawed and no earlier call of the unit may still be carried out.
+
+### Reading back
+
+The broker reads the executor's freezes back at start, every 30 seconds, before each approval of a
+freeze, after an outcome not known, at a revert and a stop of a freeze, and at `active` and
+`reconcile`, while its policy allows freezes or its journal holds a freeze it approved, in force or
+ended. It holds them against the journal:
+
+| The executor | The broker |
+|---|---|
+| A response `applied` it no longer holds, holds being thawed, or whose unit systemd shows neither frozen nor being frozen, before its end less 15 seconds | Writes it `lost`. The unit is not frozen again. |
+| A response `applied` it no longer holds, holds being thawed, or whose unit systemd shows neither frozen nor being frozen, at its end | Writes it `ended`. |
+| A freeze it holds frozen 15 seconds past its response's end | Writes the response `ended`, and asks the executor to thaw it. |
+| A response `unknown` it holds with the unit frozen | Writes it `applied`. |
+| A response `unknown` it does not hold, or holds being thawed, before its end less 15 seconds, or whose unit systemd shows neither frozen nor being frozen | Writes it `failed`. |
+| A response `unknown` it does not hold, or holds being thawed, at its end | Writes it `ended`. |
+| A freeze of a response `failed`, `ended`, `reverted`, `cleared` or `lost` | Asks the executor to thaw it. One it cannot thaw keeps the broker from approving a freeze, and `active` lists it, until a later reading finds it thawed. |
+| A freeze that names no response of the journal | Asks the executor to thaw it, and approves no freeze until it is read back thawed. |
+| A call of systemd the executor made that may still be carried out, or units it says it may hold and cannot name | A freeze it does not hold settles nothing; units it cannot name keep the broker from approving a freeze. |
+| An executor that cannot be read, or answers with a line it never writes | Approves no freeze, and writes nothing: its freezes are not known, and not taken as none. |
+
+`status` and `reconcile` say what keeps the broker from approving a freeze; `active` lists the
+freezes no response in force accounts for. Under the emergency stop, the broker asks the executor
+to thaw every unit, and reads it back holding none, whatever became of the firewall; every freeze
+it reads while the stop holds is thawed. Under a broken journal, the executor is read and nothing
+is written or thawed on the journal's account.
+
+With the dry run, the broker asks no executor: a freeze approved is written `applied`, and nothing
+is frozen.
+
 ## Administration
 
 ```bash
@@ -515,38 +700,49 @@ nullrivet-response shadow
 Each command connects to the administrators' socket, `--socket <path>` in place of the default, and
 prints the answer for a person, or as the broker wrote it with `--json`. It exits with 0 when the
 broker did it, 1 when the broker refused it or could not be reached, approved a request whose
-response it did not carry out, as one the adapter failed or whose outcome is not known, could not
-read back a block it removed, or read back a firewall it approves nothing on, and 2 on a command
-that is not one.
+response it did not carry out, as one the adapter or the executor failed or whose outcome is not
+known, could not read back a block it removed or a unit it thawed, or read back a firewall or an
+executor it approves nothing on, and 2 on a command that is not one. An approval is answered once
+it was carried out and read back: within 155 seconds of its start for a freeze, and 90 for a
+block; the command waits 180 seconds.
 
 - **`status`**: whether the broker is stopped, and by the journal alone when its stop file could
   not be written, why its journal takes no entry if it does not, how far the system's clock is from
-  the broker's when that keeps it from taking requests, what keeps it from approving in the
-  firewall, its adapter and when it last read the firewall back, and the requests pending, in
-  force and of the last hour. With an automatic policy: each action's mode, whether the breaker
+  the broker's when that keeps it from taking requests, what keeps it from approving a block in
+  the firewall, or a freeze in the executor, its adapter and when it last read the firewall and the
+  executor back, and the requests pending, in force and of the last hour. With an automatic policy: each action's mode, whether the breaker
   holds and why, the responses the automatic policy approved in the last hour and in force, and the
   failures in a row of each action.
-- **`active`**: the firewall read back, then each response in force, with its address, end,
-  administrator, or the issuer and detection of the automatic policy's approval, whether its block
-  was there, and the packets it dropped; and the blocks no response in force accounts for, with
+- **`active`**: the host read back, then each response in force, with its address or unit, end,
+  administrator, or the issuer and detection of the automatic policy's approval; of a block,
+  whether it was there and the packets it dropped; of a freeze, whether the executor held it and
+  the unit's freezer state; and the blocks and the freezes no response in force accounts for, with
   why.
 - **`revert`**: ends a response in force before its end. The journal holds `reverted` before the
-  block is removed, and the broker reads its table back after: the command exits with 1 when the
-  block could not be read back gone, in a table as root makes it, and the broker removes it at
-  its next reading. A client that asks the request's state is told `removed` once a reading shows
-  it gone. Its address is in cooldown from then.
-- **`reconcile`**: reads the firewall back now, and prints what changed and what keeps the broker
-  from approving.
+  block is removed or the unit thawed, and the broker reads its host back after: the command exits
+  with 1 when the block could not be read back gone, in a table as root makes it, or the executor
+  read back without the freeze, and the broker undoes it at its next reading. A client that asks
+  the request's state is told `removed` once a reading shows it undone. Its target is in cooldown
+  from then.
+- **`reconcile`**: reads the firewall and the executor back now, and prints what changed and what
+  keeps the broker from approving.
 - **`pending`**: each request waiting, with its client, rule, session and finding, the evidence's
   issuer, detection, severity and time, until when it may be approved, the model's reason,
   marked as not checked, as the model read material anyone may have written, and why the automatic
-  policy declined it, in the automatic mode. Never the shadow's evaluation.
-- **`stop`**: the emergency stop. No request is taken and none approved until `resume`, and every
-  block is removed. It holds from the moment the broker reads the command: the operation under
-  way, as an approval whose `nft` runs, ends, and the requests and approvals waiting behind it are
-  refused. Then the broker writes the stop to the journal, which ends the responses in force as
-  `cleared`, flushes both sets, and reads the firewall back holding none: its table as root makes
-  it, with no element in its sets or any other, or no table at all. A reading that fails, or that
+  policy declined it, in the automatic mode. Never the shadow's evaluation. Of a freeze, the
+  process the evidence names, its pid, uid and executable, written as the log writes what a client
+  sent; the unit as systemd shows it now, its tasks, `Restart=`, state and freezer state; whether
+  it is eligible, and why not; and that the freeze stops every process of the unit.
+- **`stop`**: the emergency stop. No request is taken and none approved until `resume`, every
+  block is removed and every unit thawed. It holds from the moment the broker reads the command:
+  the operation under way, as an approval whose `nft` runs, ends, and the requests and approvals
+  waiting behind it are refused. Then the broker writes the stop to the journal, which ends the
+  responses in force as `cleared`, flushes both sets, and reads the firewall back holding none: its
+  table as root makes it, with no element in its sets or any other, or no table at all. It asks the
+  executor to thaw every unit, and reads it back holding none, whatever became of the firewall,
+  and the firewall is cleared whatever became of the executor: the command says which of the two
+  could not be read back undone. The stop forbids new responses; that those before it were undone
+  is what its answer and `status` tell. A reading that fails, or that
   the broker cannot read, is no reading of a firewall holding none, and neither is a table changed
   since, which may drop by a chain, a rule or a set of its own, nor a reading taken while an `nft`
   not seen to end ran, which may have added a block after it. The command exits with 0 only then: with 1, it says why the blocks could not be read back removed, as an `nft` not seen
@@ -558,13 +754,14 @@ that is not one.
   not, as after a crash before its entry was written, is written to the journal once the broker
   reads the firewall: its responses in force end as `cleared`, never `lost`. A stop that neither
   the file nor the journal can hold ends the broker with exit 3, which the unit does not restart,
-  as a restart would end it, once the blocks were read back removed: until then the broker removes
-  them at each reading, every 30 seconds. Stops asked
+  as a restart would end it, once the blocks were read back removed and the units thawed: until
+  then the broker undoes them at each reading, every 30 seconds. Stops asked
   while the entry waits share it, and its answer. A denial, the status and the lists still answer
   while it holds.
 - **`resume`** ends the stop after the operations already waiting, which stay refused. A stop asked
   while the resume waits is the later decision: the resume is refused, and exits with 1. The blocks
-  the stop removed are not added again, and the breaker the stop tripped holds until `rearm`.
+  the stop removed are not added again, the units it thawed not frozen again, and the breaker the
+  stop tripped holds until `rearm`.
 - **`trip`** suspends the automatic approvals at once: see [Breaker](#breaker).
 - **`rearm`** lets the automatic policy approve again, and clears the shadow's breaker; refused
   while the broker is stopped, and when a `trip` was asked after it.
@@ -617,7 +814,9 @@ of the last day, the longest cooldown and a minute.
   and moves it aside before the broker starts on a new one.
 - **A crash between the approval and its outcome** leaves a response of an outcome not known: the
   broker reads the firewall back when it starts, and writes it `applied` or `failed` by whether its
-  block is there. The unit's control group ends any `nft` the crash left before the restart.
+  block is there. The unit's control group ends any `nft` the crash left before the restart. A
+  freeze is read back from the executor the same way: `applied` when it holds the unit frozen,
+  `failed` when it does not hold it. The broker never asks for it again.
 - **A new journal** forgets what the old one held: the observations consumed, the ids taken, the
   cooldowns, the day's seconds of each address and the responses in force or of an outcome not
   known. Keep the broker stopped, and start it on a new journal once the window it counts has
@@ -639,7 +838,11 @@ window twice; a clock set forward cannot end a cooldown, a day's count or a resp
 early.
 
 The blocks end by the kernel's timers, which no change of the system's clock moves either: a
-block runs its seconds whatever the clock is set to while it holds.
+block runs its seconds whatever the clock is set to while it holds. A freeze ends by the executor's
+timer, which no change of the system's clock moves while the executor runs: the broker gives the
+executor the time left from the system's clock at the approval, so that the freeze ends when the
+broker's clock reaches its end. An executor that starts again reads the ends of its record by the
+system's clock.
 
 The evidence is dated by the system's clock. When it moves more than a minute from the broker's,
 as after a step or a suspension of the host, one of the two is wrong: the broker takes no request
@@ -653,9 +856,13 @@ The unit starts after `time-sync.target`, which waits for the clock to be synchr
 
 ## Limitations
 
-- **One action, on this host.** `firewall.block_ip` alone, of one address at a time, in the host's
-  own nftables: no other host, cloud firewall or container network. A freeze of a unit, which the
-  daemon recommends, is never carried out by the broker.
+- **Two actions, on this host.** `firewall.block_ip`, of one address at a time, in the host's own
+  nftables: no other host, cloud firewall or container network. `systemd.freeze_unit`, of one
+  service the policies list, approved by an administrator alone: no automatic freeze, no scope, no
+  process apart from its unit, and no renewal.
+- **One freezer state a unit.** systemd keeps no owner of a freeze: a thaw by anyone undoes the
+  executor's freeze, which the broker then writes `lost`, and a thaw of the executor undoes a
+  freeze an administrator made of a unit it lists.
 - **At most 4,096 blocks** a family, the size of each set; `maxActive` bounds them first.
 - **The automatic mode rests on one observation.** A request carries one attestation, and the
   automatic policy decides on it: a detection specific enough, a severity high enough and a

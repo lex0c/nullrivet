@@ -93,17 +93,14 @@ describe.if(process.platform === 'linux')('the automatic mode, adversarially', (
     expect(typesOf(b.journalPath)).toEqual(['opened']);
   });
 
-  test('refuses a freeze, which it does not carry out, before it reads its evidence', async () => {
+  test('refuses a freeze its policy does not allow before it reads its evidence', async () => {
     const { b, firewall } = withFirewall();
-    for (const target of [
-      { address: '203.0.113.77' },
-      { address: undefined, unit: 'batch-worker.service' },
-    ]) {
+    for (const [target, refusal] of [
+      [{ address: '203.0.113.77' }, 'malformed'],
+      [{ address: undefined, unit: 'batch-worker.service' }, 'action'],
+    ] as const) {
       const asked = request({ mode: 'automatic', action: 'systemd.freeze_unit', ...target });
-      expect(await b.engine.request(CLIENT, asked)).toMatchObject({
-        state: 'refused',
-        refusal: 'malformed',
-      });
+      expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'refused', refusal });
     }
     expect(firewall.blocks).toEqual([]);
     expect(typesOf(b.journalPath)).toEqual(['opened']);

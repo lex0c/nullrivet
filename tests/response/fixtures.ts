@@ -198,8 +198,11 @@ export const evidence = (
   over: Record<string, unknown> = {},
   key: KeyObject = producer.privateKey,
   keyId = 'suricata-2026-12',
-) => {
-  const payload = JSON.stringify(claims(over));
+) => attest(claims(over), key, keyId);
+
+// An attestation of `claimed`, signed with `key` as a producer signs one.
+export const attest = (claimed: Record<string, unknown>, key: KeyObject, keyId: string) => {
+  const payload = JSON.stringify(claimed);
   return {
     v: 1,
     payload: Buffer.from(payload).toString('base64url'),

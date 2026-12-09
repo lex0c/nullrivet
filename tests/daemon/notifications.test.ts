@@ -483,7 +483,7 @@ describe('notificationsOf, of responses', () => {
         'Tasks: 3',
         'Eligible: yes',
         'Requested duration: 600 s',
-        'Freezes every process of the unit. The service may become unavailable.',
+        'Freezes every process of the unit. The service may become unavailable until it is thawed.',
         'Recommendation only. No action was executed.',
       ],
     });
@@ -493,6 +493,66 @@ describe('notificationsOf, of responses', () => {
     expect(lines.at(-1)).toBe('record: stdout');
     // A block is told as before, with no details.
     expect(derive(response())[0]?.notification.details).toBeUndefined();
+  });
+
+  test('tells a freeze asked of the broker with the process, and that it awaits an administrator', () => {
+    const pending = derive(
+      freeze({
+        decision: 'pending',
+        eligibility: undefined,
+        broker: { state: 'pending', expiresAt: '2026-12-01T12:05:00.000Z' },
+      }),
+    )[0]?.notification;
+    expect(pending).toMatchObject({
+      type: 'response.pending',
+      title:
+        'the rule ssh asks the response broker for systemd.freeze_unit of batch-worker.service for 600 seconds; an administrator may approve it until 2026-12-01T12:05:00.000Z',
+      details: [
+        'Action: systemd.freeze_unit',
+        'Target: batch-worker.service',
+        'PID: 1842',
+        'Executable: /tmp/hxxp://evil[.]example/kworker',
+        'UID: 1001',
+        'Sensor: falco-vm-prod-01, rule Outbound connection to a mining pool, at 2026-12-01T12:00:00.000Z',
+        'Eligible: yes, as the response broker read the unit when it took the request',
+        'Requested duration: 600 s',
+        'Freezes every process of the unit. The service may become unavailable until it is thawed.',
+        'Awaiting administrator approval. No action was executed.',
+      ],
+    });
+  });
+
+  test('tells what became of a freeze in the words of a freeze', () => {
+    const outcome = (state: string, decision = 'outcome', removed?: boolean) =>
+      derive(
+        freeze({
+          decision,
+          eligibility: undefined,
+          broker: { state, ...(removed === undefined ? {} : { removed }) },
+        }),
+      )[0]?.notification;
+    const response =
+      'systemd.freeze_unit of batch-worker.service for 600 seconds, which the rule ssh asked for';
+    expect(outcome('unknown')).toMatchObject({
+      type: 'response.unknown',
+      title: `the response broker cannot tell whether it carried out ${response}; it reads its executor back until it can`,
+    });
+    expect(outcome('lost')).toMatchObject({
+      type: 'response.lost',
+      title: `${response}, was thawed before its end with no decision of the response broker, and is not carried out again`,
+    });
+    expect(outcome('reverted', 'outcome', true)?.title).toBe(
+      `${response}, was reverted by an administrator of the response broker, which read its unit back thawed`,
+    );
+    // Cut, as any title past the length a channel takes.
+    expect(outcome('cleared', 'unremoved', false)).toMatchObject({
+      type: 'response.unknown',
+      title: expect.stringContaining(
+        `the response broker has not read back thawed ${response}, which the emergency stop ended; it approves no freeze`,
+      ),
+    });
+    // No outcome carries the details of the proposal.
+    expect(outcome('unknown')?.details).toBeUndefined();
   });
 
   test('tells a freeze of a unit that could not be read as of unknown eligibility', () => {
@@ -664,7 +724,7 @@ describe('notificationsOf, of responses', () => {
       type: 'response.unknown',
       severity: 'high',
       title:
-        'the response broker has not read back removed firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, which an administrator reverted; it approves nothing until it can',
+        'the response broker has not read back removed firewall.block_ip of 203[.]0[.]113[.]77 for 900 seconds, which the rule ssh asked for, which an administrator reverted; it approves no block until it can',
     });
     expect(unremoved('cleared')?.notification.title).toContain('which the emergency stop ended');
     // Not a repeat of the approval's outcome not known.

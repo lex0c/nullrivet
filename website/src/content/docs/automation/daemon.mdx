@@ -235,8 +235,10 @@ accepts:
 - **`automatic`**: the daemon sends it to the broker, which blocks on its own what its automatic
   policy allows, and leaves the rest to an administrator.
 
-The broker carries out blocks only. A freeze is always a recommendation: a rule that offers
-`systemd.freeze_unit` must be of the `recommend` mode, or the daemon does not start.
+A freeze is always decided by a person: a rule that offers `systemd.freeze_unit` is of the
+`recommend` or the `approval` mode, and one of the `automatic` mode keeps the daemon from starting.
+In the `approval` mode, the broker's executor freezes the unit once an administrator approved it:
+see [Freeze a unit](/automation/response-broker/#freeze-a-unit).
 
 [Active threat containment](/use-cases/active-response/) puts the sensor, the daemon and the
 broker together.
@@ -348,13 +350,18 @@ Delegated: no
 Tasks: 1
 Eligible: yes
 Requested duration: 600 s
-Freezes every process of the unit. The service may become unavailable.
+Freezes every process of the unit. The service may become unavailable until it is thawed.
 Recommendation only. No action was executed.
 ```
 
-Nothing ends a freeze by itself: `systemctl freeze <unit>` holds it, and `systemctl thaw <unit>`
-undoes it, whoever made it. The executable is the one the sensor saw the process run, not the file
-at that path now.
+Nothing ends a freeze you make yourself: `systemctl freeze <unit>` holds it, and
+`systemctl thaw <unit>` undoes it, whoever made it. The executable is the one the sensor saw the
+process run, not the file at that path now.
+
+In the `approval` mode, the daemon does not read the unit: the broker does, when it takes the
+request and again when you approve, and refuses one that is not eligible. The `response.pending`
+notification of a freeze ends with the same facts of the process, says the broker found the unit
+eligible, and that the freeze awaits your approval.
 
 With `"mode": "approval"` and `broker` in `response`, the daemon sends each proposal it accepts to
 the [response broker](/automation/response-broker/), which checks it against your policy and your
@@ -363,13 +370,13 @@ sensor's signature and waits for an administrator. It notifies `response.pending
 administrator had decided already when the broker's answer reached the daemon, as after an answer
 lost on the way, is recorded as `taken`, with what the broker said, and notified as an outcome of that state. The
 daemon then asks the broker every 10 seconds what became of each request it sent, and records each
-change as an `outcome`: it notifies `response.applied` once the block is in place,
-`response.unknown`, `response.failed`, `response.lost` and `response.reverted`. A revert, or the
-broker's emergency stop, is a decision the broker writes before it removes the block: the record
-says `"removed": false` until the broker sees the block gone, and `response.reverted` waits for
-that. A removal still not seen two minutes later is recorded as `unremoved` and notified as
-`response.unknown`, then every hour until the broker sees the block gone: the daemon never stops
-following it. A broker started on a new journal no longer knows the requests: the daemon records it,
+change as an `outcome`: it notifies `response.applied` once the block is in place or the unit
+frozen, `response.unknown`, `response.failed`, `response.lost` and `response.reverted`. A revert,
+or the broker's emergency stop, is a decision the broker writes before it removes the block or
+thaws the unit: the record says `"removed": false` until the broker sees the block gone or the unit
+thawed, and `response.reverted` waits for that. One still not seen undone two minutes later is
+recorded as `unremoved` and notified as `response.unknown`, then every hour until the broker sees
+it undone: the daemon never stops following it. A broker started on a new journal no longer knows the requests: the daemon records it,
 and stops following them. The daemon follows 1,024 requests at most: past that, a new one is
 recorded as `failed` and not sent, since nothing would record what became of it.
 
@@ -392,8 +399,8 @@ The [active response runbook](https://github.com/lex0c/nullrivet/blob/main/docs/
 sets this up with Suricata on the host: the producer's shim, its signing key, and a check of
 Suricata's running configuration without which the shim attests nothing. The
 [process response runbook](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/process-response.md)
-sets up freeze recommendations with Falco: its shim checks that each process is still the one Falco
-observed, and names its unit.
+sets up freeze recommendations with Falco, and their approval through the broker: its shim checks
+that each process is still the one Falco observed, and names its unit.
 
 ## Records
 

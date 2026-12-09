@@ -6,7 +6,8 @@ reads the alert and judges whether a freeze is warranted; Falco, through a shim 
 which process raised the alert, as which user and executable, and in which run of which unit; the
 daemon checks the proposal against the attestation and the rule's limits, and reads from systemd
 whether a freeze of the unit could be undone. Nothing is frozen: each recommendation reaches the
-operator, who decides. The [response broker](../RESPONSE.md) does not carry out a freeze.
+operator, who decides. The [response broker](#approval-through-the-response-broker) can take the
+proposals instead, for an administrator to approve, and freeze the unit once one does.
 
 | | |
 |---|---|
@@ -997,9 +998,10 @@ and a route for the decisions, under `notifications.routes`:
 { "events": ["response.recommended", "response.refused"], "channels": ["oncall"] }
 ```
 
-- **`mode`.** A freeze is given in the `recommend` mode only: a rule with `systemd.freeze_unit` in
-  the `approval` or the `automatic` mode fails `--check`, with code 2, and the broker refuses a
-  policy that names it.
+- **`mode`.** A freeze is given in the `recommend` mode, or in the `approval` mode of
+  [Approval through the response broker](#approval-through-the-response-broker): a rule with
+  `systemd.freeze_unit` in the `automatic` mode fails `--check`, with code 2, and the broker refuses
+  a policy that lets it approve a freeze on its own.
 - **`producers`.** The daemon takes events on the attestation socket from `falco-attest` alone,
   and from it only of the source `falco`.
 - **`minSourceSeverity`.** The event that attested the process must be `high` or more as Falco gave
@@ -1007,7 +1009,8 @@ and a route for the decisions, under `notifications.routes`:
 - **`maxEventAgeSeconds`.** A process changes fast: past 5 minutes, it may have ended and its unit
   restarted. A session that waited longer in the queue, or for the budget, is refused as `stale`.
 - **`maxSeconds`.** The longest freeze a proposal may ask, and the only limit the task is told.
-  Nothing ends a freeze the operator makes: the duration is what the operator holds it to.
+  Nothing ends a freeze the operator makes: the duration is what the operator holds it to. A
+  freeze the broker approves ends at it.
 - **`dedupSeconds`.** A repeat of one rule for one process within 10 minutes reaches no new
   session: a miner connects to its pool again and again.
 
@@ -1069,7 +1072,7 @@ Delegated: no
 Tasks: 1
 Eligible: yes
 Requested duration: 600 s
-Freezes every process of the unit. The service may become unavailable.
+Freezes every process of the unit. The service may become unavailable until it is thawed.
 Recommendation only. No action was executed.
 ```
 
@@ -1175,14 +1178,146 @@ same eligibility, within 10 minutes: the records hold each.
   producer reached the socket's directory, which only root, `secops` and the group
   `nullrivet-attest` enter. The incident process.
 
+## Approval through the response broker
+
+The rule can send its proposals to the [response broker](../RESPONSE.md) instead, where an
+administrator approves or denies each one. The broker verifies the shim's signature with its
+public key, checks the request against a policy root writes, reads the unit and the process again,
+and keeps a journal. An approval has the broker's [executor](../RESPONSE.md#freezes) freeze the
+unit until the response's end, and thaw it then, whether the broker runs or not. A freeze is
+approved by an administrator alone: the broker has no automatic mode for it.
+
+Install the broker as [its install](../RESPONSE.md#install) says, with `secops` in the group
+`nullrivet-response-clients` and the administrators in `nullrivet-response-admins`, then polkit
+and the executor as [The executor](../RESPONSE.md#the-executor) says. The executor's policy,
+`/etc/nullrivet-response-executor/policy.json`, and the polkit rule's `units` list the units a
+freeze may fall on, here the unit of the test:
+
+```json
+{ "v": 1, "broker": "nullrivet-response", "units": ["freeze-test.service"], "maxActive": 1, "maxSeconds": 3600 }
+```
+
+The broker's policy, `/etc/nullrivet-response/policy.json`, names the shim as this runbook set it
+up, and the same unit:
+
+```json
+{
+  "v": 1,
+  "adapter": "nftables",
+  "asset": "vm01",
+  "clients": [{ "user": "secops" }],
+  "admins": [{ "user": "root" }],
+  "issuers": {
+    "falco-vm01": {
+      "sources": ["falco"],
+      "keys": { "falco-vm01-1": "<the public key>" },
+      "detections": ["Outbound connection to a mining pool"]
+    }
+  },
+  "actions": {
+    "systemd.freeze_unit": {
+      "mode": "approval",
+      "scope": "host",
+      "maxSeconds": 3600,
+      "minSeverity": "high",
+      "maxEventAgeSeconds": 300,
+      "perHour": 5,
+      "maxActive": 1,
+      "allowRenewal": false,
+      "cooldownSeconds": 600,
+      "maxFrozenSecondsPerUnitPerDay": 3600,
+      "allowedUnits": ["freeze-test.service"]
+    }
+  }
+}
+```
+
+- **The public key** is `openssl pkey -pubin -in /etc/falco-attest/signing.pub -outform DER | base64 -w0`.
+- **`detections`** are the shim's `rules`: the broker takes no attestation of another rule.
+- **`allowedUnits`** lists the services a freeze may fall on, by their exact names: list only
+  units with `Restart=no`, whose service may stop answering for the freeze's duration. The
+  executor's policy and the polkit rule list them again.
+- **`adapter`** `dry-run` instead tries the whole path without freezing: the broker asks no
+  executor, and writes the freeze `applied`. A journal is of one adapter: move it aside before
+  changing it, as [the journal](../RESPONSE.md#journal) says. With
+  [Active response from attested alerts](active-response.md) set up too, the policy holds both
+  issuers and both actions.
+
+In the daemon's configuration, the broker's socket under `response`, with the file the daemon
+keeps the requests it follows in across its restarts, `"mode": "approval"` in the rule, and the
+notifications of the mode in the route:
+
+```json
+"broker": {
+  "socket": "/run/nullrivet-response/client/broker.sock",
+  "followFile": "./response-follow.json"
+}
+```
+
+```json
+{ "events": ["response.pending", "response.failed", "response.refused", "response.applied", "response.unknown", "response.lost", "response.reverted"], "channels": ["oncall"] }
+```
+
+After `systemctl restart nullrivet-response` and the daemon's restart, the test of [Run](#run)
+gives a `response` record `pending` and a `response.pending` notification, whose text ends with:
+
+```text
+Eligible: yes, as the response broker read the unit when it took the request
+Requested duration: 600 s
+Freezes every process of the unit. The service may become unavailable until it is thawed.
+Awaiting administrator approval. No action was executed.
+```
+
+As root:
+
+```sh
+nullrivet-response pending
+nullrivet-response approve <the id>
+nullrivet-response active
+systemctl show -P FreezerState freeze-test.service
+```
+
+`pending` shows the process and the unit as the broker reads them now, and whether a freeze of it
+could be undone. The approval is answered `carried out` once the executor answered the unit
+frozen, and `FreezerState` is `frozen`. Within 10 seconds the daemon writes an `outcome` record
+`applied`, and the route gets `response.applied`. When the response ends, the executor thaws the
+unit, whether the broker runs or not, and the daemon writes an `outcome` record `ended`.
+`nullrivet-response revert <the id>` thaws it earlier, and `nullrivet-response stop` thaws every
+unit. A request of a unit `allowedUnits` does not list is refused as `unit`, and one of a unit with
+a restart setting as `ineligible`: the daemon's record is `failed` with that refusal.
+
+- **`response.pending`:** the administrator confirms the compromise from the session's finding and
+  from what `pending` shows, as for a recommendation, before `expiresAt`; past it the request can
+  no longer be approved. A unit or a process that changed since the request was taken refuses the
+  approval as `ineligible`.
+- **`response.failed`:** `broker.refusal` is the policy's reason, and `broker.error` says why the
+  request did not reach the broker. `ineligible` gives the reasons, as the recommendation's
+  eligibility does. `executor` means the broker cannot read the executor, or reads a freeze it
+  does not account for, which it thaws: `nullrivet-response status` says which, and
+  `journalctl -u nullrivet-response-executor` why. Of an `outcome` record, the executor refused or
+  failed the freeze: its journal says why.
+- **`response.unknown`:** the executor did not answer in time, or answered that systemd may still
+  carry out the freeze. The broker reads the executor back, and the next record says whether the
+  unit was frozen. Of an `unremoved` record, the broker has not read back thawed a unit that a
+  revert or the stop ended: `nullrivet-response status` says what keeps it from approving.
+- **`response.lost`:** the unit was thawed before its end with no decision of the broker, as by an
+  administrator's `systemctl thaw`, or by the executor at a start after its policy stopped listing
+  the unit or its record could not be read. The broker does not freeze it again. Decide again from
+  the finding whether the unit must be contained.
+- **`response.reverted`:** an administrator reverted the response, or the emergency stop ended
+  it, and the broker read the unit back thawed.
+
 ## Limitations
 
-- **Nothing is frozen.** Neither the daemon, its tasks nor the response broker freezes a unit: a
-  recommendation waits for the operator.
+- **Nothing is frozen in the recommend mode.** Neither the daemon nor its tasks freeze a unit: a
+  recommendation waits for the operator. Through the broker, a unit is frozen once an
+  administrator approved it, never on the broker's own.
 - **One freezer state a unit.** systemd keeps no owner of a freeze: any thaw of a unit undoes the
-  freeze the operator made, and the operator's thaw undoes one another administrator made.
+  freeze the operator or the executor made, and the operator's thaw undoes one another
+  administrator made.
 - **The unit is read once,** when the daemon decides: it may have changed by the time the operator
-  reads the notification.
+  reads the notification. The broker reads it again at the approval, and the executor at the
+  freeze.
 - **The daemon's memory.** Which observations a response rested on, and which runs of units a
   session recommended, is kept in memory: after the daemon restarts, an observation younger than
   `maxEventAgeSeconds` that the task is given again can support a second recommendation.

@@ -34,7 +34,7 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back, a session runs past every limit it holds, a rule's checks are held by its filesystem, or the budget or follow file cannot be written |
 | A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
 | A block of the wrong address | An event's data names the host's gateway or a client, so that a task proposes to block it | A proposal may name only an address that an attestation of an event the task was given holds, in the role the action needs, about this host, from an event the producer graded at the rule's floor or above; nothing is carried out, and the operator decides. See [Responses](#responses) |
-| A freeze of the wrong unit | An event's data names a unit, such as `sshd.service`, so that a task proposes to freeze it | A proposal may name only a unit that an attestation of an event the task was given holds, in the role `process`, about this host; the daemon reads from systemd only that unit, never one the model named; a freeze is recommended alone, and the operator decides. See [Proposals](#proposals) |
+| A freeze of the wrong unit | An event's data names a unit, such as `sshd.service`, so that a task proposes to freeze it | A proposal may name only a unit that an attestation of an event the task was given holds, in the role `process`, about this host; the daemon reads from systemd only that unit, never one the model named; a freeze is recommended, or, in the approval mode, approved by an administrator of the broker, never in the automatic mode, and the broker's executor freezes only the units its own policy lists. See [Proposals](#proposals) |
 | An attestation forged | A program of the daemon's user, or a task, writes events that attest an address or a process | Attestations are taken on the attestation socket alone, from the users the configuration names, told apart by the credentials the kernel gives for the connection, each for its own sources; an event with one on stdin or the other socket is dropped |
 | An observation used again | The same attested event, sent again or named by many proposals, supports one block after another | Each observation, one alert by its issuer, sensor run, host, and its flow or its process, rule and time, supports one response at most, and one older than the rule takes supports none |
 
@@ -238,7 +238,7 @@ the file's directory.
 | `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
 | `heartbeat` | `urlEnv`, required, `secretEnv`, and `intervalSeconds`, 30 to 3,600 (default 60); see [Heartbeat](#heartbeat). |
 | `canaries` | 1 to 256 checks: `source`, `key` and `urlEnv`, required, `secretEnv`, and `maxAgeSeconds`, 60 to 86,400 (default 600); see [Canaries](#canaries). |
-| `rules[].response` | With `monitor` or `defensive`, and a `source`: the responses its tasks may propose. `mode`, `"recommend"`, `"approval"` or `"automatic"`, both of which need `response.broker`, and `actions`, by action, `firewall.block_ip` or `systemd.freeze_unit`: `maxSeconds`, 60 to 86,400, `minSourceSeverity` and `maxEventAgeSeconds`, 1 to 86,400, all required. `systemd.freeze_unit`, which the broker does not carry out, is taken in the `recommend` mode only. A producer in `response.attestations` must give the rule's source. See [Responses](#responses). |
+| `rules[].response` | With `monitor` or `defensive`, and a `source`: the responses its tasks may propose. `mode`, `"recommend"`, `"approval"` or `"automatic"`, both of which need `response.broker`, and `actions`, by action, `firewall.block_ip` or `systemd.freeze_unit`: `maxSeconds`, 60 to 86,400, `minSourceSeverity` and `maxEventAgeSeconds`, 1 to 86,400, all required. `systemd.freeze_unit`, which the broker approves by an administrator alone, is taken in the `recommend` and `approval` modes, and a rule of the `automatic` mode that offers it is refused. A producer in `response.attestations` must give the rule's source. See [Responses](#responses). |
 | `response` | `asset`, the name of the host, 1 to 128 lower-case letters, digits, dots, underscores or hyphens, as the producers' attestations give it; and `attestations`: `socket`, the attestation socket, and `producers`, 1 to 16, each a `user` and its `sources`, 1 to 64; and `broker`, for the rules of the approval and automatic modes: `socket`, the response broker's client socket, at most 107 bytes, and `followFile`, optional, the file the daemon keeps the requests it follows in across restarts, created with mode 0600 beside its lock `<file>.lock`, under the same rules as `budget.file`, which it may not be. See [Responses](#responses). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
@@ -469,11 +469,12 @@ out: each decision reaches the records and the channels, and the operator acts. 
 mode, a proposal the daemon accepts is sent to the [response broker](RESPONSE.md), which an
 administrator of the broker approves or not; see [The approval mode](#the-approval-mode). In the
 `automatic` mode it is sent the same, and the broker may approve it on its own, when its own policy
-allows it; see [The automatic mode](#the-automatic-mode). The broker carries out blocks alone: a
-freeze is recommended, and a rule that offers `systemd.freeze_unit` must be of the `recommend`
-mode. [Active response from attested alerts](runbooks/active-response.md) sets up blocks with
-Suricata, and [Freeze recommendations from attested process alerts](runbooks/process-response.md)
-freezes with Falco.
+allows it; see [The automatic mode](#the-automatic-mode). A freeze is approved by an
+administrator alone: a rule that offers `systemd.freeze_unit` is of the `recommend` or the
+`approval` mode, and the broker's [executor](RESPONSE.md#freezes) carries it out.
+[Active response from attested alerts](runbooks/active-response.md) sets up blocks with Suricata,
+and [Freeze recommendations from attested process alerts](runbooks/process-response.md) freezes
+with Falco.
 
 ```json
 {
@@ -639,7 +640,9 @@ the latest.
   ineligible: when its processes die while it is frozen, as a process of the same user can make
   them, systemd keeps it frozen and refuses to start, stop or thaw it until the host reboots. A
   freeze is recommended whatever its eligibility: the operator decides, and may contain an
-  ineligible unit otherwise.
+  ineligible unit otherwise. Of a freeze it asks the broker for, in the approval mode, the daemon
+  reads nothing: the broker reads the unit and the process itself, when it takes the request and
+  again when an administrator approves it, and refuses one that is not eligible.
 
 A decision is written as a `response` record:
 
@@ -649,7 +652,7 @@ A decision is written as a `response` record:
 | `session`, `rule` | The session that proposed it, and its rule. |
 | `action`, `address` or `unit`, `seconds` | As proposed: the address of a block, the unit of a freeze. |
 | `finding` | The number of the session's finding the proposal rests on, from 1. |
-| `decision` | `recommended` or `refused`; in the approval and automatic modes, `pending`, `taken` or `failed` for a proposal the daemon accepted, `outcome` for each state the broker gave it later, and `unremoved` for a response reverted or cleared whose block the broker has not read back removed in time. |
+| `decision` | `recommended` or `refused`; in the approval and automatic modes, `pending`, `taken` or `failed` for a proposal the daemon accepted, `outcome` for each state the broker gave it later, and `unremoved` for a response reverted or cleared whose block the broker has not read back removed, or whose unit it has not read back thawed, in time. |
 | `refusal` | Why it was refused, as above. |
 | `broker` | In the approval and automatic modes: what the broker answered, `state` with `expiresAt` while it waits and `endsAt` once approved, `authorization`, `automatic`, when the broker approved it on its automatic policy, and `removed` once `reverted` or `cleared`; or `state` `refused` and its `refusal`; or the `error` that kept the request from it. The states are the broker's: see [Requests](RESPONSE.md#requests). |
 | `evidence` | The observation the decision rests on, the one consumed or, for a refusal, the latest of the target, absent when none: `issuer`, `sensor`, `flow`, `rule`, `source`, `severity`, `observedAt`, and `keyId` when it was signed. Of a process, `process` in place of `flow`: its `bootId`, `pid`, `starttime`, `startedAt`, `uid`, `exe`, `exeIno`, `exeCtime`, `invocationId` and `cgroupId`, as the claims give them. |
@@ -695,10 +698,11 @@ broker's `clients`, and in the group of the broker's client socket.
   `reverted`, `cleared`, `denied` or `expired`. A broker that no longer knows the request, as one on
   a new journal, answers `not-known`, which is recorded and ends the follow. `applied`, `unknown`,
   `failed`, `lost`, `reverted` and `cleared` are notified. `reverted` and `cleared` are the broker's
-  decision, which it writes before it removes the block: they come with `broker.removed`, `false`
-  until the broker reads the block back removed, with no process of its adapter still running that
-  could add it back. The daemon records such a state, follows the request on, records it again once
-  `removed` is `true`, and notifies it then alone. A removal not read back is never let go by its
+  decision, which it writes before it removes the block or thaws the unit: they come with
+  `broker.removed`, `false` until the broker reads the block back removed, with no process of its
+  adapter still running that could add it back, or reads the executor back without the freeze.
+  The daemon records such a state, follows the request on, records it again once `removed` is
+  `true`, and notifies it then alone. A removal not read back is never let go by its
   time: two minutes after its state was recorded, and every hour after while it stays so, the daemon
   writes an `unremoved` record, notified as `response.unknown`. The broker approves nothing
   meanwhile. A broker that does not answer, or refuses for now, as `busy`, is asked again at the
@@ -826,13 +830,13 @@ recipient and no format.
 | `daemon.stopping` | The record of that type | `info`, or `high` when the daemon stops for a failure: `output failed`, `socket failed` or `internal error` |
 | `response.recommended` | A `response` record that recommends: a person is to decide on it; of a freeze, once the unit was read, with its facts in `details` | `high` |
 | `response.refused` | A `response` record that refuses: the task proposed what the attestations or the rule do not support, which its input may have led it to | `medium` |
-| `response.pending` | A `response` record the broker took: an administrator of the broker is to decide on it before it expires | `high` |
+| `response.pending` | A `response` record the broker took: an administrator of the broker is to decide on it before it expires; of a freeze, with its facts in `details` | `high` |
 | `response.failed` | A `response` record the broker refused, or that did not reach it, or an `outcome` the broker failed to carry out | `medium` |
-| `response.applied` | An `outcome` record: the broker carried the response out, and read the firewall back holding it | `medium` |
+| `response.applied` | An `outcome` record: the broker carried the response out, and read the firewall back holding the block, or the executor answered the unit frozen | `medium` |
 | `response.automatic` | An `outcome` or `taken` record: the broker carried the response out on its automatic policy, with no administrator, who may revert it | `high` |
-| `response.unknown` | An `outcome` record: the broker cannot tell yet whether it carried the response out; or an `unremoved` record: two minutes after a revert or a stop, and every hour after, the broker has not read the block back removed | `high` |
-| `response.lost` | An `outcome` record: the response's block left the firewall before its end, as by a reload, and is not added again | `high` |
-| `response.reverted` | An `outcome` record: an administrator reverted the response, or the broker's emergency stop ended it, and the broker read its block back removed | `medium` |
+| `response.unknown` | An `outcome` record: the broker cannot tell yet whether it carried the response out; or an `unremoved` record: two minutes after a revert or a stop, and every hour after, the broker has not read the block back removed or the unit thawed | `high` |
+| `response.lost` | An `outcome` record: the response's block left the firewall before its end, as by a reload, or its unit was thawed before its end with no decision of the broker, and is not carried out again | `high` |
+| `response.reverted` | An `outcome` record: an administrator reverted the response, or the broker's emergency stop ended it, and the broker read its block back removed or its unit thawed | `medium` |
 
 A `taken` record is told as an `outcome` of its `broker.state` would be.
 
@@ -903,8 +907,8 @@ failing channel does not notify of itself. The daemon cannot notify of its own d
 
 A text past its channel's limit, 1,024 characters for ntfy and 4,096 for Telegram, has its longest
 lines cut, each to one length: every line keeps its start and the short ones stay whole, so that
-the last lines, which say where the record is and, of a freeze, that nothing was carried out, are
-not lost.
+the last lines, which say where the record is and, of a freeze, that nothing was carried out yet,
+are not lost.
 
 **Text.** Every field but one is a fact of the runtime: the type, the severity, the rule, its
 preset and source, the session's id and the reason its task ended, the hash the task declared its
@@ -920,13 +924,17 @@ broken (`@` and `<` replaced by look-alikes), at most 200 characters. The summar
 the report stay in the records. Each channel is a way out to a third party, and the title was
 written by a model that read the events.
 
-**Details of a freeze.** A freeze recommended carries `details`, lines of the runtime's facts that
-the text of every channel gives before the record, and a webhook as a field: the action and the
-unit; the process's pid, executable and user; the sensor's issuer, rule and time; the unit's
-restart setting, whether it delegates its control group, and its tasks, as the daemon read them;
-whether it is eligible, and why not; the duration; and that a freeze stops every process of the
-unit and that nothing was carried out. The executable's path is the process's, which whoever
-started it chose: it is written as a finding's title is.
+**Details of a freeze.** A freeze recommended, or pending at the broker, carries `details`, lines
+of the runtime's facts that the text of every channel gives before the record, and a webhook as a
+field: the action and the unit; the process's pid, executable and user; the sensor's issuer, rule
+and time; of one recommended, the unit's restart setting, whether it delegates its control group,
+and its tasks, as the daemon read them, and whether it is eligible, and why not; of one pending,
+that the broker found it eligible when it took the request; the duration; and that a freeze stops
+every process of the unit, and that nothing was carried out: a recommendation is the operator's to
+act on, and a request pending awaits an administrator's approval. The executable's path is the
+process's, which whoever started it chose: it is written as a finding's title is. The outcomes of a
+freeze the broker took name its unit: `lost` is a freeze thawed before its end with no decision of
+the broker, and `reverted` and `cleared` are notified once the broker read the unit back thawed.
 
 A title can still carry what the model read in the project, a credential of its own among it,
 which no redaction knows. Every channel takes `"modelText": false`, by which it gets no text of the

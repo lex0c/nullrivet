@@ -122,14 +122,16 @@ const refusalText = (refusal: ResponseRefusal, target: 'address' | 'unit'): stri
     repeated: 'the session recommended a freeze of the same run of the unit already',
   })[refusal];
 
-// The facts of a freeze recommended, from the attestation the shim signed and the unit as the
-// daemon read it. The executable's path is the process's, which whoever started it chose: it is
+// The facts of a freeze recommended, or asked of the broker, from the attestation the shim signed
+// and, of one recommended, the unit as the daemon read it: the broker reads the unit of one it is
+// asked itself. The executable's path is the process's, which whoever started it chose: it is
 // written as text of the model is, so that no chat makes a link of it.
 const freezeDetails = (
   record: ResponseRecord,
   unit: string,
   secrets: readonly Secret[],
 ): string[] => {
+  const asked = record.decision === 'pending';
   const evidence = record.evidence;
   const process = evidence !== undefined && 'process' in evidence ? evidence.process : undefined;
   const eligibility = record.eligibility;
@@ -147,13 +149,19 @@ const freezeDetails = (
     `Executable: ${process === undefined ? 'unknown' : inertText(process.exe, secrets)}`,
     `UID: ${process?.uid ?? 'unknown'}`,
     `Sensor: ${evidence === undefined ? 'unknown' : `${evidence.issuer}, rule ${evidence.rule}, at ${evidence.observedAt}`}`,
-    `Restart: ${properties === undefined ? 'unknown' : (properties.restart ?? 'none, a scope')}`,
-    `Delegated: ${properties?.delegate ?? 'unknown'}`,
-    `Tasks: ${properties?.tasks ?? 'unknown'}`,
-    `Eligible: ${eligible}`,
+    ...(asked
+      ? ['Eligible: yes, as the response broker read the unit when it took the request']
+      : [
+          `Restart: ${properties === undefined ? 'unknown' : (properties.restart ?? 'none, a scope')}`,
+          `Delegated: ${properties?.delegate ?? 'unknown'}`,
+          `Tasks: ${properties?.tasks ?? 'unknown'}`,
+          `Eligible: ${eligible}`,
+        ]),
     `Requested duration: ${record.seconds} s`,
-    'Freezes every process of the unit. The service may become unavailable.',
-    'Recommendation only. No action was executed.',
+    'Freezes every process of the unit. The service may become unavailable until it is thawed.',
+    asked
+      ? 'Awaiting administrator approval. No action was executed.'
+      : 'Recommendation only. No action was executed.',
   ].map((line) => plainText(line, secrets));
 };
 
@@ -189,20 +197,26 @@ const responseNotification = (
   const address = unit ?? target.replaceAll('.', '[.]');
   const response = `${record.action} of ${address} for ${record.seconds} seconds`;
   const asked = `which the rule ${record.rule} asked for`;
+  // Where the broker reads a response back, and what it reads of one undone.
+  const freeze = unit !== undefined;
+  const host = freeze ? 'its executor' : 'its firewall';
+  const undone = freeze ? 'its unit back thawed' : 'its block back removed';
   const outcomes: Partial<Record<RequestState, string>> = {
     applied: `the response broker carried out ${response}, ${asked}, until ${record.broker?.endsAt}`,
-    unknown: `the response broker cannot tell whether it carried out ${response}, ${asked}; it reads its firewall back until it can`,
+    unknown: `the response broker cannot tell whether it carried out ${response}, ${asked}; it reads ${host} back until it can`,
     failed: `the response broker failed to carry out ${response}, ${asked}`,
-    lost: `${response}, ${asked}, left the firewall before its end, and is not carried out again`,
-    reverted: `${response}, ${asked}, was reverted by an administrator of the response broker, which read its block back removed`,
-    cleared: `${response}, ${asked}, was ended by the emergency stop of the response broker, which read its block back removed`,
+    lost: freeze
+      ? `${response}, ${asked}, was thawed before its end with no decision of the response broker, and is not carried out again`
+      : `${response}, ${asked}, left the firewall before its end, and is not carried out again`,
+    reverted: `${response}, ${asked}, was reverted by an administrator of the response broker, which read ${undone}`,
+    cleared: `${response}, ${asked}, was ended by the emergency stop of the response broker, which read ${undone}`,
   };
   const title = automatic
     ? `the response broker carried out on its automatic policy ${response}, ${asked}, until ${record.broker?.endsAt}`
     : later
       ? (outcomes[state] as string)
       : record.decision === 'unremoved'
-        ? `the response broker has not read back removed ${response}, ${asked}, which ${state === 'cleared' ? 'the emergency stop ended' : 'an administrator reverted'}; it approves nothing until it can`
+        ? `the response broker has not read back ${freeze ? 'thawed' : 'removed'} ${response}, ${asked}, which ${state === 'cleared' ? 'the emergency stop ended' : 'an administrator reverted'}; it approves no ${freeze ? 'freeze' : 'block'} until it can`
         : record.decision === 'recommended'
           ? `the rule ${record.rule} recommends ${response}, observed by ${record.evidence?.issuer} at ${record.evidence?.observedAt}`
           : record.decision === 'pending'
@@ -232,7 +246,7 @@ const responseNotification = (
       ...(rule?.source === undefined ? {} : { source: rule.source }),
       session: record.session,
       title: plainText(title, secrets),
-      ...(unit !== undefined && record.decision === 'recommended'
+      ...(unit !== undefined && (record.decision === 'recommended' || record.decision === 'pending')
         ? { details: freezeDetails(record, unit, secrets) }
         : {}),
       at,

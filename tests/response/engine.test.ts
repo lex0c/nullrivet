@@ -568,7 +568,7 @@ describe.if(process.platform === 'linux')('the emergency stop', () => {
     expect(await b.engine.stop(ADMIN)).toMatchObject({
       ok: false,
       error: expect.stringContaining(
-        'the blocks could not be read back removed: nft: Operation not permitted; the broker removes them at its next reading of the firewall, then exits',
+        'the responses could not be read back undone: firewall.block_ip: nft: Operation not permitted; the broker undoes them at its next reading of the host, then exits',
       ),
     });
     expect(b.halted).toEqual([]);
@@ -1012,7 +1012,7 @@ describe.if(process.platform === 'linux')('a revert', () => {
     firewall.failure = 'nft: Resource temporarily unavailable';
     expect(await b.engine.revert(ADMIN, asked.id as string)).toMatchObject({
       ok: false,
-      error: expect.stringContaining('reverted, and its block could not be read back gone'),
+      error: expect.stringContaining('reverted, and it could not be read back undone'),
     });
     expect(typesOf(b.journalPath).at(-1)).toBe('reverted');
     expect(firewall.blocks).toHaveLength(1);
@@ -1037,7 +1037,7 @@ describe.if(process.platform === 'linux')('a revert', () => {
       'the table inet nullrivet_response is not as root makes it: it holds a chain extra it should not';
     expect(await b.engine.revert(ADMIN, asked.id as string)).toMatchObject({
       ok: false,
-      error: `reverted, and its block could not be read back gone: ${firewall.problem}; the broker removes it at its next reading of the firewall`,
+      error: `reverted, and it could not be read back undone: ${firewall.problem}; the broker undoes it at its next reading of the host`,
     });
     expect(b.engine.state(CLIENT, { v: 1, type: 'state', id: asked.id })).toMatchObject({
       state: 'reverted',
@@ -1455,7 +1455,7 @@ describe.if(process.platform === 'linux')('the emergency stop of the firewall', 
     expect(await b.engine.stop(ADMIN)).toMatchObject({
       ok: false,
       error: expect.stringContaining(
-        'stopped, and the blocks could not be read back removed: the table still holds 1 elements',
+        'stopped, and the responses could not be read back undone: firewall.block_ip: the table still holds 1 elements',
       ),
     });
   });
@@ -1485,7 +1485,7 @@ describe.if(process.platform === 'linux')('the emergency stop of the firewall', 
     firewall.failure = 'nft: Operation not permitted';
     expect(await b.engine.stop(ADMIN)).toMatchObject({
       ok: false,
-      error: expect.stringContaining('stopped, and the blocks could not be read back removed'),
+      error: expect.stringContaining('stopped, and the responses could not be read back undone'),
     });
     expect(await b.engine.status()).toMatchObject({ status: { stopped: true } });
   });
@@ -1635,5 +1635,32 @@ describe.if(process.platform === 'linux')('a broker closing', () => {
     expect((b.adapter as MemoryFirewall).blocks.map((block) => block.address)).toEqual([
       '203.0.113.8',
     ]);
+  });
+});
+
+describe.if(process.platform === 'linux')('a reading that throws', () => {
+  test('keeps the broker from approving a response of its action until a reading succeeds', async () => {
+    const { b, firewall } = withFirewall();
+    const asked = request();
+    await b.engine.request(CLIENT, asked);
+    const busy = firewall.busy.bind(firewall);
+    firewall.busy = () => {
+      throw new Error('the state of the adapter could not be read');
+    };
+    const why =
+      'the responses of firewall.block_ip could not be read back: the state of the adapter could not be read';
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      ok: false,
+      refusal: 'firewall',
+      error: why,
+    });
+    expect(await b.engine.status()).toMatchObject({ ok: true, status: { firewall: why } });
+    expect(firewall.blocks).toEqual([]);
+    firewall.busy = busy;
+    expect(await b.engine.approve(ADMIN, asked.id as string)).toMatchObject({
+      ok: true,
+      request: { state: 'applied' },
+    });
+    expect(await b.engine.status()).toMatchObject({ ok: true, status: { firewall: null } });
   });
 });

@@ -4,6 +4,7 @@ import { createConnection } from 'node:net';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { EXIT } from '../../../src/response/broker.ts';
+import { executorClient } from '../../../src/response/executor/client.ts';
 import { answerLine } from '../../../src/response/executor/protocol.ts';
 import { type ExecutorPaths, serveExecutor } from '../../../src/response/executor/serve.ts';
 import type { PolicyUsers } from '../../../src/response/policy.ts';
@@ -126,6 +127,31 @@ describe('serveExecutor', () => {
     expect(log).toContain(
       `serving ${paths.socket} to ${ME}, freezing web.service, 1 at most at once, for at most 3600 seconds`,
     );
+    stop();
+    expect(await exited).toBe(EXIT.stopped);
+  });
+
+  test('answers the broker’s client with the lines it reads', async () => {
+    const paths = layout();
+    const { systemd, exited, stop } = await start(paths);
+    const client = executorClient(paths.socket);
+    const endsAt = Date.parse(new Date(Date.now() + 600_000).toISOString());
+    const order = JSON.parse(freezeLine(new Date(endsAt).toISOString()));
+    expect(await client.freeze({ ...order, endsAt })).toEqual({ state: 'frozen', tasks: 3 });
+    expect(await client.read()).toEqual({
+      freezes: [{ id: ID, unit: 'web.service', endsAt, state: 'frozen', freezer: 'frozen' }],
+      busy: false,
+      problem: null,
+    });
+    // A freeze refused, with the executor's reasons.
+    expect(await client.freeze({ ...order, endsAt })).toMatchObject({
+      state: 'refused',
+      refusal: 'active',
+    });
+    expect(await client.thaw([ID])).toEqual({ state: 'thawed' });
+    expect(await client.clear()).toEqual({ state: 'thawed' });
+    expect(await client.read()).toEqual({ freezes: [], busy: false, problem: null });
+    expect(systemd.units.get('web.service')?.freezerState).toBe('running');
     stop();
     expect(await exited).toBe(EXIT.stopped);
   });

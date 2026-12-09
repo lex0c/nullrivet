@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DryRunAdapter } from '../../src/response/adapters/dry-run.ts';
 import { type ResponseAdapter, ResponseEngine } from '../../src/response/engine.ts';
+import type { ExecutorClient } from '../../src/response/executor/client.ts';
 import type { HostView } from '../../src/response/host.ts';
 import { Journal } from '../../src/response/journal.ts';
 import type { BrokerPolicy } from '../../src/response/policy.ts';
+import type { ProcessReader, UnitReader } from '../../src/response/unit-state.ts';
 import { MemoryFirewall, policyOf, T0 } from './fixtures.ts';
 
 // A broker on a journal of its own, as the broker's tests start one.
@@ -65,6 +67,10 @@ export const setUp = (
     adapter?: ResponseAdapter | ((now: () => number) => ResponseAdapter);
     host?: HostView;
     stop?: string;
+    // The executor of the freezes, and how their units and processes are read.
+    executor?: ExecutorClient;
+    readUnit?: UnitReader;
+    readProcess?: ProcessReader;
   } = {},
 ) => {
   directory = mkdtempSync(join(tmpdir(), 'broker-'));
@@ -87,6 +93,10 @@ export const setUp = (
       stopPath,
       adapter: given,
       host: () => host.view,
+      executor: options.executor ?? null,
+      readUnit: options.readUnit ?? (async () => ({ ok: false, error: 'no unit is read here' })),
+      readProcess:
+        options.readProcess ?? (async () => ({ ok: false, error: 'no process is read here' })),
       now: () => clock.now + clock.step,
       monotonic: () => clock.now,
       log: (line) => log.push(line),

@@ -4,6 +4,7 @@ import type { ResponseAdapter } from './adapters/adapter.ts';
 import { authorizeEvidence, MAX_AHEAD_MS } from './authorization.ts';
 import { type AutomaticReason, evaluateAutomatic } from './automatic.ts';
 import type { AttestationClaims } from './evidence.ts';
+import type { ExecutorClient } from './executor/client.ts';
 import type { ActionHandler } from './handlers/handler.ts';
 import { type ActionHandlers, actionHandlers } from './handlers/registry.ts';
 import type { HostView } from './host.ts';
@@ -29,12 +30,13 @@ import {
   sameRequest,
   targetOf,
 } from './protocol.ts';
+import type { ProcessReader, UnitEligibility, UnitReader } from './unit-state.ts';
 
 // The broker's decisions. A client asks for a response on the evidence of a producer it does not
-// hold the key of; the broker checks the request against its own policy and the requests before
-// it, writes it to the journal and leaves it pending. An administrator approves it, and the broker
-// checks it again as it stands then, reads the firewall, writes the approval, and only then
-// carries the response out. Every operation runs one after the other; the emergency stop holds
+// hold the key of; the broker checks the request against its own policy, the requests before it
+// and the target as the host shows it, writes it to the journal and leaves it pending. An
+// administrator approves it, and the broker checks it again as it stands then, reads the host
+// back, writes the approval, and only then carries the response out. Every operation runs one after the other; the emergency stop holds
 // from the moment it is asked, and the operation under way ends first. What a response does on the
 // host is its action's handler's: the engine has each read the host back, and hold it against the
 // journal, when the broker starts, at every approval, and every 30 seconds.
@@ -57,16 +59,41 @@ export interface EngineDeps {
   // How long the adapter has to answer before its outcome counts as not known. The nftables
   // adapter ends its own process sooner; this holds an adapter that would not.
   adapterTimeoutMs?: number;
+  // The executor that carries out the freezes, or null with the dry run, which freezes nothing.
+  executor: ExecutorClient | null;
+  // How the unit and the process a freeze rests on are read, before it is taken and approved.
+  readUnit: UnitReader;
+  readProcess: ProcessReader;
   // Called once the blocks of a stop that neither its file nor the journal could hold were read
   // back removed: the broker then exits, as no restart of its unit may end the stop.
   halt?: (why: string) => void;
 }
 
-export interface PendingView {
+// What a view of a request shows of its target, by action: the address of a block; the unit of a
+// freeze, the process its evidence names, and whether the unit could be frozen now, as systemd
+// shows it when the view is made.
+export interface BlockPendingView {
+  action: 'firewall.block_ip';
+  address: string;
+}
+
+export interface FreezePendingView {
+  action: 'systemd.freeze_unit';
+  unit: string;
+  process: { pid: number; exe: string; uid: number };
+  eligibility: UnitEligibility;
+}
+
+export type PendingViewOf<A extends BrokerAction> = Extract<
+  BlockPendingView | FreezePendingView,
+  { action: A }
+>;
+
+export type PendingView = PendingFields & (BlockPendingView | FreezePendingView);
+
+interface PendingFields {
   id: string;
   client: string;
-  action: string;
-  address: string;
   seconds: number;
   rule: string;
   session: string;
@@ -84,18 +111,10 @@ export interface PendingView {
   declined?: AutomaticReason;
 }
 
-export interface ActiveView {
-  id: string;
-  action: string;
+// What the last reading of the host held of a response in force, by action.
+export interface BlockActiveView {
+  action: 'firewall.block_ip';
   address: string;
-  seconds: number;
-  // Applied, or approved without a known outcome.
-  state: string;
-  // The administrator who approved it, or null when the automatic policy did.
-  approvedBy: string | null;
-  authorization: Authorization | null;
-  approvedAt: string;
-  endsAt: string;
   // Whether the last reading of the firewall held its block, or null when there is no firewall to
   // read, as with the dry run, or it could not be read.
   held: boolean | null;
@@ -105,6 +124,35 @@ export interface ActiveView {
   dropped: number | null;
 }
 
+export interface FreezeActiveView {
+  action: 'systemd.freeze_unit';
+  unit: string;
+  // Whether the last reading of the executor held it frozen, or null when there is no executor to
+  // read, as with the dry run, or it could not be read.
+  held: boolean | null;
+  // The unit's freezer state as the executor last read it, or null when it was not read.
+  freezer: string | null;
+}
+
+export type ActiveViewOf<A extends BrokerAction> = Extract<
+  BlockActiveView | FreezeActiveView,
+  { action: A }
+>;
+
+export type ActiveView = ActiveFields & (BlockActiveView | FreezeActiveView);
+
+interface ActiveFields {
+  id: string;
+  seconds: number;
+  // Applied, or approved without a known outcome.
+  state: string;
+  // The administrator who approved it, or null when the automatic policy did.
+  approvedBy: string | null;
+  authorization: Authorization | null;
+  approvedAt: string;
+  endsAt: string;
+}
+
 // A block the firewall holds that no response in force of the journal accounts for.
 export interface UnaccountedView {
   address: string;
@@ -112,6 +160,14 @@ export interface UnaccountedView {
   id: string | null;
   // Seconds until the kernel removes it, or null when it has no timeout.
   endsIn: number | null;
+  why: string;
+}
+
+// A freeze the executor holds that no response in force of the journal accounts for.
+export interface UnaccountedFreezeView {
+  id: string;
+  unit: string;
+  endsAt: string;
   why: string;
 }
 
@@ -129,6 +185,11 @@ export interface StatusView {
   firewall: string | null;
   // When the firewall was last read back, or null.
   readAt: string | null;
+  // Why the executor is not as the broker expects it, which keeps it from approving a freeze, or
+  // null.
+  executor: string | null;
+  // When the executor was last read back, or null.
+  executorReadAt: string | null;
   pending: number;
   active: number;
   lastHour: number;
@@ -194,8 +255,13 @@ export type AdminAnswer =
       request?: RequestAnswer;
       status?: StatusView;
       pending?: PendingView[];
-      active?: { responses: ActiveView[]; unaccounted: UnaccountedView[]; readAt: string | null };
-      reconciled?: { changes: string[]; firewall: string | null };
+      active?: {
+        responses: ActiveView[];
+        unaccounted: UnaccountedView[];
+        readAt: string | null;
+        freezes: { unaccounted: UnaccountedFreezeView[]; readAt: string | null };
+      };
+      reconciled?: { changes: string[]; firewall: string | null; executor: string | null };
       shadow?: ShadowView;
     }
   | { v: 1; ok: false; refusal?: BrokerRefusal; error: string };
@@ -206,7 +272,7 @@ export type AdminAnswer =
 export const MAX_WAITING = { client: 64, admin: 16 } as const;
 
 const HALTED =
-  'the broker removed the blocks and exits, and its unit does not start it again, as a restart would end the stop';
+  'the broker undid the responses and exits, and its unit does not start it again, as a restart would end the stop';
 
 const iso = (time: number): string => new Date(time).toISOString();
 
@@ -256,6 +322,9 @@ export class ResponseEngine {
   // journal holds when that is later, and the monotonic clock then.
   private readonly origin: { time: number; monotonic: number };
   private readonly handlers: ActionHandlers;
+  // Why the last reading of a handler failed with an error it does not expect: until one of its
+  // readings succeeds, that is its problem, and no response of its action is approved.
+  private readonly readFailures = new Map<BrokerAction, string>();
 
   constructor(private readonly deps: EngineDeps) {
     this.book = new RequestBook(horizonOf(Object.values(deps.policy.actions) as ActionPolicy[]));
@@ -266,15 +335,23 @@ export class ResponseEngine {
         ...(deps.adapterTimeoutMs === undefined ? {} : { adapterTimeoutMs: deps.adapterTimeoutMs }),
       },
       {
+        executor: deps.executor,
+        readUnit: deps.readUnit,
+        readProcess: deps.readProcess,
+        systemNow: () => deps.now(),
+        allowed: deps.policy.actions['systemd.freeze_unit'] !== undefined,
+      },
+      {
         now: () => this.now(),
         log: (line) => deps.log(line),
         writes: () => this.problem === null,
         note: (entry, now) => this.note(entry, now),
         stopped: () => this.isStopped(),
         responses: () => this.book.responses(),
+        approved: () => this.book.approved(),
         get: (id) => this.book.get(id),
         tripBreaker: (why, now) => this.tripBreaker(why, now),
-        reconcile: () => this.reconcile(),
+        reconcile: (action) => this.reconcile([this.handlerFor(action)]),
       },
     );
     const { records } = deps.opened;
@@ -406,7 +483,7 @@ export class ResponseEngine {
     }
   }
 
-  // Reads the firewall back when the broker starts, before it serves.
+  // Reads the host back when the broker starts, before it serves.
   start(): Promise<void> {
     return this.serial(async () => {
       this.tripOnStart(this.now());
@@ -532,19 +609,21 @@ export class ResponseEngine {
     const automatic = limits.automatic;
     const evaluated =
       automatic !== undefined && (limits.mode === 'approval' || request.mode === 'automatic');
-    if (evaluated) {
-      // The firewall as an approval reads it, so that the automatic policy approves nothing the
-      // broker would refuse an administrator at that moment. It is read only for a request that
-      // passed every other check, so that requests the broker refuses run no nft; those checks are
-      // made again after it, as time passed and the reading may have ended responses.
-      await this.reconcile();
-      now = this.now();
-      if (this.isStopped()) return this.refuse(request.id, 'stopped', why);
-      if (this.problem !== null) return this.refuse(request.id, 'journal', why);
-      if (this.clockProblem !== null) return this.refuse(request.id, 'clock', why);
-      checked = this.checkRequest(request, limits, now);
-      if (!checked.ok) return this.refuse(request.id, checked.refusal, why);
-    }
+    // Read only for a request that passed every other check, so that the requests the broker
+    // refuses read nothing: the target as the host shows it, and, for the automatic policy, the
+    // host as an approval reads it, so that the policy approves nothing the broker would refuse an
+    // administrator at that moment. The checks are made again after, as time passed and the
+    // reading may have ended responses.
+    const handler = this.handlerFor(request.action);
+    const target = await handler.targetRefusal(request, checked.claims);
+    if (target !== null) return this.refuse(request.id, target.refusal, `${why}: ${target.why}`);
+    if (evaluated) await this.reconcile([handler]);
+    now = this.now();
+    if (this.isStopped()) return this.refuse(request.id, 'stopped', why);
+    if (this.problem !== null) return this.refuse(request.id, 'journal', why);
+    if (this.clockProblem !== null) return this.refuse(request.id, 'clock', why);
+    checked = this.checkRequest(request, limits, now);
+    if (!checked.ok) return this.refuse(request.id, checked.refusal, why);
     const { claims } = checked;
     let reason: AutomaticReason | null = null;
     if (automatic !== undefined) {
@@ -612,7 +691,7 @@ export class ResponseEngine {
     return this.answerOf(tracked, now);
   }
 
-  // The checks of a request at `now` that need no reading of the firewall.
+  // The checks of a request at `now` that need no reading of the host.
   private checkRequest(
     request: BrokerRequest,
     limits: PolicyOf<BrokerAction>,
@@ -623,7 +702,7 @@ export class ResponseEngine {
     if (!evidence.ok) return evidence;
     if (this.book.isConsumed(evidence.claims)) return { ok: false, refusal: 'consumed' };
     const refusal =
-      this.handlers[request.action].protection(request, limits) ??
+      this.handlerFor(request.action).protection(request, limits) ??
       this.book.requestRefusal(request, limits, now);
     return refusal === null ? evidence : { ok: false, refusal };
   }
@@ -637,7 +716,7 @@ export class ResponseEngine {
     automatic: NonNullable<PolicyOf<BrokerAction>['automatic']>,
     now: number,
   ): AutomaticReason {
-    const handler = this.handlers[request.action];
+    const handler = this.handlerFor(request.action);
     const inForce = this.book
       .inForce(now)
       .filter((tracked) => tracked.request.action === request.action).length;
@@ -646,7 +725,7 @@ export class ResponseEngine {
       claims,
       policy: automatic,
       ledger: this.book.automaticLedger(request, automatic, now),
-      unhealthy: handler.problem(),
+      unhealthy: this.problemOf(handler),
       tripped: (automatic.shadow ? this.book.shadowTripped : this.book.tripped) ?? this.tripAsked(),
       actionFull: inForce >= limits.maxActive,
       protected: handler.automaticallyProtected(request, automatic),
@@ -736,13 +815,30 @@ export class ResponseEngine {
     }
   }
 
-  // Has every handler read the host back and hold it against the journal, once a stop its file
-  // holds and the journal does not is written. Returns what changed.
-  private async reconcile(): Promise<string[]> {
+  // Has the handlers read the host back and hold it against the journal, once a stop its file
+  // holds and the journal does not is written: all of them, or those of the actions an operation
+  // is about, so that it waits on no other host. Returns what changed.
+  private async reconcile(handlers = this.handlerList()): Promise<string[]> {
     if (this.isStopped()) this.journalStop();
     const changes: string[] = [];
-    for (const handler of this.handlerList()) changes.push(...(await handler.reconcile()));
+    // Each handler reads its host whatever became of the others' readings.
+    for (const handler of handlers) {
+      try {
+        changes.push(...(await handler.reconcile()));
+        this.readFailures.delete(handler.action);
+      } catch (error) {
+        const why = `the responses of ${handler.action} could not be read back: ${errorMessage(error)}`;
+        this.readFailures.set(handler.action, why);
+        changes.push(why);
+        this.deps.log(`error: ${why}`);
+      }
+    }
     return changes;
+  }
+
+  // Why the host of `handler` is not as the journal holds it, or null.
+  private problemOf(handler: ActionHandler): string | null {
+    return this.readFailures.get(handler.action) ?? handler.problem();
   }
 
   // Writes a stop its file holds and the journal does not, as one whose entry a crash left
@@ -802,17 +898,19 @@ export class ResponseEngine {
     if (!this.deps.policy.clients.some((c) => c.uid === client.uid && c.user === client.user)) {
       return refused('client', `${client.user}, which asked for it, is no longer a client`);
     }
-    // The firewall as it stands: a table changed, blocks lost since, or blocks the journal does not
-    // account for.
-    await this.reconcile();
+    // The host of its action as it stands: a table changed, blocks lost since, or blocks the
+    // journal does not account for; freezes the executor holds that it does not account for, or an
+    // executor that cannot be read. Then the target, as the host shows it now.
+    const handler = this.handlerOf(tracked);
+    await this.reconcile([handler]);
+    const target = await handler.targetRefusal(tracked.request, tracked.claims);
     now = this.now();
-    // A stop asked, or the system's clock moved, while the firewall was read holds already.
+    // A stop asked, or the system's clock moved, while the host was read holds already.
     if (this.isStopped()) return refused('stopped', 'the broker is stopped; resume it first');
     if (this.problem !== null) return refused('journal', this.problem);
     if (this.clockProblem !== null) return refused('clock', this.clockProblem);
-    const handler = this.handlerOf(tracked);
-    const unhealthy = handler.problem();
-    if (unhealthy !== null) return refused('firewall', unhealthy);
+    const unhealthy = this.problemOf(handler);
+    if (unhealthy !== null) return refused(handler.unhealthy, unhealthy);
     if (this.book.stateOf(tracked, now) !== 'pending') {
       return refused('stale', 'its evidence grew older than the policy takes');
     }
@@ -829,6 +927,7 @@ export class ResponseEngine {
       handler.protection(tracked.request, limits) ??
       this.book.approvalRefusal(tracked, limits, now);
     if (refusal !== null) return refused(refusal, `the policy refuses it now`);
+    if (target !== null) return refused(target.refusal, `its target refuses it now: ${target.why}`);
     const endsAt = now + tracked.request.seconds * 1000;
     try {
       this.book.take(
@@ -871,8 +970,8 @@ export class ResponseEngine {
     });
   }
 
-  // Ends a response in force before its end: the journal holds the decision before the block is
-  // removed, and a block that could not be removed is removed at the next reading.
+  // Ends a response in force before its end: the journal holds the decision before the response is
+  // undone, and one that could not be undone is undone at the next reading.
   revert(admin: Party, id: string): Promise<AdminAnswer> {
     return this.administered(async () => {
       const now = this.now();
@@ -899,13 +998,16 @@ export class ResponseEngine {
         return { v: 1, ok: false, refusal: 'journal', error: this.problem ?? 'the journal failed' };
       }
       this.responsesEnded();
-      this.deps.log(`reverted by ${admin.user}: ${id}, the block of ${targetOf(tracked.request)}`);
+      this.deps.log(
+        `reverted by ${admin.user}: ${id}, ${tracked.request.action} of ${targetOf(tracked.request)}`,
+      );
       const handler = this.handlerOf(tracked);
       let why = await handler.undo([tracked]);
-      // Read back whole, so that the answer, and the client that follows the request, tell the
-      // block removed as soon as it is: the set without it proves nothing of a table changed since.
+      // Read back whole, so that the answer, and the client that follows the request, tell it undone
+      // as soon as it is: the set without the block proves nothing of a table changed since, nor an
+      // answer of the executor of a unit it no longer holds.
       if (why === null) {
-        await this.reconcile();
+        await this.reconcile([handler]);
         why = handler.undoneWhy(tracked);
       }
       return why === null
@@ -913,12 +1015,12 @@ export class ResponseEngine {
         : {
             v: 1,
             ok: false,
-            error: `reverted, and its block could not be read back gone: ${why}; the broker removes it at its next reading of the firewall`,
+            error: `reverted, and it could not be read back undone: ${why}; the broker undoes it at its next reading of the host`,
           };
     });
   }
 
-  // Reads the firewall back now, and says what changed.
+  // Reads the host back now, and says what changed.
   reconcileNow(): Promise<AdminAnswer> {
     return this.administered(async () => {
       this.expire(this.now());
@@ -926,13 +1028,17 @@ export class ResponseEngine {
       return {
         v: 1,
         ok: true,
-        reconciled: { changes, firewall: this.handlers['firewall.block_ip'].problem() },
+        reconciled: {
+          changes,
+          firewall: this.problemOf(this.handlers['firewall.block_ip']),
+          executor: this.problemOf(this.handlers['systemd.freeze_unit']),
+        },
       };
     });
   }
 
-  // The responses in force, as the journal holds them, with whether the firewall was read back
-  // holding them, and the blocks it holds that none accounts for.
+  // The responses in force, as the journal holds them, with whether the host was read back
+  // holding them, and the blocks and the freezes it holds that none accounts for.
   active(): Promise<AdminAnswer> {
     return this.administered(async () => {
       this.expire(this.now());
@@ -942,19 +1048,20 @@ export class ResponseEngine {
         v: 1,
         ok: true,
         active: {
-          responses: this.book.inForce(now).map((tracked) => ({
-            id: tracked.request.id,
-            action: tracked.request.action,
-            address: tracked.request.address,
-            seconds: tracked.request.seconds,
-            state: tracked.state,
-            approvedBy: tracked.by?.user ?? null,
-            authorization: tracked.authorization ?? null,
-            approvedAt: iso(tracked.decidedAt ?? 0),
-            endsAt: iso(tracked.endsAt ?? 0),
-            ...this.handlerOf(tracked).held(tracked),
-          })),
+          responses: this.book.inForce(now).map(
+            (tracked): ActiveView => ({
+              id: tracked.request.id,
+              seconds: tracked.request.seconds,
+              state: tracked.state,
+              approvedBy: tracked.by?.user ?? null,
+              authorization: tracked.authorization ?? null,
+              approvedAt: iso(tracked.decidedAt ?? 0),
+              endsAt: iso(tracked.endsAt ?? 0),
+              ...this.handlerOf(tracked).activeView(tracked),
+            }),
+          ),
           ...this.handlers['firewall.block_ip'].unaccounted(),
+          freezes: this.handlers['systemd.freeze_unit'].unaccounted(),
         },
       };
     });
@@ -963,10 +1070,12 @@ export class ResponseEngine {
   // The emergency stop: no request is taken and none approved until it is resumed. It holds from
   // the moment it is asked, before its file is written and before the operations already waiting
   // run, which it refuses; the operation under way ends first. Then the responses in force end,
-  // their blocks are removed, and the firewall is read back holding none. Its file keeps it across
-  // restarts and holds when the journal does not, and the journal keeps it when its file cannot be
-  // written. A stop neither can hold ends the broker once the blocks are read back removed, so that
-  // no restart ends it: until then, the broker removes them at each reading.
+  // their blocks are removed and their units thawed, and the firewall and the executor are read
+  // back holding none, each whatever became of the other. Its file keeps it across restarts and
+  // holds when the journal does not, and the journal keeps it when its file cannot be written. A
+  // stop neither can hold ends the broker once the responses are read back undone, so that no
+  // restart ends it: until then, the broker undoes them at each reading. The stop forbids new
+  // responses; that those before it were undone is what its answer and the status tell.
   stop(admin: Party): Promise<AdminAnswer> {
     this.stoppedHere = true;
     this.stopGeneration += 1;
@@ -1001,14 +1110,14 @@ export class ResponseEngine {
         return {
           v: 1,
           ok: false,
-          error: `stopped; ${held}, and the blocks could not be read back removed: ${cleared}; the broker removes them at its next reading of the firewall, then exits, and its unit does not start it again`,
+          error: `stopped; ${held}, and the responses could not be read back undone: ${cleared}; the broker undoes them at its next reading of the host, then exits, and its unit does not start it again`,
         };
       }
       if (cleared !== null) {
         return {
           v: 1,
           ok: false,
-          error: `stopped, and the blocks could not be read back removed: ${cleared}; the broker removes them at its next reading of the firewall`,
+          error: `stopped, and the responses could not be read back undone: ${cleared}; the broker undoes them at its next reading of the host`,
         };
       }
       return { v: 1, ok: true, status: this.statusOf(this.now()) };
@@ -1017,12 +1126,18 @@ export class ResponseEngine {
   }
 
   // Has every handler undo its responses for the stop, and says why the host could not be read back
-  // holding none, or null.
+  // holding none, or null. Each is undone and read back whatever became of the others: a firewall
+  // that cannot be changed keeps no unit frozen, nor the reverse.
   private async clearAll(): Promise<string | null> {
     const left: string[] = [];
     for (const handler of this.handlerList()) {
-      const why = await handler.clear();
-      if (why !== null) left.push(why);
+      let why: string | null;
+      try {
+        why = await handler.clear();
+      } catch (error) {
+        why = errorMessage(error);
+      }
+      if (why !== null) left.push(`${handler.action}: ${why}`);
     }
     return left.length === 0 ? null : left.join('; ');
   }
@@ -1032,7 +1147,11 @@ export class ResponseEngine {
   }
 
   private handlerOf(tracked: Tracked): ActionHandler {
-    return this.handlers[tracked.request.action];
+    return this.handlerFor(tracked.request.action);
+  }
+
+  private handlerFor(action: BrokerAction): ActionHandler {
+    return this.handlers[action];
   }
 
   private handlerList(): ActionHandler[] {
@@ -1092,6 +1211,9 @@ export class ResponseEngine {
       problem: this.problem,
       clock: this.clockProblem,
       ...this.handlers['firewall.block_ip'].status(),
+      ...this.handlers['systemd.freeze_unit'].status(),
+      firewall: this.problemOf(this.handlers['firewall.block_ip']),
+      executor: this.problemOf(this.handlers['systemd.freeze_unit']),
       ...(({ held: _, ...counts }) => counts)(this.book.counts(now)),
       automatic: {
         modes: Object.fromEntries(
@@ -1236,7 +1358,7 @@ export class ResponseEngine {
         else view.declinedApproved += 1;
         view.divergent.push({
           id: tracked.request.id,
-          address: tracked.request.address,
+          address: targetOf(tracked.request),
           issuer: tracked.claims.issuer,
           detection: tracked.claims.rule,
           eligible: shadow.eligible,
@@ -1264,18 +1386,16 @@ export class ResponseEngine {
     });
   }
 
+  // The requests waiting for an administrator, each with what the host shows of its target now.
   pending(): Promise<AdminAnswer> {
-    return this.administered(() => {
+    return this.administered(async () => {
       const now = this.now();
       this.expire(now);
-      return {
-        v: 1,
-        ok: true,
-        pending: this.book.pending(now).map((tracked) => ({
+      const pending: PendingView[] = [];
+      for (const tracked of this.book.pending(now)) {
+        pending.push({
           id: tracked.request.id,
           client: tracked.client.user,
-          action: tracked.request.action,
-          address: tracked.request.address,
           seconds: tracked.request.seconds,
           rule: tracked.request.rule,
           session: tracked.request.session,
@@ -1288,8 +1408,10 @@ export class ResponseEngine {
           expiresAt: iso(tracked.expiresAt),
           rationale: tracked.request.rationale,
           ...(tracked.declined === undefined ? {} : { declined: tracked.declined }),
-        })),
-      };
+          ...(await this.handlerOf(tracked).pendingView(tracked)),
+        });
+      }
+      return { v: 1, ok: true, pending };
     });
   }
 

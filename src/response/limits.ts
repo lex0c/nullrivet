@@ -1,9 +1,16 @@
+import type { BrokerAction } from './actions.ts';
 import { MAX_AHEAD_MS } from './authorization.ts';
 import type { AutomaticLedger, AutomaticReason } from './automatic.ts';
 import { type AttestationClaims, attestationIdentity, readClaims } from './evidence.ts';
 import type { Authorization, JournalRecord, Party } from './journal.ts';
 import type { ActionPolicy, AutomaticPolicy } from './policy.ts';
-import { type BrokerRefusal, type BrokerRequest, type RequestState, targetOf } from './protocol.ts';
+import {
+  type BrokerRefusal,
+  type BrokerRequest,
+  type RequestOf,
+  type RequestState,
+  targetOf,
+} from './protocol.ts';
 
 // The requests the broker took, rebuilt from its journal when it starts and kept as it writes:
 // what each became, the observations they consumed, and what counts against the policy's limits.
@@ -11,8 +18,8 @@ import { type BrokerRefusal, type BrokerRequest, type RequestState, targetOf } f
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 
-export interface Tracked {
-  request: BrokerRequest;
+export interface Tracked<R extends BrokerRequest = BrokerRequest> {
+  request: R;
   client: Party;
   claims: AttestationClaims;
   requestedAt: number;
@@ -46,6 +53,14 @@ export interface Tracked {
   // When a response stopped being in force before its end: reverted, cleared by a stop, or lost.
   endedAt?: number;
 }
+
+// A request of `action`.
+export type TrackedOf<A extends BrokerAction> = Tracked<RequestOf<A>>;
+
+export const isTrackedOf = <A extends BrokerAction>(
+  tracked: Tracked,
+  action: A,
+): tracked is TrackedOf<A> => tracked.request.action === action;
 
 // Whether a response was approved and has not ended in the journal: carried out, of an outcome
 // not known, or being carried out.
@@ -314,6 +329,11 @@ export class RequestBook {
   // The responses approved that have not ended in the journal, in force or past their end.
   responses(): Tracked[] {
     return [...this.byId.values()].filter(isResponse);
+  }
+
+  // The requests approved, in force or ended.
+  approved(): Tracked[] {
+    return [...this.byId.values()].filter((tracked) => tracked.endsAt !== undefined);
   }
 
   // The responses in force at `now`.

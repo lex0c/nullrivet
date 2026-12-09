@@ -1070,8 +1070,28 @@ describe('ResponseStage of a freeze', () => {
     });
   });
 
-  test('never asks the broker for a freeze, whatever the rule says', () => {
-    const { stage } = setUpFreeze();
+  test('asks the broker for a freeze in the approval mode, on the attestation as signed, and follows it', async () => {
+    const written: ResponseRecord[] = [];
+    const sent: { request: Record<string, unknown>; settle: (o: BrokerOutcome) => void }[] = [];
+    const states = new Map<string, BrokerOutcome>();
+    const read: string[] = [];
+    const stage = new ResponseStage(
+      {
+        asset: 'vm-prod-01',
+        write: (record) => written.push(record),
+        now: () => T0 + 60_000,
+        broker: {
+          submit: (_id, request, settle) => sent.push({ request, settle }),
+          check: async (id) => states.get(id) ?? { error: 'the broker cannot be reached' },
+        },
+        // The broker reads the unit of a freeze it is asked itself.
+        readUnit: async (unit) => {
+          read.push(unit);
+          return { ok: true, value: RUNNING };
+        },
+      },
+      300_000,
+    );
     const approval = freezeRule();
     const asked: DaemonRule = {
       ...approval,
@@ -1080,8 +1100,45 @@ describe('ResponseStage of a freeze', () => {
         mode: 'approval',
       },
     };
-    expect(() =>
-      stage.propose(freeze, { session: 's1', rule: asked, attested: [process()] }),
-    ).toThrow('the rule falco-alerts asks the broker for systemd.freeze_unit');
+    const signed = { ...process(), signature: 'c2lnbmF0dXJl' };
+    expect(stage.propose(freeze, { session: 's1', rule: asked, attested: [signed] })).toBeNull();
+    const [request] = sent;
+    expect(request?.request).toEqual({
+      v: 1,
+      type: 'request',
+      id: expect.any(String),
+      action: 'systemd.freeze_unit',
+      unit: 'batch-worker.service',
+      seconds: 600,
+      rule: 'falco-alerts',
+      session: 's1',
+      finding: 1,
+      rationale: 'A miner runs in this unit.',
+      evidence: { v: 1, payload: 'e30', keyId: 'falco-2026-12', signature: 'c2lnbmF0dXJl' },
+    });
+    request?.settle({ state: 'pending', expiresAt: '2026-12-07T13:05:00.000Z' });
+    expect(written).toEqual([
+      expect.objectContaining({
+        action: 'systemd.freeze_unit',
+        unit: 'batch-worker.service',
+        decision: 'pending',
+        evidence: expect.objectContaining({
+          rule: 'Outbound connection to a mining pool',
+          process: expect.objectContaining({ pid: 1842, exe: '/tmp/.x/kworker' }),
+        }),
+        broker: { state: 'pending', expiresAt: '2026-12-07T13:05:00.000Z' },
+      }),
+    ]);
+    expect(written[0]).not.toHaveProperty('address');
+    const id = request?.request.id as string;
+    states.set(id, { state: 'applied', endsAt: '2026-12-07T13:15:00.000Z' });
+    await stage.follow();
+    expect(written[1]).toMatchObject({
+      id,
+      unit: 'batch-worker.service',
+      decision: 'outcome',
+      broker: { state: 'applied' },
+    });
+    expect(read).toEqual([]);
   });
 });

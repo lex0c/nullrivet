@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { errorMessage } from '../errors.ts';
-import { ACTION_TARGETS, type BrokerAction, type ResponseAction } from '../response/actions.ts';
+import { ACTION_TARGETS, type ResponseAction } from '../response/actions.ts';
 import {
   type AttestationClaims,
   attestationIdentity,
@@ -37,8 +37,10 @@ import type { OutputRecord } from './supervisor.ts';
 // cannot keep is not sent: a restart, or an answer lost, costs the records of the states a request
 // went through meanwhile, never the last.
 //
-// A freeze of a unit is recommended only: the broker does not carry it out. Its record waits for
-// the daemon to read the unit from systemd, and says whether a freeze of it could be undone.
+// A freeze recommended waits for the daemon to read the unit from systemd before it is recorded, and
+// its record says whether a freeze of it could be undone. A freeze asked of the broker is read by
+// the broker itself, when it takes the request and when an administrator approves it, and by its
+// executor once more before it is carried out; it is never decided in the automatic mode.
 
 // Why a proposal was refused. A proposal the task's tool would refuse, or for a finding it did not
 // record, never reaches the stage: the session takes it as a broken protocol.
@@ -166,12 +168,14 @@ export interface ResponseRecord extends OutputRecord {
 }
 
 // What the stage keeps of a request it asked the broker for: the fields of its records.
-export interface AskedRequest
-  extends Pick<ResponseRecord, 'id' | 'session' | 'rule' | 'seconds' | 'finding' | 'rationale'> {
-  action: BrokerAction;
-  address: string;
-  evidence?: InboundSourceEvidence;
-}
+export type AskedRequest = Pick<
+  ResponseRecord,
+  'id' | 'session' | 'rule' | 'seconds' | 'finding' | 'rationale'
+> &
+  (
+    | { action: 'firewall.block_ip'; address: string; evidence?: InboundSourceEvidence }
+    | { action: 'systemd.freeze_unit'; unit: string; evidence?: ProcessEvidence }
+  );
 
 // A request the stage follows, as the follow file keeps it.
 export interface FollowedRequest {
@@ -286,6 +290,22 @@ const evidenceOf = (
   };
 };
 
+// The action of a record and its target, in the field the action names it by, as a request to the
+// broker writes them.
+const targetOfRecord = (
+  record: ResponseRecord,
+):
+  | { action: 'firewall.block_ip'; address: string }
+  | { action: 'systemd.freeze_unit'; unit: string } => {
+  if (record.action === 'systemd.freeze_unit' && record.unit !== undefined) {
+    return { action: record.action, unit: record.unit };
+  }
+  if (record.action === 'firewall.block_ip' && record.address !== undefined) {
+    return { action: record.action, address: record.address };
+  }
+  throw new Error(`the record ${record.id} names no target of ${record.action}`);
+};
+
 // The record of a request the broker was asked, as `decision` and `broker` tell what became of it.
 const recordOf = (
   request: AskedRequest,
@@ -299,7 +319,9 @@ const recordOf = (
   session: request.session,
   rule: request.rule,
   action: request.action,
-  address: request.address,
+  ...(request.action === 'systemd.freeze_unit'
+    ? { unit: request.unit }
+    : { address: request.address }),
   seconds: request.seconds,
   finding: request.finding,
   decision,
@@ -482,10 +504,7 @@ export class ResponseStage {
     };
     const mode = context.rule.response?.mode;
     if (refusal === null && chosen !== undefined && (mode === 'approval' || mode === 'automatic')) {
-      if (proposal.action !== 'firewall.block_ip') {
-        throw new Error(`the rule ${context.rule.id} asks the broker for ${proposal.action}`);
-      }
-      this.ask(record, proposal.address, chosen.attestation, mode);
+      this.ask(record, chosen.attestation, mode);
       return null;
     }
     if (refusal === null) this.counts.recommended += 1;
@@ -522,21 +541,17 @@ export class ResponseStage {
   // the request's later states, never the request.
   private ask(
     record: ResponseRecord,
-    address: string,
     attestation: Attestation,
     mode: 'approval' | 'automatic',
   ): void {
-    if (record.evidence !== undefined && !('flow' in record.evidence)) {
-      throw new Error(`the rule ${record.rule} asks the broker on evidence of a process`);
-    }
     const broker = this.deps.broker;
     if (broker === undefined) throw new Error(`the rule ${record.rule} asks a broker none names`);
+    const target = targetOfRecord(record);
     const request = {
       v: 1,
       type: 'request',
       id: record.id,
-      action: 'firewall.block_ip',
-      address,
+      ...target,
       seconds: record.seconds,
       rule: record.rule,
       session: record.session,
@@ -551,17 +566,16 @@ export class ResponseStage {
       // The most the rule lets the broker decide on its own.
       ...(mode === 'automatic' ? { mode } : {}),
     };
-    const asked: AskedRequest = {
+    const asked = {
       id: record.id,
       session: record.session,
       rule: record.rule,
-      action: 'firewall.block_ip',
-      address,
+      ...target,
       seconds: record.seconds,
       finding: record.finding,
       ...(record.evidence === undefined ? {} : { evidence: record.evidence }),
       rationale: record.rationale,
-    };
+    } as AskedRequest;
     if (this.followed.size >= MAX_FOLLOWED) {
       this.unsent(asked, `the daemon follows ${MAX_FOLLOWED} requests already`);
       return;

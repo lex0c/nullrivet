@@ -16,7 +16,7 @@ import { type McpSandbox, mcpSandboxProblem, mcpSecrets, readMcpConfig } from '.
 import { isProviderFamily } from '../providers/resolve.ts';
 import type { ProviderEffort } from '../providers/types.ts';
 import {
-  isBrokerAction,
+  isAutomaticAction,
   isResponseAction,
   MAX_RESPONSE_SECONDS,
   MIN_RESPONSE_SECONDS,
@@ -80,7 +80,8 @@ export interface DaemonRule {
   // the response broker for the proposals it accepts, which an administrator of the broker
   // approves or not; in the automatic mode it asks the same, and lets the broker approve those its
   // own automatic policy allows. The broker decides in the narrower of its mode and the rule's.
-  // An action the broker does not carry out, as a freeze, is given in the recommend mode only.
+  // An action the broker approves by an administrator alone, as a freeze, is not given in the
+  // automatic mode.
   response?: {
     mode: 'recommend' | 'approval' | 'automatic';
     actions: Partial<Record<ResponseAction, RuleResponseAction>>;
@@ -629,14 +630,14 @@ const ruleResponse = (
   if (Object.keys(actions).length === 0) {
     fail(`${at}.actions`, `must name one or more of ${RESPONSE_ACTIONS.join(', ')}`);
   }
-  // Refused rather than recommended in the rule's place: a rule that holds a block in the
-  // approval mode and a freeze besides would otherwise have one action decided in a mode other
-  // than the one written.
-  const recommendedOnly = Object.keys(actions).find((action) => !isBrokerAction(action));
-  if (mode !== 'recommend' && recommendedOnly !== undefined) {
+  // Refused rather than asked in the approval mode in the rule's place: a rule that holds a block
+  // in the automatic mode and a freeze besides would otherwise have one action decided in a mode
+  // other than the one written.
+  const approvedOnly = Object.keys(actions).find((action) => !isAutomaticAction(action));
+  if (mode === 'automatic' && approvedOnly !== undefined) {
     fail(
       `${at}.mode`,
-      `is "${mode}", but ${recommendedOnly} is given in the recommend mode only: the response broker does not carry it out`,
+      `is "automatic", but ${approvedOnly} is approved by an administrator alone: the response broker never approves it on its own policy`,
     );
   }
   return { mode: mode as NonNullable<DaemonRule['response']>['mode'], actions };

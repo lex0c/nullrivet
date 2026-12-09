@@ -5,6 +5,7 @@ import { USER_NAME } from '../../users.ts';
 import { MAX_RESPONSE_SECONDS, MIN_RESPONSE_SECONDS } from '../actions.ts';
 import { MAX_UNIT_NAME, type Result } from '../evidence.ts';
 import { type PolicyUser, type PolicyUsers, readPolicyFile, systemUsers } from '../policy.ts';
+import { neverFrozen, SERVICE_NAME } from '../unit-state.ts';
 
 // The executor's policy: the one user whose requests it takes, the broker's, the units it may
 // freeze, by their exact names, how many of them may be frozen at once, and the longest freeze.
@@ -22,29 +23,6 @@ export interface ExecutorPolicy {
 export const EXECUTOR_POLICY_PATH = '/etc/nullrivet-response-executor/policy.json';
 
 const MAX_UNITS = 256;
-
-// A service by its exact name, an instance of a template included: no pattern, no template itself,
-// and no name an option could be taken for.
-const SERVICE_NAME = /^[A-Za-z0-9:_.\\][A-Za-z0-9:_.\\-]*(?:@[A-Za-z0-9:_.\\-]+)?\.service$/;
-
-// Units whose freeze would cut the host off from its administrators, by SSH or a console, from the
-// executor and the broker, or from the bus and the authorizations every thaw goes through. The
-// prefixes take systemd's own units and the instances of a template: sshd@ is the unit of a
-// connection when sshd is started by its socket, ssh is sshd's name on Debian and Ubuntu.
-const NEVER_FROZEN = [
-  'nullrivet-response.service',
-  'nullrivet-response-executor.service',
-  'dbus.service',
-  'dbus-broker.service',
-  'polkit.service',
-  'sshd.service',
-  'ssh.service',
-  'console-getty.service',
-];
-const NEVER_FROZEN_PREFIXES = ['systemd-', 'sshd@', 'ssh@', 'getty@', 'serial-getty@'];
-
-const neverFrozen = (unit: string): boolean =>
-  NEVER_FROZEN.includes(unit) || NEVER_FROZEN_PREFIXES.some((prefix) => unit.startsWith(prefix));
 
 export const parseExecutorPolicy = (
   text: string,

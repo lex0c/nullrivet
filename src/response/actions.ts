@@ -3,11 +3,18 @@
 export const RESPONSE_ACTIONS = ['firewall.block_ip', 'systemd.freeze_unit'] as const;
 export type ResponseAction = (typeof RESPONSE_ACTIONS)[number];
 
-// The actions the response broker carries out. The others are recommended to a person alone: a
-// frozen unit has no end the kernel holds it to, as a block's timeout, and its executor, which
-// thaws it, is not part of this version.
-export const BROKER_ACTIONS = ['firewall.block_ip'] as const satisfies readonly ResponseAction[];
+// The actions the response broker carries out: blocks in its own firewall table, and freezes by
+// the executor, a program of its own that holds their end.
+export const BROKER_ACTIONS = [
+  'firewall.block_ip',
+  'systemd.freeze_unit',
+] as const satisfies readonly ResponseAction[];
 export type BrokerAction = (typeof BROKER_ACTIONS)[number];
+
+// The actions the broker may approve on its automatic policy. A freeze is approved by an
+// administrator alone: it stops every process of a unit, and its automatic mode has not been
+// measured against an administrator's decisions.
+export const AUTOMATIC_ACTIONS = ['firewall.block_ip'] as const satisfies readonly BrokerAction[];
 
 // What a proposal of each action names, and what the attestation it rests on must say the target
 // did: the address that opened a connection to the host, or the unit a process the sensor
@@ -31,3 +38,6 @@ export const isResponseAction = (value: unknown): value is ResponseAction =>
 
 export const isBrokerAction = (value: unknown): value is BrokerAction =>
   (BROKER_ACTIONS as readonly unknown[]).includes(value);
+
+export const isAutomaticAction = (value: unknown): boolean =>
+  (AUTOMATIC_ACTIONS as readonly unknown[]).includes(value);

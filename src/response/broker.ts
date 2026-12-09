@@ -9,11 +9,18 @@ import type { ResponseAdapter } from './adapters/adapter.ts';
 import { DryRunAdapter } from './adapters/dry-run.ts';
 import { findNft, NFT_NEEDED, NftablesAdapter } from './adapters/nftables.ts';
 import { type AdminAnswer, ResponseEngine } from './engine.ts';
+import { EXECUTOR_SOCKET, type ExecutorClient, executorClient } from './executor/client.ts';
 import { readHost } from './host.ts';
 import { Journal, type Party } from './journal.ts';
 import { loadPolicy, type PolicyUser, type PolicyUsers } from './policy.ts';
 import { readAdminCommand } from './protocol.ts';
 import { type RequestLimits, RequestSocket } from './request-socket.ts';
+import {
+  type ProcessReader,
+  processReader,
+  systemctlReader,
+  type UnitReader,
+} from './unit-state.ts';
 
 // The response broker as a service: it reads its policy, rebuilds its state from its journal, and
 // serves two sockets, the clients' and the administrators', each in a directory of its own whose
@@ -26,6 +33,8 @@ export interface BrokerPaths {
   state: string;
   clientSocket: string;
   adminSocket: string;
+  // The executor's, which the broker connects to.
+  executorSocket: string;
 }
 
 export const BROKER_PATHS: BrokerPaths = {
@@ -33,6 +42,7 @@ export const BROKER_PATHS: BrokerPaths = {
   state: '/var/lib/nullrivet-response',
   clientSocket: '/run/nullrivet-response/client/broker.sock',
   adminSocket: '/run/nullrivet-response/admin/admin.sock',
+  executorSocket: EXECUTOR_SOCKET,
 };
 
 // `held`: the broker ended itself on a stop that neither its file nor the journal could hold, which
@@ -53,6 +63,10 @@ export interface ServeOptions {
   // The command that runs nft, for the nftables adapter: the host's nft by default. The tests give
   // one that enters namespaces of their own.
   nft?: readonly string[];
+  // The executor, the units and the processes: the host's, but for the tests.
+  executor?: ExecutorClient;
+  readUnit?: UnitReader;
+  readProcess?: ProcessReader;
   log?: (line: string) => void;
   // Resolves when the broker is to stop: on SIGTERM or SIGINT when it runs as a unit.
   stop: Promise<string>;
@@ -198,6 +212,13 @@ export const serve = async (options: ServeOptions): Promise<number> => {
       stopPath: join(paths.state, 'stopped'),
       adapter,
       host: readHost,
+      // The dry run freezes nothing, as it blocks nothing.
+      executor:
+        adapter.name === 'dry-run'
+          ? null
+          : (options.executor ?? executorClient(paths.executorSocket)),
+      readUnit: options.readUnit ?? systemctlReader(),
+      readProcess: options.readProcess ?? processReader(),
       now: Date.now,
       monotonic: () => performance.now(),
       log,

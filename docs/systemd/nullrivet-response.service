@@ -1,10 +1,10 @@
 # The response broker as a system unit, under a user of its own: the nullrivet daemon asks it for
 # responses on its client socket, and administrators approve them on its administration socket.
 # Its policy names its adapter. With nftables, root makes the broker's table before it starts, and
-# the broker holds CAP_NET_ADMIN alone, which nft, the one program it runs, inherits. With the dry
-# run, which changes nothing on the host, remove the ExecStartPre line and leave
-# CapabilityBoundingSet= and AmbientCapabilities= empty: the broker then needs neither nft nor a
-# capability.
+# the broker holds CAP_NET_ADMIN alone, which the two programs it runs inherit: nft, and systemctl,
+# which reads the units of the freezes it is asked for. With the dry run, which changes nothing on
+# the host, remove the ExecStartPre line and leave CapabilityBoundingSet= and AmbientCapabilities=
+# empty: the broker then needs neither nft nor a capability.
 #
 #   install -m 0755 dist/nullrivet-response /usr/local/bin/
 #   install -D -m 0644 docs/systemd/nullrivet-response-sysusers.conf /etc/sysusers.d/nullrivet-response.conf
@@ -42,11 +42,13 @@ StateDirectory=nullrivet-response
 StateDirectoryMode=0700
 UMask=0077
 # SIGTERM lets the operation under way end, and its outcome be written, before the broker exits;
-# the operations waiting are not begun, but for a stop. An approval reads the firewall, carries
-# its block out, and reads the firewall again on a failure, each call of nft bounded at 30
-# seconds: the timeout leaves it room. An nft it started that is still running then is killed with
-# the unit's control group, as on every stop and restart, so that no process of an earlier run
-# changes the firewall after the broker read it.
+# the operations waiting are not begun, but for a stop. An approval reads the host, carries its
+# response out, and reads the host again on a failure: each call of nft is bounded at 30 seconds,
+# an answer of the executor at 90 seconds a freeze and 30 seconds a reading. An approval the kill
+# cuts off is read back at the next start: a freeze from the executor, which never freezes it
+# again. An nft it started that is still running then is killed with the unit's control group, as
+# on every stop and restart, so that no process of an earlier run changes the firewall after the
+# broker read it.
 TimeoutStopSec=180
 KillMode=control-group
 Restart=on-failure
@@ -59,8 +61,10 @@ RestartPreventExitStatus=2 3
 # network but the Unix sockets and the netlink nft and the reading of the host's addresses use.
 # The host's own network is kept: in a network namespace of its own the broker would neither block
 # the host's traffic nor see the addresses and gateways it never blocks. What the capability
-# allows beyond the broker's table, its code does not do: it runs nft alone, with the commands of
-# its adapter, which change that table alone and read the flowtables of the others.
+# allows beyond the broker's table, its code does not do: it runs nft with the commands of its
+# adapter, which change that table alone and read the flowtables of the others, and `systemctl
+# show`, which reads the properties of a unit through the system bus and changes nothing. A freeze
+# is carried out by the executor, a unit of its own, which the broker asks on its socket.
 CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=yes

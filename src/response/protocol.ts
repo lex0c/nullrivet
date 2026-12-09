@@ -6,7 +6,14 @@ import {
   MIN_RESPONSE_SECONDS,
 } from './actions.ts';
 import { parseAddress } from './address.ts';
-import { type Result, readSignedAttestation, type SignedAttestation, TOKEN } from './evidence.ts';
+import {
+  MAX_UNIT_NAME,
+  type Result,
+  readSignedAttestation,
+  type SignedAttestation,
+  TOKEN,
+  UNIT_NAME,
+} from './evidence.ts';
 
 // The protocol of the response broker's two sockets: a connection writes one JSON line, a request
 // on the clients' socket or a command on the administrators', reads the one line of its answer,
@@ -48,7 +55,18 @@ export interface BlockRequest extends RequestFields {
   address: string;
 }
 
-export type BrokerRequest = BlockRequest;
+export interface FreezeRequest extends RequestFields {
+  action: 'systemd.freeze_unit';
+  // As systemd names it, and the attestation names it: the unit the process observed ran in.
+  unit: string;
+}
+
+export type BrokerRequest = BlockRequest | FreezeRequest;
+
+// A request without its evidence, of each action.
+export type RequestFieldsOf<R extends BrokerRequest = BrokerRequest> = R extends unknown
+  ? Omit<R, 'evidence'>
+  : never;
 
 // The request of `action`.
 export type RequestOf<A extends BrokerAction> = Extract<BrokerRequest, { action: A }>;
@@ -58,8 +76,13 @@ export const targetOf = (request: BrokerRequest): string => {
   switch (request.action) {
     case 'firewall.block_ip':
       return request.address;
+    case 'systemd.freeze_unit':
+      return request.unit;
   }
 };
+
+// The field each action names its target by.
+const TARGET_FIELDS = { 'firewall.block_ip': 'address', 'systemd.freeze_unit': 'unit' } as const;
 
 const REQUEST_FIELDS = [
   'v',
@@ -67,6 +90,7 @@ const REQUEST_FIELDS = [
   'id',
   'action',
   'address',
+  'unit',
   'seconds',
   'rule',
   'session',
@@ -81,26 +105,35 @@ const refused = (error: string): { ok: false; error: string } => ({ ok: false, e
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// The target of a request of `action`, in the field the action names it by.
+// The action and target of a request, in the field the action names it by: the field of another
+// action's target is refused.
 const readTarget = (
   action: BrokerAction,
   value: Record<string, unknown>,
-): Result<Pick<BlockRequest, 'address'>> => {
+): Result<Pick<BlockRequest, 'action' | 'address'> | Pick<FreezeRequest, 'action' | 'unit'>> => {
+  const other = Object.entries(TARGET_FIELDS).find(
+    ([named, field]) => named !== action && value[field] !== undefined,
+  );
+  if (other !== undefined) return refused(`${other[1]} is not a field of ${action}`);
   switch (action) {
     case 'firewall.block_ip': {
       const parsed = parseAddress(value.address);
       return parsed.ok
-        ? { ok: true, value: { address: parsed.value } }
+        ? { ok: true, value: { action, address: parsed.value } }
         : refused(`address ${parsed.error}`);
+    }
+    case 'systemd.freeze_unit': {
+      const { unit } = value;
+      return typeof unit === 'string' && unit.length <= MAX_UNIT_NAME && UNIT_NAME.test(unit)
+        ? { ok: true, value: { action, unit } }
+        : refused('unit must be the name of a systemd service or scope');
     }
   }
 };
 
 // The fields of a request but its evidence, or which one fails: the target in the one form it is
 // compared in.
-export const readRequestFields = (
-  value: Record<string, unknown>,
-): Result<Omit<BrokerRequest, 'evidence'>> => {
+export const readRequestFields = (value: Record<string, unknown>): Result<RequestFieldsOf> => {
   const { id, action, seconds, rule, session, finding, rationale } = value;
   if (typeof id !== 'string' || !REQUEST_ID.test(id)) return refused('id must be a random UUID');
   if (!isBrokerAction(action)) return refused('action is not one the broker carries out');
@@ -133,7 +166,7 @@ export const readRequestFields = (
   }
   return {
     ok: true,
-    value: { id, action, ...target.value, seconds, rule, session, finding, rationale },
+    value: { id, ...target.value, seconds, rule, session, finding, rationale },
   };
 };
 
@@ -206,6 +239,7 @@ export const BROKER_REFUSALS = [
   'journal',
   'clock',
   'firewall',
+  'executor',
   'action',
   'seconds',
   'unsigned',
@@ -224,6 +258,8 @@ export const BROKER_REFUSALS = [
   'consumed',
   'protected',
   'private',
+  'unit',
+  'ineligible',
   'active',
   'cooldown',
   'daily',
@@ -240,9 +276,9 @@ export type BrokerRefusal = (typeof BROKER_REFUSALS)[number];
 // What became of a request: waiting for an administrator, approved and being carried out, carried
 // out, failed, approved without a known outcome, denied, lapsed before an administrator decided,
 // or refused when it was asked. A response carried out then ends: at its end, as the firewall
-// removed it; before it, ended by an administrator, `reverted`, or by the emergency stop,
-// `cleared`; or before it with no decision of the broker's, `lost`, as when the firewall was
-// reloaded without it.
+// removed its block or the executor thawed its unit; before it, ended by an administrator,
+// `reverted`, or by the emergency stop, `cleared`; or before it with no decision of the broker's,
+// `lost`, as when the firewall was reloaded without it or the unit was thawed by someone else.
 export const REQUEST_STATES = [
   'pending',
   'approved',
@@ -269,8 +305,8 @@ export interface RequestAnswer {
   expiresAt?: string;
   // When a response carried out ends.
   endsAt?: string;
-  // Of a response reverted or cleared: whether its block was read back removed since. Its state is
-  // the decision, which the broker writes before it removes the block.
+  // Of a response reverted or cleared: whether it was read back undone since, its block removed or
+  // its unit thawed. Its state is the decision, which the broker writes before it undoes it.
   removed?: boolean;
   // Of a response the broker approved on its automatic policy, with no administrator.
   authorization?: 'automatic';

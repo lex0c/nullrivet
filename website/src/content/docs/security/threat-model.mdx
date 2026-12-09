@@ -102,8 +102,10 @@ can do is bounded by the checks below.
   taken from a producer it identifies by its user, names the address or the unit, and it uses each
   observation once: an address or a unit that the events' text names, chosen by an attacker, is
   refused. The response broker blocks only on a producer's signature it verified, within its
-  policy, once an administrator, or its automatic policy, approved. A freeze of a unit is never
-  carried out: the daemon recommends it, with whether it could be undone, and you decide.
+  policy, once an administrator, or its automatic policy, approved. A freeze of a unit is carried
+  out only once an administrator approved it, by the broker's executor, and only of a unit both its
+  policy and the broker's list; otherwise the daemon recommends it, with whether it could be
+  undone, and you decide.
 
 ## With a sandbox
 
@@ -124,29 +126,39 @@ model, decides what they reach.
 
 ## Active response
 
-With the [response broker](/automation/response-broker/), a block of an address is carried out on
-the host. No part that the model or the daemon controls decides one:
+With the [response broker](/automation/response-broker/), a block of an address or a freeze of a
+systemd unit is carried out on the host. No part that the model or the daemon controls decides
+one:
 
 | Part | Holds | Trusted for |
 |---|---|---|
 | The model | `propose_response`, in the task's sandbox | Nothing: it proposes, and only an address or a unit an attestation of its events holds |
 | The daemon | The broker's client socket, through its group | Nothing, by the broker: a request it forged or changed holds no producer's signature |
 | A producer's shim | Its signing key | What its sensor observed |
-| The broker | A user of its own, `CAP_NET_ADMIN` alone, a table of its own | Checking each request against the policy, and blocking within it |
-| The policy, root's | The keys, the detections, the limits, the protected ranges and the automatic policy | What may be blocked, and what without an administrator |
+| The broker | A user of its own, `CAP_NET_ADMIN` alone, a table of its own, the executor's socket | Checking each request against the policy, blocking within it, and asking the executor for the freezes approved |
+| The executor | A user of its own with no capability, allowed by systemd to freeze and thaw the units of its polkit rule alone | Freezing only what its own policy allows, and thawing each unit at its end |
+| The policies, root's | The keys, the detections, the limits, the protected ranges, the units, and the automatic policy | What may be blocked or frozen, and what without an administrator |
 | The administrators | The administration socket, through its group | Approving, denying, reverting, stopping and tripping |
 
-- **The executor's privileges.** The broker runs as a user of its own, with `CAP_NET_ADMIN` alone,
-  no network but its Unix sockets and netlink, and runs `nft` alone, with commands that change its
-  own table, `inet nullrivet_response`, alone. Root makes that table before the broker starts.
-  What the capability allows beyond the table, the broker's code does not do.
+- **The broker's privileges.** The broker runs as a user of its own, with `CAP_NET_ADMIN` alone,
+  no network but its Unix sockets and netlink, and runs `nft`, with commands that change its own
+  table, `inet nullrivet_response`, alone, and `systemctl show`, which reads a unit and changes
+  nothing. Root makes that table before the broker starts. What the capability allows beyond the
+  table, the broker's code does not do.
+- **The executor's privileges.** The executor has none: a bus policy lets its user call systemd's
+  freeze, thaw and property reads alone, and a polkit rule lets it freeze and thaw only the units
+  root listed. It takes requests from the broker's user alone, checks each against a policy of its
+  own, and refuses the units whose freeze would lock you out: SSH, consoles, the bus, polkit,
+  systemd's own units, the broker and itself.
 - **The producers' keys.** A key the policy names is what lets an observation stand. Keep the
   shim's private key readable by its own user alone. When a key may have leaked, remove it from the
   policy and restart the broker: requests signed with it are then refused, and a block already in
   force runs to its end unless reverted.
 - **Limits no approval passes.** The host's own addresses, its gateways, the link-local ranges,
   private addresses outside `allowedPrivate` and the `protected` ranges are never blocked; a block
-  lasts no longer than the policy allows, and the kernel removes it at its end.
+  lasts no longer than the policy allows, and the kernel removes it at its end. A freeze lasts no
+  longer than either policy allows, and the executor thaws it at its end, whether the broker runs
+  or not.
 - **The journal.** Each request and decision is written and synced before the broker acts, each
   line chained to the one before by its hash. The chain shows a line changed, removed or put
   between two others; it does not show the last lines removed together, or an older copy put in

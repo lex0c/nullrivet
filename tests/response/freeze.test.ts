@@ -1,0 +1,735 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { OutcomeUnknown } from '../../src/response/adapters/adapter.ts';
+import {
+  EXECUTOR_SOCKET,
+  type ExecutorClient,
+  ExecutorUnreached,
+  type FreezeOutcome,
+  type ThawOutcome,
+} from '../../src/response/executor/client.ts';
+import {
+  Executor,
+  type ExecutorReading,
+  type FreezeOrder,
+} from '../../src/response/executor/executor.ts';
+import { FreezeRecord } from '../../src/response/executor/record.ts';
+import type { CallOutcome } from '../../src/response/executor/systemd.ts';
+import { type BrokerPolicy, parsePolicy } from '../../src/response/policy.ts';
+import type { UnitProperties } from '../../src/response/unit-state.ts';
+import { BOOT, FakeSystemd, INVOCATION } from './executor/fake-systemd.ts';
+import {
+  ADMIN,
+  attest,
+  CLIENT,
+  MemoryFirewall,
+  POLICY_USERS,
+  policyDocument,
+  policyOf,
+  request,
+  T0,
+} from './fixtures.ts';
+import { entriesOf, setUp, tearDown } from './harness.ts';
+
+// The broker with its executor: the executor of the tests, in this process, on a record of its own
+// and a systemd in memory, behind a client whose calls fail as a socket fails them.
+
+const FALCO = generateKeyPairSync('ed25519');
+const UNIT = 'batch-worker.service';
+
+const FREEZE = {
+  mode: 'approval',
+  scope: 'host',
+  maxSeconds: 120,
+  minSeverity: 'high',
+  maxEventAgeSeconds: 300,
+  perHour: 5,
+  maxActive: 2,
+  allowRenewal: false,
+  cooldownSeconds: 300,
+  maxFrozenSecondsPerUnitPerDay: 600,
+  allowedUnits: ['web.service', UNIT],
+};
+
+// A policy that allows blocks, as the broker's tests write it, and freezes on Falco's alerts.
+const freezePolicy = (): BrokerPolicy => {
+  const document = policyDocument() as ReturnType<typeof policyDocument> & {
+    issuers: Record<string, unknown>;
+    actions: Record<string, unknown>;
+  };
+  document.issuers['falco-vm01'] = {
+    sources: ['falco'],
+    keys: {
+      'falco-2026-12': FALCO.publicKey.export({ format: 'der', type: 'spki' }).toString('base64'),
+    },
+    detections: ['Crypto miner launched'],
+  };
+  document.actions['systemd.freeze_unit'] = FREEZE;
+  const result = parsePolicy(JSON.stringify(document), POLICY_USERS);
+  if (!result.ok) throw new Error(result.error);
+  return result.value;
+};
+
+// The process the sensor observed, as the executor is given it.
+const PROCESS = {
+  bootId: BOOT,
+  pid: 1842,
+  starttime: '12938742',
+  uid: 1001,
+  cgroupId: '98217',
+  invocationId: INVOCATION,
+};
+
+// Each request rests on an observation of its own: the broker takes an observation once.
+let observations = 0;
+const freezeRequest = (
+  over: Record<string, unknown> = {},
+  claimed: Record<string, unknown> = {},
+): Record<string, unknown> => {
+  const unit = (over.unit as string | undefined) ?? UNIT;
+  observations += 1;
+  return {
+    v: 1,
+    type: 'request',
+    id: randomUUID(),
+    action: 'systemd.freeze_unit',
+    unit,
+    seconds: 120,
+    rule: 'falco-alerts',
+    session: '1a2b3c4d5e6f',
+    finding: 1,
+    rationale: 'A miner runs in this unit.',
+    evidence: attest(
+      {
+        issuer: 'falco-vm01',
+        sensor: 'falco:run-1',
+        asset: 'vm01',
+        source: 'falco',
+        severity: 'critical',
+        role: 'process',
+        rule: 'Crypto miner launched',
+        observedAt: new Date(T0 + observations).toISOString(),
+        ...PROCESS,
+        startedAt: '1796734777123456789',
+        exe: '/tmp/.x/kworker',
+        exeIno: '8391827',
+        exeCtime: '1796734770000000001',
+        unit,
+        ...claimed,
+      },
+      FALCO.privateKey,
+      'falco-2026-12',
+    ),
+    ...over,
+  };
+};
+
+type Call = 'freeze' | 'thaw' | 'clear' | 'read';
+
+// The executor of a test behind a client: a call `unreached` names never reaches it, and one `lost`
+// names is carried out and its answer lost.
+class LinkedExecutor implements ExecutorClient {
+  target: Executor | null = null;
+  readonly calls: Call[] = [];
+  readonly unreached = new Set<Call>();
+  readonly lost = new Set<Call>();
+  // Run as a freeze is sent.
+  sending: () => void = () => {};
+
+  private async call<T>(name: Call, run: (executor: Executor) => Promise<T>): Promise<T> {
+    this.calls.push(name);
+    if (this.target === null || this.unreached.has(name)) {
+      throw new ExecutorUnreached(`connect ENOENT ${EXECUTOR_SOCKET}`);
+    }
+    const answer = await run(this.target);
+    if (this.lost.has(name)) throw new OutcomeUnknown('the executor did not answer within 90 s');
+    return answer;
+  }
+
+  freeze(order: FreezeOrder): Promise<FreezeOutcome> {
+    this.sending();
+    return this.call('freeze', (executor) => executor.freeze(order));
+  }
+
+  thaw(ids: readonly string[]): Promise<ThawOutcome> {
+    return this.call('thaw', (executor) => executor.thaw(ids));
+  }
+
+  clear(): Promise<ThawOutcome> {
+    return this.call('clear', (executor) => executor.clear());
+  }
+
+  read(): Promise<ExecutorReading> {
+    return this.call('read', (executor) => executor.read());
+  }
+}
+
+const THAW_FAILS = async (): Promise<CallOutcome> => ({
+  ok: false,
+  error: 'ThawUnit failed: Connection timed out',
+});
+
+let executorDir = '';
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+  await tearDown();
+  if (executorDir !== '') rmSync(executorDir, { recursive: true, force: true });
+  executorDir = '';
+});
+
+const withExecutor = async (
+  options: { policy?: BrokerPolicy; units?: string[]; executor?: boolean } = {},
+) => {
+  executorDir = mkdtempSync(join(tmpdir(), 'broker-executor-'));
+  const systemd = new FakeSystemd('web.service', UNIT, 'report.service');
+  const link = new LinkedExecutor();
+  // The process the evidence names, as the broker and the executor read it.
+  const live: { fate: 'running' | 'ended' } = { fate: 'running' };
+  const b = setUp({
+    policy: options.policy ?? freezePolicy(),
+    adapter: (now) => new MemoryFirewall(now),
+    ...(options.executor === false ? {} : { executor: link }),
+    readUnit: (unit) => systemd.show(unit),
+    readProcess: async () => ({ ok: true, value: live.fate }),
+  });
+  // Starts the executor on its record, as its unit starts it, and `close` stops it, as a crash or
+  // its unit's stop does: what it holds stays frozen.
+  const startExecutor = async () => {
+    const opened = FreezeRecord.open(executorDir);
+    const executor = new Executor({
+      policy: {
+        broker: { user: 'nullrivet-response', uid: 990 },
+        units: options.units ?? ['web.service', UNIT],
+        maxActive: 2,
+        maxSeconds: 3600,
+      },
+      opened,
+      control: systemd,
+      readProcess: async (identity) => ({
+        ok: true,
+        value:
+          live.fate === 'ended'
+            ? { fate: 'ended' }
+            : {
+                fate: 'running',
+                uids: [1001, 1001, 1001, 1001],
+                cgroup: `/system.slice/${identity.unit}`,
+              },
+      }),
+      readPopulated: async () => ({ ok: true, value: false }),
+      bootId: BOOT,
+      // The system's clock, which a step moves and the broker's does not.
+      now: () => b.clock.now + b.clock.step,
+      log: () => {},
+      retryMs: 50,
+    });
+    await executor.start();
+    link.target = executor;
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      if (link.target === executor) link.target = null;
+      await executor.close();
+      opened.record.close();
+    };
+    closers.push(close);
+    return { executor, close };
+  };
+  const started = await startExecutor();
+  await b.engine.start();
+  return {
+    b,
+    firewall: b.adapter as MemoryFirewall,
+    systemd,
+    link,
+    live,
+    startExecutor,
+    executor: started.executor,
+    stopExecutor: started.close,
+    freezerOf: (unit = UNIT) => systemd.units.get(unit)?.freezerState,
+    // Asks for a freeze, which waits for an administrator.
+    pendingFreeze: async (over: Record<string, unknown> = {}) => {
+      const asked = freezeRequest(over);
+      expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'pending' });
+      return asked.id as string;
+    },
+    stateOf: (id: string) => b.engine.state(CLIENT, { v: 1, type: 'state', id }),
+    // The types of the journal's entries of request `id`.
+    typesOf: (id: string) =>
+      entriesOf(b.journalPath)
+        .filter((entry) => entry.id === id || (entry.request as { id?: string })?.id === id)
+        .map((entry) => entry.type),
+  };
+};
+
+const iso = (time: number): string => new Date(time).toISOString();
+
+describe.if(process.platform === 'linux')('the broker with its executor', () => {
+  test('freezes a unit an administrator approves, once the journal holds the approval', async () => {
+    const { b, systemd, link, freezerOf, typesOf } = await withExecutor();
+    const asked = freezeRequest();
+    const id = asked.id as string;
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'pending' });
+    expect(await b.engine.pending()).toMatchObject({
+      ok: true,
+      pending: [
+        {
+          id,
+          action: 'systemd.freeze_unit',
+          unit: UNIT,
+          detection: 'Crypto miner launched',
+          process: { pid: 1842, exe: '/tmp/.x/kworker', uid: 1001 },
+          eligibility: { status: 'eligible', reasons: [] },
+        },
+      ],
+    });
+    expect(link.calls).not.toContain('freeze');
+    const journaled: unknown[][] = [];
+    link.sending = () => journaled.push(typesOf(id));
+    expect(await b.engine.approve(ADMIN, id)).toMatchObject({
+      ok: true,
+      request: { state: 'applied', endsAt: iso(b.clock.now + 120_000) },
+    });
+    expect(journaled).toEqual([['requested', 'approved']]);
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'applied']);
+    expect(systemd.calls).toEqual([`freeze ${UNIT}`]);
+    expect(freezerOf()).toBe('frozen');
+    expect(await b.engine.active()).toMatchObject({
+      ok: true,
+      active: {
+        responses: [
+          { id, action: 'systemd.freeze_unit', unit: UNIT, held: true, freezer: 'frozen' },
+        ],
+        freezes: { unaccounted: [] },
+      },
+    });
+  });
+
+  test('leaves a freeze asked in the automatic mode to an administrator', async () => {
+    const { b, link, systemd } = await withExecutor();
+    const asked = freezeRequest({ mode: 'automatic' });
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'pending' });
+    expect(link.calls).not.toContain('freeze');
+    expect(systemd.calls).toEqual([]);
+  });
+
+  test("carries out a freeze only within both its policy and the executor's", async () => {
+    const { b, systemd, pendingFreeze, typesOf } = await withExecutor({ units: ['web.service'] });
+    // The broker's policy does not list the unit.
+    expect(await b.engine.request(CLIENT, freezeRequest({ unit: 'report.service' }))).toMatchObject(
+      { state: 'refused', refusal: 'unit' },
+    );
+    // The broker's policy lists it; the executor's does not.
+    const id = await pendingFreeze();
+    expect(await b.engine.approve(ADMIN, id)).toMatchObject({
+      ok: true,
+      request: { state: 'failed' },
+    });
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'failed']);
+    expect(entriesOf(b.journalPath).at(-1)?.error).toContain('the executor refused it (unit)');
+    expect(systemd.calls).toEqual([]);
+  });
+
+  test('reads the unit and the process again at the approval, and refuses what changed', async () => {
+    const { b, systemd, live, link, pendingFreeze, typesOf } = await withExecutor();
+    const ended = await pendingFreeze();
+    live.fate = 'ended';
+    expect(await b.engine.approve(ADMIN, ended)).toMatchObject({
+      ok: false,
+      refusal: 'ineligible',
+      error: expect.stringContaining('its target refuses it now: it is not eligible:'),
+    });
+    expect(await b.engine.pending()).toMatchObject({
+      pending: [{ id: ended, eligibility: { status: 'ineligible' } }],
+    });
+    // Asked once the process ended, it is refused at once.
+    expect(await b.engine.request(CLIENT, freezeRequest({ unit: 'web.service' }))).toMatchObject({
+      state: 'refused',
+      refusal: 'ineligible',
+    });
+    live.fate = 'running';
+    const restarted = await pendingFreeze({ unit: 'web.service' });
+    (systemd.units.get('web.service') as UnitProperties).invocationId = 'e0'.repeat(16);
+    const refused = await b.engine.approve(ADMIN, restarted);
+    expect(refused).toMatchObject({ ok: false, refusal: 'ineligible' });
+    expect(refused.ok ? '' : refused.error).toContain(
+      'the unit runs another invocation than the one the sensor observed',
+    );
+    expect(link.calls).not.toContain('freeze');
+    expect(systemd.calls).toEqual([]);
+    expect(typesOf(ended)).toEqual(['requested']);
+  });
+
+  test('fails a freeze that never reached the executor, and reads back one whose answer was lost', async () => {
+    const { b, systemd, link, pendingFreeze, stateOf, typesOf } = await withExecutor();
+    const unreached = await pendingFreeze();
+    link.unreached.add('freeze');
+    expect(await b.engine.approve(ADMIN, unreached)).toMatchObject({
+      ok: true,
+      request: { state: 'failed' },
+    });
+    expect(systemd.calls).toEqual([]);
+    link.unreached.clear();
+    // Carried out, its answer lost, and the executor not read since: not known until it is read
+    // back.
+    const lost = await pendingFreeze({ unit: 'web.service' });
+    link.lost.add('freeze');
+    link.sending = () => link.unreached.add('read');
+    expect(await b.engine.approve(ADMIN, lost)).toMatchObject({
+      ok: true,
+      request: { state: 'unknown' },
+    });
+    expect(await b.engine.status()).toMatchObject({
+      ok: true,
+      status: { executor: expect.stringContaining('the executor cannot be read back') },
+    });
+    link.unreached.clear();
+    await b.engine.tick();
+    expect(stateOf(lost)).toMatchObject({ state: 'applied' });
+    expect(typesOf(lost)).toEqual(['requested', 'approved', 'applied']);
+    expect(systemd.calls).toEqual(['freeze web.service']);
+    expect(await b.engine.status()).toMatchObject({ ok: true, status: { executor: null } });
+  });
+
+  test('reads back after a crash a freeze whose outcome the journal lacks, and never asks for it again', async () => {
+    const { b, systemd, link, pendingFreeze, stateOf, typesOf } = await withExecutor();
+    const held = await pendingFreeze();
+    await b.engine.approve(ADMIN, held);
+    // The broker ended once the executor froze the unit, before the outcome was written.
+    await b.engine.close();
+    const lines = entriesOf(b.journalPath);
+    writeFileSync(
+      b.journalPath,
+      `${lines
+        .filter((entry) => !(entry.type === 'applied' && entry.id === held))
+        .map((entry) => JSON.stringify(entry))
+        .join('\n')}\n`,
+    );
+    await b.restart();
+    await b.engine.start();
+    expect(stateOf(held)).toMatchObject({ state: 'applied' });
+    expect(typesOf(held)).toEqual(['requested', 'approved', 'applied']);
+    expect(link.calls.filter((call) => call === 'freeze')).toHaveLength(1);
+    expect(systemd.calls).toEqual([`freeze ${UNIT}`]);
+  });
+
+  test('fails after a crash a freeze whose outcome the journal lacks and the executor never held', async () => {
+    const { b, systemd, link, pendingFreeze, stateOf, typesOf } = await withExecutor();
+    const id = await pendingFreeze();
+    link.unreached.add('freeze');
+    await b.engine.approve(ADMIN, id);
+    link.unreached.clear();
+    // The broker ended once the approval was written, before it asked the executor.
+    await b.engine.close();
+    writeFileSync(
+      b.journalPath,
+      `${entriesOf(b.journalPath)
+        .filter((entry) => !(entry.type === 'failed' && entry.id === id))
+        .map((entry) => JSON.stringify(entry))
+        .join('\n')}\n`,
+    );
+    await b.restart();
+    await b.engine.start();
+    expect(stateOf(id)).toMatchObject({ state: 'failed' });
+    expect(entriesOf(b.journalPath).at(-1)).toMatchObject({
+      type: 'failed',
+      id,
+      error: 'the executor does not hold it',
+    });
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'failed']);
+    expect(systemd.calls).toEqual([]);
+  });
+
+  test('approves no freeze while the executor cannot be read, and takes back its freezes once it starts again', async () => {
+    const { b, systemd, pendingFreeze, stateOf, startExecutor, stopExecutor, freezerOf } =
+      await withExecutor();
+    const held = await pendingFreeze();
+    await b.engine.approve(ADMIN, held);
+    await stopExecutor();
+    const other = await pendingFreeze({ unit: 'web.service' });
+    const refused = await b.engine.approve(ADMIN, other);
+    expect(refused).toMatchObject({ ok: false, refusal: 'executor' });
+    expect(refused.ok ? '' : refused.error).toContain('the executor cannot be read back');
+    // An executor not read settles nothing.
+    await b.engine.tick();
+    expect(stateOf(held)).toMatchObject({ state: 'applied' });
+    await startExecutor();
+    expect(await b.engine.reconcileNow()).toMatchObject({
+      ok: true,
+      reconciled: { changes: [], executor: null },
+    });
+    expect(freezerOf()).toBe('frozen');
+    expect(await b.engine.approve(ADMIN, other)).toMatchObject({
+      ok: true,
+      request: { state: 'applied' },
+    });
+    expect(systemd.calls).toEqual([`freeze ${UNIT}`, 'freeze web.service']);
+  });
+
+  test('ends a freeze the executor thawed at its end while the broker did not run', async () => {
+    const { b, systemd, pendingFreeze, stateOf, typesOf, startExecutor, stopExecutor, freezerOf } =
+      await withExecutor();
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    await b.engine.close();
+    // The executor thaws it at its end: here as it does when it starts past that end.
+    b.clock.now += 130_000;
+    await stopExecutor();
+    await startExecutor();
+    expect(freezerOf()).toBe('running');
+    await b.restart();
+    await b.engine.start();
+    expect(stateOf(id)).toMatchObject({ state: 'ended' });
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'applied', 'ended']);
+    expect(systemd.calls).toEqual([`freeze ${UNIT}`, `thaw ${UNIT}`]);
+  });
+
+  test("ends a freeze when the broker's clock reaches its end, the system's clock apart from it", async () => {
+    const { b, executor, pendingFreeze, stateOf, startExecutor, stopExecutor } =
+      await withExecutor();
+    // The system's clock set 30 seconds forward, less than the broker takes apart from its own.
+    b.clock.step = 30_000;
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    expect((await executor.read()).freezes[0]?.endsAt).toBe(b.clock.now + b.clock.step + 120_000);
+    // 95 seconds on by the broker's clock, 125 by the system's: the executor, started again, still
+    // holds it.
+    b.clock.now += 95_000;
+    await stopExecutor();
+    await startExecutor();
+    await b.engine.tick();
+    expect(stateOf(id)).toMatchObject({ state: 'applied' });
+  });
+
+  test('keeps in view a freeze its end did not thaw, and approves no other until it is read back thawed', async () => {
+    const { b, systemd, pendingFreeze, typesOf, freezerOf } = await withExecutor();
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    systemd.thawCall = THAW_FAILS;
+    b.clock.now += 140_000;
+    await b.engine.tick();
+    expect(typesOf(id).at(-1)).toBe('ended');
+    expect(freezerOf()).toBe('frozen');
+    expect(await b.engine.active()).toMatchObject({
+      ok: true,
+      active: {
+        responses: [],
+        freezes: {
+          unaccounted: [
+            {
+              id,
+              unit: UNIT,
+              why: expect.stringContaining('ThawUnit failed: Connection timed out'),
+            },
+          ],
+        },
+      },
+    });
+    const other = await pendingFreeze({ unit: 'web.service' });
+    expect(await b.engine.approve(ADMIN, other)).toMatchObject({ ok: false, refusal: 'executor' });
+    systemd.thawCall = async (unit) => systemd.apply(unit, 'running');
+    expect(await b.engine.approve(ADMIN, other)).toMatchObject({
+      ok: true,
+      request: { state: 'applied' },
+    });
+    expect(freezerOf()).toBe('running');
+  });
+
+  test('takes a unit thawed by hand before its end as lost, and never freezes it again', async () => {
+    const { b, systemd, link, pendingFreeze, typesOf, freezerOf } = await withExecutor();
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    systemd.apply(UNIT, 'running');
+    await b.engine.tick();
+    await b.engine.tick();
+    expect(typesOf(id)).toEqual(['requested', 'approved', 'applied', 'lost']);
+    expect(link.calls.filter((call) => call === 'freeze')).toHaveLength(1);
+    expect(systemd.calls.filter((call) => call.startsWith('freeze'))).toEqual([`freeze ${UNIT}`]);
+    expect(freezerOf()).toBe('running');
+    expect(await b.engine.status()).toMatchObject({ ok: true, status: { executor: null } });
+  });
+
+  test('thaws a reverted freeze, and tells it undone once the executor is read back without it', async () => {
+    const { b, systemd, pendingFreeze, stateOf, freezerOf } = await withExecutor();
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    expect(await b.engine.revert(ADMIN, id)).toMatchObject({
+      ok: true,
+      request: { state: 'reverted', removed: true },
+    });
+    expect(freezerOf()).toBe('running');
+    // One whose thaw fails is held reverted, and thawed at a later reading.
+    const other = await pendingFreeze({ unit: 'web.service' });
+    await b.engine.approve(ADMIN, other);
+    systemd.thawCall = THAW_FAILS;
+    const reverted = await b.engine.revert(ADMIN, other);
+    expect(reverted).toMatchObject({ ok: false });
+    expect(reverted.ok ? '' : reverted.error).toContain(
+      'reverted, and it could not be read back undone',
+    );
+    expect(stateOf(other)).toMatchObject({ state: 'reverted', removed: false });
+    expect(freezerOf('web.service')).toBe('frozen');
+    systemd.thawCall = async (unit) => systemd.apply(unit, 'running');
+    await b.engine.tick();
+    expect(stateOf(other)).toMatchObject({ state: 'reverted', removed: true });
+    expect(freezerOf('web.service')).toBe('running');
+  });
+
+  test('thaws a freeze no response of the journal accounts for, and approves none until it is read back thawed', async () => {
+    const { b, systemd, executor, pendingFreeze, freezerOf } = await withExecutor();
+    const stray = randomUUID();
+    expect(
+      await executor.freeze({
+        id: stray,
+        unit: 'web.service',
+        endsAt: b.clock.now + 60_000,
+        process: PROCESS,
+      }),
+    ).toMatchObject({ state: 'frozen' });
+    systemd.thawCall = THAW_FAILS;
+    const id = await pendingFreeze();
+    const refused = await b.engine.approve(ADMIN, id);
+    expect(refused).toMatchObject({ ok: false, refusal: 'executor' });
+    expect(refused.ok ? '' : refused.error).toContain(
+      'the executor holds 1 freezes no response in force of the journal accounts for: web.service',
+    );
+    expect(b.log).toContain(
+      `the executor holds a freeze of web.service that no response of the journal accounts for: ${stray}`,
+    );
+    systemd.thawCall = async (unit) => systemd.apply(unit, 'running');
+    expect(await b.engine.approve(ADMIN, id)).toMatchObject({
+      ok: true,
+      request: { state: 'applied' },
+    });
+    expect(freezerOf('web.service')).toBe('running');
+    expect(freezerOf()).toBe('frozen');
+  });
+
+  test('stops both domains: removes the blocks and thaws the units, each read back', async () => {
+    const { b, firewall, executor, pendingFreeze, stateOf, freezerOf } = await withExecutor();
+    const block = request();
+    await b.engine.request(CLIENT, block);
+    await b.engine.approve(ADMIN, block.id as string);
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    expect(firewall.blocks).toHaveLength(1);
+    expect(await b.engine.stop(ADMIN)).toMatchObject({ ok: true });
+    expect(firewall.blocks).toEqual([]);
+    expect(freezerOf()).toBe('running');
+    expect(await executor.read()).toMatchObject({ freezes: [] });
+    expect(stateOf(id)).toMatchObject({ state: 'cleared', removed: true });
+    expect(stateOf(block.id as string)).toMatchObject({ state: 'cleared', removed: true });
+  });
+
+  test('removes the blocks at a stop whatever becomes of the executor', async () => {
+    const { b, firewall, pendingFreeze, stateOf, freezerOf, startExecutor, stopExecutor } =
+      await withExecutor();
+    const block = request();
+    await b.engine.request(CLIENT, block);
+    await b.engine.approve(ADMIN, block.id as string);
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    await stopExecutor();
+    const stopped = await b.engine.stop(ADMIN);
+    expect(stopped).toMatchObject({ ok: false });
+    expect(stopped.ok ? '' : stopped.error).toContain('systemd.freeze_unit: ');
+    expect(stopped.ok ? '' : stopped.error).not.toContain('firewall.block_ip: ');
+    expect(firewall.blocks).toEqual([]);
+    expect(stateOf(block.id as string)).toMatchObject({ state: 'cleared', removed: true });
+    expect(stateOf(id)).toMatchObject({ state: 'cleared', removed: false });
+    expect(freezerOf()).toBe('frozen');
+    // The stop holds, and the next reading thaws what it could not.
+    await startExecutor();
+    await b.engine.tick();
+    expect(freezerOf()).toBe('running');
+    expect(stateOf(id)).toMatchObject({ state: 'cleared', removed: true });
+  });
+
+  test('thaws the units at a stop whatever becomes of the firewall', async () => {
+    const { b, firewall, pendingFreeze, stateOf, freezerOf } = await withExecutor();
+    const block = request();
+    await b.engine.request(CLIENT, block);
+    await b.engine.approve(ADMIN, block.id as string);
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    firewall.failure = 'nft: Operation not permitted';
+    const stopped = await b.engine.stop(ADMIN);
+    expect(stopped).toMatchObject({ ok: false });
+    expect(stopped.ok ? '' : stopped.error).toContain(
+      'firewall.block_ip: nft: Operation not permitted',
+    );
+    expect(stopped.ok ? '' : stopped.error).not.toContain('systemd.freeze_unit: ');
+    expect(freezerOf()).toBe('running');
+    expect(stateOf(id)).toMatchObject({ state: 'cleared', removed: true });
+  });
+
+  test('thaws at a stop, and reads back at a revert, a freeze of a policy that no longer allows one', async () => {
+    for (const end of ['stop', 'revert'] as const) {
+      const { b, pendingFreeze, stateOf, freezerOf } = await withExecutor();
+      const id = await pendingFreeze();
+      await b.engine.approve(ADMIN, id);
+      await b.restart(policyOf());
+      await b.engine.start();
+      const ended = end === 'stop' ? await b.engine.stop(ADMIN) : await b.engine.revert(ADMIN, id);
+      expect(ended).toMatchObject({ ok: true });
+      expect(freezerOf()).toBe('running');
+      expect(stateOf(id)).toMatchObject({
+        state: end === 'stop' ? 'cleared' : 'reverted',
+        removed: true,
+      });
+      for (const close of closers.splice(0)) await close();
+      await tearDown();
+    }
+  });
+
+  test('reads no executor for the request or the approval of a block', async () => {
+    const { b, link } = await withExecutor();
+    link.calls.length = 0;
+    const block = request({ mode: 'automatic' });
+    await b.engine.request(CLIENT, block);
+    expect(await b.engine.approve(ADMIN, block.id as string)).toMatchObject({
+      ok: true,
+      request: { state: 'applied' },
+    });
+    expect(await b.engine.revert(ADMIN, block.id as string)).toMatchObject({ ok: true });
+    expect(link.calls).toEqual([]);
+  });
+
+  test('reads the executor only while its policy allows freezes or its journal holds one', async () => {
+    // A journal of blocks alone, as a broker before freezes writes it.
+    const { b, link } = await withExecutor({ policy: policyOf() });
+    const block = request();
+    await b.engine.request(CLIENT, block);
+    await b.engine.approve(ADMIN, block.id as string);
+    await b.engine.tick();
+    expect(await b.engine.status()).toMatchObject({
+      ok: true,
+      status: { executor: null, executorReadAt: null },
+    });
+    expect(link.calls).toEqual([]);
+    // The same journal, under a policy that allows freezes.
+    await b.restart(freezePolicy());
+    await b.engine.start();
+    expect(link.calls).toEqual(['read']);
+    expect(b.engine.state(CLIENT, { v: 1, type: 'state', id: block.id })).toMatchObject({
+      state: 'applied',
+    });
+  });
+
+  test('freezes nothing with the dry run, which names no executor', async () => {
+    const { b, systemd, pendingFreeze, stateOf } = await withExecutor({ executor: false });
+    const id = await pendingFreeze();
+    expect(await b.engine.approve(ADMIN, id)).toMatchObject({
+      ok: true,
+      request: { state: 'applied' },
+    });
+    await b.engine.revert(ADMIN, id);
+    expect(stateOf(id)).toMatchObject({ state: 'reverted', removed: true });
+    expect(systemd.calls).toEqual([]);
+  });
+});

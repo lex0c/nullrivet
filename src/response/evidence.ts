@@ -124,7 +124,7 @@ export const SOURCE = /^[a-z0-9._-]{1,64}$/;
 export const TOKEN = /^[A-Za-z0-9._:-]{1,128}$/;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 // The name of a detection rule, which may hold spaces, as a sensor's rule names do.
-const RULE_NAME = /^[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?$/;
+export const RULE_NAME = /^[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?$/;
 export const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const INVOCATION_ID = /^[0-9a-f]{32}$/;
 // A systemd service or scope, as systemd names it: a template's instance included, escapes as

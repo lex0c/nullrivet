@@ -1,7 +1,8 @@
 import type { BrokerAction } from '../actions.ts';
-import type { ActiveView } from '../engine.ts';
+import type { ActiveViewOf, PendingViewOf } from '../engine.ts';
+import type { AttestationClaims } from '../evidence.ts';
 import type { JournalEntry } from '../journal.ts';
-import type { Tracked } from '../limits.ts';
+import type { Tracked, TrackedOf } from '../limits.ts';
 import type { PolicyOf } from '../policy.ts';
 import type { BrokerRefusal, RequestOf } from '../protocol.ts';
 
@@ -26,17 +27,27 @@ export interface HandlerContext {
   stopped(): boolean;
   // The requests of the journal that were approved and have not ended there, of every action.
   responses(): Tracked[];
+  // The requests of the journal that were approved, in force or ended, of every action.
+  approved(): Tracked[];
   get(id: string): Tracked | undefined;
   // Suspends the automatic approvals.
   tripBreaker(why: string, now: number): void;
-  // Reads back the host of every handler, as the engine does between operations.
-  reconcile(): Promise<string[]>;
+  // Reads back the host of the handler of `action`, as the engine does between operations.
+  reconcile(action: BrokerAction): Promise<string[]>;
 }
 
 export interface ActionHandler<A extends BrokerAction = BrokerAction> {
   readonly action: A;
+  // The refusal of an approval while `problem` holds: of the firewall, or of the executor.
+  readonly unhealthy: BrokerRefusal;
   // Why a response of `request` may never fall on its target, or null.
   protection(request: RequestOf<A>, limits: PolicyOf<A>): BrokerRefusal | null;
+  // Why the target of `request`, as the host shows it now, cannot take its response, or null. Read
+  // before a request is taken and again before it is approved, once every other check passed.
+  targetRefusal(
+    request: RequestOf<A>,
+    claims: AttestationClaims,
+  ): Promise<{ refusal: BrokerRefusal; why: string } | null>;
   // Whether the target of `request` is one only an administrator may respond on, by the action's
   // automatic policy.
   automaticallyProtected(
@@ -44,10 +55,10 @@ export interface ActionHandler<A extends BrokerAction = BrokerAction> {
     automatic: NonNullable<PolicyOf<A>['automatic']>,
   ): boolean;
   // Carries out a response the journal holds approved, until `endsAt`, and writes its outcome.
-  carryOut(tracked: Tracked, endsAt: number): Promise<void>;
+  carryOut(tracked: TrackedOf<A>, endsAt: number): Promise<void>;
   // Undoes the responses the journal ended, and says why they could not be read back undone, or
   // null.
-  undo(tracked: readonly Tracked[]): Promise<string | null>;
+  undo(tracked: readonly TrackedOf<A>[]): Promise<string | null>;
   // Undoes every response for the emergency stop, and says why the host could not be read back
   // holding none, or null.
   clear(): Promise<string | null>;
@@ -57,9 +68,12 @@ export interface ActionHandler<A extends BrokerAction = BrokerAction> {
   // still hold them.
   responsesEnded(): void;
   // Why the response a revert or a stop ended is not read back undone, or null.
-  undoneWhy(tracked: Tracked): string | null;
-  // Why the host is not as the journal holds it, which keeps the broker from approving, or null.
+  undoneWhy(tracked: TrackedOf<A>): string | null;
+  // Why the host is not as the journal holds it, which keeps the broker from approving a response
+  // of the action, or null.
   problem(): string | null;
-  // What the last reading held of a response in force.
-  held(tracked: Tracked): Pick<ActiveView, 'held' | 'dropped'>;
+  // The target of a request waiting for an administrator, and what the host shows of it now.
+  pendingView(tracked: TrackedOf<A>): Promise<PendingViewOf<A>>;
+  // The target of a response in force, and what the last reading held of it.
+  activeView(tracked: TrackedOf<A>): ActiveViewOf<A>;
 }

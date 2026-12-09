@@ -341,11 +341,6 @@ describe('parsePolicy', () => {
       'actions.firewall.block_ip.protected[0]: must be an address, or a range as address/prefix whose address is its first',
     ],
     [
-      'a freeze, which the broker does not carry out',
-      (p: Policy) => ({ ...p, actions: { ...p.actions, 'systemd.freeze_unit': {} } }),
-      'actions: "systemd.freeze_unit" is recommended to a person only: the broker does not carry it out',
-    ],
-    [
       'an action the broker does not know',
       (p: Policy) => ({ ...p, actions: { ...p.actions, 'host.isolate': {} } }),
       'actions: unknown action "host.isolate"',
@@ -412,6 +407,135 @@ describe('parsePolicy', () => {
         return p;
       }),
     ).toBeNull();
+  });
+});
+
+describe('parsePolicy of a freeze', () => {
+  const FREEZE = {
+    mode: 'approval',
+    scope: 'host',
+    maxSeconds: 120,
+    minSeverity: 'high',
+    maxEventAgeSeconds: 60,
+    perHour: 5,
+    maxActive: 2,
+    allowRenewal: false,
+    cooldownSeconds: 300,
+    maxFrozenSecondsPerUnitPerDay: 600,
+    allowedUnits: ['web.service', 'batch-worker.service'],
+  };
+  const withFreeze = (change: (freeze: Record<string, unknown>) => void = () => {}) => {
+    const policy = structuredClone(POLICY) as Policy & { actions: Record<string, unknown> };
+    const freeze: Record<string, unknown> = structuredClone(FREEZE);
+    change(freeze);
+    policy.actions['systemd.freeze_unit'] = freeze;
+    // A Falco rule is named with spaces.
+    policy.issuers['suricata-vm01'].detections.push('Crypto miner launched');
+    return parsePolicy(JSON.stringify(policy), users);
+  };
+
+  test('reads the units it may fall on, and a detection named with spaces', () => {
+    const result = withFreeze();
+    expect(result.ok && result.value.actions['systemd.freeze_unit']).toEqual({
+      mode: 'approval',
+      scope: 'host',
+      maxSeconds: 120,
+      minSeverity: 'high',
+      maxEventAgeSeconds: 60,
+      perHour: 5,
+      maxActive: 2,
+      cooldownSeconds: 300,
+      maxSecondsPerTargetPerDay: 600,
+      allowedUnits: ['web.service', 'batch-worker.service'],
+    });
+    expect(result.ok && result.value.issuers.get('suricata-vm01')?.detections).toContain(
+      'Crypto miner launched',
+    );
+  });
+
+  const at = 'actions.systemd.freeze_unit';
+  test.each([
+    [
+      'the automatic mode',
+      (f: Record<string, unknown>) => {
+        f.mode = 'automatic';
+        f.automatic = {};
+      },
+      `${at}.mode: must be "approval": a freeze is approved by an administrator alone`,
+    ],
+    [
+      'an automatic policy in its shadow',
+      (f: Record<string, unknown>) => {
+        f.automatic = { shadow: true };
+      },
+      `${at}.automatic: is not given: a freeze is approved by an administrator alone`,
+    ],
+    [
+      'no unit',
+      (f: Record<string, unknown>) => {
+        f.allowedUnits = [];
+      },
+      `${at}.allowedUnits: must list 1 to 256 entries`,
+    ],
+    [
+      'a pattern',
+      (f: Record<string, unknown>) => {
+        f.allowedUnits = ['web*.service'];
+      },
+      `${at}.allowedUnits[0]: must be the exact name of a service, as web.service or worker@1.service`,
+    ],
+    [
+      'a scope',
+      (f: Record<string, unknown>) => {
+        f.allowedUnits = ['session-4.scope'];
+      },
+      `${at}.allowedUnits[0]: must be the exact name of a service, as web.service or worker@1.service`,
+    ],
+    [
+      'a unit whose freeze cuts the host off',
+      (f: Record<string, unknown>) => {
+        f.allowedUnits = ['web.service', 'sshd.service'];
+      },
+      `${at}.allowedUnits[1]: is sshd.service, which is never frozen`,
+    ],
+    [
+      "the broker's own unit",
+      (f: Record<string, unknown>) => {
+        f.allowedUnits = ['nullrivet-response-executor.service'];
+      },
+      `${at}.allowedUnits[0]: is nullrivet-response-executor.service, which is never frozen`,
+    ],
+    [
+      'a unit twice',
+      (f: Record<string, unknown>) => {
+        f.allowedUnits = ['web.service', 'web.service'];
+      },
+      `${at}.allowedUnits: repeats web.service`,
+    ],
+    [
+      'more freezes at once than units',
+      (f: Record<string, unknown>) => {
+        f.maxActive = 3;
+      },
+      `${at}.maxActive: is 3, more than the 2 units of allowedUnits`,
+    ],
+    [
+      "a block's daily limit",
+      (f: Record<string, unknown>) => {
+        f.maxBlockedSecondsPerAddressPerDay = 600;
+      },
+      `${at}: unknown field "maxBlockedSecondsPerAddressPerDay"`,
+    ],
+    [
+      'no daily limit',
+      (f: Record<string, unknown>) => {
+        delete f.maxFrozenSecondsPerUnitPerDay;
+      },
+      `${at}.maxFrozenSecondsPerUnitPerDay: must be an integer from 60 to 86400`,
+    ],
+  ])('refuses %s', (_name, change, error) => {
+    const result = withFreeze(change);
+    expect(result.ok ? 'accepted' : result.error).toBe(error);
   });
 });
 

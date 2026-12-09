@@ -10,13 +10,14 @@ import { EXECUTOR_PATHS, type ExecutorPaths, serveExecutor } from './executor/se
 // administrators.
 
 const SERVE_USAGE =
-  'usage: nullrivet-response serve [--policy <path>] [--state <dir>] [--client-socket <path>] [--admin-socket <path>]';
+  'usage: nullrivet-response serve [--policy <path>] [--state <dir>] [--client-socket <path>] [--admin-socket <path>] [--executor-socket <path>]';
 
 const SERVE_FLAGS: Record<string, keyof BrokerPaths> = {
   '--policy': 'policy',
   '--state': 'state',
   '--client-socket': 'clientSocket',
   '--admin-socket': 'adminSocket',
+  '--executor-socket': 'executorSocket',
 };
 
 const EXECUTOR_USAGE =

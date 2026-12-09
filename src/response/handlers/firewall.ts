@@ -8,10 +8,10 @@ import {
   type ResponseAdapter,
 } from '../adapters/adapter.ts';
 import { inRange, PRIVATE_RANGES } from '../address.ts';
-import type { StatusView, UnaccountedView } from '../engine.ts';
+import type { BlockActiveView, BlockPendingView, StatusView, UnaccountedView } from '../engine.ts';
 import { type HostView, hostProtects } from '../host.ts';
 import type { JournalEntry } from '../journal.ts';
-import type { Tracked } from '../limits.ts';
+import { isTrackedOf, type TrackedOf } from '../limits.ts';
 import type { BlockAutomaticPolicy, BlockPolicy } from '../policy.ts';
 import type { BlockRequest, BrokerRefusal } from '../protocol.ts';
 import type { ActionHandler, HandlerContext } from './handler.ts';
@@ -41,6 +41,8 @@ const BUSY = 'a process of the adapter that did not end in time may still change
 
 const iso = (time: number): string => new Date(time).toISOString();
 
+type Block = TrackedOf<'firewall.block_ip'>;
+
 // Whether a response may never fall on `address`: one the host always protects, or one in a
 // range the policy protects.
 const isProtected = (address: string, limits: BlockPolicy, host: HostView): boolean =>
@@ -56,9 +58,10 @@ const isPrivate = (address: string, limits: BlockPolicy): boolean =>
 
 export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
   readonly action = 'firewall.block_ip';
+  readonly unhealthy = 'firewall';
   // Why the firewall is not as the broker expects it: its table differs from root's, it holds
   // blocks the journal does not account for, it cannot be read, or a process of the adapter may
-  // still change it. The broker approves nothing while it holds.
+  // still change it. The broker approves no block while it holds.
   private firewallProblem: string | null = null;
   private unaccountedBlocks: UnaccountedView[] = [];
   // `settled` says no process of the adapter given up on was running when the firewall was read:
@@ -104,6 +107,15 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
     return automatic.protected.some((range) => inRange(request.address, range));
   }
 
+  // An address shows nothing more of itself on the host than `protection` reads.
+  async targetRefusal(): Promise<null> {
+    return null;
+  }
+
+  async pendingView(tracked: Block): Promise<BlockPendingView> {
+    return { action: this.action, address: tracked.request.address };
+  }
+
   problem(): string | null {
     return this.firewallProblem;
   }
@@ -118,12 +130,14 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
     };
   }
 
-  held(tracked: Tracked): { held: boolean | null; dropped: number | null } {
+  activeView(tracked: Block): BlockActiveView {
     const blocks = this.lastReading?.blocks;
     const held = blocks?.find(
       (block) => block.id === tracked.request.id && block.address === tracked.request.address,
     );
     return {
+      action: this.action,
+      address: tracked.request.address,
       held: blocks === undefined ? null : held !== undefined,
       dropped: held?.packets ?? null,
     };
@@ -183,7 +197,7 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
   // no table, while no process of the adapter may still add it back. Its end in the journal is the
   // decision; until a reading shows it, the block may still drop. One ended before this run is
   // read back by its first reading. An adapter with no firewall removes nothing.
-  undoneWhy(tracked: Tracked): string | null {
+  undoneWhy(tracked: Block): string | null {
     if (this.busy()) return BUSY;
     if (this.firewallless) return null;
     if (this.readFailure !== null) return `the firewall cannot be read back: ${this.readFailure}`;
@@ -258,8 +272,8 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
     const stopped = context.stopped();
     const matched = new Set<FirewallBlock>();
     const unaccounted: UnaccountedView[] = [];
-    const leftovers: { tracked: Tracked; block: FirewallBlock }[] = [];
-    const change = (entry: JournalEntry, tracked: Tracked, what: string): void => {
+    const leftovers: { tracked: Block; block: FirewallBlock }[] = [];
+    const change = (entry: JournalEntry, tracked: Block, what: string): void => {
       if (!writes || !context.note(entry, now)) return;
       const line = `${what}: ${tracked.request.id}, the block of ${tracked.request.address}`;
       changes.push(line);
@@ -330,10 +344,10 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
       const known = block.id === null ? undefined : context.get(block.id);
       const ended =
         known !== undefined &&
-        known.request.action === this.action &&
+        isTrackedOf(known, this.action) &&
         known.request.address === block.address &&
         ['failed', 'ended', 'reverted', 'cleared', 'lost'].includes(known.state);
-      if (ended && writes) leftovers.push({ tracked: known as Tracked, block });
+      if (ended && writes) leftovers.push({ tracked: known, block });
       else {
         unaccounted.push({
           ...this.viewOf(block),
@@ -395,8 +409,10 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
   }
 
   // The responses of the journal that are blocks.
-  private responses(): Tracked[] {
-    return this.context.responses().filter((tracked) => tracked.request.action === this.action);
+  private responses(): Block[] {
+    return this.context
+      .responses()
+      .filter((tracked): tracked is Block => isTrackedOf(tracked, this.action));
   }
 
   // A reading that failed: the firewall's blocks are not known, and none is listed.
@@ -421,12 +437,12 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
     this.context.log(
       this.firewallProblem === null
         ? 'the firewall is as the journal holds it again'
-        : `the broker approves nothing: ${this.firewallProblem}`,
+        : `the broker approves no block: ${this.firewallProblem}`,
     );
   }
 
   // Removes the blocks of `tracked`, and says why they could not be read back gone, or null.
-  async undo(tracked: readonly Tracked[]): Promise<string | null> {
+  async undo(tracked: readonly Block[]): Promise<string | null> {
     if (this.busy()) return 'a process of the adapter that did not end in time may still add one';
     try {
       await this.bounded(
@@ -444,7 +460,7 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
   // firewall at once, when no process of the adapter may still change it; until then the
   // response is unknown, and counts as in force until it would have ended. A block added and
   // then not read back as asked fails the response, and that reading removes it.
-  async carryOut(tracked: Tracked, endsAt: number): Promise<void> {
+  async carryOut(tracked: Block, endsAt: number): Promise<void> {
     const { context } = this;
     const { id, address } = tracked.request;
     // The time left of the response, so that the kernel ends its block no later than its end.
@@ -475,7 +491,7 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
         this.firewallProblem ??= BUSY;
         this.logFirewall(before);
       } else {
-        await context.reconcile();
+        await context.reconcile(this.action);
       }
       return;
     }
@@ -493,7 +509,7 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
     }
     // Read back, which also tells again whether the firewall holds what the journal accounts for.
     // A reading that failed is no reading of a firewall holding none.
-    await this.context.reconcile();
+    await this.context.reconcile(this.action);
     if (this.readFailure !== null) {
       return `the firewall could not be read back once the blocks were removed: ${this.readFailure}`;
     }

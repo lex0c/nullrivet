@@ -453,8 +453,10 @@ to the response broker for an administrator to approve, or, in the `automatic` m
 broker to approve on its own policy when that policy allows it, and follows what became of it, across
 its restarts with `response.broker.followFile`, sending no request it could not follow or keep
 there. They may also propose freezing the systemd unit of a process a shim attested, which the
-daemon recommends to the operator alone, with the unit's state as it reads it from systemd and
-whether a freeze of it could be undone; the daemon carries nothing out.
+daemon recommends to the operator, with the unit's state as it reads it from systemd and whether a
+freeze of it could be undone, or, in the `approval` mode, sends to the broker for an administrator
+to approve; a freeze is never approved in the `automatic` mode. The daemon itself carries nothing
+out.
 `--check` validates the configuration, and `--test-notifications` sends a
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
@@ -478,7 +480,12 @@ the broker's own, `inet nullrivet_response`, which root makes before it starts, 
 alone; the kernel removes the block at its end, whether the broker runs or not. The broker reads the
 table back before it counts a block as carried out, or as removed after a revert or a stop, and
 holds it against its journal at start, every 30 seconds and before each approval; it never adds
-back a block that was lost. `dry-run`
+back a block that was lost. A freeze of a systemd unit, which an administrator alone approves, is
+carried out by the broker's executor, `nullrivet-response executor`, a unit of its own under a user
+of its own with no capability, which systemd lets freeze and thaw the units a polkit rule lists
+alone, and which checks each freeze again under a policy of its own: it thaws the unit at its end,
+whether the broker runs or not, and the broker reads it back as it reads the firewall, and never
+asks for a freeze that was lost again. `dry-run`
 changes nothing on the host. An action of the `automatic` mode lets the broker approve with no
 administrator the requests of the `automatic` mode that a narrower policy of its own allows, behind
 a breaker that a burst, failures in a row, an outcome not known or the stop trip, and that only an
@@ -491,13 +498,14 @@ nullrivet-response`; [docs/systemd/](docs/systemd/) holds its unit. See
 ```sh
 nullrivet-response serve                  # the broker, as its unit runs it
 nullrivet-response firewall               # as root: makes the broker's table, or checks it
+nullrivet-response executor               # the executor of the freezes, as its unit runs it
 nullrivet-response pending                # the requests waiting, with their evidence
 nullrivet-response approve <id>           # checked again, written, carried out, read back
 nullrivet-response deny <id>
-nullrivet-response active                 # the responses in force, and the blocks none accounts for
-nullrivet-response revert <id>            # ends a response in force, and removes its block
-nullrivet-response reconcile              # reads the firewall back now
-nullrivet-response stop                   # the emergency stop: removes every block, until `resume`
+nullrivet-response active                 # the responses in force, and what none accounts for
+nullrivet-response revert <id>            # ends a response in force: removes its block, thaws its unit
+nullrivet-response reconcile              # reads the firewall and the executor back now
+nullrivet-response stop                   # the emergency stop: removes every block and thaws every unit, until `resume`
 nullrivet-response trip                   # suspends the automatic approvals, until `rearm`
 nullrivet-response shadow                 # the shadow's evaluations beside the decisions, by policy
 nullrivet-response status --json

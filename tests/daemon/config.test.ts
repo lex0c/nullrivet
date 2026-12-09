@@ -1139,7 +1139,7 @@ describe.if(producerUser !== undefined)('loadConfig response', () => {
     },
   );
 
-  test('reads a freeze of the recommend mode, and refuses it in a mode the broker decides', async () => {
+  test('reads a freeze of the recommend and approval modes, and refuses it in the automatic mode', async () => {
     const limits = { maxSeconds: 3600, minSourceSeverity: 'critical', maxEventAgeSeconds: 120 };
     const freeze = { mode: 'recommend', actions: { 'systemd.freeze_unit': limits } };
     const broker = response({ broker: { socket: '/run/nullrivet-response/client/broker.sock' } });
@@ -1152,19 +1152,27 @@ describe.if(producerUser !== undefined)('loadConfig response', () => {
     const mixed = setUp(valid([rule({ source: 'suricata', response: both })], response()));
     attestDirectory(mixed.dir);
     expect((await loadConfig(mixed.path)).ok).toBe(true);
-    // Never one action recommended in place of the mode written: the whole rule is refused.
-    for (const mode of ['approval', 'automatic']) {
-      for (const response of [
-        { ...freeze, mode },
-        { ...both, mode },
-      ]) {
-        const { dir, path } = setUp(valid([rule({ source: 'suricata', response })], broker));
-        attestDirectory(dir);
-        const refused = await loadConfig(path);
-        expect(refused.ok ? 'accepted' : refused.error).toContain(
-          `rules[0].response.mode: is "${mode}", but systemd.freeze_unit is given in the recommend mode only: the response broker does not carry it out`,
-        );
-      }
+    for (const response of [
+      { ...freeze, mode: 'approval' },
+      { ...both, mode: 'approval' },
+    ]) {
+      const { dir, path } = setUp(valid([rule({ source: 'suricata', response })], broker));
+      attestDirectory(dir);
+      const loaded = await loadConfig(path);
+      expect(loaded.ok ? loaded.value.rules[0]?.response?.mode : loaded.error).toBe('approval');
+    }
+    // Never one action asked in the approval mode in place of the mode written: the whole rule is
+    // refused.
+    for (const response of [
+      { ...freeze, mode: 'automatic' },
+      { ...both, mode: 'automatic' },
+    ]) {
+      const { dir, path } = setUp(valid([rule({ source: 'suricata', response })], broker));
+      attestDirectory(dir);
+      const refused = await loadConfig(path);
+      expect(refused.ok ? 'accepted' : refused.error).toContain(
+        'rules[0].response.mode: is "automatic", but systemd.freeze_unit is approved by an administrator alone: the response broker never approves it on its own policy',
+      );
     }
   });
 

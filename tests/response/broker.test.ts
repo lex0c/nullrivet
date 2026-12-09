@@ -48,6 +48,7 @@ const layout = (): BrokerPaths => {
     state: join(base, 'state'),
     clientSocket: join(base, 'client', 'broker.sock'),
     adminSocket: join(base, 'admin', 'admin.sock'),
+    executorSocket: join(base, 'executor', 'executor.sock'),
   };
 };
 
@@ -297,7 +298,7 @@ describe.if(process.platform === 'linux')('the broker', () => {
         });
         expect(await broker.exited).toBe(EXIT.held);
         expect(broker.log).toContain(
-          'stopping: the broker removed the blocks and exits, and its unit does not start it again, as a restart would end the stop',
+          'stopping: the broker undid the responses and exits, and its unit does not start it again, as a restart would end the stop',
         );
       } finally {
         chmodSync(paths.state, 0o700);
@@ -451,6 +452,128 @@ describe.if(process.platform === 'linux')('the broker', () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
+  test('tells an administrator the process and the unit of a freeze, and what it stops', async () => {
+    const paths = layout();
+    const socket = join(base, 'admin', 'answers.sock');
+    const at = '2026-12-07T13:00:00.000Z';
+    const id = crypto.randomUUID();
+    const answers: Record<string, unknown> = {
+      pending: [
+        {
+          id,
+          client: 'secops',
+          seconds: 120,
+          rule: 'falco-alerts',
+          session: '1a2b3c4d5e6f',
+          finding: 1,
+          issuer: 'falco-vm01',
+          detection: 'Crypto miner launched',
+          severity: 'critical',
+          observedAt: at,
+          requestedAt: at,
+          expiresAt: at,
+          rationale: 'A miner runs in this unit.',
+          action: 'systemd.freeze_unit',
+          unit: 'batch-worker.service',
+          // A path its process chose, with a line break in it.
+          process: { pid: 1842, exe: '/tmp/.x/kworker\nforged', uid: 1001 },
+          eligibility: {
+            status: 'eligible',
+            reasons: [],
+            properties: {
+              loadState: 'loaded',
+              activeState: 'active',
+              subState: 'running',
+              freezerState: 'running',
+              restart: 'no',
+              delegate: 'no',
+              tasks: 3,
+              invocationId: 'd130ee06d6054a7ab209d417989ae883',
+              controlGroup: '/system.slice/batch-worker.service',
+            },
+          },
+        },
+      ],
+      active: {
+        responses: [
+          {
+            id,
+            action: 'systemd.freeze_unit',
+            unit: 'batch-worker.service',
+            seconds: 120,
+            state: 'applied',
+            approvedBy: 'root',
+            authorization: null,
+            approvedAt: at,
+            endsAt: at,
+            held: false,
+            freezer: 'running',
+          },
+        ],
+        unaccounted: [],
+        readAt: null,
+        freezes: {
+          unaccounted: [
+            {
+              id: crypto.randomUUID(),
+              unit: 'web.service',
+              endsAt: at,
+              why: 'it names no response of the journal',
+            },
+          ],
+          readAt: at,
+        },
+      },
+      reconcile: {
+        changes: [],
+        firewall: null,
+        executor: 'the executor cannot be read back: connect ENOENT',
+      },
+    };
+    const keys: Record<string, string> = { reconcile: 'reconciled' };
+    const server = createServer({ allowHalfOpen: true }, (connection) => {
+      connection.on('data', (line) => {
+        const { command } = JSON.parse(line.toString());
+        connection.end(
+          `${JSON.stringify({ v: 1, ok: true, [keys[command] ?? command]: answers[command] })}\n`,
+        );
+      });
+      connection.on('error', () => {});
+    });
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+    const pending = await admin(paths, 'pending', '--socket', socket);
+    expect(pending.out.split('\n').slice(0, 8)).toEqual([
+      `${id}  systemd.freeze_unit batch-worker.service for 120 seconds`,
+      `  asked by secops at ${at}: rule falco-alerts, session 1a2b3c4d5e6f, finding 1`,
+      `  evidence: falco-vm01, detection Crypto miner launched, critical, observed at ${at}`,
+      '  process: pid 1842, uid 1001, executable /tmp/.x/kworker\\u{a}forged',
+      '  unit: 3 tasks, Restart=no, active (running), freezer running',
+      '  eligible: the unit runs the process the sensor observed, and could be thawed again',
+      '  freezes every process of the unit: the service may be unavailable until it is thawed',
+      `  may be approved until ${at}`,
+    ]);
+    expect(await admin(paths, 'active', '--socket', socket)).toEqual({
+      code: 0,
+      out: [
+        `${id}  systemd.freeze_unit batch-worker.service until ${at}`,
+        `  approved by root at ${at}`,
+        '  not held frozen when the executor was last read back',
+        '  its unit was read running',
+        'freezes of the executor no response in force accounts for:',
+        `  web.service (${(answers.active as { freezes: { unaccounted: { id: string }[] } }).freezes.unaccounted[0]?.id}), until ${at}: it names no response of the journal`,
+        'the firewall was not read back',
+        `the executor was read back at ${at}`,
+        '',
+      ].join('\n'),
+      err: '',
+    });
+    expect(await admin(paths, 'reconcile', '--socket', socket)).toMatchObject({
+      code: 1,
+      out: 'nothing changed\napproves no freeze: the executor cannot be read back: connect ENOENT\n',
+    });
+    await new Promise((resolve) => server.close(resolve));
+  });
+
   test('makes its table with no argument but the command', async () => {
     const child = Bun.spawn(
       [
@@ -513,7 +636,7 @@ describe.if(process.platform === 'linux' && namespaceTestsRun)(
         const broker = await start(paths, 'admin', { nft: spaces.nft });
         const missing = 'the table inet nullrivet_response does not exist';
         expect(broker.log.slice(0, 2)).toEqual([
-          `the broker approves nothing: ${missing}`,
+          `the broker approves no block: ${missing}`,
           expect.stringContaining('with the nftables adapter'),
         ]);
         expect(await admin(paths, 'approve', theirs.value.id)).toMatchObject({
@@ -522,7 +645,7 @@ describe.if(process.platform === 'linux' && namespaceTestsRun)(
         });
         expect(await admin(paths, 'reconcile')).toMatchObject({
           code: 1,
-          out: `nothing changed\napproves nothing: ${missing}\n`,
+          out: `nothing changed\napproves no block: ${missing}\n`,
         });
         expect(await new NftablesAdapter(spaces.nft).provision()).toBeNull();
         expect(await admin(paths, 'approve', theirs.value.id)).toMatchObject({
@@ -540,7 +663,7 @@ describe.if(process.platform === 'linux' && namespaceTestsRun)(
         );
         expect(await admin(paths, 'revert', theirs.value.id)).toMatchObject({
           code: 0,
-          out: `${theirs.value.id}: reverted, and its block was read back gone\n`,
+          out: `${theirs.value.id}: reverted, and read back undone\n`,
         });
         expect(spaces.reaches(4)).toBe(true);
         expect((await admin(paths, 'active')).out).toStartWith('no response is in force\n');

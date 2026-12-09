@@ -1,5 +1,6 @@
 import { createConnection } from 'node:net';
 import { errorMessage } from '../errors.ts';
+import { logLine } from './broker.ts';
 import type {
   ActiveView,
   AdminAnswer,
@@ -7,6 +8,7 @@ import type {
   ShadowPolicyView,
   ShadowView,
   StatusView,
+  UnaccountedFreezeView,
   UnaccountedView,
 } from './engine.ts';
 import {
@@ -20,8 +22,11 @@ import {
 // The administrators' side of the broker: one command a connection to the administration socket,
 // whose answer is printed for a person, or as the broker wrote it with --json.
 
-// An approval waits for the operations before it and for its adapter.
-const ANSWER_MS = 60_000;
+// An approval waits for the operations before it, then reads the host of its action back, reads
+// its target, carries the response out, and reads the host again on a failure: a freeze takes at
+// most 155 seconds once it begins, its reading of the executor bounded at 30 seconds, the unit's
+// at 5, the freeze at 90 and the reading after at 30; a block 90, each call of nft bounded at 30.
+const ANSWER_MS = 180_000;
 // The longest answer read: the pending requests of a day at the most the policy allows.
 const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
 
@@ -76,9 +81,9 @@ const describeRequest = (request: RequestAnswer): string => {
     case 'unknown':
       return `${request.id}: approved, its outcome not known; it counts as in force until ${request.endsAt}`;
     case 'failed':
-      return `${request.id}: approved, and the adapter failed to carry it out`;
+      return `${request.id}: approved, and it could not be carried out`;
     case 'reverted':
-      return `${request.id}: reverted, and its block was read back gone`;
+      return `${request.id}: reverted, and read back undone`;
     default:
       return `${request.id}: ${request.state}`;
   }
@@ -99,9 +104,16 @@ const describeStatus = (status: StatusView): string =>
           `takes no request: ${status.problem}; read the journal before anything else`,
           'the counts below are of the entries before the break, which may not be what happened',
         ]),
-    ...(status.firewall === null ? [] : [`approves nothing: ${status.firewall}`]),
+    ...(status.firewall === null ? [] : [`approves no block: ${status.firewall}`]),
+    // A broker of a release before the freeze answers with no executor.
+    ...(status.executor === null || status.executor === undefined
+      ? []
+      : [`approves no freeze: ${status.executor}`]),
     `adapter: ${status.adapter}${status.adapter === 'dry-run' ? ' (no response changes the host)' : ''}`,
     ...(status.readAt === null ? [] : [`firewall read back at ${status.readAt}`]),
+    ...(status.executorReadAt === null || status.executorReadAt === undefined
+      ? []
+      : [`executor read back at ${status.executorReadAt}`]),
     `pending: ${status.pending}`,
     `in force: ${status.active}`,
     `requests in the last hour: ${status.lastHour}`,
@@ -151,9 +163,10 @@ const describePending = (pending: PendingView[]): string =>
     : pending
         .map((request) =>
           [
-            `${request.id}  ${request.action} ${request.address} for ${request.seconds} seconds`,
+            `${request.id}  ${request.action} ${request.action === 'systemd.freeze_unit' ? request.unit : request.address} for ${request.seconds} seconds`,
             `  asked by ${request.client} at ${request.requestedAt}: rule ${request.rule}, session ${request.session}, finding ${request.finding}`,
             `  evidence: ${request.issuer}, detection ${request.detection}, ${request.severity}, observed at ${request.observedAt}`,
+            ...(request.action === 'systemd.freeze_unit' ? describeFreeze(request) : []),
             `  may be approved until ${request.expiresAt}`,
             ...(request.declined === undefined
               ? []
@@ -163,6 +176,22 @@ const describePending = (pending: PendingView[]): string =>
           ].join('\n'),
         )
         .join('\n\n');
+
+// The process a freeze rests on and its unit as systemd shows it now. The executable's path is the
+// process's, which whoever started it chose: it is written as the broker's log writes what a
+// client sent.
+const describeFreeze = (request: PendingView & { action: 'systemd.freeze_unit' }): string[] => {
+  const { process, eligibility } = request;
+  const unit = eligibility.properties;
+  return [
+    `  process: pid ${process.pid}, uid ${process.uid}, executable ${logLine(process.exe)}`,
+    `  unit: ${unit === undefined ? 'not read' : `${unit.tasks ?? 'uncounted'} tasks, Restart=${unit.restart ?? 'none, a scope'}, ${unit.activeState} (${unit.subState}), freezer ${unit.freezerState}`}`,
+    eligibility.status === 'eligible'
+      ? '  eligible: the unit runs the process the sensor observed, and could be thawed again'
+      : `  ${eligibility.status === 'ineligible' ? 'not eligible' : 'eligibility unknown'}, an approval is refused: ${eligibility.reasons.join('; ')}`,
+    '  freezes every process of the unit: the service may be unavailable until it is thawed',
+  ];
+};
 
 const describeUnaccounted = (block: UnaccountedView): string =>
   `  ${block.address}${block.id === null ? '' : ` (${block.id})`}, ${block.endsIn === null ? 'with no timeout' : `${block.endsIn} seconds left`}: ${block.why}`;
@@ -174,24 +203,44 @@ const describeApproval = (response: ActiveView): string =>
     ? `by ${response.approvedBy}`
     : `on the automatic policy (${response.authorization.issuer} ${response.authorization.rule})`;
 
+const describeUnaccountedFreeze = (freeze: UnaccountedFreezeView): string =>
+  `  ${freeze.unit} (${freeze.id}), until ${freeze.endsAt}: ${freeze.why}`;
+
+// What the last reading held of a response in force.
+const describeHeld = (response: ActiveView): string[] => {
+  if (response.action === 'systemd.freeze_unit') {
+    return [
+      ...(response.held === false
+        ? ['  not held frozen when the executor was last read back']
+        : []),
+      ...(response.freezer === null || response.freezer === 'frozen'
+        ? []
+        : [`  its unit was read ${response.freezer}`]),
+    ];
+  }
+  return [
+    ...(response.held === false ? ['  not in the firewall when it was last read back'] : []),
+    ...(response.dropped === null
+      ? []
+      : [`  dropped ${response.dropped} packets when the firewall was last read back`]),
+  ];
+};
+
+// A broker of a release before the freeze answers with no `freezes`, and its responses are blocks.
 const describeActive = (active: {
   responses: ActiveView[];
   unaccounted: UnaccountedView[];
   readAt: string | null;
+  freezes?: { unaccounted: UnaccountedFreezeView[]; readAt: string | null };
 }): string =>
   [
     ...(active.responses.length === 0
       ? ['no response is in force']
       : active.responses.map((response) =>
           [
-            `${response.id}  ${response.action} ${response.address} until ${response.endsAt}`,
+            `${response.id}  ${response.action} ${response.action === 'systemd.freeze_unit' ? response.unit : response.address} until ${response.endsAt}`,
             `  approved ${describeApproval(response)} at ${response.approvedAt}${response.state === 'unknown' ? ', its outcome not known' : ''}`,
-            ...(response.held === false
-              ? ['  not in the firewall when it was last read back']
-              : []),
-            ...(response.dropped === null
-              ? []
-              : [`  dropped ${response.dropped} packets when the firewall was last read back`]),
+            ...describeHeld(response),
           ].join('\n'),
         )),
     ...(active.unaccounted.length === 0
@@ -200,19 +249,35 @@ const describeActive = (active: {
           'blocks of the firewall no response in force accounts for:',
           ...active.unaccounted.map(describeUnaccounted),
         ]),
+    ...(active.freezes === undefined || active.freezes.unaccounted.length === 0
+      ? []
+      : [
+          'freezes of the executor no response in force accounts for:',
+          ...active.freezes.unaccounted.map(describeUnaccountedFreeze),
+        ]),
     active.readAt === null
       ? 'the firewall was not read back'
       : `the firewall was read back at ${active.readAt}`,
+    ...(active.freezes === undefined || active.freezes.readAt === null
+      ? []
+      : [`the executor was read back at ${active.freezes.readAt}`]),
   ].join('\n');
 
-const describeReconciled = (reconciled: { changes: string[]; firewall: string | null }): string =>
+const describeReconciled = (reconciled: {
+  changes: string[];
+  firewall: string | null;
+  executor?: string | null;
+}): string =>
   [
     ...(reconciled.changes.length === 0 ? ['nothing changed'] : reconciled.changes),
-    ...(reconciled.firewall === null ? [] : [`approves nothing: ${reconciled.firewall}`]),
+    ...(reconciled.firewall === null ? [] : [`approves no block: ${reconciled.firewall}`]),
+    ...(reconciled.executor === null || reconciled.executor === undefined
+      ? []
+      : [`approves no freeze: ${reconciled.executor}`]),
   ].join('\n');
 
 const USAGE = [
-  'usage: nullrivet-response serve [--policy <path>] [--state <dir>] [--client-socket <path>] [--admin-socket <path>]',
+  'usage: nullrivet-response serve [--policy <path>] [--state <dir>] [--client-socket <path>] [--admin-socket <path>] [--executor-socket <path>]',
   '       nullrivet-response firewall',
   '       nullrivet-response executor [--policy <path>] [--state <dir>] [--socket <path>]',
   '       nullrivet-response <status|pending|active|approve <id>|deny <id>|revert <id>|reconcile|stop|resume|trip|rearm|shadow> [--socket <path>] [--json]',
@@ -271,7 +336,8 @@ export const runAdmin = async (
   const done =
     answer.ok &&
     (command !== 'approve' || answer.request?.state === 'applied') &&
-    (command !== 'reconcile' || answer.reconciled?.firewall === null);
+    (command !== 'reconcile' ||
+      (answer.reconciled?.firewall === null && (answer.reconciled.executor ?? null) === null));
   if (json) {
     io.out(`${line}\n`);
     return done ? 0 : 1;

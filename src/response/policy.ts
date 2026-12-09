@@ -17,8 +17,9 @@ import {
 import type { AdapterName } from './adapters/adapter.ts';
 import { inRange, PRIVATE_RANGES, parseRange } from './address.ts';
 import { severityRank } from './authorization.ts';
-import { ATTESTED_NAME, type Result, SOURCE, TOKEN } from './evidence.ts';
+import { ATTESTED_NAME, MAX_UNIT_NAME, type Result, RULE_NAME, SOURCE, TOKEN } from './evidence.ts';
 import { readPublicKey, type TrustedKey } from './signatures.ts';
+import { neverFrozen, SERVICE_NAME } from './unit-state.ts';
 
 // The response broker's policy: who may ask it for a response and who may decide one, the
 // producers and keys whose attestations it trusts, and what each action may do. Root writes it;
@@ -77,7 +78,7 @@ export interface ActionPolicy {
   mode: 'approval' | 'automatic';
   // Of the automatic mode, or of the approval mode in its shadow.
   automatic?: AutomaticPolicy;
-  // The host the broker runs on, whose own firewall a response changes.
+  // The host the broker runs on, whose own firewall or units a response changes.
   scope: 'host';
   maxSeconds: number;
   // The least severity the attesting event must have, as its producer signed it.
@@ -85,7 +86,7 @@ export interface ActionPolicy {
   // The longest age of the observation a response rests on, when it is asked and when it is
   // approved: a request waits for its approval no longer than its evidence stays fresh.
   maxEventAgeSeconds: number;
-  // Requests taken in the last hour, all addresses together.
+  // Requests taken in the last hour, all targets together.
   perHour: number;
   // Responses in force at once.
   maxActive: number;
@@ -105,9 +106,20 @@ export interface BlockPolicy extends ActionPolicy {
   allowedPrivate: readonly Network[];
 }
 
+// Of systemd.freeze_unit, besides: its daily limit is named maxFrozenSecondsPerUnitPerDay, and it
+// has no automatic policy. The executor holds a policy of its own, which root writes apart: a
+// freeze is carried out only when both allow it.
+export interface FreezePolicy extends ActionPolicy {
+  mode: 'approval';
+  automatic?: never;
+  // The services a freeze may fall on, by their exact names.
+  allowedUnits: readonly string[];
+}
+
 // The policy of each action the broker carries out.
 export interface ActionPolicies {
   'firewall.block_ip': BlockPolicy;
+  'systemd.freeze_unit': FreezePolicy;
 }
 
 export type PolicyOf<A extends BrokerAction> = ActionPolicies[A];
@@ -141,6 +153,7 @@ const MAX_DETECTIONS = 1024;
 const MAX_PROTECTED = 256;
 // The set a block falls in holds 4,096 addresses of each family.
 const MAX_ACTIVE = 4096;
+const MAX_UNITS = 256;
 
 // How users are resolved and which uids no list may name: root may administer but never be a
 // client, and the broker's own user is neither.
@@ -238,13 +251,15 @@ const issuersOf = (
       ),
     );
     distinct(sources, `${at}.sources`);
+    // As the claims name a rule: a signature's id and revision, or a detection rule's name, which
+    // may hold spaces.
     const detections = list(issuer.detections, `${at}.detections`, MAX_DETECTIONS).map(
       (detection, index) =>
         matching(
           detection,
           `${at}.detections[${index}]`,
-          TOKEN,
-          '1 to 128 letters, digits, dots, underscores, colons or hyphens, as the claims name a rule',
+          RULE_NAME,
+          '1 to 128 printable ASCII characters, with no space at either end, as the claims name a rule',
         ),
     );
     distinct(detections, `${at}.detections`);
@@ -512,6 +527,34 @@ const blockOf = (
   };
 };
 
+// The policy of systemd.freeze_unit: approved by an administrator alone, of the units it lists.
+const freezeOf = (value: unknown, at: string): FreezePolicy => {
+  const { policy, fields } = actionOf(value, at, ['allowedUnits'], 'maxFrozenSecondsPerUnitPerDay');
+  if (policy.mode !== 'approval') {
+    fail(`${at}.mode`, 'must be "approval": a freeze is approved by an administrator alone');
+  }
+  if (fields.automatic !== undefined) {
+    fail(`${at}.automatic`, 'is not given: a freeze is approved by an administrator alone');
+  }
+  const units = list(fields.allowedUnits, `${at}.allowedUnits`, MAX_UNITS).map((unit, index) => {
+    const where = `${at}.allowedUnits[${index}]`;
+    if (typeof unit !== 'string' || unit.length > MAX_UNIT_NAME || !SERVICE_NAME.test(unit)) {
+      fail(where, 'must be the exact name of a service, as web.service or worker@1.service');
+    }
+    if (neverFrozen(unit as string)) fail(where, `is ${unit}, which is never frozen`);
+    return unit as string;
+  });
+  distinct(units, `${at}.allowedUnits`);
+  // A unit holds one freeze at a time.
+  if (policy.maxActive > units.length) {
+    fail(
+      `${at}.maxActive`,
+      `is ${policy.maxActive}, more than the ${units.length} units of allowedUnits`,
+    );
+  }
+  return { ...policy, mode: 'approval', allowedUnits: units };
+};
+
 // The reader of each action's policy.
 const ACTION_READERS: {
   [A in BrokerAction]: (
@@ -519,7 +562,7 @@ const ACTION_READERS: {
     at: string,
     issuers: ReadonlyMap<string, IssuerPolicy>,
   ) => PolicyOf<A>;
-} = { 'firewall.block_ip': blockOf };
+} = { 'firewall.block_ip': blockOf, 'systemd.freeze_unit': freezeOf };
 
 // Reads the policy's text, or says which field fails.
 export const parsePolicy = (
@@ -576,7 +619,9 @@ export const parsePolicy = (
       }
       if (!isBrokerAction(name)) fail('actions', `unknown action "${name}"`);
       const action = name as BrokerAction;
-      actions[action] = ACTION_READERS[action](given[name], `actions.${name}`, issuers);
+      Object.assign(actions, {
+        [action]: ACTION_READERS[action](given[name], `actions.${name}`, issuers),
+      });
     }
     if (Object.keys(actions).length === 0) fail('actions', 'must allow at least one action');
     const hash = `sha256:${createHash('sha256').update(text, 'utf8').digest('hex')}`;

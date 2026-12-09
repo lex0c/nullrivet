@@ -6,6 +6,7 @@ import { EXIT, logLine, parseLine, stateDirectoryProblem } from '../broker.ts';
 import type { Result } from '../evidence.ts';
 import type { PolicyUsers } from '../policy.ts';
 import { type RequestLimits, RequestSocket } from '../request-socket.ts';
+import { EXECUTOR_SOCKET } from './client.ts';
 import { Executor } from './executor.ts';
 import { EXECUTOR_POLICY_PATH, loadExecutorPolicy } from './policy.ts';
 import { type LiveProcessReader, liveProcessReader, populatedReader } from './process.ts';
@@ -27,7 +28,7 @@ export interface ExecutorPaths {
 export const EXECUTOR_PATHS: ExecutorPaths = {
   policy: EXECUTOR_POLICY_PATH,
   state: '/var/lib/nullrivet-response-executor',
-  socket: '/run/nullrivet-response/executor/executor.sock',
+  socket: EXECUTOR_SOCKET,
 };
 
 export interface ExecutorServeOptions {

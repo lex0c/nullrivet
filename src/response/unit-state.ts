@@ -3,9 +3,9 @@ import { readFile, stat } from 'node:fs/promises';
 import { trustedExecutable } from '../trusted-file.ts';
 import type { ProcessClaims, Result } from './evidence.ts';
 
-// What the daemon reads of a unit a freeze is recommended for, and whether a freeze of it would be
-// one a later executor could undo: the unit's own state, read from systemd when the recommendation
-// is made, not what the task or the event says of it. The daemon reads the unit of an attestation
+// What is read of the unit a freeze falls on, and whether a freeze of it could be undone: the unit's
+// own state, read from systemd, not what the task or the event says of it. The daemon reads it of a
+// freeze it recommends, and the broker of a freeze it is asked for, each the unit of an attestation
 // alone, never one the model named, and only through systemctl show, which asks systemd for the
 // unit's properties and changes nothing.
 
@@ -68,6 +68,29 @@ export interface UnitEligibility {
   reasons: string[];
   properties?: UnitProperties;
 }
+
+// A service by its exact name, an instance of a template included: no pattern, no template itself,
+// and no name an option could be taken for.
+export const SERVICE_NAME = /^[A-Za-z0-9:_.\\][A-Za-z0-9:_.\\-]*(?:@[A-Za-z0-9:_.\\-]+)?\.service$/;
+
+// Units whose freeze would cut the host off from its administrators, by SSH or a console, from the
+// executor and the broker, or from the bus and the authorizations every thaw goes through. The
+// prefixes take systemd's own units and the instances of a template: sshd@ is the unit of a
+// connection when sshd is started by its socket, ssh is sshd's name on Debian and Ubuntu.
+const NEVER_FROZEN = [
+  'nullrivet-response.service',
+  'nullrivet-response-executor.service',
+  'dbus.service',
+  'dbus-broker.service',
+  'polkit.service',
+  'sshd.service',
+  'ssh.service',
+  'console-getty.service',
+];
+const NEVER_FROZEN_PREFIXES = ['systemd-', 'sshd@', 'ssh@', 'getty@', 'serial-getty@'];
+
+export const neverFrozen = (unit: string): boolean =>
+  NEVER_FROZEN.includes(unit) || NEVER_FROZEN_PREFIXES.some((prefix) => unit.startsWith(prefix));
 
 export type UnitReader = (unit: string) => Promise<Result<UnitProperties>>;
 

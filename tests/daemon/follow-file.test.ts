@@ -116,6 +116,76 @@ describe('readFollowFile', () => {
     expect(readdirSync(join(path, '..'))).toEqual(['follow.json']);
   });
 
+  test('keeps a freeze with the process its evidence names, and refuses one of a block', async () => {
+    const path = fileIn();
+    const { id, session, seconds, finding, rationale } = followed(ID).request;
+    const process = {
+      bootId: 'd915e035-1f2a-4c3b-9d4e-5f6a7b8c9d0e',
+      pid: 1842,
+      starttime: '12938742',
+      startedAt: '1796734777123456789',
+      uid: 1001,
+      exe: '/tmp/.x/kworker',
+      exeIno: '8391827',
+      exeCtime: '1796734770000000001',
+      invocationId: 'd130ee06d6054a7ab209d417989ae883',
+      cgroupId: '98217',
+    };
+    const freeze = {
+      ...followed(ID),
+      request: {
+        id,
+        session,
+        rule: 'falco-alerts',
+        action: 'systemd.freeze_unit',
+        unit: 'batch-worker.service',
+        seconds,
+        finding,
+        rationale,
+        evidence: {
+          issuer: 'falco-vm01',
+          sensor: 'falco:run-1',
+          // A detection rule's name, which may hold spaces.
+          rule: 'Crypto miner launched',
+          source: 'falco',
+          severity: 'critical',
+          observedAt: '2026-12-07T13:00:00.000Z',
+          keyId: 'falco-2026-12',
+          process,
+        },
+      },
+    } as FollowedRequest;
+    await writeFollowFile(path, [freeze]);
+    expect(await readFollowFile(path)).toEqual({ requests: [freeze] });
+    const written = JSON.parse(readFileSync(path, 'utf8')).requests[0];
+    const refused: [Record<string, unknown>, string][] = [
+      // The flow of a block in place of the process.
+      [
+        { evidence: { ...written.evidence, process: undefined, flow: '1' } },
+        'has evidence not as a record names it',
+      ],
+      [{ evidence: { ...written.evidence, process: { ...process, pid: 0 } } }, 'has evidence not'],
+      [
+        { evidence: { ...written.evidence, process: { ...process, exe: 'kworker' } } },
+        'has evidence not',
+      ],
+      [
+        { evidence: { ...written.evidence, process: { ...process, extra: 1 } } },
+        'has evidence not',
+      ],
+      [{ address: '203.0.113.77' }, 'is not a request as the daemon sends one'],
+    ];
+    for (const [over, error] of refused) {
+      writeFileSync(path, JSON.stringify({ v: 1, requests: [{ ...written, ...over }] }), {
+        mode: 0o600,
+      });
+      const read = await readFollowFile(path);
+      expect('error' in read ? read.error : null).toStartWith(
+        `has a request, requests[0], that ${error}`,
+      );
+    }
+  });
+
   test('tells a file that is not a follow file by why', async () => {
     const path = fileIn();
     const cases: [string, string][] = [

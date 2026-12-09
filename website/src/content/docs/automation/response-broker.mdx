@@ -1,7 +1,7 @@
 ---
 title: Response broker
-searchTitle: Response broker for policy-approved blocks
-description: "Approve the blocks the daemon's tasks propose, or let a narrow policy do it: a broker checks your policy and your sensor's signature, then blocks in nftables."
+searchTitle: Response broker for approved blocks and freezes
+description: "Approve the blocks and freezes the daemon's tasks propose: a broker checks your policy and your sensor's signature, then blocks in nftables or freezes a unit."
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
@@ -13,21 +13,20 @@ import ResponseLifecycleDiagram from '../../../components/diagrams/ResponseLifec
 [daemon](/automation/daemon/#response-proposals) sends it the proposals it accepts, each with the
 attestation your sensor's shim signed; the broker checks the request against a policy you write and
 the shim's public key, keeps it in a journal, and waits for an administrator to approve or deny it.
-An approved block goes into the host's nftables, and the kernel removes it at its end. For a narrow
-case you reviewed, a second, stricter policy of the broker's may approve a block on its own: see
-[Let it block on its own](#let-it-block-on-its-own).
-
-The broker carries out blocks only. A freeze of a systemd unit is a
-[recommendation of the daemon](/automation/daemon/#freeze-recommendations) to you: the broker
-refuses a policy that names `systemd.freeze_unit`, and a request of it.
+An approved block goes into the host's nftables, and the kernel removes it at its end. An approved
+freeze stops every process of a systemd service until its end: see [Freeze a unit](#freeze-a-unit).
+For a narrow case you reviewed, a second, stricter policy of the broker's may approve a block on
+its own: see [Let it block on its own](#let-it-block-on-its-own). A freeze is always yours to
+approve.
 
 The broker is a program of its own, run by systemd as a user of its own, without the agent's code,
-with the one privilege it needs to change the firewall, `CAP_NET_ADMIN`. It trusts the daemon for
+with the one privilege it needs to change the firewall, `CAP_NET_ADMIN`. It never freezes a unit
+itself: it asks its executor, a second program with no privilege at all. It trusts the daemon for
 nothing: whatever reaches it from the daemon's user, even a daemon an attacker took over, a request
 whose evidence your sensor's key did not sign is refused.
 
-The broker decides whether a block is allowed: its evidence signed, its detection and its address
-within your policy. It does not decide whether the block is the right response to the incident.
+The broker decides whether a response is allowed: its evidence signed, its detection and its target
+within your policy. It does not decide whether it is the right response to the incident.
 That rests on the sensor's rule that matched, on the model that proposed it, and on you when you
 approve; in the automatic mode, on the policy alone. Measure the model's proposals in the approval
 and shadow modes before the broker blocks on its own: see
@@ -209,27 +208,126 @@ read material an attacker may have written.
 - **"Carried out"** means the broker read the block back from the firewall. The kernel removes it
   at its end, even if the broker is stopped then.
 - **`deny <id>`** ends a request, and the address rests as after a block.
-- **`revert <id>`** ends a block before its end, and removes it; the address rests as after a
-  block.
+- **`revert <id>`** ends a response before its end: it removes the block, or thaws the unit; the
+  target rests as after a response.
 - **`active`** lists the blocks in force, with the packets each one dropped, and any block in the
   broker's table that none of them accounts for. A block that dropped nothing is still in place:
   the address may not have sent again. Neither tells you that the incident is contained.
-- **`stop`** is the emergency stop: every block is removed, and no request is taken and none
-  approved until `resume`, across restarts. It holds at once: an approval under way ends, and what
-  waits behind it is refused. It exits with 0 only once the broker's table was read back empty and
-  as its unit made it, or gone. If you changed the table, delete it to end the blocks. A
-  `resume` sent before it, still waiting, is refused: the later stop holds. Resuming adds no block
-  back. When the broker can keep the stop neither on disk nor in its journal, it exits once the
-  blocks are gone, and its unit does not start it again: a restart would end the stop. **`status`** tells whether it holds, what keeps the broker from approving, and the requests
-  waiting and in force.
+- **`stop`** is the emergency stop: every block is removed, every unit thawed, and no request is
+  taken and none approved until `resume`, across restarts. It holds at once: an approval under way
+  ends, and what waits behind it is refused. It exits with 0 only once the broker's table was read
+  back empty and as its unit made it, or gone, and, when you use freezes, the executor read back
+  holding none. It tells you which of the two it could not confirm. If you changed the table, delete it to end the
+  blocks. A `resume` sent before it, still waiting, is refused: the later stop holds. Resuming adds
+  no block back and freezes no unit again. When the broker can keep the stop neither on disk nor
+  in its journal, it exits once the blocks are gone and the units thawed, and its unit does not
+  start it again: a restart would end the stop. **`status`** tells whether it holds, what keeps
+  the broker from approving, and the requests waiting and in force.
 - **Keep the clock right.** When the system clock moves more than a minute from the broker's, as
   after a step or a suspended host, the broker takes no request until you restart it once the clock
   is right.
 
 Each command exits with 0 when the broker did it, 1 when it refused it or could not be reached,
-and 2 when the command is not one. An approval whose block was not carried out, because nftables
-failed or did not answer in time, exits with 1 as well. `--json` prints the broker's answer as it
-is.
+and 2 when the command is not one. An approval whose response was not carried out, because
+nftables failed or did not answer in time, or the executor refused, failed or did not answer,
+exits with 1 as well. `--json` prints the broker's answer as it is.
+
+## Freeze a unit
+
+A freeze stops every process of a systemd service where it is, the one your sensor caught among
+them, with their memory and open files, until it ends or you thaw it. The service stops answering
+meanwhile. Use it when stopping the service would destroy what you need to investigate. The broker
+freezes a unit only once you approved it: no policy approves a freeze on its own.
+
+The broker never freezes anything itself. Its executor, `nullrivet-response executor`, runs as a
+user of its own with no privilege: systemd lets it freeze and thaw only the services a polkit rule
+of yours lists, and call nothing else. The executor checks each freeze again against a policy of
+its own, and thaws the unit at its end, whether the broker runs or not. A freeze happens only when
+your broker policy, the executor's policy and the polkit rule all allow that unit.
+
+<Steps>
+
+1. Install polkit, which systemd asks about each call of the executor's, then the executor's
+   policy, its bus and polkit rules, and its unit. The broker's install already made its user and
+   its socket's directory:
+
+   ```sh
+   install -d -m 0750 -o root -g nullrivet-response-executor /etc/nullrivet-response-executor
+   install -m 0640 -o root -g nullrivet-response-executor policy.json /etc/nullrivet-response-executor/
+   install -m 0644 docs/systemd/nullrivet-response-executor-dbus.conf /etc/dbus-1/system.d/nullrivet-response-executor.conf
+   install -m 0640 -o root -g polkitd docs/systemd/nullrivet-response-executor.rules /etc/polkit-1/rules.d/50-nullrivet-response-executor.rules
+   busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
+   install -m 0644 docs/systemd/nullrivet-response-executor.service /etc/systemd/system/
+   systemctl daemon-reload && systemctl enable --now nullrivet-response-executor
+   ```
+
+2. List the services a freeze may fall on, in the executor's policy and in the `units` of the
+   polkit rule alike:
+
+   ```json title="/etc/nullrivet-response-executor/policy.json"
+   { "v": 1, "broker": "nullrivet-response", "units": ["batch-worker.service"], "maxActive": 1, "maxSeconds": 3600 }
+   ```
+
+3. Add the action to the broker's policy, with the issuer of a sensor that attests processes, as
+   [Falco's shim](/use-cases/process-response/) does, then restart the broker:
+
+   ```json title="/etc/nullrivet-response/policy.json (excerpt)"
+   "systemd.freeze_unit": {
+     "mode": "approval",
+     "scope": "host",
+     "maxSeconds": 600,
+     "minSeverity": "high",
+     "maxEventAgeSeconds": 300,
+     "perHour": 5,
+     "maxActive": 1,
+     "allowRenewal": false,
+     "cooldownSeconds": 600,
+     "maxFrozenSecondsPerUnitPerDay": 1800,
+     "allowedUnits": ["batch-worker.service"]
+   }
+   ```
+
+4. In the daemon, give the rule `systemd.freeze_unit` in the `approval` mode.
+
+</Steps>
+
+- **List services you can do without.** A freeze falls on the whole unit, by its exact name: no
+  pattern, no scope. List services with `Restart=no` that may stop answering for a freeze's
+  length. A unit that restarts its processes is refused: a frozen unit whose processes die stays
+  frozen until the host reboots. The broker, the executor, the bus, polkit, SSH, consoles and
+  systemd's own units are refused whatever you list.
+- **Change both lists together.** A unit the broker allows and the executor does not is refused by
+  the executor. Remove a unit only once it is not frozen: the executor thaws through the same polkit
+  rule. Restart the executor after a change of its policy.
+- **Leave the units to it.** A unit has one freezer state, whoever set it: a `systemctl thaw` of
+  yours ends the broker's freeze, which it then records as lost, and the executor may thaw a unit
+  you froze by hand.
+
+```sh
+$ nullrivet-response pending
+5f3a9e21-7c4b-4d8e-a1f0-6b2c9d8e7f10  systemd.freeze_unit batch-worker.service for 600 seconds
+  asked by secops at 2026-12-08T14:45:41.000Z: rule processes, session 1a2b3c4d5e6f, finding 1
+  evidence: falco-vm01, detection Outbound connection to a mining pool, critical, observed at 2026-12-08T14:45:30.066Z
+  process: pid 5835, uid 988, executable /var/tmp/kworkerd
+  unit: 3 tasks, Restart=no, active (running), freezer running
+  eligible: the unit runs the process the sensor observed, and could be thawed again
+  freezes every process of the unit: the service may be unavailable until it is thawed
+  may be approved until 2026-12-08T14:50:30.066Z
+  the model's reason, not checked: A miner runs in this unit.
+```
+
+- **The unit is read again at each step.** The broker reads the unit and the process when it takes
+  the request, and again when you approve: a unit that restarted, a process that ended, or a unit
+  that gained a restart setting refuses the approval as `ineligible`, with the reasons. The
+  executor checks the same again before it freezes.
+- **"Carried out"** means the executor answered the unit frozen. `active` says whether the executor
+  still held it at its last reading, and the unit's freezer state.
+- **A freeze the broker cannot account for**, one the executor holds with no response in force
+  behind it, is thawed, and the broker approves no freeze until it reads it thawed.
+  `nullrivet-response reconcile` reads the executor again and tells what stands in the way.
+- **An executor that does not answer** keeps the broker from approving any freeze, and from
+  telling what it holds; blocks go on. A freeze still ends: the executor thaws each unit at its
+  end, or when it starts again, if it was down then.
 
 ## Let it block on its own
 

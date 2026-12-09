@@ -126,8 +126,6 @@ src/
     canary.ts              the canaries passed on to their checks: their time, limit and posts
     attestation.ts         what a producer attested of an event: its claims and their form
     response.ts            the response stage: a proposal checked against the attestations
-    unit-state.ts          the unit of a freeze recommended, read from systemd, and whether
-                           a freeze of it could be undone
   response/
     actions.ts             the actions a task may propose, those the broker carries out, and
                            their bounds
@@ -136,7 +134,13 @@ src/
                            journal, the approvals, the automatic policy, its breaker, the stop
     handlers/              what differs by action, in a static registry: what a response never
                            falls on, how it is carried out and undone, and how the host is read
-                           back against the journal; firewall.ts for firewall.block_ip
+                           back against the journal; firewall.ts for firewall.block_ip,
+                           systemd.ts for systemd.freeze_unit
+    unit-state.ts          the unit of a freeze, read from systemd, and whether a freeze of it
+                           could be undone, for the daemon and the broker
+    executor/              the program that freezes and thaws units for the broker, as a user
+                           with no capability: its policy, its record of the freezes it holds,
+                           its calls of systemd, its socket, and the broker's client of it
   mcp/
     config.ts              the MCP file: validation, credentials read from the environment
     client.ts              JSON-RPC messages, the transport contract, handshake, listing, calls
