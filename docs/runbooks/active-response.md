@@ -166,6 +166,10 @@ attestation may rest on:
 alert http any any -> $HOME_NET any (msg:"Path traversal to /etc/passwd in a request"; flow:established,to_server; http.uri; content:"/etc/passwd"; classtype:web-application-attack; sid:1000001; rev:1;)
 ```
 
+- **`$HOME_NET`** must hold each address of the host that the shim's `addresses` lists: a
+  signature `-> $HOME_NET` raises no alert for a request to any other. Suricata's default holds the
+  private ranges alone; on a host with a public address, add it under `vars.address-groups` in
+  `suricata.yaml`, as `HOME_NET: "[198.51.100.20/32,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12]"`.
 - **`flow:established,to_server`** in each signature: the alert is raised on a request of a
   connection Suricata saw open.
 - **A match that is an attack.** A request for `/etc/passwd` through the URL is one; a scan of
@@ -781,7 +785,9 @@ public key, checks the request against a policy root writes, and keeps a journal
 blocks the address in the VM's nftables until the response's end.
 
 Install `nftables`, then the broker as [its install](../RESPONSE.md#install) says, with `secops`
-in the group `nullrivet-response-clients` and the administrators in `nullrivet-response-admins`.
+in the group `nullrivet-response-clients`, its service manager started again with
+`systemctl restart user@1001` so that the daemon is in the group, and the administrators in
+`nullrivet-response-admins`.
 Its unit makes the broker's table, `inet nullrivet_response`, before it starts. Its policy,
 `/etc/nullrivet-response/policy.json`, names the shim as this runbook set it up:
 

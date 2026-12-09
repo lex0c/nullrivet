@@ -47,11 +47,18 @@ install -D -m 0644 docs/systemd/nullrivet-response-tmpfiles.conf /etc/tmpfiles.d
 systemd-sysusers && systemd-tmpfiles --create
 usermod -aG nullrivet-response-clients <the daemon's user>
 usermod -aG nullrivet-response-admins <each administrator>
+systemctl restart user@<the daemon's user's uid>
 install -d -m 0750 -o root -g nullrivet-response /etc/nullrivet-response
 install -m 0640 -o root -g nullrivet-response policy.json /etc/nullrivet-response/
 install -m 0644 docs/systemd/nullrivet-response.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now nullrivet-response
 ```
+
+A process keeps the groups it started with, and the daemon runs as a unit of its user's service
+manager, which a lingering user keeps running: `systemctl restart user@<uid>` starts both again in
+the group of the clients. A daemon started before the `usermod` cannot reach the broker: its
+records are `failed`, with `broker.error` `connect EACCES`. An administrator is in the group of the
+administrators from their next login.
 
 | Path | What |
 |---|---|

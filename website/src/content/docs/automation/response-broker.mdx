@@ -65,7 +65,12 @@ sockets. As root:
    ```sh
    usermod -aG nullrivet-response-clients secops
    usermod -aG nullrivet-response-admins alice
+   systemctl restart "user@$(id -u secops)"
    ```
+
+   The daemon keeps the groups it started with: restarting the user's service manager starts it
+   again in the group. Until then, its requests fail with `connect EACCES`. Administrators are in
+   their group from their next login.
 
 3. Write the policy below to `/etc/nullrivet-response/policy.json`, root's, of the broker's group,
    mode 0640, then start the broker:

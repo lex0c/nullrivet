@@ -709,6 +709,9 @@ documentation and commits of a contribution: [CONTRIBUTING.md](CONTRIBUTING.md).
 - [docs/RESPONSE.md](docs/RESPONSE.md): the response broker: its policy, its protocol, the checks
   of a request and of an approval, its automatic mode, breaker and shadow, its firewall and how it
   is read back, its administration and its journal.
+- [docs/validation/process-response.md](docs/validation/process-response.md): the freeze of a unit
+  tested end to end on a virtual machine: the boundaries, crashes, calls polkit holds, expiry under
+  load and the emergency stop, with what was measured and found.
 - [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the
   stdio and Streamable HTTP transports, results and their errors, credentials, the `inspect` and
   `workspace` sandboxes, unattended tasks and the daemon, and the servers verified.

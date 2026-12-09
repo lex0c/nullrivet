@@ -1188,8 +1188,9 @@ unit until the response's end, and thaw it then, whether the broker runs or not.
 approved by an administrator alone: the broker has no automatic mode for it.
 
 Install the broker as [its install](../RESPONSE.md#install) says, with `secops` in the group
-`nullrivet-response-clients` and the administrators in `nullrivet-response-admins`, then polkit
-and the executor as [The executor](../RESPONSE.md#the-executor) says. The executor's policy,
+`nullrivet-response-clients`, its service manager started again with `systemctl restart user@1001`
+so that the daemon is in the group, and the administrators in `nullrivet-response-admins`, then
+polkit and the executor as [The executor](../RESPONSE.md#the-executor) says. The executor's policy,
 `/etc/nullrivet-response-executor/policy.json`, and the polkit rule's `units` list the units a
 freeze may fall on, here the unit of the test:
 

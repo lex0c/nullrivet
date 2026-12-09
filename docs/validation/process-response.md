@@ -1,0 +1,769 @@
+# Validation of process response
+
+The freeze of a systemd unit, tested end to end on a virtual machine: a real Falco alert, attested
+by the shim, read by the daemon's model, sent to the response broker, approved by an
+administrator, carried out by the executor through systemd and polkit, thawed at its end, and told
+through real notifications. The tests also cover the security boundaries, crashes, calls that
+polkit holds, expiry under load, the emergency stop over both actions, and the network response it
+must leave as it was.
+
+Each test is recorded with what was expected, what was observed, its measures, its result and its
+evidence. A result is `pass`, `fail`, `limitation` (the behaviour is as designed and documented, and
+has a cost the operator must know), or `not-run`, with the reason. The evidence quotes the journal
+of the broker, the records of the daemon and the logs of the units; the raw files were kept outside
+the repository.
+
+- [Environment](#environment)
+- [Configuration](#configuration)
+- [Summary](#summary)
+- [Findings](#findings)
+- [A. Nominal flow](#a-nominal-flow)
+- [B. Security boundaries](#b-security-boundaries)
+- [C. Crash recovery](#c-crash-recovery)
+- [D. Calls held by polkit](#d-calls-held-by-polkit)
+- [E. Expiry under load](#e-expiry-under-load)
+- [F. Emergency stop over both actions](#f-emergency-stop-over-both-actions)
+- [G. Notifications](#g-notifications)
+- [H. Network response](#h-network-response)
+- [I. Suite, typecheck and builds](#i-suite-typecheck-and-builds)
+- [Not covered](#not-covered)
+
+## Environment
+
+| Item | Version |
+|---|---|
+| Commit | `28980be`, both executables built from a clean tree |
+| Host | Fedora 45 Cloud under QEMU/KVM, 4 vCPUs, 2.9 GiB of memory |
+| Kernel | 7.2.11-300.fc45.x86_64, cgroup v2 |
+| systemd | 262-3.fc45 |
+| polkit | 127-5.fc45 |
+| dbus-broker | 37-9.fc45 |
+| SELinux | selinux-policy 45.23-1.fc45, enforcing |
+| Falco | 0.45.2, modern eBPF probe |
+| Suricata | 8.0.8 |
+| nftables | 1.1.6 |
+| Python | 3.15 |
+| Load | stress-ng 0.22.02 |
+| Model | `anthropic/claude-haiku-5-5` |
+| Notifications | Telegram Bot API, one private chat |
+
+Date: 2026-12-09. All times are UTC.
+
+## Configuration
+
+Set up as [the process runbook](../runbooks/process-response.md) and
+[the network runbook](../runbooks/active-response.md) say, with these differences:
+
+- **Workloads.** Disposable services `work-a` to `work-e` (`Restart=no`, a user without
+  privileges), `work-r` (`Restart=on-failure`), `work-root` (run as root), `work-x` (listed by the
+  broker's `allowedUnits` and not by the executor's policy) and `work-n` (listed by neither). Each
+  runs a main process and two children that each write a counter and the time in nanoseconds every
+  100 ms to the unit's state directory. A probe sampling them every 20 ms gives the longest gap
+  between two beats of each process: the time the unit was frozen, to the beat. The main process
+  connects to `127.0.0.1:3333`, a mining pool's port the attested Falco rule matches, each time a
+  file appears in that directory, so that each alert is caused on demand.
+- **Network.** The site is served on `203.0.113.1:8080`, on one end of a veth pair whose other end,
+  in a network namespace, holds the attacking addresses `203.0.113.77` to `.79`. Suricata captures
+  that interface.
+- **Broker policy.** Both issuers and both actions in the `approval` mode; `root` and `alice`
+  administrators. Wider than the runbooks' examples where the volume of the tests needs it:
+  `perHour` 200, `maxActive` 5, `cooldownSeconds` 0 and `maxFrozenSecondsPerUnitPerDay` 86400 for
+  freezes; `perHour` 20, `maxActive` 10 and `cooldownSeconds` 0 for blocks.
+- **Executor policy.** `work-a` to `work-e`, `work-r`, `work-root`; `maxActive` 5, `maxSeconds`
+  3600. The polkit rule lists the same units.
+- **Daemon.** The rule `processes` (Falco) and the rule `inbound` (Suricata), both in the
+  `approval` mode, with `maxSeconds` 180 for a freeze and 300 for a block so that the natural ends
+  fall within the tests; batches of 10 seconds. One Telegram channel takes the findings of medium
+  severity or more, every `response.*` event, `session.failed`, `sandbox.failed`, `events.dropped`,
+  `alert.unconfirmed`, `daemon.started` and `daemon.stopping`.
+- **Direct requests.** The tests that need many requests, or requests the daemon would not send,
+  send them to the broker's client socket as `secops`, each resting on a real attestation: the
+  unit's process connects, Falco alerts, and the shim attests that alert as its own unit would.
+  The shim's unit is stopped meanwhile, so that the daemon receives none of them.
+
+## Summary
+
+| Test | What | Result |
+|---|---|---|
+| A1 | Falco alert to freeze through the model, approval, natural end | pass |
+| A2 | Freeze through the model, approval by root, revert by another administrator | pass |
+| B1–B6 | Sockets: users outside the groups, and members of a group the policy does not name | pass |
+| B7–B17 | D-Bus and polkit: what the executor's user and other users may call | pass |
+| B18–B25 | Requests the broker refuses: unit, eligibility, duration, evidence, form | pass |
+| B26–B29 | Automatic mode for a freeze, replay, repeat, reused id | pass |
+| B30 | A unit the broker allows and the executor does not | pass |
+| B31–B32 | A unit restarted or stopped between request and approval | pass |
+| B33 | A client tries to approve | pass |
+| B35 | An ineligible unit through the model | pass |
+| C1 | SIGKILL to the broker while a freeze holds; the broker down past the end | pass |
+| C2 | SIGKILL to the executor while a freeze holds | pass |
+| C2b | The executor down past the end | limitation |
+| C3 | SIGKILL to the daemon while it follows a freeze | pass |
+| C4 | SIGKILL to the broker while polkit holds the freeze call | pass |
+| C5 | SIGKILL to the broker and the executor at once | pass |
+| D1 | polkit answers the freeze after 15 seconds | pass, limitation |
+| D2 | polkit holds the freeze past the call's timeout | pass |
+| D3 | polkit holds the thaw from 10 seconds before the end to 150 seconds after it | pass |
+| D4 | A freeze asked within 30 seconds of a held thaw, then past them | pass |
+| E1 | Ten freezes of 60 seconds under load | pass |
+| E2 | Ten freezes of 120 seconds under load | pass |
+| E3 | A freeze of 30 seconds | pass (refused) |
+| F1–F4 | Emergency stop with a block and a freeze in force | pass |
+| G1 | Telegram delivery | pass |
+| G2 | The notice of the daemon's failure | pass |
+| H1 | Suricata alert to block through the model, approval, natural end | pass |
+| H2 | Regression of the approval of blocks: the earlier harness, its outputs compared | pass |
+| H3 | Regression of the automatic mode, its breaker and shadow: the earlier harnesses | pass |
+| H4 | Upgrade of a journal of the broker before its generalization by action | not-run |
+| I1–I4 | Suite, typecheck, lint, builds | pass |
+
+## Findings
+
+| Id | Kind | What | Change |
+|---|---|---|---|
+| F1 | Documentation | A daemon run by a lingering user's service manager keeps the groups the manager started with. Added to `nullrivet-response-clients` after it started, it cannot reach the broker: its records are `failed` with `broker.error` `connect EACCES`. | The install of the broker, both runbooks and the site page now restart the user's manager after `usermod`. |
+| F2 | Documentation | The attested Suricata signature matches `-> $HOME_NET`, whose default holds the private ranges alone: a request to a host's public address raises no alert, and nothing is attested. | The network runbook now says to put each address of the shim's `addresses` in `HOME_NET`. |
+| F3 | Known limitation | The first alert a shim writes after the daemon stopped or restarted is lost: `socat` ends at that write, with the shim, which follows its input from the end once started again. Seen once, at A1. | None: both runbooks state it. |
+| O1 | Observation | While the executor cannot be read, `status` counts a freeze past its end as not in force, and `active` lists no freeze, though the unit may still be frozen (C2b, D3). The same `status` says that it approves no freeze because the executor cannot be read back, and the daemon records `unremoved` two minutes past the end (C1, D3). | None. |
+| O2 | Observation | A freeze ends at its approval plus its seconds: a freeze call that polkit delays shortens the freeze by the delay (D1: 45 seconds of 60). | None. |
+| O3 | Observation | While a thaw waits for polkit, a reading of the executor can wait as long: the broker gives it up after 30 seconds, and `status` says the executor cannot be read back (D3). | None. |
+| O4 | Observation | A request whose connection failed is followed for its two minutes of grace, as one whose answer was lost: the daemon asks every 10 seconds, and the broker logs each question as refused, `not-known`. | None. |
+| O5 | Observation | The executor thaws within 125 ms of the end; the broker writes `ended` at its next reading, every 30 seconds, and `undone` a few milliseconds later. | None. |
+
+No defect of the code was found. The setup also lacked `~/.config/nullrivet/failed.curl`, which
+the daemon's failure unit needs as its unit file says: the first notice of a failure, at C3, was
+not sent; it was sent at G2 once the file was written.
+
+## A. Nominal flow
+
+### A1. Falco alert to freeze through the model, natural end
+
+```yaml
+test: A1
+commit: 28980be
+environment: VM, the whole chain, work-a.service
+expected: >
+  The alert is attested and reaches the rule; the model proposes systemd.freeze_unit; the broker
+  takes it pending; an administrator approves; every process of the unit stops; the daemon records
+  applied; the executor thaws at the end; the broker writes ended and undone; the daemon records
+  ended with removed true; each step is notified.
+observed: >
+  Session a88f59f6cf37 recorded one finding and proposed 120 seconds for work-a.service. Pending at
+  16:08:49.505, with eligibility read by the broker ("the unit runs the process the sensor
+  observed, and could be thawed again"). Approved by alice at 16:09:21.206, answered "carried out"
+  in 167 ms. The three processes beat last at 16:09:21.268-269 and next at 16:11:21.285. The
+  executor logged "thawed work-a.service ... it ended" at 16:11:21.297.
+metrics:
+  approval_answered_ms: 167
+  approved_to_applied_ms: 116
+  frozen_ms: [120016, 120017, 120018]
+  executor_thaw_after_end_ms: 91
+  first_beat_after_end_ms: 79
+  daemon_applied_after_approval_s: 3.4
+  broker_ended_after_end_s: 3.1
+result: pass
+evidence: >
+  Journal: requested 16:08:49.501, approved 16:09:21.206, applied 16:09:21.322, ended
+  16:11:24.304, undone 16:11:24.308. Daemon: pending 16:08:49.505, outcome applied 16:09:24.596,
+  outcome ended removed true 16:11:24.609.
+limitations: >
+  The first attempt lost its alert (F3), and the second failed with connect EACCES (F1); both are
+  covered by Findings.
+```
+
+### A2. Approval by root, revert by another administrator
+
+```yaml
+test: A2
+commit: 28980be
+environment: VM, the whole chain, work-b.service
+expected: The revert thaws the unit at once, is read back undone, and the daemon records reverted.
+observed: >
+  The model proposed 180 seconds. Approved by root at 16:12:43.501; reverted by alice at
+  16:13:03.641, answered "reverted, and read back undone" in 124 ms.
+metrics:
+  frozen_ms: [20221, 20221, 20221]
+  revert_answered_ms: 124
+  daemon_reverted_after_revert_s: 1.0
+result: pass
+evidence: >
+  Journal: approved by {uid 0, root}, applied 16:12:43.536, reverted by {uid 1001, alice}
+  16:13:03.641, undone 16:13:03.676. Daemon: outcome reverted removed true 16:13:04.618.
+limitations: none
+```
+
+## B. Security boundaries
+
+```yaml
+test: B1-B6
+commit: 28980be
+environment: VM, socat as each user
+expected: >
+  Only the clients' group reaches the clients' socket, only the administrators' group the
+  administrators', only the broker's user the executor's; a member of a group the policy does not
+  name is dropped unanswered.
+observed: >
+  outsider and alice to the clients' socket, secops to the administrators' socket, and secops,
+  alice, outsider and victim to the executor's socket: connect EACCES. The executor's own user to
+  its socket: dropped ("the socket dropped a connection of uid 982, which the policy does not name
+  here"). outsider added to both groups: both sockets dropped the connection ("the client socket
+  dropped a connection of uid 1103, which the policy does not name here", and the same for the
+  administration socket).
+result: pass
+evidence: broker and executor logs at 16:14:26.
+limitations: none
+```
+
+```yaml
+test: B7-B17
+commit: 28980be
+environment: VM, busctl as each user, dbus-broker's journal
+expected: >
+  The executor's user may call FreezeUnit and ThawUnit on the listed units, read their properties,
+  and nothing else; no other user may freeze or thaw.
+observed: >
+  Executor's user: FreezeUnit of work-n and of sshd, ThawUnit of work-n: "Access denied" from
+  polkit, nothing in dbus-broker's journal. StopUnit, StartUnit, KillUnit, SetUnitProperties and
+  Properties.Set: "Access denied", each logged by dbus-broker as "A security policy denied ... to
+  send method call". Properties.GetAll of work-a: answered. The broker's user, secops, victim and
+  alice: FreezeUnit of work-a refused by polkit, "interactive authentication required". victim,
+  the unit's own user: systemctl thaw refused the same way. Every freezer state stayed running.
+result: pass
+evidence: dbus-broker journal, 16:14:27; the freezer states read after the calls.
+limitations: none
+```
+
+```yaml
+test: B18-B25
+commit: 28980be
+environment: VM, direct requests resting on real attestations
+expected: Each is refused with its reason, and none is written to the journal.
+observed:
+  B18 work-n.service, not in allowedUnits: refused unit
+  B19 work-r.service: refused ineligible, "Restart=on-failure: a frozen unit whose processes die
+    stays frozen until the host reboots"
+  B20 work-root.service: refused ineligible, "the process observed runs as root"
+  B21 30 seconds: refused malformed
+  B22 attestation of work-c, request of work-d: refused address
+  B23 payload changed after signing: refused signature
+  B24 key id the policy does not name: refused key
+  B25 a field the protocol does not name: refused malformed
+result: pass
+evidence: the answers and the broker's log at 16:14:30-33.
+limitations: none
+```
+
+```yaml
+test: B26-B29
+commit: 28980be
+environment: VM, direct requests
+expected: >
+  A freeze asked in the automatic mode waits for an administrator; the same attestation under
+  another id is refused; the same request sent again is answered with its state; the same id with
+  another field is refused.
+observed: >
+  B26 pending until its expiresAt. B27 refused consumed. B28 answered pending, with the same
+  expiresAt. B29 refused id-reused.
+result: pass
+evidence: the answers at 16:14:33.
+limitations: none
+```
+
+```yaml
+test: B30
+commit: 28980be
+environment: VM, work-x.service, in allowedUnits and not in the executor's policy
+expected: The approval is written, the executor refuses, the unit is never frozen.
+observed: >
+  Approved by root, answered "approved, and it could not be carried out". The executor logged
+  "refused to freeze work-x.service ...: work-x.service is not a unit the executor's policy
+  lists". The freezer state stayed running.
+result: pass
+evidence: >
+  Journal: requested, approved 16:14:33.760, failed 16:14:33.763 "the executor refused it (unit):
+  ...", undone 16:14:33.764.
+limitations: none
+```
+
+```yaml
+test: B31-B33
+commit: 28980be
+environment: VM, direct requests
+expected: >
+  A unit restarted or stopped after the request refuses the approval as ineligible; a client
+  cannot approve.
+observed: >
+  B31 restarted: "refused (ineligible): ... the process observed ended; the unit runs another
+  invocation than the one the sensor observed". B32 stopped: the same, and "the unit is inactive
+  (dead)". B33: an approve line on the clients' socket is refused malformed; nullrivet-response
+  approve as secops cannot reach the administrators' socket. Each request stayed pending, and was
+  denied by alice later.
+result: pass
+evidence: the answers at 16:14:33-36; journal denied entries at 16:17.
+limitations: none
+```
+
+```yaml
+test: B35
+commit: 28980be
+environment: VM, the whole chain, work-r.service (Restart=on-failure)
+expected: The daemon sends the proposal and the broker refuses it as ineligible.
+observed: Daemon record failed at 16:15:17.701 with broker state refused, refusal ineligible.
+result: pass
+evidence: daemon record of session for work-r.service.
+limitations: none
+```
+
+## C. Crash recovery
+
+```yaml
+test: C1
+commit: 28980be
+environment: VM, the whole chain, work-c.service, 120 seconds
+expected: >
+  The freeze survives the broker's SIGKILL; the broker restarts and reads it back in force; with
+  the broker stopped past the end, the executor thaws on its own; two minutes past the end the
+  daemon records unremoved with the broker's error; once the broker runs again it writes ended and
+  undone, and the daemon records ended with removed true.
+observed: >
+  Approved at 16:18:03.719. SIGKILL at 16:18:13.772: the unit stayed frozen; the broker was
+  restarted by its unit and listed the freeze in force at 16:18:26. SIGKILL and stop at
+  16:18:33.561. The executor thawed at 16:20:03.804. The daemon recorded unremoved at 16:22:04.652
+  with state applied and error "the broker at /run/nullrivet-response/client/broker.sock cannot be
+  reached: connect ECONNREFUSED". Broker started at 16:22:20.103.
+metrics:
+  frozen_ms: [120053, 120067, 120064]
+  executor_thaw_after_end_ms: 85
+  unremoved_after_end_s: 120.9
+  ended_after_broker_start_ms: 206
+result: pass
+evidence: >
+  Journal: approved 16:18:03.719, applied 16:18:03.761, ended 16:22:20.309, undone 16:22:20.313;
+  the chain verified intact by an independent reader. Daemon: unremoved 16:22:04.652, outcome
+  ended removed true 16:22:24.656.
+limitations: none
+```
+
+```yaml
+test: C2
+commit: 28980be
+environment: VM, direct request, work-d.service, 60 seconds
+expected: The executor is restarted, keeps the freeze from its record, and thaws it at the end.
+observed: >
+  SIGKILL at 16:23:18.266; the unit stayed frozen; the executor started again at 16:23:23.5 and
+  thawed at 16:24:08.272 ("it ended").
+metrics:
+  frozen_ms: [60101, 60017, 60111]
+  executor_thaw_after_end_ms: 52
+result: pass
+evidence: Journal requested, approved, applied, ended 16:24:20.404, undone 16:24:20.406.
+limitations: none
+```
+
+```yaml
+test: C2b
+commit: 28980be
+environment: VM, direct request, work-b.service, 60 seconds
+expected: >
+  With the executor stopped past the end nothing thaws the unit; the broker approves no freeze
+  while it cannot read the executor; the executor thaws the unit as soon as it starts.
+observed: >
+  SIGKILL and stop at 16:24:54.823. 30 seconds past the end the unit was still frozen, and status
+  said "approves no freeze: the executor cannot be read back: ... ECONNREFUSED", "in force: 0".
+  Started at 16:26:14.984; "thawed work-b.service ...: it ended while the executor did not run" at
+  16:26:15.128; read back running at 16:26:15.173.
+metrics:
+  frozen_ms: [90366, 90380, 90380]
+  thaw_after_executor_start_ms: 144
+result: limitation
+evidence: Journal ended 16:26:20.452, undone 16:26:20.455.
+limitations: >
+  A freeze outlives its end by as long as the executor does not run: its unit restarts it after 5
+  seconds, but an executor stopped by an administrator thaws nothing. See O1 for what status shows
+  meanwhile.
+```
+
+```yaml
+test: C3
+commit: 28980be
+environment: VM, the whole chain, work-e.service, 180 seconds
+expected: >
+  The daemon is restarted by its unit, takes the request back from its follow file, and records
+  each later state once.
+observed: >
+  Approved at 16:29:21.182; SIGKILL to the daemon at 16:29:27.240; started again at 16:29:37.451.
+  The follow file held the request with lastState applied. The executor thawed at 16:32:21.268.
+  The daemon recorded pending, applied and ended removed true, once each.
+metrics:
+  executor_thaw_after_end_ms: 86
+  frozen_ms: 180045
+result: pass
+evidence: >
+  Daemon: pending 16:29:18.199, outcome applied 16:29:24.670, outcome ended removed true
+  16:32:47.603. The frozen time is from applied to the executor's thaw: the probe was started late.
+limitations: The daemon's failure notice was not sent: failed.curl was missing (see Findings).
+```
+
+```yaml
+test: C4
+commit: 28980be
+environment: VM, direct request, work-b.service; polkitd stopped with SIGSTOP for 40 seconds
+expected: >
+  A broker killed while the executor waits for polkit restarts, finds the request's outcome from
+  the executor, and approves no freeze while a call may still be carried out.
+observed: See D2, which ran this test.
+result: pass
+evidence: See D2.
+limitations: none
+```
+
+```yaml
+test: C5
+commit: 28980be
+environment: VM, direct request, work-a.service, 60 seconds
+expected: Both are restarted; the freeze holds and ends on time.
+observed: >
+  SIGKILL to both at 16:26:58.684; the unit stayed frozen; both active again, the freeze listed in
+  force at 16:27:11. The first beat after the end came at 16:27:48.703.
+metrics:
+  frozen_ms: [60116, 60133, 60133]
+  first_beat_after_end_ms: 74
+result: pass
+evidence: Journal ended 16:28:09.170, undone 16:28:09.173.
+limitations: none
+```
+
+## D. Calls held by polkit
+
+systemd asks polkit about each FreezeUnit and ThawUnit of the executor's user, and carries the
+call out once polkit answers, whether its caller still waits or not, for as long as its bus waits,
+25 seconds. polkitd was stopped with SIGSTOP to hold the calls.
+
+```yaml
+test: D1
+commit: 28980be
+environment: VM, direct request, work-a.service, 60 seconds; polkitd stopped for 15 seconds
+expected: The freeze is carried out once polkit answers, and ends at its end.
+observed: >
+  The approval waited for polkit and was answered "carried out, until 16:34:15.492" after
+  15066 ms; the unit was read frozen at 16:33:30.599, after polkitd continued at 16:33:30.474.
+metrics:
+  approval_answered_ms: 15066
+  frozen_ms: [45095, 45095, 45095]
+result: pass
+evidence: >
+  Journal approved 16:33:15.492, applied 16:33:30.508, ended 16:34:39.282, undone 16:34:39.286.
+limitations: >
+  The end is the approval plus the seconds asked: the 15 seconds polkit took were taken from the
+  freeze (O2).
+```
+
+```yaml
+test: D2
+commit: 28980be
+environment: >
+  VM, direct request, work-b.service, 60 seconds; polkitd stopped for 40 seconds; SIGKILL to the
+  broker 10 seconds in
+expected: >
+  The FreezeUnit gets no answer in time and is never carried out; the executor thaws the unit only
+  once no call of it can still be carried out; the broker, killed meanwhile, finds the freeze
+  failed and approves no other freeze until then.
+observed: >
+  The freezer state was sampled every 100 ms for 110 seconds and stayed running. The approval's
+  connection was closed by the kill. The restarted broker logged "found failed, the executor
+  thawing it" and "approves no freeze: the executor holds 1 freezes no response in force of the
+  journal accounts for: work-b.service (... a call of work-b.service that got no answer may still
+  be carried out by systemd)" at 16:35:30. The executor thawed at 16:35:50.307: "its freeze failed:
+  FreezeUnit failed: Call failed: Connection timed out". The broker logged "the executor is as the
+  journal holds it again" at 16:36:00.232.
+result: pass
+evidence: >
+  Journal: approved 16:34:50.113, failed 16:35:30.160 "the executor thaws it", undone 16:36:00.231.
+limitations: none
+```
+
+```yaml
+test: D3
+commit: 28980be
+environment: >
+  VM, the whole chain, work-c.service, 120 seconds; polkitd stopped from 10 seconds before the end
+  to 150 seconds after it
+expected: >
+  The thaw waits; the unit stays frozen and the broker approves no freeze; the daemon records ended
+  with removed false, then unremoved two minutes later; once polkit answers, the unit is thawed and
+  read back, and the daemon records removed true.
+observed: >
+  ThawUnit timed out at 16:40:26.598 and was asked again at 16:40:55, 16:41:20, 16:41:45 and
+  16:42:10. The broker wrote ended at 16:40:30.285 and status said "approves no freeze: the
+  executor holds 1 freezes no response in force of the journal accounts for: work-c.service (...
+  ThawUnit failed: Call failed: Connection timed out)"; active, asked next, said "no response is
+  in force" and listed no freeze, the executor's reading having waited. polkitd continued at
+  16:42:31.199; the unit was read running at 16:42:31.291. The executor kept "a call of
+  work-c.service that got no answer may still be carried out by systemd" until it logged "thawed
+  work-c.service ...: it ended" at 16:42:41.292.
+metrics:
+  frozen_past_end_s: 149.7
+  thaw_after_polkit_ms: 92
+result: pass
+evidence: >
+  Journal: approved 16:38:01.555, applied 16:38:01.590, ended 16:40:30.285, undone 16:43:00.289.
+  Daemon: outcome ended removed false 16:40:37.632, unremoved state ended removed false
+  16:42:37.636, outcome ended removed true 16:43:07.637.
+limitations: >
+  While the thaw waited, the executor answered no reading within 30 seconds once, at 16:41:25 (O3).
+```
+
+```yaml
+test: D4
+commit: 28980be
+environment: VM, direct request, work-c.service, after D3
+expected: >
+  A freeze approved within 30 seconds of a thaw that systemd may still carry out is refused; the
+  same request approved past them is carried out.
+observed: >
+  Asked at 16:42:31.651 and approved at once: "refused (executor): the executor holds 1 freezes no
+  response in force of the journal accounts for: work-c.service (... a call of work-c.service that
+  got no answer may still be carried out by systemd)"; the request stayed pending. Approved again
+  at 16:44:02: "carried out", then reverted: "reverted, and read back undone".
+result: pass
+evidence: broker log 16:42:31.712 "refused the approval by root ...: executor".
+limitations: none
+```
+
+## E. Expiry under load
+
+Ten freezes of each duration, in rounds of five units frozen at once, under
+`stress-ng --cpu 4 --io 2 --vm 2 --vm-bytes 25%`: a load average of 8 to 9.4 on 4 CPUs. Each
+request rested on a fresh attestation, and was approved at once.
+
+```yaml
+test: E1
+commit: 28980be
+environment: VM, direct requests, work-a to work-e, 60 seconds, two rounds
+expected: >
+  Every freeze holds its duration and is thawed at its end; every journal holds requested,
+  approved, applied, ended and undone.
+observed: Every journal holds the five entries, in order.
+metrics:
+  n: 10
+  approval_answered_ms: {min: 153, median: 210, max: 262}
+  approved_to_applied_ms: {min: 65, median: 80, max: 94}
+  frozen_main_ms: {min: 60006, median: 60038, max: 60125}
+  frozen_minus_asked_worst_of_three_ms: {min: 17, median: 66, max: 132}
+  executor_thaw_after_end_ms: {min: 64, median: 80, max: 122}
+  first_beat_after_end_ms: {min: 51, median: 65, max: 101}
+  journal_ended_after_end_ms: {min: 8364, median: 16737, max: 25142}
+  journal_undone_after_ended_ms: {min: 11, median: 12, max: 13}
+result: pass
+evidence: one record a freeze, with its journal entries and the gaps of its three processes.
+limitations: The beat is every 100 ms, which bounds the precision of the frozen time.
+```
+
+```yaml
+test: E2
+commit: 28980be
+environment: VM, direct requests, work-a to work-e, 120 seconds, two rounds
+expected: As E1.
+observed: Every journal holds the five entries, in order.
+metrics:
+  n: 10
+  approval_answered_ms: {min: 171, median: 220, max: 258}
+  approved_to_applied_ms: {min: 63, median: 70, max: 92}
+  frozen_main_ms: {min: 119986, median: 120038, max: 120107}
+  frozen_minus_asked_worst_of_three_ms: {min: 26, median: 82, max: 107}
+  executor_thaw_after_end_ms: {min: 70, median: 81, max: 104}
+  first_beat_after_end_ms: {min: 51, median: 62, max: 81}
+  journal_ended_after_end_ms: {min: 10183, median: 18697, max: 27254}
+  journal_undone_after_ended_ms: {min: 4, median: 13, max: 22}
+result: pass
+evidence: as E1.
+limitations: As E1.
+```
+
+```yaml
+test: E3
+commit: 28980be
+environment: VM, direct request
+expected: >
+  The plan asked for freezes of 30 seconds; the protocol takes 60 to 86,400 seconds, and refuses
+  any other duration before it reads the evidence.
+observed: Refused malformed (B21).
+result: pass
+evidence: B21.
+limitations: Freezes shorter than a minute cannot be asked; E1 and E2 cover 60 and 120 seconds.
+```
+
+## F. Emergency stop over both actions
+
+```yaml
+test: F1-F4
+commit: 28980be
+environment: >
+  VM, the whole chain: a block of 203.0.113.78 and a freeze of work-d.service, both approved by
+  alice
+expected: >
+  The stop removes every block and thaws every unit, reads both back undone, refuses requests and
+  approvals until it is resumed, holds across a restart of the broker, and the daemon records each
+  response cleared with removed true.
+observed: >
+  With both in force, 203.0.113.78 got no answer and active listed both, the block having "dropped
+  3 packets". stop by alice at 17:03:18.872, answered at 17:03:18.968: the broker's set was empty,
+  work-d running, 203.0.113.78 answered 200. A well-formed request while stopped was refused
+  stopped. The broker restarted while stopped stayed stopped. resume by alice: "stopped: no".
+metrics:
+  stop_answered_ms: 96
+  daemon_cleared_after_stop_s: 8.8
+result: pass
+evidence: >
+  Journal: stopped by {uid 1001, alice} 17:03:18.913, undone of the block 17:03:18.929, undone of
+  the freeze 17:03:18.959. Daemon: outcome cleared removed true for both at 17:03:27.70. The chain
+  verified intact.
+limitations: none
+```
+
+## G. Notifications
+
+```yaml
+test: G1
+commit: 28980be
+environment: VM, one Telegram channel
+expected: Every notification the routes name is delivered.
+observed: >
+  The daemon's stats counted, for the channel, at least 39 sent over its runs, and failed 0,
+  dropped 0, limited 0 and suppressed 0 in every record. The records the routes notify: 11 findings
+  (9 critical, 2 high), 8 pending, 3 failed, 8 applied, 1 reverted and 2 cleared, 2 unremoved, and
+  the daemon's starts and stops.
+result: pass
+evidence: the daemon's stats records.
+limitations: >
+  Delivery is counted by the Bot API's answers, which take a message into the chat; how each
+  message reads there was not part of the check.
+```
+
+```yaml
+test: G2
+commit: 28980be
+environment: VM, nullrivet-daemon-failed.service with failed.curl to the same chat
+expected: A SIGKILL to the daemon sends the notice of its failure.
+observed: SIGKILL at 17:04:11.108; the failure unit finished at 17:04:11.983, the answer 2xx.
+result: pass
+evidence: the user journal of secops.
+limitations: none
+```
+
+## H. Network response
+
+```yaml
+test: H1
+commit: 28980be
+environment: VM, the whole chain, a path traversal from 203.0.113.77
+expected: >
+  The alert is attested; the model proposes firewall.block_ip; an approval blocks the address and
+  no other; the kernel removes the block at its end.
+observed: >
+  Pending at 16:57:08.792 for 300 seconds, approved by alice at 16:57:15.790. The set held
+  203.0.113.77 with its timeout and the request's id as comment; 203.0.113.77 got no answer and
+  203.0.113.78 answered 200. At 17:02:20 the set no longer held it, and 203.0.113.77 answered 200.
+metrics:
+  approved_to_applied_ms: 8
+  broker_ended_after_end_s: 15.0
+result: pass
+evidence: >
+  Journal: requested 16:57:08.785, approved 16:57:15.790, applied 16:57:15.798, ended
+  17:02:30.795. Daemon: pending, outcome applied 16:57:17.679, outcome ended 17:02:37.697.
+limitations: The first attempt raised no alert (F2).
+```
+
+### H2. Regression of the approval of blocks
+
+The harness that validated the approval of blocks, run on a new virtual machine with this commit's
+broker, and its output compared, with ids and times replaced by labels, to the output of its last
+run, on `de6d660`.
+
+```yaml
+test: H2
+commit: 28980be
+environment: >
+  A new VM of the same image; the harness installs the broker alone with the nftables adapter, a
+  host table of its own and a peer namespace.
+expected: >
+  The same output, but for the changes made since de6d660: the undone entries, the answer of a
+  revert, and the status given by action.
+observed: >
+  Every step as before: a block of IPv4 and IPv6 read back and its traffic dropped, a revert, no
+  silent renewal, protected addresses, the kernel ending a block with the broker stopped, a crash
+  before the block and one between the block and its outcome, the emergency stop during an
+  approval, an external reload of the firewall, the clock set forward and back during a block, a
+  corrupted journal, a journal of nftables under the dry run, the host's own table unchanged. The
+  differences: a revert is answered "reverted, and read back undone" in place
+  of "reverted, and its block was read back gone"; each revert adds an undone entry, which moves
+  the later sequence numbers by 2; status says "approves no block" in place of "approves nothing".
+result: pass
+evidence: the two outputs, normalized, and their diff of 7 hunks, each one of the changes above.
+limitations: none
+```
+
+### H3. Regression of the automatic mode
+
+The five harnesses that validated the automatic mode of blocks, its breaker, its shadow and the
+readings of a firewall changed by a late `nft`, run in order on another new virtual machine with
+this commit's broker, and compared as H2 was to their last run.
+
+```yaml
+test: H3
+commit: 28980be
+environment: >
+  A new VM of the same image; the harnesses install the broker alone, replace nft by a wrapper that
+  fails, hangs, slows or delays its calls on demand, and move the VM's clock a day.
+expected: The same outputs, but for the changes made since their last run.
+observed: >
+  The breaker and the failures of nft (second harness) and the fixes of the first review (third)
+  gave the same output. The automatic mode and the shadow (first) differ only by the sequence
+  numbers, moved by 2 by the undone entries of two reverts. The readings begun while a late nft ran
+  (fourth and fifth) differ by the wording of the status and of the stop's error, given by action
+  now, and by the undone entries. In one check, a reading begun while a late nft ran settled no
+  outcome, as before; the block the late nft added was then found and removed by the broker's
+  periodic reading, queued behind the check's own and begun after the nft ended, where the last
+  run had it found by the next reading the harness asked for: the outcome, failed "the firewall
+  held it ending later than its response", and the empty set after it are the same. The fifth
+  harness filters the broker's log on the old wording "approves nothing", which drops those lines
+  now.
+result: pass
+evidence: the five outputs, normalized, and their diffs against the last run.
+limitations: none
+```
+
+```yaml
+test: H4
+commit: 28980be
+environment: none
+expected: none
+observed: none
+result: not-run
+evidence: none
+limitations: >
+  It tested a journal written by a broker from before the generalization by action, which this
+  commit does not change; the parsing of a journal without undone entries is covered by the suite.
+```
+
+## I. Suite, typecheck and builds
+
+```yaml
+test: I1-I4
+commit: 28980be
+environment: the development host
+expected: Everything passes.
+observed: >
+  bun test: 3410 pass, 2 skip, 0 fail, 3412 tests across 165 files, in 774 seconds. tsc --noEmit
+  and biome check: no error. Both executables built; the site built, its 3321 links checked.
+result: pass
+evidence: the outputs of the runs.
+limitations: none
+```
+
+## Not covered
+
+- The automatic mode for freezes: the broker has none.
+- Shadow mode, new actions and new sensors: out of the scope of this validation.
+- A hostile local user who kills the processes of a frozen unit: not tested here. The eligibility
+  checks refuse units with a restart setting for that reason.
