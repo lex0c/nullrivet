@@ -1295,11 +1295,16 @@ a restart setting as `ineligible`: the daemon's record is `failed` with that ref
   eligibility does. `executor` means the broker cannot read the executor, or reads a freeze it
   does not account for, which it thaws: `nullrivet-response status` says which, and
   `journalctl -u nullrivet-response-executor` why. Of an `outcome` record, the executor refused or
-  failed the freeze: its journal says why.
+  failed the freeze: its journal says why. It is notified once the broker read the unit back
+  thawed, or the executor holds no freeze of it.
 - **`response.unknown`:** the executor did not answer in time, or answered that systemd may still
   carry out the freeze. The broker reads the executor back, and the next record says whether the
-  unit was frozen. Of an `unremoved` record, the broker has not read back thawed a unit that a
-  revert or the stop ended: `nullrivet-response status` says what keeps it from approving.
+  unit was frozen. Of an `unremoved` record, the broker has not read back thawed the unit of a
+  response that ended, by a revert, the stop, its end, or as it was lost or failed, two minutes
+  after the daemon recorded it: the unit may still be frozen. `nullrivet-response active` lists a
+  freeze the executor still holds, `systemctl show -P FreezerState <unit>` reads the unit, and
+  `journalctl -u nullrivet-response-executor` says why its thaw did not end. The daemon tells it
+  again every hour until the broker reads the unit back thawed.
 - **`response.lost`:** the unit was thawed before its end with no decision of the broker, as by an
   administrator's `systemctl thaw`, or by the executor at a start after its policy stopped listing
   the unit or its record could not be read. The broker does not freeze it again. Decide again from

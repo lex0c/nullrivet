@@ -16,7 +16,7 @@ import type { ExecutorReading, FreezeView } from '../executor/executor.ts';
 import type { JournalEntry } from '../journal.ts';
 import { isResponse, isTrackedOf, type TrackedOf } from '../limits.ts';
 import type { FreezePolicy } from '../policy.ts';
-import type { BrokerRefusal, FreezeRequest } from '../protocol.ts';
+import type { BrokerRefusal, FreezeRequest, RequestState } from '../protocol.ts';
 import {
   eligibilityOf,
   type ProcessFate,
@@ -35,7 +35,9 @@ import type { ActionHandler, HandlerContext } from './handler.ts';
 // unit frozen. One the executor no longer holds, or that systemd shows thawed, before its end
 // ended with no decision of the broker's, and is lost: no reading ever freezes a unit again. A
 // freeze the executor holds that no response in force accounts for is thawed, and keeps the broker
-// from approving a freeze until the executor no longer holds it.
+// from approving a freeze until the executor no longer holds it. A response ended is not a unit
+// thawed: no timer of the host ends a freeze, and the unit stays frozen until a reading shows the
+// executor no longer holds it.
 
 export interface SystemdDeps {
   // The executor, or null with the dry run, which freezes nothing.
@@ -56,6 +58,11 @@ type Freeze = TrackedOf<'systemd.freeze_unit'>;
 // seconds.
 const END_MARGIN_MS = 15_000;
 
+// Why a reading of the executor does not show a unit thawed while a call it made of systemd may
+// still be carried out: a FreezeUnit that got no answer can freeze a unit after it was read
+// thawed.
+const BUSY = 'a call the executor made of systemd may still be carried out';
+
 const iso = (time: number): string => new Date(time).toISOString();
 
 // What `read` gives, or why it failed.
@@ -73,6 +80,14 @@ const answerWhy = (answer: FreezeOutcome | ThawOutcome): string =>
 export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
   readonly action = 'systemd.freeze_unit';
   readonly unhealthy = 'executor';
+  // Whatever ended a response, its unit may stay frozen until the executor thaws it.
+  readonly undoneStates: readonly RequestState[] = [
+    'ended',
+    'lost',
+    'failed',
+    'reverted',
+    'cleared',
+  ];
   // Why the executor is not as the broker expects it: it cannot be read, it says it may hold units
   // it cannot name, or it holds freezes no response in force accounts for. The broker approves no
   // freeze while it holds.
@@ -82,6 +97,8 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     at: number;
     seq: number;
     freezes: FreezeView[];
+    // Whether a call the executor made of systemd could still be carried out after the reading.
+    busy: boolean;
     problem: string | null;
   } | null = null;
   // The readings of the executor this run took, and how many it had taken when it last ended a
@@ -190,10 +207,11 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
       .filter((tracked): tracked is Freeze => isTrackedOf(tracked, this.action));
   }
 
-  // Whether the freeze of a response a revert or a stop ended was read back thawed: by a reading of
-  // the executor taken since it ended, which no longer holds it, and which says it holds no unit it
-  // cannot name. Its end in the journal is the decision; until a reading shows it, the unit may
-  // still be frozen. The dry run freezes nothing.
+  // Whether the freeze of a response that ended was read back thawed: by a reading of the executor
+  // taken since it ended, which no longer holds it, while no call the executor made of systemd may
+  // still be carried out, and which says it holds no unit it cannot name. Its end in the journal is
+  // the decision, or what a reading found; until a reading shows it thawed, the unit may still be
+  // frozen. The dry run freezes nothing.
   undoneWhy(tracked: Freeze): string | null {
     if (this.deps.executor === null) return null;
     if (this.readFailure !== null) return `the executor cannot be read back: ${this.readFailure}`;
@@ -204,6 +222,7 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     if (reading.freezes.some((freeze) => freeze.id === tracked.request.id)) {
       return 'the executor has not read its unit back thawed';
     }
+    if (reading.busy) return BUSY;
     return reading.problem;
   }
 
@@ -306,6 +325,7 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     if (reading.freezes.length > 0) {
       return `the executor was read back holding ${reading.freezes.length} freezes`;
     }
+    if (reading.busy) return BUSY;
     if (reading.problem !== null) return `the executor was read back, and ${reading.problem}`;
     this.context.log('thawed every freeze for the stop, and read the executor back holding none');
     return null;
@@ -316,11 +336,13 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
   // end is lost, at its end ended; one whose outcome was not known is applied when the executor
   // holds it and systemd shows the unit frozen, and failed when it does not hold it. While the
   // executor may still carry out a call of systemd, or says it holds units it cannot name, its
-  // reading settles nothing by a freeze it does not hold. The freezes of responses the journal
-  // ended are thawed, and so are those no response accounts for, which keep the broker from
-  // approving a freeze until they are read back thawed. Under the stop, every freeze is thawed. No
-  // unit is ever frozen again. A broken journal is read, and nothing written or thawed on its
-  // account. Returns what changed.
+  // reading settles nothing by a freeze it does not hold. A freeze held past its end is ended. One
+  // of a response in force whose unit systemd was not read back frozen, as one the executor could
+  // not read, keeps the broker from approving a freeze until a reading tells. The freezes of
+  // responses the journal ended are thawed, and so are those no response accounts for, which keep
+  // the broker from approving a freeze until they are read back thawed. Under the stop, every
+  // freeze is thawed. No unit is ever frozen again. A broken journal is read, and nothing written
+  // or thawed on its account. Returns what changed.
   async reconcile(): Promise<string[]> {
     const { context } = this;
     const { executor } = this.deps;
@@ -374,6 +396,9 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
       changes.push(line);
       context.log(line);
     };
+    // The units of responses in force the executor holds and systemd was not read back holding
+    // frozen: unread, or still being frozen.
+    const unconfirmed: string[] = [];
     for (const tracked of this.responses()) {
       const { id, unit } = tracked.request;
       const endsAt = tracked.endsAt ?? 0;
@@ -418,11 +443,19 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
             'found failed, the executor thawing it',
           );
         }
-      } else if (held.freezer === 'frozen') {
+      } else if (
+        held.freezer === 'frozen' ||
+        held.freezer === null ||
+        held.freezer === 'freezing'
+      ) {
         if (now >= endsAt + END_MARGIN_MS) {
           change({ type: 'ended', id }, tracked, 'ended, its freeze outliving its end');
+        } else if (held.freezer !== 'frozen') {
+          // Neither carried out nor undone, as far as the reading shows: the journal stays as it
+          // is, and the broker approves no freeze until a reading tells.
+          unconfirmed.push(`${unit} (${held.freezer ?? 'its freezer state could not be read'})`);
         } else if (!applied) change({ type: 'applied', id }, tracked, 'found carried out');
-      } else if (held.freezer !== null && held.freezer !== 'freezing') {
+      } else {
         // Held, and thawed by someone else than the executor.
         if (applied) {
           change(
@@ -492,7 +525,13 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     }
     this.unaccountedFreezes = unaccounted;
     this.readings += 1;
-    this.lastReading = { at: now, seq: this.readings, freezes, problem: reading.problem };
+    this.lastReading = {
+      at: now,
+      seq: this.readings,
+      freezes,
+      busy: reading.busy,
+      problem: reading.problem,
+    };
     this.executorProblem =
       reading.problem ??
       (unaccounted.length > 0
@@ -500,7 +539,9 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
             .slice(0, 8)
             .map((freeze) => `${freeze.unit} (${freeze.why})`)
             .join(', ')}`
-        : null);
+        : unconfirmed.length > 0
+          ? `the executor holds ${unconfirmed.length} freezes of responses in force that systemd was not read back holding frozen: ${unconfirmed.slice(0, 8).join(', ')}`
+          : null);
     this.logExecutor(before);
     return changes;
   }

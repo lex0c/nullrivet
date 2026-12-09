@@ -654,6 +654,50 @@ describe('ResponseStage in the approval mode', () => {
     expect(stage.stats()).toMatchObject({ following: 0, unfollowed: 0 });
   });
 
+  test('follows a response ended, lost or failed while the broker answers it not read back undone', async () => {
+    // As a freeze is answered, which no timer of the host thaws.
+    const { written, sent, propose, stage, states, clock } = setUpBroker();
+    propose();
+    const id = sent[0]?.id as string;
+    const endsAt = '2026-12-07T13:17:00.000Z';
+    sent[0]?.settle({ state: 'applied', endsAt });
+    states.set(id, { state: 'ended', endsAt, removed: false });
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      decision: 'outcome',
+      broker: { state: 'ended', removed: false },
+    });
+    expect(stage.stats()).toMatchObject({ following: 1 });
+    clock.now += 130_000;
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      decision: 'unremoved',
+      broker: { state: 'ended', removed: false },
+    });
+    states.set(id, { state: 'ended', endsAt, removed: true });
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      decision: 'outcome',
+      broker: { state: 'ended', removed: true },
+    });
+    expect(stage.stats()).toMatchObject({ following: 0, unremoved: 1, unfollowed: 0 });
+  });
+
+  test('lets go of a response ended, lost or failed that the broker answers with no removal to read back', async () => {
+    // As a block's end is answered, which the kernel removes, and every end by a broker of an
+    // earlier release.
+    for (const state of ['ended', 'lost', 'failed'] as const) {
+      const { sent, propose, stage, states } = setUpBroker();
+      propose();
+      const id = sent[0]?.id as string;
+      const endsAt = '2026-12-07T13:17:00.000Z';
+      sent[0]?.settle({ state: 'applied', endsAt });
+      states.set(id, { state, endsAt });
+      await stage.follow();
+      expect(stage.stats()).toMatchObject({ following: 0 });
+    }
+  });
+
   test('asks the broker about the requests a previous run followed, and records what became of each', async () => {
     const request = (id: string) => ({
       id,

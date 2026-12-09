@@ -69,16 +69,26 @@ export const FOLLOWED_STATES: readonly RequestState[] = [
   'applied',
   'unknown',
 ];
-// The states of a response the broker ended and removes the block of: the stage follows one until
-// the broker read its block back removed, which it records and notifies then.
+// The states of a response the broker ended by a decision, before it undoes it: the stage follows
+// one until the broker read it back undone, its block removed or its unit thawed, which it records
+// and notifies then.
 export const REMOVED_STATES: readonly RequestState[] = ['reverted', 'cleared'];
+// The other states a response ends in. Of a freeze, which no timer of the host thaws, the broker
+// answers whether its unit was read back thawed: the stage follows one the broker answers with
+// `removed` false until it was. Of a block, which the kernel removes, and of a broker of an earlier
+// release, the answer holds no `removed`, and the stage lets it go.
+export const ENDED_STATES: readonly RequestState[] = ['ended', 'lost', 'failed'];
+
+// Whether `outcome` is the end of a response the broker has not read back undone.
+const unremovedOf = (outcome: BrokerOutcome): boolean =>
+  'state' in outcome &&
+  ((REMOVED_STATES.includes(outcome.state) &&
+    !('removed' in outcome && outcome.removed === true)) ||
+    (ENDED_STATES.includes(outcome.state) && 'removed' in outcome && outcome.removed === false));
 
 // Whether the stage goes on following a request the broker answered with `outcome`.
 const followedOf = (outcome: BrokerOutcome): boolean =>
-  'state' in outcome &&
-  (FOLLOWED_STATES.includes(outcome.state) ||
-    (REMOVED_STATES.includes(outcome.state) &&
-      !('removed' in outcome && outcome.removed === true)));
+  'state' in outcome && (FOLLOWED_STATES.includes(outcome.state) || unremovedOf(outcome));
 // How often the stage asks the broker for the state of the requests it follows.
 export const FOLLOW_MS = 10_000;
 // How long past a request's time the stage still follows it: the broker writes the end of a
@@ -150,7 +160,8 @@ export interface ResponseRecord extends OutputRecord {
     expiresAt?: string;
     // Until when the response is in force, once approved.
     endsAt?: string;
-    // Of a response reverted or cleared: whether the broker read its block back removed.
+    // Of a response ended, as the broker answers it: whether it read the response back undone, its
+    // block removed or its unit thawed.
     removed?: boolean;
     // Of a response the broker approved on its automatic policy, with no administrator.
     authorization?: 'automatic';
@@ -181,8 +192,8 @@ export type AskedRequest = Pick<
 export interface FollowedRequest {
   request: AskedRequest;
   // The state of the broker's last recorded, or null before one is: the request is being sent, or
-  // its answer was lost. A state of REMOVED_STATES is recorded with its block not read back
-  // removed yet.
+  // its answer was lost. A state of REMOVED_STATES or ENDED_STATES is recorded with the response
+  // not read back undone yet.
   state: RequestState | null;
   // Whether a record of the request was written: a request whose answer was lost has the record of
   // its failure, and one sent as the daemon stopped has none.
@@ -240,10 +251,10 @@ const unitKey = (session: string, claims: ProcessClaims): string =>
   JSON.stringify([session, claims.unit, claims.invocationId]);
 
 // The time past which a request in `outcome`'s state is no longer followed: its evidence's age while
-// it waits, its response's end once approved, and the grace after either. Of a removal the broker
-// has not read back, the time it is told at.
+// it waits, its response's end once approved, and the grace after either. Of a response ended that
+// the broker has not read back undone, the time it is told at.
 const untilOf = (outcome: BrokerOutcome, record: AskedRequest, now: number): number => {
-  if ('state' in outcome && REMOVED_STATES.includes(outcome.state)) return now + FOLLOW_GRACE_MS;
+  if (unremovedOf(outcome)) return now + FOLLOW_GRACE_MS;
   const end =
     'state' in outcome && outcome.state !== 'pending' && outcome.state !== 'refused'
       ? outcome.endsAt
@@ -705,9 +716,14 @@ export class ResponseStage {
           until = untilOf(outcome, followed.request, now);
         }
       }
-      if (held && now > until && state !== null && REMOVED_STATES.includes(state)) {
-        // A removal the broker has not read back is never let go: it is told, and told again
-        // while it stays so. The broker approves nothing meanwhile.
+      if (
+        held &&
+        now > until &&
+        state !== null &&
+        (REMOVED_STATES.includes(state) || ENDED_STATES.includes(state))
+      ) {
+        // A response ended that the broker has not read back undone is never let go: it is told,
+        // and told again while it stays so. A state of ENDED_STATES is followed only then.
         this.counts.unremoved += 1;
         this.deps.write(recordOf(followed.request, 'unremoved', outcome, now));
         until = now + UNREMOVED_REPEAT_MS;

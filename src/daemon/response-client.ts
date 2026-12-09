@@ -41,7 +41,8 @@ export type BrokerOutcome =
       state: Exclude<RequestState, 'refused'>;
       expiresAt?: string;
       endsAt?: string;
-      // Of a response reverted or cleared: whether the broker read its block back removed.
+      // Of a response ended in a state that may leave it in force: whether the broker read it back
+      // undone, its block removed or its unit thawed.
       removed?: boolean;
       // Of a response the broker approved on its automatic policy, with no administrator.
       authorization?: 'automatic';

@@ -507,7 +507,7 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
   });
 
   test('keeps in view a freeze its end did not thaw, and approves no other until it is read back thawed', async () => {
-    const { b, systemd, pendingFreeze, typesOf, freezerOf } = await withExecutor();
+    const { b, systemd, pendingFreeze, stateOf, typesOf, freezerOf } = await withExecutor();
     const id = await pendingFreeze();
     await b.engine.approve(ADMIN, id);
     systemd.thawCall = THAW_FAILS;
@@ -515,6 +515,8 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
     await b.engine.tick();
     expect(typesOf(id).at(-1)).toBe('ended');
     expect(freezerOf()).toBe('frozen');
+    // Ended, and not undone: a client is told the unit was not read back thawed.
+    expect(stateOf(id)).toMatchObject({ state: 'ended', removed: false });
     expect(await b.engine.active()).toMatchObject({
       ok: true,
       active: {
@@ -538,6 +540,103 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
       request: { state: 'applied' },
     });
     expect(freezerOf()).toBe('running');
+    expect(stateOf(id)).toMatchObject({ state: 'ended', removed: true });
+  });
+
+  test('tells a failed freeze undone only once the executor no longer holds its unit', async () => {
+    const { b, systemd, live, pendingFreeze, stateOf, typesOf, freezerOf } = await withExecutor();
+    const id = await pendingFreeze();
+    // The process ends as its unit is frozen: the executor thaws the unit, here in vain.
+    systemd.freezeCall = async (unit) => {
+      live.fate = 'ended';
+      return systemd.apply(unit, 'frozen');
+    };
+    systemd.thawCall = THAW_FAILS;
+    expect(await b.engine.approve(ADMIN, id)).toMatchObject({
+      ok: true,
+      request: { state: 'failed' },
+    });
+    expect(typesOf(id).at(-1)).toBe('failed');
+    expect(freezerOf()).toBe('frozen');
+    expect(stateOf(id)).toMatchObject({ state: 'failed', removed: false });
+    systemd.thawCall = async (unit) => systemd.apply(unit, 'running');
+    await b.engine.tick();
+    expect(freezerOf()).toBe('running');
+    expect(stateOf(id)).toMatchObject({ state: 'failed', removed: true });
+  });
+
+  test('tells no freeze undone while a call the executor made of systemd may still be carried out', async () => {
+    const { b, systemd, pendingFreeze, stateOf, freezerOf } = await withExecutor();
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    // A FreezeUnit of another unit that got no answer: the executor no longer holds this freeze,
+    // but its reading may still change.
+    systemd.late.add('report.service');
+    const reverted = await b.engine.revert(ADMIN, id);
+    expect(reverted).toMatchObject({ ok: false });
+    expect(freezerOf()).toBe('running');
+    expect(stateOf(id)).toMatchObject({ state: 'reverted', removed: false });
+    systemd.late.delete('report.service');
+    await b.engine.tick();
+    expect(stateOf(id)).toMatchObject({ state: 'reverted', removed: true });
+    // The stop alike.
+    const other = await pendingFreeze({ unit: 'web.service' });
+    await b.engine.approve(ADMIN, other);
+    systemd.late.add('report.service');
+    const stopped = await b.engine.stop(ADMIN);
+    expect(stopped).toMatchObject({ ok: false });
+    expect(stopped.ok ? '' : stopped.error).toContain(
+      'systemd.freeze_unit: a call the executor made of systemd may still be carried out',
+    );
+    expect(stateOf(other)).toMatchObject({ state: 'cleared', removed: false });
+    systemd.late.delete('report.service');
+    await b.engine.tick();
+    expect(stateOf(other)).toMatchObject({ state: 'cleared', removed: true });
+  });
+
+  test('ends a freeze held past its end whatever systemd shows of its unit', async () => {
+    const { b, systemd, pendingFreeze, typesOf } = await withExecutor();
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    systemd.show = async () => ({ ok: false, error: 'systemctl gave no answer within 5 s' });
+    systemd.thawCall = THAW_FAILS;
+    b.clock.now += 140_000;
+    await b.engine.tick();
+    expect(typesOf(id).at(-1)).toBe('ended');
+  });
+
+  test('approves no freeze while systemd is not read back holding one in force frozen', async () => {
+    const { b, systemd, pendingFreeze, stateOf } = await withExecutor();
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    const show = systemd.show.bind(systemd);
+    systemd.show = async (unit) =>
+      unit === UNIT ? { ok: false, error: 'systemctl gave no answer within 5 s' } : show(unit);
+    await b.engine.tick();
+    expect(stateOf(id)).toMatchObject({ state: 'applied' });
+    expect(await b.engine.status()).toMatchObject({
+      ok: true,
+      status: {
+        executor: `the executor holds 1 freezes of responses in force that systemd was not read back holding frozen: ${UNIT} (its freezer state could not be read)`,
+      },
+    });
+    expect(await b.engine.active()).toMatchObject({
+      ok: true,
+      active: { responses: [{ id, held: true, freezer: null }] },
+    });
+    const other = await pendingFreeze({ unit: 'web.service' });
+    expect(await b.engine.approve(ADMIN, other)).toMatchObject({ ok: false, refusal: 'executor' });
+    // Still being frozen tells no more.
+    systemd.show = show;
+    const properties = systemd.units.get(UNIT) as UnitProperties;
+    properties.freezerState = 'freezing';
+    expect(await b.engine.approve(ADMIN, other)).toMatchObject({ ok: false, refusal: 'executor' });
+    properties.freezerState = 'frozen';
+    expect(await b.engine.approve(ADMIN, other)).toMatchObject({
+      ok: true,
+      request: { state: 'applied' },
+    });
+    expect(stateOf(id)).toMatchObject({ state: 'applied' });
   });
 
   test('takes a unit thawed by hand before its end as lost, and never freezes it again', async () => {
@@ -698,6 +797,19 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
     });
     expect(await b.engine.revert(ADMIN, block.id as string)).toMatchObject({ ok: true });
     expect(link.calls).toEqual([]);
+  });
+
+  test("answers no removal of a block's end, which the kernel removes", async () => {
+    const { b } = await withExecutor();
+    const block = request();
+    const id = block.id as string;
+    await b.engine.request(CLIENT, block);
+    await b.engine.approve(ADMIN, id);
+    b.clock.now += 1_000_000;
+    await b.engine.tick();
+    const answer = b.engine.state(CLIENT, { v: 1, type: 'state', id });
+    expect(answer).toMatchObject({ state: 'ended' });
+    expect(answer).not.toHaveProperty('removed');
   });
 
   test('reads the executor only while its policy allows freezes or its journal holds one', async () => {

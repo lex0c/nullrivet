@@ -321,13 +321,24 @@ $ nullrivet-response pending
   that gained a restart setting refuses the approval as `ineligible`, with the reasons. The
   executor checks the same again before it freezes.
 - **"Carried out"** means the executor answered the unit frozen. `active` says whether the executor
-  still held it at its last reading, and the unit's freezer state.
+  still held it at its last reading, and the unit's freezer state. A unit the executor could not
+  read, or still shows being frozen, keeps the broker from approving another freeze until a
+  reading tells.
+- **An ended freeze is not a thawed unit.** Whatever ends a freeze, its end, a revert, the stop, or
+  a failure, the unit stays frozen until the executor thaws it. The broker tells the daemon whether
+  it saw the unit thawed, and the daemon tells you when it did not within two minutes, then every
+  hour.
 - **A freeze the broker cannot account for**, one the executor holds with no response in force
   behind it, is thawed, and the broker approves no freeze until it reads it thawed.
   `nullrivet-response reconcile` reads the executor again and tells what stands in the way.
 - **An executor that does not answer** keeps the broker from approving any freeze, and from
   telling what it holds; blocks go on. A freeze still ends: the executor thaws each unit at its
   end, or when it starts again, if it was down then.
+- **One operation at a time.** The broker carries out its operations one after the other, whatever
+  their action: a block's approval or revert waits for a freeze's operation under way, up to two
+  and a half minutes when the executor is slow. The stop holds at once, and removes the blocks
+  once that operation ended. An approval the command stops waiting for goes on: `pending` and
+  `active` tell what became of it.
 
 ## Let it block on its own
 

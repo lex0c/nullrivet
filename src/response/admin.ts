@@ -213,6 +213,9 @@ const describeHeld = (response: ActiveView): string[] => {
       ...(response.held === false
         ? ['  not held frozen when the executor was last read back']
         : []),
+      ...(response.held === true && response.freezer === null
+        ? ["  its unit's freezer state could not be read when the executor was last read back"]
+        : []),
       ...(response.freezer === null || response.freezer === 'frozen'
         ? []
         : [`  its unit was read ${response.freezer}`]),

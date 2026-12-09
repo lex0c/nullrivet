@@ -528,14 +528,15 @@ export class ResponseEngine {
 
   private answerOf(tracked: Tracked, now: number): RequestAnswer {
     const state = this.book.stateOf(tracked, now);
+    const handler = this.handlerOf(tracked);
     return {
       v: 1,
       id: tracked.request.id,
       state,
       ...(state === 'pending' ? { expiresAt: iso(tracked.expiresAt) } : {}),
       ...(tracked.endsAt === undefined ? {} : { endsAt: iso(tracked.endsAt) }),
-      ...(state === 'reverted' || state === 'cleared'
-        ? { removed: this.handlerOf(tracked).undoneWhy(tracked) === null }
+      ...(handler.undoneStates.includes(state)
+        ? { removed: handler.undoneWhy(tracked) === null }
         : {}),
       ...(tracked.authorization === undefined ? {} : { authorization: 'automatic' as const }),
     };

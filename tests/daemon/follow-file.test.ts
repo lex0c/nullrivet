@@ -204,8 +204,8 @@ describe('readFollowFile', () => {
         'has a request, requests[0], that has a field "signature" the file never holds',
       ],
       [
-        fileOf({ lastState: 'ended' }),
-        'has a request, requests[0], that has a lastState that is not one of pending, approved, applied, unknown, reverted, cleared, or null',
+        fileOf({ lastState: 'denied' }),
+        'has a request, requests[0], that has a lastState that is not one of pending, approved, applied, unknown, reverted, cleared, ended, lost, failed, or null',
       ],
       [
         fileOf({ address: '203.000.113.77' }),
@@ -269,13 +269,13 @@ describe.if(process.platform === 'linux')('keptFollow', () => {
 
   test('keeps a file it cannot read aside, tells it, and follows none of its requests', async () => {
     const path = fileIn();
-    writeFileSync(path, fileOf({ lastState: 'ended' }), { mode: 0o600 });
+    writeFileSync(path, fileOf({ lastState: 'denied' }), { mode: 0o600 });
     const kept = await keep(path);
     expect(kept.restored).toEqual([]);
     expect(kept.told).toEqual([
-      `the follow file ${path} has a request, requests[0], that has a lastState that is not one of pending, approved, applied, unknown, reverted, cleared, or null; it was kept as ${path}.invalid-${UNTIL}, and the requests it held are not followed: their later states are not recorded`,
+      `the follow file ${path} has a request, requests[0], that has a lastState that is not one of pending, approved, applied, unknown, reverted, cleared, ended, lost, failed, or null; it was kept as ${path}.invalid-${UNTIL}, and the requests it held are not followed: their later states are not recorded`,
     ]);
-    expect(readFileSync(`${path}.invalid-${UNTIL}`, 'utf8')).toBe(fileOf({ lastState: 'ended' }));
+    expect(readFileSync(`${path}.invalid-${UNTIL}`, 'utf8')).toBe(fileOf({ lastState: 'denied' }));
     expect(await readFollowFile(path)).toEqual({ requests: [] });
   });
 

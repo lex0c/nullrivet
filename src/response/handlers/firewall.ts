@@ -13,7 +13,7 @@ import { type HostView, hostProtects } from '../host.ts';
 import type { JournalEntry } from '../journal.ts';
 import { isTrackedOf, type TrackedOf } from '../limits.ts';
 import type { BlockAutomaticPolicy, BlockPolicy } from '../policy.ts';
-import type { BlockRequest, BrokerRefusal } from '../protocol.ts';
+import type { BlockRequest, BrokerRefusal, RequestState } from '../protocol.ts';
 import type { ActionHandler, HandlerContext } from './handler.ts';
 
 // The blocks of `firewall.block_ip`, in a table of the broker's own, by its adapter: nftables, or
@@ -59,6 +59,11 @@ const isPrivate = (address: string, limits: BlockPolicy): boolean =>
 export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
   readonly action = 'firewall.block_ip';
   readonly unhealthy = 'firewall';
+  // A block ends by the kernel's timer, which no reading has to confirm, and one lost or failed was
+  // read back without it, or is removed as the block of a response the journal ended, which keeps
+  // the broker from approving while it stays. A revert or the stop ends a block before its timer:
+  // it stays until the broker removes it.
+  readonly undoneStates: readonly RequestState[] = ['reverted', 'cleared'];
   // Why the firewall is not as the broker expects it: its table differs from root's, it holds
   // blocks the journal does not account for, it cannot be read, or a process of the adapter may
   // still change it. The broker approves no block while it holds.

@@ -24,6 +24,7 @@ import {
 } from './kept-file.ts';
 import {
   type AskedRequest,
+  ENDED_STATES,
   FOLLOWED_STATES,
   type FollowedRequest,
   MAX_FOLLOWED,
@@ -145,7 +146,7 @@ const entryOf = (value: unknown): FollowedRequest | string => {
     value.evidence === undefined ? undefined : evidenceOf(value.evidence, fields.value.action);
   if (evidence === null) return 'has evidence not as a record names it';
   const { lastState, recorded } = value;
-  const states = [...FOLLOWED_STATES, ...REMOVED_STATES];
+  const states = [...FOLLOWED_STATES, ...REMOVED_STATES, ...ENDED_STATES];
   if (lastState !== null && !states.includes(lastState as RequestState)) {
     return `has a lastState that is not one of ${states.join(', ')}, or null`;
   }

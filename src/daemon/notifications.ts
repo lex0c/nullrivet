@@ -5,7 +5,12 @@ import { redactText, type Secret } from '../sandbox/redaction.ts';
 import { FINDING_SEVERITIES, type FindingSeverity } from '../tools/report-finding.ts';
 import type { DaemonConfig, NotificationType } from './config.ts';
 import { type Batch, severityRank } from './events.ts';
-import type { ResponseRecord, ResponseRefusal } from './response.ts';
+import {
+  ENDED_STATES,
+  REMOVED_STATES,
+  type ResponseRecord,
+  type ResponseRefusal,
+} from './response.ts';
 import { type SessionRecord, sessionFailed } from './session.ts';
 import type { OutputRecord } from './supervisor.ts';
 
@@ -100,7 +105,8 @@ const RESPONSE_TYPES: Record<
 // person: approved, which the outcome follows; denied and expired, which an administrator decided
 // or let lapse; ended, at its time; and a refusal, of a broker that no longer knows the request.
 // Reverted and cleared are told once the broker read the block back removed: the decision alone
-// leaves the block dropping.
+// leaves the block dropping. A freeze ended, lost or failed that the broker has not read back
+// thawed is told the same, once it was: until then, the unit may still be frozen.
 const OUTCOME_TYPES: Partial<Record<RequestState, NotificationType>> = {
   applied: 'response.applied',
   unknown: 'response.unknown',
@@ -180,10 +186,14 @@ const responseNotification = (
   const { decision } = record;
   const state = record.broker?.state ?? 'refused';
   const later = decision === 'outcome' || decision === 'taken';
-  const ending = state === 'reverted' || state === 'cleared';
+  const removed = record.broker?.removed;
+  // Whether the broker ended the response, and has not read it back undone yet.
+  const unremoved =
+    (REMOVED_STATES.includes(state) && removed !== true) ||
+    (ENDED_STATES.includes(state) && removed === false);
   const automatic = later && state === 'applied' && record.broker?.authorization === 'automatic';
   const found = later
-    ? ending && record.broker?.removed !== true
+    ? unremoved
       ? undefined
       : automatic
         ? 'response.automatic'
@@ -201,6 +211,13 @@ const responseNotification = (
   const freeze = unit !== undefined;
   const host = freeze ? 'its executor' : 'its firewall';
   const undone = freeze ? 'its unit back thawed' : 'its block back removed';
+  const ended: Partial<Record<RequestState, string>> = {
+    reverted: 'which an administrator reverted',
+    cleared: 'which the emergency stop ended',
+    ended: 'which ended',
+    lost: 'which ended before its end with no decision of the response broker',
+    failed: 'which failed',
+  };
   const outcomes: Partial<Record<RequestState, string>> = {
     applied: `the response broker carried out ${response}, ${asked}, until ${record.broker?.endsAt}`,
     unknown: `the response broker cannot tell whether it carried out ${response}, ${asked}; it reads ${host} back until it can`,
@@ -216,7 +233,7 @@ const responseNotification = (
     : later
       ? (outcomes[state] as string)
       : record.decision === 'unremoved'
-        ? `the response broker has not read back ${freeze ? 'thawed' : 'removed'} ${response}, ${asked}, which ${state === 'cleared' ? 'the emergency stop ended' : 'an administrator reverted'}; it approves no ${freeze ? 'freeze' : 'block'} until it can`
+        ? `the response broker has not read back ${freeze ? 'thawed' : 'removed'} ${response}, ${asked}, ${ended[state]}; ${freeze ? 'the unit may still be frozen' : 'it approves no block until it can'}`
         : record.decision === 'recommended'
           ? `the rule ${record.rule} recommends ${response}, observed by ${record.evidence?.issuer} at ${record.evidence?.observedAt}`
           : record.decision === 'pending'

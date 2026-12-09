@@ -548,11 +548,41 @@ describe('notificationsOf, of responses', () => {
     expect(outcome('cleared', 'unremoved', false)).toMatchObject({
       type: 'response.unknown',
       title: expect.stringContaining(
-        `the response broker has not read back thawed ${response}, which the emergency stop ended; it approves no freeze`,
+        `the response broker has not read back thawed ${response}, which the emergency stop ended; the unit may still be frozen`,
       ),
     });
     // No outcome carries the details of the proposal.
     expect(outcome('unknown')?.details).toBeUndefined();
+  });
+
+  test('tells a freeze ended, lost or failed once the broker read its unit back thawed', () => {
+    const outcome = (state: string, removed?: boolean, decision = 'outcome') =>
+      derive(
+        freeze({
+          decision,
+          eligibility: undefined,
+          broker: { state, ...(removed === undefined ? {} : { removed }) },
+        }),
+      )[0]?.notification;
+    const response =
+      'systemd.freeze_unit of batch-worker.service for 600 seconds, which the rule ssh asked for';
+    // The unit may still be frozen: told once it was read back thawed, or as an unremoved record.
+    expect(outcome('lost', false)).toBeUndefined();
+    expect(outcome('failed', false)).toBeUndefined();
+    expect(outcome('failed', false, 'taken')).toBeUndefined();
+    expect(outcome('lost', true)).toMatchObject({ type: 'response.lost' });
+    expect(outcome('failed', true)).toMatchObject({ type: 'response.failed' });
+    // A broker of an earlier release answers no `removed`.
+    expect(outcome('failed')).toMatchObject({ type: 'response.failed' });
+    expect(outcome('ended', false)).toBeUndefined();
+    expect(outcome('ended', true)).toBeUndefined();
+    expect(outcome('ended', false, 'unremoved')).toMatchObject({
+      type: 'response.unknown',
+      title: expect.stringContaining(
+        `the response broker has not read back thawed ${response}, which ended; the unit may still be frozen`,
+      ),
+    });
+    expect(outcome('failed', false, 'unremoved')?.title).toContain(`${response}, which failed;`);
   });
 
   test('tells a freeze of a unit that could not be read as of unknown eligibility', () => {

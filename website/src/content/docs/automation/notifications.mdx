@@ -63,11 +63,11 @@ credential never reaches a task.
 | `response.recommended` | The daemon recommends a [response](/automation/daemon/#response-proposals) a task proposed, such as blocking an address, for you to decide on. | `high` |
 | `response.refused` | The daemon refused a task's proposal, which its input may have led it to. | `medium` |
 | `response.pending` | The [response broker](/automation/response-broker/) took a request of the daemon, which waits for an administrator. | `high` |
-| `response.failed` | The response broker refused a request of the daemon, the request did not reach it, or the broker could not carry out a block or a freeze you approved. | `medium` |
+| `response.failed` | The response broker refused a request of the daemon, the request did not reach it, or the broker could not carry out a block or a freeze you approved; of a freeze, once the broker saw its unit thawed. | `medium` |
 | `response.applied` | The response broker blocked an address, or froze a unit, you approved, until the time the notification gives. | `medium` |
 | `response.automatic` | The response broker blocked an address on its own automatic policy, with no administrator, until the time the notification gives. Revert it if it is wrong. | `high` |
-| `response.unknown` | The response broker cannot tell yet whether a block or a freeze you approved went in, or, two minutes after a revert or a stop, whether a block it ended was removed or a unit thawed. It approves nothing of that kind until it can, and the second is told again every hour while it lasts. | `high` |
-| `response.lost` | A block left the firewall before its end, as when the firewall was reloaded, or a frozen unit was thawed before its end by someone other than the broker. The broker does not put it back. | `high` |
+| `response.unknown` | The response broker cannot tell yet whether a block or a freeze you approved went in; or, two minutes after a revert or a stop, or after a freeze ended, was lost or failed, it has not seen the block gone or the unit thawed. A block keeps it from approving another until it can; a unit not seen thawed may still be frozen. The second is told again every hour while it lasts. | `high` |
+| `response.lost` | A block left the firewall before its end, as when the firewall was reloaded, or a frozen unit was thawed before its end by someone other than the broker, told once the broker saw it thawed. The broker does not put it back. | `high` |
 | `response.reverted` | An administrator ended a response before its end, or the broker's emergency stop did, and the broker saw the block gone from the firewall or the unit thawed. | `medium` |
 
 A notification goes to every channel of every route that lists its type and whose `minSeverity` it

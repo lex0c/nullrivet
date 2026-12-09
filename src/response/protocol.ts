@@ -305,8 +305,10 @@ export interface RequestAnswer {
   expiresAt?: string;
   // When a response carried out ends.
   endsAt?: string;
-  // Of a response reverted or cleared: whether it was read back undone since, its block removed or
-  // its unit thawed. Its state is the decision, which the broker writes before it undoes it.
+  // Of a response ended in a state that may leave it in force on the host: whether it was read back
+  // undone since, its block removed or its unit thawed. Of a block reverted or cleared, whose state
+  // is the decision the broker writes before it removes it; of a freeze, whatever ended it, since
+  // no timer of the host thaws a unit.
   removed?: boolean;
   // Of a response the broker approved on its automatic policy, with no administrator.
   authorization?: 'automatic';

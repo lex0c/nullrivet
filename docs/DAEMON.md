@@ -652,7 +652,7 @@ A decision is written as a `response` record:
 | `session`, `rule` | The session that proposed it, and its rule. |
 | `action`, `address` or `unit`, `seconds` | As proposed: the address of a block, the unit of a freeze. |
 | `finding` | The number of the session's finding the proposal rests on, from 1. |
-| `decision` | `recommended` or `refused`; in the approval and automatic modes, `pending`, `taken` or `failed` for a proposal the daemon accepted, `outcome` for each state the broker gave it later, and `unremoved` for a response reverted or cleared whose block the broker has not read back removed, or whose unit it has not read back thawed, in time. |
+| `decision` | `recommended` or `refused`; in the approval and automatic modes, `pending`, `taken` or `failed` for a proposal the daemon accepted, `outcome` for each state the broker gave it later, and `unremoved` for a response reverted or cleared whose block the broker has not read back removed, or a freeze reverted, cleared, ended, lost or failed whose unit it has not read back thawed, in time. |
 | `refusal` | Why it was refused, as above. |
 | `broker` | In the approval and automatic modes: what the broker answered, `state` with `expiresAt` while it waits and `endsAt` once approved, `authorization`, `automatic`, when the broker approved it on its automatic policy, and `removed` once `reverted` or `cleared`; or `state` `refused` and its `refusal`; or the `error` that kept the request from it. The states are the broker's: see [Requests](RESPONSE.md#requests). |
 | `evidence` | The observation the decision rests on, the one consumed or, for a refusal, the latest of the target, absent when none: `issuer`, `sensor`, `flow`, `rule`, `source`, `severity`, `observedAt`, and `keyId` when it was signed. Of a process, `process` in place of `flow`: its `bootId`, `pid`, `starttime`, `startedAt`, `uid`, `exe`, `exeIno`, `exeCtime`, `invocationId` and `cgroupId`, as the claims give them. |
@@ -702,10 +702,13 @@ broker's `clients`, and in the group of the broker's client socket.
   `broker.removed`, `false` until the broker reads the block back removed, with no process of its
   adapter still running that could add it back, or reads the executor back without the freeze.
   The daemon records such a state, follows the request on, records it again once `removed` is
-  `true`, and notifies it then alone. A removal not read back is never let go by its
-  time: two minutes after its state was recorded, and every hour after while it stays so, the daemon
-  writes an `unremoved` record, notified as `response.unknown`. The broker approves nothing
-  meanwhile. A broker that does not answer, or refuses for now, as `busy`, is asked again at the
+  `true`, and notifies it then alone. A freeze has no timer of the host to thaw it: its `ended`,
+  `lost` and `failed` come with `broker.removed` too, and one answered `false` is followed the same
+  way, `lost` and `failed` notified once `removed` is `true`; a block's have none, and end the
+  follow. A removal not read back is never let go by its time: two minutes after its state was
+  recorded, and every hour after while it stays so, the daemon writes an `unremoved` record,
+  notified as `response.unknown`: of a block, the broker approves no block meanwhile; of a freeze,
+  the unit may still be frozen. A broker that does not answer, or refuses for now, as `busy`, is asked again at the
   next round. A request whose answer was lost, recorded as `failed`, is followed too: the broker may
   have taken it. Its first state is recorded as its answer would have been, `pending` while it
   waits, and while the broker does not know it, it is asked again for two minutes. The daemon
@@ -831,11 +834,11 @@ recipient and no format.
 | `response.recommended` | A `response` record that recommends: a person is to decide on it; of a freeze, once the unit was read, with its facts in `details` | `high` |
 | `response.refused` | A `response` record that refuses: the task proposed what the attestations or the rule do not support, which its input may have led it to | `medium` |
 | `response.pending` | A `response` record the broker took: an administrator of the broker is to decide on it before it expires; of a freeze, with its facts in `details` | `high` |
-| `response.failed` | A `response` record the broker refused, or that did not reach it, or an `outcome` the broker failed to carry out | `medium` |
+| `response.failed` | A `response` record the broker refused, or that did not reach it, or an `outcome` the broker failed to carry out; of a freeze, once the broker read its unit back thawed | `medium` |
 | `response.applied` | An `outcome` record: the broker carried the response out, and read the firewall back holding the block, or the executor answered the unit frozen | `medium` |
 | `response.automatic` | An `outcome` or `taken` record: the broker carried the response out on its automatic policy, with no administrator, who may revert it | `high` |
-| `response.unknown` | An `outcome` record: the broker cannot tell yet whether it carried the response out; or an `unremoved` record: two minutes after a revert or a stop, and every hour after, the broker has not read the block back removed or the unit thawed | `high` |
-| `response.lost` | An `outcome` record: the response's block left the firewall before its end, as by a reload, or its unit was thawed before its end with no decision of the broker, and is not carried out again | `high` |
+| `response.unknown` | An `outcome` record: the broker cannot tell yet whether it carried the response out; or an `unremoved` record: two minutes after a revert or a stop, or after a freeze ended, was lost or failed, and every hour after, the broker has not read the block back removed or the unit thawed | `high` |
+| `response.lost` | An `outcome` record: the response's block left the firewall before its end, as by a reload, or its unit was thawed before its end with no decision of the broker, and is not carried out again; of a freeze, once the broker read its unit back thawed | `high` |
 | `response.reverted` | An `outcome` record: an administrator reverted the response, or the broker's emergency stop ended it, and the broker read its block back removed or its unit thawed | `medium` |
 
 A `taken` record is told as an `outcome` of its `broker.state` would be.

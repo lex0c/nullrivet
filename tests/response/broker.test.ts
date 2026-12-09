@@ -457,6 +457,7 @@ describe.if(process.platform === 'linux')('the broker', () => {
     const socket = join(base, 'admin', 'answers.sock');
     const at = '2026-12-07T13:00:00.000Z';
     const id = crypto.randomUUID();
+    const other = crypto.randomUUID();
     const answers: Record<string, unknown> = {
       pending: [
         {
@@ -509,6 +510,19 @@ describe.if(process.platform === 'linux')('the broker', () => {
             held: false,
             freezer: 'running',
           },
+          {
+            id: other,
+            action: 'systemd.freeze_unit',
+            unit: 'web.service',
+            seconds: 120,
+            state: 'applied',
+            approvedBy: 'root',
+            authorization: null,
+            approvedAt: at,
+            endsAt: at,
+            held: true,
+            freezer: null,
+          },
         ],
         unaccounted: [],
         readAt: null,
@@ -559,6 +573,9 @@ describe.if(process.platform === 'linux')('the broker', () => {
         `  approved by root at ${at}`,
         '  not held frozen when the executor was last read back',
         '  its unit was read running',
+        `${other}  systemd.freeze_unit web.service until ${at}`,
+        `  approved by root at ${at}`,
+        "  its unit's freezer state could not be read when the executor was last read back",
         'freezes of the executor no response in force accounts for:',
         `  web.service (${(answers.active as { freezes: { unaccounted: { id: string }[] } }).freezes.unaccounted[0]?.id}), until ${at}: it names no response of the journal`,
         'the firewall was not read back',

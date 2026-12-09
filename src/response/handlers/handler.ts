@@ -4,7 +4,7 @@ import type { AttestationClaims } from '../evidence.ts';
 import type { JournalEntry } from '../journal.ts';
 import type { Tracked, TrackedOf } from '../limits.ts';
 import type { PolicyOf } from '../policy.ts';
-import type { BrokerRefusal, RequestOf } from '../protocol.ts';
+import type { BrokerRefusal, RequestOf, RequestState } from '../protocol.ts';
 
 // What carries out the responses of one action, and holds what it carried out against the
 // journal. The engine owns a request's lifecycle, the same for every action: the checks of its
@@ -40,6 +40,9 @@ export interface ActionHandler<A extends BrokerAction = BrokerAction> {
   readonly action: A;
   // The refusal of an approval while `problem` holds: of the firewall, or of the executor.
   readonly unhealthy: BrokerRefusal;
+  // The states a response ends in that may leave it in force on the host until a reading shows it
+  // undone: a client is told whether one was, by `undoneWhy`.
+  readonly undoneStates: readonly RequestState[];
   // Why a response of `request` may never fall on its target, or null.
   protection(request: RequestOf<A>, limits: PolicyOf<A>): BrokerRefusal | null;
   // Why the target of `request`, as the host shows it now, cannot take its response, or null. Read
@@ -67,7 +70,7 @@ export interface ActionHandler<A extends BrokerAction = BrokerAction> {
   // Called once the journal ended responses by a revert or a stop: a reading taken before may
   // still hold them.
   responsesEnded(): void;
-  // Why the response a revert or a stop ended is not read back undone, or null.
+  // Why a response ended in one of `undoneStates` is not read back undone, or null.
   undoneWhy(tracked: TrackedOf<A>): string | null;
   // Why the host is not as the journal holds it, which keeps the broker from approving a response
   // of the action, or null.

@@ -320,8 +320,16 @@ unit thawed. Of a block, `removed` is `true` once a reading of the firewall take
 of the block, in a table as root makes it with no element the broker cannot read, or no table at
 all, while no `nft` the broker gave up on still runs, before that reading or since, which could add
 the block back. Of a freeze, it is `true` once a reading of the executor taken since no longer holds
-the freeze, and says it holds no unit it cannot name. It is `false` until then, as while a block
-could not be removed or a unit thawed. The dry run, which changes nothing, answers `true`.
+the freeze, while no call the executor made of systemd may still be carried out, and says it holds
+no unit it cannot name. It is `false` until then, as while a block could not be removed or a unit
+thawed. The dry run, which changes nothing, answers `true`.
+
+A freeze has `removed` in every state it ends in: `ended`, `lost` and `failed` as well. No timer of
+the host thaws a unit, and a freeze ended, at its end, before it or as it failed, stays frozen until
+the executor thaws it: a response ended is not a unit thawed. A block's `ended`, `lost` and `failed`
+have none: the kernel removes a block at its end, and one lost or failed was read back without it,
+or is removed with those of the responses the journal ended, which keep the broker from approving
+while they stay.
 
 ## Approval
 
@@ -662,7 +670,8 @@ ended. It holds them against the journal:
 |---|---|
 | A response `applied` it no longer holds, holds being thawed, or whose unit systemd shows neither frozen nor being frozen, before its end less 15 seconds | Writes it `lost`. The unit is not frozen again. |
 | A response `applied` it no longer holds, holds being thawed, or whose unit systemd shows neither frozen nor being frozen, at its end | Writes it `ended`. |
-| A freeze it holds frozen 15 seconds past its response's end | Writes the response `ended`, and asks the executor to thaw it. |
+| A freeze it holds, not being thawed, 15 seconds past its response's end, whatever systemd shows of its unit | Writes the response `ended`, and asks the executor to thaw it. |
+| A freeze of a response in force whose unit systemd was not read back frozen: the executor could not read it, or shows it still being frozen | Writes nothing, and approves no freeze until a reading tells: the freeze is neither confirmed nor undone. |
 | A response `unknown` it holds with the unit frozen | Writes it `applied`. |
 | A response `unknown` it does not hold, or holds being thawed, before its end less 15 seconds, or whose unit systemd shows neither frozen nor being frozen | Writes it `failed`. |
 | A response `unknown` it does not hold, or holds being thawed, at its end | Writes it `ended`. |
@@ -716,8 +725,8 @@ block; the command waits 180 seconds.
 - **`active`**: the host read back, then each response in force, with its address or unit, end,
   administrator, or the issuer and detection of the automatic policy's approval; of a block,
   whether it was there and the packets it dropped; of a freeze, whether the executor held it and
-  the unit's freezer state; and the blocks and the freezes no response in force accounts for, with
-  why.
+  the unit's freezer state, or that it could not be read; and the blocks and the freezes no
+  response in force accounts for, with why.
 - **`revert`**: ends a response in force before its end. The journal holds `reverted` before the
   block is removed or the unit thawed, and the broker reads its host back after: the command exits
   with 1 when the block could not be read back gone, in a table as root makes it, or the executor
@@ -860,6 +869,14 @@ The unit starts after `time-sync.target`, which waits for the clock to be synchr
   nftables: no other host, cloud firewall or container network. `systemd.freeze_unit`, of one
   service the policies list, approved by an administrator alone: no automatic freeze, no scope, no
   process apart from its unit, and no renewal.
+- **One operation at a time, of every action.** The broker carries out its operations one after
+  the other, so that the journal and the limits every action shares stay in one order: a request,
+  an approval, a revert or a reading of a block waits for the operation of a freeze under way, up
+  to 155 seconds for its approval, and up to 120 seconds for a reading of the executor that thaws a
+  freeze. The emergency stop holds at once, and refuses what waits behind the operation under way,
+  but removes the blocks once that operation ended. An approval waiting behind another may be
+  answered past the 180 seconds the command waits: the command then exits with 1, the broker goes
+  on, and `pending` or `active` tells what became of the request.
 - **One freezer state a unit.** systemd keeps no owner of a freeze: a thaw by anyone undoes the
   executor's freeze, which the broker then writes `lost`, and a thaw of the executor undoes a
   freeze an administrator made of a unit it lists.
