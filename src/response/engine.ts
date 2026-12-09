@@ -18,7 +18,7 @@ import {
   readStop,
   writeStop,
 } from './journal.ts';
-import { horizonOf, RequestBook, type Tracked } from './limits.ts';
+import { horizonOf, isResponse, RequestBook, type Tracked } from './limits.ts';
 import type { ActionPolicy, AutomaticPolicy, BrokerPolicy, PolicyOf } from './policy.ts';
 import {
   type BrokerRefusal,
@@ -394,7 +394,7 @@ export class ResponseEngine {
     } else if (problem !== null) {
       deps.log(`the broker takes no request: ${problem}`);
     }
-    this.book.prune(this.now());
+    this.prune(this.now());
   }
 
   // The broker's time. It runs by the monotonic clock from where it began, so that a system clock
@@ -488,6 +488,8 @@ export class ResponseEngine {
     return this.serial(async () => {
       this.tripOnStart(this.now());
       await this.reconcile();
+      // What the reading showed undone, which the journal alone could not tell.
+      this.prune(this.now());
     });
   }
 
@@ -580,7 +582,7 @@ export class ResponseEngine {
   private async takeRequest(client: Party, value: unknown): Promise<RequestAnswer> {
     let now = this.now();
     this.expire(now);
-    this.book.prune(now);
+    this.prune(now);
     const read = readRequest(value);
     if (!read.ok) {
       return this.refuse(idOf(value), 'malformed', `a request of ${client.user}: ${read.error}`);
@@ -1145,6 +1147,19 @@ export class ResponseEngine {
 
   private responsesEnded(): void {
     for (const handler of this.handlerList()) handler.responsesEnded();
+  }
+
+  // Forgets the requests past the horizon, but for those whose response the host may still hold:
+  // approved and in force in the journal, or ended in a state their handler reads back undone,
+  // while no reading showed them undone.
+  private prune(now: number): void {
+    this.book.prune(now, (tracked) => {
+      const handler = this.handlerOf(tracked);
+      return (
+        (isResponse(tracked) || handler.undoneStates.includes(tracked.state)) &&
+        handler.undoneWhy(tracked) !== null
+      );
+    });
   }
 
   private handlerOf(tracked: Tracked): ActionHandler {

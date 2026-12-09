@@ -79,12 +79,24 @@ export const REMOVED_STATES: readonly RequestState[] = ['reverted', 'cleared'];
 // release, the answer holds no `removed`, and the stage lets it go.
 export const ENDED_STATES: readonly RequestState[] = ['ended', 'lost', 'failed'];
 
+// The states of a response the broker holds in force, once approved.
+const IN_FORCE_STATES: readonly RequestState[] = ['approved', 'applied', 'unknown'];
+
 // Whether `outcome` is the end of a response the broker has not read back undone.
 const unremovedOf = (outcome: BrokerOutcome): boolean =>
   'state' in outcome &&
   ((REMOVED_STATES.includes(outcome.state) &&
     !('removed' in outcome && outcome.removed === true)) ||
     (ENDED_STATES.includes(outcome.state) && 'removed' in outcome && outcome.removed === false));
+
+// Whether a request in `state`, past the time it is followed until, is told unremoved rather than
+// let go: a response ended that the broker has not read back undone, or a freeze the broker still
+// holds in force past its end, as while it cannot read the executor. No timer of the host thaws a
+// unit; a block leaves the firewall at its end.
+const unremovedPast = (request: AskedRequest, state: RequestState): boolean =>
+  REMOVED_STATES.includes(state) ||
+  ENDED_STATES.includes(state) ||
+  (request.action === 'systemd.freeze_unit' && IN_FORCE_STATES.includes(state));
 
 // Whether the stage goes on following a request the broker answered with `outcome`.
 const followedOf = (outcome: BrokerOutcome): boolean =>
@@ -716,14 +728,9 @@ export class ResponseStage {
           until = untilOf(outcome, followed.request, now);
         }
       }
-      if (
-        held &&
-        now > until &&
-        state !== null &&
-        (REMOVED_STATES.includes(state) || ENDED_STATES.includes(state))
-      ) {
-        // A response ended that the broker has not read back undone is never let go: it is told,
-        // and told again while it stays so. A state of ENDED_STATES is followed only then.
+      if (held && now > until && state !== null && unremovedPast(followed.request, state)) {
+        // A response that may still be in force on the host is never let go: it is told, and told
+        // again while it stays so. A state of ENDED_STATES is followed only then.
         this.counts.unremoved += 1;
         this.deps.write(recordOf(followed.request, 'unremoved', outcome, now));
         until = now + UNREMOVED_REPEAT_MS;

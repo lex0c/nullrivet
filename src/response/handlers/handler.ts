@@ -70,7 +70,8 @@ export interface ActionHandler<A extends BrokerAction = BrokerAction> {
   // Called once the journal ended responses by a revert or a stop: a reading taken before may
   // still hold them.
   responsesEnded(): void;
-  // Why a response ended in one of `undoneStates` is not read back undone, or null.
+  // Why a response ended in one of `undoneStates`, or still in force in the journal, is not read
+  // back undone, or null.
   undoneWhy(tracked: TrackedOf<A>): string | null;
   // Why the host is not as the journal holds it, which keeps the broker from approving a response
   // of the action, or null.

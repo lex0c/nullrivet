@@ -565,6 +565,35 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
     expect(stateOf(id)).toMatchObject({ state: 'failed', removed: true });
   });
 
+  test('keeps a freeze past every window it counts while its unit is not read back thawed', async () => {
+    const { b, systemd, pendingFreeze, stateOf, freezerOf } = await withExecutor();
+    const id = await pendingFreeze();
+    await b.engine.approve(ADMIN, id);
+    systemd.thawCall = THAW_FAILS;
+    b.clock.now += 140_000;
+    await b.engine.tick();
+    // Two days on, past the day, the cooldowns and the age of an observation it keeps requests for.
+    b.clock.now += 2 * 86_400_000;
+    await b.engine.tick();
+    // A request forgets what is past them, whatever the request.
+    expect(await b.engine.request(CLIENT, { v: 1, type: 'request' })).toMatchObject({
+      refusal: 'malformed',
+    });
+    expect(stateOf(id)).toMatchObject({ state: 'ended', removed: false });
+    // And so does a start, on what the journal holds, once the executor was read.
+    await b.restart();
+    await b.engine.start();
+    expect(freezerOf()).toBe('frozen');
+    expect(stateOf(id)).toMatchObject({ state: 'ended', removed: false });
+    systemd.thawCall = async (unit) => systemd.apply(unit, 'running');
+    await b.engine.tick();
+    expect(freezerOf()).toBe('running');
+    expect(stateOf(id)).toMatchObject({ state: 'ended', removed: true });
+    await b.restart();
+    await b.engine.start();
+    expect(stateOf(id)).toMatchObject({ state: 'refused', refusal: 'not-known' });
+  });
+
   test('tells no freeze undone while a call the executor made of systemd may still be carried out', async () => {
     const { b, systemd, pendingFreeze, stateOf, freezerOf } = await withExecutor();
     const id = await pendingFreeze();

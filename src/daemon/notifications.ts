@@ -106,7 +106,8 @@ const RESPONSE_TYPES: Record<
 // or let lapse; ended, at its time; and a refusal, of a broker that no longer knows the request.
 // Reverted and cleared are told once the broker read the block back removed: the decision alone
 // leaves the block dropping. A freeze ended, lost or failed that the broker has not read back
-// thawed is told the same, once it was: until then, the unit may still be frozen.
+// thawed is told the same, once it was: until then, the unit may still be frozen. A freeze the
+// broker still holds in force past its end is told by an unremoved record.
 const OUTCOME_TYPES: Partial<Record<RequestState, NotificationType>> = {
   applied: 'response.applied',
   unknown: 'response.unknown',
@@ -211,7 +212,13 @@ const responseNotification = (
   const freeze = unit !== undefined;
   const host = freeze ? 'its executor' : 'its firewall';
   const undone = freeze ? 'its unit back thawed' : 'its block back removed';
+  // How a response not read back undone ended, or, of a freeze the broker still holds in force
+  // past its end, when it was to end.
+  const due = `which was to end at ${record.broker?.endsAt}`;
   const ended: Partial<Record<RequestState, string>> = {
+    approved: due,
+    applied: due,
+    unknown: due,
     reverted: 'which an administrator reverted',
     cleared: 'which the emergency stop ended',
     ended: 'which ended',

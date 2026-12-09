@@ -197,11 +197,12 @@ export class FirewallHandler implements ActionHandler<'firewall.block_ip'> {
     }
   }
 
-  // Whether the block of a response a revert or a stop ended was read back removed: by a reading
-  // of the firewall taken since it ended, which holds none of it, in a table as root makes it, or
-  // no table, while no process of the adapter may still add it back. Its end in the journal is the
-  // decision; until a reading shows it, the block may still drop. One ended before this run is
-  // read back by its first reading. An adapter with no firewall removes nothing.
+  // Whether the block of a response a revert or a stop ended, or of one still in force in the
+  // journal, was read back removed: by a reading of the firewall taken since the last revert or
+  // stop, which holds none of it, in a table as root makes it, or no table, while no process of
+  // the adapter may still add it back. Its end in the journal is the decision; until a reading
+  // shows it, the block may still drop. One ended before this run is read back by its first
+  // reading. An adapter with no firewall removes nothing.
   undoneWhy(tracked: Block): string | null {
     if (this.busy()) return BUSY;
     if (this.firewallless) return null;

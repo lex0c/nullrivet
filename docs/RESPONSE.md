@@ -485,7 +485,7 @@ and last request, how often the evaluation agreed with the administrators, the r
 eligible that were denied, those it declined that were approved, those that lapsed, the count of
 those still pending, and each request where the two differ. A policy changed is measured apart
 from the one before, of the requests the broker still keeps: those that ended within a day and the
-longest cooldown. The requests are the model's proposals, and `shadow` does not tell one model's
+longest cooldown, and those it has not read back undone. The requests are the model's proposals, and `shadow` does not tell one model's
 from another's: a change of the daemon's model, its version or its reasoning effort, with the
 policy unchanged, is counted with the requests before it. An administrator's decision is
 no ground truth either: a divergence is a request to read again, and the measure is how the policy
@@ -800,7 +800,10 @@ before it, 64 zeros for the first.
 
 When the broker starts, it reads the journal whole and rebuilds what it needs: the requests and
 their ids, the observations they consumed, and the responses that count against the limits, those
-of the last day, the longest cooldown and a minute.
+of the last day, the longest cooldown and a minute. Whatever their age, it keeps too the responses
+that may still stand on the host: one the journal holds in force, a block a revert or the stop
+ended, or a freeze whatever ended it, until a reading shows it undone. A client that follows one is
+never answered `not-known` while its block may still drop or its unit stay frozen.
 
 - **A crash during a write** leaves a last line without its line break, which the broker never
   acted on: it is removed, and the broker says so in its log.

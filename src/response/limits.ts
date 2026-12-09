@@ -435,8 +435,10 @@ export class RequestBook {
   }
 
   // Forgets the requests past the horizon: none of them counts against a limit any more, and the
-  // observations they consumed are too old for any action to take.
-  prune(now: number): void {
+  // observations they consumed are too old for any action to take. One whose response the host
+  // may still hold, by `held`, is kept whatever its age, until a reading shows it undone: a client
+  // following it is never told the broker no longer knows it while its effect may stand.
+  prune(now: number, held: (tracked: Tracked) => boolean = () => false): void {
     for (const [id, tracked] of this.byId) {
       const end = endOf(tracked, now);
       // One the shadow held eligible counts against a renewal a day past the end its response
@@ -446,6 +448,7 @@ export class RequestBook {
           ? tracked.requestedAt + tracked.request.seconds * 1000
           : Number.NEGATIVE_INFINITY;
       if (end === null || now - Math.max(end, simulated) <= this.horizonMs) continue;
+      if (held(tracked)) continue;
       this.byId.delete(id);
       this.identities.delete(attestationIdentity(tracked.claims));
       this.lowWater = Math.max(this.lowWater, tracked.claims.observedAt);

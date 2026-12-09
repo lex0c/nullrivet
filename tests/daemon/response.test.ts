@@ -1185,4 +1185,64 @@ describe('ResponseStage of a freeze', () => {
     });
     expect(read).toEqual([]);
   });
+
+  test('never lets go of a freeze the broker still holds in force past its end', async () => {
+    // As while the broker cannot read the executor: no timer of the host thaws the unit.
+    const written: ResponseRecord[] = [];
+    const sent: { request: Record<string, unknown>; settle: (o: BrokerOutcome) => void }[] = [];
+    const states = new Map<string, BrokerOutcome>();
+    const clock = { now: T0 + 60_000 };
+    const stage = new ResponseStage(
+      {
+        asset: 'vm-prod-01',
+        write: (record) => written.push(record),
+        now: () => clock.now,
+        broker: {
+          submit: (_id, request, settle) => sent.push({ request, settle }),
+          check: async (id) => states.get(id) ?? { error: 'the broker cannot be reached' },
+        },
+        readUnit: async () => ({ ok: true, value: RUNNING }),
+      },
+      300_000,
+    );
+    const rule = freezeRule();
+    const asked: DaemonRule = {
+      ...rule,
+      response: { ...(rule.response as NonNullable<DaemonRule['response']>), mode: 'approval' },
+    };
+    stage.propose(freeze, {
+      session: 's1',
+      rule: asked,
+      attested: [{ ...process(), signature: 'c2lnbmF0dXJl' }],
+    });
+    const [request] = sent;
+    const id = request?.request.id as string;
+    const endsAt = '2026-12-07T13:15:00.000Z';
+    request?.settle({ state: 'applied', endsAt });
+    states.set(id, { state: 'applied', endsAt });
+    clock.now = Date.parse(endsAt) + 60_000;
+    await stage.follow();
+    expect(written.map((record) => record.decision)).toEqual(['taken']);
+    clock.now = Date.parse(endsAt) + 180_000;
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      id,
+      decision: 'unremoved',
+      broker: { state: 'applied', endsAt },
+    });
+    clock.now += 3_000_000;
+    await stage.follow();
+    expect(written).toHaveLength(2);
+    clock.now += 700_000;
+    await stage.follow();
+    expect(written.map((record) => record.decision)).toEqual(['taken', 'unremoved', 'unremoved']);
+    expect(stage.stats()).toMatchObject({ following: 1, unremoved: 2, unfollowed: 0 });
+    states.set(id, { state: 'ended', endsAt, removed: true });
+    await stage.follow();
+    expect(written.at(-1)).toMatchObject({
+      decision: 'outcome',
+      broker: { state: 'ended', removed: true },
+    });
+    expect(stage.stats()).toMatchObject({ following: 0, unfollowed: 0 });
+  });
 });

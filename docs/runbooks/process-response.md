@@ -1301,7 +1301,9 @@ a restart setting as `ineligible`: the daemon's record is `failed` with that ref
   carry out the freeze. The broker reads the executor back, and the next record says whether the
   unit was frozen. Of an `unremoved` record, the broker has not read back thawed the unit of a
   response that ended, by a revert, the stop, its end, or as it was lost or failed, two minutes
-  after the daemon recorded it: the unit may still be frozen. `nullrivet-response active` lists a
+  after the daemon recorded it, or it still holds the freeze in force two minutes past its end, as
+  while it cannot read the executor: the unit may still be frozen. `nullrivet-response status`
+  says whether it can read the executor. `nullrivet-response active` lists a
   freeze the executor still holds, `systemctl show -P FreezerState <unit>` reads the unit, and
   `journalctl -u nullrivet-response-executor` says why its thaw did not end. The daemon tells it
   again every hour until the broker reads the unit back thawed.

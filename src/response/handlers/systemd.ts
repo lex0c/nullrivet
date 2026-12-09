@@ -207,11 +207,12 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
       .filter((tracked): tracked is Freeze => isTrackedOf(tracked, this.action));
   }
 
-  // Whether the freeze of a response that ended was read back thawed: by a reading of the executor
-  // taken since it ended, which no longer holds it, while no call the executor made of systemd may
-  // still be carried out, and which says it holds no unit it cannot name. Its end in the journal is
-  // the decision, or what a reading found; until a reading shows it thawed, the unit may still be
-  // frozen. The dry run freezes nothing.
+  // Whether the freeze of a response, ended or still in force in the journal, was read back
+  // thawed: by a reading of the executor taken since the last revert or stop, which no longer
+  // holds it, while no call the executor made of systemd may still be carried out, and which says
+  // it holds no unit it cannot name. Its end in the journal is the decision, or what a reading
+  // found; until a reading shows it thawed, the unit may still be frozen. The dry run freezes
+  // nothing.
   undoneWhy(tracked: Freeze): string | null {
     if (this.deps.executor === null) return null;
     if (this.readFailure !== null) return `the executor cannot be read back: ${this.readFailure}`;

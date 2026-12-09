@@ -585,6 +585,22 @@ describe('notificationsOf, of responses', () => {
     expect(outcome('failed', false, 'unremoved')?.title).toContain(`${response}, which failed;`);
   });
 
+  test('tells a freeze the broker still holds in force past its end as not read back thawed', () => {
+    const endsAt = '2026-12-07T13:15:00.000Z';
+    for (const state of ['approved', 'applied', 'unknown']) {
+      const told = derive(
+        freeze({ decision: 'unremoved', eligibility: undefined, broker: { state, endsAt } }),
+      )[0]?.notification;
+      // Cut, as any title past the length a channel takes.
+      expect(told).toMatchObject({
+        type: 'response.unknown',
+        title: expect.stringContaining(
+          `the response broker has not read back thawed systemd.freeze_unit of batch-worker.service for 600 seconds, which the rule ssh asked for, which was to end at ${endsAt}; the unit may`,
+        ),
+      });
+    }
+  });
+
   test('tells a freeze of a unit that could not be read as of unknown eligibility', () => {
     const unknown = derive(
       freeze({ eligibility: { status: 'unknown', reasons: ['systemctl exited with 1: x'] } }),
