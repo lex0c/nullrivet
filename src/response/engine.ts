@@ -252,6 +252,7 @@ interface Evaluated {
   request: BrokerRequest;
   why: string;
   handler: ActionHandler;
+  claims: AttestationClaims;
 }
 
 // Whether the automatic policy evaluates `request`: in the automatic mode, when the client allows
@@ -693,7 +694,7 @@ export class ResponseEngine {
     const target = await handler.targetRefusal(request, checked.claims);
     if (target !== null) return this.refuse(request.id, target.refusal, `${why}: ${target.why}`);
     if (evaluates(request, limits)) {
-      if (handler.readAhead !== undefined) return { request, why, handler };
+      if (handler.readAhead !== undefined) return { request, why, handler, claims: checked.claims };
       await this.reconcile([handler]);
     }
     return this.decide(client, request, why);
@@ -701,17 +702,21 @@ export class ResponseEngine {
 
   // The second turn of a request whose host was read between its turns: on that reading, unless a
   // change of the host by the broker or a reading within the queue followed it, or on one of its
-  // own. A request of its id taken meanwhile, as one sent again, answers it.
+  // own. A request of its id taken meanwhile, as one sent again, answers it. The target is read
+  // again for the evaluation alone: one that changed since the first turn is declined, and the
+  // request waits for an administrator as it would with no evaluation, whose approval reads it
+  // again.
   private async takeRead(
     client: Party,
-    { request, why, handler }: Evaluated,
+    { request, why, handler, claims }: Evaluated,
   ): Promise<RequestAnswer> {
     const now = this.now();
     this.expire(now);
     const taken = this.takenAlready(client, request, why, now);
     if (taken !== null) return taken;
     if (handler.readCurrent?.() !== true) await this.reconcile([handler]);
-    return this.decide(client, request, why);
+    const target = await handler.targetRefusal(request, claims);
+    return this.decide(client, request, why, target !== null);
   }
 
   // The answer to a request whose id the broker took already, or null: its state, when it is the
@@ -735,7 +740,12 @@ export class ResponseEngine {
 
   // Checks `request` again, once its host is read, and takes it: pending, evaluated by the
   // automatic policy, or approved on it.
-  private async decide(client: Party, request: BrokerRequest, why: string): Promise<RequestAnswer> {
+  private async decide(
+    client: Party,
+    request: BrokerRequest,
+    why: string,
+    targetChanged = false,
+  ): Promise<RequestAnswer> {
     const now = this.now();
     if (this.isStopped()) return this.refuse(request.id, 'stopped', why);
     if (this.problem !== null) return this.refuse(request.id, 'journal', why);
@@ -749,7 +759,7 @@ export class ResponseEngine {
     let reason: AutomaticReason | null = null;
     if (automatic !== undefined) {
       reason = evaluates(request, limits)
-        ? this.evaluate(request, claims, limits, automatic, now)
+        ? this.evaluate(request, claims, limits, automatic, now, targetChanged)
         : 'client';
       if (limits.mode === 'automatic' && reason === 'volume') {
         this.tripBreaker(
@@ -838,6 +848,7 @@ export class ResponseEngine {
     limits: PolicyOf<BrokerAction>,
     automatic: NonNullable<PolicyOf<BrokerAction>['automatic']>,
     now: number,
+    targetChanged: boolean,
   ): AutomaticReason {
     const handler = this.handlerFor(request.action);
     const inForce = this.book
@@ -849,6 +860,7 @@ export class ResponseEngine {
       policy: automatic,
       ledger: this.book.automaticLedger(request, automatic, now),
       unhealthy: this.problemOf(handler) === null ? null : handler.unhealthy,
+      targetChanged,
       tripped:
         this.book.tripped ??
         (automatic.shadow ? this.book.shadowTripOf(request.action) : null) ??

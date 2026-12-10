@@ -6,7 +6,8 @@ administrator, carried out by the executor through systemd and polkit, thawed at
 through real notifications. The tests also cover the security boundaries, crashes, calls that
 polkit holds, expiry under load, the emergency stop over both actions, the waits of one action on
 the other, before and after the broker read the executor apart from its operations, the shadow of
-an automatic policy of freezes, and the network response it must leave as it was.
+an automatic policy of freezes, its target read again for the evaluation, and the network response
+it must leave as it was.
 
 Each test is recorded with what was expected, what was observed, its measures, its result and its
 evidence. A result is `pass`, `fail`, `limitation` (the behaviour is as designed and documented, and
@@ -30,6 +31,7 @@ the repository.
 - [K. Waits between the two actions](#k-waits-between-the-two-actions)
 - [L. Reading the executor apart from the queue](#l-reading-the-executor-apart-from-the-queue)
 - [M. The shadow of a freeze](#m-the-shadow-of-a-freeze)
+- [P. The target of a freeze's shadow, and its isolation](#p-the-target-of-a-freezes-shadow-and-its-isolation)
 - [Not covered](#not-covered)
 
 ## Environment
@@ -138,6 +140,12 @@ Set up as [the process runbook](../runbooks/process-response.md) and
 | M5 | The rules file as the runbook writes it, checked again end to end | pass |
 | M6 | Tests of the broker, typecheck, lint, builds | pass |
 | M7 | The requests that wait between their turns, bounded | pass |
+| P1 | M2 again, on the broker that reads the target again | pass, limitation |
+| P2 | A freeze's process ended between the two turns of its request | pass |
+| P3 | A freeze's unit restarted between the two turns of its request | pass |
+| P4 | 17 freezes on one observation at once, while the executor does not answer | pass |
+| P5 | The harnesses of H2 and H3 again | pass |
+| P6 | Tests of the broker and of the evaluations, typecheck, lint, builds | pass |
 
 ## Findings
 
@@ -1323,6 +1331,151 @@ observed: >
 result: pass
 evidence: the outputs of the runs.
 limitations: The whole suite was not run; the change is in the broker alone.
+```
+
+## P. The target of a freeze's shadow, and its isolation
+
+The second turn of a freeze's request in a shadow now reads the unit and the process again, for the
+evaluation alone: one that ended, restarted or cannot be read since the first turn is declined
+`target`, and the request waits for an administrator as it would with no evaluation. M2 was run
+again on that broker, then the target was changed between the two turns, and the requests between
+their turns were saturated on one observation, on a new VM set up as M1's, with the shadow of M's
+policy, its `maxEventAgeSeconds` 300. The network harnesses ran again on two more VMs.
+
+```yaml
+test: P1
+commit: 8d29571, with the change this section records
+environment: >
+  A new VM set up as M1's, as M2: no freeze in force, the executor stopped from T0 for 145 seconds;
+  a freeze asked at T0+2 s, T0+57 s and T0+112 s, of work-a, work-b and work-c on the pool's port,
+  then a pending block approved and a block asked 3 seconds after each
+expected: As at M2.
+observed: >
+  The approvals were answered in 68, 63 and 67 ms, and the requests in 14 ms each. The freezes'
+  requests were answered pending after 30.1, 28.7 and 30.0 seconds, each evaluation declined
+  `executor`. A first run, on another VM, gave the same within 16 ms; its journal was printed
+  without the reasons of the evaluations, and the group was run again.
+metrics:
+  block_approval_wait_ms: [68, 63, 67]
+  block_request_answer_ms: [14, 14, 14]
+  freeze_request_answer_ms: [30067, 28651, 30026]
+result: pass
+evidence: >
+  Journal: blocks approved 11:51:43.487, 11:52:38.534 and 11:53:33.579, each applied within 12 ms;
+  freezes requested and evaluated `executor` 11:52:10.737, 11:53:04.406 and 11:54:00.848.
+limitations: As at M2.
+```
+
+```yaml
+test: P2
+commit: 8d29571, with the change this section records
+environment: >
+  The VM of P1. work-e's workload starts the miner of M4, whose alert the shim attests; the executor
+  stopped, a freeze of work-e asked on that alert, the miner killed 3 seconds later, the executor
+  continued 2 seconds after that
+expected: >
+  The request is answered pending, its evaluation declined `target`; an administrator's approval is
+  refused; nothing is frozen.
+observed: >
+  The request was answered pending after 5.1 seconds, once the executor was read; its evaluation was
+  written not eligible, `target`. The approval was refused `ineligible`: "its target refuses it
+  now: it is not eligible: the process observed ended". It was then denied.
+result: pass
+evidence: >
+  Journal: `requested` and `shadow-evaluated` of dcc3b7a4, `target`, at 11:54:09.394, then
+  `denied`; the broker's log of the refused approval.
+limitations: none
+```
+
+```yaml
+test: P3
+commit: 8d29571, with the change this section records
+environment: >
+  As P2, work-e restarted in place of the miner killed: its invocation changed, and the restart
+  ended the miner with the unit's other processes
+expected: As P2.
+observed: >
+  The request was answered pending after 5.1 seconds, its evaluation `target`. The approval was
+  refused `ineligible`: "the process observed ended; the unit runs another invocation than the one
+  the sensor observed".
+result: pass
+evidence: >
+  Journal: `requested` and `shadow-evaluated` of c4f3fc0b, `target`, at 11:54:14.967, then
+  `denied`.
+limitations: none
+```
+
+```yaml
+test: P4
+commit: 8d29571, with the change this section records
+environment: >
+  The VM of P1. One attested alert of a miner of work-e; 17 requests of a freeze resting on it, each
+  with an id of its own, sent at once while the executor was stopped; a block asked 2 seconds later;
+  the executor continued after 30.3 seconds; then a freeze of another miner
+expected: >
+  At most 16 requests wait between their turns, and one more is refused `busy`; the block is
+  answered as with none waiting; once the reading gives up, one request is taken and the others are
+  refused `consumed`, with no entry; a freeze asked afterwards is evaluated.
+observed: >
+  One request was refused `busy`, the broker logging "16 requests wait already for a reading of
+  their host". The block was answered pending in 16 ms. When the reading gave up, one request was
+  answered pending after 30.07 seconds, its evaluation `executor`, and the 15 others were refused
+  `consumed` by 30.14 seconds. The journal holds one `requested` resting on the observation. The
+  freeze asked once the executor continued was answered pending in 25 ms, and evaluated
+  `policy-satisfied`.
+metrics:
+  block_request_answer_ms: 16
+  taken_request_answer_ms: 30072
+  answers: { pending: 1, consumed: 15, busy: 1 }
+result: pass
+evidence: The answers of the 17 requests, the broker's log and the journal.
+limitations: none
+```
+
+```yaml
+test: P5
+commit: 8d29571, with the change this section records
+environment: >
+  Two new VMs of the same image, as at H2 and H3: the harness of H2 on the first, the five of H3 in
+  order on the second.
+expected: The same outputs as at L4, but for the changes made since.
+observed: >
+  The harness of H2 and the second, third and fifth of H3 gave the same normalized output as at
+  L4, the fifth once the times and process ids of the log lines it quotes are taken out. The fourth
+  gave the same output as at H3: the two places where L4 differed, the order of two requests sent at
+  once and the reading that removed a block the stop could not read back, vary with the timing. The
+  first differs on 2 lines: `shadow` names the action of the policy it reports, "policy <h0> of
+  firewall.block_ip, in force", as M's change made it.
+result: pass
+evidence: the six outputs, normalized, and their diffs against those of H3 and L4.
+limitations: none
+```
+
+```yaml
+test: P6
+commit: 8d29571, with the change this section records
+environment: the development host
+expected: >
+  Everything passes, and each new test fails without the part of the change it covers.
+observed: >
+  bun test tests/response tests/evals: 605 pass, 0 fail. Among the new tests of the broker: a
+  freeze's process ended, and its unit restarted, between the two turns, each evaluation declined
+  `target`, the request left pending and its approval refused, the journal taken by a broker
+  restarted on it; a trip and a rearm between the turns, each evaluation on the breaker as it holds
+  at the second turn; two requests on one observation between their turns, the second refused
+  `consumed`; requests whose text asks for the automatic mode, claims an administrator's approval,
+  names a unit other than the attested one, or raises the severity, none frozen; automatic blocks
+  approved as they would be while the shadow of freezes trips on volume, counts its own hour, cannot
+  read the executor, and across a restart. Each failed with the part of the change it covers taken
+  out: the second reading of the target, the reason among those the journal takes, the check of
+  the observation at the second turn, the breaker tripped by the shadow's volume alone. The test of
+  the breaker between the turns pins what the second turn did already. One run of nine, while a VM
+  started, counted 600 tests and 1 failure, not identified: its output was cut; the eight others
+  passed whole. tsc --noEmit and biome check: no error. The broker's executable built; the site
+  built, its 3323 links checked.
+result: pass
+evidence: the outputs of the runs.
+limitations: The whole suite was not run; the change is in the broker and the evaluations.
 ```
 
 ## Not covered

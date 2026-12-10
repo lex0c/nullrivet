@@ -446,6 +446,7 @@ shown to the administrators in `pending`:
 | `client` | Its client asks for an administrator. |
 | `firewall` | The firewall is not as the journal holds it, or an `nft` the broker gave up on may still change it. |
 | `executor` | The executor cannot be read, or holds a freeze no response in force accounts for, or one whose unit systemd was not read back frozen: of a freeze. |
+| `target` | Of a freeze in its shadow: the unit or the process, read again for the evaluation, is no longer as a freeze needs it, or could not be read, as a process that ended or a unit that restarted since the request was taken. |
 | `breaker` | The breaker holds. |
 | `volume` | More requests than the breaker takes in its window: the breaker trips. |
 | `detection`, `severity`, `stale`, `seconds`, `protected` | Out of the automatic policy's detections, severity, age, length, or protected ranges of a block; of a freeze, `protected` is a unit its `allowedUnits` does not list. |
@@ -502,18 +503,21 @@ shadow's breaker too. `status` tells when the breaker holds, and `shadow` when o
 
 A freeze's automatic policy is taken in the shadow alone. Its `allowedUnits` lists the units a
 freeze may fall on with no administrator, among those of the action: a freeze of another unit is
-declined `protected`. The request is checked first as any freeze is: a unit or a process that is
-not as the sensor observed it, or evidence older than the action takes, refuses it before any
+declined `protected`. The request is checked first as any freeze is: a unit or a process that is not
+as the sensor observed it, or evidence older than the action takes, refuses it before any
 evaluation. The evaluation declines while the executor cannot be read or holds a freeze it has not
 read back thawed: it reads the executor back outside the broker's queue, so that no operation waits
 behind the request for an executor slow to answer. The request is taken in two turns of the queue,
 its checks made in the first and again in the second, and the executor read between them by the
-reading between operations, or the one under way. The second turn rests on that reading only when
-no freeze, thaw, revert, stop or reading of the broker's followed it within the queue, and reads the
-executor again otherwise, within the queue. At most 16 requests wait for their reading between their
-turns; one more is refused `busy` once its first turn ended, and a request that waited is not
-refused for the room other operations took since. The hour and the freezes in force are counted
-over the freezes it held eligible, and the renewals by unit.
+reading between operations, or the one under way. The second turn rests on that reading only when no
+freeze, thaw, revert, stop or reading of the broker's followed it within the queue, and reads the
+executor again otherwise, within the queue. It reads the unit and the process again too, for the
+evaluation alone: one that ended or restarted since the first turn is declined `target`, and the
+request waits for an administrator as with no evaluation, whose approval reads them again. At most
+16 requests wait for their reading between their turns; one more is refused `busy` once its first
+turn ended, and a request that waited is not refused for the room other operations took since. The
+hour and the freezes in force are counted over the freezes it held eligible, and the renewals by
+unit.
 
 The detections of a freeze's automatic policy are the rules whose match is a compromise with no one
 to confirm it: `Miner started from a writable directory`, a program started from `/tmp`, `/var/tmp`
@@ -869,8 +873,8 @@ before it, 64 zeros for the first.
 - **An earlier broker's journal.** A broker takes over the journal of an earlier version, and its
   first reading writes `undone` for each block that journal holds reverted or cleared. An earlier
   broker does not take a journal with an entry it does not write, as `undone`, or a reason it does
-  not know, as the `executor` of a freeze's `shadow-evaluated`: it stops on that line, as on
-  [any other break](#journal). To go back to an earlier version, start it on a new journal.
+  not know, as the `executor` or `target` of a freeze's `shadow-evaluated`: it stops on that line,
+  as on [any other break](#journal). To go back to an earlier version, start it on a new journal.
 
 When the broker starts, it reads the journal whole and rebuilds what it needs: the requests and
 their ids, the observations they consumed, and the responses that count against the limits, those
@@ -980,10 +984,6 @@ The unit starts after `time-sync.target`, which waits for the clock to be synchr
   address, which would make a misleading one harder, are not taken together.
 - **The shadow does not tell the failures** the automatic mode would have met: its breaker trips on
   volume alone.
-- **The shadow of a freeze evaluates its target as its first turn read it.** The second turn checks
-  the evidence, the limits and the policy again, not the unit and the process: a process that ended,
-  or a unit that restarted, while the executor was read is evaluated as it was. An approval reads
-  them again.
 - **The daemon records the last state of a request across its restarts, not every one.** With its
   follow file, a daemon restarted asks the broker about the requests it followed, and records the
   state each reached meanwhile: a request approved, carried out and ended while it was down is

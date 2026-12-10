@@ -19,6 +19,9 @@ export const AUTOMATIC_REASONS = [
   // The executor cannot be read, or holds freezes the journal does not account for, or a freeze
   // whose unit systemd was not read back frozen.
   'executor',
+  // The target, read again when the request is evaluated, is no longer as its action needs it or
+  // cannot be read: as a process that ended, or a unit that restarted, since the request was taken.
+  'target',
   'breaker',
   'detection',
   'severity',
@@ -60,6 +63,8 @@ export interface AutomaticContext {
   ledger: AutomaticLedger;
   // The reason of the action's host that keeps the broker from approving, or null.
   unhealthy: 'firewall' | 'executor' | null;
+  // Whether the target, read again for the evaluation, would refuse the request now.
+  targetChanged: boolean;
   // Why the breaker holds, or null.
   tripped: string | null;
   // Whether the action's responses in force, whoever approved them, reach its own limit.
@@ -75,6 +80,7 @@ export interface AutomaticContext {
 export const evaluateAutomatic = (context: AutomaticContext): AutomaticReason => {
   const { request, claims, policy, ledger, now } = context;
   if (context.unhealthy !== null) return context.unhealthy;
+  if (context.targetChanged) return 'target';
   if (context.tripped !== null) return 'breaker';
   if (ledger.inWindow > policy.breaker.maxRequests) return 'volume';
   if (!(policy.detections.get(claims.issuer) ?? []).includes(claims.rule)) return 'detection';

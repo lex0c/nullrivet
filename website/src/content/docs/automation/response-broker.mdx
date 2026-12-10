@@ -309,14 +309,15 @@ your broker policy, the executor's policy and the polkit rule all allow that uni
   yours ends the broker's freeze, which it then records as lost, and the executor may thaw a unit
   you froze by hand.
 - **Measure a policy that would freeze on its own.** Give the action an `automatic` policy with
-  `"shadow": true`, as in [Let it block on its own](#let-it-block-on-its-own), and an
-  `allowedUnits` of its own, among the action's. Each request is judged as that policy would judge
-  it, the verdict goes to the journal, and the request still waits for you: a unit it does not
-  list, the executor unreadable or still holding a freeze, or a unit frozen in the last day, would
-  have waited. `nullrivet-response shadow` reports the freezes apart from the blocks, and a burst
-  of freezes trips the breaker of their shadow alone; `rearm` clears it, and leaves counted the
-  failed blocks of an automatic mode. The shadow is the only way the broker takes an automatic
-  policy of a freeze: none freezes a unit on its own.
+  `"shadow": true`, as in [Let it block on its own](#let-it-block-on-its-own), and an `allowedUnits`
+  of its own, among the action's. Each request is judged as that policy would judge it, the verdict
+  goes to the journal, and the request still waits for you: a unit it does not list, the executor
+  unreadable or still holding a freeze, a unit frozen in the last day, or a process that ended or a
+  unit that restarted while the executor was read, would have waited. `nullrivet-response shadow`
+  reports the freezes apart from the blocks, and a burst of freezes trips the breaker of their
+  shadow alone; `rearm` clears it, and leaves counted the failed blocks of an automatic mode. The
+  shadow is the only way the broker takes an automatic policy of a freeze: none freezes a unit on
+  its own.
 
   Rest it on a rule whose match needs no one to confirm it, such as `Miner started from a writable
   directory` of the
