@@ -16,6 +16,9 @@ export const AUTOMATIC_REASONS = [
   'client',
   // The firewall is not as the journal holds it, or a process of the adapter may still change it.
   'firewall',
+  // The executor cannot be read, or holds freezes the journal does not account for, or a freeze
+  // whose unit systemd was not read back frozen.
+  'executor',
   'breaker',
   'detection',
   'severity',
@@ -55,8 +58,8 @@ export interface AutomaticContext {
   claims: AttestationClaims;
   policy: AutomaticPolicy;
   ledger: AutomaticLedger;
-  // Why the firewall keeps the broker from approving, or null.
-  unhealthy: string | null;
+  // The reason of the action's host that keeps the broker from approving, or null.
+  unhealthy: 'firewall' | 'executor' | null;
   // Why the breaker holds, or null.
   tripped: string | null;
   // Whether the action's responses in force, whoever approved them, reach its own limit.
@@ -71,7 +74,7 @@ export interface AutomaticContext {
 // reason it may not, the broker's own state first.
 export const evaluateAutomatic = (context: AutomaticContext): AutomaticReason => {
   const { request, claims, policy, ledger, now } = context;
-  if (context.unhealthy !== null) return 'firewall';
+  if (context.unhealthy !== null) return context.unhealthy;
   if (context.tripped !== null) return 'breaker';
   if (ledger.inWindow > policy.breaker.maxRequests) return 'volume';
   if (!(policy.detections.get(claims.issuer) ?? []).includes(claims.rule)) return 'detection';

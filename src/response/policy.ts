@@ -106,12 +106,21 @@ export interface BlockPolicy extends ActionPolicy {
   allowedPrivate: readonly Network[];
 }
 
-// Of systemd.freeze_unit, besides: its daily limit is named maxFrozenSecondsPerUnitPerDay, and it
-// has no automatic policy. The executor holds a policy of its own, which root writes apart: a
-// freeze is carried out only when both allow it.
+// Of systemd.freeze_unit, evaluated in the shadow alone: a freeze is approved by an administrator
+// alone, and the shadow measures what an automatic policy would have approved.
+export interface FreezeAutomaticPolicy extends AutomaticPolicy {
+  // The services of the action's a freeze may fall on with no administrator: only an administrator
+  // may freeze the others.
+  allowedUnits: readonly string[];
+}
+
+// Of systemd.freeze_unit, besides: its daily limit is named maxFrozenSecondsPerUnitPerDay. The
+// executor holds a policy of its own, which root writes apart: a freeze is carried out only when
+// both allow it.
 export interface FreezePolicy extends ActionPolicy {
   mode: 'approval';
-  automatic?: never;
+  // Of the approval mode's shadow alone.
+  automatic?: FreezeAutomaticPolicy;
   // The services a freeze may fall on, by their exact names.
   allowedUnits: readonly string[];
 }
@@ -527,14 +536,16 @@ const blockOf = (
   };
 };
 
-// The policy of systemd.freeze_unit: approved by an administrator alone, of the units it lists.
-const freezeOf = (value: unknown, at: string): FreezePolicy => {
+// The policy of systemd.freeze_unit: approved by an administrator alone, of the units it lists,
+// with an automatic policy in the shadow alone.
+const freezeOf = (
+  value: unknown,
+  at: string,
+  issuers: ReadonlyMap<string, IssuerPolicy>,
+): FreezePolicy => {
   const { policy, fields } = actionOf(value, at, ['allowedUnits'], 'maxFrozenSecondsPerUnitPerDay');
   if (policy.mode !== 'approval') {
     fail(`${at}.mode`, 'must be "approval": a freeze is approved by an administrator alone');
-  }
-  if (fields.automatic !== undefined) {
-    fail(`${at}.automatic`, 'is not given: a freeze is approved by an administrator alone');
   }
   const units = list(fields.allowedUnits, `${at}.allowedUnits`, MAX_UNITS).map((unit, index) => {
     const where = `${at}.allowedUnits[${index}]`;
@@ -552,7 +563,42 @@ const freezeOf = (value: unknown, at: string): FreezePolicy => {
       `is ${policy.maxActive}, more than the ${units.length} units of allowedUnits`,
     );
   }
-  return { ...policy, mode: 'approval', allowedUnits: units };
+  const read: FreezePolicy = { ...policy, mode: 'approval', allowedUnits: units };
+  if (fields.automatic === undefined) return read;
+  if (isObject(fields.automatic) && fields.automatic.shadow !== true) {
+    fail(
+      `${at}.automatic.shadow`,
+      'must be true: a freeze takes an automatic policy in the shadow alone, which approves nothing',
+    );
+  }
+  const automatic = automaticOf(fields.automatic, `${at}.automatic`, policy.mode, policy, issuers, [
+    'allowedUnits',
+  ]);
+  if (automatic.policy.fallback !== 'approval') {
+    fail(
+      `${at}.automatic.fallback`,
+      'must be "approval": a freeze the policy declines waits for an administrator',
+    );
+  }
+  const where = `${at}.automatic.allowedUnits`;
+  const own = list(
+    automatic.fields.allowedUnits ?? fail(where, 'is required'),
+    where,
+    MAX_UNITS,
+  ).map((unit, index) => {
+    if (typeof unit !== 'string' || !units.includes(unit)) {
+      fail(`${where}[${index}]`, "must be one of the action's allowedUnits");
+    }
+    return unit as string;
+  });
+  distinct(own, where);
+  if (automatic.policy.maxActive > own.length) {
+    fail(
+      `${at}.automatic.maxActive`,
+      `is ${automatic.policy.maxActive}, more than the ${own.length} units of its allowedUnits`,
+    );
+  }
+  return { ...read, automatic: { ...automatic.policy, allowedUnits: own } };
 };
 
 // The reader of each action's policy.

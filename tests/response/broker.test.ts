@@ -270,11 +270,16 @@ describe.if(process.platform === 'linux')('the broker', () => {
     expect((await admin(paths, 'rearm')).out).toContain('automatic approvals: armed');
     const shadow = await admin(paths, 'shadow');
     expect(shadow.code).toBe(0);
-    expect(shadow.out).toMatch(/^policy sha256:[0-9a-f]{64}, in force: no request evaluated$/m);
+    expect(shadow.out).toMatch(
+      /^policy sha256:[0-9a-f]{64} of firewall\.block_ip, in force: no request evaluated$/m,
+    );
     expect(shadow.out).toContain('  agreed with the administrators: 0');
     expect(shadow.out).toContain('  still pending, not shown: 0');
     expect(JSON.parse((await admin(paths, 'shadow', '--json')).out)).toMatchObject({
-      shadow: { tripped: null, policies: [{ current: true, first: null, agreed: 0 }] },
+      shadow: {
+        tripped: null,
+        policies: [{ action: 'firewall.block_ip', current: true, first: null, agreed: 0 }],
+      },
     });
     expect(await admin(paths, 'rearm', crypto.randomUUID())).toMatchObject({ code: 2 });
     broker.stop();
@@ -447,6 +452,79 @@ describe.if(process.platform === 'linux')('the broker', () => {
     expect(await admin(paths, 'active', '--socket', socket)).toEqual({
       code: 0,
       out: expect.stringContaining(`approved by root at ${at}`),
+      err: '',
+    });
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  test("prints the shadow by action, a freeze's unit, and the shadow of a broker of a release before it", async () => {
+    const paths = layout();
+    const socket = join(base, 'admin', 'shadow.sock');
+    const at = '2026-12-07T13:00:00.000Z';
+    const hash = `sha256:${'ab'.repeat(32)}`;
+    const id = crypto.randomUUID();
+    const measured = (over: Record<string, unknown>, divergent: Record<string, unknown>) => ({
+      policyHash: hash,
+      current: true,
+      first: at,
+      last: at,
+      agreed: 0,
+      eligibleDenied: 1,
+      declinedApproved: 0,
+      lapsed: 0,
+      pending: 0,
+      divergent: [
+        {
+          id,
+          issuer: 'falco-vm01',
+          detection: 'Crypto miner launched',
+          eligible: true,
+          reason: 'policy-satisfied',
+          decision: 'denied',
+          by: 'root',
+          ...divergent,
+        },
+      ],
+      ...over,
+    });
+    let shadow: Record<string, unknown> = {};
+    const server = createServer({ allowHalfOpen: true }, (connection) => {
+      connection.on('data', () => {
+        connection.end(`${JSON.stringify({ v: 1, ok: true, shadow })}\n`);
+      });
+      connection.on('error', () => {});
+    });
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+    const volume = `more requests of systemd.freeze_unit than it takes, at ${at}`;
+    shadow = {
+      tripped: `an administrator's trip, at ${at}, by root`,
+      policies: [
+        measured(
+          { action: 'systemd.freeze_unit', tripped: volume },
+          { unit: 'batch-worker.service' },
+        ),
+      ],
+    };
+    const printed = (await admin(paths, 'shadow', '--socket', socket)).out;
+    expect(printed).toStartWith(
+      `the breaker holds every shadow: an administrator's trip, at ${at}, by root\n`,
+    );
+    expect(printed).toContain(
+      `policy ${hash} of systemd.freeze_unit, in force: requests evaluated from ${at} to ${at}\n  its breaker would hold: ${volume}\n`,
+    );
+    expect(printed).toContain(
+      `    ${id}  batch-worker.service, falco-vm01 Crypto miner launched: eligible, denied by root`,
+    );
+    // An earlier broker, still running after an upgrade until its restart, measured blocks alone.
+    shadow = { tripped: null, policies: [measured({}, { address: '203.0.113.77' })] };
+    const earlier = (await admin(paths, 'shadow', '--socket', socket)).out;
+    expect(earlier).toContain(`policy ${hash} of firewall.block_ip, in force:`);
+    expect(earlier).not.toContain('breaker');
+    expect(earlier).toContain(`    ${id}  203.0.113.77, falco-vm01`);
+    shadow = { tripped: null, policies: [] };
+    expect(await admin(paths, 'shadow', '--socket', socket)).toEqual({
+      code: 0,
+      out: 'no action has a shadow in the policy in force, and none was evaluated in one\n',
       err: '',
     });
     await new Promise((resolve) => server.close(resolve));

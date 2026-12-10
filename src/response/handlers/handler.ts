@@ -38,8 +38,9 @@ export interface HandlerContext {
 
 export interface ActionHandler<A extends BrokerAction = BrokerAction> {
   readonly action: A;
-  // The refusal of an approval while `problem` holds: of the firewall, or of the executor.
-  readonly unhealthy: BrokerRefusal;
+  // The refusal of an approval while `problem` holds, and the reason the automatic policy declines
+  // with: of the firewall, or of the executor.
+  readonly unhealthy: 'firewall' | 'executor';
   // The states a response ends in that may leave it in force on the host until a reading shows it
   // undone: a client is told whether one was, by `undoneWhy`.
   readonly undoneStates: readonly RequestState[];
@@ -69,6 +70,10 @@ export interface ActionHandler<A extends BrokerAction = BrokerAction> {
   // operation waits for a host slow to answer. A handler without it reads its host within the
   // queue.
   readAhead?(): Promise<void>;
+  // Of a handler that reads ahead: whether what the broker holds of its host rests on a reading,
+  // answered or not, that no change of the host by the broker or reading within the queue
+  // followed, so that an evaluation may rest on it in place of a reading of its own.
+  readCurrent?(): boolean;
   // Reads the host back and holds it against the journal. Returns what changed. With `ahead`, the
   // reading between operations, it holds what `readAhead` read instead, unless the host was
   // changed or read within the queue since that reading was asked: it then holds nothing, and

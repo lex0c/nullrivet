@@ -23,7 +23,9 @@ import type { UnitProperties } from '../../src/response/unit-state.ts';
 import { BOOT, FakeSystemd, INVOCATION } from './executor/fake-systemd.ts';
 import {
   ADMIN,
+  AUTOMATIC,
   attest,
+  automaticOf,
   CLIENT,
   MemoryFirewall,
   POLICY_USERS,
@@ -32,7 +34,7 @@ import {
   request,
   T0,
 } from './fixtures.ts';
-import { entriesOf, setUp, tearDown } from './harness.ts';
+import { entriesOf, typesOf as journalTypes, setUp, tearDown } from './harness.ts';
 
 // The broker with its executor: the executor of the tests, in this process, on a record of its own
 // and a systemd in memory, behind a client whose calls fail as a socket fails them.
@@ -68,6 +70,53 @@ const freezePolicy = (): BrokerPolicy => {
     detections: ['Crypto miner launched'],
   };
   document.actions['systemd.freeze_unit'] = FREEZE;
+  const result = parsePolicy(JSON.stringify(document), POLICY_USERS);
+  if (!result.ok) throw new Error(result.error);
+  return result.value;
+};
+
+// The freeze's automatic policy in its shadow, narrower than the action's: the miner's detection
+// alone, more severe, fresher and shorter, of the batch worker alone.
+const FREEZE_SHADOW = {
+  shadow: true,
+  detections: { 'falco-vm01': ['Crypto miner launched'] },
+  minSeverity: 'critical',
+  maxEventAgeSeconds: 120,
+  maxSeconds: 120,
+  maxActive: 1,
+  perHour: 3,
+  allowedUnits: [UNIT],
+  breaker: { maxRequests: 4, windowSeconds: 600, maxFailures: 1 },
+};
+
+// The shadow of blocks, beside the freeze's.
+const BLOCK_SHADOW = { automatic: { ...AUTOMATIC, shadow: true } };
+
+// The policy of freezePolicy with the freeze's shadow, changed by `shadow`, and its action by
+// `freeze`: Falco's issuer lists a second detection, which the shadow does not take. `blocks`
+// changes the action of blocks.
+const shadowFreezePolicy = (
+  shadow: Record<string, unknown> = {},
+  freeze: Record<string, unknown> = {},
+  blocks: Record<string, unknown> = {},
+): BrokerPolicy => {
+  const document = policyDocument() as ReturnType<typeof policyDocument> & {
+    issuers: Record<string, unknown>;
+    actions: Record<string, Record<string, unknown>>;
+  };
+  document.issuers['falco-vm01'] = {
+    sources: ['falco'],
+    keys: {
+      'falco-2026-12': FALCO.publicKey.export({ format: 'der', type: 'spki' }).toString('base64'),
+    },
+    detections: ['Crypto miner launched', 'Shell in a workload'],
+  };
+  document.actions['systemd.freeze_unit'] = {
+    ...FREEZE,
+    automatic: { ...FREEZE_SHADOW, ...shadow },
+    ...freeze,
+  };
+  Object.assign(document.actions['firewall.block_ip'] as Record<string, unknown>, blocks);
   const result = parsePolicy(JSON.stringify(document), POLICY_USERS);
   if (!result.ok) throw new Error(result.error);
   return result.value;
@@ -1091,5 +1140,413 @@ describe.if(process.platform === 'linux')('the broker with its executor', () => 
     await ticked;
     expect(typesOf(id)).toContain('lost');
     expect(typesOf(id)).not.toContain('ended');
+  });
+});
+
+describe.if(process.platform === 'linux')("the shadow of a freeze's automatic policy", () => {
+  // The last evaluation the journal holds of request `id`.
+  const evaluationOf = (journalPath: string, id: string) =>
+    entriesOf(journalPath)
+      .filter((entry) => entry.type === 'shadow-evaluated' && entry.id === id)
+      .at(-1);
+
+  test('evaluates a freeze as its automatic policy would, before the request waits, and freezes nothing', async () => {
+    const policy = shadowFreezePolicy();
+    const { b, link, systemd, pendingFreeze, typesOf } = await withExecutor({ policy });
+    link.calls.length = 0;
+    const id = await pendingFreeze();
+    expect(typesOf(id)).toEqual(['requested', 'shadow-evaluated']);
+    expect(evaluationOf(b.journalPath, id)).toMatchObject({
+      eligible: true,
+      reason: 'policy-satisfied',
+      policyHash: policy.hash,
+    });
+    // The evaluation read the executor, as an approval does, and asked it for nothing.
+    expect(link.calls).toEqual(['read']);
+    expect(systemd.calls).toEqual([]);
+    // Nor is it shown to an administrator before the decision.
+    expect(JSON.stringify(await b.engine.pending())).not.toMatch(
+      /"eligible":|policy-satisfied|declined|shadow/,
+    );
+    expect(await b.engine.shadow()).toMatchObject({
+      ok: true,
+      shadow: {
+        policies: [
+          { action: 'systemd.freeze_unit', policyHash: policy.hash, current: true, pending: 1 },
+        ],
+      },
+    });
+    expect(await b.engine.status()).toMatchObject({
+      ok: true,
+      status: {
+        automatic: {
+          modes: { 'firewall.block_ip': 'approval', 'systemd.freeze_unit': 'shadow' },
+          lastHour: 0,
+        },
+      },
+    });
+    // An administrator's approval freezes it, as any other.
+    expect(await b.engine.approve(ADMIN, id)).toMatchObject({
+      ok: true,
+      request: { state: 'applied' },
+    });
+    expect(link.calls.filter((call) => call === 'freeze')).toHaveLength(1);
+    expect(typesOf(id)).toEqual(['requested', 'shadow-evaluated', 'approved', 'applied']);
+    expect(await b.engine.shadow()).toMatchObject({
+      shadow: { policies: [{ action: 'systemd.freeze_unit', agreed: 1, pending: 0 }] },
+    });
+  });
+
+  test.each([
+    [
+      'a unit its approval policy alone lists',
+      {},
+      { unit: 'web.service' },
+      () => ({}),
+      'protected',
+    ],
+    ['a detection it does not take', {}, {}, () => ({ rule: 'Shell in a workload' }), 'detection'],
+    ['an event less severe than it takes', {}, {}, () => ({ severity: 'high' }), 'severity'],
+    [
+      'an observation older than it takes',
+      {},
+      {},
+      (now: number) => ({ observedAt: new Date(now - 200_000).toISOString() }),
+      'stale',
+    ],
+    ['a freeze longer than it takes', { maxSeconds: 60 }, {}, () => ({}), 'seconds'],
+  ])('declines %s, and says why', async (_name, shadow, over, claimed, reason) => {
+    const { b, link } = await withExecutor({ policy: shadowFreezePolicy(shadow) });
+    const asked = freezeRequest(over, claimed(b.clock.now));
+    expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'pending' });
+    expect(evaluationOf(b.journalPath, asked.id as string)).toMatchObject({
+      eligible: false,
+      reason,
+    });
+    expect(link.calls).not.toContain('freeze');
+  });
+
+  test('declines while the executor cannot be read, and its journal reads the reason back', async () => {
+    const policy = shadowFreezePolicy();
+    const { b, link, pendingFreeze } = await withExecutor({ policy });
+    link.unreached.add('read');
+    const id = await pendingFreeze();
+    expect(evaluationOf(b.journalPath, id)).toMatchObject({ eligible: false, reason: 'executor' });
+    link.unreached.delete('read');
+    await b.restart(policy);
+    await b.engine.start();
+    expect(await b.engine.status()).toMatchObject({ ok: true, status: { problem: null } });
+  });
+
+  test('declines while the executor holds a freeze the journal does not account for, until it is read back thawed', async () => {
+    const { b, systemd, executor, pendingFreeze } = await withExecutor({
+      policy: shadowFreezePolicy({}, { cooldownSeconds: 0 }),
+    });
+    expect(
+      await executor.freeze({
+        id: randomUUID(),
+        unit: 'web.service',
+        endsAt: b.clock.now + 60_000,
+        process: PROCESS,
+      }),
+    ).toMatchObject({ state: 'frozen' });
+    systemd.thawCall = THAW_FAILS;
+    const held = await pendingFreeze();
+    expect(evaluationOf(b.journalPath, held)).toMatchObject({
+      eligible: false,
+      reason: 'executor',
+    });
+    await b.engine.deny(ADMIN, held);
+    systemd.thawCall = async (unit) => systemd.apply(unit, 'running');
+    const thawed = await pendingFreeze();
+    expect(evaluationOf(b.journalPath, thawed)).toMatchObject({
+      eligible: true,
+      reason: 'policy-satisfied',
+    });
+  });
+
+  test('evaluates no request refused before it: of evidence of another unit, too old, or of a process that ended', async () => {
+    const { b, live, link } = await withExecutor({ policy: shadowFreezePolicy() });
+    const refused = async (asked: Record<string, unknown>) => {
+      const answer = await b.engine.request(CLIENT, asked);
+      expect(evaluationOf(b.journalPath, asked.id as string)).toBeUndefined();
+      return answer;
+    };
+    expect(await refused(freezeRequest({}, { unit: 'web.service' }))).toMatchObject({
+      state: 'refused',
+      refusal: 'address',
+    });
+    const old = { observedAt: new Date(b.clock.now - 400_000).toISOString() };
+    expect(await refused(freezeRequest({}, old))).toMatchObject({
+      state: 'refused',
+      refusal: 'stale',
+    });
+    live.fate = 'ended';
+    expect(await refused(freezeRequest())).toMatchObject({
+      state: 'refused',
+      refusal: 'ineligible',
+    });
+    expect(link.calls).not.toContain('freeze');
+  });
+
+  test('declines past its window as volume, then as its breaker, and past its hour', async () => {
+    const { b, pendingFreeze } = await withExecutor({
+      policy: shadowFreezePolicy(
+        { breaker: { maxRequests: 1, windowSeconds: 600, maxFailures: 1 } },
+        { cooldownSeconds: 0 },
+      ),
+    });
+    const reasons: unknown[] = [];
+    for (let count = 0; count < 3; count += 1) {
+      const id = await pendingFreeze();
+      reasons.push(evaluationOf(b.journalPath, id)?.reason);
+      await b.engine.deny(ADMIN, id);
+    }
+    expect(reasons).toEqual(['policy-satisfied', 'volume', 'breaker']);
+    expect(journalTypes(b.journalPath)).not.toContain('tripped');
+    const hourly = await withExecutor({
+      policy: shadowFreezePolicy({ perHour: 1, allowedUnits: [UNIT, 'web.service'] }),
+    });
+    const first = await hourly.pendingFreeze();
+    const second = await hourly.pendingFreeze({ unit: 'web.service' });
+    expect([first, second].map((id) => evaluationOf(hourly.b.journalPath, id)?.reason)).toEqual([
+      'policy-satisfied',
+      'hourly',
+    ]);
+  });
+
+  test("trips the breaker of its own action's shadow alone, and an administrator's rearm clears both", async () => {
+    const tight = { maxRequests: 1, windowSeconds: 600, maxFailures: 1 };
+    const policy = shadowFreezePolicy(
+      { allowedUnits: [UNIT, 'web.service'], maxActive: 2, breaker: tight },
+      { cooldownSeconds: 0 },
+      { automatic: { ...AUTOMATIC, shadow: true, breaker: tight } },
+    );
+    const { b, pendingFreeze } = await withExecutor({ policy });
+    const reasonOf = (id: string) => evaluationOf(b.journalPath, id)?.reason;
+    const block = async (address: string) => {
+      const asked = automaticOf(address);
+      expect(await b.engine.request(CLIENT, asked)).toMatchObject({ state: 'pending' });
+      return reasonOf(asked.id as string);
+    };
+    const freezes = [await pendingFreeze(), await pendingFreeze({ unit: 'web.service' })];
+    expect(freezes.map(reasonOf)).toEqual(['policy-satisfied', 'volume']);
+    // The freezes' trip leaves the shadow of blocks to evaluate as it would have.
+    expect(await block('203.0.113.1')).toBe('policy-satisfied');
+    expect(await b.engine.shadow()).toMatchObject({
+      shadow: {
+        tripped: null,
+        policies: [
+          { action: 'firewall.block_ip', tripped: null },
+          {
+            action: 'systemd.freeze_unit',
+            tripped: expect.stringContaining('more requests of systemd.freeze_unit than it takes'),
+          },
+        ],
+      },
+    });
+    expect(await block('203.0.113.2')).toBe('volume');
+    for (const id of freezes) await b.engine.deny(ADMIN, id);
+    expect(reasonOf(await pendingFreeze())).toBe('breaker');
+    expect(await block('203.0.113.3')).toBe('breaker');
+    expect(await b.engine.rearm(ADMIN)).toMatchObject({ ok: true });
+    expect(await b.engine.shadow()).toMatchObject({
+      shadow: { tripped: null, policies: [{ tripped: null }, { tripped: null }] },
+    });
+    expect(journalTypes(b.journalPath)).not.toContain('tripped');
+  });
+
+  test.each([
+    ['', false],
+    [', across a restart', true],
+  ])(
+    'leaves the failures in a row of automatic blocks counted when a rearm clears the shadow of freezes alone%s',
+    async (_name, restarted) => {
+      const policy = shadowFreezePolicy(
+        { breaker: { maxRequests: 1, windowSeconds: 600, maxFailures: 1 } },
+        { cooldownSeconds: 0 },
+        {
+          mode: 'automatic',
+          automatic: {
+            ...AUTOMATIC,
+            breaker: { maxRequests: 15, windowSeconds: 600, maxFailures: 3 },
+          },
+        },
+      );
+      const { b, firewall, pendingFreeze } = await withExecutor({ policy });
+      const failuresOf = async () => {
+        const answer = await b.engine.status();
+        return answer.ok ? answer.status?.automatic : null;
+      };
+      firewall.blockFailure = 'nft: Could not process rule';
+      for (const address of ['203.0.113.1', '203.0.113.2']) {
+        expect(await b.engine.request(CLIENT, automaticOf(address))).toMatchObject({
+          state: 'failed',
+        });
+      }
+      const first = await pendingFreeze();
+      await b.engine.deny(ADMIN, first);
+      expect(evaluationOf(b.journalPath, await pendingFreeze())?.reason).toBe('volume');
+      expect(await b.engine.rearm(ADMIN)).toMatchObject({ ok: true });
+      expect(journalTypes(b.journalPath)).toContain('rearmed');
+      expect(await failuresOf()).toMatchObject({
+        tripped: null,
+        failuresInARow: { 'firewall.block_ip': 2 },
+      });
+      if (restarted) {
+        await b.restart(policy);
+        await b.engine.start();
+        expect(await failuresOf()).toMatchObject({ failuresInARow: { 'firewall.block_ip': 2 } });
+      }
+      expect(await b.engine.request(CLIENT, automaticOf('203.0.113.3'))).toMatchObject({
+        state: 'failed',
+      });
+      expect(await failuresOf()).toMatchObject({
+        tripped: expect.stringContaining(
+          '3 responses of firewall.block_ip the automatic policy approved failed in a row',
+        ),
+      });
+    },
+  );
+
+  test('reads the executor for its evaluation outside the queue: a block waits for no reading of it', async () => {
+    const { b, link } = await withExecutor({ policy: shadowFreezePolicy() });
+    const reads = () => link.calls.filter((call) => call === 'read').length;
+    const before = reads();
+    const held = link.holdNextRead();
+    const asked = freezeRequest();
+    const evaluating = b.engine.request(CLIENT, asked);
+    await held.answered;
+    expect(await soon(b.engine.request(CLIENT, request()))).toMatchObject({ state: 'pending' });
+    held.release();
+    expect(await evaluating).toMatchObject({ state: 'pending' });
+    expect(evaluationOf(b.journalPath, asked.id as string)).toMatchObject({
+      eligible: true,
+      reason: 'policy-satisfied',
+    });
+    // The reading between its turns, which nothing of the broker's followed, is the one it rests on.
+    expect(reads()).toBe(before + 1);
+  });
+
+  test('holds no reading asked before a freeze was carried out for its evaluation, which would show it lost', async () => {
+    const { b, link, pendingFreeze, typesOf } = await withExecutor({
+      policy: shadowFreezePolicy({ allowedUnits: [UNIT, 'web.service'], maxActive: 2 }),
+    });
+    const id = await pendingFreeze();
+    const held = link.holdNextRead();
+    const asked = freezeRequest({ unit: 'web.service' });
+    const evaluating = b.engine.request(CLIENT, asked);
+    await held.answered;
+    expect(await b.engine.approve(ADMIN, id)).toMatchObject({
+      ok: true,
+      request: { state: 'applied' },
+    });
+    held.release();
+    expect(await evaluating).toMatchObject({ state: 'pending' });
+    expect(typesOf(id)).toEqual(['requested', 'shadow-evaluated', 'approved', 'applied']);
+    expect(evaluationOf(b.journalPath, asked.id as string)).toMatchObject({
+      reason: 'policy-satisfied',
+    });
+    expect(await b.engine.active()).toMatchObject({
+      ok: true,
+      active: { responses: [{ id, held: true, freezer: 'frozen' }] },
+    });
+  });
+
+  test('checks a request again at its second turn: the stop came between, or the request was taken', async () => {
+    const { b, link } = await withExecutor({ policy: shadowFreezePolicy() });
+    const held = link.holdNextRead();
+    const stopped = freezeRequest();
+    const evaluating = b.engine.request(CLIENT, stopped);
+    await held.answered;
+    expect(await b.engine.stop(ADMIN)).toMatchObject({ ok: true });
+    held.release();
+    expect(await evaluating).toMatchObject({ state: 'refused', refusal: 'stopped' });
+    expect(entriesOf(b.journalPath).some((entry) => entry.id === stopped.id)).toBe(false);
+    expect(await b.engine.resume(ADMIN)).toMatchObject({ ok: true });
+    // Sent again while its first turn's reading is under way: one request, answered twice.
+    const again = link.holdNextRead();
+    const asked = freezeRequest();
+    const first = b.engine.request(CLIENT, asked);
+    await again.answered;
+    const second = b.engine.request(CLIENT, asked);
+    again.release();
+    expect(await first).toMatchObject({ id: asked.id, state: 'pending' });
+    expect(await second).toMatchObject({ id: asked.id, state: 'pending' });
+    expect(
+      entriesOf(b.journalPath).filter(
+        (entry) => entry.type === 'requested' && entry.id === asked.id,
+      ),
+    ).toHaveLength(1);
+  });
+
+  test('declines while the breaker holds', async () => {
+    const { b, pendingFreeze } = await withExecutor({ policy: shadowFreezePolicy() });
+    expect(await b.engine.trip(ADMIN)).toMatchObject({ ok: true });
+    const id = await pendingFreeze();
+    expect(evaluationOf(b.journalPath, id)).toMatchObject({ eligible: false, reason: 'breaker' });
+  });
+
+  test('counts the freezes it held eligible by unit, as though carried out when evaluated', async () => {
+    const { b, link, pendingFreeze } = await withExecutor({
+      policy: shadowFreezePolicy({ allowedUnits: [UNIT, 'web.service'] }, { cooldownSeconds: 0 }),
+    });
+    const reasonOf = (id: string) => evaluationOf(b.journalPath, id)?.reason;
+    // Each observation its own: the broker takes an observation once.
+    const fresh = (ago: number) => ({ observedAt: new Date(b.clock.now - ago).toISOString() });
+    const first = await pendingFreeze();
+    const other = await pendingFreeze({ unit: 'web.service' });
+    expect([reasonOf(first), reasonOf(other)]).toEqual(['policy-satisfied', 'max-active']);
+    await b.engine.deny(ADMIN, first);
+    await b.engine.deny(ADMIN, other);
+    // Past the end the first would have had: the unit it fell on had a freeze in the last day, and
+    // the other unit, which had none, is eligible.
+    b.clock.now += 121_000;
+    const again = freezeRequest({}, fresh(1000));
+    expect(await b.engine.request(CLIENT, again)).toMatchObject({ state: 'pending' });
+    const elsewhere = freezeRequest({ unit: 'web.service' }, fresh(2000));
+    expect(await b.engine.request(CLIENT, elsewhere)).toMatchObject({ state: 'pending' });
+    expect([reasonOf(again.id as string), reasonOf(elsewhere.id as string)]).toEqual([
+      'renewal',
+      'policy-satisfied',
+    ]);
+    expect(link.calls).not.toContain('freeze');
+  });
+
+  test('is measured apart from the shadow of blocks, by action, across a restart', async () => {
+    const policy = shadowFreezePolicy({}, {}, BLOCK_SHADOW);
+    const { b, firewall, link, pendingFreeze } = await withExecutor({ policy });
+    const block = request();
+    expect(await b.engine.request(CLIENT, block)).toMatchObject({ state: 'pending' });
+    const id = await pendingFreeze();
+    await b.engine.deny(ADMIN, block.id as string);
+    await b.engine.deny(ADMIN, id);
+    const measured = await b.engine.shadow();
+    expect(measured).toMatchObject({
+      ok: true,
+      shadow: {
+        policies: [
+          {
+            action: 'firewall.block_ip',
+            policyHash: policy.hash,
+            current: true,
+            eligibleDenied: 1,
+            divergent: [{ id: block.id, address: '203.0.113.77', eligible: true }],
+          },
+          {
+            action: 'systemd.freeze_unit',
+            policyHash: policy.hash,
+            current: true,
+            eligibleDenied: 1,
+            divergent: [{ id, unit: UNIT, detection: 'Crypto miner launched', decision: 'denied' }],
+          },
+        ],
+      },
+    });
+    await b.restart(policy);
+    await b.engine.start();
+    expect(await b.engine.shadow()).toEqual(measured);
+    expect(firewall.blocks).toEqual([]);
+    expect(link.calls).not.toContain('freeze');
   });
 });

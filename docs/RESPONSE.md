@@ -9,7 +9,8 @@ nftables, which the kernel removes at the response's end, or a freeze of a syste
 broker's executor, a program of its own, carries out and thaws at the response's end: see
 [Freezes](#freezes). An action of the `automatic` mode lets the broker approve on its own, for the
 rules of the daemon's `automatic` mode, the requests a narrower policy of its own allows: see
-[Automatic mode](#automatic-mode). A freeze is approved by an administrator alone.
+[Automatic mode](#automatic-mode). A freeze is approved by an administrator alone: its automatic
+policy is evaluated in the [shadow](#shadow) alone.
 
 The broker is a separate executable, run as a user of its own. It holds none of the agent's code,
 reads no model's output but the one line of rationale it shows the administrator, and trusts the
@@ -154,7 +155,7 @@ sandbox would show it.
 | `issuers.*.detections` | 1 to 1,024 of the sensor's rules, as the claims' `rule` names them, that a response may rest on: those the operator reviewed as evidence enough. Each is 1 to 128 printable ASCII characters with no space at either end, as a signature's id and revision or a rule's name, which may hold spaces. |
 | `actions` | By action, `firewall.block_ip` or `systemd.freeze_unit`: its limits. An action the policy does not name is refused. |
 | `mode` | `approval`: each response waits for an administrator. `automatic`: the broker approves on its own the responses its `automatic` policy allows, of a client that asks it to: see [Automatic mode](#automatic-mode). A freeze takes `approval` alone. |
-| `automatic` | The automatic policy: required in the `automatic` mode, and taken in the `approval` mode only with `"shadow": true`. |
+| `automatic` | The automatic policy: required in the `automatic` mode, and taken in the `approval` mode only with `"shadow": true`, the one way a freeze takes it. |
 | `scope` | `host`: the firewall of the host the broker runs on. |
 | `maxSeconds` | The longest response, 60 to 86,400, and no more than the action's seconds a day. |
 | `minSeverity` | The least severity of the attesting event, as its producer signed it. |
@@ -186,7 +187,7 @@ A freeze's limits, on Falco's alerts of a process:
   "falco-vm01": {
     "sources": ["falco"],
     "keys": { "falco-vm01-1": "MCowBQYDK2VwAyEA..." },
-    "detections": ["Outbound connection to a mining pool"]
+    "detections": ["Outbound connection to a mining pool", "Miner started from a writable directory"]
   }
 },
 "actions": {
@@ -413,8 +414,9 @@ adapter, with the same outcomes.
 | `maxSeconds` | The longest response, 60 seconds to the action's. |
 | `maxActive` | Responses the automatic policy approved in force at once, 1 to the action's. |
 | `perHour` | Responses the automatic policy approved in the last hour, 1 to the action's. |
-| `protected` | Up to 256 addresses or ranges only an administrator may block: the proxies, balancers, resolvers, gateways and partners a block of which would cut the host off. |
-| `fallback` | What becomes of a request the policy declines: `approval`, the default, waits for an administrator; `refuse` refuses it `automatic`. |
+| `protected` | Of a block: up to 256 addresses or ranges only an administrator may block, the proxies, balancers, resolvers, gateways and partners a block of which would cut the host off. |
+| `allowedUnits` | Of a freeze, required: 1 to 256 of the action's `allowedUnits`, those a freeze may fall on with no administrator, and no fewer than its `maxActive`. Only an administrator may freeze the others. |
+| `fallback` | What becomes of a request the policy declines: `approval`, the default, waits for an administrator; `refuse` refuses it `automatic`. A freeze takes `approval` alone. |
 | `breaker.maxRequests`, `breaker.windowSeconds` | More requests of the action taken than `maxRequests`, 1 to 1,000, in `windowSeconds`, 60 to 86,400, trip the breaker: those refused are not counted. `maxRequests` is less than the action's `perHour`, which refuses the requests past it before they are counted. |
 | `breaker.maxFailures` | Responses of the action the policy approved that fail in a row, 1 to 100, trip the breaker. |
 
@@ -430,20 +432,21 @@ the mode: the daemon's rule and the broker's policy do.
 | `automatic` | `approval` | It waits for an administrator. |
 | `automatic` | `automatic` | It is evaluated: approved and carried out, or as `fallback` says. |
 
-**Evaluation.** The broker checks the request as any other, then reads the firewall back, as for an
-approval, and checks the request again at that moment, then evaluates it against the automatic
-policy, and approves it only when every check holds. A request it refuses has no reading made on
-its account. The first that does not is written with the request, and shown to
-the administrators in `pending`:
+**Evaluation.** The broker checks the request as any other, then reads the firewall back, or the
+executor for a freeze, as for an approval, and checks the request again at that moment, then
+evaluates it against the automatic policy, and approves it only when every check holds. A request it
+refuses has no reading made on its account. The first that does not is written with the request, and
+shown to the administrators in `pending`:
 
 | Reason | Why the automatic policy does not approve it |
 |---|---|
 | `client` | Its client asks for an administrator. |
 | `firewall` | The firewall is not as the journal holds it, or an `nft` the broker gave up on may still change it. |
+| `executor` | The executor cannot be read, or holds a freeze no response in force accounts for, or one whose unit systemd was not read back frozen: of a freeze. |
 | `breaker` | The breaker holds. |
 | `volume` | More requests than the breaker takes in its window: the breaker trips. |
-| `detection`, `severity`, `stale`, `seconds`, `protected` | Out of the automatic policy's detections, severity, age, length or protected ranges. |
-| `renewal` | The address had a response in force at any time in the last day, whoever approved it: the automatic policy never renews a block. |
+| `detection`, `severity`, `stale`, `seconds`, `protected` | Out of the automatic policy's detections, severity, age, length, or protected ranges of a block; of a freeze, `protected` is a unit its `allowedUnits` does not list. |
+| `renewal` | The address or the unit had a response in force at any time in the last day, whoever approved it: the automatic policy never renews a response. |
 | `hourly`, `max-active` | The automatic policy's hour or responses in force are full, or the action's responses in force, whoever approved them. |
 
 The approval is written as an administrator's is, with `authorization` in place of the
@@ -474,7 +477,10 @@ A trip suspends the automatic approvals of every action.
 The journal holds the trip, so that a restart keeps it, until an administrator rearms it with
 `rearm`, once the cause is understood; a stop must be resumed first, and a rearm asked before a
 `trip` is refused, the trip being the later decision. While it holds, the requests of
-the automatic mode wait for an administrator, or are refused, as `fallback` says.
+the automatic mode wait for an administrator, or are refused, as `fallback` says. A rearm clears the
+failures in a row only when the breaker held: one that clears the [shadow](#shadow)'s breakers
+alone leaves them counted, so that no evaluation of a shadow brings the trip of the automatic mode
+further off.
 
 ### Shadow
 
@@ -484,23 +490,64 @@ written to the journal, `shadow-evaluated`, before the request is shown to any a
 the request then waits as any other. The evaluation counts apart: the hour, the responses in force
 and the renewals of the automatic policy are counted over the requests it held eligible, as though
 they had been carried out when evaluated, and its breaker over its own evaluations, so that no
-evaluation spends the capacity of the approvals. The shadow's own breaker trips on volume alone, as
-a response it never carried out cannot fail; the breaker's trips, by the stop or an
-administrator's `trip`, hold its evaluations as they would hold the automatic mode, until `rearm`.
-`status` and `shadow` tell when one holds.
+evaluation spends the capacity of the approvals. Each action's shadow has a breaker of its own,
+which trips on volume alone, as a response it never carried out cannot fail, and holds the
+evaluations of its action alone: a burst of freezes leaves the shadow of blocks evaluating as it
+would have. The breaker's trips, by the automatic mode, the stop or an administrator's `trip`, hold
+every shadow's evaluations as they would hold the automatic mode, until `rearm`, which clears every
+shadow's breaker too. `status` tells when the breaker holds, and `shadow` when one of a shadow does.
 
-The client is answered as with no shadow, and the model is never told the evaluation. `pending`
-does not show it either, so that it does not lead an administrator's decision. `shadow` prints, by
-version of the policy, the SHA-256 of its text, the one in force first: when it evaluated its first
-and last request, how often the evaluation agreed with the administrators, the requests it held
-eligible that were denied, those it declined that were approved, those that lapsed, the count of
-those still pending, and each request where the two differ. A policy changed is measured apart
-from the one before, of the requests the broker still keeps: those that ended within a day and the
-longest cooldown, and those it has not read back undone. The requests are the model's proposals, and `shadow` does not tell one model's
-from another's: a change of the daemon's model, its version or its reasoning effort, with the
-policy unchanged, is counted with the requests before it. An administrator's decision is
-no ground truth either: a divergence is a request to read again, and the measure is how the policy
-is refined before it approves anything.
+A freeze's automatic policy is taken in the shadow alone. Its `allowedUnits` lists the units a
+freeze may fall on with no administrator, among those of the action: a freeze of another unit is
+declined `protected`. The request is checked first as any freeze is: a unit or a process that is
+not as the sensor observed it, or evidence older than the action takes, refuses it before any
+evaluation. The evaluation declines while the executor cannot be read or holds a freeze it has not
+read back thawed: it reads the executor back outside the broker's queue, so that no operation waits
+behind the request for an executor slow to answer. The request is taken in two turns of the queue,
+its checks made in the first and again in the second, and the executor read between them by the
+reading between operations, or the one under way. The second turn rests on that reading only when
+no freeze, thaw, revert, stop or reading of the broker's followed it within the queue, and reads the
+executor again otherwise. The hour and the freezes in force are counted over the freezes it held
+eligible, and the renewals by unit.
+
+The detections of a freeze's automatic policy are the rules whose match is a compromise with no one
+to confirm it: `Miner started from a writable directory`, a program started from `/tmp`, `/var/tmp`
+or `/dev/shm` with a mining pool's address in its arguments, and not `Outbound connection to a
+mining pool`, a port that a service may reach for other reasons: see the
+[runbook](runbooks/process-response.md#falco).
+
+```json
+"systemd.freeze_unit": {
+  "mode": "approval",
+  "allowedUnits": ["web.service", "batch-worker.service"],
+  "...": "the limits of the action",
+  "automatic": {
+    "shadow": true,
+    "detections": { "falco-vm01": ["Miner started from a writable directory"] },
+    "minSeverity": "critical",
+    "maxEventAgeSeconds": 60,
+    "maxSeconds": 60,
+    "maxActive": 1,
+    "perHour": 3,
+    "allowedUnits": ["batch-worker.service"],
+    "breaker": { "maxRequests": 4, "windowSeconds": 600, "maxFailures": 1 }
+  }
+}
+```
+
+The client is answered as with no shadow, and the model is never told the evaluation. `pending` does
+not show it either, so that it does not lead an administrator's decision. `shadow` prints, by action
+and by version of the policy, the SHA-256 of its text, the one in force first: when it evaluated its
+first and last request, how often the evaluation agreed with the administrators, the requests it
+held eligible that were denied, those it declined that were approved, those that lapsed, the count
+of those still pending, and each request where the two differ, with its address or its unit. An
+action is measured apart from the other, and a policy changed apart from the one before, of the
+requests the broker still keeps: those that ended within a day and the longest cooldown, and those
+it has not read back undone. The requests are the model's proposals, and `shadow` does not tell one
+model's from another's: a change of the daemon's model, its version or its reasoning effort, with
+the policy unchanged, is counted with the requests before it. An administrator's decision is no
+ground truth either: a divergence is a request to read again, and the measure is how the policy is
+refined before it approves anything.
 
 A rollout goes through the shadow first, then the automatic mode on a few detections with low
 limits, then wider limits as the journal shows them right: see the
@@ -579,8 +626,9 @@ the executor's, the D-Bus policy and the polkit rule all allow it.
 
 A freeze falls on the whole unit: every process of it stops where it is, the one the sensor caught
 among them, and the service the unit runs stops answering until it is thawed. A freeze is approved
-by an administrator alone: the broker refuses a policy that gives it the `automatic` mode or an
-automatic policy, and the daemon refuses a rule that asks for one in its `automatic` mode.
+by an administrator alone: the broker refuses a policy that gives it the `automatic` mode, takes
+its automatic policy in the [shadow](#shadow) alone, and the daemon refuses a rule that asks for
+one in its `automatic` mode.
 
 ### The executor
 
@@ -786,10 +834,10 @@ block; the command waits 180 seconds.
   the stop removed are not added again, the units it thawed not frozen again, and the breaker the
   stop tripped holds until `rearm`.
 - **`trip`** suspends the automatic approvals at once: see [Breaker](#breaker).
-- **`rearm`** lets the automatic policy approve again, and clears the shadow's breaker; refused
+- **`rearm`** lets the automatic policy approve again, and clears every shadow's breaker; refused
   while the broker is stopped, and when a `trip` was asked after it.
-- **`shadow`**: the shadow's evaluations beside the decisions of the administrators, by version of
-  the policy: see [Shadow](#shadow).
+- **`shadow`**: the shadow's evaluations beside the decisions of the administrators, by action and
+  version of the policy: see [Shadow](#shadow).
 
 ## Journal
 
@@ -815,9 +863,9 @@ before it, 64 zeros for the first.
   adapter, as for [a new journal](#journal).
 - **An earlier broker's journal.** A broker takes over the journal of an earlier version, and its
   first reading writes `undone` for each block that journal holds reverted or cleared. An earlier
-  broker does not take a journal with an entry it does not write, as `undone`: it stops on that
-  line, as on [any other break](#journal). To go back to an earlier version, start it on a new
-  journal.
+  broker does not take a journal with an entry it does not write, as `undone`, or a reason it does
+  not know, as the `executor` of a freeze's `shadow-evaluated`: it stops on that line, as on
+  [any other break](#journal). To go back to an earlier version, start it on a new journal.
 
 When the broker starts, it reads the journal whole and rebuilds what it needs: the requests and
 their ids, the observations they consumed, and the responses that count against the limits, those
@@ -893,24 +941,29 @@ The unit starts after `time-sync.target`, which waits for the clock to be synchr
 
 - **Two actions, on this host.** `firewall.block_ip`, of one address at a time, in the host's own
   nftables: no other host, cloud firewall or container network. `systemd.freeze_unit`, of one
-  service the policies list, approved by an administrator alone: no automatic freeze, no scope, no
-  process apart from its unit, and no renewal.
+  service the policies list, approved by an administrator alone: no automatic freeze, its automatic
+  policy evaluated in the shadow alone, which freezes nothing; no scope, no process apart from its
+  unit, and no renewal.
 - **One operation at a time, of every action.** The broker carries out its operations one after the
   other, so that the journal and the limits every action shares stay in one order: a request, an
   approval, a revert or a reading of a block waits for each operation of a freeze queued before it,
   up to 155 seconds for an approval, and up to 120 seconds for a revert or for a reading of the
-  executor that thaws a freeze. The reading of every 30 seconds waits for no executor in the queue:
-  the broker asks the executor apart from its operations, and holds the answer against the journal
-  in its turn, which waits only for a thaw that answer calls for. Each host has one such reading at
-  a time, so that none piles up behind an operation that waits. While polkit or the executor holds a
-  freeze's approval, a request of a block may still wait past the 10 seconds the daemon waits for
-  its answer: it sends the request once more, and records it `failed` if neither is answered in
-  time, until it reads it pending. The emergency stop holds at once, and refuses what waits behind
-  the operation under way, but removes the blocks once that operation ended. It removes them before
-  it thaws the units: an `nft` that does not answer delays the thaws by its 10 seconds, and an
-  executor that does not answer delays no removal. An approval waiting behind another may be
-  answered past the 180 seconds the command waits: the command then exits with 1, the broker goes
-  on, and `pending` or `active` tells what became of the request.
+  executor that thaws a freeze. In a freeze's [shadow](#shadow), the request of a freeze reads the
+  executor between two turns of the queue, apart from it: the request is answered once that reading
+  is, up to 30 seconds while the executor does not answer, and its second turn reads the executor
+  again within the queue only when the broker changed or read it since. The reading of every 30
+  seconds waits for no executor in the queue: the broker asks the executor apart from its
+  operations, and holds the answer against the journal in its turn, which waits only for a thaw that
+  answer calls for. Each host has one such reading at a time, so that none piles up behind an
+  operation that waits. While polkit or the executor holds a freeze's approval, a request of a block
+  may still wait past the 10 seconds the daemon waits for its answer: it sends the request once
+  more, and records it `failed` if neither is answered in time, until it reads it pending. The
+  emergency stop holds at once, and refuses what waits behind the operation under way, but removes
+  the blocks once that operation ended. It removes them before it thaws the units: an `nft` that
+  does not answer delays the thaws by its 10 seconds, and an executor that does not answer delays no
+  removal. An approval waiting behind another may be answered past the 180 seconds the command
+  waits: the command then exits with 1, the broker goes on, and `pending` or `active` tells what
+  became of the request.
 - **One freezer state a unit.** systemd keeps no owner of a freeze: a thaw by anyone undoes the
   executor's freeze, which the broker then writes `lost`, and a thaw of the executor undoes a
   freeze an administrator made of a unit it lists.

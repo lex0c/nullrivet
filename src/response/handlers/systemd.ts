@@ -15,7 +15,7 @@ import {
 import type { ExecutorReading, FreezeView } from '../executor/executor.ts';
 import type { JournalEntry } from '../journal.ts';
 import { isResponse, isTrackedOf, type TrackedOf } from '../limits.ts';
-import type { FreezePolicy } from '../policy.ts';
+import type { FreezeAutomaticPolicy, FreezePolicy } from '../policy.ts';
 import type { BrokerRefusal, FreezeRequest, RequestState } from '../protocol.ts';
 import {
   eligibilityOf,
@@ -79,7 +79,7 @@ const answerWhy = (answer: FreezeOutcome | ThawOutcome): string =>
 
 export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
   readonly action = 'systemd.freeze_unit';
-  readonly unhealthy = 'executor';
+  readonly unhealthy = 'executor' as const;
   // Whatever ended a response, its unit may stay frozen until the executor thaws it.
   readonly undoneStates: readonly RequestState[] = [
     'ended',
@@ -116,6 +116,9 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
   // under way then, or made since, may have changed what the executor holds or read it later, and
   // a revert or a stop since needs a reading taken after it.
   private interventions = 0;
+  // The count when the reading the broker holds was asked, answered or not, or null before the
+  // first.
+  private heldAt: number | null = null;
   // The reading asked ahead, with the count when it was asked and the time it was answered.
   private ahead: {
     interventions: number;
@@ -132,9 +135,9 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
     return limits.allowedUnits.includes(request.unit) ? null : 'unit';
   }
 
-  // A freeze has no automatic policy.
-  automaticallyProtected(): boolean {
-    return true;
+  // A unit the automatic policy does not list, as one the approval policy alone lists.
+  automaticallyProtected(request: FreezeRequest, automatic: FreezeAutomaticPolicy): boolean {
+    return !automatic.allowedUnits.includes(request.unit);
   }
 
   // Whether the unit and the process, as systemd and /proc show them now, may take a freeze: the
@@ -229,6 +232,10 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
       (error: unknown): Result<ExecutorReading> => ({ ok: false, error: errorMessage(error) }),
     );
     this.ahead = { interventions, at: this.context.now(), reading };
+  }
+
+  readCurrent(): boolean {
+    return !this.inUse() || this.heldAt === this.interventions;
   }
 
   // The executor is asked while the policy allows freezes, or the journal holds a freeze approved:
@@ -424,6 +431,7 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
       const taken = this.ahead;
       this.ahead = null;
       if (taken === null || taken.interventions !== this.interventions) return null;
+      this.heldAt = this.interventions;
       if (!taken.reading.ok) {
         this.unread(taken.reading.error, before);
         return changes;
@@ -434,9 +442,11 @@ export class SystemdHandler implements ActionHandler<'systemd.freeze_unit'> {
       try {
         reading = await this.within(() => executor.read());
       } catch (error) {
+        this.heldAt = this.interventions;
         this.unread(errorMessage(error), before);
         return changes;
       }
+      this.heldAt = this.interventions;
       readAt = context.now();
     }
     if (context.stopped() && reading.freezes.length > 0) {

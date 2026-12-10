@@ -308,6 +308,35 @@ your broker policy, the executor's policy and the polkit rule all allow that uni
 - **Leave the units to it.** A unit has one freezer state, whoever set it: a `systemctl thaw` of
   yours ends the broker's freeze, which it then records as lost, and the executor may thaw a unit
   you froze by hand.
+- **Measure a policy that would freeze on its own.** Give the action an `automatic` policy with
+  `"shadow": true`, as in [Let it block on its own](#let-it-block-on-its-own), and an
+  `allowedUnits` of its own, among the action's. Each request is judged as that policy would judge
+  it, the verdict goes to the journal, and the request still waits for you: a unit it does not
+  list, the executor unreadable or still holding a freeze, or a unit frozen in the last day, would
+  have waited. `nullrivet-response shadow` reports the freezes apart from the blocks, and a burst
+  of freezes trips the breaker of their shadow alone; `rearm` clears it, and leaves counted the
+  failed blocks of an automatic mode. The shadow is the only way the broker takes an automatic
+  policy of a freeze: none freezes a unit on its own.
+
+  Rest it on a rule whose match needs no one to confirm it, such as `Miner started from a writable
+  directory` of the
+  [runbook](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/process-response.md#falco):
+  a program run from `/tmp` with a mining pool's address in its arguments. A connection to a pool's
+  port alone is weak evidence, which you confirm.
+
+  ```json
+  "automatic": {
+    "shadow": true,
+    "detections": { "falco-vm01": ["Miner started from a writable directory"] },
+    "minSeverity": "critical",
+    "maxEventAgeSeconds": 60,
+    "maxSeconds": 300,
+    "maxActive": 1,
+    "perHour": 3,
+    "allowedUnits": ["batch-worker.service"],
+    "breaker": { "maxRequests": 4, "windowSeconds": 600, "maxFailures": 1 }
+  }
+  ```
 
 ```sh
 $ nullrivet-response pending
@@ -345,7 +374,9 @@ $ nullrivet-response pending
   ends: the executor thaws each unit at its end, or when it starts again, if it was down then.
 - **One operation at a time.** The broker carries out its operations one after the other, whatever
   their action: a block's request, approval or revert waits for each operation of a freeze before
-  it, up to two and a half minutes for a freeze's approval when polkit or the executor is slow. The
+  it, up to two and a half minutes for a freeze's approval when polkit or the executor is slow. With
+  a freeze's shadow, a freeze's request reads the executor apart from the queue, and is answered
+  once the executor is, up to 30 seconds when it does not answer. The
   daemon waits 10 seconds for an answer, so it may record a request `failed` before it reads it
   pending. The stop holds at once, and removes the blocks once the operation under way ended, before
   it thaws the units. An approval the command stops waiting for goes on: `pending` and `active` tell
@@ -363,13 +394,13 @@ there in three steps.
 
 1. **Measure it first.** Keep the action's `"mode": "approval"` and add an `automatic` policy with
    `"shadow": true`. Each request is judged as the automatic mode would judge it, the verdict goes
-   to the journal, and the request waits for you as before. Neither you, in `pending`, nor the
-   model sees the verdict before you decide. After a while, `nullrivet-response shadow` shows how
-   often it agreed with your decisions, and each request where it did not. Each version of your
-   policy file is measured apart, the one in force first, so that a change is judged on its own
-   requests. The requests are the model's proposals, and the report does not tell one model's from
-   another's: keep the daemon's model, its provider, its version and its reasoning effort unchanged
-   while you measure, and measure again after a change of any of them.
+   to the journal, and the request waits for you as before. Neither you, in `pending`, nor the model
+   sees the verdict before you decide. After a while, `nullrivet-response shadow` shows how often it
+   agreed with your decisions, and each request where it did not. Each action, and each version of
+   your policy file, is measured apart, the one in force first, so that a change is judged on its
+   own requests. The requests are the model's proposals, and the report does not tell one model's
+   from another's: keep the daemon's model, its provider, its version and its reasoning effort
+   unchanged while you measure, and measure again after a change of any of them.
 
    ```json
    "firewall.block_ip": {

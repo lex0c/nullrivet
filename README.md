@@ -491,7 +491,8 @@ administrator the requests of the `automatic` mode that a narrower policy of its
 a breaker that a burst, failures in a row, an outcome not known or the stop trip, and that only an
 administrator rearms; with `shadow`, the approval mode evaluates each request the same way, writes
 the result to the journal, approves nothing, and measures it against the administrators'
-decisions. Build it with `bash scripts/build.sh '' dist/nullrivet-response
+decisions, by action: a freeze takes its automatic policy, of units of its own, in the shadow
+alone. Build it with `bash scripts/build.sh '' dist/nullrivet-response
 nullrivet-response`; [docs/systemd/](docs/systemd/) holds its unit. See
 [docs/RESPONSE.md](docs/RESPONSE.md).
 
@@ -507,7 +508,7 @@ nullrivet-response revert <id>            # ends a response in force: removes it
 nullrivet-response reconcile              # reads the firewall and the executor back now
 nullrivet-response stop                   # the emergency stop: removes every block and thaws every unit, until `resume`
 nullrivet-response trip                   # suspends the automatic approvals, until `rearm`
-nullrivet-response shadow                 # the shadow's evaluations beside the decisions, by policy
+nullrivet-response shadow                 # the shadow's evaluations beside the decisions, by action and policy
 nullrivet-response status --json
 ```
 

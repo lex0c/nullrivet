@@ -208,11 +208,29 @@ attestation may rest on:
   output: Outbound connection to a mining pool (connection=%fd.name exe=%proc.exepath user=%user.name)
   priority: CRITICAL
   tags: [nullrivet]
+
+- rule: Miner started from a writable directory
+  desc: >
+    A program started from a directory any user may write, with the address of a mining pool's
+    Stratum protocol among its arguments.
+  condition: >
+    evt.type in (execve, execveat) and evt.arg.res = 0
+    and (proc.exepath startswith /tmp/ or proc.exepath startswith /var/tmp/
+         or proc.exepath startswith /dev/shm/)
+    and (proc.args contains "stratum+tcp://" or proc.args contains "stratum+ssl://"
+         or proc.args contains "stratum2+tcp://")
+  output: Miner started from a writable directory (exe=%proc.exepath user=%user.name)
+  priority: CRITICAL
+  tags: [nullrivet]
 ```
 
 - **A match that is a compromise.** A connection to a port of a mining pool's Stratum protocol, by
   a host that runs no miner, is one. A port is weak evidence on its own: a host whose services
   reach these ports is not for this rule, or `notes.txt` names them.
+- **A match that needs no one to confirm it.** `Miner started from a writable directory` takes a
+  program started from `/tmp`, `/var/tmp` or `/dev/shm`, directories no service an operator installs
+  runs from, with a pool's address in its arguments, which only a miner is given. It is the one the
+  broker's [shadow](../RESPONSE.md#shadow) of an automatic freeze rests on; the port alone is not.
 - **The priority** gives the alert its severity: `CRITICAL` is sent as `critical`.
 - **Names that last.** The shim's settings name each rule by its name, which Falco writes in its
   alerts. A rule whose condition changes takes a new name, so that the records tell which one an
@@ -251,7 +269,7 @@ chmod 0644 /etc/falco-attest/signing.pub
   "asset": "vm01",
   "keyId": "falco-vm01-1",
   "falcoUnit": "falco-modern-bpf.service",
-  "rules": ["Outbound connection to a mining pool"]
+  "rules": ["Outbound connection to a mining pool", "Miner started from a writable directory"]
 }
 ```
 
@@ -1185,7 +1203,9 @@ administrator approves or denies each one. The broker verifies the shim's signat
 public key, checks the request against a policy root writes, reads the unit and the process again,
 and keeps a journal. An approval has the broker's [executor](../RESPONSE.md#freezes) freeze the
 unit until the response's end, and thaw it then, whether the broker runs or not. A freeze is
-approved by an administrator alone: the broker has no automatic mode for it.
+approved by an administrator alone: the broker has no automatic mode for it, and evaluates an
+automatic policy of a freeze in its [shadow](../RESPONSE.md#shadow) alone, which carries nothing
+out.
 
 Install the broker as [its install](../RESPONSE.md#install) says, with `secops` in the group
 `nullrivet-response-clients`, its service manager started again with `systemctl restart user@1001`
@@ -1212,7 +1232,7 @@ up, and the same unit:
     "falco-vm01": {
       "sources": ["falco"],
       "keys": { "falco-vm01-1": "<the public key>" },
-      "detections": ["Outbound connection to a mining pool"]
+      "detections": ["Outbound connection to a mining pool", "Miner started from a writable directory"]
     }
   },
   "actions": {

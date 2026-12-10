@@ -138,8 +138,15 @@ const describeAutomatic = (automatic: StatusView['automatic'] | undefined): stri
   ];
 };
 
-const describeShadowPolicy = (policy: ShadowPolicyView): string[] => [
-  `policy ${policy.policyHash}${policy.current ? ', in force' : ''}: ${policy.first === null ? 'no request evaluated' : `requests evaluated from ${policy.first} to ${policy.last}`}`,
+// A broker of a release before the shadow of freezes names no action, its shadow being of blocks,
+// and holds the shadow's trip in the view's `tripped` alone.
+const describeShadowPolicy = (
+  policy: Omit<ShadowPolicyView, 'action' | 'tripped'> & Partial<ShadowPolicyView>,
+): string[] => [
+  `policy ${policy.policyHash} of ${policy.action ?? 'firewall.block_ip'}${policy.current ? ', in force' : ''}: ${policy.first === null ? 'no request evaluated' : `requests evaluated from ${policy.first} to ${policy.last}`}`,
+  ...(policy.tripped === null || policy.tripped === undefined
+    ? []
+    : [`  its breaker would hold: ${policy.tripped}`]),
   `  agreed with the administrators: ${policy.agreed}`,
   `  eligible, and denied: ${policy.eligibleDenied}`,
   `  declined, and approved: ${policy.declinedApproved}`,
@@ -147,14 +154,16 @@ const describeShadowPolicy = (policy: ShadowPolicyView): string[] => [
   `  still pending, not shown: ${policy.pending}`,
   ...policy.divergent.map(
     (request) =>
-      `    ${request.id}  ${request.address}, ${request.issuer} ${request.detection}: ${request.eligible ? 'eligible' : `declined (${request.reason})`}, ${request.decision}${request.by === null ? '' : ` by ${request.by}`}`,
+      `    ${request.id}  ${'unit' in request ? request.unit : request.address}, ${request.issuer} ${request.detection}: ${request.eligible ? 'eligible' : `declined (${request.reason})`}, ${request.decision}${request.by === null ? '' : ` by ${request.by}`}`,
   ),
 ];
 
 const describeShadow = (shadow: ShadowView): string =>
   [
-    ...(shadow.tripped === null ? [] : [`the breaker would hold: ${shadow.tripped}`]),
-    ...shadow.policies.flatMap(describeShadowPolicy),
+    ...(shadow.tripped === null ? [] : [`the breaker holds every shadow: ${shadow.tripped}`]),
+    ...(shadow.policies.length === 0
+      ? ['no action has a shadow in the policy in force, and none was evaluated in one']
+      : shadow.policies.flatMap(describeShadowPolicy)),
   ].join('\n');
 
 const describePending = (pending: PendingView[]): string =>

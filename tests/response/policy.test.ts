@@ -434,6 +434,40 @@ describe('parsePolicy of a freeze', () => {
     return parsePolicy(JSON.stringify(policy), users);
   };
 
+  // The shadow of an automatic policy, narrower than the action's.
+  const SHADOW = {
+    shadow: true,
+    detections: { 'suricata-vm01': ['Crypto miner launched'] },
+    minSeverity: 'critical',
+    maxEventAgeSeconds: 30,
+    maxSeconds: 60,
+    maxActive: 1,
+    perHour: 3,
+    allowedUnits: ['batch-worker.service'],
+    breaker: { maxRequests: 4, windowSeconds: 600, maxFailures: 1 },
+  };
+
+  test('reads an automatic policy in its shadow, of the units it lists alone', () => {
+    const result = withFreeze((f) => {
+      f.automatic = SHADOW;
+    });
+    expect(result.ok && result.value.actions['systemd.freeze_unit']).toMatchObject({
+      mode: 'approval',
+      automatic: {
+        shadow: true,
+        detections: new Map([['suricata-vm01', ['Crypto miner launched']]]),
+        minSeverity: 'critical',
+        maxEventAgeSeconds: 30,
+        maxSeconds: 60,
+        maxActive: 1,
+        perHour: 3,
+        fallback: 'approval',
+        allowedUnits: ['batch-worker.service'],
+        breaker: { maxRequests: 4, windowSeconds: 600, maxFailures: 1 },
+      },
+    });
+  });
+
   test('reads the units it may fall on, and a detection named with spaces', () => {
     const result = withFreeze();
     expect(result.ok && result.value.actions['systemd.freeze_unit']).toEqual({
@@ -464,11 +498,79 @@ describe('parsePolicy of a freeze', () => {
       `${at}.mode: must be "approval": a freeze is approved by an administrator alone`,
     ],
     [
-      'an automatic policy in its shadow',
+      'an automatic policy out of its shadow',
       (f: Record<string, unknown>) => {
-        f.automatic = { shadow: true };
+        f.automatic = { ...SHADOW, shadow: false };
       },
-      `${at}.automatic: is not given: a freeze is approved by an administrator alone`,
+      `${at}.automatic.shadow: must be true: a freeze takes an automatic policy in the shadow alone, which approves nothing`,
+    ],
+    [
+      'an automatic policy that does not say it is a shadow',
+      (f: Record<string, unknown>) => {
+        const { shadow: _, ...rest } = SHADOW;
+        f.automatic = rest;
+      },
+      `${at}.automatic.shadow: must be true: a freeze takes an automatic policy in the shadow alone, which approves nothing`,
+    ],
+    [
+      'an automatic policy that is no object',
+      (f: Record<string, unknown>) => {
+        f.automatic = true;
+      },
+      `${at}.automatic: must be an object`,
+    ],
+    [
+      'a shadow with no units of its own',
+      (f: Record<string, unknown>) => {
+        const { allowedUnits: _, ...rest } = SHADOW;
+        f.automatic = rest;
+      },
+      `${at}.automatic.allowedUnits: is required`,
+    ],
+    [
+      "a shadow's unit the action does not list",
+      (f: Record<string, unknown>) => {
+        f.automatic = { ...SHADOW, allowedUnits: ['batch-worker.service', 'report.service'] };
+      },
+      `${at}.automatic.allowedUnits[1]: must be one of the action's allowedUnits`,
+    ],
+    [
+      "a shadow's unit twice",
+      (f: Record<string, unknown>) => {
+        f.automatic = {
+          ...SHADOW,
+          allowedUnits: ['batch-worker.service', 'batch-worker.service'],
+        };
+      },
+      `${at}.automatic.allowedUnits: repeats batch-worker.service`,
+    ],
+    [
+      'more freezes of the shadow at once than its units',
+      (f: Record<string, unknown>) => {
+        f.automatic = { ...SHADOW, maxActive: 2 };
+      },
+      `${at}.automatic.maxActive: is 2, more than the 1 units of its allowedUnits`,
+    ],
+    [
+      'a shadow that would refuse what it declines',
+      (f: Record<string, unknown>) => {
+        f.automatic = { ...SHADOW, fallback: 'refuse' };
+      },
+      `${at}.automatic.fallback: must be "approval": a freeze the policy declines waits for an administrator`,
+    ],
+    [
+      "a shadow with a block's protected ranges",
+      (f: Record<string, unknown>) => {
+        f.automatic = { ...SHADOW, protected: ['192.0.2.1'] };
+      },
+      `${at}.automatic: unknown field "protected"`,
+    ],
+    [
+      'a shadow longer than the action',
+      (f: Record<string, unknown>) => {
+        f.automatic = { ...SHADOW, maxSeconds: 300 };
+      },
+      `${at}.automatic.maxSeconds: must be an integer from 60 to 120`,
     ],
     [
       'no unit',

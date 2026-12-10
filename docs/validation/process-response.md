@@ -5,8 +5,8 @@ by the shim, read by the daemon's model, sent to the response broker, approved b
 administrator, carried out by the executor through systemd and polkit, thawed at its end, and told
 through real notifications. The tests also cover the security boundaries, crashes, calls that
 polkit holds, expiry under load, the emergency stop over both actions, the waits of one action on
-the other, before and after the broker read the executor apart from its operations, and the
-network response it must leave as it was.
+the other, before and after the broker read the executor apart from its operations, the shadow of
+an automatic policy of freezes, and the network response it must leave as it was.
 
 Each test is recorded with what was expected, what was observed, its measures, its result and its
 evidence. A result is `pass`, `fail`, `limitation` (the behaviour is as designed and documented, and
@@ -29,6 +29,7 @@ the repository.
 - [I. Suite, typecheck and builds](#i-suite-typecheck-and-builds)
 - [K. Waits between the two actions](#k-waits-between-the-two-actions)
 - [L. Reading the executor apart from the queue](#l-reading-the-executor-apart-from-the-queue)
+- [M. The shadow of a freeze](#m-the-shadow-of-a-freeze)
 - [Not covered](#not-covered)
 
 ## Environment
@@ -130,6 +131,12 @@ Set up as [the process runbook](../runbooks/process-response.md) and
 | L3 | K4 again, the executor read apart from the queue | limitation |
 | L4 | The harnesses of H2 and H3 again | pass |
 | L5 | Tests of the broker, typecheck, lint, builds | pass |
+| M1 | K3 with a freeze's shadow, the evaluation reading the executor within the queue | fail (a build not kept) |
+| M2 | K3 with a freeze's shadow, the executor read between two turns of the request | pass, limitation |
+| M3 | The runbook's rule of a miner started from a writable directory | pass, limitation |
+| M4 | The shadow of a freeze: eligible, declined, divergences, a restart | pass |
+| M5 | The rules file as the runbook writes it, checked again end to end | pass |
+| M6 | Tests of the broker, typecheck, lint, builds | pass |
 
 ## Findings
 
@@ -144,6 +151,8 @@ Set up as [the process runbook](../runbooks/process-response.md) and
 | O2 | Observation | A freeze ends at its approval plus its seconds: a freeze call that polkit delays shortens the freeze by the delay (D1: 45 seconds of 60). | None. |
 | O3 | Observation | While a thaw waits for polkit, a reading of the executor can wait as long: the broker gives it up after 30 seconds, and `status` says the executor cannot be read back (D3). | None. |
 | O4 | Observation | A request whose connection failed is followed for its two minutes of grace, as one whose answer was lost: the daemon asks every 10 seconds, and the broker logs each question as refused, `not-known`. | None. |
+| N6 | Documentation | The runbook's one attested rule, a connection to a pool's port, is weak evidence by its own account, and no rule was given for a freeze's shadow to rest on; the first one written held `evt.dir = <`, which Falco 0.45 warns is always true since it drops enter events (M3). | The runbook adds `Miner started from a writable directory`, with no `evt.dir`, and the broker's documentation and the site rest the shadow on it alone (M5). |
+| O6 | Observation | The shim attests no alert within tens of milliseconds of its unit's change of state, as documented: a miner a unit starts as its own process is matched at its start, 16 ms after it, and sent without attestation (M3). SELinux, enforcing, keeps systemd from running a file of `/var/tmp`'s own type as a unit's process. | None: the rule is for a miner a workload starts, which M4 and M5 attest. |
 | O5 | Observation | The executor thaws within 125 ms of the end; the broker writes `ended` at its next reading, every 30 seconds, and `undone` a few milliseconds later. | None. |
 
 No defect of the code was found. The setup also lacked `~/.config/nullrivet/failed.curl`, which
@@ -1121,9 +1130,180 @@ evidence: the outputs of the runs.
 limitations: The whole suite was not run; the change is in the broker alone.
 ```
 
+## M. The shadow of a freeze
+
+The broker takes an automatic policy of a freeze in the approval mode's shadow alone: it evaluates
+each request as an automatic mode would, writes the result before the request is shown, and freezes
+nothing. A first build read the executor for the evaluation within the broker's queue, as an
+approval reads it; the change this section records reads it between two turns of the request,
+apart from the queue, and rests the second turn on that reading only when no call of the broker's
+to the executor, revert or stop followed it. K3 was run with a freeze asked before each step, with
+both builds in turn, on a new VM set up as K's, then the nominal shadow on the same VM, and the
+rules file again on a second VM. The policy's shadow of freezes:
+
+```json
+{
+  "shadow": true,
+  "detections": { "falco-vm01": ["Miner started from a writable directory"] },
+  "minSeverity": "critical",
+  "maxEventAgeSeconds": 60,
+  "maxSeconds": 300,
+  "maxActive": 1,
+  "perHour": 3,
+  "allowedUnits": ["work-e.service"],
+  "breaker": { "maxRequests": 50, "windowSeconds": 600, "maxFailures": 1 }
+}
+```
+
+```yaml
+test: M1
+commit: e6beb50, with the first build of the shadow of freezes, which reads within the queue
+environment: >
+  As K3, the policy with the shadow above: no freeze in force, the executor stopped from T0 for 145
+  seconds; a freeze asked at T0+2 s, T0+57 s and T0+112 s, of work-a, work-b and work-c on the
+  pool's port, then a pending block approved and a block asked 3 seconds after each
+expected: No operation of a block waits for the evaluation of a freeze.
+observed: >
+  Each freeze's request held the queue while it read the executor, and was answered pending after
+  30.0 seconds, its evaluation declined `executor`. The approvals behind it were answered in 27.3,
+  27.4 and 27.4 seconds, and the requests in 27.1, 27.2 and 27.2, past the 10 seconds the daemon
+  waits.
+metrics:
+  block_approval_wait_ms: [27342, 27359, 27397]
+  block_request_answer_ms: [27116, 27166, 27170]
+  freeze_request_answer_ms: [30044, 30036, 30040]
+result: fail
+evidence: >
+  Journal: each freeze requested and evaluated at 23:49:35.434, 23:50:30.488 and 23:51:25.583, each
+  block approved within 35 ms after it. Broker: "the broker approves no freeze: the executor cannot
+  be read back: the executor did not answer in 30 seconds" at 23:49:35.435.
+limitations: The build is not kept; M2 is the same run with the one that is.
+```
+
+```yaml
+test: M2
+commit: e6beb50, with the change this section records
+environment: As M1, on the same VM, the broker and the executor restarted on the build kept.
+expected: >
+  No operation of a block waits for the evaluation of a freeze; each freeze's request is answered
+  once the executor is read, its evaluation declined `executor` while it cannot be.
+observed: >
+  The approvals were answered in 73, 72 and 66 ms, and the requests in 15, 13 and 14 ms, as at L1.
+  The freezes' requests were answered pending after 30.0, 28.3 and 30.0 seconds, the second sooner
+  as the reading between operations it joined had begun before it was asked; each evaluation was
+  declined `executor`.
+metrics:
+  block_approval_wait_ms: [73, 72, 66]
+  block_request_answer_ms: [15, 13, 14]
+  freeze_request_answer_ms: [30042, 28284, 30034]
+result: pass
+evidence: >
+  Journal: blocks approved 23:51:38.000, 23:52:33.041 and 23:53:28.077, each applied within 9 ms;
+  freezes requested and evaluated 23:52:05.200, 23:52:58.542 and 23:53:55.325.
+limitations: >
+  While the executor does not answer, the request of a freeze in a shadow is answered once its
+  reading gives up, up to 30 seconds, past the 10 seconds the daemon waits: the daemon sends it
+  once more, and follows it once it reads it pending. The broker's documentation says so.
+```
+
+```yaml
+test: M3
+commit: e6beb50, with the change this section records
+environment: >
+  The VM of M1. The runbook's rules file with `Miner started from a writable directory`, its
+  condition then holding `evt.dir = <`; work-e started from a copy of bash in /var/tmp, with
+  `--url=stratum+tcp://127.0.0.1:3333` among its arguments, given the type bin_t once SELinux
+  refused the first start
+expected: >
+  Falco loads the rule; it matches a program of /tmp, /var/tmp or /dev/shm with a pool's address
+  in its arguments, and nothing else.
+observed: >
+  falco -V loaded the file, and warned that `evt.dir = <` is always true since Falco 0.45 drops
+  enter events. SELinux refused the first start: "Failed at step EXEC spawning /var/tmp/m-miner:
+  Permission denied", the file being of type user_tmp_t. Given bin_t, work-e started, and Falco
+  raised one alert of its main process, of /var/tmp/m-miner in work-e's control group, and one of a
+  program of /var/tmp run with a `stratum+ssl://` address. The same arguments to a program of
+  /usr/bin or /usr/local/bin, and a program of /var/tmp without them, raised none. The shim did not
+  attest the alert of work-e's start: "work-e.service changed state at 1796860482912425000, too late
+  for the alert at 1796860482928688050", 16 ms apart.
+result: pass
+evidence: Falco's alerts, the shim's answer and work-e's log.
+limitations: >
+  A miner that is a unit's own process, matched at the unit's start, is not attested, as for any
+  alert within tens of milliseconds of a unit's change: the rule is for a miner a workload starts.
+```
+
+```yaml
+test: M4
+commit: e6beb50, with the change this section records
+environment: >
+  The VM of M1, the build of M2. work-e's workload starts the program of M3 as a child of its own
+  each time a file appears, as a compromised workload would; freezes asked on its alerts, and one on
+  the pool's port of work-d
+expected: >
+  The request resting on the miner's rule is evaluated eligible, and no administrator is shown the
+  evaluation before the decision; the others are declined, each with its reason; `shadow` reports
+  the freezes apart, with their units; a restart keeps the report.
+observed: >
+  The first freeze of work-e was evaluated `policy-satisfied`, and answered pending in 25 ms;
+  `pending` and `pending --json` showed nothing of the evaluation. Denied, it was counted "eligible,
+  and denied", with its unit. A second of work-e was declined `renewal`, the unit having had a
+  freeze the shadow held eligible within the day; one of 600 seconds, `seconds`. The freeze of
+  work-d on the pool's port was declined `detection`; approved, frozen and reverted, it was counted
+  "declined, and approved". `shadow` printed "policy sha256:b73777d8… of systemd.freeze_unit, in
+  force", each divergence with its unit, and, after the last, 9 agreed, 1 eligible and denied, 1
+  declined and approved; its breaker did not trip. `status` said "modes: firewall.block_ip
+  approval, systemd.freeze_unit shadow", nothing approved automatically. After a restart of the
+  broker, `shadow --json` was the same.
+result: pass
+evidence: >
+  Journal: `shadow-evaluated` of da29f1d9 eligible, policy-satisfied, at 23:55:43.477, then
+  `denied`; of c8faca2c `renewal`; of dff90c69 `seconds`; of 5cfc333d `detection`, then approved and
+  reverted.
+limitations: none
+```
+
+```yaml
+test: M5
+commit: e6beb50, with the change this section records
+environment: >
+  A new VM, set up as M1's, with the runbook's rules file as it now reads, with no `evt.dir`; the
+  workload and the shadow of M4
+expected: >
+  Falco loads the file with no warning; the miner is matched, attested and evaluated eligible.
+observed: >
+  falco -V: successful, no error, no warning. One alert, of /var/tmp/m-miner in work-e's control
+  group; none for the two programs that do not match. The shim attested it; the request was
+  answered pending in 26 ms, and evaluated `policy-satisfied`.
+result: pass
+evidence: Falco's load result, its alerts and the journal.
+limitations: none
+```
+
+```yaml
+test: M6
+commit: e6beb50, with the change this section records
+environment: the development host
+expected: >
+  Everything passes, and each new test fails without the part of the change it covers.
+observed: >
+  bun test tests/response: 581 pass, 0 fail. Among the new tests: the shadow of a freeze and its
+  reasons; the breaker of each action's shadow tripped apart from the other's; the failures in a
+  row of automatic blocks kept across a rearm of the shadow's breakers alone, and across a restart;
+  a block asked while a freeze's evaluation reads the executor; a reading asked before a freeze was
+  carried out, which would write it lost; the stop between the two turns of a request; a request
+  sent again between them. Each failed with the part of the change it covers taken out. tsc
+  --noEmit and biome check: no error. The broker's executable built; the site built, its 3323
+  links checked.
+result: pass
+evidence: the outputs of the runs.
+limitations: The whole suite was not run; the change is in the broker alone.
+```
+
 ## Not covered
 
 - The automatic mode for freezes: the broker has none.
-- Shadow mode, new actions and new sensors: out of the scope of this validation.
+- The shadow of blocks, beyond the regression harnesses of H3 and L4; new actions and new sensors:
+  out of the scope of this validation.
 - A hostile local user who kills the processes of a frozen unit: not tested here. The eligibility
   checks refuse units with a restart setting for that reason.

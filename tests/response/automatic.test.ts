@@ -627,13 +627,46 @@ describe.if(process.platform === 'linux')('the shadow', () => {
     ).toEqual(['policy-satisfied', 'volume', 'breaker']);
     expect(typesOf(b.journalPath)).not.toContain('tripped');
     expect(await b.engine.status()).toMatchObject({ status: { automatic: { tripped: null } } });
-    expect(await b.engine.shadow()).toMatchObject({
-      shadow: { tripped: expect.stringContaining('more requests than it takes') },
-    });
+    // The trip is of the shadow of blocks, apart from the breaker every shadow shares.
+    const tripped = {
+      shadow: {
+        tripped: null,
+        policies: [
+          {
+            action: 'firewall.block_ip',
+            tripped: expect.stringContaining('more requests of firewall.block_ip than it takes'),
+          },
+        ],
+      },
+    };
+    expect(await b.engine.shadow()).toMatchObject(tripped);
     await b.restart(policy);
-    expect(await b.engine.shadow()).toMatchObject({ shadow: { tripped: expect.any(String) } });
+    expect(await b.engine.shadow()).toMatchObject(tripped);
     await b.engine.rearm(ADMIN);
-    expect(await b.engine.shadow()).toMatchObject({ shadow: { tripped: null } });
+    expect(await b.engine.shadow()).toMatchObject({
+      shadow: { tripped: null, policies: [{ tripped: null }] },
+    });
+  });
+
+  test('measures no action the policy in force gives no shadow, and keeps those it evaluated before', async () => {
+    const { b } = withFirewall(automaticPolicy());
+    expect(await b.engine.shadow()).toMatchObject({
+      ok: true,
+      shadow: { tripped: null, policies: [] },
+    });
+    const shadowed = shadowPolicy();
+    await b.restart(shadowed);
+    await b.engine.request(CLIENT, automaticOf());
+    await b.restart(automaticPolicy());
+    expect(await b.engine.shadow()).toMatchObject({
+      ok: true,
+      shadow: {
+        tripped: null,
+        policies: [
+          { action: 'firewall.block_ip', policyHash: shadowed.hash, current: false, pending: 1 },
+        ],
+      },
+    });
   });
 
   test('of a request it held eligible leaves its approval checked again as any other', async () => {

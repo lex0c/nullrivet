@@ -1,5 +1,5 @@
 import { errorMessage } from '../errors.ts';
-import type { BrokerAction } from './actions.ts';
+import { BROKER_ACTIONS, type BrokerAction } from './actions.ts';
 import type { ResponseAdapter } from './adapters/adapter.ts';
 import { authorizeEvidence, MAX_AHEAD_MS } from './authorization.ts';
 import { type AutomaticReason, evaluateAutomatic } from './automatic.ts';
@@ -211,18 +211,25 @@ export interface StatusView {
 // the decision: a measure of the policy before it approves anything, not a verdict, since an
 // administrator's decision is no ground truth either.
 export interface ShadowView {
-  // Why the breaker would hold in the automatic mode, or null.
+  // Why the breaker holds every action's shadow, as it holds the automatic mode, or null.
   tripped: string | null;
-  // The policy the broker runs first, then the others it still holds evaluations of, the latest
-  // evaluated first: a policy changed is measured apart from the one before it.
+  // By action, in the order of the broker's actions: the policy the broker runs first, when it
+  // gives the action a shadow, then the others it still holds evaluations of, the latest evaluated
+  // first. A policy changed is measured apart from the one before it, and an action apart from
+  // the others.
   policies: ShadowPolicyView[];
 }
 
-// The evaluations of one version of the policy, named by the SHA-256 of its text.
+// The evaluations of the requests of one action by one version of the policy, named by the SHA-256
+// of its text.
 export interface ShadowPolicyView {
+  action: BrokerAction;
   policyHash: string;
   // Whether it is the policy the broker runs.
   current: boolean;
+  // Of the policy the broker runs: why the shadow of its action tripped a breaker of its own, which
+  // holds its evaluations besides the one every shadow shares, or null.
+  tripped: string | null;
   // When the first and the last request it evaluated were taken, or null when it evaluated none.
   first: string | null;
   last: string | null;
@@ -236,17 +243,33 @@ export interface ShadowPolicyView {
   lapsed: number;
   // Evaluated and still waiting, whose evaluation is not shown.
   pending: number;
-  divergent: {
-    id: string;
-    address: string;
-    issuer: string;
-    detection: string;
-    eligible: boolean;
-    reason: AutomaticReason;
-    decision: string;
-    by: string | null;
-  }[];
+  divergent: ShadowDivergence[];
 }
+
+// A request that passed every check needing no reading of its action's host, which the automatic
+// policy evaluates once that host is read outside the queue.
+interface Evaluated {
+  request: BrokerRequest;
+  why: string;
+  handler: ActionHandler;
+}
+
+// Whether the automatic policy evaluates `request`: in the automatic mode, when the client allows
+// it, whether it is approved now; in the approval mode's shadow, what the automatic mode would
+// have done. The effective mode is the narrower of the client's and the broker's.
+const evaluates = (request: BrokerRequest, limits: PolicyOf<BrokerAction>): boolean =>
+  limits.automatic !== undefined && (limits.mode === 'approval' || request.mode === 'automatic');
+
+// A request whose evaluation and decision differ, with its target as its action names it.
+export type ShadowDivergence = ({ address: string } | { unit: string }) & {
+  id: string;
+  issuer: string;
+  detection: string;
+  eligible: boolean;
+  reason: AutomaticReason;
+  decision: string;
+  by: string | null;
+};
 
 export type AdminAnswer =
   | {
@@ -588,13 +611,23 @@ export class ResponseEngine {
     };
   }
 
-  // Takes a request of `client`, as its connection wrote it.
-  request(client: Party, value: unknown): Promise<RequestAnswer> {
-    return this.admitted(
-      'client',
-      () => this.takeRequest(client, value),
-      (why) => this.refuse(idOf(value), 'busy', `a request of ${client.user}: ${why}`),
+  // Takes a request of `client`, as its connection wrote it. A request the automatic policy
+  // evaluates on a host its handler reads ahead is taken in two turns of the queue, and the host
+  // read between them, outside the queue, by the reading between operations, so that no operation
+  // waits behind the request for a host slow to answer.
+  async request(client: Party, value: unknown): Promise<RequestAnswer> {
+    const busy = (why: string) =>
+      this.refuse(idOf(value), 'busy', `a request of ${client.user}: ${why}`);
+    const taken = await this.admitted('client', () => this.takeRequest(client, value), busy);
+    if (!('handler' in taken)) return taken;
+    const { handler } = taken;
+    // A reading that failed leaves the second turn to read the host within the queue.
+    await this.once(handler.action, () => this.readBetween(handler)).catch((error: unknown) =>
+      this.deps.log(
+        `error: the reading of ${handler.action} between operations: ${errorMessage(error)}`,
+      ),
     );
+    return this.admitted('client', () => this.takeRead(client, taken), busy);
   }
 
   // What became of a request `client` made, as the client follows it: answered at once from what
@@ -613,8 +646,8 @@ export class ResponseEngine {
     return this.answerOf(known, this.now());
   }
 
-  private async takeRequest(client: Party, value: unknown): Promise<RequestAnswer> {
-    let now = this.now();
+  private async takeRequest(client: Party, value: unknown): Promise<RequestAnswer | Evaluated> {
+    const now = this.now();
     this.expire(now);
     this.prune(now);
     const read = readRequest(value);
@@ -623,29 +656,15 @@ export class ResponseEngine {
     }
     const request = read.value;
     const why = `the request ${request.id} of ${client.user} for ${targetOf(request)}`;
-    const known = this.book.get(request.id);
-    if (known !== undefined) {
-      // A request sent again, as by a client that lost the answer or follows what became of it, is
-      // answered with its state.
-      return sameRequest(known.request, request) && known.client.uid === client.uid
-        ? this.answerOf(known, now)
-        : this.refuse(request.id, 'id-reused', why);
-    }
-    // The id of a request forgotten since names that request still, in the journal.
-    if (this.book.wasTaken(request.id)) return this.refuse(request.id, 'id-reused', why);
+    const taken = this.takenAlready(client, request, why, now);
+    if (taken !== null) return taken;
     if (this.isStopped()) return this.refuse(request.id, 'stopped', why);
     if (this.problem !== null) return this.refuse(request.id, 'journal', why);
     if (this.clockProblem !== null) return this.refuse(request.id, 'clock', why);
     const limits = this.deps.policy.actions[request.action];
     if (limits === undefined) return this.refuse(request.id, 'action', why);
-    let checked = this.checkRequest(request, limits, now);
+    const checked = this.checkRequest(request, limits, now);
     if (!checked.ok) return this.refuse(request.id, checked.refusal, why);
-    // What the automatic policy holds of it: in the automatic mode, when the client allows it,
-    // whether it is approved now; in the approval mode's shadow, what the automatic mode would
-    // have done. The effective mode is the narrower of the client's and the broker's.
-    const automatic = limits.automatic;
-    const evaluated =
-      automatic !== undefined && (limits.mode === 'approval' || request.mode === 'automatic');
     // Read only for a request that passed every other check, so that the requests the broker
     // refuses read nothing: the target as the host shows it, and, for the automatic policy, the
     // host as an approval reads it, so that the policy approves nothing the broker would refuse an
@@ -654,17 +673,65 @@ export class ResponseEngine {
     const handler = this.handlerFor(request.action);
     const target = await handler.targetRefusal(request, checked.claims);
     if (target !== null) return this.refuse(request.id, target.refusal, `${why}: ${target.why}`);
-    if (evaluated) await this.reconcile([handler]);
-    now = this.now();
+    if (evaluates(request, limits)) {
+      if (handler.readAhead !== undefined) return { request, why, handler };
+      await this.reconcile([handler]);
+    }
+    return this.decide(client, request, why);
+  }
+
+  // The second turn of a request whose host was read between its turns: on that reading, unless a
+  // change of the host by the broker or a reading within the queue followed it, or on one of its
+  // own. A request of its id taken meanwhile, as one sent again, answers it.
+  private async takeRead(
+    client: Party,
+    { request, why, handler }: Evaluated,
+  ): Promise<RequestAnswer> {
+    const now = this.now();
+    this.expire(now);
+    const taken = this.takenAlready(client, request, why, now);
+    if (taken !== null) return taken;
+    if (handler.readCurrent?.() !== true) await this.reconcile([handler]);
+    return this.decide(client, request, why);
+  }
+
+  // The answer to a request whose id the broker took already, or null: its state, when it is the
+  // same request of the same client, as one sent by a client that lost the answer or follows what
+  // became of it.
+  private takenAlready(
+    client: Party,
+    request: BrokerRequest,
+    why: string,
+    now: number,
+  ): RequestAnswer | null {
+    const known = this.book.get(request.id);
+    if (known !== undefined) {
+      return sameRequest(known.request, request) && known.client.uid === client.uid
+        ? this.answerOf(known, now)
+        : this.refuse(request.id, 'id-reused', why);
+    }
+    // The id of a request forgotten since names that request still, in the journal.
+    return this.book.wasTaken(request.id) ? this.refuse(request.id, 'id-reused', why) : null;
+  }
+
+  // Checks `request` again, once its host is read, and takes it: pending, evaluated by the
+  // automatic policy, or approved on it.
+  private async decide(client: Party, request: BrokerRequest, why: string): Promise<RequestAnswer> {
+    const now = this.now();
     if (this.isStopped()) return this.refuse(request.id, 'stopped', why);
     if (this.problem !== null) return this.refuse(request.id, 'journal', why);
     if (this.clockProblem !== null) return this.refuse(request.id, 'clock', why);
-    checked = this.checkRequest(request, limits, now);
+    const limits = this.deps.policy.actions[request.action];
+    if (limits === undefined) return this.refuse(request.id, 'action', why);
+    const checked = this.checkRequest(request, limits, now);
     if (!checked.ok) return this.refuse(request.id, checked.refusal, why);
     const { claims } = checked;
+    const automatic = limits.automatic;
     let reason: AutomaticReason | null = null;
     if (automatic !== undefined) {
-      reason = evaluated ? this.evaluate(request, claims, limits, automatic, now) : 'client';
+      reason = evaluates(request, limits)
+        ? this.evaluate(request, claims, limits, automatic, now)
+        : 'client';
       if (limits.mode === 'automatic' && reason === 'volume') {
         this.tripBreaker(
           `more than ${automatic.breaker.maxRequests} requests in ${automatic.breaker.windowSeconds} seconds`,
@@ -762,8 +829,11 @@ export class ResponseEngine {
       claims,
       policy: automatic,
       ledger: this.book.automaticLedger(request, automatic, now),
-      unhealthy: this.problemOf(handler),
-      tripped: (automatic.shadow ? this.book.shadowTripped : this.book.tripped) ?? this.tripAsked(),
+      unhealthy: this.problemOf(handler) === null ? null : handler.unhealthy,
+      tripped:
+        this.book.tripped ??
+        (automatic.shadow ? this.book.shadowTripOf(request.action) : null) ??
+        this.tripAsked(),
       actionFull: inForce >= limits.maxActive,
       protected: handler.automaticallyProtected(request, automatic),
       now,
@@ -1358,7 +1428,10 @@ export class ResponseEngine {
       }
       if (this.problem !== null)
         return { v: 1, ok: false, refusal: 'journal', error: this.problem };
-      if (this.book.tripped !== null || this.book.shadowTripped !== null) {
+      if (
+        this.book.tripped !== null ||
+        BROKER_ACTIONS.some((action) => this.book.shadowTripOf(action) !== null)
+      ) {
         if (!this.note({ type: 'rearmed', by: admin }, now)) {
           return {
             v: 1,
@@ -1380,13 +1453,17 @@ export class ResponseEngine {
       const now = this.now();
       this.expire(now);
       const { hash } = this.deps.policy;
-      const byHash = new Map<string, ShadowPolicyView>();
-      const viewOf = (policyHash: string): ShadowPolicyView => {
-        const known = byHash.get(policyHash);
+      const views = new Map<string, ShadowPolicyView>();
+      const viewOf = (action: BrokerAction, policyHash: string): ShadowPolicyView => {
+        const key = `${action} ${policyHash}`;
+        const known = views.get(key);
         if (known !== undefined) return known;
+        const current = policyHash === hash;
         const fresh: ShadowPolicyView = {
+          action,
           policyHash,
-          current: policyHash === hash,
+          current,
+          tripped: current ? this.book.shadowTripOf(action) : null,
           first: null,
           last: null,
           agreed: 0,
@@ -1396,14 +1473,16 @@ export class ResponseEngine {
           pending: 0,
           divergent: [],
         };
-        byHash.set(policyHash, fresh);
+        views.set(key, fresh);
         return fresh;
       };
-      viewOf(hash);
+      for (const action of BROKER_ACTIONS) {
+        if (this.deps.policy.actions[action]?.automatic?.shadow === true) viewOf(action, hash);
+      }
       const evaluated = this.book.shadowed().sort((a, b) => a.requestedAt - b.requestedAt);
       for (const tracked of evaluated) {
         const shadow = tracked.shadow as NonNullable<Tracked['shadow']>;
-        const view = viewOf(shadow.policyHash);
+        const view = viewOf(tracked.request.action, shadow.policyHash);
         view.first ??= iso(tracked.requestedAt);
         view.last = iso(tracked.requestedAt);
         const state = this.book.stateOf(tracked, now);
@@ -1424,8 +1503,10 @@ export class ResponseEngine {
         if (shadow.eligible) view.eligibleDenied += 1;
         else view.declinedApproved += 1;
         view.divergent.push({
+          ...(tracked.request.action === 'systemd.freeze_unit'
+            ? { unit: tracked.request.unit }
+            : { address: tracked.request.address }),
           id: tracked.request.id,
-          address: targetOf(tracked.request),
           issuer: tracked.claims.issuer,
           detection: tracked.claims.rule,
           eligible: shadow.eligible,
@@ -1434,13 +1515,20 @@ export class ResponseEngine {
           by: tracked.by?.user ?? null,
         });
       }
-      const policies = [...byHash.values()].sort((a, b) =>
-        a.current === b.current ? (b.last ?? '').localeCompare(a.last ?? '') : a.current ? -1 : 1,
+      const order = (view: ShadowPolicyView): number => BROKER_ACTIONS.indexOf(view.action);
+      const policies = [...views.values()].sort((a, b) =>
+        a.action !== b.action
+          ? order(a) - order(b)
+          : a.current === b.current
+            ? (b.last ?? '').localeCompare(a.last ?? '')
+            : a.current
+              ? -1
+              : 1,
       );
       return {
         v: 1,
         ok: true,
-        shadow: { tripped: this.book.shadowTripped ?? this.tripAsked(), policies },
+        shadow: { tripped: this.book.tripped ?? this.tripAsked(), policies },
       };
     });
   }

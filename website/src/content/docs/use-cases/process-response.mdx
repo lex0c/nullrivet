@@ -121,7 +121,7 @@ Outside this use case:
 
 - **Freezing on its own.** The daemon never freezes a unit, and the
   [response broker](/automation/response-broker/) never without your approval: there is no
-  automatic mode for a freeze.
+  automatic mode for a freeze, only a shadow that measures one and freezes nothing.
 - **Short processes.** A process that ends before the shim reads its alert, within tens of
   milliseconds, is not attested, nor an alert in the first tens of milliseconds after its unit
   starts or changes state.

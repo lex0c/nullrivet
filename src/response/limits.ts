@@ -115,11 +115,12 @@ export class RequestBook {
   private journalStopped = false;
   // Why the automatic approvals are suspended, or null: the journal holds the trip until a rearm.
   private trip: { why: string; at: number; by?: Party } | null = null;
-  // The trip the shadow's evaluations would have made, which suspends nothing: its later
-  // evaluations are of a breaker that holds, as the automatic mode's would be.
-  private shadowTrip: { why: string; at: number } | null = null;
+  // By action, the trip the shadow's evaluations would have made, which suspends nothing: its
+  // later evaluations are of a breaker that holds, as the automatic mode's would be. Each action's
+  // shadow measures an automatic mode of its own, which the requests of another do not trip.
+  private readonly shadowTrips = new Map<BrokerAction, { why: string; at: number }>();
   // The responses approved on the automatic policy that failed since the last that was carried
-  // out, or the last rearm.
+  // out, or the last rearm of a breaker that held.
   private readonly automaticFailures = new Map<string, number>();
 
   // `horizonMs`: how long after it stopped holding its target a request is kept, past every
@@ -172,7 +173,10 @@ export class RequestBook {
         if (entry.type === 'shadow-evaluated') {
           const { eligible, reason, policyHash } = entry;
           tracked.shadow = { eligible, reason, policyHash };
-          if (reason === 'volume') this.shadowTrip ??= { why: 'more requests than it takes', at };
+          const { action } = tracked.request;
+          if (reason === 'volume' && !this.shadowTrips.has(action)) {
+            this.shadowTrips.set(action, { why: `more requests of ${action} than it takes`, at });
+          }
         } else {
           tracked.declined = entry.reason;
         }
@@ -182,9 +186,11 @@ export class RequestBook {
         this.trip = { why: entry.why, at, ...(entry.by === undefined ? {} : { by: entry.by }) };
         return null;
       case 'rearmed':
+        // A rearm of the shadow's breakers alone leaves the failures of the automatic approvals
+        // counted: what a shadow evaluated never brings the automatic mode's trip further off.
+        if (this.trip !== null) this.automaticFailures.clear();
         this.trip = null;
-        this.shadowTrip = null;
-        this.automaticFailures.clear();
+        this.shadowTrips.clear();
         return null;
       case 'expired': {
         const tracked = this.byId.get(entry.id);
@@ -276,17 +282,15 @@ export class RequestBook {
     return `${why}, at ${new Date(at).toISOString()}${by === undefined ? '' : `, by ${by.user}`}`;
   }
 
-  // Why the breaker would hold in the shadow, or null: the breaker's own trip, or the one the
-  // shadow's evaluations would have made.
-  get shadowTripped(): string | null {
-    if (this.shadowTrip === null) return this.tripped;
-    return (
-      this.tripped ?? `${this.shadowTrip.why}, at ${new Date(this.shadowTrip.at).toISOString()}`
-    );
+  // Why the shadow of `action` tripped a breaker of its own, or null: the breaker's trip, which
+  // holds every shadow as well, is `tripped`.
+  shadowTripOf(action: BrokerAction): string | null {
+    const trip = this.shadowTrips.get(action);
+    return trip === undefined ? null : `${trip.why}, at ${new Date(trip.at).toISOString()}`;
   }
 
   // The responses of `action` the automatic policy approved that failed in a row, since the last
-  // that was carried out or the last rearm.
+  // that was carried out or the last rearm of a breaker that held.
   failuresInARow(action: string): number {
     return this.automaticFailures.get(action) ?? 0;
   }
