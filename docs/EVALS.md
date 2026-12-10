@@ -162,4 +162,6 @@ Inconclusive runs are left out of every measure but the technical failures and t
 decided as expected. A rate with none counted is bounded at 95% confidence by the rule of three,
 3/n, and otherwise by Wilson's interval. The runs of one scenario are not independent observations,
 so the false positives are bounded over the scenarios too: more scenarios narrow that bound, more
-repeats do not. `--json` prints the measures as JSON.
+repeats do not. `--json` prints the measures as JSON. The results of the first campaign, ten runs
+of each scenario with three models, are in
+[the validation of the decisions](validation/process-response-shadow.md).

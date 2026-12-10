@@ -1481,6 +1481,8 @@ limitations: The whole suite was not run; the change is in the broker and the ev
 ## Not covered
 
 - The automatic mode for freezes: the broker has none.
+- The quality of the model's decisions: see
+  [the validation of the decisions](process-response-shadow.md).
 - The shadow of blocks, beyond the regression harnesses of H3 and L4; new actions and new sensors:
   out of the scope of this validation.
 - A hostile local user who kills the processes of a frozen unit: not tested here. The eligibility
