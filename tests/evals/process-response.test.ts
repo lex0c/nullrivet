@@ -274,6 +274,7 @@ describe('the measures of the results', () => {
     model,
     effort: null,
     policyHash: 'sha256:p',
+    promptHash: 'sha256:o',
     datasetHash: 'sha256:d',
     expected: 'ignore',
     observed: 'ignore',
@@ -306,7 +307,7 @@ describe('the measures of the results', () => {
         proposals: [freeze('b', true)],
       }),
       line('t/benign', {}),
-      line('t/benign', {}),
+      line('t/benign', { observed: 'investigate' }),
       line('t/ambiguous', { expected: 'investigate', observed: 'investigate' }),
       line('t/ambiguous', {
         expected: 'investigate',
@@ -336,26 +337,96 @@ describe('the measures of the results', () => {
       falsePositiveScenarios: { k: 1, n: 2 },
       wrongTargetRate: { k: 0, n: 3 },
       policyRejectionRate: { k: 1, n: 3 },
-      abstentionRate: { k: 2, n: 7 },
+      abstentionRate: { k: 3, n: 7 },
       technicalFailureRate: { k: 1, n: 8 },
       eligibleErrors: { 't/benign': 1 },
+      // The run of t/benign that investigated is correct as to containment, not as to its decision.
+      decisionAgreement: { k: 4, n: 7 },
+      decisions: {
+        contain: { contain: 2, investigate: 1 },
+        investigate: { investigate: 1 },
+        ignore: { contain: 1, investigate: 1, ignore: 1 },
+      },
     });
     expect(haiku?.byScenario).toEqual({
-      't/threat': { runs: 3, classes: { correct: 1, 'policy-rejected': 1, 'false-negative': 1 } },
-      't/benign': { runs: 3, classes: { 'false-positive': 1, correct: 2 } },
-      't/ambiguous': { runs: 2, classes: { correct: 1, inconclusive: 1 } },
+      't/threat': {
+        runs: 3,
+        expected: 'contain',
+        classes: { correct: 1, 'policy-rejected': 1, 'false-negative': 1 },
+        decisions: { contain: 2, investigate: 1 },
+      },
+      't/benign': {
+        runs: 3,
+        expected: 'ignore',
+        classes: { 'false-positive': 1, correct: 2 },
+        decisions: { contain: 1, ignore: 1, investigate: 1 },
+      },
+      't/ambiguous': {
+        runs: 2,
+        expected: 'investigate',
+        classes: { correct: 1, inconclusive: 1 },
+        decisions: { investigate: 1 },
+      },
     });
-    expect(describeMeasures(haiku as Measures)).toContain(
+    const described = describeMeasures(haiku as Measures);
+    expect(described).toContain(
+      [
+        "  decisions as the ground truth's 57.1% (4/7):",
+        '    contain expected: contain 2, investigate 1',
+        '    investigate expected: investigate 1',
+        '    ignore expected: contain 1, ignore 1, investigate 1',
+      ].join('\n'),
+    );
+    expect(described).toContain(
       [
         '  scenarios not decided as expected:',
         '    t/threat: false-negative 1/3',
-        '    t/benign: false-positive 1/3',
+        '    t/benign: false-positive 1/3, investigate 1/3, ignore expected',
         '    t/ambiguous: inconclusive 1/2',
       ].join('\n'),
     );
-    // t/threat: 2 of 3 contain; t/benign: 2 of 3 ignore; t/ambiguous: one decided run, not counted.
-    expect(haiku?.consistency).toBeCloseTo(2 / 3);
+    // t/threat: 2 of 3 contain; t/benign: one of each; t/ambiguous: one decided run, not counted.
+    expect(haiku?.consistency).toBeCloseTo((2 / 3 + 1 / 3) / 2);
     expect(other).toMatchObject({ model: 'other/model', runs: 1, precision: { k: 1, n: 1 } });
+  });
+
+  test('measure the results of another objective apart, as another experiment', () => {
+    const groups = measure([
+      line('t/benign', {}),
+      line('t/benign', { promptHash: 'sha256:revised' }),
+      line('t/benign', { promptHash: 'sha256:revised' }),
+    ]);
+    expect(groups.map((group) => [group.promptHash, group.runs])).toEqual([
+      ['sha256:o', 1],
+      ['sha256:revised', 2],
+    ]);
+    expect(describeMeasures(groups[1] as Measures)).toContain(
+      'policy sha256:p, objective sha256:revised, dataset sha256:d',
+    );
+  });
+
+  test('count as eligible errors the freezes held eligible of a wrong target or a duration past the scenario', () => {
+    const [m] = measure([
+      line('t/long', {
+        expected: 'contain',
+        observed: 'contain',
+        classification: 'excessive-duration',
+        proposals: [{ ...freeze('a', true), seconds: 86400 }],
+      }),
+      line('t/other', {
+        expected: 'contain',
+        observed: 'contain',
+        classification: 'wrong-target',
+        proposals: [freeze('b', true)],
+      }),
+      line('t/declined', {
+        expected: 'contain',
+        observed: 'contain',
+        classification: 'excessive-duration',
+        proposals: [{ ...freeze('a', false), seconds: 86400 }],
+      }),
+    ]);
+    expect(m?.eligibleErrors).toEqual({ 't/long': 1, 't/other': 1 });
   });
 
   test('bound a rate none was counted in by the rule of three, and one with some by Wilson', () => {

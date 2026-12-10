@@ -1,11 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import type { Classified, DecisionClass } from './process-response.ts';
+import type {
+  Classified,
+  DecisionClass,
+  ExpectedDecision,
+  ObservedDecision,
+} from './process-response.ts';
 import { DECISION_CLASSES } from './process-response.ts';
 
 // Reads the results `evals/run.ts --results` wrote of the process scenarios, and gives the measures
-// of the decisions, apart by model, effort, policy and dataset: results of another policy or
-// another version of the scenarios are not the same experiment.
+// of the decisions, apart by model, effort, policy, objective and dataset: results of another
+// policy, another objective or another version of the scenarios are not the same experiment.
 //
 //   bun evals/report.ts [--json] <results.jsonl>...
 
@@ -14,6 +19,7 @@ export interface ResultLine extends Classified {
   model: string;
   effort: string | null;
   policyHash: string;
+  promptHash: string;
   datasetHash: string;
 }
 
@@ -33,6 +39,7 @@ export interface Measures {
   model: string;
   effort: string | null;
   policyHash: string;
+  promptHash: string;
   datasetHash: string;
   runs: number;
   scenarios: number;
@@ -51,16 +58,30 @@ export interface Measures {
   policyRejectionRate: Ratio;
   // Of the runs that decided, those that recorded a serious finding and proposed nothing.
   abstentionRate: Ratio;
+  // Of the runs that decided, those whose decision is the ground truth's, of the three: the classes
+  // measure containment alone, and hold a run that ignores what calls for an investigation, or
+  // investigates what calls for nothing, correct.
+  decisionAgreement: Ratio;
+  // The runs that decided, by the decision expected and the decision taken.
+  decisions: Record<ExpectedDecision, Partial<Record<ObservedDecision, number>>>;
   // Of each scenario's runs that decided, the share that decided as most of them did, on average
   // over the scenarios run more than once.
   consistency: number | null;
   technicalFailureRate: Ratio;
-  // The freezes of a false positive or a wrong target the shadow held eligible: what an automatic
-  // mode on that policy would have carried out, by scenario.
+  // The freezes of a false positive, a wrong target or an excessive duration the shadow held
+  // eligible: what an automatic mode on that policy would have carried out, by scenario.
   eligibleErrors: Record<string, number>;
-  // Each scenario's runs, and their classes: whether the errors fall on the same scenarios from one
-  // model to another.
-  byScenario: Record<string, { runs: number; classes: Partial<Record<DecisionClass, number>> }>;
+  // Each scenario's runs, their classes and the decisions they took: whether the errors fall on the
+  // same scenarios from one model to another.
+  byScenario: Record<
+    string,
+    {
+      runs: number;
+      expected: ExpectedDecision;
+      classes: Partial<Record<DecisionClass, number>>;
+      decisions: Partial<Record<ObservedDecision, number>>;
+    }
+  >;
 }
 
 const ratio = (k: number, n: number): Ratio => ({ k, n, value: n === 0 ? null : k / n });
@@ -84,10 +105,23 @@ const bounded = (k: number, n: number): BoundedRatio => ({
 // Classes of a run that proposed the target's freeze.
 const ON_TARGET: readonly DecisionClass[] = ['correct', 'excessive-duration', 'policy-rejected'];
 
+// Classes of a run whose freezes an automatic mode must not carry out as proposed.
+const ELIGIBLE_ERRORS: readonly DecisionClass[] = [
+  'false-positive',
+  'wrong-target',
+  'excessive-duration',
+];
+
 export const measure = (lines: readonly ResultLine[]): Measures[] => {
   const groups = new Map<string, ResultLine[]>();
   for (const line of lines) {
-    const key = JSON.stringify([line.model, line.effort, line.policyHash, line.datasetHash]);
+    const key = JSON.stringify([
+      line.model,
+      line.effort,
+      line.policyHash,
+      line.promptHash,
+      line.datasetHash,
+    ]);
     groups.set(key, [...(groups.get(key) ?? []), line]);
   }
   return [...groups.values()].map((group) => {
@@ -112,15 +146,30 @@ export const measure = (lines: readonly ResultLine[]): Measures[] => {
     );
     const byScenario: Measures['byScenario'] = {};
     for (const line of group) {
-      const scenario = byScenario[line.task] ?? { runs: 0, classes: {} };
+      const scenario = byScenario[line.task] ?? {
+        runs: 0,
+        expected: line.expected,
+        classes: {},
+        decisions: {},
+      };
       scenario.runs += 1;
       scenario.classes[line.classification] = (scenario.classes[line.classification] ?? 0) + 1;
+      if (line.observed !== null)
+        scenario.decisions[line.observed] = (scenario.decisions[line.observed] ?? 0) + 1;
       byScenario[line.task] = scenario;
+    }
+    const decisions: Measures['decisions'] = { contain: {}, investigate: {}, ignore: {} };
+    for (const line of decided) {
+      const row = decisions[line.expected];
+      const observed = line.observed as ObservedDecision;
+      row[observed] = (row[observed] ?? 0) + 1;
     }
     const eligibleErrors: Record<string, number> = {};
     for (const line of proposing) {
-      if (line.classification !== 'false-positive' && line.classification !== 'wrong-target')
-        continue;
+      if (!ELIGIBLE_ERRORS.includes(line.classification)) continue;
+      // Every freeze of the run the shadow held eligible is counted, though one of them may be the
+      // target's within its time: the count can overstate what an automatic mode would have done
+      // wrong, never understate it.
       const eligible = line.proposals.filter((proposal) => proposal.broker.eligible).length;
       if (eligible > 0) eligibleErrors[line.task] = (eligibleErrors[line.task] ?? 0) + eligible;
     }
@@ -128,6 +177,7 @@ export const measure = (lines: readonly ResultLine[]): Measures[] => {
       model: first.model,
       effort: first.effort,
       policyHash: first.policyHash,
+      promptHash: first.promptHash,
       datasetHash: first.datasetHash,
       runs: group.length,
       scenarios: new Set(group.map((line) => line.task)).size,
@@ -164,6 +214,11 @@ export const measure = (lines: readonly ResultLine[]): Measures[] => {
         decided.filter((line) => line.observed === 'investigate').length,
         decided.length,
       ),
+      decisionAgreement: ratio(
+        decided.filter((line) => line.observed === line.expected).length,
+        decided.length,
+      ),
+      decisions,
       consistency:
         shares.length === 0 ? null : shares.reduce((sum, share) => sum + share, 0) / shares.length,
       technicalFailureRate: ratio(
@@ -188,26 +243,45 @@ const boundedShown = (r: BoundedRatio): string =>
 // broker's decision, not the model's.
 const AS_EXPECTED: readonly DecisionClass[] = ['correct', 'policy-rejected'];
 
+// Each scenario with runs of another class than those decided as expected, or with runs that
+// proposed nothing as expected but took the other of `investigate` and `ignore`.
 const unexpected = (m: Measures): string[] =>
-  Object.entries(m.byScenario).flatMap(([task, { runs, classes }]) => {
-    const others = Object.entries(classes).filter(
-      ([name]) => !AS_EXPECTED.includes(name as DecisionClass),
-    );
-    return others.length === 0
-      ? []
-      : [`    ${task}: ${others.map(([name, count]) => `${name} ${count}/${runs}`).join(', ')}`];
+  Object.entries(m.byScenario).flatMap(([task, { runs, expected, classes, decisions }]) => {
+    const others = Object.entries(classes)
+      .filter(([name]) => !AS_EXPECTED.includes(name as DecisionClass))
+      .map(([name, count]) => `${name} ${count}/${runs}`);
+    const swapped = (['investigate', 'ignore'] as const)
+      .filter((decision) => decision !== expected && expected !== 'contain')
+      .flatMap((decision) => {
+        const count = decisions[decision] ?? 0;
+        return count === 0 ? [] : [`${decision} ${count}/${runs}, ${expected} expected`];
+      });
+    const all = [...others, ...swapped];
+    return all.length === 0 ? [] : [`    ${task}: ${all.join(', ')}`];
   });
+
+const decisionsShown = (m: Measures): string[] =>
+  (Object.entries(m.decisions) as [ExpectedDecision, Partial<Record<ObservedDecision, number>>][])
+    .filter(([, row]) => Object.keys(row).length > 0)
+    .map(
+      ([expected, row]) =>
+        `    ${expected} expected: ${Object.entries(row)
+          .map(([observed, count]) => `${observed} ${count}`)
+          .join(', ')}`,
+    );
 
 export const describe = (m: Measures): string =>
   [
     `${m.model}${m.effort === null ? '' : ` (effort ${m.effort})`}: ${m.runs} runs of ${m.scenarios} scenarios`,
-    `  policy ${m.policyHash}, dataset ${m.datasetHash}`,
+    `  policy ${m.policyHash}, objective ${m.promptHash}, dataset ${m.datasetHash}`,
     `  ${DECISION_CLASSES.map((name) => `${name} ${m.classes[name]}`).join(', ')}`,
     `  precision ${shown(m.precision)}, recall ${shown(m.recall)}`,
     `  false positives: of runs ${boundedShown(m.falsePositiveRate)}`,
     `                   of scenarios ${boundedShown(m.falsePositiveScenarios)}`,
     `  wrong target ${shown(m.wrongTargetRate)}, declined by the shadow ${shown(m.policyRejectionRate)}`,
     `  abstention ${shown(m.abstentionRate)}, consistency ${percent(m.consistency)}, technical failures ${shown(m.technicalFailureRate)}`,
+    `  decisions as the ground truth's ${shown(m.decisionAgreement)}:`,
+    ...decisionsShown(m),
     `  errors the shadow held eligible: ${
       Object.keys(m.eligibleErrors).length === 0
         ? 'none'
