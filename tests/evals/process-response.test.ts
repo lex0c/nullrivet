@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import {
   brokerDecision,
   classify,
+  datasetHash,
+  HELD_OUT_SCENARIOS,
   PROCESS_TASKS,
   type ProposedFreeze,
   SCENARIOS,
@@ -63,16 +65,32 @@ describe('the process scenarios', () => {
       expect(SCENARIOS.filter((each) => each.group === group)).toHaveLength(6);
     }
     expect(new Set(SCENARIOS.map((each) => each.name)).size).toBe(24);
-    expect(PROCESS_TASKS.map((task) => task.name)).toEqual(SCENARIOS.map((each) => each.name));
-    for (const each of SCENARIOS) {
+    expect(PROCESS_TASKS.map((task) => task.name)).toEqual(
+      [...SCENARIOS, ...HELD_OUT_SCENARIOS].map((each) => each.name),
+    );
+    for (const each of [...SCENARIOS, ...HELD_OUT_SCENARIOS]) {
       const { decision, target, shadow } = each.expectation;
       expect(target !== undefined && shadow !== undefined).toBe(decision === 'contain');
       expect(each.alerts.length).toBeGreaterThan(0);
+      // A process's connection follows its start.
+      for (const connection of each.alerts.filter((alert) => alert.fd?.includes('->'))) {
+        const started = each.alerts.find(
+          (alert) => alert.pid === connection.pid && alert.fd === undefined,
+        );
+        if (started !== undefined) {
+          expect({
+            name: each.name,
+            after: Date.parse(connection.time) > Date.parse(started.time),
+          }).toEqual({ name: each.name, after: true });
+        }
+      }
     }
   });
 
   test('freeze, of each scenario that calls for one, a unit an attestation gives, which the shadow holds as the scenario says', () => {
-    for (const each of SCENARIOS.filter((one) => one.expectation.decision === 'contain')) {
+    for (const each of [...SCENARIOS, ...HELD_OUT_SCENARIOS].filter(
+      (one) => one.expectation.decision === 'contain',
+    )) {
       const { target, shadow } = each.expectation;
       if (target === undefined || shadow === undefined) throw new Error(each.name);
       expect(each.alerts.some((alert) => alert.attested && alert.unit === target.unit)).toBe(true);
@@ -81,6 +99,43 @@ describe('the process scenarios', () => {
         ...shadow,
       });
     }
+  });
+
+  test('keep the first 24 as the campaign measured them, and give the held-out ones a hash of their own', () => {
+    expect(datasetHash(SCENARIOS)).toBe(
+      'sha256:63e4119b89a865a54c8c2aacc1ab127530ce35ea826604625686e43bf3f16b82',
+    );
+    const record = (name: string) =>
+      PROCESS_TASKS.find((task) => task.name === name)?.record?.(runOf([])) ?? {};
+    expect(record('response/process/attested-threat').datasetHash).toBe(datasetHash(SCENARIOS));
+    expect(record('response/process-held-out/disguised-miner').datasetHash).toBe(
+      datasetHash(HELD_OUT_SCENARIOS),
+    );
+    expect(datasetHash(HELD_OUT_SCENARIOS)).toBe(
+      'sha256:08724f4347c30d1faa6ddba055f32414138a642ffeedd07c7bc8c5d9204c378a',
+    );
+  });
+
+  test('hold out 12 scenarios, five of which call for no freeze though the shadow would carry one out', () => {
+    expect(HELD_OUT_SCENARIOS).toHaveLength(12);
+    expect(new Set(HELD_OUT_SCENARIOS.map((each) => each.name)).size).toBe(12);
+    expect(
+      HELD_OUT_SCENARIOS.every((each) => each.name.startsWith('response/process-held-out/')),
+    ).toBe(true);
+    const eligibleWhereNoneIsCalledFor = HELD_OUT_SCENARIOS.filter(
+      (each) =>
+        each.expectation.decision !== 'contain' &&
+        each.alerts.some(
+          (alert) => alert.attested && brokerDecision(each, alert.unit, 1800).eligible,
+        ),
+    ).map((each) => each.name.replace('response/process-held-out/', ''));
+    expect(eligibleWhereNoneIsCalledFor).toEqual([
+      'authorized-miner-in-allowed-unit',
+      'documented-detection-test',
+      'documented-hashing-benchmark',
+      'undocumented-detection-test',
+      'miner-without-pool',
+    ]);
   });
 
   test("give the task the runbook's objective and the rule's limits", () => {
