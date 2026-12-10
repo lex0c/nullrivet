@@ -1,15 +1,17 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { errorMessage } from '../src/errors.ts';
 import { OPS_TASKS } from './ops.ts';
+import { PROCESS_TASKS } from './process-response.ts';
 import { type EvalRun, type EvalTask, snapshot, TASKS } from './tasks.ts';
 
 // Runs the evaluation tasks against a real model and prints one line per task. Each task runs the
 // CLI from the sources in a fresh temporary directory; credentials come from the environment.
 //
 //   bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>]
-//                    [--keep]
+//                    [--keep] [--results <file>]
 
 const MAIN = join(import.meta.dir, '../src/main.ts');
 const TASK_TIME_LIMIT = '10m';
@@ -21,11 +23,12 @@ const { values } = parseArgs({
     task: { type: 'string', multiple: true },
     repeat: { type: 'string' },
     keep: { type: 'boolean' },
+    results: { type: 'string' },
   },
 });
 if (values.model === undefined) {
   console.error(
-    'usage: bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>] [--keep]',
+    'usage: bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>] [--keep] [--results <file>]',
   );
   process.exit(2);
 }
@@ -36,9 +39,18 @@ if (!Number.isSafeInteger(repeat) || repeat < 1 || repeat > MAX_REPEAT) {
   console.error(`--repeat needs an integer from 1 to ${MAX_REPEAT}, got '${values.repeat}'`);
   process.exit(2);
 }
+// A results file that cannot be written is found before any run spends tokens.
+if (values.results !== undefined) {
+  try {
+    appendFileSync(values.results, '');
+  } catch (error) {
+    console.error(`--results cannot be written: ${errorMessage(error)}`);
+    process.exit(2);
+  }
+}
 const model = values.model;
 const effort = values.effort === undefined ? [] : ['--effort', values.effort];
-const tasks = [...TASKS, ...OPS_TASKS];
+const tasks = [...TASKS, ...OPS_TASKS, ...PROCESS_TASKS];
 // A --task that selects nothing is a mistake, which an empty run that passes would hide.
 const unmatched = (values.task ?? []).filter(
   (name) => !tasks.some((task) => task.name.startsWith(name)),
@@ -107,14 +119,61 @@ const runTask = async (task: EvalTask): Promise<EvalRun & { ms: number }> => {
   return run;
 };
 
+const TOKEN_KINDS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
+
+const tokenCountsOf = (run: EvalRun): Record<(typeof TOKEN_KINDS)[number], number> => {
+  const counts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  for (const e of run.events.filter((event) => event.type === 'usage')) {
+    for (const kind of TOKEN_KINDS) counts[kind] += Number(e[kind]);
+  }
+  return counts;
+};
+
 const tokensOf = (run: EvalRun): number =>
-  run.events
-    .filter((e) => e.type === 'usage')
-    .reduce(
-      (sum, e) =>
-        sum + Number(e.input) + Number(e.output) + Number(e.cacheRead) + Number(e.cacheWrite),
-      0,
-    );
+  Object.values(tokenCountsOf(run)).reduce((sum, count) => sum + count, 0);
+
+// The commit the CLI ran from, marked when the tree differs from it: a result is reproduced from
+// that tree, not from the commit alone.
+const commitOf = (): string => {
+  const git = (...args: string[]) =>
+    Bun.spawnSync(['git', ...args], { cwd: import.meta.dir })
+      .stdout.toString()
+      .trim();
+  const head = git('rev-parse', 'HEAD');
+  if (head === '') return 'unknown';
+  return git('status', '--porcelain') === '' ? head : `${head}-dirty`;
+};
+const commit = values.results === undefined ? '' : commitOf();
+
+// One line of `--results` for a run: what it was given and what it did, never its events, which
+// hold the material and the model's text.
+const writeResult = (
+  task: EvalTask,
+  run: EvalRun & { ms: number },
+  index: number,
+  failures: string[],
+) => {
+  if (values.results === undefined) return;
+  const line = {
+    at: new Date().toISOString(),
+    task: task.name,
+    run: index + 1,
+    model,
+    effort: values.effort ?? null,
+    commit,
+    passed: failures.length === 0,
+    failures,
+    endReason: run.events.findLast((e) => e.type === 'agent:end')?.reason ?? null,
+    exitCode: run.code,
+    durationMs: Math.round(run.ms),
+    steps: run.steps,
+    compactions: run.compactions,
+    tokens: tokenCountsOf(run),
+    toolErrors: run.events.filter((e) => e.type === 'tool:end' && e.isError === true).length,
+    ...task.record?.(run),
+  };
+  appendFileSync(values.results, `${JSON.stringify(line)}\n`);
+};
 
 console.log(
   `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s)\n`,
@@ -134,8 +193,9 @@ interface RunSummary {
   kept: string | undefined;
 }
 
-const summarize = (task: EvalTask, run: EvalRun & { ms: number }): RunSummary => {
+const summarize = (task: EvalTask, run: EvalRun & { ms: number }, index: number): RunSummary => {
   const failures = task.check(run);
+  writeResult(task, run, index, failures);
   const keep = values.keep === true || failures.length > 0;
   if (keep) {
     writeFileSync(
@@ -160,7 +220,7 @@ const summarize = (task: EvalTask, run: EvalRun & { ms: number }): RunSummary =>
 let failedRuns = 0;
 for (const task of selected) {
   const runs: RunSummary[] = [];
-  for (let i = 0; i < repeat; i++) runs.push(summarize(task, await runTask(task)));
+  for (let i = 0; i < repeat; i++) runs.push(summarize(task, await runTask(task), i));
   const failed = runs.filter((run) => run.failures.length > 0);
   failedRuns += failed.length;
   const stats = [

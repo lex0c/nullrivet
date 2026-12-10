@@ -25,6 +25,9 @@ export interface EvalTask {
   setup(dir: string): void;
   // Reasons the run failed; empty when it passed.
   check(run: EvalRun): string[];
+  // What the runner writes of the run in its results, beyond its outcome, for a task whose run is
+  // measured as more than a pass or a failure.
+  record?(run: EvalRun): Record<string, unknown>;
 }
 
 export const write = (dir: string, files: Record<string, string>): void => {
