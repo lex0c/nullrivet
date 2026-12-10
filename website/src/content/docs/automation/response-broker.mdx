@@ -376,11 +376,11 @@ $ nullrivet-response pending
   their action: a block's request, approval or revert waits for each operation of a freeze before
   it, up to two and a half minutes for a freeze's approval when polkit or the executor is slow. With
   a freeze's shadow, a freeze's request reads the executor apart from the queue, and is answered
-  once the executor is, up to 30 seconds when it does not answer. The
-  daemon waits 10 seconds for an answer, so it may record a request `failed` before it reads it
-  pending. The stop holds at once, and removes the blocks once the operation under way ended, before
-  it thaws the units. An approval the command stops waiting for goes on: `pending` and `active` tell
-  what became of it.
+  once the executor is, up to 30 seconds when it does not answer; past 16 such requests waiting at
+  once, one more is refused `busy`, so that they leave the blocks room. The daemon waits 10 seconds
+  for an answer, so it may record a request `failed` before it reads it pending. The stop holds at
+  once, and removes the blocks once the operation under way ended, before it thaws the units. An
+  approval the command stops waiting for goes on: `pending` and `active` tell what became of it.
 
 ## Let it block on its own
 

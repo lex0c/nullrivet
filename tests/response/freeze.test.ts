@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OutcomeUnknown } from '../../src/response/adapters/adapter.ts';
+import { MAX_BETWEEN_TURNS, MAX_WAITING } from '../../src/response/engine.ts';
 import {
   EXECUTOR_SOCKET,
   type ExecutorClient,
@@ -27,6 +28,7 @@ import {
   attest,
   automaticOf,
   CLIENT,
+  evidence,
   MemoryFirewall,
   POLICY_USERS,
   policyDocument,
@@ -187,17 +189,18 @@ class LinkedExecutor implements ExecutorClient {
   readonly lost = new Set<Call>();
   // Run as a freeze is sent.
   sending: () => void = () => {};
-  private heldRead: { answered: () => void; released: Promise<void> } | null = null;
+  private heldRead: { answered: () => void; released: Promise<Error | undefined> } | null = null;
 
   // Holds the answer of the next reading, as the executor gave it, until `release`: `answered`
-  // resolves once the executor answered.
-  holdNextRead(): { answered: Promise<void>; release: () => void } {
+  // resolves once the executor answered. Released with `failure`, the reading fails with it, as
+  // the client fails one the executor answers too late.
+  holdNextRead(): { answered: Promise<void>; release: (failure?: Error) => void } {
     let answered: () => void = () => {};
-    let release: () => void = () => {};
+    let release: (failure?: Error) => void = () => {};
     const told = new Promise<void>((resolve) => {
       answered = resolve;
     });
-    const released = new Promise<void>((resolve) => {
+    const released = new Promise<Error | undefined>((resolve) => {
       release = resolve;
     });
     this.heldRead = { answered, released };
@@ -234,7 +237,8 @@ class LinkedExecutor implements ExecutorClient {
       const reading = await executor.read();
       if (held !== null) {
         held.answered();
-        await held.released;
+        const failure = await held.released;
+        if (failure !== undefined) throw failure;
       }
       return reading;
     });
@@ -1478,6 +1482,87 @@ describe.if(process.platform === 'linux')("the shadow of a freeze's automatic po
         (entry) => entry.type === 'requested' && entry.id === asked.id,
       ),
     ).toHaveLength(1);
+  });
+
+  test('holds a bounded number of requests between their turns, until their reading ends, even failed', async () => {
+    const { b, link } = await withExecutor({ policy: shadowFreezePolicy() });
+    const held = link.holdNextRead();
+    // No caller waits for these, as a client that closed its connection: each holds its place.
+    const waiting = Array.from({ length: MAX_BETWEEN_TURNS }, () =>
+      b.engine.request(CLIENT, freezeRequest()),
+    );
+    await held.answered;
+    // Taken behind their first turns, as it would be with no reading under way.
+    expect(await soon(b.engine.request(CLIENT, request()))).toMatchObject({ state: 'pending' });
+    const extra = freezeRequest();
+    expect(await soon(b.engine.request(CLIENT, extra))).toEqual({
+      v: 1,
+      id: extra.id as string,
+      state: 'refused',
+      refusal: 'busy',
+    });
+    expect(b.log.join('\n')).toContain(
+      `${MAX_BETWEEN_TURNS} requests wait already for a reading of their host: busy`,
+    );
+    expect(entriesOf(b.journalPath).some((entry) => entry.id === extra.id)).toBe(false);
+    // The reading gives up, as the executor's client does after 30 seconds.
+    held.release(new OutcomeUnknown('the executor did not answer in 30 seconds'));
+    const answers = await Promise.all(waiting);
+    expect(answers.map((answer) => answer.refusal ?? answer.state)).toEqual([
+      'pending',
+      ...Array.from({ length: MAX_BETWEEN_TURNS - 1 }, () => 'active' as const),
+    ]);
+    expect(evaluationOf(b.journalPath, answers[0]?.id as string)).toMatchObject({
+      eligible: false,
+      reason: 'executor',
+    });
+    // Their places are free once they were answered.
+    const after = freezeRequest({ unit: 'web.service' });
+    expect(await b.engine.request(CLIENT, after)).toMatchObject({ state: 'pending' });
+    expect(evaluationOf(b.journalPath, after.id as string)).toMatchObject({ reason: 'protected' });
+  });
+
+  test("takes a request's second turn behind the operations of clients, though they fill their room", async () => {
+    const { b, firewall, link } = await withExecutor({ policy: shadowFreezePolicy() });
+    const blocks = ['203.0.113.1', '203.0.113.2'].map((address, index) =>
+      request(
+        { address },
+        evidence({ address, observedAt: new Date(T0 - 1000 * (index + 1)).toISOString() }),
+      ),
+    );
+    for (const block of blocks) {
+      expect(await b.engine.request(CLIENT, block)).toMatchObject({ state: 'pending' });
+    }
+    const held = link.holdNextRead();
+    const asked = freezeRequest();
+    const evaluating = b.engine.request(CLIENT, asked);
+    await held.answered;
+    // Each approval holds the queue while its block is added, until it is let go.
+    const gates: (() => void)[] = [];
+    firewall.hold = () =>
+      new Promise<void>((resolve) => {
+        gates.push(resolve);
+      });
+    const approvals = [b.engine.approve(ADMIN, blocks[0]?.id as string)];
+    // The reading's turn is queued behind the first approval, the second behind it, and the
+    // operations of clients behind the second, filling their room.
+    held.release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    approvals.push(b.engine.approve(ADMIN, blocks[1]?.id as string));
+    const others = Array.from({ length: MAX_WAITING.client }, () =>
+      b.engine.request(CLIENT, request()),
+    );
+    gates[0]?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gates[1]?.();
+    for (const approval of approvals) {
+      expect(await approval).toMatchObject({ ok: true, request: { state: 'applied' } });
+    }
+    expect(await evaluating).toMatchObject({ id: asked.id, state: 'pending' });
+    expect(evaluationOf(b.journalPath, asked.id as string)).toMatchObject({
+      reason: 'policy-satisfied',
+    });
+    await Promise.all(others);
   });
 
   test('declines while the breaker holds', async () => {

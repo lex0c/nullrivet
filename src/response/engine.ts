@@ -294,6 +294,12 @@ export type AdminAnswer =
 // operations back by refusing them room.
 export const MAX_WAITING = { client: 64, admin: 16 } as const;
 
+// The requests that may wait at once for a reading of their host between their two turns: apart
+// from the operations waiting, and fewer than the connections the clients' socket holds, each until
+// its answer, so that the requests a host slow to answer holds leave the other actions room among
+// both. A client that closes its connections and asks again holds no more.
+export const MAX_BETWEEN_TURNS = 16;
+
 const HALTED =
   'the broker undid the responses and exits, and its unit does not start it again, as a restart would end the stop';
 
@@ -317,6 +323,7 @@ export class ResponseEngine {
   private readonly book: RequestBook;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly waiting = { client: 0, admin: 0 };
+  private betweenTurns = 0;
   // Why the broker takes no request and approves none: its journal is broken or tells a story it
   // cannot follow. Null when it takes them.
   private problem: string | null;
@@ -620,14 +627,26 @@ export class ResponseEngine {
       this.refuse(idOf(value), 'busy', `a request of ${client.user}: ${why}`);
     const taken = await this.admitted('client', () => this.takeRequest(client, value), busy);
     if (!('handler' in taken)) return taken;
-    const { handler } = taken;
-    // A reading that failed leaves the second turn to read the host within the queue.
-    await this.once(handler.action, () => this.readBetween(handler)).catch((error: unknown) =>
-      this.deps.log(
-        `error: the reading of ${handler.action} between operations: ${errorMessage(error)}`,
-      ),
-    );
-    return this.admitted('client', () => this.takeRead(client, taken), busy);
+    if (this.betweenTurns >= MAX_BETWEEN_TURNS) {
+      return busy(`${MAX_BETWEEN_TURNS} requests wait already for a reading of their host`);
+    }
+    // Its place is held until its second turn ended, which takes none among the operations of
+    // clients: a request that waited for its reading is not refused for the room others took since.
+    this.betweenTurns += 1;
+    try {
+      const { handler } = taken;
+      // A reading that failed leaves the second turn to read the host within the queue.
+      await this.once(handler.action, () => this.readBetween(handler)).catch((error: unknown) =>
+        this.deps.log(
+          `error: the reading of ${handler.action} between operations: ${errorMessage(error)}`,
+        ),
+      );
+      return await this.serial(() =>
+        this.closing ? busy('the broker is stopping') : this.takeRead(client, taken),
+      );
+    } finally {
+      this.betweenTurns -= 1;
+    }
   }
 
   // What became of a request `client` made, as the client follows it: answered at once from what

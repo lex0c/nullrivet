@@ -276,7 +276,7 @@ an escape, as `\u{a}`, so that each of its lines is one the broker wrote.
 | Refusal | Why |
 |---|---|
 | `malformed` | The line or a field is not as the protocol states. |
-| `busy` | 64 operations of clients wait already, or 16 of administrators, or the broker is stopping. |
+| `busy` | 64 operations of clients wait already, or 16 of administrators, or 16 requests of a freeze wait for their reading of the executor, or the broker is stopping. |
 | `id-reused` | The id names a request with other fields, or of another client, or one taken before. |
 | `stopped` | The emergency stop holds. |
 | `journal` | The journal is broken, or a write to it failed. |
@@ -372,7 +372,10 @@ firewall was read back holding the block, or the executor answered the unit froz
 - **One at a time.** Requests, approvals, denials, and the stop's entry in the journal run one
   after the other, so that no two decisions count the same limit at once. At most 64 operations of
   clients and 16 of administrators wait; one more is refused `busy` at once, so that a client that
-  closes its connections and asks again cannot hold the administrators back.
+  closes its connections and asks again cannot hold the administrators back. Apart from those, at
+  most 16 requests of a freeze in its [shadow](#shadow) wait for their reading of the executor; one
+  more is refused `busy`, so that the requests an executor slow to answer holds leave the blocks
+  room.
 - **A denial** ends a pending request; its address is in cooldown from then.
 - **A request not decided** lapses at its `expiresAt`, and its address is in cooldown from then.
   The broker writes `expired` to the journal once it sees the lapse, at its next operation or
@@ -507,8 +510,10 @@ behind the request for an executor slow to answer. The request is taken in two t
 its checks made in the first and again in the second, and the executor read between them by the
 reading between operations, or the one under way. The second turn rests on that reading only when
 no freeze, thaw, revert, stop or reading of the broker's followed it within the queue, and reads the
-executor again otherwise. The hour and the freezes in force are counted over the freezes it held
-eligible, and the renewals by unit.
+executor again otherwise, within the queue. At most 16 requests wait for their reading between their
+turns; one more is refused `busy` once its first turn ended, and a request that waited is not
+refused for the room other operations took since. The hour and the freezes in force are counted
+over the freezes it held eligible, and the renewals by unit.
 
 The detections of a freeze's automatic policy are the rules whose match is a compromise with no one
 to confirm it: `Miner started from a writable directory`, a program started from `/tmp`, `/var/tmp`
@@ -951,8 +956,9 @@ The unit starts after `time-sync.target`, which waits for the clock to be synchr
   executor that thaws a freeze. In a freeze's [shadow](#shadow), the request of a freeze reads the
   executor between two turns of the queue, apart from it: the request is answered once that reading
   is, up to 30 seconds while the executor does not answer, and its second turn reads the executor
-  again within the queue only when the broker changed or read it since. The reading of every 30
-  seconds waits for no executor in the queue: the broker asks the executor apart from its
+  again within the queue only when the broker changed or read it since; the operations behind it
+  then wait for that reading, up to 30 seconds while the executor does not answer. The reading of
+  every 30 seconds waits for no executor in the queue: the broker asks the executor apart from its
   operations, and holds the answer against the journal in its turn, which waits only for a thaw that
   answer calls for. Each host has one such reading at a time, so that none piles up behind an
   operation that waits. While polkit or the executor holds a freeze's approval, a request of a block
@@ -974,6 +980,10 @@ The unit starts after `time-sync.target`, which waits for the clock to be synchr
   address, which would make a misleading one harder, are not taken together.
 - **The shadow does not tell the failures** the automatic mode would have met: its breaker trips on
   volume alone.
+- **The shadow of a freeze evaluates its target as its first turn read it.** The second turn checks
+  the evidence, the limits and the policy again, not the unit and the process: a process that ended,
+  or a unit that restarted, while the executor was read is evaluated as it was. An approval reads
+  them again.
 - **The daemon records the last state of a request across its restarts, not every one.** With its
   follow file, a daemon restarted asks the broker about the requests it followed, and records the
   state each reached meanwhile: a request approved, carried out and ended while it was down is

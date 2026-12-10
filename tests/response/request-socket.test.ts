@@ -16,7 +16,11 @@ afterEach(() => {
   base = '';
 });
 
-const serving = async (limits: { maxConnections?: number; requestMs?: number } = {}) => {
+const serving = async (
+  limits: { maxConnections?: number; requestMs?: number } = {},
+  answer = async (line: string, party: { uid: number }) =>
+    JSON.stringify({ echo: line, uid: party.uid }),
+) => {
   base = mkdtempSync(join(tmpdir(), 'request-socket-'));
   mkdirSync(join(base, 'sockets'));
   chmodSync(join(base, 'sockets'), 0o2750);
@@ -26,7 +30,7 @@ const serving = async (limits: { maxConnections?: number; requestMs?: number } =
     path,
     {
       authorize: (peer) => ({ uid: peer.uid }),
-      answer: async (line, party) => JSON.stringify({ echo: line, uid: party.uid }),
+      answer,
       dropped: (why) => dropped.push(why),
       failed: () => {},
     },
@@ -80,5 +84,40 @@ describe.if(process.platform === 'linux')('a request socket', () => {
     expect(await answerOf(second)).toBe('');
     expect(dropped.join('\n')).toContain('1 are open already');
     first.destroy();
+  });
+
+  test('holds the place of a connection its client closed until its answer is written', async () => {
+    let taken: () => void = () => {};
+    const isTaken = new Promise<void>((resolve) => {
+      taken = resolve;
+    });
+    let answer: () => void = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { path, dropped } = await serving({ maxConnections: 1, requestMs: 2_000 }, async () => {
+      taken();
+      await answered;
+      return 'answer';
+    });
+    const closed = createConnection(path);
+    closed.on('error', () => {});
+    closed.write('line\n');
+    await isTaken;
+    closed.destroy();
+    // Its line is still being answered: the client cannot hold more by asking again.
+    const again = createConnection(path);
+    expect(await answerOf(again)).toBe('');
+    expect(dropped.join('\n')).toContain('1 are open already');
+    answer();
+    // Written to a connection the client closed, the answer frees its place.
+    let later = '';
+    for (let attempt = 0; attempt < 50 && later === ''; attempt += 1) {
+      const connection = createConnection(path);
+      const out = answerOf(connection);
+      connection.end('line\n');
+      later = await out;
+    }
+    expect(later).toBe('answer\n');
   });
 });

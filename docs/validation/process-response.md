@@ -137,6 +137,7 @@ Set up as [the process runbook](../runbooks/process-response.md) and
 | M4 | The shadow of a freeze: eligible, declined, divergences, a restart | pass |
 | M5 | The rules file as the runbook writes it, checked again end to end | pass |
 | M6 | Tests of the broker, typecheck, lint, builds | pass |
+| M7 | The requests that wait between their turns, bounded | pass |
 
 ## Findings
 
@@ -1295,6 +1296,30 @@ observed: >
   sent again between them. Each failed with the part of the change it covers taken out. tsc
   --noEmit and biome check: no error. The broker's executable built; the site built, its 3323
   links checked.
+result: pass
+evidence: the outputs of the runs.
+limitations: The whole suite was not run; the change is in the broker alone.
+```
+
+```yaml
+test: M7
+commit: 60acce0, with the change this section records
+environment: the development host
+expected: >
+  At most 16 requests wait at once for a reading of the executor between their turns, whether or
+  not their client still waits for the answer; one more is refused `busy`, and blocks are taken
+  meanwhile; a reading that fails, as one the executor answers too late, lets them go; a request
+  that waited is not refused for the room the operations of clients took since.
+observed: >
+  Before the change, the requests between their turns held no place among the operations waiting:
+  the client socket's connections bounded them, 32, each held until its answer, a connection its
+  client closed included, so that freezes an executor slow to answer held could take every
+  connection of the blocks. bun test tests/response: 584 pass, 0 fail. Among the new tests: 16
+  requests held between their turns by a reading, none awaited, and a 17th refused `busy` while a
+  block is taken; the reading failed, the 16 answered and a new request taken; a second turn queued
+  behind 64 operations of clients; a connection its client closed keeps its place until its answer.
+  Each failed with the part of the change it covers taken out, and the last with a socket that
+  frees the place when the client closes. tsc --noEmit and biome check: no error.
 result: pass
 evidence: the outputs of the runs.
 limitations: The whole suite was not run; the change is in the broker alone.
