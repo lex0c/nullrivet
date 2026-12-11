@@ -132,7 +132,11 @@ remain in the SIEM.
 {
   "concurrency": 2,
   "queue": 256,
-  "budget": { "sessionsPerHour": 20, "tokensPerHour": 3000000 },
+  "budget": {
+    "sessionsPerHour": 20,
+    "tokensPerHour": 3000000,
+    "file": "/home/secops/.local/state/nullrivet/budget.json"
+  },
   "output": "/home/secops/.local/state/nullrivet/records.jsonl",
   "socket": "/run/user/1001/nullrivet/daemon.sock",
   "rules": [
@@ -166,7 +170,8 @@ remain in the SIEM.
 ```
 
 - **Budget.** 20 sessions an hour of at most 150,000 tokens each fit the hourly 3,000,000. When the
-  budget holds sessions back, they wait, and `budget.exceeded` is sent.
+  budget holds sessions back, they wait, and `budget.exceeded` is sent. `budget.file` keeps it
+  across restarts: run by systemd, the daemon refuses a configuration without it, with exit code 2.
 - **Batches.** A batch closes at 50 alerts, 128 KiB of their lines, or 2 minutes after its first
   alert. A batch past 128 KiB is reduced to its first and last lines.
 - **`maxSeverity`.** The alerts can lead the model to call an activity `critical`; the ceiling keeps

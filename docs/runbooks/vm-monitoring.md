@@ -562,7 +562,11 @@ reported by `vm-drift`'s health. The unit that fails on purpose in
 {
   "concurrency": 1,
   "queue": 32,
-  "budget": { "sessionsPerHour": 20, "tokensPerHour": 2000000 },
+  "budget": {
+    "sessionsPerHour": 20,
+    "tokensPerHour": 2000000,
+    "file": "/home/secops/.local/state/nullrivet/budget.json"
+  },
   "output": "/home/secops/.local/state/nullrivet/records.jsonl",
   "socket": "/run/user/1001/nullrivet/daemon.sock",
   "rules": [
@@ -628,6 +632,8 @@ reported by `vm-drift`'s health. The unit that fails on purpose in
 
 - **One session at a time.** `concurrency` 1 keeps the daemon's use of the VM to one sandbox. The
   budget holds at most 20 sessions an hour; past it, sessions wait, and `budget.exceeded` is sent.
+  `budget.file` keeps it across restarts: run by systemd, the daemon refuses a configuration
+  without it, with exit code 2.
 - **`access`.** The events of two minutes, up to 100, go to one session: a login and the `sudo`
   commands that follow it are read together.
 - **`drift`.** One event an hour, of up to 120,000 bytes, each its own session.

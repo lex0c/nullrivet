@@ -1303,7 +1303,11 @@ minutes.
 {
   "concurrency": 2,
   "queue": 256,
-  "budget": { "sessionsPerHour": 20, "tokensPerHour": 6000000 },
+  "budget": {
+    "sessionsPerHour": 20,
+    "tokensPerHour": 6000000,
+    "file": "/home/secops/.local/state/nullrivet/budget.json"
+  },
   "output": "/home/secops/.local/state/nullrivet/records.jsonl",
   "socket": "/run/user/1001/nullrivet/daemon.sock",
   "rules": [
@@ -1355,7 +1359,8 @@ minutes.
   sensor would split the activity they are meant to link.
 - **Budget.** 20 sessions an hour of at most 300,000 tokens each fit the hourly 6,000,000; a
   session that searches the history reads more than one that reads its batch alone. When the budget
-  holds sessions back, they wait, and `budget.exceeded` is sent.
+  holds sessions back, they wait, and `budget.exceeded` is sent. `budget.file` keeps it across
+  restarts: run by systemd, the daemon refuses a configuration without it, with exit code 2.
 - **`maxSeverity`.** The alerts can lead the model to call an activity `critical`; the ceiling keeps
   what their content decides at `high`. The shim's floor is not lowered by it.
 - **The floor and the batch.** The floor and `alert.unconfirmed` apply to a batch: a batch that
