@@ -12,7 +12,7 @@ across sensors, and notify the operator of what needs a person.
 | Preset | `monitor`: `readonly` mode, `inspect` sandbox |
 | Runs as | The daemon, `nullrivet --daemon`, as a unit of the user's service manager on the Wazuh manager's host |
 | Network | None for the tasks; the daemon reaches the model's provider and the notification channels |
-| Requires | A Wazuh 4.14 manager and agents; Tetragon 1.8 on the monitored hosts; Suricata 8 on collector VMs or on the hosts; on the manager's host, Linux, Bubblewrap 0.8 or later, `jq` 1.6 or later, `socat` and `bash` 4.2 or later |
+| Requires | A Wazuh 4.14 manager and agents; Tetragon 1.8 on the monitored hosts; Suricata 8 on collector VMs or on the hosts; on the manager's host, Linux, Bubblewrap 0.8 or later, `jq` 1.6 or later, `socat`, `setfacl` and `bash` 4.2 or later |
 
 ## Objective
 
@@ -125,9 +125,23 @@ data handling the organization accepts for this material.
   below names them.
 - On the manager's host, a Linux user without privileges that runs the daemon, `secops` with uid
   1001 in the examples, with the user's service manager running (`loginctl enable-linger secops`),
-  and in the `wazuh` group to read `/var/ossec/logs/alerts/alerts.json`:
-  `sudo usermod -aG wazuh secops`, then `sudo systemctl restart user@1001`. The tasks never see the
-  file: the `inspect` sandbox shows `/usr`, a few files of `/etc` and the rule's working directory.
+  and read access to `/var/ossec/logs/alerts/alerts.json` through ACLs. The `wazuh` group would
+  give more: its members can write the manager's `ossec.conf` and rules, and read the agents' keys
+  and the key of Google Cloud's module. `alerts.json` is a hard link to the day's file, which
+  Wazuh creates under `logs/alerts/<year>/<month>/`, creating those directories as needed: an ACL
+  on `alerts.json` alone is lost the next day, and the default ACLs pass the read access on to each
+  new file:
+
+  ```sh
+  sudo setfacl -m u:secops:x /var/ossec /var/ossec/logs
+  sudo setfacl -m u:secops:rx /var/ossec/logs/alerts
+  sudo find /var/ossec/logs/alerts -type d -exec setfacl -m d:u:secops:r {} +
+  sudo setfacl -m u:secops:r /var/ossec/logs/alerts/alerts.json
+  ```
+
+  A `secops` the group was given before leaves it with `sudo gpasswd -d secops wazuh`, then
+  `sudo systemctl restart user@1001`. The tasks never see the file: the `inspect` sandbox shows
+  `/usr`, a few files of `/etc` and the rule's working directory.
 - Two checks of the manager's host and of this pipeline from outside it, each with its own URL,
   that expect a signal the host sends at a regular interval and alert when one does not arrive: one
   for the signal `nullrivet-heartbeat@.timer` sends while the daemon's unit is active (see
