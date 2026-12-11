@@ -1,56 +1,65 @@
 # Monitoring a virtual machine
 
 Watch a Linux server, a cloud or hypervisor VM, with the daemon running on the machine itself:
-failed services, logins and `sudo`, changes to what decides who can log in and what runs, and the
-host's health. Trusted collectors gather each signal; the daemon's tasks explain it, and the
-findings reach the operator's channels.
+failed services, logins and `sudo`, changes to what decides who can log in and what runs, the
+host's health and, with Falco, the programs it runs. Trusted collectors gather each signal; the
+daemon's tasks explain it, and the findings reach the operator's channels.
 
 | | |
 |---|---|
 | Preset | `monitor`: `readonly` mode, `inspect` sandbox, for every rule |
 | Runs as | The daemon, `nullrivet --daemon`, as a unit of the user's service manager on the VM |
 | Network | None for the tasks; the daemon reaches the model's provider and the notification channels |
-| Requires | Linux with systemd, Bubblewrap 0.8 or later, `jq` 1.6 or later, `socat`, `bash`, `flock` and `setpriv` of util-linux, `openssl` for certificates, root to install the collectors |
+| Requires | Linux with systemd, Bubblewrap 0.8 or later, `jq` 1.6 or later, `socat`, `bash`, `flock` and `setpriv` of util-linux, `openssl` for certificates, root to install the collectors; for the optional alerts of programs, Falco 0.45 or later with its modern eBPF probe |
 
 ## Objective
 
-Three collectors, installed by root, send events to the daemon's socket:
+Four collectors, installed by root, send events to the daemon's socket; the last is optional:
 
 | Collector | Signal | Rule |
 |---|---|---|
 | `unit-triage`, started by `OnFailure=` | A watched unit failed | `unit-failures` |
 | `auth-shim`, following the journal | An SSH login, a `sudo` command or a failed `sudo` authentication | `access` |
 | `vm-drift`, every hour | A change to the approved baseline, or a health problem | `drift` |
+| `falco-shim`, following Falco's alerts | A program an exposed service started or one run from a writable directory, a connection to the metadata service, a write to a file that controls access or startup, and the alerts of Falco's default rules | `processes` |
 
 The collectors decide what is an event: a failure, a login, a difference from the baseline, a disk
-past 85%. The tasks read each event as data, with the operator's description of the host in their
-working directory, and record a finding for what needs a person: an access nobody expected, a
-change nothing explains, a failure and its cause. The daemon routes the findings.
+past 85%, a rule of Falco that matched. The tasks read each event as data, with the operator's
+description of the host in their working directory, and record a finding for what needs a person:
+an access nobody expected, a change or a program nothing explains, a failure and its cause. The
+daemon routes the findings.
 
-`auth-shim` and `vm-drift` also send [canaries](#canaries): events of their own, through their
-whole path, that the daemon passes on to checks outside the VM. A check alerts when its canaries
-stop arriving, whatever part of the collector's path broke. A canary opens no session.
+`vm-drift` compares the host's state once an hour; Falco reports, as it happens, the program that
+changed it. The two overlap on purpose: each sees what the other misses, a change made and undone
+within the hour for Falco, a file written in a way its rules do not report for `vm-drift`.
+
+`auth-shim`, `vm-drift` and `falco-shim` also send [canaries](#canaries): events of their own,
+through their whole path, that the daemon passes on to checks outside the VM. A check alerts when
+its canaries stop arriving, whatever part of the collector's path broke. A canary opens no session.
 
 Nothing in this runbook changes the VM. In `readonly` mode the tasks run no commands; their sandbox
 shows none of the host's processes, journal or files beyond `/usr` and their working directory.
-Containing, restarting and approving are the operator's.
+Falco's rules observe without acting. Containing, restarting and approving are the operator's.
 
 Metrics over time, such as CPU, latency or a disk's growth, belong to a monitoring system, such as
 Prometheus or Zabbix; this runbook covers the events that need to be read.
 
 ## Trust
 
-- **Trusted:** the collectors, the shim's filter, their units and the baseline, all owned by root
-  and out of the daemon's user's reach; the severity each collector gives; and the operator's
-  `expected-access.txt` and `notes.txt`, which tell the tasks what is expected. Whoever can write
-  those two files can make an access or a change look expected: they are the daemon's user's, mode
-  0600.
+- **Trusted:** the collectors, the shims' filters, their units and the baseline; Falco, its
+  configuration and its rules files; all owned by root and out of the daemon's user's reach; the
+  severity each collector gives; and the operator's `expected-access.txt` and `notes.txt`, which
+  tell the tasks what is expected. Whoever can write those files can make an access, a change or a
+  program look expected: they are the daemon's user's, mode 0600.
 - **Untrusted:** what the events carry. A `sudo` command line is written by its user, an SSH key's
-  comment by whoever made the key, a file name in a cron directory by whoever created it, and a
-  unit's journal by anyone who sends it input. The daemon gives them to the tasks as data.
+  comment by whoever made the key, a file name in a cron directory by whoever created it, a unit's
+  journal by anyone who sends it input, and a program's command line and the names of the files it
+  writes, in Falco's alerts, by whoever ran it. The daemon gives them to the tasks as data.
 - **The severity floor.** `vm-drift` sends a change to accounts, privileged groups, `sudoers`, SSH
-  keys, set-user-ID files or `/etc/ld.so.preload` as `high`. Its finding is routed as `high` at
-  least, whatever the model says of it, and a batch without one is sent as `alert.unconfirmed`.
+  keys, set-user-ID files or `/etc/ld.so.preload` as `high`; `falco-shim` sends a program an
+  exposed service started, and a write to a file that controls access or startup, as `high`. Their
+  finding is routed as `high` at least, whatever the model says of it, and a batch without one is
+  sent as `alert.unconfirmed`.
 - **The provider's key** is on the VM, in the daemon's environment file. A key made for this use,
   with a spending limit at the provider, bounds what its theft costs.
 
@@ -64,7 +73,10 @@ Prometheus or Zabbix; this runbook covers the events that need to be read.
 - **Health and failures:** mount points and usage, failed unit names, kernel out-of-memory messages,
   certificate paths and expiry dates, and the journal of a failed unit, as
   [Failed systemd unit](unit-failure-triage.md) describes.
-- **The operator's files:** `expected-access.txt` and `notes.txt`.
+- **Programs, with Falco:** each alert's rule, priority and tags; the paths and command lines of the
+  program and of its parent, which can hold a token or a password given as an argument; the user's
+  name and id; the file opened or the connection made; and the host's name.
+- **The operator's files:** `expected-access.txt` and the `notes.txt` of each rule.
 
 Use a provider whose data handling the organization accepts for this material.
 
@@ -78,8 +90,16 @@ Use a provider whose data handling the organization accepts for this material.
   the daemon's socket under `/run/user/1001`, which exists while that manager runs.
 - Memory for one session at a time beside the VM's own work: the configuration runs one
   (`concurrency` 1), each a process with its sandbox.
-- Four checks of the VM from outside it, each with its own URL, that expect a signal the VM sends at
-  a regular interval and alert when one does not arrive: one for the signal
+- For the alerts of programs, Falco 0.45 or later on the VM, installed from its packages, with its
+  modern eBPF probe, run as root by `falco-modern-bpf.service`, as the packages install it. The
+  probe needs x86-64 or arm64 and a kernel with BTF and the BPF ring buffer, which 5.8 and later
+  usually have; with the `bpftool` package installed,
+  `sudo bpftool feature probe kernel | grep 'map_type ringbuf is available'` says whether this one
+  has it. A VPS that is a container, such as OpenVZ or LXC, runs on its provider's
+  kernel and cannot load the probe. Measure Falco's memory and CPU on the VM's own workload before
+  relying on it: it runs beside the VM's work and the daemon's session.
+- Four checks of the VM from outside it, five with Falco, each with its own URL, that expect a
+  signal the VM sends at a regular interval and alert when one does not arrive: one for the signal
   `nullrivet-heartbeat@.timer` sends while the daemon's unit is active (see
   [As a unit](../DAEMON.md#as-a-unit)), one for the beats of the daemon's
   [heartbeat](../DAEMON.md#heartbeat), and one for each collector's [canaries](#canaries). And the
@@ -510,6 +530,299 @@ sudo vm-drift approve <the SHA-256 on the last line of show>
 The first command records the state and says there is no baseline. Review it as it is: an account,
 a key or a set-user-ID file that should not be there is approved with it otherwise.
 
+### Programs, with Falco
+
+This collector is optional. Without Falco, leave out the rule `processes`, the canary
+`canary.falco` and its variable from the [daemon's configuration](#daemon-configuration).
+
+Falco writes its alerts to a file in a directory only root writes, which the group `falco-events`
+reads. As root:
+
+```sh
+groupadd --system falco-events
+install -d -m 2750 -o root -g falco-events /var/log/falco-events
+```
+
+The set-group-ID bit gives the files Falco writes there the group `falco-events`. Only the unit of
+`falco-shim` gives that group to the daemon's user, and no other user can add an alert to the file.
+
+`/etc/falco/config.d/vm-monitor.yaml`, owned by root, mode 0644:
+
+```yaml
+json_output: true
+json_include_output_property: false
+file_output:
+  enabled: true
+  keep_alive: false
+  filename: /var/log/falco-events/events.json
+append_output:
+  - match:
+      source: syscall
+    extra_fields:
+      - proc.pid
+      - proc.exepath
+      - proc.cmdline
+      - proc.pexepath
+      - proc.pcmdline
+      - user.name
+      - user.uid
+      - fd.name
+```
+
+- **`json_output`** writes each alert as one JSON record a line, with its fields, in every output of
+  Falco, its journal included; the text of the output is left out, since the fields hold what it
+  says.
+- **`keep_alive: false`** opens the file for each alert and closes it after: with `true`, Falco
+  keeps what it writes in a buffer that it empties only when it closes the file, and the shim would
+  read the alerts late. Opened for each alert, the file a rotation renamed is let go at once.
+- **`append_output`** adds to every alert the fields the filter and the task read, whichever rule
+  raised it: the program's pid, path and command line, its parent's path and command line, the
+  user, and the file or the connection the event acted on.
+
+Falco's unit creates its files with mode 0600, by `UMask=0077`.
+`/etc/systemd/system/falco-modern-bpf.service.d/vm-monitor.conf` lets the directory's group read
+them:
+
+```ini
+[Service]
+UMask=0027
+```
+
+`/etc/falco/rules.d/vm-monitor.yaml`, owned by root, mode 0644, holds the rules of this host:
+
+```yaml
+- list: vm_monitor_exposed_services
+  items: [/usr/sbin/nginx, /opt/app/bin/app]
+
+- list: vm_monitor_metadata_clients
+  items: [/usr/bin/google_guest_agent, /usr/bin/google_osconfig_agent, /usr/bin/amazon-ssm-agent, /usr/bin/ssm-agent-worker]
+
+- rule: Program started by an exposed service
+  desc: A service that takes requests from the network started a program other than itself.
+  condition: >
+    evt.type in (execve, execveat) and evt.arg.res = 0
+    and proc.pexepath in (vm_monitor_exposed_services)
+    and not proc.exepath in (vm_monitor_exposed_services)
+  output: Program started by an exposed service (exe=%proc.exepath parent=%proc.pexepath user=%user.name)
+  priority: ERROR
+  tags: [vm-monitor]
+
+- rule: Program started from a writable directory
+  desc: A program started from /tmp or /var/tmp, which any user may write.
+  condition: >
+    evt.type in (execve, execveat) and evt.arg.res = 0
+    and (proc.exepath startswith /tmp/ or proc.exepath startswith /var/tmp/)
+  output: Program started from a writable directory (exe=%proc.exepath user=%user.name)
+  priority: WARNING
+  tags: [vm-monitor]
+
+- rule: Connection to the metadata service
+  desc: A TCP connection to the metadata service by a program the list does not name.
+  condition: >
+    evt.type = connect and fd.typechar = 4 and fd.l4proto = tcp
+    and fd.sip = "169.254.169.254"
+    and not proc.exepath in (vm_monitor_metadata_clients)
+  output: Connection to the metadata service (connection=%fd.name exe=%proc.exepath user=%user.name)
+  priority: WARNING
+  tags: [vm-monitor]
+
+- rule: Write to a file that controls access or startup
+  desc: >
+    A file that decides who can log in, what runs at boot or on a schedule, or what every program
+    loads, opened for writing.
+  condition: >
+    evt.type in (open, openat, openat2) and evt.is_open_write = true
+    and fd.typechar = 'f' and fd.num >= 0
+    and (fd.name startswith /etc/passwd or fd.name startswith /etc/shadow
+         or fd.name startswith /etc/group or fd.name startswith /etc/gshadow
+         or fd.name startswith /etc/sudoers or fd.name startswith /etc/pam.d/
+         or fd.name startswith /etc/ssh/ or fd.name startswith /etc/cron
+         or fd.name startswith /var/spool/cron/ or fd.name startswith /etc/systemd/system/
+         or fd.name startswith /etc/ld.so.preload or fd.name startswith /root/.ssh/
+         or fd.name contains /.ssh/authorized_keys)
+    and not (proc.exepath = /usr/bin/bwrap and user.uid != 0 and fd.name in (/etc/passwd, /etc/group))
+  output: Write to a file that controls access or startup (file=%fd.name exe=%proc.exepath user=%user.name)
+  priority: ERROR
+  tags: [vm-monitor]
+
+- rule: Canary of falco-shim
+  desc: The write falco-canary.service makes as root, which falco-shim sends as a canary.
+  condition: >
+    evt.type in (open, openat, openat2) and evt.is_open_write = true
+    and fd.typechar = 'f' and fd.num >= 0
+    and fd.name = /var/lib/falco-canary/canary and user.uid = 0
+  output: A canary of falco-shim (file=%fd.name)
+  priority: INFO
+  tags: [vm-monitor]
+```
+
+- **Exposed services.** `vm_monitor_exposed_services` lists, by path, the executables of the
+  services that take requests from the network: on vm01, nginx and `app.service`'s
+  `/opt/app/bin/app`. A program one of them starts, other than itself, is reported, such as a shell
+  that a request made it run; what that program starts in turn is not, unless another rule reports
+  it. A service run through an interpreter, such as a Python or Node.js application, has the
+  interpreter's path, which every program of that interpreter shares: listing it reports what any
+  of them starts.
+- **Writable directories.** `/dev/shm` is left out: Falco's default rules report a program started
+  there. A script run through its interpreter, as `bash /tmp/x.sh`, is a run of the interpreter, not
+  of a program in `/tmp`.
+- **The metadata service** gives the instance's data and startup data and, in a public cloud, the
+  credentials of the identity attached to the VM, on `169.254.169.254`.
+  `vm_monitor_metadata_clients` lists, as examples, the programs of Google Cloud's guest environment
+  and of AWS's Systems Manager agent: list those the image runs, which
+  `sudo ss -tnp dst 169.254.169.254` shows while they connect. A program its unit starts through an
+  interpreter, such as `cloud-init` or Azure's agent, is reported under the interpreter's path, and
+  leaving that path out would leave out every program of the interpreter: keep it reported, and
+  name it in `notes.txt`. The rule takes TCP over IPv4: AWS's IPv6 address of the service,
+  `fd00:ec2::254`, is not in it, and neither is a connection made through an IPv6 socket.
+- **Files that control access or startup** are reported when a program opens one for writing, with
+  the program. The prefixes take the copies and lock files that tools such as `useradd` and
+  `visudo` write beside them: one account added raises an alert for each, about sixteen on
+  Fedora, which reach one session together. A file moved there after it was written elsewhere, or
+  written through a hard link or another mount, is not reported: `sed -i` on `/etc/sudoers` writes
+  a temporary file directly under `/etc` and renames it, while on `/etc/ssh/sshd_config` its
+  temporary file is under `/etc/ssh/`, and reported. `vm-drift`'s comparison sees the result.
+- **The daemon's sandbox** writes an `/etc/passwd` and an `/etc/group` of its own, in a mount
+  namespace of its own, each time a session starts. The rule leaves out Bubblewrap writing those
+  two files as a user other than root, who can write them nowhere else: each session of any rule
+  would otherwise raise an alert, and a session of `processes` for it.
+- **The canary.** `falco-canary.service` opens `/var/lib/falco-canary/canary` for writing as root;
+  the rule takes that file only from a process of root. See [Canaries](#canaries).
+- **The priority** gives the alert its severity: `ERROR` is sent as `high`, `WARNING` as `medium`.
+- **One rule an event.** Falco reports an event under the first rule that matches it, in the order
+  its files load: its default rules, `/etc/falco/falco_rules.yaml`, before these. An event both
+  match is reported once, under the default rule, with its priority. The default rules' alerts are
+  sent too: they report, among others, a shell started by a program that does not start one, a
+  program run from memory alone, and a read of `/etc/shadow` or `/etc/sudoers` by a program they do
+  not list, which includes an administrator's `visudo`, `cp` or `sed` run as root.
+
+Falco does not start with rules it cannot load: check them before restarting it.
+`falcoctl-artifact-follow.service`, which Falco's unit starts, replaces the rules files from the
+internet while Falco runs. Masking it keeps the rules to those root installed and reviewed; the
+default rules are then updated with Falco's package.
+
+```sh
+falco -V /etc/falco/rules.d/vm-monitor.yaml
+systemctl mask falcoctl-artifact-follow.service
+systemctl daemon-reload
+systemctl enable falco-modern-bpf.service
+systemctl restart falco-modern-bpf.service
+```
+
+`/etc/logrotate.d/falco-events` renames the file each day and keeps a week of them:
+
+```text
+/var/log/falco-events/events.json {
+    daily
+    rotate 7
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0640 root falco-events
+}
+```
+
+Renamed, not copied: Falco opens the file by its name for each alert, and the shim follows the
+name. `copytruncate` would lose the alerts written between the copy and the truncation.
+
+The filter, `/usr/local/lib/vm-monitor/falco.jq`, owned by root:
+
+```jq
+# An event past the limit has its data sent as text, marked and cut from its end until it fits. The
+# limit leaves a byte for the line break, which the daemon counts in a batch.
+def fit($limit):
+  if (tojson | utf8bytelength) <= $limit then .
+  elif (.data | type) != "string" then .data |= "(cut to fit the event's limit) " + tojson | fit($limit)
+  elif (.data | length) > 0 then .data |= .[:(length / 2 | floor)] | fit($limit)
+  else . end;
+
+def field($name): .output_fields[$name];
+
+# Falco's priority as the daemon's severity. A priority the filter does not know gives none, which
+# sets no floor.
+def severity:
+  {"emergency": "critical", "alert": "critical", "critical": "critical", "error": "high",
+   "warning": "medium", "notice": "low", "informational": "info", "info": "info", "debug": "info"}
+  [.priority | if type == "string" then ascii_downcase else "" end];
+
+# The canary: the rule that matched makes an alert a canary, and Falco's time of the event is the
+# canary's time.
+if .rule == "Canary of falco-shim" then
+  {source: "canary.falco", key: .hostname, data: {at: .time}}
+else
+  {
+    source: "falco",
+    # What repeats: one rule, program and command line, and the file it opened, when the event names
+    # one. A connection's addresses are left out: its local port changes with each connection.
+    key: ([.rule, field("proc.exepath"),
+           ((field("fd.name") | select(type == "string" and startswith("/"))) // null),
+           field("proc.cmdline")]
+          | map(. // "-" | tostring) | join(" ") | .[0:256]),
+    severity: severity,
+    data: {host: .hostname, time, rule, priority, tags, fields: .output_fields}
+  }
+  | if .severity == null then del(.severity) else . end
+  | fit(16383)
+end
+```
+
+- Every alert of Falco is sent, of its default rules and of `vm-monitor.yaml` alike, as an event of
+  the source `falco`, with the severity of its priority: `Emergency`, `Alert` and `Critical` as
+  `critical`, `Error` as `high`, `Warning` as `medium`, `Notice` as `low`, and below as `info`.
+- `key` holds back a repeat of one command, by its rule, program, command line and the file it
+  opened, for the rule's `dedupSeconds`; another command of the same program is sent. The key is
+  cut to 256 characters: two command lines that differ only past it are held back as one.
+- An event that would pass 16 KiB with its line break, as a long command line makes, is sent with
+  its data as text, marked and cut from its end.
+- An alert of `Canary of falco-shim` is sent as the [canary](#canaries) `canary.falco`, with the
+  host's name as its key.
+- A line that is not JSON, which Falco does not write, stops the filter: its unit starts it again
+  5 seconds later, and its journal says why.
+
+`/etc/systemd/system/falco-shim.service`:
+
+```ini
+[Unit]
+Description=Falco's alerts to the nullrivet daemon
+After=user@1001.service falco-modern-bpf.service
+
+[Service]
+User=secops
+SupplementaryGroups=falco-events
+ExecStart=/bin/bash -c 'socat -u - UNIX-CONNECT:/run/user/1001/nullrivet/daemon.sock,retry=120,interval=1 < <(tail -n0 -F /var/log/falco-events/events.json | jq -c --unbuffered -f /usr/local/lib/vm-monitor/falco.jq)'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+- The shim reads Falco's file through the group `falco-events`, which the unit gives it alone: the
+  daemon's user is not a member.
+- `tail -n0 -F` starts at the file's end, waits for the file when Falco has written no alert yet,
+  and follows from its beginning the file that takes its name after a rotation: a restart of the
+  shim does not read again what it read before. What Falco writes while the shim does not run is
+  not sent; the file keeps it.
+- The connection to the daemon's socket behaves as `auth-shim`'s in
+  [Logins and sudo](#logins-and-sudo): it waits up to two minutes for the socket, and once the
+  daemon stops, `socat` ends at its next write, with the shim, and the alert it was writing is lost.
+
+As `secops`, the rule's working directory:
+
+```sh
+mkdir ~/monitor/processes
+```
+
+`~/monitor/processes/notes.txt`, mode 0600, says what the host's services start and which programs
+read the metadata service:
+
+```text
+vm01 runs app.service, /opt/app/bin/app as the user app, behind nginx. app.service starts /usr/bin/convert to resize the images it receives; nginx starts no program.
+cloud-init reads the metadata service at boot, as /usr/bin/python3.
+Security updates are installed every night by unattended-upgrades, which writes under /etc/pam.d and /etc/ssh when a package changes them; other changes are made by alice.
+```
+
 ### Canaries
 
 A canary is an event a collector sends through its whole path, at a regular interval, that the
@@ -521,6 +834,7 @@ collector failed. See [Canaries](../DAEMON.md#canaries) for what the daemon does
 |---|---|---|---|
 | `canary.auth` | A journal entry `auth-canary.timer` writes as root, every 5 minutes | The journal, `auth-shim` and its filter | Every 5 minutes, a grace of 10 |
 | `canary.drift` | Each run of `vm-drift` that compares the whole state | `vm-drift.timer` and the collection | Every hour, a grace of 30 minutes |
+| `canary.falco` | A write `falco-canary.timer` makes as root, every 5 minutes | Falco's probe and rules, its file, `falco-shim` and its filter | Every 5 minutes, a grace of 10 |
 
 `/etc/systemd/system/auth-canary.service` writes the entry through the syslog socket, as `sshd` and
 `sudo` write theirs:
@@ -539,6 +853,34 @@ and `/etc/systemd/system/auth-canary.timer` runs it:
 ```ini
 [Unit]
 Description=A canary through the journal to auth-shim every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+```
+
+With Falco, `/etc/systemd/system/falco-canary.service` opens the file its rule takes, in a directory
+systemd creates for root:
+
+```ini
+[Unit]
+Description=A canary through Falco to falco-shim
+
+[Service]
+Type=oneshot
+StateDirectory=falco-canary
+ExecStart=/bin/sh -c ': > /var/lib/falco-canary/canary'
+```
+
+and `/etc/systemd/system/falco-canary.timer` runs it:
+
+```ini
+[Unit]
+Description=A canary through Falco to falco-shim every 5 minutes
 
 [Timer]
 OnBootSec=1min
@@ -608,6 +950,19 @@ reported by `vm-drift`'s health. The unit that fails on purpose in
       "timeout": "5m",
       "maxTokens": 100000,
       "maxSeverity": "high"
+    },
+    {
+      "id": "processes",
+      "source": "falco",
+      "preset": "monitor",
+      "cwd": "/home/secops/monitor/processes",
+      "model": "anthropic/claude-sonnet-5-5",
+      "objective": "Each line of the input is an alert of Falco on this host: its rule, priority and tags, and its fields: the program's path and command line, its parent's, the user, and the file it opened or the connection it made. notes.txt in the working directory says what the host runs, which programs its services start, and which programs read the metadata service. Record a finding for each alert, or each group of alerts of one activity, that notes.txt does not account for, naming the program, its parent, its user and the rule in its evidence, and saying what the activity could be. Report a program started by an exposed service, a connection to the metadata service or a write to a file that controls access or startup that nothing explains as unexplained, not as routine. Record nothing for what notes.txt accounts for.",
+      "batch": { "events": 50, "seconds": 120, "bytes": 65536 },
+      "dedupSeconds": 600,
+      "timeout": "5m",
+      "maxTokens": 100000,
+      "maxSeverity": "high"
     }
   ],
   "notifications": {
@@ -625,7 +980,8 @@ reported by `vm-drift`'s health. The unit that fails on purpose in
   "heartbeat": { "urlEnv": "NULLRIVET_HEARTBEAT_URL" },
   "canaries": [
     { "source": "canary.auth", "key": "vm01", "urlEnv": "NULLRIVET_CANARY_AUTH_URL" },
-    { "source": "canary.drift", "key": "vm01", "urlEnv": "NULLRIVET_CANARY_DRIFT_URL" }
+    { "source": "canary.drift", "key": "vm01", "urlEnv": "NULLRIVET_CANARY_DRIFT_URL" },
+    { "source": "canary.falco", "key": "vm01", "urlEnv": "NULLRIVET_CANARY_FALCO_URL" }
   ]
 }
 ```
@@ -637,14 +993,19 @@ reported by `vm-drift`'s health. The unit that fails on purpose in
 - **`access`.** The events of two minutes, up to 100, go to one session: a login and the `sudo`
   commands that follow it are read together.
 - **`drift`.** One event an hour, of up to 120,000 bytes, each its own session.
+- **`processes`.** The alerts of two minutes, up to 50, go to one session: a program and what it
+  does next are read together. A repeat of one command within 10 minutes reaches no new session. A
+  rule of Falco that keeps alerting takes turns with the other rules for the budget's sessions,
+  rather than spending them first; see [Escalation](#escalation) to leave out an activity the host
+  needs.
 - **Routes.** Every finding of `medium` or higher reaches the channel: a `sudo` command is `low`,
   and reaches it when the model finds it graver.
 - **Heartbeat.** A beat a minute to the second check, withheld while the channel's last
   notification failed or the budget holds sessions back. It tells a daemon that hangs, which the
   timer's signal does not.
 - **Canaries.** Each collector's canaries go to their own check; the key is the host's name, as
-  `uname -n` and the journal give it. A canary older than 10 minutes when it reaches the daemon
-  renews nothing.
+  `uname -n`, the journal and Falco give it. A canary older than 10 minutes when it reaches the
+  daemon renews nothing.
 
 `~/.config/nullrivet/daemon.env`, mode 0600, holds the credentials, the URLs of the checks the
 daemon signals among them:
@@ -655,6 +1016,7 @@ NTFY_TOKEN=...
 NULLRIVET_HEARTBEAT_URL=https://...
 NULLRIVET_CANARY_AUTH_URL=https://...
 NULLRIVET_CANARY_DRIFT_URL=https://...
+NULLRIVET_CANARY_FALCO_URL=https://...
 ```
 
 ## Run
@@ -683,6 +1045,12 @@ systemctl daemon-reload
 systemctl enable --now auth-shim.service vm-drift.timer auth-canary.timer
 ```
 
+with Falco:
+
+```sh
+systemctl enable --now falco-shim.service falco-canary.timer
+```
+
 and the signal of the external check, with `/etc/nullrivet/heartbeat-secops.curl` written first:
 
 ```sh
@@ -702,7 +1070,17 @@ sudo userdel drift-check
 The account reaches the `drift` rule as `high`, and its finding the channel. The `sudo useradd`
 command reaches the `access` rule, whose finding reaches the channel when the model grades it
 `medium` or higher. Once the account is removed, the next run finds the baseline again and sends
-nothing.
+nothing. With Falco, the writes of `useradd` and `userdel` to `/etc/passwd` and the files beside it
+reach the `processes` rule as `high`.
+
+A connection to the metadata service tests Falco's path on its own. As `secops`:
+
+```sh
+curl -s -m 2 -o /dev/null http://169.254.169.254/
+```
+
+The alert of `Connection to the metadata service` reaches the `processes` rule as `medium`, with
+`curl` as its program.
 
 ## Review
 
@@ -710,7 +1088,7 @@ nothing.
 jq -c 'select(.type == "session") | {rule, events, reason, failure, findings: [(.findings // [])[] | {severity, title}]}' \
   ~/.local/state/nullrivet/records.jsonl
 systemctl --failed
-journalctl -u auth-shim -u vm-drift -u 'unit-triage@*' --since today
+journalctl -u auth-shim -u vm-drift -u 'unit-triage@*' -u falco-shim --since today
 ```
 
 - The `session` records, by rule, with their findings: each with `modelSeverity`, `sourceSeverity`
@@ -730,13 +1108,16 @@ The monitoring runs continuously. It is in place when:
 - the account added and removed above gave a `drift` finding on the channel and an `access`
   session record, and the unit that fails on purpose in
   [Failed systemd unit](unit-failure-triage.md#run) gave a finding of `unit-failures`;
+- with Falco, `systemctl is-active falco-modern-bpf falco-shim` says `active` twice, and the account
+  and the connection to the metadata service above each gave a `processes` session record;
 - both checks outside the VM receive their signals; each alerted once
   `systemctl --user stop nullrivet-daemon`, run as `secops`, had left it without one past its
   grace, and the signals came back after `systemctl --user start nullrivet-daemon`.
   `journalctl -u nullrivet-heartbeat@secops.service` shows each run, sent or skipped, and a signal
   the check does not answer with a 2xx, as with a wrong address or a redirect, fails the unit;
 - each canary's check receives its posts: `canary.auth` within a minute of
-  `sudo systemctl start auth-canary.service`, and `canary.drift` after a run of `vm-drift`;
+  `sudo systemctl start auth-canary.service`, `canary.drift` after a run of `vm-drift`, and
+  `canary.falco` within a minute of `sudo systemctl start falco-canary.service`;
 - after a day, `systemctl --failed` lists no collector and no heartbeat, and the `stats` records
   show no events dropped and no canary `refused` or `unknown`.
 
@@ -749,6 +1130,25 @@ The monitoring runs continuously. It is in place when:
 - **A change the operator made or expected:** `sudo vm-drift show`, and once its output is read,
   `sudo vm-drift approve` with the SHA-256 it printed.
   `expected-access.txt` and `notes.txt` are brought up to date when the access or the host changed.
+- **A program an exposed service started, or a connection to the metadata service, that nothing
+  explains:** the incident process, as an unexpected access. A connection to the metadata service
+  may have read the credentials of the VM's identity: the operator checks what that identity did
+  in the provider's audit log.
+- **An alert of an activity the host needs:** named in the rule's `notes.txt`. When it repeats
+  enough to take the budget's sessions, Falco leaves it out: a program of the host is added to its
+  list in `/etc/falco/rules.d/vm-monitor.yaml`, and an exception to a default rule goes in a file
+  of root's after it, such as `/etc/falco/rules.d/vm-monitor-local.yaml`, appended to the rule's
+  condition:
+
+  ```yaml
+  - rule: Read sensitive file untrusted
+    condition: and not proc.exepath = /opt/backup/bin/backup
+    override:
+      condition: append
+  ```
+
+  `falco -V /etc/falco/falco_rules.yaml -V /etc/falco/rules.d/vm-monitor-local.yaml` checks the
+  file with the rule it changes, then `systemctl restart falco-modern-bpf.service`.
 - **A health problem:** whoever runs the VM, with the finding's action.
 - **`alert.unconfirmed`:** a privileged change received no finding. The operator reviews it with
   `sudo vm-drift show`.
@@ -757,7 +1157,9 @@ The monitoring runs continuously. It is in place when:
 - **A canary's check alerting** while the heartbeat's does not: that collector's path is broken.
   `systemctl status auth-shim auth-canary.timer` or `systemctl status vm-drift.service` says
   whether it runs and why it failed, and a `canary.refused` or `canary.failed` record in the
-  daemon's records whether the daemon refused the canary or could not reach the check.
+  daemon's records whether the daemon refused the canary or could not reach the check. For
+  `canary.falco`, `systemctl status falco-modern-bpf falco-shim falco-canary.timer`, and Falco's
+  journal, which names a rule it could not load.
 
 ## Limitations
 
@@ -784,18 +1186,25 @@ The monitoring runs continuously. It is in place when:
   it on the VM as `notification.failed`, without sending it later; the tasks cannot reach the
   model's provider either. The external check's missing signal is what tells it. Give the VM an
   identity that cannot change firewall rules or routes.
+- **What Falco sees.** The system calls its rules name, on the VM's own kernel: what the four rules
+  of this runbook and its default rules describe, and nothing else. Under load its probe can drop
+  events, and an activity among them is not reported. Root on the VM can stop Falco, change its
+  rules or act through what they do not name; the canary's check notices a Falco that stopped, not
+  one whose rules changed.
 - **Canaries** tell that a collector's path works, not that every event takes it: a filter changed
-  to leave out logins, or a section dropped from `vm-drift`'s state, lets the canaries through.
+  to leave out logins, a rule of Falco removed, or a section dropped from `vm-drift`'s state, lets
+  the canaries through.
   Root on the VM can keep them going while it blinds the rest. A canary opens no session: the
   model's path is told by the failures of the sessions, and a periodic rule makes some when no
   event does; see [Canaries](../DAEMON.md#canaries).
 - **An hour between runs.** A change made and undone between two runs of `vm-drift` is not seen.
-  Its `sudo` command, if one made it, is.
+  Its `sudo` command, if one made it, is, and with Falco, its write to a file that controls access
+  or startup.
 - **What the state covers.** The sections listed, on the root file system: SSH keys outside
   `authorized_keys` and `authorized_keys2` in home directories, such as an `AuthorizedKeysCommand`,
   programs changed without a set-user-ID bit, and containers are outside it.
-- **Each session sees its batch.** A login and the change it made reach two rules, and two
-  sessions; the finding's times let the operator put them together.
+- **Each session sees its batch.** A login, the program it ran and the change it made reach three
+  rules, and three sessions; the findings' times let the operator put them together.
 - **The model's reading.** The events' content can lead the model to explain a change as routine.
   The severity floor keeps a privileged change on the channel whatever it says; it does not make
   the explanation correct.
