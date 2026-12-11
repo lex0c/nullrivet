@@ -62,7 +62,9 @@ OnFailure=unit-triage@%n.service
 
 - **Logins and `sudo`.** The shim follows the system journal and sends accepted SSH logins, `sudo`
   commands and failed `sudo` authentications. Failed SSH logins are not sent: on a machine reachable
-  from the internet they never stop.
+  from the internet they never stop. An entry counts by the program the journal says wrote it, not
+  by the name it carries, which any user can choose: a login written by someone else under the name
+  `sshd` is left out.
 - **The baseline.** Every hour, `vm-drift` records the host's security-relevant state: listening
   sockets, accounts, privileged groups, `sudoers` rules, `authorized_keys` files by hash and key
   fingerprint, unit and cron files by hash, enabled units, set-user-ID and set-group-ID files,

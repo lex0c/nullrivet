@@ -164,6 +164,13 @@ def fit($limit):
   elif (.data | length) > 0 then .data |= .[:(length / 2 | floor)] | fit($limit)
   else . end;
 
+# The journal sets _EXE and _UID from the process that wrote an entry, while any user can write one
+# under the name sshd or sudo with logger -t. An entry is taken from these programs only, and sshd's
+# from root only, as sshd logs a login from its privileged process.
+def sshd: ["/usr/sbin/sshd", "/usr/bin/sshd", "/usr/libexec/openssh/sshd-session",
+           "/usr/lib/openssh/sshd-session", "/usr/lib/ssh/sshd-session"];
+def sudo: ["/usr/bin/sudo"];
+
 # A canary: an entry the canary's timer writes as root, sent with the time the journal received it.
 # The journal sets _UID from the writer's credentials: another user's entry under that name is not
 # one, and is left out.
@@ -173,9 +180,12 @@ if .SYSLOG_IDENTIFIER == "nullrivet-canary" then
      data: {at: (.__REALTIME_TIMESTAMP | tonumber / 1000000 | floor | todate)}}
 else
   (.MESSAGE | if type == "string" then . else "" end) as $message
-  | (.SYSLOG_IDENTIFIER // "") as $program
+  | (._EXE // "") as $exe
+  | (if any(sshd[]; . == $exe) and ._UID == "0" then "sshd"
+     elif any(sudo[]; . == $exe) then "sudo"
+     else "" end) as $program
   | select(
-      ($message | startswith("Accepted "))
+      ($program == "sshd" and ($message | startswith("Accepted ")))
       or ($program == "sudo"
           and ($message | test("COMMAND=|authentication failure|incorrect password attempt")))
     )
@@ -197,6 +207,18 @@ end
 - SSH logins that succeed, and `sudo` commands and failed authentications, are sent. Failed SSH
   logins are not: on a VM reachable from the internet they never stop, and say less than one that
   succeeds.
+- An entry is taken by the program that wrote it, which the journal records as `_EXE`, not by the
+  name it was written under: any user can write an entry under the name `sshd` or `sudo` with
+  `logger -t`, and a login written so would be sent as one, or hold back the real one under its
+  key. A login is taken from `sshd` running as root only. `sshd` and `sudo` installed at another
+  path than the filter lists send nothing until it is added. The paths of this host's programs,
+  after a login and a `sudo` command:
+
+  ```sh
+  sudo journalctl -o json -n 50 SYSLOG_IDENTIFIER=sshd SYSLOG_IDENTIFIER=sshd-session \
+    SYSLOG_IDENTIFIER=sudo | jq -r '[.SYSLOG_IDENTIFIER, ._EXE, ._UID] | @tsv' | sort -u
+  ```
+
 - `key` holds back a repeat of one user's login from one address, and of one `sudo` command line,
   for the rule's `dedupSeconds`. It is cut to 128 characters, within the daemon's limit of 256
   UTF-16 units even when each character takes two.
