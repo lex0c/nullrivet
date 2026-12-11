@@ -81,7 +81,9 @@ def fit($limit):
 select(.rule.level >= 7)
 | {
     source: "wazuh",
-    key: ([.rule.id, .agent.name, .data.srcip] | map(. // "-" | tostring) | join("/") | .[0:256]),
+    # The daemon counts a key in UTF-16 units, two for a character past U+FFFF, such as an emoji,
+    # and drops an event whose key passes 256 of them: 128 characters never do.
+    key: ([.rule.id, .agent.name, .data.srcip] | map(. // "-" | tostring) | join("/") | .[0:128]),
     severity: (if .rule.level >= 12 then "high" else "medium" end),
     data: .
   }

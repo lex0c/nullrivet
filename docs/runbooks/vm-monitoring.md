@@ -183,8 +183,10 @@ else
     as $from
   | {
       source: "auth",
+      # The daemon counts a key in UTF-16 units, two for a character past U+FFFF, such as an emoji,
+      # and drops an event whose key passes 256 of them: 128 characters never do.
       key: (if $program == "sudo" then "sudo/" + $message else "login/\($from.user)/\($from.address)" end
-            | .[0:256]),
+            | .[0:128]),
       severity: (if ($message | test("COMMAND=")) then "low" else "medium" end),
       data: {host: ._HOSTNAME, time: .__REALTIME_TIMESTAMP, program: $program, message: $message}
     }
@@ -196,7 +198,8 @@ end
   logins are not: on a VM reachable from the internet they never stop, and say less than one that
   succeeds.
 - `key` holds back a repeat of one user's login from one address, and of one `sudo` command line,
-  for the rule's `dedupSeconds`.
+  for the rule's `dedupSeconds`. It is cut to 128 characters, within the daemon's limit of 256
+  UTF-16 units even when each character takes two.
 - A journal message that is not text, which the journal gives as bytes, is left out. An event that
   would pass 16 KiB with its line break, as a long `sudo` command line makes, is sent with its data
   as text, marked and cut from its end.
@@ -754,11 +757,13 @@ else
   {
     source: "falco",
     # What repeats: one rule, program and command line, and the file it opened, when the event names
-    # one. A connection's addresses are left out: its local port changes with each connection.
+    # one. A connection's addresses are left out: its local port changes with each connection. The
+    # daemon counts a key in UTF-16 units, two for a character past U+FFFF, such as an emoji, and
+    # drops an event whose key passes 256 of them: 128 characters never do.
     key: ([.rule, field("proc.exepath"),
            ((field("fd.name") | select(type == "string" and startswith("/"))) // null),
            field("proc.cmdline")]
-          | map(. // "-" | tostring) | join(" ") | .[0:256]),
+          | map(. // "-" | tostring) | join(" ") | .[0:128]),
     severity: severity,
     data: {host: .hostname, time, rule, priority, tags, fields: .output_fields}
   }
@@ -772,7 +777,8 @@ end
   `critical`, `Error` as `high`, `Warning` as `medium`, `Notice` as `low`, and below as `info`.
 - `key` holds back a repeat of one command, by its rule, program, command line and the file it
   opened, for the rule's `dedupSeconds`; another command of the same program is sent. The key is
-  cut to 256 characters: two command lines that differ only past it are held back as one.
+  cut to 128 characters, within the daemon's limit of 256 UTF-16 units even when each character
+  takes two, as an emoji does: two command lines that differ only past it are held back as one.
 - An event that would pass 16 KiB with its line break, as a long command line makes, is sent with
   its data as text, marked and cut from its end.
 - An alert of `Canary of falco-shim` is sent as the [canary](#canaries) `canary.falco`, with the

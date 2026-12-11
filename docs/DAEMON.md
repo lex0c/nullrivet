@@ -306,7 +306,7 @@ end without a line break:
 | Field | Rule | Use |
 |---|---|---|
 | `source` | Lower-case letters, digits, dots, underscores and hyphens, 1 to 64; required | Which rules take it, or, beginning with `canary.`, that it is a [canary](#canaries) |
-| `key` | 1 to 256 characters | Deduplication |
+| `key` | 1 to 256 characters, counted as UTF-16 units: a character past U+FFFF, such as an emoji, counts as two | Deduplication |
 | `severity` | `info`, `low`, `medium`, `high` or `critical` | The floor of the findings' severity |
 | `data` | Any JSON value; required | The material, given to the task as data |
 

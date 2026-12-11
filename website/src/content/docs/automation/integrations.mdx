@@ -61,3 +61,8 @@ when the tool gives one, are optional:
 the shim sets them from fields the tool controls, never from text an attacker could have written;
 `data` is given to the task as data. See [Events](/automation/daemon/#events) for the
 limits and [Canaries](/automation/daemon/#canaries) to check that the shim's path still delivers.
+
+A `key` holds at most 256 UTF-16 units, and a character past U+FFFF, such as an emoji, takes two.
+The daemon drops an event whose key is longer, whole: a shim that puts text an attacker writes,
+such as a file name or a command line, into a key cuts it to 128 characters, or an attacker can
+make the event disappear.

@@ -984,6 +984,8 @@ def target:
 # What repeats: the same rule and host with the same program, signature, audit log entry, or path
 # and change. A cloud alert without the entry's identifier has no key, and the daemon deduplicates
 # no event without one: two operations cannot be told apart by their principal and method alone.
+# The daemon counts a key in UTF-16 units, two for a character past U+FFFF, such as an emoji, and
+# drops an event whose key passes 256 of them: 128 characters never do.
 def key($sensor):
   tetragon as $t
   | if $sensor == "cloud" and entry == null then null
@@ -994,7 +996,7 @@ def key($sensor):
         elif $sensor == "suricata" then [.data.alert.signature_id, .data.src_ip, .data.dest_ip]
         elif $sensor == "cloud" then [entry, principal, method]
         else [.syscheck.path // .data.srcip, .syscheck.event] end
-      | map(. // "-" | tostring) | join("/") | .[0:256]
+      | map(. // "-" | tostring) | join("/") | .[0:128]
     end;
 
 # One line of the history: when and where, and the identifiers the tasks join alerts by. A field
