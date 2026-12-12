@@ -308,6 +308,7 @@ describe.if(process.platform === 'linux')('keptBudget', () => {
   test('starts no other write while one past its time runs, then writes the budget as it is', async () => {
     const path = fileIn();
     const written: number[] = [];
+    const ended: number[] = [];
     let release: () => void = () => {};
     let held = true;
     const kept = await keep(path, clocks(START).reading, {
@@ -321,6 +322,7 @@ describe.if(process.platform === 'linux')('keptBudget', () => {
           });
         }
         await writeBudgetFile(at, entries);
+        ended.push(entries.length);
       },
     });
     kept.budget.reserve(100);
@@ -332,8 +334,15 @@ describe.if(process.platform === 'linux')('keptBudget', () => {
     expect(await kept.persist()).not.toBeNull();
     expect(written).toEqual([1]);
     release();
+    // The late write clears the problem when it ends, before the next one, of what changed
+    // meanwhile, ends: the file is read once both have, since a read during the second may open
+    // the file its rename then replaces.
     const deadline = Date.now() + 5_000;
-    while (kept.unsaved() !== null && Date.now() < deadline) await Bun.sleep(10);
+    while ((ended.length < 2 || kept.unsaved() !== null) && Date.now() < deadline) {
+      await Bun.sleep(10);
+    }
+    expect(ended).toEqual([1, 2]);
+    expect(kept.unsaved()).toBeNull();
     expect(written).toEqual([1, 2]);
     expect(await readBudgetFile(path)).toMatchObject({
       entries: [{ tokens: 100 }, { tokens: 200 }],
