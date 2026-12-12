@@ -10,7 +10,7 @@
 # that git tracks, or a new one it does not ignore, is copied. The machine, which reaches the
 # network, installs the dependencies the lockfile pins itself.
 #
-#   scripts/distro-vm.sh [--kvm] fedora-45|debian-13|debian-12 <directory> <command>
+#   scripts/distro-vm.sh [--kvm] fedora-45|debian-13|debian-12|arch <directory> <command>
 #
 # The directory keeps the downloaded image between runs. The images are pinned by their address
 # and their checksum, as each distribution publishes them, and every boot starts from the image as
@@ -19,7 +19,7 @@
 # skipped.
 set -euo pipefail
 
-usage='usage: scripts/distro-vm.sh [--kvm] fedora-45|debian-13|debian-12 <directory> <command>'
+usage='usage: scripts/distro-vm.sh [--kvm] fedora-45|debian-13|debian-12|arch <directory> <command>'
 kvm=false
 if [[ "${1:-}" == --kvm ]]; then
   kvm=true
@@ -31,6 +31,7 @@ command="${3:?$usage}"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 bun="$(command -v bun)"
 
+upgrade=''
 case "$distro" in
   fedora-45)
     url='https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2'
@@ -49,6 +50,21 @@ case "$distro" in
     sum='sha512 2fc43c1c977c4e1d81aef0789b410e3d2b663aec32bc6b9340e102669b822311608aa93aa5fb9d98b585902134fb850a09e5aeaadfaf43be271d462b938c9397'
     packages='bubblewrap nftables passt openssl python3 git procps libarchive-tools dbus-user-session'
     vm_packages='qemu-system-x86 binutils linux-image-amd64'
+    ;;
+  # Arch's mirror keeps the images of about three months: the pin is moved to a newer one before
+  # then.
+  arch)
+    url='https://geo.mirror.pkgbuild.com/images/v20261201.633489/Arch-Linux-x86_64-cloudimg-20261201.633489.qcow2'
+    sum='sha256 5f4797b16fa8a3eb8a0fcb1bb14ba779e5f229122a23c605715ad43a4d57f361'
+    packages='bubblewrap nftables passt openssl python git procps-ng libarchive'
+    vm_packages='qemu-system-x86 binutils'
+    # Arch supports installing a package only on a system upgraded to its repositories' state, and
+    # an upgrade of the kernel removes the modules of the running one, which the machine then
+    # cannot load until it restarts: everything but the kernel is upgraded before the packages are
+    # installed, and the kernel stays the image's.
+    upgrade='bootcmd:
+  - sed -i "s/^#IgnorePkg *=.*/IgnorePkg = linux/" /etc/pacman.conf
+package_upgrade: true'
     ;;
   *)
     echo "unknown distribution: $distro" >&2
@@ -108,6 +124,7 @@ users:
     ssh_authorized_keys:
       - $(cat "$run/key.pub")
 package_update: true
+$upgrade
 packages: [$(echo "$packages" | sed 's/ /, /g')]
 write_files:
   # pasta relays ICMP echo with echo sockets of the host, which this range allows.
@@ -153,7 +170,7 @@ done
 guest 'cloud-init status --wait > /dev/null || true'
 # Debian leaves the system directories out of a user's PATH.
 guest 'PATH=$PATH:/usr/sbin:/sbin; for program in bwrap nft pasta openssl python3 git pgrep; do command -v "$program" > /dev/null || { echo "missing: $program" >&2; exit 1; }; done'
-guest 'PATH=$PATH:/usr/sbin:/sbin; echo "$(. /etc/os-release && echo "$PRETTY_NAME"), Linux $(uname -r), $(bwrap --version), $(rpm -q passt 2> /dev/null || dpkg-query -W -f="passt \${Version}" passt), $(systemctl --version | head -n 1), SELinux $(getenforce 2>/dev/null || echo absent)"'
+guest 'PATH=$PATH:/usr/sbin:/sbin; echo "$(. /etc/os-release && echo "$PRETTY_NAME"), Linux $(uname -r), $(bwrap --version), $(rpm -q passt 2> /dev/null || dpkg-query -W -f="passt \${Version}" passt 2> /dev/null || pacman -Q passt), $(systemctl --version | head -n 1), SELinux $(getenforce 2>/dev/null || echo absent)"'
 
 guest 'mkdir -p .bun/bin nullrivet && cat > .bun/bin/bun && chmod 0755 .bun/bin/bun' < "$bun"
 # The virtual machine tests boot a kernel of the machine's with 9p over virtio, which Debian's cloud
