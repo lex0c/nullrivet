@@ -19,7 +19,8 @@ Nullrivet investigates systems, analyzes code, executes commands, and automates 
 
 ## Requirements
 
-- Linux or macOS
+- Linux with glibc, or macOS: the Linux executables do not run on a distribution built on musl,
+  such as Alpine
 - `bash` and `git` on `PATH`
 - An API key for a [supported provider](#models), or a local [Ollama](https://ollama.com) server
 - [Bun](https://bun.sh) 1.4.4 or newer, to run from source
