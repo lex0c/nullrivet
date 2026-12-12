@@ -103,8 +103,11 @@ Falco's default ones:
 1. Falco writes each alert as a JSON line to a file in a directory only root writes. A group that
    only the shim's unit gives the daemon's user reads it.
 2. `falco-shim` follows the file, through its rotations, and sends each alert as an event: the
-   rule, its priority as the severity, and the fields: the program and its parent with their
-   command lines, the user, and the file or the connection.
+   rule, its priority as the severity, and the fields: the program with its command line, working
+   directory and standard input and output, which show a shell whose input is a network
+   connection; its parent and up to three programs above it, with their command lines; the user;
+   and the file or the connection. Falco takes them as the event happens, so they hold even when
+   the program has ended by the time the task reads the alert.
 3. The daemon gathers the alerts of two minutes into one batch, and holds back a repeat of the same
    command for ten minutes.
 4. The task reads them with `notes.txt`, which says what the services start and which programs read
@@ -125,8 +128,9 @@ User names, source addresses, key fingerprints and `sudo` command lines, which c
 typed as an argument; account names, listening addresses with process names, `sudoers` rules, file
 paths and hashes, module names and the package manager's latest log lines; the journals of failed
 units and the kernel's messages; with Falco, the rule of each alert, the paths and command lines of
-the program and of its parent, which can hold a token or a password given as an argument, the user,
-and the file or the connection; and the operator's files. Use a provider whose data handling
+the program, of its parent and of up to three programs above it, which can hold a token or a
+password given as an argument, the program's working directory and standard input and output, the
+user, and the file or the connection; and the operator's files. Use a provider whose data handling
 the organization accepts for this material.
 
 The provider's key is on the server, in the daemon's environment file. A key made for this use, with
@@ -201,7 +205,8 @@ Outside this use case:
 - **What Falco sees.** The system calls its rules describe, on the server's own kernel: a VPS that
   is a container cannot load its probe. Under load the probe can drop events. Root can stop Falco
   or change its rules; the canary's check notices a Falco that stopped, not one whose rules
-  changed.
+  changed. A program whose parent ended before it is given to systemd, and its alert shows none of
+  the programs that started it.
 - **One batch per session.** A login, the program it ran and the change it made reach three rules
   and three sessions; the times in the findings let the operator put them together.
 - **The baseline's quality.** Monitoring reports changes to the approved state, not whether that

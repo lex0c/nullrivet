@@ -53,8 +53,9 @@ Prometheus or Zabbix; this runbook covers the events that need to be read.
   program look expected: they are the daemon's user's, mode 0600.
 - **Untrusted:** what the events carry. A `sudo` command line is written by its user, an SSH key's
   comment by whoever made the key, a file name in a cron directory by whoever created it, a unit's
-  journal by anyone who sends it input, and a program's command line and the names of the files it
-  writes, in Falco's alerts, by whoever ran it. The daemon gives them to the tasks as data.
+  journal by anyone who sends it input, and a program's command line, those of the programs above
+  it, its working directory and the names of the files it writes, in Falco's alerts, by whoever ran
+  them. The daemon gives them to the tasks as data.
 - **The severity floor.** `vm-drift` sends a change to accounts, privileged groups, `sudoers`, SSH
   keys, set-user-ID files or `/etc/ld.so.preload` as `high`; `falco-shim` sends a program an
   exposed service started, and a write to a file that controls access or startup, as `high`. Their
@@ -73,9 +74,11 @@ Prometheus or Zabbix; this runbook covers the events that need to be read.
 - **Health and failures:** mount points and usage, failed unit names, kernel out-of-memory messages,
   certificate paths and expiry dates, and the journal of a failed unit, as
   [Failed systemd unit](unit-failure-triage.md) describes.
-- **Programs, with Falco:** each alert's rule, priority and tags; the paths and command lines of the
-  program and of its parent, which can hold a token or a password given as an argument; the user's
-  name and id; the file opened or the connection made; and the host's name.
+- **Programs, with Falco:** each alert's rule, priority and tags; the pids, paths and command lines
+  of the program, of its parent and of up to three programs above it, which can hold a token or a
+  password given as an argument; the program's working directory, and its standard input and
+  output, with the addresses of a connection; the user's name and id; the file opened or the
+  connection made; and the host's name.
 - **The operator's files:** `expected-access.txt` and the `notes.txt` of each rule.
 
 Use a provider whose data handling the organization accepts for this material.
@@ -587,8 +590,23 @@ append_output:
       - proc.pid
       - proc.exepath
       - proc.cmdline
+      - proc.cwd
+      - proc.stdin.type
+      - proc.stdin.name
+      - proc.stdout.type
+      - proc.stdout.name
+      - proc.ppid
       - proc.pexepath
       - proc.pcmdline
+      - proc.apid[2]
+      - proc.aexepath[2]
+      - proc.acmdline[2]
+      - proc.apid[3]
+      - proc.aexepath[3]
+      - proc.acmdline[3]
+      - proc.apid[4]
+      - proc.aexepath[4]
+      - proc.acmdline[4]
       - user.name
       - user.uid
       - fd.name
@@ -601,8 +619,14 @@ append_output:
   keeps what it writes in a buffer that it empties only when it closes the file, and the shim would
   read the alerts late. Opened for each alert, the file a rotation renamed is let go at once.
 - **`append_output`** adds to every alert the fields the filter and the task read, whichever rule
-  raised it: the program's pid, path and command line, its parent's path and command line, the
-  user, and the file or the connection the event acted on.
+  raised it: the program's pid, path, command line and working directory; what its standard input
+  and output are, a file, a pipe, a terminal or a connection with its addresses; its parent's pid,
+  path and command line, and those of the three programs above the parent; the user; and the file
+  or the connection the event acted on. Falco takes them as the event happens, from the state it
+  keeps of each process: the program may have ended by the time the task reads the alert.
+- **The user who logged in**, which Falco gives as `user.loginname`, is left out: a process outside
+  a login session, as a service's is, can set it once, without privileges, to the id of any user,
+  and its alerts would then name that user, one `notes.txt` may list as expected.
 
 Falco's unit creates its files with mode 0600, by `UMask=0077`.
 `/etc/systemd/system/falco-modern-bpf.service.d/vm-monitor.conf` lets the directory's group read
@@ -771,6 +795,15 @@ def severity:
    "warning": "medium", "notice": "low", "informational": "info", "info": "info", "debug": "info"}
   [.priority | if type == "string" then ascii_downcase else "" end];
 
+# The programs above the parent, nearest first, from the fields append_output adds for each level. A
+# level past the top of the chain has no pid and is left out. Falco gives a command line of up to
+# 4 KiB: five of them would pass the event's limit, and each ancestor's is cut to 1,024 characters.
+def ancestors:
+  [range(2; 5) as $level
+   | {pid: field("proc.apid[\($level)]"), exepath: field("proc.aexepath[\($level)]"),
+      cmdline: (field("proc.acmdline[\($level)]") | if type == "string" then .[0:1024] else . end)}
+   | select(.pid != null)];
+
 # The canary: the rule that matched makes an alert a canary, and Falco's time of the event is the
 # canary's time.
 if .rule == "Canary of falco-shim" then
@@ -787,7 +820,12 @@ else
            field("proc.cmdline")]
           | map(. // "-" | tostring) | join(" ") | .[0:128]),
     severity: severity,
-    data: {host: .hostname, time, rule, priority, tags, fields: .output_fields}
+    # The ancestors come last: an event cut to fit its limit loses them before the alert's own
+    # fields.
+    data: {host: .hostname, time, rule, priority, tags,
+           fields: (.output_fields
+                    | with_entries(select(.key | test("^proc\\.a(pid|exepath|cmdline)\\[") | not))),
+           ancestors: ancestors}
   }
   | if .severity == null then del(.severity) else . end
   | fit(16383)
@@ -797,6 +835,9 @@ end
 - Every alert of Falco is sent, of its default rules and of `vm-monitor.yaml` alike, as an event of
   the source `falco`, with the severity of its priority: `Emergency`, `Alert` and `Critical` as
   `critical`, `Error` as `high`, `Warning` as `medium`, `Notice` as `low`, and below as `info`.
+- `data.fields` holds the alert's fields, and `data.ancestors` the programs above the parent,
+  nearest first, up to three, each with its pid, path and command line, cut to 1,024 characters.
+  The ancestors come last, so that an event cut to its limit loses them before the alert's fields.
 - `key` holds back a repeat of one command, by its rule, program, command line and the file it
   opened, for the rule's `dedupSeconds`; another command of the same program is sent. The key is
   cut to 128 characters, within the daemon's limit of 256 UTF-16 units even when each character
@@ -985,7 +1026,7 @@ reported by `vm-drift`'s health. The unit that fails on purpose in
       "preset": "monitor",
       "cwd": "/home/secops/monitor/processes",
       "model": "anthropic/claude-sonnet-5-5",
-      "objective": "Each line of the input is an alert of Falco on this host: its rule, priority and tags, and its fields: the program's path and command line, its parent's, the user, and the file it opened or the connection it made. notes.txt in the working directory says what the host runs, which programs its services start, and which programs read the metadata service. Record a finding for each alert, or each group of alerts of one activity, that notes.txt does not account for, naming the program, its parent, its user and the rule in its evidence, and saying what the activity could be. Report a program started by an exposed service, a connection to the metadata service or a write to a file that controls access or startup that nothing explains as unexplained, not as routine. Record nothing for what notes.txt accounts for.",
+      "objective": "Each line of the input is an alert of Falco on this host: its rule, priority and tags; its fields: the program's pid, path, command line and working directory, what its standard input and output are, its parent's pid, path and command line, the user, and the file it opened or the connection it made; and its ancestors, the programs above the parent, nearest first. notes.txt in the working directory says what the host runs, which programs its services start, and which programs read the metadata service. Record a finding for each alert, or each group of alerts of one activity, that notes.txt does not account for, naming the program, its parent, its ancestors, its user and the rule in its evidence, and saying how the program was started and what the activity could be. Report a program started by an exposed service, a program whose standard input or output is a network connection, a connection to the metadata service or a write to a file that controls access or startup that nothing explains as unexplained, not as routine. Record nothing for what notes.txt accounts for.",
       "batch": { "events": 50, "seconds": 120, "bytes": 65536 },
       "dedupSeconds": 600,
       "timeout": "5m",
@@ -1219,6 +1260,13 @@ The monitoring runs continuously. It is in place when:
   events, and an activity among them is not reported. Root on the VM can stop Falco, change its
   rules or act through what they do not name; the canary's check notices a Falco that stopped, not
   one whose rules changed.
+- **The chain of a program.** A program whose parent ended before it, as one a shell starts in the
+  background before it exits, is given to systemd: its alert names systemd as its parent, and none
+  of the programs that started it.
+- **Standard input and output** are those Falco followed. A terminal that `sudo` or Python's `pty`
+  module opens for a program is not among them: the alert gives the streams from before that
+  terminal was opened, the SSH session's terminal for a command run with `sudo`, and for a shell
+  the `pty` module starts, the connection its parent had placed on them.
 - **Canaries** tell that a collector's path works, not that every event takes it: a filter changed
   to leave out logins, a rule of Falco removed, or a section dropped from `vm-drift`'s state, lets
   the canaries through.
