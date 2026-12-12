@@ -26,7 +26,9 @@ nullrivet --sandbox security --engagement engagement.json --vm
 - **KVM remains a surface of the host's kernel.** A flaw in it need not pass through the other
   layers. The guest has no virtualization extensions of its own.
 - **File sharing works with QEMU's rights.** A compromised guest kernel can send any request to
-  QEMU's file server, which reaches what the sandbox shows QEMU, no more.
+  QEMU's file server, which reaches what the sandbox shows QEMU, no more. A flaw of QEMU, from 10.2
+  to 11.1 at least, also lets it stop that server: the guest's files then stop answering, and a
+  command that uses them ends at its time limit.
 - **The guest reports on itself.** A compromised guest controls what its worker reports: results,
   the hashes of outputs, the events of jobs. The host treats them as untrusted, and the evidence log
   keeps the host's own records intact; it does not attest that the guest told the truth.

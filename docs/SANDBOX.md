@@ -1025,7 +1025,11 @@ as they are, and the guest's kernel stands between the commands and the host's.
   layers. The guest has no VMX or SVM, so it runs no machine of its own and does not reach KVM's
   nested interface.
 - QEMU's 9p server works with QEMU's rights: a compromised guest kernel can send it any request, and
-  it reaches what the sandbox shows QEMU, no more.
+  it reaches what the sandbox shows QEMU, no more. Such a kernel can also stop the server: from QEMU
+  10.2 to 11.1 at least, a rename whose directory is the fid of an extended attribute being created,
+  ended while the rename runs, deadlocks it, and no later request on the exports is answered. The
+  call then ends at its time limit, by the worker or by the host, which then loses the sandbox, as
+  with an export that blocks once full.
 - A compromised guest kernel controls what the worker reports: results, the hashes of outputs, the
   events of jobs, the paths of parts. The host treats them as untrusted, as it does the worker's.
   The evidence log keeps the host's records and copies intact; it does not attest that the guest
