@@ -266,9 +266,9 @@ const withScripts = async <T>(
 };
 
 // What `nft -j list ruleset` lists, without what differs between two namespaces holding the same
-// ruleset: the version information, the handles, and the elements the rate limit's sets gained
-// from the traffic, which the namespace in use has and a new one does not. The sets' types, flags,
-// sizes and timeouts stay.
+// ruleset: the version information, the handles, and what the traffic put in the rate limit's
+// sets, which the namespace in use has and a new one does not: their elements, and the count of
+// them that nft lists where the kernel reports it. The sets' types, flags, sizes and timeouts stay.
 export const normalizedListing = (listed: string): string => {
   const parsed = JSON.parse(listed) as { nftables?: unknown[] };
   if (!Array.isArray(parsed.nftables)) throw new Error('nft listed no ruleset');
@@ -283,7 +283,7 @@ export const normalizedListing = (listed: string): string => {
   };
   const withoutElements = (item: unknown): unknown => {
     if (typeof item !== 'object' || item === null || !('set' in item)) return item;
-    const { elem: _, ...set } = (item as { set: Record<string, unknown> }).set;
+    const { elem: _, count: __, ...set } = (item as { set: Record<string, unknown> }).set;
     return DYNAMIC_SETS.includes(String(set.name)) ? { set } : item;
   };
   return JSON.stringify(
