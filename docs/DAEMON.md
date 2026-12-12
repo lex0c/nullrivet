@@ -201,7 +201,7 @@ the file's directory.
 | `queue` | Batches waiting to start, 1 to 10,000; default 256. Each rule holds at most its share, `queue` divided by the number of rules, at least 1. |
 | `budget.sessionsPerHour`, `budget.tokensPerHour` | Required. |
 | `budget.mcpCallsPerHour` | Optional, 1 to 1,000,000: the MCP calls the sessions of the last hour may make, all rules together. At least each rule's `mcp.maxCalls`, or its sessions could never start. |
-| `budget.file` | The file the hourly budget is kept in across restarts. Required when systemd runs the daemon, which systemd's `INVOCATION_ID` variable tells: the daemon and `--check` refuse a configuration without it there, since each restart would begin the budget again; optional otherwise. Created with mode 0600, created with mode 0600, beside its lock `<file>.lock`; see [the hourly budget](#from-events-to-sessions). Its directory must exist and be the user's, writable by no one else. No rule's sandbox may show it, and neither it nor its lock may be the configuration, the records file, the socket or its lock, or a rule's engagement or MCP file. A file already there that the daemon could not have written is kept aside and replaced when it starts. |
+| `budget.file` | The file the hourly budget is kept in across restarts. Required when systemd runs the daemon, which systemd's `INVOCATION_ID` variable tells: the daemon and `--check` refuse a configuration without it there, since each restart would begin the budget again; optional otherwise. Created with mode 0600, beside its lock `<file>.lock`; see [the hourly budget](#from-events-to-sessions). Its directory must exist and be the user's, writable by no one else. No rule's sandbox may show it, and neither it nor its lock may be the configuration, the records file, the socket or its lock, or a rule's engagement or MCP file. A file already there that the daemon could not have written is kept aside and replaced when it starts. |
 | `output` | A file the records are appended to, besides stdout. |
 | `socket` | A Unix socket events are read on, besides stdin; see [Input](#input). At most 107 bytes, in a directory of at most 94: the socket is made at a longer name of its directory first. |
 | `rules` | 1 to 100. |
@@ -306,7 +306,7 @@ end without a line break:
 | Field | Rule | Use |
 |---|---|---|
 | `source` | Lower-case letters, digits, dots, underscores and hyphens, 1 to 64; required | Which rules take it, or, beginning with `canary.`, that it is a [canary](#canaries) |
-| `key` | 1 to 256 characters | Deduplication |
+| `key` | 1 to 256 characters, counted as UTF-16 units: a character past U+FFFF, such as an emoji, counts as two | Deduplication |
 | `severity` | `info`, `low`, `medium`, `high` or `critical` | The floor of the findings' severity |
 | `data` | Any JSON value; required | The material, given to the task as data |
 

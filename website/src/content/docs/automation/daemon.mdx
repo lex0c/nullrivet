@@ -71,7 +71,7 @@ would wait in its buffer.
 | Field | Use |
 |---|---|
 | `source` | Required. Which rules take the event. |
-| `key` | Deduplication: repeats of a source and key within `dedupSeconds` are dropped, unless graver. |
+| `key` | Deduplication: repeats of a source and key within `dedupSeconds` are dropped, unless graver. 1 to 256 UTF-16 units, where an emoji takes two; an event with a longer key is dropped. |
 | `severity` | `info` to `critical`: the floor of the findings' severity. |
 | `data` | Required. Any JSON value: the material, given to the task as data. |
 

@@ -7,7 +7,8 @@ import { Aside, TabItem, Tabs } from '@astrojs/starlight/components';
 
 ## Requirements
 
-- Linux or macOS.
+- Linux with glibc, or macOS. The Linux executables do not run on a distribution built on musl,
+  such as Alpine.
 - `bash` and `git` on `PATH`.
 - An API key for a [supported provider](/using/models-and-providers/), or a local
   [Ollama](https://ollama.com) server.
