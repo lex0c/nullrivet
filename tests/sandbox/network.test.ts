@@ -15,7 +15,11 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sandboxHost } from '../../src/sandbox/bwrap.ts';
 import { prepareLimits } from '../../src/sandbox/limits.ts';
-import { NetworkControl, type NetworkOptions } from '../../src/sandbox/network/control.ts';
+import {
+  NetworkControl,
+  type NetworkOptions,
+  normalizedListing,
+} from '../../src/sandbox/network/control.ts';
 import { namespaceEndpoint } from '../../src/sandbox/network/endpoint.ts';
 import {
   GIVEN_UP,
@@ -258,6 +262,40 @@ describe('the ruleset of a scope', () => {
           .every((line) => line.startsWith('add element inet nullrivet_b ')),
       ).toBe(true);
     }
+  });
+});
+
+describe('the listing an installed ruleset is checked by', () => {
+  const listing = (sets: Record<string, unknown>[]): string =>
+    JSON.stringify({
+      nftables: [
+        { metainfo: { version: '1.1.7', json_schema_version: 1 } },
+        { table: { family: 'inet', name: 'nullrivet_a', handle: 1 } },
+        ...sets.map((set, index) => ({
+          set: { family: 'inet', table: 'nullrivet_a', handle: index + 2, ...set },
+        })),
+      ],
+    });
+  const rate = {
+    name: 'new4',
+    type: 'ipv4_addr',
+    flags: ['dynamic', 'timeout'],
+    size: 65536,
+    timeout: 10,
+  };
+  const deny = { name: 'deny4', type: 'ipv4_addr', flags: ['interval'], elem: ['192.0.2.1'] };
+
+  // A kernel that reports the number of a set's elements has nft list it as the set's count.
+  test("leaves out the elements of the rate limit's sets and their count, which the traffic sets", () => {
+    expect(normalizedListing(listing([{ ...rate, elem: ['192.0.2.1'], count: 1 }, deny]))).toBe(
+      normalizedListing(listing([rate, deny])),
+    );
+  });
+
+  test('keeps the elements and the count of the other sets', () => {
+    const plain = normalizedListing(listing([rate, deny]));
+    expect(normalizedListing(listing([rate, { ...deny, count: 1 }]))).not.toBe(plain);
+    expect(normalizedListing(listing([rate, { ...deny, elem: ['192.0.2.2'] }]))).not.toBe(plain);
   });
 });
 

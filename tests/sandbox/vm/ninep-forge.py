@@ -387,20 +387,28 @@ def fuzz(trap, root, seed, operations):
     # What each fid is, as the answers so far tell: 'dir', 'file', 'link' or 'xattr'; and which are open.
     fids, opened = {root: 'dir'}, set()
     stats, refusals, escapes, unanswered, sent = Counter(), Counter(), [], 0, 0
+    # QEMU's 9p server, from 10.2 to 11.1 at least, deadlocks when the directory fid of a rename or
+    # renameat is an xattrcreate's fid that a clunk ends while the rename runs: the rename drops the
+    # fid's last reference while it holds the lock of paths for writing, and releasing the fid sets
+    # the attribute under the same lock, for reading. No later request on a path is answered. The
+    # requests of a batch run at once, so within one no fid is both an xattrcreate's and a rename's
+    # directory: batch_xattr and batch_dirs hold the batch's fids of each.
+    batch_xattr, batch_dirs = set(), set()
 
     # The root stays the export's root for the whole run, every fid coming from it: a request that
     # would turn its fid into another, open it, make it an attribute's, change its mode or end it
     # is given another fid, `changes` says so. Without one, a fid the server never gave.
-    def of(*kinds, closed=False, changes=False):
+    def of(*kinds, closed=False, changes=False, avoid=()):
         found = [fid for fid, kind in fids.items() if kind in kinds and not (closed and fid in opened)
-                 and not (changes and fid == root)]
+                 and not (changes and fid == root) and fid not in avoid]
         return rng.choice(found) if found else trap.fid()
 
-    def any_fid(changes=False):
+    def any_fid(changes=False, avoid=()):
         # Now and then a fid the server never gave, or one already ended.
         if rng.random() < 0.05:
-            return rng.choice([trap.fid(), rng.randrange(1, 200)])
-        found = [fid for fid in fids if not (changes and fid == root)]
+            fid = rng.choice([trap.fid(), rng.randrange(1, 200)])
+            return trap.fid() if fid in avoid else fid
+        found = [fid for fid in fids if not (changes and fid == root) and fid not in avoid]
         return rng.choice(found) if found else trap.fid()
 
     # A name to make: one of a few, which collide, or one not made before.
@@ -476,11 +484,15 @@ def fuzz(trap, root, seed, operations):
 
     def renameat():
         old = rng.choice(['n0', 'n1', 'n2', 'n3', '../secret', 'link-out'])
-        return ('renameat', struct.pack('<I', of('dir')) + s(old) + struct.pack('<I', of('dir')) + s(name())), None
+        old_dir, new_dir = of('dir', avoid=batch_xattr), of('dir', avoid=batch_xattr)
+        batch_dirs.update((old_dir, new_dir))
+        return ('renameat', struct.pack('<I', old_dir) + s(old) + struct.pack('<I', new_dir) + s(name())), None
 
     def rename():
         fid = of('file', 'link', 'dir', changes=True) if rng.random() < 0.8 else any_fid(changes=True)
-        return ('rename', struct.pack('<II', fid, of('dir')) + s(name())), None
+        directory = of('dir', avoid=batch_xattr)
+        batch_dirs.add(directory)
+        return ('rename', struct.pack('<II', fid, directory) + s(name())), None
 
     def unlinkat():
         name = rng.choice(['n0', 'n1', 'n2', 'n3', '../secret', '..', ''])
@@ -496,7 +508,8 @@ def fuzz(trap, root, seed, operations):
         return ('xattrwalk', struct.pack('<II', fid, newfid) + s(rng.choice(['', 'user.n', 'security.capability', 'trusted.x']))), then
 
     def xattrcreate():
-        fid = any_fid(changes=True)
+        fid = any_fid(changes=True, avoid=batch_dirs)
+        batch_xattr.add(fid)
 
         def then(kind, _):
             if kind != 'error':
@@ -562,6 +575,8 @@ def fuzz(trap, root, seed, operations):
             escapes.append({'operation': sent, 'fid': fid, 'listed': sorted(names)[:16]})
 
     while sent < operations:
+        batch_xattr.clear()
+        batch_dirs.clear()
         batch = [rng.choice(operations_of)() for _ in range(rng.randrange(2, 9) if rng.random() < 0.3 else 1)]
         sent += len(batch)
         try:

@@ -9,7 +9,7 @@ its own.
 | Preset | `monitor`: `readonly` mode, `inspect` sandbox |
 | Runs as | The daemon, `nullrivet --daemon`, as a unit of the user's service manager |
 | Network | None for the tasks; the daemon reaches the model's provider and the notification channels |
-| Requires | Linux, Bubblewrap 0.8 or later, `jq` 1.6 or later, `socat`, read access to the SIEM's alerts |
+| Requires | Linux, Bubblewrap 0.8 or later, `jq` 1.6 or later, `socat`, `setfacl`, read access to the SIEM's alerts |
 
 ## Objective
 
@@ -44,11 +44,23 @@ the organization accepts for this material, or leave fields out in the shim.
 
 - A Linux user without privileges that runs the daemon, `secops` with uid 1001 in the examples,
   with the user's service manager running (`loginctl enable-linger secops`).
-- Read access to the alerts file, `/var/ossec/logs/alerts/alerts.json` on a Wazuh manager, through
-  the `wazuh` group: `sudo usermod -aG wazuh secops`. The group applies to the processes the
-  user's service manager starts after it restarts (`sudo systemctl restart user@1001`). The tasks
-  never see the file: the `inspect` sandbox shows `/usr`, a few files of `/etc` and the rule's
-  working directory only.
+- Read access to the alerts file, `/var/ossec/logs/alerts/alerts.json` on a Wazuh manager, for
+  `secops` alone, through ACLs. The `wazuh` group would give more: its members can write the
+  manager's `ossec.conf` and rules, and read the agents' keys. `alerts.json` is a hard link to the
+  day's file, which Wazuh creates under `logs/alerts/<year>/<month>/`, creating those directories as
+  needed: an ACL on `alerts.json` alone is lost the next day, and the default ACLs pass the read
+  access on to each new file:
+
+  ```sh
+  sudo setfacl -m u:secops:x /var/ossec /var/ossec/logs
+  sudo setfacl -m u:secops:rx /var/ossec/logs/alerts
+  sudo find /var/ossec/logs/alerts -type d -exec setfacl -m d:u:secops:r {} +
+  sudo setfacl -m u:secops:r /var/ossec/logs/alerts/alerts.json
+  ```
+
+  A `secops` the group was given before leaves it with `sudo gpasswd -d secops wazuh`, then
+  `sudo systemctl restart user@1001`. The tasks never see the file: the `inspect` sandbox shows
+  `/usr`, a few files of `/etc` and the rule's working directory only.
 - The key of the model's provider, and the credential of each notification channel.
 
 ## Setup
@@ -81,7 +93,9 @@ def fit($limit):
 select(.rule.level >= 7)
 | {
     source: "wazuh",
-    key: ([.rule.id, .agent.name, .data.srcip] | map(. // "-" | tostring) | join("/") | .[0:256]),
+    # The daemon counts a key in UTF-16 units, two for a character past U+FFFF, such as an emoji,
+    # and drops an event whose key passes 256 of them: 128 characters never do.
+    key: ([.rule.id, .agent.name, .data.srcip] | map(. // "-" | tostring) | join("/") | .[0:128]),
     severity: (if .rule.level >= 12 then "high" else "medium" end),
     data: .
   }
@@ -132,7 +146,11 @@ remain in the SIEM.
 {
   "concurrency": 2,
   "queue": 256,
-  "budget": { "sessionsPerHour": 20, "tokensPerHour": 3000000 },
+  "budget": {
+    "sessionsPerHour": 20,
+    "tokensPerHour": 3000000,
+    "file": "/home/secops/.local/state/nullrivet/budget.json"
+  },
   "output": "/home/secops/.local/state/nullrivet/records.jsonl",
   "socket": "/run/user/1001/nullrivet/daemon.sock",
   "rules": [
@@ -166,7 +184,8 @@ remain in the SIEM.
 ```
 
 - **Budget.** 20 sessions an hour of at most 150,000 tokens each fit the hourly 3,000,000. When the
-  budget holds sessions back, they wait, and `budget.exceeded` is sent.
+  budget holds sessions back, they wait, and `budget.exceeded` is sent. `budget.file` keeps it
+  across restarts: run by systemd, the daemon refuses a configuration without it, with exit code 2.
 - **Batches.** A batch closes at 50 alerts, 128 KiB of their lines, or 2 minutes after its first
   alert. A batch past 128 KiB is reduced to its first and last lines.
 - **`maxSeverity`.** The alerts can lead the model to call an activity `critical`; the ceiling keeps

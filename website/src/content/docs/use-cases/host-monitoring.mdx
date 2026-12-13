@@ -1,7 +1,7 @@
 ---
 title: Host monitoring
 searchTitle: Linux server monitoring with an AI agent
-description: Explain failed units, logins, sudo use and changes to an approved baseline on a Linux server, with an AI agent's daemon running on it.
+description: Explain failed units, logins, sudo use, baseline changes and Falco's alerts on a Linux server, with an AI agent's daemon running on it.
 ---
 
 import { Steps } from '@astrojs/starlight/components';
@@ -21,7 +21,7 @@ belong to a monitoring system.
 | Execution mode | `readonly`: the read tools and `report_finding`; no commands |
 | Sandbox | `inspect`: the rule's working directory read-only, no network for commands |
 | Started by | The daemon, as a unit of the service manager of a user without privileges, with lingering enabled |
-| Platform | Linux with systemd and Bubblewrap 0.8 or later; root to install the collectors |
+| Platform | Linux with systemd and Bubblewrap 0.8 or later; root to install the collectors; Falco 0.45 or later for the optional alerts of programs |
 
 The collectors are scripts and units the runbooks give, not part of nullrivet:
 
@@ -30,6 +30,7 @@ The collectors are scripts and units the runbooks give, not part of nullrivet:
 | `unit-triage`, started by `OnFailure=` | A watched unit entered the failed state | `medium`; `high` for a unit listed as critical |
 | `auth-shim`, following the journal | An SSH login accepted, a `sudo` command, a failed `sudo` authentication | `low` for a `sudo` line that names a command, its wrong-password line included; `medium` for logins and PAM authentication failures |
 | `vm-drift`, every hour | A change from the approved baseline, or a health problem | `high` when accounts, privileged groups, `sudoers`, SSH keys, set-user-ID files or `/etc/ld.so.preload` changed; `medium` otherwise |
+| `falco-shim`, following Falco's alerts; optional | A rule of Falco matched a program, a connection or a file write | The rule's priority: `high` for `Error`, `medium` for `Warning`, `low` for `Notice`, `critical` above `Error` |
 
 <HostMonitoringDiagram />
 
@@ -61,7 +62,9 @@ OnFailure=unit-triage@%n.service
 
 - **Logins and `sudo`.** The shim follows the system journal and sends accepted SSH logins, `sudo`
   commands and failed `sudo` authentications. Failed SSH logins are not sent: on a machine reachable
-  from the internet they never stop.
+  from the internet they never stop. An entry counts by the program the journal says wrote it, not
+  by the name it carries, which any user can choose: a login written by someone else under the name
+  `sshd` is left out.
 - **The baseline.** Every hour, `vm-drift` records the host's security-relevant state: listening
   sockets, accounts, privileged groups, `sudoers` rules, `authorized_keys` files by hash and key
   fingerprint, unit and cron files by hash, enabled units, set-user-ID and set-group-ID files,
@@ -80,12 +83,54 @@ sudo vm-drift show | less              # the changes, with the state's SHA-256 o
 sudo vm-drift approve <that SHA-256>   # refused if a run replaced the state since the review
 ```
 
+## Programs, with Falco
+
+The collectors above see logins, failures and the state once an hour; none of them sees which
+program ran. [Falco](https://falco.org/), installed from its packages with its modern eBPF probe,
+watches the system calls of the server's processes and raises an alert when one of its rules
+matches. It is optional: the other collectors work without it. The runbook adds four rules to
+Falco's default ones:
+
+| Rule | Reports | Severity |
+|---|---|---|
+| Program started by an exposed service | A program that a listed service, such as nginx or the application behind it, started, other than itself: a shell a request made it run | `high` |
+| Program started from a writable directory | A program run from `/tmp` or `/var/tmp` | `medium` |
+| Connection to the metadata service | A TCP connection to `169.254.169.254`, which gives the instance's data and, in a public cloud, its identity's credentials, by a program other than the host's own agents | `medium` |
+| Write to a file that controls access or startup | Accounts, `sudoers`, PAM, SSH, cron, units under `/etc/systemd/system`, `/etc/ld.so.preload` and `authorized_keys` files opened for writing | `high` |
+
+<Steps>
+
+1. Falco writes each alert as a JSON line to a file in a directory only root writes. A group that
+   only the shim's unit gives the daemon's user reads it.
+2. `falco-shim` follows the file, through its rotations, and sends each alert as an event: the
+   rule, its priority as the severity, and the fields: the program with its command line, working
+   directory and standard input and output, which show a shell whose input is a network
+   connection; its parent and up to three programs above it, with their command lines; the user;
+   and the file or the connection. Falco takes them as the event happens, so they hold even when
+   the program has ended by the time the task reads the alert.
+3. The daemon gathers the alerts of two minutes into one batch, and holds back a repeat of the same
+   command for ten minutes.
+4. The task reads them with `notes.txt`, which says what the services start and which programs read
+   the metadata service, and records a finding for each activity the file does not account for.
+
+</Steps>
+
+`vm-drift` and Falco overlap on purpose: the hourly comparison sees a file moved into place, which
+Falco's rule of writes does not report, and Falco names the program that made a change, as it
+happens, even one undone before the next comparison. The runbook masks Falco's automatic rule
+updates, so that the rules it runs are those root installed and reviewed. A canary, a file root
+writes every five minutes that one of the rules reports, goes through Falco, its file and the shim
+to a check outside the server.
+
 ## What reaches the model provider
 
 User names, source addresses, key fingerprints and `sudo` command lines, which can hold a password
 typed as an argument; account names, listening addresses with process names, `sudoers` rules, file
 paths and hashes, module names and the package manager's latest log lines; the journals of failed
-units and the kernel's messages; and the operator's two files. Use a provider whose data handling
+units and the kernel's messages; with Falco, the rule of each alert, the paths and command lines of
+the program, of its parent and of up to three programs above it, which can hold a token or a
+password given as an argument, the program's working directory and standard input and output, the
+user, and the file or the connection; and the operator's files. Use a provider whose data handling
 the organization accepts for this material.
 
 The provider's key is on the server, in the daemon's environment file. A key made for this use, with
@@ -96,7 +141,8 @@ a spending limit at the provider, bounds what its theft costs.
 The daemon's records hold, by rule, the findings of each session, with the model's severity, the
 collector's and the higher of the two. `systemctl --failed` lists a collector that could not send
 its event, most often because the daemon was not running; its journal says why. The runbooks give a
-test for each path: a unit that fails on purpose, and an account added and removed.
+test for each path: a unit that fails on purpose, an account added and removed, and, with Falco, a
+connection to the metadata service.
 
 Escalate to a person when:
 
@@ -104,6 +150,9 @@ Escalate to a person when:
   that nothing explains.** It goes to the incident process; the operator confirms it on the server
   before containing anything. [Incident response](/use-cases/incident-response/) examines
   the disk from outside the host.
+- **A program an exposed service started, or a connection to the metadata service, that nothing
+  explains.** The connection may have read the credentials of the server's cloud identity: check
+  what that identity did in the provider's audit log.
 - **A finding names a changed binary or configuration,** or activity of an attacker.
 - **`alert.unconfirmed` arrives:** a critical unit failed, or `vm-drift` reported a privileged change,
   and the task recorded no finding.
@@ -153,8 +202,13 @@ Outside this use case:
 - **Coverage.** Keys outside `authorized_keys` files, programs changed without a set-user-ID bit, and
   containers are outside the state. A unit restarted with `RestartMode=direct`, or that ends without
   failing, starts no collector.
-- **One batch per session.** A login and the change it made reach two rules and two sessions; the
-  times in the findings let the operator put them together.
+- **What Falco sees.** The system calls its rules describe, on the server's own kernel: a VPS that
+  is a container cannot load its probe. Under load the probe can drop events. Root can stop Falco
+  or change its rules; the canary's check notices a Falco that stopped, not one whose rules
+  changed. A program whose parent ended before it is given to systemd, and its alert shows none of
+  the programs that started it.
+- **One batch per session.** A login, the program it ran and the change it made reach three rules
+  and three sessions; the times in the findings let the operator put them together.
 - **The baseline's quality.** Monitoring reports changes to the approved state, not whether that
   state is hardened. [Host hardening](/use-cases/host-hardening/) assesses a host against
   the organization's hardening policy.
@@ -163,7 +217,8 @@ Outside this use case:
 
 [Monitoring a virtual machine](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/vm-monitoring.md)
 gives the [collectors of changes and health](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/vm-monitoring.md#changes-and-health),
-the shim of logins and the configuration of the three rules.
+the shim of logins, [Falco's rules and shim](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/vm-monitoring.md#programs-with-falco)
+and the configuration of the four rules.
 [Failed systemd unit](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/unit-failure-triage.md)
 gives the [collector](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/unit-failure-triage.md#collector)
 of failures and a unit that fails on purpose.

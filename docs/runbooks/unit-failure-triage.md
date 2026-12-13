@@ -172,7 +172,11 @@ own.
 {
   "concurrency": 2,
   "queue": 64,
-  "budget": { "sessionsPerHour": 30, "tokensPerHour": 3000000 },
+  "budget": {
+    "sessionsPerHour": 30,
+    "tokensPerHour": 3000000,
+    "file": "/home/secops/.local/state/nullrivet/budget.json"
+  },
   "output": "/home/secops/.local/state/nullrivet/records.jsonl",
   "socket": "/run/user/1001/nullrivet/daemon.sock",
   "rules": [
@@ -205,6 +209,9 @@ own.
 }
 ```
 
+- **Budget.** At most 30 sessions an hour; past it, sessions wait, and `budget.exceeded` is sent.
+  `budget.file` keeps it across restarts: run by systemd, the daemon refuses a configuration
+  without it, with exit code 2.
 - **Batches.** The failures of 30 seconds, up to four, go to one session, so that a cause shared by
   several units is found once.
 - **`dedupSeconds`.** A unit restarted by its `Restart=` setting can fail in a loop, each failure

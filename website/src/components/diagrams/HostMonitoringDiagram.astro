@@ -7,11 +7,11 @@ const arrow = 'url(#host-monitoring-arrow)';
 <Diagram
   id="host-monitoring"
   title="Privilege boundaries in host monitoring"
-  description="Root installs three collectors. unit-triage is started by OnFailure= when a watched unit fails, and runs as the daemon's user with the systemd-journal group, which the daemon's user itself does not have. auth-shim follows the system journal and sends accepted SSH logins, sudo commands and failed sudo authentications. vm-drift runs every hour and sends the changes from the approved baseline and the health problems. Each event carries the severity its collector gave. The daemon runs as a unit of the service manager of a user without privileges, with lingering enabled. It gathers the events into batches, works out the severity floor and alert.unconfirmed from the collectors' severity, and routes the findings. Each batch goes to a session in the monitor preset: readonly mode, with the read tools and report_finding and no commands, whose tools run in the inspect sandbox. There the session's working directory is read-only and holds the operator's expected-access.txt and notes.txt, which belong to the daemon's user with mode 0600; commands have no network, and the tools see /usr and the working directory, not the host's processes, journal, /run or units. The session's findings return to the daemon, which notifies the channels of the findings, each routed no lower than the severity its collector gave, and of alert.unconfirmed."
+  description="Root installs three collectors, and a fourth when Falco runs on the host. unit-triage is started by OnFailure= when a watched unit fails, and runs as the daemon's user with the systemd-journal group, which the daemon's user itself does not have. auth-shim follows the system journal and sends accepted SSH logins, sudo commands and failed sudo authentications. vm-drift runs every hour and sends the changes from the approved baseline and the health problems. falco-shim, which is optional, follows the file Falco writes its alerts to and sends each alert of Falco's rules: a program an exposed service started or one run from a writable directory, a connection to the metadata service, a write to a file that controls access or startup. Each event carries the severity its collector gave. The daemon runs as a unit of the service manager of a user without privileges, with lingering enabled. It gathers the events into batches, works out the severity floor and alert.unconfirmed from the collectors' severity, and routes the findings. Each batch goes to a session in the monitor preset: readonly mode, with the read tools and report_finding and no commands, whose tools run in the inspect sandbox. There the session's working directory is read-only and holds the operator's expected-access.txt and notes.txt, which belong to the daemon's user with mode 0600; commands have no network, and the tools see /usr and the working directory, not the host's processes, journal, /run or units. The session's findings return to the daemon, which notifies the channels of the findings, each routed no lower than the severity its collector gave, and of alert.unconfirmed."
   width={480}
-  height={772}
+  height={830}
 >
-  <rect class="d-zone" x="10" y="10" width="460" height="234" rx="8"></rect>
+  <rect class="d-zone" x="10" y="10" width="460" height="292" rx="8"></rect>
   <text class="d-label" x="24" y="32">Installed by root</text>
 
   <rect class="d-box" x="24" y="42" width="432" height="70" rx="6"></rect>
@@ -27,43 +27,47 @@ const arrow = 'url(#host-monitoring-arrow)';
   <text x="240" y="199" text-anchor="middle">vm-drift, every hour</text>
   <text class="d-small" x="240" y="218" text-anchor="middle">changes from the approved baseline, health problems</text>
 
-  <path class="d-line" d="M360 244 V302" marker-end={arrow}></path>
-  <text class="d-small" x="350" y="262" text-anchor="end">events, each with a severity</text>
+  <rect class="d-box" x="24" y="236" width="432" height="50" rx="6"></rect>
+  <text x="240" y="257" text-anchor="middle">falco-shim, following Falco's alerts (optional)</text>
+  <text class="d-small" x="240" y="276" text-anchor="middle">programs, metadata connections, writes to access files</text>
 
-  <rect class="d-zone" x="10" y="272" width="460" height="386" rx="8"></rect>
-  <text class="d-label" x="24" y="294">Daemon's user, without privileges</text>
+  <path class="d-line" d="M360 302 V360" marker-end={arrow}></path>
+  <text class="d-small" x="350" y="320" text-anchor="end">events, each with a severity</text>
 
-  <rect class="d-box" x="24" y="304" width="432" height="70" rx="6"></rect>
-  <text x="240" y="326" text-anchor="middle">Daemon</text>
-  <text class="d-small" x="240" y="346" text-anchor="middle">a unit of the user's service manager, lingering enabled</text>
-  <text class="d-small" x="240" y="364" text-anchor="middle">batches the events, works out the floor, routes the findings</text>
+  <rect class="d-zone" x="10" y="330" width="460" height="386" rx="8"></rect>
+  <text class="d-label" x="24" y="352">Daemon's user, without privileges</text>
 
-  <rect class="d-sandbox" x="24" y="398" width="396" height="246" rx="8"></rect>
-  <text class="d-label" x="38" y="420">inspect sandbox</text>
-  <path class="d-line" d="M170 374 V428" marker-end={arrow}></path>
-  <text class="d-small" x="180" y="391">a batch</text>
-  <path class="d-line" d="M330 430 V376" marker-end={arrow}></path>
-  <text class="d-small" x="340" y="391">findings</text>
+  <rect class="d-box" x="24" y="362" width="432" height="70" rx="6"></rect>
+  <text x="240" y="384" text-anchor="middle">Daemon</text>
+  <text class="d-small" x="240" y="404" text-anchor="middle">a unit of the user's service manager, lingering enabled</text>
+  <text class="d-small" x="240" y="422" text-anchor="middle">batches the events, works out the floor, routes the findings</text>
 
-  <rect class="d-box" x="38" y="430" width="368" height="50" rx="6"></rect>
-  <text x="222" y="451" text-anchor="middle">Session, monitor preset</text>
-  <text class="d-small" x="222" y="470" text-anchor="middle">readonly: read tools and report_finding, no commands</text>
+  <rect class="d-sandbox" x="24" y="456" width="396" height="246" rx="8"></rect>
+  <text class="d-label" x="38" y="478">inspect sandbox</text>
+  <path class="d-line" d="M170 432 V486" marker-end={arrow}></path>
+  <text class="d-small" x="180" y="449">a batch</text>
+  <path class="d-line" d="M330 488 V434" marker-end={arrow}></path>
+  <text class="d-small" x="340" y="449">findings</text>
 
-  <path class="d-line" d="M222 480 V502" marker-end={arrow}></path>
-  <text class="d-small" x="232" y="496">reads</text>
+  <rect class="d-box" x="38" y="488" width="368" height="50" rx="6"></rect>
+  <text x="222" y="509" text-anchor="middle">Session, monitor preset</text>
+  <text class="d-small" x="222" y="528" text-anchor="middle">readonly: read tools and report_finding, no commands</text>
 
-  <rect class="d-box" x="38" y="504" width="368" height="70" rx="6"></rect>
-  <text x="222" y="526" text-anchor="middle">Working directory, read-only</text>
-  <text class="d-small" x="222" y="546" text-anchor="middle">expected-access.txt and notes.txt</text>
-  <text class="d-small" x="222" y="564" text-anchor="middle">the daemon's user's, mode 0600</text>
+  <path class="d-line" d="M222 538 V560" marker-end={arrow}></path>
+  <text class="d-small" x="232" y="554">reads</text>
 
-  <text class="d-small" x="38" y="596">the session's tools run here; no network for commands</text>
-  <text class="d-small" x="38" y="613">the tools see /usr and the working directory,</text>
-  <text class="d-small" x="38" y="630">not the host's processes, journal, /run or units</text>
+  <rect class="d-box" x="38" y="562" width="368" height="70" rx="6"></rect>
+  <text x="222" y="584" text-anchor="middle">Working directory, read-only</text>
+  <text class="d-small" x="222" y="604" text-anchor="middle">expected-access.txt and notes.txt</text>
+  <text class="d-small" x="222" y="622" text-anchor="middle">the daemon's user's, mode 0600</text>
 
-  <path class="d-line" d="M440 374 V690" marker-end={arrow}></path>
-  <rect class="d-box" x="24" y="692" width="432" height="70" rx="6"></rect>
-  <text x="240" y="714" text-anchor="middle">Channels</text>
-  <text class="d-small" x="240" y="734" text-anchor="middle">the findings and alert.unconfirmed, as the daemon routes them</text>
-  <text class="d-small" x="240" y="752" text-anchor="middle">a finding routed no lower than the collector's severity</text>
+  <text class="d-small" x="38" y="654">the session's tools run here; no network for commands</text>
+  <text class="d-small" x="38" y="671">the tools see /usr and the working directory,</text>
+  <text class="d-small" x="38" y="688">not the host's processes, journal, /run or units</text>
+
+  <path class="d-line" d="M440 432 V748" marker-end={arrow}></path>
+  <rect class="d-box" x="24" y="750" width="432" height="70" rx="6"></rect>
+  <text x="240" y="772" text-anchor="middle">Channels</text>
+  <text class="d-small" x="240" y="792" text-anchor="middle">the findings and alert.unconfirmed, as the daemon routes them</text>
+  <text class="d-small" x="240" y="810" text-anchor="middle">a finding routed no lower than the collector's severity</text>
 </Diagram>

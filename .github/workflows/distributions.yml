@@ -3,8 +3,9 @@ name: Distributions
 # The sandbox tests on distributions the CI's runners do not run, each in a virtual machine of its
 # cloud image: their kernels, systemd, Bubblewrap, passt and security modules differ from Ubuntu's.
 # Debian 12 has the oldest the sandbox supports of some of them (Bubblewrap 0.8, systemd 252), and
-# Fedora enforces SELinux; Fedora and Debian confine passt, with SELinux and AppArmor. Every week,
-# since their packages change without a change here.
+# Arch the newest, without SELinux or AppArmor; Fedora enforces SELinux, and Fedora and Debian
+# confine passt, with SELinux and AppArmor. Every week, since their packages change without a
+# change here.
 on:
   schedule:
     - cron: "11 6 * * 0"
@@ -31,6 +32,8 @@ jobs:
           # Bubblewrap 0.8, without the overlays: the inspect profile is tested there.
           - distribution: debian-12
             require: ""
+          - distribution: arch
+            require: NULLRIVET_TEST_REQUIRE_OVERLAY=1
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -62,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        distribution: [fedora-45, debian-13]
+        distribution: [fedora-45, debian-13, arch]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

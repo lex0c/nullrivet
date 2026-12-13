@@ -435,7 +435,11 @@ Example standalone daemon configuration (adjust paths, UID, model and notificati
 {
   "concurrency": 1,
   "queue": 32,
-  "budget": { "sessionsPerHour": 10, "tokensPerHour": 3000000 },
+  "budget": {
+    "sessionsPerHour": 10,
+    "tokensPerHour": 3000000,
+    "file": "/home/secops/.local/state/nullrivet/infra-budget.json"
+  },
   "output": "/home/secops/.local/state/nullrivet/infra-records.jsonl",
   "socket": "/run/user/1001/nullrivet/infra.sock",
   "rules": [
@@ -499,7 +503,9 @@ This is a foreground smoke-test invocation. `--test-notifications` sends a messa
 channel, so the on-call channel receives one on every run of it. For continuous operation, adapt
 the user service and failure unit in [Daemon](../DAEMON.md#as-a-unit), including its environment
 file, monitoring and restart behavior. Do not point a standard unit at a different config by
-accident.
+accident. `budget.file` keeps the hourly budget across restarts: run by systemd, the daemon
+refuses a configuration without it, with exit code 2. Only one daemon can use a budget file at a
+time, so this one has its own.
 
 In another shell as the daemon user, send a **synthetic** event to check the integration, using
 the configured socket path. It describes fictional measurements, not an actual incident:
