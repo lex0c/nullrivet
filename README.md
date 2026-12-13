@@ -38,16 +38,33 @@ The sandboxes, and what runs in one, need Linux:
 
 ## Installation
 
-Download the executable for your platform from the
-[latest release](https://github.com/lex0c/nullrivet/releases/latest). The commands below check it
-in a temporary directory, and install it in `~/.local/bin` only once both checks pass:
+The install script downloads the executable for your platform from the
+[latest release](https://github.com/lex0c/nullrivet/releases/latest) and installs it in
+`~/.local/bin`:
+
+```bash
+curl -fsSL https://github.com/lex0c/nullrivet/releases/latest/download/install.sh | sh
+```
+
+Piped to `sh -s -- 1.7.0` instead of `sh`, it installs that release. The script installs the
+executable only once every check passed, writing it next to the installed one and replacing that
+by a rename, so a check that fails leaves the executable installed before as it was:
 
 - `SHA256SUMS` finds a download that was corrupted or cut short. It comes from the same release, so
   it does not show who published the release.
 - The provenance attestation names the repository, the workflow and the commit that built the
   file, signed through Sigstore with the identity of the release workflow once every test passed.
-  `gh attestation verify`, of the [GitHub CLI](https://cli.github.com), accepts it only from this
-  repository and its release workflow. Releases up to 1.6.0 have none, and the check refuses them.
+  The script verifies it with `gh attestation verify`, of the [GitHub CLI](https://cli.github.com),
+  accepting it only from this repository and its release workflow, where gh 2.49 or later is
+  installed and signed in. Elsewhere it installs on the checksum, says why the provenance was not
+  verified, and prints the command that verifies the installed executable.
+- The executable is run with `--version`, which finds one that does not run on the system, such as
+  a Linux executable on a distribution built on musl.
+
+The script does not change your `PATH`; it says so when `~/.local/bin` is not on it. Releases after
+1.6.0 publish it, attested with the executables; releases up to 1.6.0 have no attestation.
+
+To install by hand, check the file in a temporary directory before installing it:
 
 | Platform | File |
 |---|---|
@@ -81,6 +98,13 @@ executable installed before stays as it was: the new one replaces it by a rename
 Without the GitHub CLI, leave out the `gh` command: the checksum then shows only that the download
 is intact. The attestation shows where the file was built, not that the code it was built from is
 sound.
+
+Each release after 1.6.0 also publishes the attestation as a Sigstore bundle,
+`nullrivet.sigstore.json`. With `--bundle nullrivet.sigstore.json`, `gh attestation verify` reads it
+instead of GitHub's attestation API. Other Sigstore clients, such as cosign, verify the same bundle
+against the certificate identity
+`https://github.com/lex0c/nullrivet/.github/workflows/release.yml@refs/tags/v<version>` and the
+issuer `https://token.actions.githubusercontent.com`.
 
 From source:
 

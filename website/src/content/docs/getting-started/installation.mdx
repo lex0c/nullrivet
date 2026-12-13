@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Download the nullrivet executable for your platform, or run it from source.
+description: Install nullrivet with its script or by hand, check what you downloaded, or run it from source.
 ---
 
 import { Aside, TabItem, Tabs } from '@astrojs/starlight/components';
@@ -30,6 +30,30 @@ commands without a sandbox, in `auto` or `readonly`.
 | The [daemon](/automation/daemon/) | Yes | No |
 | The [virtual machine](/security/virtual-machine/), `--vm` | x86-64 with KVM | No |
 
+## Install script
+
+The install script downloads the executable for your platform from the latest release, checks it,
+and installs it in `~/.local/bin`:
+
+```bash
+curl -fsSL https://github.com/lex0c/nullrivet/releases/latest/download/install.sh | sh
+```
+
+Piped to `sh -s -- 1.7.0` instead of `sh`, it installs that release. The script installs the executable
+only once every check passed, and a check that fails leaves the executable installed before as it
+was:
+
+- the download is checked against the release's `SHA256SUMS`;
+- its [provenance](#verify-the-provenance) is verified with the GitHub CLI where gh 2.49 or later is
+  installed and signed in, from this repository and its release workflow only. Elsewhere the script
+  installs on the checksum, says why the provenance was not verified, and prints the command that
+  verifies it;
+- the executable is run once, which finds one that does not run on your system, such as a Linux
+  executable on a distribution built on musl.
+
+The script does not change your `PATH`, and says so when `~/.local/bin` is not on it. Releases
+after 1.6.0 publish it.
+
 ## Download a release
 
 Each release publishes one executable per platform and a `SHA256SUMS` file. The executable
@@ -42,8 +66,9 @@ includes the Bun runtime; Bun needs to be installed only to run from source.
 | macOS, Apple silicon | `nullrivet-darwin-arm64` |
 | macOS, Intel | `nullrivet-darwin-x64` |
 
-The commands below download the file for your platform into a temporary directory, check it, and
-install it in `~/.local/bin`, which must be on your `PATH`, only once both checks pass. A check
+To install without the script, the commands below download the file for your platform into a
+temporary directory, check it, and install it in `~/.local/bin`, which must be on your `PATH`,
+only once both checks pass. A check
 that fails ends them before the installation, and an executable installed before stays as it was:
 the new one replaces it by a rename in its directory.
 
@@ -102,6 +127,14 @@ workflow. Releases up to 1.6.0 have no attestation, and the check refuses them.
 Without the GitHub CLI, leave out the `gh` command: the checksum then shows only that the download
 is intact. The attestation shows where the file was built, not that the code it was built from is
 sound.
+
+Each release after 1.6.0 also publishes the attestation as a Sigstore bundle,
+`nullrivet.sigstore.json`, which covers the executables and the install script. With
+`--bundle nullrivet.sigstore.json`, `gh attestation verify` reads it instead of GitHub's
+attestation API. Other Sigstore clients, such as cosign, verify the same bundle against the
+certificate identity
+`https://github.com/lex0c/nullrivet/.github/workflows/release.yml@refs/tags/v<version>` and the
+issuer `https://token.actions.githubusercontent.com`.
 
 Check that it runs:
 
