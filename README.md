@@ -71,17 +71,27 @@ by a rename, so a check that fails leaves the executable installed before as it 
 The script does not change your `PATH`; it says so when `~/.local/bin` is not on it. Releases after
 1.6.0 publish it, attested with the executables; releases up to 1.6.0 have no attestation.
 
-Piped to `sh`, the script runs before anything checks it. To check it first, download it, verify
-its attestation, and run it:
+Piped to `sh`, the script runs before anything checks it. To check it first, take the latest
+release's tag from GitHub's redirect, download that release's script, verify its attestation for
+that tag, and run it for that release; a check that fails stops the commands:
 
 ```bash
-curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/install.sh
-gh attestation verify install.sh --repo lex0c/nullrivet \
-  --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
-sh install.sh --require-provenance
+(
+  set -eu
+  releases=https://github.com/lex0c/nullrivet/releases
+  tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$releases/latest")
+  tag=${tag##*/}
+  curl -fsSLO "$releases/download/$tag/install.sh"
+  gh attestation verify install.sh --repo lex0c/nullrivet \
+    --signer-workflow lex0c/nullrivet/.github/workflows/release.yml \
+    --source-ref "refs/tags/$tag"
+  sh install.sh --require-provenance "$tag"
+)
 ```
 
-To install by hand, check the file in a temporary directory before installing it:
+To install by hand, check the file in a temporary directory before installing it. The commands take
+the latest release's tag from GitHub's redirect and hold the attestation to it, so an authentic
+executable of another release does not pass for that one:
 
 | Platform | File |
 |---|---|
@@ -97,12 +107,16 @@ target=linux-x64   # or linux-arm64
   dir=$(mktemp -d)
   trap 'rm -rf "$dir"' EXIT
   cd "$dir"
-  url=https://github.com/lex0c/nullrivet/releases/latest/download
+  releases=https://github.com/lex0c/nullrivet/releases
+  tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$releases/latest")
+  tag=${tag##*/}
+  url=$releases/download/$tag
   curl -fsSLO "$url/nullrivet-$target"
   curl -fsSLO "$url/SHA256SUMS"
   grep " nullrivet-$target\$" SHA256SUMS | sha256sum --check
   gh attestation verify "nullrivet-$target" --repo lex0c/nullrivet \
-    --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+    --signer-workflow lex0c/nullrivet/.github/workflows/release.yml \
+    --source-ref "refs/tags/$tag"
   mkdir -p ~/.local/bin
   install -m 755 "nullrivet-$target" ~/.local/bin/.nullrivet.new
   mv -f ~/.local/bin/.nullrivet.new ~/.local/bin/nullrivet

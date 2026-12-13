@@ -57,14 +57,22 @@ To install nothing unless the provenance is verified, pipe it to `sh -s -- --req
 The script does not change your `PATH`, and says so when `~/.local/bin` is not on it. Releases
 after 1.6.0 publish it.
 
-Piped to `sh`, the script runs before anything checks it. To check it first, download it, verify
-its attestation, and run it:
+Piped to `sh`, the script runs before anything checks it. To check it first, take the latest
+release's tag from GitHub's redirect, download that release's script, verify its attestation for
+that tag, and run it for that release; a check that fails stops the commands:
 
 ```bash
-curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/install.sh
-gh attestation verify install.sh --repo lex0c/nullrivet \
-  --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
-sh install.sh --require-provenance
+(
+  set -eu
+  releases=https://github.com/lex0c/nullrivet/releases
+  tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$releases/latest")
+  tag=${tag##*/}
+  curl -fsSLO "$releases/download/$tag/install.sh"
+  gh attestation verify install.sh --repo lex0c/nullrivet \
+    --signer-workflow lex0c/nullrivet/.github/workflows/release.yml \
+    --source-ref "refs/tags/$tag"
+  sh install.sh --require-provenance "$tag"
+)
 ```
 
 ## Download a release
@@ -79,11 +87,11 @@ includes the Bun runtime; Bun needs to be installed only to run from source.
 | macOS, Apple silicon | `nullrivet-darwin-arm64` |
 | macOS, Intel | `nullrivet-darwin-x64` |
 
-To install without the script, the commands below download the file for your platform into a
-temporary directory, check it, and install it in `~/.local/bin`, which must be on your `PATH`,
-only once both checks pass. A check
-that fails ends them before the installation, and an executable installed before stays as it was:
-the new one replaces it by a rename in its directory.
+To install without the script, the commands below take the latest release's tag from GitHub's
+redirect, download that release's file for your platform into a temporary directory, check it
+against that tag, and install it in `~/.local/bin`, which must be on your `PATH`, only once both
+checks pass. A check that fails ends them before the installation, and an executable installed
+before stays as it was: the new one replaces it by a rename in its directory.
 
 <Tabs syncKey="os">
   <TabItem label="Linux">
@@ -94,12 +102,16 @@ the new one replaces it by a rename in its directory.
       dir=$(mktemp -d)
       trap 'rm -rf "$dir"' EXIT
       cd "$dir"
-      url=https://github.com/lex0c/nullrivet/releases/latest/download
+      releases=https://github.com/lex0c/nullrivet/releases
+      tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$releases/latest")
+      tag=${tag##*/}
+      url=$releases/download/$tag
       curl -fsSLO "$url/nullrivet-$target"
       curl -fsSLO "$url/SHA256SUMS"
       grep " nullrivet-$target\$" SHA256SUMS | sha256sum --check
       gh attestation verify "nullrivet-$target" --repo lex0c/nullrivet \
-        --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+        --signer-workflow lex0c/nullrivet/.github/workflows/release.yml \
+        --source-ref "refs/tags/$tag"
       mkdir -p ~/.local/bin
       install -m 755 "nullrivet-$target" ~/.local/bin/.nullrivet.new
       mv -f ~/.local/bin/.nullrivet.new ~/.local/bin/nullrivet
@@ -114,12 +126,16 @@ the new one replaces it by a rename in its directory.
       dir=$(mktemp -d)
       trap 'rm -rf "$dir"' EXIT
       cd "$dir"
-      url=https://github.com/lex0c/nullrivet/releases/latest/download
+      releases=https://github.com/lex0c/nullrivet/releases
+      tag=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$releases/latest")
+      tag=${tag##*/}
+      url=$releases/download/$tag
       curl -fsSLO "$url/nullrivet-$target"
       curl -fsSLO "$url/SHA256SUMS"
       grep " nullrivet-$target\$" SHA256SUMS | shasum -a 256 --check
       gh attestation verify "nullrivet-$target" --repo lex0c/nullrivet \
-        --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+        --signer-workflow lex0c/nullrivet/.github/workflows/release.yml \
+        --source-ref "refs/tags/$tag"
       mkdir -p ~/.local/bin
       install -m 755 "nullrivet-$target" ~/.local/bin/.nullrivet.new
       mv -f ~/.local/bin/.nullrivet.new ~/.local/bin/nullrivet
