@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   EXECUTION_MODE_NAMES,
+  EXECUTION_MODES,
   type ExecutionMode,
   isExecutionMode,
   isLooserMode,
@@ -82,10 +83,17 @@ describe('isExecutionMode', () => {
 });
 
 describe('nextExecutionMode', () => {
-  test('steps from auto to readonly first, then to ask and back to auto', () => {
-    expect(nextExecutionMode('auto')).toBe('readonly');
-    expect(nextExecutionMode('readonly')).toBe('ask');
-    expect(nextExecutionMode('ask')).toBe('auto');
+  test('tightens the mode at each press, from auto to ask to readonly, then back to auto', () => {
+    expect(nextExecutionMode('auto')).toBe('ask');
+    expect(nextExecutionMode('ask')).toBe('readonly');
+    expect(nextExecutionMode('readonly')).toBe('auto');
+  });
+
+  test('never goes from ask to auto, the one mode that runs changes without asking', () => {
+    for (const mode of EXECUTION_MODES) {
+      const next = nextExecutionMode(mode);
+      if (mode !== 'readonly') expect(isLooserMode(next, mode)).toBe(false);
+    }
   });
 });
 

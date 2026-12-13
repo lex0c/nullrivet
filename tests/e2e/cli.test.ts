@@ -454,7 +454,7 @@ describe('ask mode', () => {
       await Bun.sleep(1_500);
       type('change things\r');
       await Bun.sleep(UNTIL_ARMED_MS);
-      type('1');
+      type('1\r');
       await Bun.sleep(UNTIL_ARMED_MS);
       type('\x1b');
       const results = await resultsReceived(before, 2);
@@ -505,6 +505,36 @@ describe('ask mode', () => {
         .slice(before)
         .flatMap((request) => toolMessages(request).map((m) => m.content));
       for (const result of results) expect(result).toContain('[approval.interrupted]');
+    },
+    40_000,
+  );
+
+  test.skipIf(Bun.which('python3') === null)(
+    'text typed once the request is open answers nothing, digits and Enter included',
+    async () => {
+      const cwd = tempDir();
+      server.handle(toolsThenText([{ name: 'bash', args: { command: 'touch touched.txt' } }]));
+      const before = server.requests.length;
+      const { child, type } = askSession(cwd);
+      await Bun.sleep(1_500);
+      type('change things\r');
+      const deadline = Date.now() + 15_000;
+      while (server.requests.length === before && Date.now() < deadline) await Bun.sleep(100);
+      await Bun.sleep(UNTIL_ARMED_MS);
+      // The operator goes on typing the next prompt, at a typing pace, after a pause.
+      for (const key of 'check issue 2 first\r') {
+        type(key);
+        await Bun.sleep(120);
+      }
+      await Bun.sleep(300);
+      type('\x03');
+      await Bun.sleep(1_000);
+      type('/exit\r');
+      const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      expect(code).toBe(0);
+      expect(existsSync(join(cwd, 'touched.txt'))).toBe(false);
+      expect(output).not.toContain('Allowed');
+      expect(output).toContain('The request ended without an answer');
     },
     40_000,
   );
@@ -1208,7 +1238,7 @@ describe('terminal', () => {
   );
 
   test.skipIf(Bun.which('python3') === null)(
-    'Shift+Tab switches the session to readonly before the next tool call',
+    'Shift+Tab steps the session to ask, then to readonly, before the next tool call',
     async () => {
       server.handle(
         toolsThenText([{ name: 'write_file', args: { path: 'created.txt', content: 'x' } }]),
@@ -1222,9 +1252,11 @@ describe('terminal', () => {
         stderr: 'pipe',
       });
       await Bun.sleep(1_500);
-      child.stdin.write('\x1b[Z');
-      child.stdin.flush();
-      await Bun.sleep(300);
+      for (let press = 0; press < 2; press++) {
+        child.stdin.write('\x1b[Z');
+        child.stdin.flush();
+        await Bun.sleep(300);
+      }
       child.stdin.write('create the file\r');
       child.stdin.flush();
       await Bun.sleep(1_500);
@@ -1232,6 +1264,7 @@ describe('terminal', () => {
       child.stdin.flush();
       const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
       expect(code).toBe(0);
+      expect(output).toContain('Execution mode set to ask; it applies from the next tool call.');
       expect(output).toContain('readonly mode on');
       expect(output).toContain(
         'Execution mode set to readonly; it applies from the next tool call.',

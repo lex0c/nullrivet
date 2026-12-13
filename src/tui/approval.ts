@@ -7,8 +7,9 @@ import type { KeyEvent } from './keys.ts';
 
 // The operator's answer to a call that waits for approval in ask mode. The request is written in
 // full to the scrollback; this is the choice under it, in the live region. Keys answer only once
-// the keyboard has been idle for a moment since the request opened: keys typed before it, or held
-// down as it opened, answer nothing. The selection starts on Deny, so Enter alone never approves.
+// the keyboard has been idle for a moment since the request opened, or since a key the request does
+// not use: keys typed before it, held down as it opened, or typed among other text answer nothing.
+// The selection starts on Deny, so Enter alone never approves.
 
 export const ARM_QUIET_MS = 400;
 
@@ -164,20 +165,29 @@ const reasonKey = (panel: ApprovalPanel, reason: InputState, key: KeyEvent): Pan
   return next === reason ? { panel } : { panel: { ...panel, reason: next } };
 };
 
-// Ctrl+C never reaches here: it interrupts the task, which withdraws the request.
+// A key the request does not use means the keys are meant for something else, as when the operator
+// goes on typing the next prompt: the selection goes back to Deny and the wait for an idle keyboard
+// starts again, so a digit or an Enter typed among other keys answers nothing.
+const disarm = (panel: ApprovalPanel, now: number): PanelStep => ({
+  panel: { ...panel, selected: panel.options.length - 1, armedAt: now + ARM_QUIET_MS },
+});
+
+// Only Enter and Esc answer: a digit selects its option, as the arrows do, and Enter confirms the
+// selection. Ctrl+C never reaches here: it interrupts the task, which withdraws the request.
 export const approvalKey = (panel: ApprovalPanel, key: KeyEvent, now: number): PanelStep => {
   if (panel.reason !== null) return reasonKey(panel, panel.reason, key);
   if (now < panel.armedAt) return { panel: { ...panel, armedAt: now + ARM_QUIET_MS } };
-  if (key.kind === 'paste') return { panel };
+  if (key.kind === 'paste' || key.ctrl || key.alt) return disarm(panel, now);
   if (key.kind === 'char') {
-    if (key.ctrl || key.alt) return { panel };
-    if (/^[1-9]$/.test(key.char)) return choose(panel, Number(key.char) - 1);
+    const index = /^[1-9]$/.test(key.char) ? Number(key.char) - 1 : -1;
+    if (index >= 0 && index < panel.options.length) {
+      return { panel: { ...panel, selected: index } };
+    }
     if (key.char === 'v' && panel.hiddenLines > 0) {
       return { panel: { ...panel, hiddenLines: 0 }, showContent: true };
     }
-    return { panel };
+    return disarm(panel, now);
   }
-  if (key.ctrl || key.alt) return { panel };
   const last = panel.options.length - 1;
   switch (key.name) {
     case 'up':
@@ -185,11 +195,11 @@ export const approvalKey = (panel: ApprovalPanel, key: KeyEvent, now: number): P
     case 'down':
       return { panel: { ...panel, selected: Math.min(last, panel.selected + 1) } };
     case 'enter':
-      return key.shift ? { panel } : choose(panel, panel.selected);
+      return key.shift ? disarm(panel, now) : choose(panel, panel.selected);
     case 'escape':
       return { panel, decision: { allow: false } };
     default:
-      return { panel };
+      return disarm(panel, now);
   }
 };
 

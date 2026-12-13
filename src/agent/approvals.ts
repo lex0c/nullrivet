@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { relative, sep } from 'node:path';
 import { stableStringify } from '../providers/canonical-json.ts';
 import { isWithinDirectory } from '../tools/paths.ts';
 import type { SandboxProfile } from '../tools/policy.ts';
@@ -9,7 +10,8 @@ import type { ToolCall } from './tool-broker.ts';
 // operator approves it once, or keeps the approval for the rest of the session, for a scope:
 // - call: calls of the same tool with the same arguments;
 // - file: changes to the same file by the tools that change files, edits and overwrites alike;
-// - project: changes by those tools to any file in the project directory;
+// - project: changes by those tools to any file in the project directory but its .git
+//   directories;
 // - tool: every call of a tool that allows it (approvableByTool).
 // Approvals are kept in memory only: a new session, or a cleared conversation, starts without any.
 export type ApprovalScope = 'call' | 'file' | 'project' | 'tool';
@@ -89,8 +91,28 @@ export interface ApprovalGate {
 const changesFiles = (tool: ApprovalSubject['tool']): boolean =>
   tool.effect === 'write' && tool.targetPaths !== undefined;
 
+// The files a call changes are part of it: the same arguments that wrote one file write another
+// once a link on the path leads elsewhere, and that call is asked about again.
 const callSubject = (subject: ApprovalSubject): string =>
-  stableStringify({ tool: subject.tool.name, input: subject.input });
+  stableStringify({
+    tool: subject.tool.name,
+    input: subject.input,
+    ...(changesFiles(subject.tool) ? { targets: subject.targets } : {}),
+  });
+
+// Git runs the hooks and reads the configuration of a .git directory, and neither git status nor
+// git diff shows a change to them: a change there is asked about each time, whatever the project's
+// approval. The name is compared as a case-insensitive filesystem would, without the characters a
+// renderer leaves out.
+const inGitDirectory = (root: string, target: string): boolean =>
+  relative(root, target)
+    .split(sep)
+    .some(
+      (part) => part.replace(/\p{Default_Ignorable_Code_Point}/gu, '').toLowerCase() === '.git',
+    );
+
+const projectCovers = (root: string, target: string): boolean =>
+  isWithinDirectory(root, target) && !inGitDirectory(root, target);
 
 const entryKey = (scope: ApprovalScope, subject: string): string => `${scope}\0${subject}`;
 
@@ -100,7 +122,7 @@ export const approvalScopes = (subject: ApprovalSubject): ApprovalScope[] => {
   if (
     changesFiles(subject.tool) &&
     subject.targets.length > 0 &&
-    subject.targets.every((target) => isWithinDirectory(subject.root, target))
+    subject.targets.every((target) => projectCovers(subject.root, target))
   ) {
     scopes.push('project');
   }
@@ -195,7 +217,7 @@ export class SessionApprovals {
     for (const target of subject.targets) {
       const entry =
         this.entries.get(entryKey('file', target)) ??
-        (project !== undefined && isWithinDirectory(subject.root, target) ? project : undefined);
+        (project !== undefined && projectCovers(subject.root, target) ? project : undefined);
       if (entry === undefined) return undefined;
       first ??= entry;
     }

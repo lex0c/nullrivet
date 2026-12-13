@@ -53,6 +53,19 @@ describe('an approval of a call', () => {
     expect(covered(command({ command: 'bun test' }, background))).toBe(false);
   });
 
+  test('of a change to a file, does not cover the same arguments once they lead to another file', () => {
+    const approvals = new SessionApprovals(() => context());
+    const write = (target: string): ApprovalSubject => ({
+      tool: writeFileTool,
+      input: { path: 'notes.txt', content: 'x' },
+      targets: [target],
+      root: ROOT,
+    });
+    approvals.grant('call', write('/work/notes.txt'));
+    expect(approvals.covering(write('/work/notes.txt'))).not.toBeNull();
+    expect(approvals.covering(write('/home/user/.bashrc'))).toBeNull();
+  });
+
   test('matches arguments whatever the order of their keys', () => {
     const approvals = new SessionApprovals(() => context());
     approvals.grant('call', command({ command: 'ls', cwd: 'src' }));
@@ -117,6 +130,24 @@ describe('an approval of the project', () => {
     expect(approvals.covering(change('/workspace/other.ts'))).toBeNull();
     expect(approvals.covering(change('/etc/hosts'))).toBeNull();
     expect(approvals.covering(command({ command: 'touch /work/x' }))).toBeNull();
+  });
+
+  test('never covers a change in a .git directory, which is asked about each time', () => {
+    const approvals = new SessionApprovals(() => context());
+    approvals.grant('project', change('/work/src/a.ts'));
+    for (const target of [
+      '/work/.git/hooks/pre-commit',
+      '/work/.git/config',
+      '/work/vendor/lib/.git/config',
+      '/work/.GIT/config',
+      '/work/.g\u200Bit/config',
+    ]) {
+      expect(approvals.covering(change(target, writeFileTool))).toBeNull();
+      expect(approvalScopes(change(target))).toEqual(['call', 'file']);
+    }
+    expect(approvals.covering(change('/work/.github/workflows/ci.yml'))).not.toBeNull();
+    expect(approvals.covering(change('/work/.gitignore'))).not.toBeNull();
+    expect(approvals.covering(change('/work/src/git/x.ts'))).not.toBeNull();
   });
 
   test('does not cover a project that resolves to another directory', () => {

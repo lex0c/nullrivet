@@ -380,7 +380,11 @@ the call, with the files a write reaches; the wait ends with the task, and for a
 engagement's window. The operator can keep an approval for the session (`agent/approvals.ts`): for
 the same tool with the same canonical arguments, for one file or for the project directory (for
 `edit_file` and `write_file` alike), or for every call of a tool that declares `approvableByTool`,
-which only `bash_jobs`, which changes nothing, does. File scopes compare the paths as the write
+which only `bash_jobs`, which changes nothing, does. The call scope of a tool that changes files
+also compares the files it reaches, so the same arguments ask again once a link leads elsewhere.
+The project scope never covers a path with a `.git` component, compared without case and without
+default-ignorable characters: git runs the hooks and reads the configuration there, and neither
+`git status` nor `git diff` shows a change to them. File scopes compare the paths as the write
 reaches them: on the host, with links followed as `atomicWrite` follows them; in a sandbox, the
 paths themselves, since the sandbox keeps writes in its own directories. An approval is kept only
 once its call is cleared to run, right before it is dispatched, so the approval of a call refused

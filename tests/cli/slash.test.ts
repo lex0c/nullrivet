@@ -145,6 +145,16 @@ describe('runSlash', () => {
     expect(h.notices[0]?.text).toBe("Unknown mode 'yolo'; use auto, readonly or ask.");
   });
 
+  test('/help gives the order Shift+Tab steps through the modes in', async () => {
+    const h = await harness();
+    await run(h, '/help');
+    const help = h.notices
+      .map((n) => n.text)
+      .join('\n')
+      .replace(/\s+/g, ' ');
+    expect(help).toContain('Shift+Tab steps from auto to ask to readonly');
+  });
+
   test('ask mode can be chosen, and its usage lists it', async () => {
     const h = await harness();
     await run(h, '/permission ask');

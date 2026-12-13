@@ -45,7 +45,7 @@ automatically, and the recent part stays as it was. `/compact` does it on demand
 |---|---|
 | `Enter` | Send the prompt, or run the selected command. |
 | `Shift+Enter`, `Alt+Enter`, `\` then `Enter` | Insert a newline (`Shift+Enter` only in terminals that report it). |
-| `Shift+Tab` | Step through `auto`, `readonly` and `ask`, in that order, also while a task runs. It applies from the next tool call. |
+| `Shift+Tab` | Step from `auto` to `ask` to `readonly` and back to `auto`, also while a task runs. It applies from the next tool call. |
 | `Esc` or `Ctrl+C` while a task runs | Interrupt the task; running commands are terminated, and the background subagents cancelled. |
 | `Esc` with no task running | Cancel the background subagents. |
 | `Ctrl+C` on a non-empty prompt | Clear the prompt. |
@@ -95,13 +95,14 @@ takes the place of the input box, which keeps what you were typing:
 | Key | Action |
 |---|---|
 | `↑` / `↓`, then `Enter` | Choose the selected option. The selection starts on Deny. |
-| `1`, `2`, … | Choose an option by its number. |
+| `1`, `2`, … | Select an option by its number; `Enter` confirms it. |
 | `v` | Show the rest of a long file the agent wants to write. |
 | `Esc` | Deny. |
 | `Ctrl+C` | Interrupt the task; the call does not run. |
 
 Keys count only once the keyboard has been idle for a moment after the request appears, so the
-`Enter` that sent your prompt cannot answer it. An approval you keep for the session shows in the
+`Enter` that sent your prompt cannot answer it. Any other key, such as the next prompt you go on
+typing, puts the selection back on Deny and starts that wait again. An approval you keep for the session shows in the
 status line as a count, `ask mode on · 2 approvals`, and `/approvals` lists it. See
 [Ask mode](/security/execution-modes/#ask-mode) for what each option allows.
 

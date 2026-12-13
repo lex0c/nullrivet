@@ -2,14 +2,20 @@ import type { Tool } from './types.ts';
 
 export type ExecutionMode = 'auto' | 'readonly' | 'ask';
 
-// The modes an operator can choose, in the order Shift+Tab steps through them: from auto, the
-// first press goes to readonly, so tightening never passes through a looser mode.
+// The modes an operator can choose.
 export const EXECUTION_MODES: readonly ExecutionMode[] = ['auto', 'readonly', 'ask'];
 
 export const EXECUTION_MODE_NAMES = `${EXECUTION_MODES.slice(0, -1).join(', ')} or ${EXECUTION_MODES.at(-1)}`;
 
-export const nextExecutionMode = (mode: ExecutionMode): ExecutionMode =>
-  EXECUTION_MODES[(EXECUTION_MODES.indexOf(mode) + 1) % EXECUTION_MODES.length] ?? 'readonly';
+// The mode Shift+Tab switches to: the next stricter one, and from the strictest back to auto. Every
+// press but that last one tightens the mode, so stopping changes never passes through auto.
+const NEXT_MODE: Readonly<Record<ExecutionMode, ExecutionMode>> = {
+  auto: 'ask',
+  ask: 'readonly',
+  readonly: 'auto',
+};
+
+export const nextExecutionMode = (mode: ExecutionMode): ExecutionMode => NEXT_MODE[mode];
 
 // How far a mode lets a task act: readonly changes nothing, ask only what the operator approves,
 // auto whatever its tools allow.

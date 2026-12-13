@@ -368,7 +368,7 @@ the tokens spent. The older part of a long conversation is summarized automatica
 |---|---|
 | `Enter` | Send the prompt (or run the selected command). |
 | `Shift+Enter`, `Alt+Enter`, `\` then `Enter` | Insert a newline (`Shift+Enter` only in terminals that report it). |
-| `Shift+Tab` | Step through the execution modes, `auto`, `readonly`, `ask` and back to `auto`, also while a task runs; it applies from the next tool call and does not stop one already running. |
+| `Shift+Tab` | Step through the execution modes, from `auto` to `ask` to `readonly` and back to `auto`, also while a task runs; it applies from the next tool call and does not stop one already running. |
 | `Esc` or `Ctrl+C` while a task runs | Interrupt the task; running commands are terminated. A second `Ctrl+C` exits if the task does not stop. |
 | `Ctrl+C` on a non-empty prompt | Clear the prompt. |
 | `Ctrl+C` twice on an empty prompt | Exit (code 0). With `--sandbox workspace`, the changes not applied are discarded; the first press says how many. |
@@ -452,24 +452,27 @@ in another mode.
 Each request is printed in full to the scrollback: the sandbox the call runs in, the directory of a
 command and every line of it, each replacement of an `edit_file` call, the size and the first 40
 lines of a `write_file` content (`v` shows the rest), the server and arguments of an MCP call, and
-the file a write reaches when a link leads elsewhere. Long lines wrap; nothing is cut short.
+the file a write reaches when a link leads elsewhere. Long lines wrap; nothing is cut short, and
+each line of a command starts with `$` or `>`, so a wrapped row never passes for a line of its own.
 Characters a terminal would hide or show as something else (control characters, bidirectional
 controls, zero-width and unusual spaces) are shown as their code point, such as `<U+202E>`.
 
 | Choice | Effect |
 |---|---|
 | Allow once | This call runs. |
-| Allow this exact command (or these exact arguments) for this session | Calls of the same tool with the same arguments run without asking. A command allowed for `bash` still asks as `bash_background`. |
+| Allow this exact command (or these exact arguments) for this session | Calls of the same tool with the same arguments run without asking; for `edit_file` and `write_file`, only while the write reaches the same file. A command allowed for `bash` still asks as `bash_background`. |
 | Allow edits and overwrites of this file for this session | `edit_file` and `write_file` calls on that file run without asking. The file is the one the write reaches, links followed. |
-| Allow all file changes in this project for this session | `edit_file` and `write_file` calls on files in the project directory run without asking. Without a sandbox they write to your files directly. |
+| Allow all file changes in this project for this session | `edit_file` and `write_file` calls on files in the project directory run without asking, except in a `.git` directory, whose hooks and configuration git runs and `git status` does not show: those still ask. Without a sandbox they write to your files directly. |
 | Allow every `bash_jobs` call for this session | Offered for `bash_jobs` alone, which changes nothing. `bash_kill` is approved call by call. |
 | Deny, or Deny and give a reason | The call does not run. The model gets an `approval.denied` error, with your reason when you gave one, and is told not to reach the same effect another way. |
 
-- **Deliberate answers.** The selection starts on Deny, so `Enter` alone never approves. Keys count
-  only once the keyboard has been idle for 400 ms after the request opens, so keys typed or held as
-  it opens answer nothing; pasted text is ignored. `↑`/`↓` then `Enter`, or the option's number,
-  choose; `Esc` denies; `Ctrl+C` interrupts the task, and the call does not run. A terminal that
-  closes while a request waits ends the session without running the call.
+- **Deliberate answers.** The selection starts on Deny, so `Enter` alone never approves. `↑`/`↓`
+  or the option's number select, and only `Enter` confirms; `Esc` denies; `Ctrl+C` interrupts the
+  task, and the call does not run. Keys count only once the keyboard has been idle for 400 ms after
+  the request opens, so keys typed or held as it opens answer nothing. Any other key, such as a
+  letter of a prompt you go on typing, or pasted text, puts the selection back on Deny and starts
+  that wait again. A terminal that closes while a request waits ends the session without running
+  the call.
 - **Lifetime.** Approvals live in memory, for the session that gave them. They are never saved to a
   session file, `/clear` revokes them, and they apply in `ask` mode only. They are dropped when the
   context they were given in changes: the starting directory, the project, the sandbox profile or

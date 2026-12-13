@@ -159,16 +159,51 @@ describe('approvalKey', () => {
     }
     const held = approvalKey(panel, named('enter'), 1_600 + ARM_QUIET_MS - 1);
     expect(held.decision).toBeUndefined();
-    expect(approvalKey(held.panel, char('1'), 1_600 + 2 * ARM_QUIET_MS).decision).toEqual({
-      allow: true,
-    });
+    expect(held.panel.selected).toBe(held.panel.options.length - 1);
+    const later = 1_600 + 2 * ARM_QUIET_MS;
+    const selected = approvalKey(held.panel, char('1'), later);
+    expect(selected.decision).toBeUndefined();
+    expect(approvalKey(selected.panel, named('enter'), later).decision).toEqual({ allow: true });
   });
 
-  test('pasted text never answers', () => {
+  test('a digit selects its option and only Enter confirms it', () => {
     const panel = armed(bash());
-    const step = approvalKey(panel, { kind: 'paste', text: '1\n' }, 0);
+    const step = approvalKey(panel, char('2'), 0);
     expect(step.decision).toBeUndefined();
-    expect(step.panel).toBe(panel);
+    expect(step.panel.selected).toBe(1);
+    expect(approvalKey(step.panel, named('enter'), 0).decision).toEqual({
+      allow: true,
+      remember: 'call',
+    });
+    expect(approvalKey(panel, char('9'), 0).panel.selected).toBe(panel.options.length - 1);
+  });
+
+  test('a key the request does not use goes back to Deny and waits again for an idle keyboard', () => {
+    const typed = 'check issue 2 first';
+    for (const disarming of [
+      char('y'),
+      char(' '),
+      char('1', { ctrl: true }),
+      char('1', { alt: true }),
+      named('backspace'),
+      named('enter', { shift: true }),
+      { kind: 'paste', text: '1\n' } as const,
+    ]) {
+      const selected = approvalKey(armed(bash()), char('1'), 1_000).panel;
+      const step = approvalKey(selected, disarming, 1_000);
+      expect(step.decision).toBeUndefined();
+      expect(step.panel.selected).toBe(step.panel.options.length - 1);
+      expect(step.panel.armedAt).toBe(1_000 + ARM_QUIET_MS);
+    }
+    let panel = armed(bash());
+    let at = 5_000;
+    for (const c of `${typed}\r`) {
+      const step = approvalKey(panel, c === '\r' ? named('enter') : char(c), at);
+      expect(step.decision === undefined || step.decision.allow === false).toBe(true);
+      panel = step.panel;
+      at += 120;
+    }
+    expect(panel.reason).toBeNull();
   });
 
   test('arrows move the selection and Enter confirms it', () => {
@@ -185,19 +220,15 @@ describe('approvalKey', () => {
     expect(panel.selected).toBe(panel.options.length - 1);
   });
 
-  test('a digit chooses its option; Esc denies; other keys do nothing', () => {
-    const panel = armed(bash());
-    expect(approvalKey(panel, char('2'), 0).decision).toEqual({ allow: true, remember: 'call' });
-    expect(approvalKey(panel, char('9'), 0).decision).toBeUndefined();
+  test('Esc denies at once', () => {
+    const panel = approvalKey(armed(bash()), char('1'), 0).panel;
     expect(approvalKey(panel, named('escape'), 0).decision).toEqual({ allow: false });
-    for (const key of [char('y'), char('1', { ctrl: true }), char('1', { alt: true })]) {
-      expect(approvalKey(panel, key, 0)).toEqual({ panel });
-    }
-    expect(approvalKey(panel, named('enter', { shift: true }), 0).decision).toBeUndefined();
   });
 
   test('a denial with a reason sends the reason, and Esc goes back to the options', () => {
-    let panel = approvalKey(armed(bash()), char('3'), 0).panel;
+    const reasonOption = (): ApprovalPanel =>
+      approvalKey(approvalKey(armed(bash()), char('3'), 0).panel, named('enter'), 0).panel;
+    let panel = reasonOption();
     expect(panel.reason).not.toBeNull();
     for (const c of ' run test 1 ') {
       const step = approvalKey(panel, char(c), 0);
@@ -211,12 +242,15 @@ describe('approvalKey', () => {
     const back = approvalKey(panel, named('escape'), 0);
     expect(back.decision).toBeUndefined();
     expect(back.panel.reason).toBeNull();
-    const empty = approvalKey(armed(bash()), char('3'), 0).panel;
-    expect(approvalKey(empty, named('enter'), 0).decision).toEqual({ allow: false });
+    expect(approvalKey(reasonOption(), named('enter'), 0).decision).toEqual({ allow: false });
   });
 
   test('a reason is typed even before the keyboard is idle', () => {
-    let panel = approvalKey(armed(bash()), char('3'), 0).panel;
+    let panel = approvalKey(
+      approvalKey(armed(bash()), char('3'), 0).panel,
+      named('enter'),
+      0,
+    ).panel;
     panel = { ...panel, armedAt: 10_000 };
     panel = approvalKey(panel, char('x'), 0).panel;
     expect(panel.reason?.value).toBe('x');

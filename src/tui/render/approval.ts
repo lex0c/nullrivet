@@ -2,7 +2,9 @@
 // choice in the live region. The request shows every argument as it will run: text comes from the
 // model, and each character a terminal would hide or show as something else is written as its
 // code point, never removed, so what the operator reads is what runs. Nothing is cut short; long
-// lines wrap.
+// lines wrap. A wrapped row must never pass for a line of its own, since a line break separates two
+// commands: each line of a body starts with a marker, and only the rows that continue it have none.
+// A field's value keeps to its rows, its line feeds written as code points.
 
 import wrapAnsi from 'wrap-ansi';
 import type { ApprovalRequest } from '../../agent/approvals.ts';
@@ -52,18 +54,17 @@ const fieldRows = (label: string, value: string, caps: Capabilities): string[] =
   const head = fits
     ? []
     : wrap(name, frameWidth(caps)).map((line) => padFrame(paint(caps, 'secondary', line)));
-  const rows = shown(value, caps)
-    .split('\n')
-    .flatMap((line) => wrap(line, width))
-    .map((line, i) =>
+  const rows = wrap(shown(value, caps).replace(/\n/g, paint(caps, 'warn', '<U+000A>')), width).map(
+    (line, i) =>
       padFrame(
         `${i === 0 && fits ? paint(caps, 'secondary', name.padEnd(LABEL_WIDTH)) : ' '.repeat(LABEL_WIDTH)}${line}`,
       ),
-    );
+  );
   return [...head, ...rows];
 };
 
-// Lines of the body, each behind a marker, wrapped under itself.
+// Lines of the body, each behind its marker, which must not be blank; the rows that continue a
+// wrapped line are indented under it, without one.
 const bodyRows = (
   text: string,
   caps: Capabilities,
@@ -147,7 +148,8 @@ const requestBody = (request: ApprovalRequest, cwd: string, caps: Capabilities):
       ...fieldRows('Directory', dir, caps),
       ...otherFields(input, ['command', 'cwd'], caps),
       '',
-      ...bodyRows(display(input.command ?? ''), caps, (i) => (i === 0 ? '$ ' : '  ')),
+      // As a shell prompts for the lines that follow the first.
+      ...bodyRows(display(input.command ?? ''), caps, (i) => (i === 0 ? '$ ' : '> ')),
     ];
   }
   if (name === 'edit_file') {
@@ -193,7 +195,7 @@ const requestBody = (request: ApprovalRequest, cwd: string, caps: Capabilities):
       ...fieldRows('Server', server, caps),
       ...fieldRows('Effect', request.tool.effect, caps),
       '',
-      ...bodyRows(JSON.stringify(input, null, 2), caps, () => '  '),
+      ...bodyRows(JSON.stringify(input, null, 2), caps, () => (caps.unicode ? '│ ' : '| ')),
     ];
   }
   const fields = otherFields(input, [], caps);
@@ -301,9 +303,8 @@ export const approvalPanelRows = (
     now < panel.armedAt
       ? ['Keys are ignored until the keyboard is idle']
       : [
-          '↑↓ to select',
+          `↑↓ or 1-${panel.options.length} to select`,
           'Enter to confirm',
-          `1-${panel.options.length} to choose`,
           ...(panel.hiddenLines > 0 ? ['v to show the whole content'] : []),
           'Esc to deny',
           'Ctrl+C to interrupt',

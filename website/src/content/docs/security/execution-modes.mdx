@@ -18,9 +18,9 @@ file it reads or a session it continues.
 
 - `-p readonly` or `--permission readonly` on the command line, or `NULLRIVET_PERMISSION` in the
   environment; likewise `ask`.
-- In the interactive session, `Shift+Tab` or `/permission`. `Shift+Tab` goes from `auto` to
-  `readonly`, then to `ask` and back to `auto`, so the first press from `auto` never loosens the
-  mode. The switch applies from the next tool call, a task in progress included, and the
+- In the interactive session, `Shift+Tab` or `/permission`. `Shift+Tab` goes from `auto` to `ask`,
+  then to `readonly` and back to `auto`: each press but that last one tightens the mode, so
+  stopping changes from `ask` never passes through `auto`. The switch applies from the next tool call, a task in progress included, and the
   conversation records it so the model knows.
 - The presets of `--unattended` set the mode with the sandbox; see below.
 
@@ -42,21 +42,24 @@ the sandbox it runs in, the command and its directory, the replacements of an ed
 file it writes (the first 40 lines, and `v` shows the rest), or the server and arguments of an MCP
 call. Nothing is cut short, and characters a terminal would hide or show as something else, such as
 bidirectional controls and zero-width spaces, appear as their code point, `<U+202E>`, so what you
-read is what runs. Read tools run without asking.
+read is what runs. Each line of a command starts with `$` or `>`, so a long line that wraps never
+looks like a second command. Read tools run without asking.
 
 | Choice | What runs without asking afterwards |
 |---|---|
 | Allow once | Nothing: the next call asks again. |
-| Allow this exact command (or call) for this session | The same command, or the same arguments, in the same tool. The same command through `bash_background` still asks. |
+| Allow this exact command (or call) for this session | The same command, or the same arguments, in the same tool; for a file change, only while it reaches the same file. The same command through `bash_background` still asks. |
 | Allow edits and overwrites of this file for this session | Edits and rewrites of that file. |
-| Allow all file changes in this project for this session | Edits and rewrites of any file in the project directory. |
+| Allow all file changes in this project for this session | Edits and rewrites of any file in the project directory, except in `.git`: git runs its hooks and configuration, and `git status` does not show changes there, so those still ask. |
 | Allow every `bash_jobs` call for this session | Listing and waiting for background jobs, which changes nothing. |
 | Deny, or Deny and give a reason | The call does not run. The agent reads your reason, and is told not to reach the same effect another way. |
 
 - **Nothing is approved by accident.** The selection starts on Deny, so `Enter` alone never
-  approves. Keys count only once the keyboard has been idle for a moment after the request appears:
-  a key you were still typing, or holding, answers nothing. Pasted text is ignored. `Esc` denies,
-  and `Ctrl+C` interrupts the task without running the call.
+  approves, and a number only selects its option: `Enter` confirms it. Keys count only once the
+  keyboard has been idle for a moment after the request appears: a key you were still typing, or
+  holding, answers nothing. If you go on typing, as for your next prompt, the selection goes back
+  to Deny and the wait starts again, so a digit in your text never answers. Pasted text is treated
+  the same way. `Esc` denies, and `Ctrl+C` interrupts the task without running the call.
 - **Approvals last for the session.** They are kept in memory only, never in a session file, and
   apply in `ask` mode only. `/clear` revokes them, and `/approvals` lists them, `/approvals revoke
   <n>` and `/approvals clear` revoke them. They end when the session does, or when the directory,

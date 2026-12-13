@@ -50,9 +50,10 @@ Common behavior:
 - **Approval.** In `ask` mode, the broker holds a call of a `write` or `exec` tool until the
   operator answers, after every check that can refuse it without the operator, and checks again
   after the answer. The operator can approve the call once, or keep the approval for the session:
-  for the same tool with the same arguments; for `edit_file` and `write_file`, for edits and
-  overwrites of one file, compared as the write reaches it, links followed, or for every file in the
-  project directory; and for every call of `bash_jobs`, the one tool that declares it can be
+  for the same tool with the same arguments, and for `edit_file` and `write_file` the same file as
+  the write reaches it; for `edit_file` and `write_file`, for edits and overwrites of one file,
+  compared as the write reaches it, links followed, or for every file in the project directory but
+  those in a `.git` directory, which ask each time; and for every call of `bash_jobs`, the one tool that declares it can be
   approved as a whole, since it changes nothing. A call refused this way ends with
   `approval.denied`, with the operator's reason when one was given; `approval.interrupted` when the
   task ended while it waited; `approval.unavailable` when nobody can be asked, which the CLI

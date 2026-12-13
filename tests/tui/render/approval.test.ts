@@ -62,8 +62,27 @@ describe('approvalRequestLines', () => {
     expect(shown).toContain('Sandbox    none: the call runs on this machine with your access');
     expect(shown).toContain(`Directory  ${ROOT}/sub`);
     expect(shown).toContain('$ echo safe<U+202E># txt.exe');
-    expect(shown).toContain('  rm -rf build');
+    expect(shown).toContain('> rm -rf build');
     expect(shown).not.toContain('‮');
+  });
+
+  test('a line of a command never looks like the wrapped end of the line before it', () => {
+    const comment = '# tidy the build directory before the next test run';
+    const rowsOf = (command: string): string[] =>
+      approvalRequestLines(request('bash', 'exec', { command }), ROOT, null, caps(40))
+        .map(stripAnsi)
+        .filter((row) => row.includes('rm -rf'));
+    const [separate] = rowsOf(`${comment}\nrm -rf ~/projects`);
+    const [wrapped] = rowsOf(`${comment} rm -rf ~/projects`);
+    expect(separate?.trimStart().startsWith('> rm -rf')).toBe(true);
+    expect(wrapped?.trimStart().startsWith('>')).toBe(false);
+    expect(wrapped?.trimStart().startsWith('$')).toBe(false);
+  });
+
+  test('a field keeps a value to its rows, its line feeds shown as code points', () => {
+    const shown = text(request('other_tool', 'exec', { target: 'one\nrm -rf build' }));
+    expect(shown).toContain('target     one<U+000A>rm -rf build');
+    expect(shown.split('\n').some((row) => row.trimStart().startsWith('rm -rf'))).toBe(false);
   });
 
   test('a long command wraps instead of being cut, and no row passes the width', () => {
@@ -134,6 +153,18 @@ describe('approvalRequestLines', () => {
     expect(shown).toContain('"id": 7');
     expect(shown).toContain('"note": "a<U+200B>b"');
   });
+
+  test('every line of the arguments of an MCP call has its marker, so a wrapped row stands apart', () => {
+    const rows = approvalRequestLines(
+      request('mcp__records__update', 'write', { note: `${'x '.repeat(40)}end`, id: 7 }, [], true),
+      ROOT,
+      null,
+      caps(40),
+    ).map(stripAnsi);
+    const json = rows.slice(rows.findIndex((row) => row.includes('{')));
+    expect(json.filter((row) => row.trimStart().startsWith('│ ')).length).toBe(4);
+    expect(json.some((row) => row.trim() !== '' && !row.trimStart().startsWith('│'))).toBe(true);
+  });
 });
 
 describe('approvalRequestLines and argument names', () => {
@@ -180,7 +211,12 @@ describe('approvalPanelRows', () => {
       },
       0,
     ).panel;
-    const shown = approvalPanelRows(chosen, caps(80), 0).rows.map(stripAnsi).join('\n');
+    const reason = approvalKey(
+      chosen,
+      { kind: 'key', name: 'enter', ctrl: false, alt: false, shift: false, raw: '\r' },
+      0,
+    ).panel;
+    const shown = approvalPanelRows(reason, caps(80), 0).rows.map(stripAnsi).join('\n');
     expect(shown).toContain('Why do you deny it?');
     expect(shown).toContain('Enter to deny · Esc to go back');
   });

@@ -15,8 +15,11 @@ export const terminalText = (text: string): string =>
 
 // Characters a terminal shows as nothing, as something else or not at all: control characters but
 // the line feed, format characters such as bidirectional controls and zero-width spaces, line and
-// paragraph separators, spaces other than U+0020, and lone surrogates.
-const HIDDEN = /[^\P{Cc}\n]|\p{Cf}|\p{Cs}|\p{Zl}|\p{Zp}|[^\P{Zs} ]/gu;
+// paragraph separators, spaces other than U+0020, lone surrogates, the characters Unicode lets a
+// renderer leave out (variation selectors, Hangul fillers and the like), and the blank Braille
+// pattern, which is drawn as a space.
+const HIDDEN =
+  /[^\P{Cc}\n]|\p{Cf}|\p{Cs}|\p{Zl}|\p{Zp}|[^\P{Zs} ]|\p{Default_Ignorable_Code_Point}|\u2800/gu;
 
 // Text shown for the operator to approve, where what is shown must be what runs: each hidden
 // character is written as its code point, as `<U+202E>`, which `mark` can set apart, instead of
