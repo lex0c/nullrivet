@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { connect, createServer, type Server } from 'node:net';
-import { networkInterfaces, tmpdir } from 'node:os';
+import { machine, release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeToolCall, type ToolExecutionContext } from '../../src/agent/tool-broker.ts';
 import {
@@ -60,6 +60,7 @@ import { captureClientHello, serverHelloRecord } from '../helpers/client-hello.t
 import {
   cgroupTestsRun,
   GUEST_KERNEL,
+  HOST_ADDRESS as hostAddress,
   networkTestsRun,
   overlayTestsRun,
   QEMU_FIXED_FOR_TESTS,
@@ -96,9 +97,6 @@ describe.if(linux && sandboxTestsRun)('the launcher of a security sandbox', () =
   });
 });
 
-const hostAddress = Object.values(networkInterfaces())
-  .flat()
-  .find((entry) => entry !== undefined && entry.family === 'IPv4' && !entry.internal)?.address;
 // The sandbox's address and gateway, so that the host's own address is another machine's to it.
 const ADDRESS = { address: '10.0.2.15', prefix: 24, gateway: '10.0.2.2' };
 
@@ -1325,6 +1323,18 @@ describe.if(linux && runs)('the evidence log of a security sandbox', () => {
           type: 'session.started',
           project: { hidden: ['.env', 'keys/id_ed25519'], covered: ['sealed'] },
           coreScheduling: cores === null ? { applied: true } : { applied: false, reason: cores },
+          // The host the boundary stands on, as this one reports it.
+          host: {
+            kernel: { release: release(), machine: machine() },
+            bubblewrap: { path: expect.any(String), version: expect.stringMatching(/^\d+\.\d+/) },
+            pasta: {
+              path: expect.any(String),
+              version: expect.stringMatching(/^pasta /),
+              sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+            },
+            nft: { path: expect.any(String), version: expect.stringMatching(/^nftables v/) },
+            systemd: { path: expect.any(String), version: expect.stringMatching(/^systemd \d+/) },
+          },
         });
       });
     } finally {

@@ -932,8 +932,13 @@ the engagement file the parser read, and the copies of outputs.
   addresses, those of the proxy, and the warnings; what of the project is hidden from the tools,
   `project.hidden` for the files and `project.covered` for the directories, relative to it;
   `coreScheduling`, whether the sandbox's processes have a core scheduling cookie of their own,
-  and why not (see Core scheduling); with `--vm`, the guest (see Virtual machine).
-  Written and synced before the worker exists, or the session does not start.
+  and why not (see Core scheduling); `host`, the host that holds the boundary: the kernel's
+  release and machine, Bubblewrap's path and version, pasta's path, version and SHA-256, and the
+  path and version of nft and of systemd-run, each version the first line the program's
+  `--version` prints; with `--vm`, the guest (see Virtual machine).
+  Written and synced before the worker exists, or the session does not start. Every field of
+  `host` is present: a value that could not be read is `{ "unavailable": "<why>" }`. A log without
+  `host` comes from a release that did not record it, and still verifies.
 - `tool.started`: written and synced before the call is dispatched, or it is not; a call the broker
   then refuses ends as `tool.refused` with the same id. It holds the call's `callId`, the provider's
   id, the agent (`main` or a subagent's id), the tool, the arguments with credentials taken out, the
@@ -1179,7 +1184,8 @@ failed); the kernel's path, release and SHA-256 and whether it is the distributi
 operator's, and its command line; the modules and the initramfs by their SHA-256; the machine, the
 guest's memory, processors and networks; the host processor's SMT control and the state the kernel
 gives each of its flaws, `null` where it cannot be read; and the flaws the operator said fixed. The
-start does not refuse a firmware file it cannot identify, which QEMU may still find.
+start does not refuse a firmware file it cannot identify, which QEMU may still find: it warns of
+it, with why, and the evidence records the warning.
 
 ### The review of advisories
 

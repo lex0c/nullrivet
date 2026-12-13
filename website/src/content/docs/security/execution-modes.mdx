@@ -21,6 +21,17 @@ file it reads or a session it continues.
   call, a task in progress included, and the conversation records it so the model knows.
 - The presets of `--unattended` set the mode with the sandbox; see below.
 
+To make `readonly` the default, as on a machine used for security work, set it in your shell's
+profile:
+
+```sh
+export NULLRIVET_PERMISSION=readonly
+```
+
+A session that changes files then needs `--permission auto`, or `Shift+Tab` in the interactive
+session. The `defensive` and `offensive` presets of `--unattended` run in `auto` and refuse a
+`readonly` from the environment: run them with `NULLRIVET_PERMISSION=`, which counts as unset.
+
 ## How it is enforced
 
 In `readonly`, the model is offered only the read tools, and the tool broker refuses any other call

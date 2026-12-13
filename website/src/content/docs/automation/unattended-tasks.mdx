@@ -115,7 +115,9 @@ nullrivet --json --unattended monitor "Classify the alerts in the input" < alert
 ## Where its guarantees end
 
 - The preset bounds what the tools can do, not the model's judgment. The conduct of a preset is a
-  request.
+  request. A task that missed a threat, or ended its investigation early, still exits with `0`;
+  how often that happens depends on the model:
+  [evaluate it](/using/models-and-providers/#choosing-a-model) on events like the ones it will read.
 - With `offensive`, the scope, the rate and the window limit where, how fast and when commands
   reach the targets, not what a command does to a target in scope. Run it in laboratories and
   disposable environments.

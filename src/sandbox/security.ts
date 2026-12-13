@@ -50,7 +50,14 @@ import {
   scopeRecord,
 } from './evidence-recorder.ts';
 import { openEvidenceStore } from './evidence-store.ts';
-import { defaultLimits, type LimitedStart, limitedLaunch, prepareLimits } from './limits.ts';
+import { hostInventory } from './host-inventory.ts';
+import {
+  defaultLimits,
+  type LimitedStart,
+  limitedLaunch,
+  prepareLimits,
+  systemdRunPath,
+} from './limits.ts';
 import { NetworkControl } from './network/control.ts';
 import { namespaceEndpoint } from './network/endpoint.ts';
 import {
@@ -73,7 +80,13 @@ import { describeHidden, type HiddenPaths, projectSecrets } from './project-secr
 import type { JobMessage } from './protocol.ts';
 import { hostSecrets } from './redaction.ts';
 import { ADVISORIES } from './vm/advisories.ts';
-import { type GuestLaunch, guestHost, guestLaunch, processorWarnings } from './vm/launch.ts';
+import {
+  firmwareWarnings,
+  type GuestLaunch,
+  guestHost,
+  guestLaunch,
+  processorWarnings,
+} from './vm/launch.ts';
 import { type GuestNetwork, guestOverlap } from './vm/qemu.ts';
 import { type Launched, WorkerBackend } from './worker-backend.ts';
 import { sandboxedWorker } from './worker-command.ts';
@@ -576,6 +589,7 @@ export class SecuritySession implements EngagementWindow {
           `the operator says ${release} holds the fix of ${id}, which its release does not show`,
         );
       }
+      guestWarnings.push(...firmwareWarnings(guestFor.firmware));
       guestWarnings.push(...processorWarnings(guestFor.processor, cores));
       for (const network of made.shadowed) {
         guestWarnings.push(
@@ -711,6 +725,7 @@ export class SecuritySession implements EngagementWindow {
         // What the tools do not see of the project; the engagement's copy holds what it revealed.
         project: { hidden: secrets.hidden, covered: secrets.covered },
         coreScheduling: cores === null ? { applied: true } : { applied: false, reason: cores },
+        host: hostInventory(options.host, tools, systemdRunPath()),
         ...(guest === null ? {} : { vm: guest.record }),
         warnings,
       });

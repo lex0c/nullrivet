@@ -17,16 +17,55 @@ bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --task ops/ --repea
 | `--task <name>` | Run only the tasks whose name starts with this; repeatable. A name that matches no task is an error. |
 | `--repeat <n>` | Run each task `n` times, from 1 to 100, and report how many runs passed. |
 | `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |
+| `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
 per task (steps, tokens, compactions, duration) with the reasons for any failure, and exits with 1
 when a task fails.
 
+The CLI gets the runner's environment, credentials included, without nullrivet's own settings:
+`NULLRIVET_MODEL`, `NULLRIVET_EFFORT`, `NULLRIVET_PERMISSION`, `NULLRIVET_SANDBOX`,
+`NULLRIVET_MAX_STEPS`, `NULLRIVET_MAX_TOKENS` and `NULLRIVET_TIMEOUT`. Each task sets the mode,
+sandbox and limits it needs, and `--model` and `--effort` the rest, so a shell that makes
+`readonly` its default changes no run.
+
 A model's answers vary from run to run, so a single pass or failure says little about a task the
 model gets right only some of the time. With `--repeat`, the line of a task gives how many of its
 runs passed and the median of their statistics, and each reason for a failure with the number of
 runs that gave it; the runner exits with 1 when any run fails. The runs are sequential.
+
+## Results
+
+With `--results`, each run appends one line to the file: the task, the run's number, the model and
+the effort asked for, the provider's endpoint and settings, the commit the CLI ran from, whether it
+passed and the reasons it did not, how it ended and its exit code, its duration, steps, compactions,
+tokens by kind and tool errors. Runs of several models, efforts, endpoints and commits can be
+appended to one file and compared by those fields.
+
+The effort is the one given with `--effort`. Each provider maps it to what the model takes, which
+can be a lower level, a budget of thinking tokens, or nothing: the line records what was asked.
+
+The endpoint is the origin the model's requests go to, resolved as the CLI resolves it, and
+`endpointPathSha256` the SHA-256 of its path, which can hold a gateway's credential: two paths on
+one origin are told apart without the path being written. The settings are those of the model's
+family that change what the model is asked or how its answer is counted, such as
+`NULLRIVET_OLLAMA_NUM_CTX` and `NULLRIVET_ANTHROPIC_THINKING`, with their values, when set. Other
+variables of the family's prefix are not written, nor credentials, which are in the families' own
+variables, such as `ANTHROPIC_API_KEY`.
+
+No event, material, transcript or reply of the model is written. The reasons a run failed are the
+checks' own sentences, which can quote what the run did, such as a command the model ran or the
+error that ended it: a results file is not free of what the model wrote.
+
+The commit is read before each run, since the tree can change between runs, and is marked `-dirty`
+when the tree differs from it. Results files do not count: the one given, and any other `*.jsonl`.
+When git cannot tell, as outside a repository or without git, the commit is `unknown`.
+
+```bash
+bun --env-file=.env evals/run.ts --model anthropic/claude-haiku-5-5 --task unattended/ \
+  --repeat 10 --results unattended.jsonl
+```
 
 ## Tasks
 

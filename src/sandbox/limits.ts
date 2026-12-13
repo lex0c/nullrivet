@@ -137,6 +137,9 @@ const found = (locations: readonly string[]): string | null => {
   return null;
 };
 
+// The systemd-run the limits run, or null when none is installed in a system directory.
+export const systemdRunPath = (): string | null => found(SYSTEMD_RUN_LOCATIONS);
+
 // What a newer manager has, each left out for an older one that refuses it: scopes took
 // OOMPolicy= in systemd 253, and systemd-run --expand-environment came in 254. Without the first,
 // a manager ends the whole scope after the kernel kills one of its processes; without the second,

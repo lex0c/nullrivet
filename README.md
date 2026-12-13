@@ -1,17 +1,17 @@
 # Nullrivet
 
-**Ephemeral, model-agnostic AI agent for the terminal, designed for software engineering, infrastructure operations, and authorized cybersecurity work.**
+**Ephemeral, model-agnostic AI agent for infrastructure operations and authorized security work, in the terminal.**
 
-Nullrivet investigates systems, analyzes code, executes commands, and automates complex tasks through an interactive terminal interface, one-shot execution, or event-driven autonomous investigations.
+Nullrivet investigates hosts, services, logs and alerts, and runs commands within limits the runtime enforces: in an interactive session, as a one-shot task in a pipeline, or unattended, in response to events, where it reports structured findings. It also reads and changes code, under the same limits.
 
-- **Ephemeral by design.** Conversations live in memory. No implicit database, persistent history, cache, or configuration. Session persistence and evidence collection are explicit.
-- **Model-agnostic.** Supports Anthropic, OpenAI, Google, xAI, OpenRouter, and Ollama. Use cloud-hosted or local models without changing your workflow.
-- **Enforced execution policies.** Tool permissions are enforced by the runtime, not merely described in the system prompt. Supports unrestricted `auto` and broker-enforced `readonly` execution modes.
-- **Isolated execution.** Optional Linux [sandbox profiles](#sandbox) provide filesystem isolation, network restrictions, resource limits, and disposable workspaces. KVM-backed virtual machines add a separate kernel boundary.
 - **Scoped security operations.** Authorized engagements enforce network destinations, ports, and time windows independently of the model, with optional verifiable, hash-chained evidence logs.
 - **Autonomous investigations.** Run unattended tasks on demand, on a schedule, or in response to external events through the [daemon](#daemon), with execution limits and structured findings.
-- **Extensible.** Supports read-only subagents, MCP servers, and directory-scoped `AGENTS.md` instructions.
+- **Isolated execution.** Optional Linux [sandbox profiles](#sandbox) provide filesystem isolation, network restrictions, resource limits, and disposable workspaces. KVM-backed virtual machines add a separate kernel boundary.
+- **Enforced execution policies.** Tool permissions are enforced by the runtime, not merely described in the system prompt. Supports unrestricted `auto` and broker-enforced `readonly` execution modes.
+- **Model-agnostic.** Supports Anthropic, OpenAI, Google, xAI, OpenRouter, and Ollama. Use cloud-hosted or local models without changing your workflow.
+- **Ephemeral by design.** Conversations live in memory. No implicit database, persistent history, cache, or configuration. Session persistence and evidence collection are explicit.
 - **Automation-friendly.** Interactive sessions, one-shot tasks, stdin pipelines, structured NDJSON events, and meaningful exit codes.
+- **Extensible.** Supports read-only subagents, MCP servers, and directory-scoped `AGENTS.md` instructions.
 
 > **Security boundary:** The default `auto` mode is not sandboxed. `--cwd` is a starting directory, not an access boundary. Sandboxing is opt-in and fails closed. Commands and model providers may retain their own records.
 
@@ -25,12 +25,62 @@ Nullrivet investigates systems, analyzes code, executes commands, and automates 
 - An API key for a [supported provider](#models), or a local [Ollama](https://ollama.com) server
 - [Bun](https://bun.sh) 1.4.4 or newer, to run from source
 
+The sandboxes, and what runs in one, need Linux:
+
+| Feature | Linux | macOS |
+|---|---|---|
+| Interactive session, one-shot tasks, `auto` and `readonly`, subagents, MCP servers, sessions | Yes | Yes |
+| [Sandbox profiles](#sandbox): `inspect`, `workspace`, `security` | Yes | No |
+| [Unattended tasks](#unattended-tasks), which run in a sandbox | Yes | No |
+| Engagements and the evidence log, with `--sandbox security` | Yes | No |
+| The [daemon](#daemon) | Yes | No |
+| The virtual machine, `--vm` | x86-64 with KVM | No |
+
 ## Installation
 
-Download the executable for your platform from the
-[latest release](https://github.com/lex0c/nullrivet/releases/latest), and check it against
-`SHA256SUMS`. The check finds a download that was corrupted or cut short; `SHA256SUMS` comes from
-the same release, and releases are not signed, so it does not show who published the release.
+The install script downloads the executable for your platform from the
+[latest release](https://github.com/lex0c/nullrivet/releases/latest) and installs it in
+`~/.local/bin`:
+
+```bash
+curl -fsSL https://github.com/lex0c/nullrivet/releases/latest/download/install.sh | sh
+```
+
+Piped to `sh -s -- 1.7.0` instead of `sh`, it installs that release; without a version, it first
+resolves the latest release to its version, and holds each check to it. The script installs the
+executable only once every check passed, writing it next to the installed one and replacing that
+by a rename, so a check that fails leaves the executable installed before as it was:
+
+- `SHA256SUMS` finds a download that was corrupted or cut short. It comes from the same release, so
+  it does not show who published the release.
+- The provenance attestation names the repository, the workflow, the tag and the commit that built
+  the file, signed through Sigstore with the identity of the release workflow once every test
+  passed. The script verifies it with `gh attestation verify`, of the
+  [GitHub CLI](https://cli.github.com), accepting it only from this repository, its release
+  workflow and the tag of the version asked for, where a gh installed and signed in can: gh 2.49
+  or later, with `--source-ref`. Elsewhere it says why the provenance was not verified before it
+  runs the executable, installs on the checksum, and prints the command that verifies the
+  installed executable. With `--require-provenance` (`sh -s -- --require-provenance`), it installs
+  nothing unless the provenance is verified.
+- The executable is run with `--version`, and must report the version asked for. That finds one
+  that does not run on the system, such as a Linux executable on a distribution built on musl, and
+  where the provenance is not verified, an executable of an earlier release served for this one
+  with its own checksum.
+
+The script does not change your `PATH`; it says so when `~/.local/bin` is not on it. Releases after
+1.6.0 publish it, attested with the executables; releases up to 1.6.0 have no attestation.
+
+Piped to `sh`, the script runs before anything checks it. To check it first, download it, verify
+its attestation, and run it:
+
+```bash
+curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/install.sh
+gh attestation verify install.sh --repo lex0c/nullrivet \
+  --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+sh install.sh --require-provenance
+```
+
+To install by hand, check the file in a temporary directory before installing it:
 
 | Platform | File |
 |---|---|
@@ -40,12 +90,38 @@ the same release, and releases are not signed, so it does not show who published
 | macOS, Intel | `nullrivet-darwin-x64` |
 
 ```bash
-curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/nullrivet-linux-x64
-curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS
-chmod +x nullrivet-linux-x64
-mv nullrivet-linux-x64 ~/.local/bin/nullrivet
+target=linux-x64   # or linux-arm64
+(
+  set -euo pipefail
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  cd "$dir"
+  url=https://github.com/lex0c/nullrivet/releases/latest/download
+  curl -fsSLO "$url/nullrivet-$target"
+  curl -fsSLO "$url/SHA256SUMS"
+  grep " nullrivet-$target\$" SHA256SUMS | sha256sum --check
+  gh attestation verify "nullrivet-$target" --repo lex0c/nullrivet \
+    --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+  mkdir -p ~/.local/bin
+  install -m 755 "nullrivet-$target" ~/.local/bin/.nullrivet.new
+  mv -f ~/.local/bin/.nullrivet.new ~/.local/bin/nullrivet
+)
 ```
+
+On macOS, the target is `darwin-arm64` or `darwin-x64`, and `shasum -a 256 --check` takes the
+place of `sha256sum --check`. A check that fails ends the commands before the installation, and an
+executable installed before stays as it was: the new one replaces it by a rename in its directory.
+Without the GitHub CLI, leave out the `gh` command: the checksum then shows only that the download
+is intact. The attestation shows where the file was built, not that the code it was built from is
+sound.
+
+Each release after 1.6.0 also publishes the attestation as a Sigstore bundle,
+`nullrivet.sigstore.json`. With `--bundle nullrivet.sigstore.json`, `gh attestation verify` reads it
+instead of GitHub's attestation API; `--source-ref refs/tags/v<version>` holds it to the release's
+tag. Other Sigstore clients, such as cosign, verify the same bundle
+against the certificate identity
+`https://github.com/lex0c/nullrivet/.github/workflows/release.yml@refs/tags/v<version>` and the
+issuer `https://token.actions.githubusercontent.com`.
 
 From source:
 
@@ -256,6 +332,11 @@ rejected. OpenRouter `:free` models are used like any other; their routes can be
 rate-limited more strictly, and some record prompts. `nullrivet --list-models` prints the catalog;
 a model missing from it can still be used. Details: [docs/MODELS.md](docs/MODELS.md).
 
+The execution mode, the sandbox and the limits hold whatever the model. The quality of an
+investigation and of its findings does not: it depends on the model, its version and its reasoning
+effort. Evaluate a model on representative material before relying on it unattended, and again
+when any of these changes ([docs/EVALS.md](docs/EVALS.md)).
+
 ## Execution modes
 
 | Mode | Tools offered to the model | Enforcement |
@@ -274,6 +355,11 @@ command output, `AGENTS.md`) can carry prompt injection. Run nullrivet as an unp
 in a container or VM for risky work ([trust boundaries](docs/ARCHITECTURE.md#trust-boundaries)), or
 use the [sandbox](#sandbox). `readonly` prevents changes made through nullrivet's tools, not the
 reading of sensitive files.
+
+To make `readonly` the default, set `NULLRIVET_PERMISSION=readonly` in your shell's profile; a
+session that changes files then needs `--permission auto`. The `defensive` and `offensive`
+[unattended](#unattended-tasks) presets run in `auto` and refuse that variable: run them with
+`NULLRIVET_PERMISSION=`, which counts as unset.
 
 ### Sandbox
 

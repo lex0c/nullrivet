@@ -321,6 +321,14 @@ test.skipIf(process.platform !== 'linux')(
 );
 
 describe('resolving the engagement', () => {
+  // The host's own addresses are none where a test is not about them. By default they are read
+  // from the host's interfaces, which would make an outcome depend on the host, and which a host
+  // that refuses netlink sockets cannot list.
+  const resolveScope = (
+    engagement: Engagement,
+    lookup?: Parameters<typeof resolveEngagement>[1],
+    limits?: Parameters<typeof resolveEngagement>[2],
+  ) => resolveEngagement(engagement, lookup, limits, []);
   const resolver = (answers: Record<string, string[]>) => async (host: string) => {
     const found = answers[host];
     if (found === undefined) throw new Error('getaddrinfo ENOTFOUND');
@@ -328,7 +336,7 @@ describe('resolving the engagement', () => {
   };
 
   test('authorizes each address a name resolves to with its ports, and gives the sandbox its hosts', async () => {
-    const result = await resolveEngagement(
+    const result = await resolveScope(
       parsed(EXAMPLE),
       resolver({ 'app.acme.example': ['198.51.100.7', '2001:db8::7', '198.51.100.7', 'garbage'] }),
     );
@@ -360,7 +368,7 @@ describe('resolving the engagement', () => {
   });
 
   test('gives a scope the ruleset takes, addresses of both families included', async () => {
-    const result = await resolveEngagement(
+    const result = await resolveScope(
       parsed(EXAMPLE),
       resolver({ 'app.acme.example': ['198.51.100.7', '2001:db8::7'] }),
     );
@@ -376,17 +384,17 @@ describe('resolving the engagement', () => {
       cidr: `10.${Math.floor(i / 256)}.${i % 256}.0/24`,
       ports: [80, 443],
     }));
-    const result = await resolveEngagement(parsed({ scope: { allow } }));
+    const result = await resolveScope(parsed({ scope: { allow } }));
     expect(result.ok ? 'resolved' : result.error).toStartWith(
       'the scope holds more than 20000 destinations',
     );
-    const fits = await resolveEngagement(parsed({ scope: { allow: allow.slice(1) } }));
+    const fits = await resolveScope(parsed({ scope: { allow: allow.slice(1) } }));
     expect(fits.ok).toBe(true);
   });
 
   test('names the parts a network that leaves out internal ranges counts as', async () => {
     const ports = Array.from({ length: 52 }, (_, i) => 1000 + i);
-    const result = await resolveEngagement(
+    const result = await resolveScope(
       parsed({
         scope: {
           allow: [
@@ -405,7 +413,7 @@ describe('resolving the engagement', () => {
   test('stops counting at the first entry past the bound, however many wide networks follow', async () => {
     const allow = Array.from({ length: 50_000 }, () => ({ cidr: '::/0', ports: [443] }));
     const started = performance.now();
-    const result = await resolveEngagement(parsed({ scope: { allow } }));
+    const result = await resolveScope(parsed({ scope: { allow } }));
     expect(result.ok ? 'resolved' : result.error).toStartWith(
       'the scope holds more than 20000 destinations',
     );
@@ -423,7 +431,7 @@ describe('resolving the engagement', () => {
       'cloud6.example': ['fd00:ec2::254'],
     };
     const hosts = Object.keys(answers).map((host) => ({ host, ports: [443] }));
-    const refused = await resolveEngagement(parsed({ scope: { allow: hosts } }), resolver(answers));
+    const refused = await resolveScope(parsed({ scope: { allow: hosts } }), resolver(answers));
     expect(refused.ok ? 'resolved' : refused.error).toBe(
       "names of the engagement resolve to addresses that are not on the public internet, which a cidr of the file must hold, on the name's ports, to be authorized: " +
         'cloud6.example resolves to fd00:ec2::254 (private); ' +
@@ -433,7 +441,7 @@ describe('resolving the engagement', () => {
         'metadata.example resolves to 169.254.169.254 (link-local, where cloud metadata services answer)',
     );
     // Named by the file: allowed, or denied, which leaves it unreachable.
-    const named = await resolveEngagement(
+    const named = await resolveScope(
       parsed({
         scope: {
           allow: [
@@ -511,7 +519,7 @@ describe('resolving the engagement', () => {
 
   test('does not take a wider network for one that names an internal address a name resolves to', async () => {
     const answers = { 'metadata.example': ['169.254.169.254'], 'inside.example': ['10.1.2.3'] };
-    const wide = await resolveEngagement(
+    const wide = await resolveScope(
       parsed({
         scope: {
           allow: [{ cidr: '0.0.0.0/0' }, { host: 'metadata.example' }, { host: 'inside.example' }],
@@ -522,7 +530,7 @@ describe('resolving the engagement', () => {
     expect(wide.ok ? 'resolved' : wide.error).toEndWith(
       'inside.example resolves to 10.1.2.3 (private); metadata.example resolves to 169.254.169.254 (link-local, where cloud metadata services answer)',
     );
-    const named = await resolveEngagement(
+    const named = await resolveScope(
       parsed({
         scope: {
           allow: [
@@ -538,7 +546,7 @@ describe('resolving the engagement', () => {
   });
 
   test('holds each entry of a name to the rule, a name given twice with other ports included', async () => {
-    const result = await resolveEngagement(
+    const result = await resolveScope(
       parsed({
         scope: {
           allow: [
@@ -558,7 +566,7 @@ describe('resolving the engagement', () => {
   test('stops at a name whose ports a cidr holding its internal address does not allow', async () => {
     // The cidr allows 443; the name, every port: the answer would open the rest on 10.0.0.1.
     for (const ports of [undefined, [443, 8080]]) {
-      const result = await resolveEngagement(
+      const result = await resolveScope(
         parsed({
           scope: {
             allow: [
@@ -611,7 +619,7 @@ describe('resolving the engagement', () => {
       host: `slow${String(i).padStart(2, '0')}.example`,
     }));
     const started = Date.now();
-    const result = await resolveEngagement(
+    const result = await resolveScope(
       parsed({ scope: { allow: hosts } }),
       () => new Promise<string[]>(() => undefined),
       { lookupMs: 200, totalMs: 500 },
@@ -624,7 +632,7 @@ describe('resolving the engagement', () => {
     // Forty failures: ten listed, the rest counted.
     expect(error).toEndWith('; and 30 more');
     // A lookup is cut at what is left of the whole, shorter than its own limit.
-    const cut = await resolveEngagement(
+    const cut = await resolveScope(
       parsed({ scope: { allow: [{ host: 'slow.example' }] } }),
       () => new Promise<string[]>(() => undefined),
       { lookupMs: 5_000, totalMs: 300 },
@@ -632,7 +640,7 @@ describe('resolving the engagement', () => {
     expect(cut.ok ? 'resolved' : cut.error).toBe(
       'names of the engagement do not resolve: slow.example: not resolved within the 0.3 s all names have',
     );
-    const late = await resolveEngagement(
+    const late = await resolveScope(
       parsed({ scope: { allow: hosts } }),
       async (host) => {
         await Bun.sleep(host.endsWith('39.example') ? 2_000 : 10);
@@ -649,7 +657,7 @@ describe('resolving the engagement', () => {
     const engagement = parsed({
       scope: { allow: [{ host: 'a.example' }, { host: 'b.example' }, { host: 'c.example' }] },
     });
-    const result = await resolveEngagement(
+    const result = await resolveScope(
       engagement,
       resolver({ 'b.example': ['198.51.100.9'], 'c.example': ['fe80::1%eth0'] }),
     );

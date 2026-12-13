@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Download the nullrivet executable for your platform, or run it from source.
+description: Install nullrivet with its script or by hand, check what you downloaded, or run it from source.
 ---
 
 import { Aside, TabItem, Tabs } from '@astrojs/starlight/components';
@@ -16,6 +16,57 @@ import { Aside, TabItem, Tabs } from '@astrojs/starlight/components';
 
 The sandboxes have requirements of their own, listed [below](#sandbox-requirements).
 
+## Platforms
+
+The sandboxes, and what runs in one, need Linux. On macOS, nullrivet works on your files and runs
+commands without a sandbox, in `auto` or `readonly`.
+
+| Feature | Linux | macOS |
+|---|---|---|
+| [Interactive sessions](/using/interactive-mode/), [one-shot tasks](/using/one-shot-tasks/), `auto` and `readonly`, subagents, MCP servers, sessions | Yes | Yes |
+| [Sandbox profiles](/security/sandbox-profiles/): `inspect`, `workspace`, `security` | Yes | No |
+| [Unattended tasks](/automation/unattended-tasks/), which run in a sandbox | Yes | No |
+| [Engagements](/security/engagement-scope/) and the [evidence log](/security/evidence-log/), with `--sandbox security` | Yes | No |
+| The [daemon](/automation/daemon/) | Yes | No |
+| The [virtual machine](/security/virtual-machine/), `--vm` | x86-64 with KVM | No |
+
+## Install script
+
+The install script downloads the executable for your platform from the latest release, checks it,
+and installs it in `~/.local/bin`:
+
+```bash
+curl -fsSL https://github.com/lex0c/nullrivet/releases/latest/download/install.sh | sh
+```
+
+Piped to `sh -s -- 1.7.0` instead of `sh`, it installs that release; without a version, it first
+resolves the latest release to its version. The script installs the executable only once every
+check passed, and a check that fails leaves the executable installed before as it was:
+
+- the download is checked against the release's `SHA256SUMS`;
+- its [provenance](#verify-the-provenance) is verified with the GitHub CLI, from this repository,
+  its release workflow and the tag of the version asked for only, where gh 2.49 or later, with
+  `--source-ref`, is installed and signed in. Elsewhere the script says why the provenance was not
+  verified before it runs the executable, installs on the checksum, and prints the command that
+  verifies it;
+- the executable is run once and must report the version asked for, which finds one that does not
+  run on your system, such as a Linux executable on a distribution built on musl, and an executable
+  of an earlier release served for this one.
+
+To install nothing unless the provenance is verified, pipe it to `sh -s -- --require-provenance`.
+The script does not change your `PATH`, and says so when `~/.local/bin` is not on it. Releases
+after 1.6.0 publish it.
+
+Piped to `sh`, the script runs before anything checks it. To check it first, download it, verify
+its attestation, and run it:
+
+```bash
+curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/install.sh
+gh attestation verify install.sh --repo lex0c/nullrivet \
+  --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+sh install.sh --require-provenance
+```
+
 ## Download a release
 
 Each release publishes one executable per platform and a `SHA256SUMS` file. The executable
@@ -28,35 +79,75 @@ includes the Bun runtime; Bun needs to be installed only to run from source.
 | macOS, Apple silicon | `nullrivet-darwin-arm64` |
 | macOS, Intel | `nullrivet-darwin-x64` |
 
-Download the file for your platform and check it against `SHA256SUMS`. Only a file that passes
-the check is installed, in `~/.local/bin`, which must be on your `PATH`. The check finds a download
-that was corrupted or cut short; `SHA256SUMS` comes from the same release, and releases are not
-signed, so it does not show who published the release.
+To install without the script, the commands below download the file for your platform into a
+temporary directory, check it, and install it in `~/.local/bin`, which must be on your `PATH`,
+only once both checks pass. A check
+that fails ends them before the installation, and an executable installed before stays as it was:
+the new one replaces it by a rename in its directory.
 
 <Tabs syncKey="os">
   <TabItem label="Linux">
     ```bash
     target=linux-x64   # or linux-arm64
-    curl -fsSLO "https://github.com/lex0c/nullrivet/releases/latest/download/nullrivet-$target"
-    curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/SHA256SUMS
-    grep " nullrivet-$target\$" SHA256SUMS | sha256sum --check &&
-      chmod +x "nullrivet-$target" &&
-      mkdir -p ~/.local/bin &&
-      mv "nullrivet-$target" ~/.local/bin/nullrivet
+    (
+      set -euo pipefail
+      dir=$(mktemp -d)
+      trap 'rm -rf "$dir"' EXIT
+      cd "$dir"
+      url=https://github.com/lex0c/nullrivet/releases/latest/download
+      curl -fsSLO "$url/nullrivet-$target"
+      curl -fsSLO "$url/SHA256SUMS"
+      grep " nullrivet-$target\$" SHA256SUMS | sha256sum --check
+      gh attestation verify "nullrivet-$target" --repo lex0c/nullrivet \
+        --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+      mkdir -p ~/.local/bin
+      install -m 755 "nullrivet-$target" ~/.local/bin/.nullrivet.new
+      mv -f ~/.local/bin/.nullrivet.new ~/.local/bin/nullrivet
+    )
     ```
   </TabItem>
   <TabItem label="macOS">
     ```bash
     target=darwin-arm64   # or darwin-x64
-    curl -fsSLO "https://github.com/lex0c/nullrivet/releases/latest/download/nullrivet-$target"
-    curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/SHA256SUMS
-    grep " nullrivet-$target\$" SHA256SUMS | shasum -a 256 --check &&
-      chmod +x "nullrivet-$target" &&
-      mkdir -p ~/.local/bin &&
-      mv "nullrivet-$target" ~/.local/bin/nullrivet
+    (
+      set -euo pipefail
+      dir=$(mktemp -d)
+      trap 'rm -rf "$dir"' EXIT
+      cd "$dir"
+      url=https://github.com/lex0c/nullrivet/releases/latest/download
+      curl -fsSLO "$url/nullrivet-$target"
+      curl -fsSLO "$url/SHA256SUMS"
+      grep " nullrivet-$target\$" SHA256SUMS | shasum -a 256 --check
+      gh attestation verify "nullrivet-$target" --repo lex0c/nullrivet \
+        --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+      mkdir -p ~/.local/bin
+      install -m 755 "nullrivet-$target" ~/.local/bin/.nullrivet.new
+      mv -f ~/.local/bin/.nullrivet.new ~/.local/bin/nullrivet
+    )
     ```
   </TabItem>
 </Tabs>
+
+### Verify the provenance
+
+`SHA256SUMS` finds a download that was corrupted or cut short. It comes from the same release, so
+it does not show who published the release. The provenance attestation does: it names the
+repository, the workflow and the commit that built the file, signed through Sigstore with the
+identity of the release workflow once every test passed. `gh attestation verify`, of the
+[GitHub CLI](https://cli.github.com), accepts it only from this repository and its release
+workflow. Releases up to 1.6.0 have no attestation, and the check refuses them.
+
+Without the GitHub CLI, leave out the `gh` command: the checksum then shows only that the download
+is intact. The attestation shows where the file was built, not that the code it was built from is
+sound.
+
+Each release after 1.6.0 also publishes the attestation as a Sigstore bundle,
+`nullrivet.sigstore.json`, which covers the executables and the install script. With
+`--bundle nullrivet.sigstore.json`, `gh attestation verify` reads it instead of GitHub's
+attestation API; `--source-ref refs/tags/v<version>` holds it to the release's tag. Other Sigstore clients, such as cosign, verify the same bundle against the
+certificate identity
+`https://github.com/lex0c/nullrivet/.github/workflows/release.yml@refs/tags/v<version>` and the
+issuer `https://token.actions.githubusercontent.com`.
 
 Check that it runs:
 
