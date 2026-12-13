@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { connect, createServer, type Server } from 'node:net';
-import { networkInterfaces, tmpdir } from 'node:os';
+import { machine, networkInterfaces, release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeToolCall, type ToolExecutionContext } from '../../src/agent/tool-broker.ts';
 import {
@@ -1325,6 +1325,18 @@ describe.if(linux && runs)('the evidence log of a security sandbox', () => {
           type: 'session.started',
           project: { hidden: ['.env', 'keys/id_ed25519'], covered: ['sealed'] },
           coreScheduling: cores === null ? { applied: true } : { applied: false, reason: cores },
+          // The host the boundary stands on, as this one reports it.
+          host: {
+            kernel: { release: release(), machine: machine() },
+            bubblewrap: { path: expect.any(String), version: expect.stringMatching(/^\d+\.\d+/) },
+            pasta: {
+              path: expect.any(String),
+              version: expect.stringMatching(/^pasta /),
+              sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+            },
+            nft: { path: expect.any(String), version: expect.stringMatching(/^nftables v/) },
+            systemd: { path: expect.any(String), version: expect.stringMatching(/^systemd \d+/) },
+          },
         });
       });
     } finally {

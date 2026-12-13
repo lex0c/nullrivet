@@ -50,7 +50,14 @@ import {
   scopeRecord,
 } from './evidence-recorder.ts';
 import { openEvidenceStore } from './evidence-store.ts';
-import { defaultLimits, type LimitedStart, limitedLaunch, prepareLimits } from './limits.ts';
+import { hostInventory } from './host-inventory.ts';
+import {
+  defaultLimits,
+  type LimitedStart,
+  limitedLaunch,
+  prepareLimits,
+  systemdRunPath,
+} from './limits.ts';
 import { NetworkControl } from './network/control.ts';
 import { namespaceEndpoint } from './network/endpoint.ts';
 import {
@@ -711,6 +718,7 @@ export class SecuritySession implements EngagementWindow {
         // What the tools do not see of the project; the engagement's copy holds what it revealed.
         project: { hidden: secrets.hidden, covered: secrets.covered },
         coreScheduling: cores === null ? { applied: true } : { applied: false, reason: cores },
+        host: hostInventory(options.host, tools, systemdRunPath()),
         ...(guest === null ? {} : { vm: guest.record }),
         warnings,
       });

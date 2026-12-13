@@ -932,8 +932,13 @@ the engagement file the parser read, and the copies of outputs.
   addresses, those of the proxy, and the warnings; what of the project is hidden from the tools,
   `project.hidden` for the files and `project.covered` for the directories, relative to it;
   `coreScheduling`, whether the sandbox's processes have a core scheduling cookie of their own,
-  and why not (see Core scheduling); with `--vm`, the guest (see Virtual machine).
-  Written and synced before the worker exists, or the session does not start.
+  and why not (see Core scheduling); `host`, the host that holds the boundary: the kernel's
+  release and machine, Bubblewrap's path and version, pasta's path, version and SHA-256, and the
+  path and version of nft and of systemd-run, each version the first line the program's
+  `--version` prints; with `--vm`, the guest (see Virtual machine).
+  Written and synced before the worker exists, or the session does not start. Every field of
+  `host` is present: a value that could not be read is `{ "unavailable": "<why>" }`. A log without
+  `host` comes from a release that did not record it, and still verifies.
 - `tool.started`: written and synced before the call is dispatched, or it is not; a call the broker
   then refuses ends as `tool.refused` with the same id. It holds the call's `callId`, the provider's
   id, the agent (`main` or a subagent's id), the tool, the arguments with credentials taken out, the
