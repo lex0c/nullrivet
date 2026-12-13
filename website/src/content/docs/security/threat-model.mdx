@@ -26,7 +26,7 @@ sound. When one is compromised, the protections that rest on it no longer hold.
 |---|---|
 | The host's kernel and operating system | The sandbox: the kernel enforces its namespaces, its views of the file system and its network rules. Root on the host can read the agent's memory and keys, change what it runs and alter its records. |
 | Your account | nullrivet runs with its privileges and reads its keys and configuration from it. Whoever controls the account controls the agent. |
-| The nullrivet executable | Every check on this page is in it. Releases are not signed: the checksum shows that a download is intact, not who published it. |
+| The nullrivet executable | Every check on this page is in it. The checksum shows that a download is intact, not who published it. From the releases after 1.6.0, a [provenance attestation](/getting-started/installation/#verify-the-provenance) shows the repository, workflow and commit that built it, not that their code is sound. |
 | The programs the sandbox runs | Bubblewrap and, for the network scope and the virtual machine, nftables, passt and QEMU. nullrivet runs them only from directories that root owns and no other user can write, so that no other user can put a program in their place. |
 | Your configuration | The execution mode, the sandbox profile, the engagement file, the MCP file and the daemon's rules are enforced as written: a scope that is too wide is enforced as wide, and an MCP tool does what its server does, whatever effect you declared for it. |
 | The host's clock | The engagement's window is checked against it. |

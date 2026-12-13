@@ -30,8 +30,8 @@ includes the Bun runtime; Bun needs to be installed only to run from source.
 
 Download the file for your platform and check it against `SHA256SUMS`. Only a file that passes
 the check is installed, in `~/.local/bin`, which must be on your `PATH`. The check finds a download
-that was corrupted or cut short; `SHA256SUMS` comes from the same release, and releases are not
-signed, so it does not show who published the release.
+that was corrupted or cut short; `SHA256SUMS` comes from the same release, so it does not show who
+published the release. The [provenance](#verify-the-provenance) does.
 
 <Tabs syncKey="os">
   <TabItem label="Linux">
@@ -57,6 +57,20 @@ signed, so it does not show who published the release.
     ```
   </TabItem>
 </Tabs>
+
+### Verify the provenance
+
+Releases after 1.6.0 also publish a provenance attestation of each executable, signed through
+Sigstore with the identity of the release workflow, once every test passed. It names the
+repository, the workflow and the commit that built the file. Verify it with the
+[GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify ~/.local/bin/nullrivet --repo lex0c/nullrivet \
+  --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+```
+
+The attestation shows where the file was built, not that the code it was built from is sound.
 
 Check that it runs:
 

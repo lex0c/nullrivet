@@ -30,7 +30,7 @@ Nullrivet investigates systems, analyzes code, executes commands, and automates 
 Download the executable for your platform from the
 [latest release](https://github.com/lex0c/nullrivet/releases/latest), and check it against
 `SHA256SUMS`. The check finds a download that was corrupted or cut short; `SHA256SUMS` comes from
-the same release, and releases are not signed, so it does not show who published the release.
+the same release, so it does not show who published the release. The provenance, below, does.
 
 | Platform | File |
 |---|---|
@@ -46,6 +46,18 @@ sha256sum --check --ignore-missing SHA256SUMS
 chmod +x nullrivet-linux-x64
 mv nullrivet-linux-x64 ~/.local/bin/nullrivet
 ```
+
+Releases after 1.6.0 also publish a provenance attestation of each executable, signed through
+Sigstore with the identity of the release workflow, once every test passed: it names the
+repository, the workflow and the commit that built the file. With the
+[GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify ~/.local/bin/nullrivet --repo lex0c/nullrivet \
+  --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+```
+
+The attestation shows where the file was built, not that the code it was built from is sound.
 
 From source:
 
