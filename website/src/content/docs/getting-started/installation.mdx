@@ -16,6 +16,20 @@ import { Aside, TabItem, Tabs } from '@astrojs/starlight/components';
 
 The sandboxes have requirements of their own, listed [below](#sandbox-requirements).
 
+## Platforms
+
+The sandboxes, and what runs in one, need Linux. On macOS, nullrivet works on your files and runs
+commands without a sandbox, in `auto` or `readonly`.
+
+| Feature | Linux | macOS |
+|---|---|---|
+| [Interactive sessions](/using/interactive-mode/), [one-shot tasks](/using/one-shot-tasks/), `auto` and `readonly`, subagents, MCP servers, sessions | Yes | Yes |
+| [Sandbox profiles](/security/sandbox-profiles/): `inspect`, `workspace`, `security` | Yes | No |
+| [Unattended tasks](/automation/unattended-tasks/), which run in a sandbox | Yes | No |
+| [Engagements](/security/engagement-scope/) and the [evidence log](/security/evidence-log/), with `--sandbox security` | Yes | No |
+| The [daemon](/automation/daemon/) | Yes | No |
+| The [virtual machine](/security/virtual-machine/), `--vm` | x86-64 with KVM | No |
+
 ## Download a release
 
 Each release publishes one executable per platform and a `SHA256SUMS` file. The executable

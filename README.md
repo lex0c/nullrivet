@@ -25,6 +25,17 @@ Nullrivet investigates systems, analyzes code, executes commands, and automates 
 - An API key for a [supported provider](#models), or a local [Ollama](https://ollama.com) server
 - [Bun](https://bun.sh) 1.4.4 or newer, to run from source
 
+The sandboxes, and what runs in one, need Linux:
+
+| Feature | Linux | macOS |
+|---|---|---|
+| Interactive session, one-shot tasks, `auto` and `readonly`, subagents, MCP servers, sessions | Yes | Yes |
+| [Sandbox profiles](#sandbox): `inspect`, `workspace`, `security` | Yes | No |
+| [Unattended tasks](#unattended-tasks), which run in a sandbox | Yes | No |
+| Engagements and the evidence log, with `--sandbox security` | Yes | No |
+| The [daemon](#daemon) | Yes | No |
+| The virtual machine, `--vm` | x86-64 with KVM | No |
+
 ## Installation
 
 Download the executable for your platform from the
