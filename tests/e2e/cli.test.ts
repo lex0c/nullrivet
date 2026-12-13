@@ -410,6 +410,126 @@ describe('readonly mode', () => {
   }, 30_000);
 });
 
+// An interactive session in ask mode, driven through a terminal.
+const askSession = (cwd: string) => {
+  const child = Bun.spawn(inTerminal(cliCommand(['--permission', 'ask'])), {
+    env: { ...cliEnv(server, { HOME: tempDir() }), TERM: 'xterm-256color' },
+    cwd,
+    stdin: 'pipe',
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const type = (text: string): void => {
+    child.stdin.write(text);
+    child.stdin.flush();
+  };
+  return { child, type };
+};
+
+// Waits for the model to receive the result of `count` tool calls.
+const resultsReceived = async (from: number, count: number): Promise<string[]> => {
+  const results = (): string[] =>
+    server.requests.slice(from).flatMap((request) => toolMessages(request).map((m) => m.content));
+  const deadline = Date.now() + 15_000;
+  while (results().length < count && Date.now() < deadline) await Bun.sleep(100);
+  return results();
+};
+
+// Long enough for a request to open and for the keyboard to count as idle.
+const UNTIL_ARMED_MS = 1_200;
+
+describe('ask mode', () => {
+  test.skipIf(Bun.which('python3') === null)(
+    'a command runs once the operator allows it, and one denied does not run',
+    async () => {
+      const cwd = tempDir();
+      server.handle(
+        toolsThenText([
+          { name: 'bash', args: { command: 'echo yes > allowed.txt; echo ran-allowed' } },
+          { name: 'bash', args: { command: 'touch denied.txt' } },
+        ]),
+      );
+      const before = server.requests.length;
+      const { child, type } = askSession(cwd);
+      await Bun.sleep(1_500);
+      type('change things\r');
+      await Bun.sleep(UNTIL_ARMED_MS);
+      type('1');
+      await Bun.sleep(UNTIL_ARMED_MS);
+      type('\x1b');
+      const results = await resultsReceived(before, 2);
+      await Bun.sleep(300);
+      type('/exit\r');
+      const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      expect(code).toBe(0);
+      expect(results[0]).toContain('ran-allowed');
+      expect(results[1]).toContain('[approval.denied]');
+      expect(existsSync(join(cwd, 'allowed.txt'))).toBe(true);
+      expect(existsSync(join(cwd, 'denied.txt'))).toBe(false);
+      expect(output).toContain('Permission required');
+      expect(output).toContain('Allowed once.');
+      expect(output).toContain('Denied.');
+    },
+    40_000,
+  );
+
+  test.skipIf(Bun.which('python3') === null)(
+    'keys typed as the request opens answer nothing, and Ctrl+C withdraws it',
+    async () => {
+      const cwd = tempDir();
+      server.handle(toolsThenText([{ name: 'bash', args: { command: 'touch touched.txt' } }]));
+      const before = server.requests.length;
+      const { child, type } = askSession(cwd);
+      await Bun.sleep(1_500);
+      type('change things\r');
+      const deadline = Date.now() + 15_000;
+      while (server.requests.length === before && Date.now() < deadline) await Bun.sleep(100);
+      await Bun.sleep(300);
+      // Typed while the request opens, as by a hand still on the keyboard: each key restarts the
+      // wait for the keyboard to be idle, so none of them allows the call.
+      for (let i = 0; i < 8; i++) {
+        type('1');
+        await Bun.sleep(100);
+      }
+      type('\x03');
+      await Bun.sleep(1_000);
+      // Clears what the keys left in the input box, had any arrived before the request.
+      type('\x03');
+      await Bun.sleep(200);
+      type('/exit\r');
+      const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      expect(code).toBe(0);
+      expect(existsSync(join(cwd, 'touched.txt'))).toBe(false);
+      expect(output).toContain('The request ended without an answer');
+      const results = server.requests
+        .slice(before)
+        .flatMap((request) => toolMessages(request).map((m) => m.content));
+      for (const result of results) expect(result).toContain('[approval.interrupted]');
+    },
+    40_000,
+  );
+
+  test.skipIf(Bun.which('python3') === null)(
+    'a request waiting when the terminal is gone never runs its call',
+    async () => {
+      const cwd = tempDir();
+      server.handle(toolsThenText([{ name: 'bash', args: { command: 'touch touched.txt' } }]));
+      const before = server.requests.length;
+      const { child, type } = askSession(cwd);
+      await Bun.sleep(1_500);
+      type('change things\r');
+      const deadline = Date.now() + 15_000;
+      while (server.requests.length === before && Date.now() < deadline) await Bun.sleep(100);
+      await Bun.sleep(UNTIL_ARMED_MS);
+      child.stdin.end();
+      await Promise.all([new Response(child.stdout).text(), child.exited]);
+      await Bun.sleep(500);
+      expect(existsSync(join(cwd, 'touched.txt'))).toBe(false);
+    },
+    40_000,
+  );
+});
+
 describe('--verify-evidence', () => {
   // A log that was changed can hold anything, and the verdict quotes ids from it.
   test('prints the verdict cleaned for the terminal, one line per reason', () => {

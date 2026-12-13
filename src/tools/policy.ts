@@ -2,8 +2,12 @@ import type { Tool } from './types.ts';
 
 export type ExecutionMode = 'auto' | 'readonly' | 'ask';
 
-// The modes an operator can choose.
-export const EXECUTION_MODES: readonly ExecutionMode[] = ['auto', 'readonly'];
+// The modes an operator can choose, in the order Shift+Tab steps through them: from auto, the
+// first press goes to readonly, so tightening never passes through a looser mode.
+export const EXECUTION_MODES: readonly ExecutionMode[] = ['auto', 'readonly', 'ask'];
+
+export const nextExecutionMode = (mode: ExecutionMode): ExecutionMode =>
+  EXECUTION_MODES[(EXECUTION_MODES.indexOf(mode) + 1) % EXECUTION_MODES.length] ?? 'readonly';
 
 // What the broker does with a call: run it, run it once the operator approves it, or refuse it.
 export type PermissionDecision = 'allow' | 'ask' | 'deny';

@@ -1,6 +1,8 @@
+import type { ApprovalRequest } from '../agent/approvals.ts';
 import type { AgentEndReason, AgentEvent, BackgroundWork, CompactReason } from '../agent/events.ts';
 import type { ApplyReport, ChangeEntry } from '../sandbox/changeset/summary.ts';
 import type { ExecutionMode, SandboxProfile } from '../tools/policy.ts';
+import type { ApprovalPanel } from './approval.ts';
 import type { InputState } from './input-editor.ts';
 import { splitSettledMarkdown } from './markdown-stream.ts';
 
@@ -29,6 +31,8 @@ export interface StatusState {
   totals: UsageTotals;
   // Kept current by the session controller, since jobs and subagents change outside any turn.
   background: BackgroundWork;
+  // The approvals kept for the session, which apply in ask mode.
+  approvals: number;
 }
 
 export interface ActiveTool {
@@ -77,6 +81,8 @@ export interface TuiState {
   exitDiscards: number;
   compacting: { reason: CompactReason; since: number } | null;
   subagents: BackgroundSubagent[];
+  // A call waiting for the operator's approval: it takes the keys while it waits.
+  approval: ApprovalPanel | null;
 }
 
 // Items written once to the scrollback, above the live region.
@@ -107,7 +113,11 @@ export type PermanentItem =
   | { kind: 'notice'; level: NoticeLevel; text: string }
   // What the sandbox of a workspace session changed, and what applying it did.
   | { kind: 'changes'; entries: ChangeEntry[] }
-  | { kind: 'applied'; report: ApplyReport };
+  | { kind: 'applied'; report: ApplyReport }
+  // A call that waits for approval, in full; `cwd` resolves its relative paths.
+  | { kind: 'approval'; request: ApprovalRequest; cwd: string; sandbox: SandboxProfile | null }
+  // The lines of a write_file call's content that the request left out.
+  | { kind: 'approval-content'; request: ApprovalRequest };
 
 export type Action =
   | { type: 'input'; input: InputState }
@@ -119,7 +129,12 @@ export type Action =
   | { type: 'interrupting' }
   | { type: 'exit-arm'; now: number; discards: number }
   | { type: 'exit-disarm' }
-  | { type: 'compact-cancelled' };
+  | { type: 'compact-cancelled' }
+  | { type: 'approval-open'; panel: ApprovalPanel; cwd: string }
+  | { type: 'approval-update'; panel: ApprovalPanel }
+  | { type: 'approval-content' }
+  // The request ended: answered, or withdrawn with its call. The call's time counts from here.
+  | { type: 'approval-close'; level: NoticeLevel; text: string; now: number };
 
 export interface Reduction {
   state: TuiState;
@@ -135,7 +150,7 @@ export const emptyTotals = (): UsageTotals => ({
 });
 
 export const createInitialState = (
-  status: Omit<StatusState, 'totals' | 'contextTokens' | 'background'>,
+  status: Omit<StatusState, 'totals' | 'contextTokens' | 'background' | 'approvals'>,
 ): TuiState => ({
   input: { value: '', cursor: 0 },
   slash: null,
@@ -144,12 +159,14 @@ export const createInitialState = (
     contextTokens: null,
     totals: emptyTotals(),
     background: { jobs: 0, subagents: 0, queuedSubagents: 0 },
+    approvals: 0,
   },
   turn: null,
   exitArmedAt: null,
   exitDiscards: 0,
   compacting: null,
   subagents: [],
+  approval: null,
 });
 
 const formatTokenCount = (n: number): string =>
@@ -370,5 +387,45 @@ export const reduce = (state: TuiState, action: Action): Reduction => {
       return { state: { ...state, exitArmedAt: null, exitDiscards: 0 }, permanent: [] };
     case 'compact-cancelled':
       return { state: { ...state, compacting: null }, permanent: [] };
+    case 'approval-open':
+      return {
+        state: { ...state, approval: action.panel },
+        permanent: [
+          {
+            kind: 'approval',
+            request: action.panel.request,
+            cwd: action.cwd,
+            sandbox: action.panel.sandbox,
+          },
+        ],
+      };
+    case 'approval-update':
+      return state.approval === null
+        ? { state, permanent: [] }
+        : { state: { ...state, approval: action.panel }, permanent: [] };
+    case 'approval-content':
+      return state.approval === null
+        ? { state, permanent: [] }
+        : { state, permanent: [{ kind: 'approval-content', request: state.approval.request }] };
+    case 'approval-close': {
+      const waited = state.approval?.request.call.id;
+      const turn = state.turn;
+      return {
+        state: {
+          ...state,
+          approval: null,
+          turn:
+            turn === null
+              ? null
+              : {
+                  ...turn,
+                  tools: turn.tools.map((tool) =>
+                    tool.id === waited ? { ...tool, startedAt: action.now } : tool,
+                  ),
+                },
+        },
+        permanent: [{ kind: 'notice', level: action.level, text: action.text }],
+      };
+    }
   }
 };

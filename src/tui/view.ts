@@ -1,6 +1,7 @@
 import type { BackgroundWork } from '../agent/events.ts';
 import { formatTokens } from '../format.ts';
 import { stripAnsi } from '../sanitize/ansi.ts';
+import { approvalPanelRows } from './render/approval.ts';
 import { shortenCwd } from './render/cwd.ts';
 import { formatChipDuration } from './render/duration.ts';
 import { padFrame } from './render/frame.ts';
@@ -56,6 +57,7 @@ const phaseChip = (state: TuiState, turn: TurnState, caps: Capabilities, now: nu
   const elapsed = formatChipDuration(now - turn.startedAt);
   let label: string;
   if (turn.interrupting) label = 'Interrupting…';
+  else if (state.approval !== null) label = 'Waiting for approval…';
   else if (turn.tools.length > 0) label = 'Working…';
   else if (turn.thinkingSince !== null) label = 'Thinking…';
   else if (turn.pendingText.length > 0 || turn.outputChars > 0) label = 'Writing…';
@@ -74,6 +76,14 @@ const turnRows = (state: TuiState, turn: TurnState, caps: Capabilities, now: num
   }
   for (const tool of turn.tools) {
     const subject = toolSubject(tool.name, tool.args, subjectWidth(caps));
+    // A call waiting for approval has not started: it shows as waiting, with no time running.
+    if (state.approval?.request.call.id === tool.id) {
+      rows.push(
+        '',
+        `${paint(caps, 'warn', '?')} ${oneLine(tool.name, 64)} ${subject}${paint(caps, 'secondary', '  [waiting for approval]')}`,
+      );
+      continue;
+    }
     const elapsed = paint(caps, 'secondary', `  [${formatChipDuration(now - tool.startedAt)}]`);
     rows.push(
       '',
@@ -146,10 +156,15 @@ const footerRow = (state: TuiState, caps: Capabilities): string => {
           : `Press Ctrl+C again to exit and discard ${discards} ${discards === 1 ? 'change' : 'changes'}`,
     );
   } else {
+    const { mode: current, approvals } = state.status;
     const execution =
-      state.status.mode === 'auto'
+      current === 'auto'
         ? paint(caps, 'warn', 'auto mode on')
-        : paint(caps, 'accent', 'readonly mode on');
+        : current === 'readonly'
+          ? paint(caps, 'accent', 'readonly mode on')
+          : approvals === 0
+            ? paint(caps, 'accentDark', 'ask mode on')
+            : `${paint(caps, 'accentDark', 'ask mode on')}${sep}${paint(caps, 'secondary', `${approvals} ${approvals === 1 ? 'approval' : 'approvals'}`)}`;
     const mode =
       state.status.sandbox === undefined
         ? execution
@@ -202,6 +217,15 @@ export const composeLive = (state: TuiState, caps: Capabilities, now: number): S
   if (state.turn !== null) rows.push(...turnRows(state, state.turn, caps, now));
   else if (state.compacting !== null) {
     rows.push('', padFrame(compactingChip(state.compacting.since, caps, now)));
+  }
+  // A call waiting for approval takes the place of the input box and the footer, as it takes the
+  // keys: the draft in the input box is kept for after.
+  if (state.approval !== null) {
+    rows.push('');
+    const top = rows.length;
+    const panel = approvalPanelRows(state.approval, caps, now);
+    rows.push(...panel.rows);
+    return { rows, cursor: { row: top + panel.cursor.row, col: panel.cursor.col } };
   }
   rows.push('', rule(caps));
   const inputTop = rows.length;

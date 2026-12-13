@@ -3,6 +3,7 @@ import {
   type ExecutionMode,
   isExecutionMode,
   isToolAllowed,
+  nextExecutionMode,
   permissionDecision,
   toolsForMode,
 } from '../../src/tools/policy.ts';
@@ -69,10 +70,19 @@ describe('toolsForMode', () => {
 });
 
 describe('isExecutionMode', () => {
-  test('accepts only the two modes', () => {
+  test('accepts only the three modes', () => {
     expect(isExecutionMode('auto')).toBe(true);
     expect(isExecutionMode('readonly')).toBe(true);
+    expect(isExecutionMode('ask')).toBe(true);
     expect(isExecutionMode('supervised')).toBe(false);
     expect(isExecutionMode('')).toBe(false);
+  });
+});
+
+describe('nextExecutionMode', () => {
+  test('steps from auto to readonly first, then to ask and back to auto', () => {
+    expect(nextExecutionMode('auto')).toBe('readonly');
+    expect(nextExecutionMode('readonly')).toBe('ask');
+    expect(nextExecutionMode('ask')).toBe('auto');
   });
 });
