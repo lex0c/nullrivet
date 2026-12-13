@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   appliedExitCode,
   type ChangesEvent,
@@ -58,7 +58,7 @@ import {
   removeWorkspaceDirectory,
 } from '../../src/sandbox/workspace.ts';
 import { lineDiff } from '../../src/tools/line-diff.ts';
-import { tmpfsDirectory, workspaceDirectoryTestsRun } from '../helpers/sandbox.ts';
+import { runWhere, tmpfsDirectory, workspaceDirectoryTestsRun } from '../helpers/sandbox.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -70,11 +70,27 @@ afterEach(() => {
   }
 });
 
-// A directory on disk, which a runtime directory must not be: the first of these that is not a
-// tmpfs, whose magic number statfs reports. Any of them can be one, as /tmp often is.
-const diskBase = ['/var/tmp', tmpdir(), homedir()].find(
-  (dir) => existsSync(dir) && statfsSync(dir).type !== 0x01021994,
-);
+// Why `dir` cannot hold a runtime directory refused for being on disk, or null. It must not be a
+// tmpfs, whose magic number statfs reports, as /tmp often is. A runtime directory is refused first
+// under a directory another user can change: from `dir` up to /, each one belongs to root or the
+// user, and is sticky where others can write to it. In a user namespace that does not map root,
+// the system's directories belong to the overflow user instead.
+const notOnDisk = (dir: string): string | null => {
+  if (!existsSync(dir)) return `${dir} does not exist`;
+  if (statfsSync(dir).type === 0x01021994) return `${dir} is a tmpfs`;
+  for (let above = realpathSync(dir); ; above = dirname(above)) {
+    const stats = lstatSync(above);
+    if (stats.uid !== 0 && stats.uid !== process.getuid?.()) {
+      return `${above} belongs to uid ${stats.uid}, neither root nor the user`;
+    }
+    if ((stats.mode & 0o022) !== 0 && (stats.mode & 0o1000) === 0) {
+      return `${above} can be written by others and is not sticky`;
+    }
+    if (dirname(above) === above) return null;
+  }
+};
+const diskCandidates = ['/var/tmp', tmpdir(), homedir()];
+const diskBase = diskCandidates.find((dir) => notOnDisk(dir) === null);
 
 const runtimeDir = (): string => {
   const dir = tmpfsDirectory('nullrivet-runtime-');
@@ -329,19 +345,25 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
     );
   });
 
-  test.skipIf(diskBase === undefined)(
-    'refuses a runtime directory on disk, where the changes would outlive a killed process',
-    () => {
-      if (diskBase === undefined) throw new Error('no directory on disk');
-      const disk = realpathSync(mkdtempSync(join(diskBase, 'nullrivet-runtime-')));
-      dirs.push(disk);
-      const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: disk });
-      expect('error' in created ? created.error : 'created').toBe(
-        `XDG_RUNTIME_DIR ${disk} must be on a tmpfs: the workspace sandbox keeps its changes in memory, not in files on disk`,
-      );
-      expect(readdirSync(disk)).toEqual([]);
-    },
-  );
+  test.if(
+    process.platform === 'linux' &&
+      runWhere(
+        'the test of a runtime directory on disk',
+        diskBase === undefined
+          ? `no directory can hold one: ${diskCandidates.map(notOnDisk).join('; ')}`
+          : null,
+        'NULLRIVET_TEST_REQUIRE_OVERLAY',
+      ),
+  )('refuses a runtime directory on disk, where the changes would outlive a killed process', () => {
+    if (diskBase === undefined) throw new Error('no directory on disk');
+    const disk = realpathSync(mkdtempSync(join(diskBase, 'nullrivet-runtime-')));
+    dirs.push(disk);
+    const created = createWorkspaceDirectory({ XDG_RUNTIME_DIR: disk });
+    expect('error' in created ? created.error : 'created').toBe(
+      `XDG_RUNTIME_DIR ${disk} must be on a tmpfs: the workspace sandbox keeps its changes in memory, not in files on disk`,
+    );
+    expect(readdirSync(disk)).toEqual([]);
+  });
 
   test('refuses a directory deeper than the limit, unread', () => {
     const upper = join(runtimeDir(), 'upper');
