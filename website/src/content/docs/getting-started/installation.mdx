@@ -180,7 +180,10 @@ An update makes the same checks as the install script, and installs nothing unle
 The provenance is required. When `gh` cannot be asked (it is missing, older than 2.49, lacks
 `--source-ref`, is not signed in, or sits where another user could replace it), the update stops and
 says why. `--allow-unverified` then installs on the checksum alone, with a warning. A provenance
-that `gh` refuses is never installed, whatever the options. A `gh` reached through a link is run
+that `gh` refuses is never installed, whatever the options. The `gh` file and the directories above
+it must belong to root or to you, and must not be writable by other users or by a group, except
+`root` and, on macOS, `admin`, which Homebrew uses. If a group can write to one of them, even a
+group of your own, remove that write permission (`chmod g-w`). A `gh` reached through a link is run
 from the file the link points to, which is the one checked, and is not given your providers' API
 keys.
 

@@ -44,6 +44,8 @@ const executable = (path: string, body: string): string => {
   writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   return `#!/bin/sh\n${body}\n`;
 };
+// The text an update writes in its download directory, which marks it as an update's.
+const MARKER = 'The download of a nullrivet update. The next update removes it.\n';
 const reports = (version: string): string => `echo "nullrivet ${version}"`;
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
@@ -90,6 +92,8 @@ const latestIs = (routes: Map<string, Route>, version: string): void => {
 // refuses to answer when given a provider's key, which nullrivet keeps from it.
 const fakeGh = (dir: string): void => {
   mkdirSync(dir, { recursive: true });
+  // Whatever the umask: a directory its group can write to is refused.
+  chmodSync(dir, 0o755);
   executable(
     join(dir, 'gh'),
     `[ -z "$ANTHROPIC_API_KEY" ] || { echo "gh was given ANTHROPIC_API_KEY" >&2; exit 97; }
@@ -150,7 +154,9 @@ const setup = (options: Setup = {}) => {
     arch: process.arch,
     uid: UID,
     env: {
-      PATH: `${ghDir}:/usr/bin:/bin`,
+      // The fake gh's directory alone: a gh installed on the host is never found, with no fake gh
+      // either.
+      PATH: ghDir,
       ANTHROPIC_API_KEY: 'sk-ant-not-for-gh',
       GH_LOG: ghLog,
       FAKE_GH_VERSION: options.gh?.version ?? '2.63.2',
@@ -307,14 +313,18 @@ describe('an update', () => {
   });
 
   test('does not ask a gh that another user can replace', async () => {
-    const at = setup();
-    publish(at.routes, '1.8.0');
-    chmodSync(join(at.root, 'gh'), 0o777);
-    const run = await at.update();
-    expect(run).toMatchObject({ outcome: 'failed', installed: at.before, gh: [] });
-    expect(run.stderr).toContain(
-      `the gh at ${at.root}/gh/gh can be replaced by others: ${at.root}/gh can be written by any user`,
-    );
+    for (const mode of [0o777, 0o775]) {
+      const at = setup();
+      publish(at.routes, '1.8.0');
+      const dir = join(at.root, 'gh');
+      chmodSync(dir, mode);
+      const by = mode === 0o777 ? 'any user' : `the members of group ${statSync(dir).gid}`;
+      const run = await at.update();
+      expect(run).toMatchObject({ outcome: 'failed', installed: at.before, gh: [] });
+      expect(run.stderr).toContain(
+        `the gh at ${dir}/gh can be replaced by others: ${dir} can be written by ${by}`,
+      );
+    }
   });
 
   // A link where any user can write could be repointed after it was checked: the file it resolves
@@ -326,7 +336,7 @@ describe('an update', () => {
     mkdirSync(links);
     symlinkSync(join(at.root, 'gh', 'gh'), join(links, 'gh'));
     chmodSync(links, 0o777);
-    at.io.env.PATH = `${links}:/usr/bin:/bin`;
+    at.io.env.PATH = links;
     const run = await at.update();
     expect(run).toMatchObject({ outcome: 'updated', installed: body });
     expect(new Set(readFileSync(join(at.root, 'gh.log.paths'), 'utf8').trim().split('\n'))).toEqual(
@@ -419,13 +429,68 @@ describe('an update', () => {
   test('removes what earlier updates left when they were killed, and nothing else', async () => {
     const at = setup();
     publish(at.routes, '1.8.0');
-    mkdirSync(join(at.bin, '.nullrivet-update.AbC123'));
-    writeFileSync(join(at.bin, '.nullrivet-update.AbC123', 'nullrivet'), 'partial');
-    mkdirSync(join(at.bin, '.nullrivet-update.kept'));
+    const left = (name: string, files: Record<string, string>): string => {
+      const dir = join(at.bin, `.nullrivet-update.${name}`);
+      mkdirSync(dir);
+      for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
+      return dir;
+    };
+    // As an update leaves its directory: marked, with a partial download, or not yet marked.
+    left('AbC123', { 'nullrivet-update': MARKER, nullrivet: 'partial' });
+    left('DeF456', { 'nullrivet-update': MARKER });
+    left('GhI789', {});
+    // A name an update does not make, and directories an update did not fill, or not alone.
+    left('kept', { 'nullrivet-update': MARKER });
+    const unmarked = left('JkL012', { nullrivet: 'not a download' });
+    const forged = left('MnO345', { 'nullrivet-update': 'another text\n', nullrivet: 'x' });
+    const added = left('PqR678', { 'nullrivet-update': MARKER, notes: 'keep me' });
+    const linked = left('StU901', { 'nullrivet-update': MARKER });
+    symlinkSync('/etc/passwd', join(linked, 'nullrivet'));
     writeFileSync(join(at.bin, 'other-tool'), '');
     const run = await at.update();
     expect(run.outcome).toBe('updated');
-    expect(run.left.sort()).toEqual(['.nullrivet-update.kept', 'other-tool']);
+    expect(run.left.sort()).toEqual(
+      [
+        '.nullrivet-update.JkL012',
+        '.nullrivet-update.MnO345',
+        '.nullrivet-update.PqR678',
+        '.nullrivet-update.StU901',
+        '.nullrivet-update.kept',
+        'other-tool',
+      ].sort(),
+    );
+    for (const [dir, why] of [
+      [unmarked, 'it does not hold the marker an update writes in its directory'],
+      [forged, 'it does not hold the marker an update writes in its directory'],
+      [added, 'it holds notes, which an update does not write'],
+      [linked, 'it holds nullrivet, which an update does not write'],
+    ] as const) {
+      expect(run.stderr).toContain(`warning: the directory ${dir} was left in place: ${why}\n`);
+    }
+    expect(readFileSync(join(added, 'notes'), 'utf8')).toBe('keep me');
+    expect(readFileSync(join(unmarked, 'nullrivet'), 'utf8')).toBe('not a download');
+  });
+
+  // The rename is the update: a failure after it is a warning, and the lock is released.
+  test('once installed, says so when its own directory cannot be removed, and releases the lock', async () => {
+    const at = setup();
+    const body = publish(at.routes, '1.8.0');
+    let work = '';
+    storedExecutable(at.routes, '1.8.0').onFetch = () => {
+      const name = readdirSync(at.bin).find((entry) => entry.startsWith('.nullrivet-update.'));
+      work = join(at.bin, name ?? 'none');
+      writeFileSync(join(work, 'notes'), 'not the download');
+    };
+    const run = await at.update();
+    expect(run).toMatchObject({ outcome: 'updated', installed: body });
+    expect(run.stdout).toBe(`updated ${at.target} from 1.7.0 to nullrivet 1.8.0\n`);
+    expect(run.stderr).toContain(
+      `warning: the update's directory ${work} was left in place: it holds notes, which an update does not write\n`,
+    );
+    expect(run.stderr).not.toContain('nothing was installed');
+    const lock = takeLock(join(at.bin, '.nullrivet-update.lock'));
+    expect('release' in lock).toBe(true);
+    if ('release' in lock) lock.release();
   });
 
   test('runs the executables it checks without the environment, which holds the API keys', async () => {
@@ -595,13 +660,27 @@ describe('the pieces of an update', () => {
     roots.push(root);
     const gh = join(root, 'gh');
     writeFileSync(gh, '');
+    // Whatever the umask: a file its group can write to is refused.
+    chmodSync(gh, 0o755);
     expect(replaceableBy(gh, UID)).toBeNull();
     chmodSync(root, 0o777);
     expect(replaceableBy(gh, UID)).toBe(`${root} can be written by any user`);
     chmodSync(root, 0o1777);
     expect(replaceableBy(gh, UID)).toBeNull();
+    // A group can write to it: refused, unless its members are administrators.
+    const group = statSync(root).gid;
     chmodSync(root, 0o775);
-    expect(replaceableBy(gh, UID)).toBeNull();
+    expect(replaceableBy(gh, UID, [])).toBe(
+      `${root} can be written by the members of group ${group}`,
+    );
+    expect(replaceableBy(gh, UID, [group])).toBeNull();
+    chmodSync(root, 0o1775);
+    expect(replaceableBy(gh, UID, [])).toBeNull();
+    chmodSync(root, 0o755);
+    chmodSync(gh, 0o664);
+    expect(replaceableBy(gh, UID, [])).toBe(
+      `${gh} can be written by the members of group ${group}`,
+    );
     expect(replaceableBy(gh, UID + 1)).toBe(`${gh} belongs to uid ${UID}`);
   });
 

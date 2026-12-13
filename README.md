@@ -144,20 +144,27 @@ nullrivet --update-to 1.8.0     # a given release, an earlier one included
 - A release is downloaded from `github.com` and GitHub's storage only, over HTTPS, with a bounded
   number of redirects, a size limit and time limits.
 - The `gh` used is the first on `PATH`, among its absolute entries. It needs to be 2.49 or later,
-  with `--source-ref`, and signed in, and no user other than root and the one updating may be able
-  to replace it: a directory that any user can write to is refused, unless sticky. A `gh` reached
-  through a link is run from the file the link resolves to, which is the one checked. `gh` is not
-  given the providers' API keys. Where `gh` cannot be asked, nothing is installed and the reason is
-  told; `--allow-unverified` then installs on the checksum alone, with a warning. A provenance `gh`
-  refuses is never installed.
+  with `--source-ref`, and signed in, and no user other than root, the administrators and the one
+  updating may be able to replace it. The file and every directory above it must belong to root or
+  that user, and be writable by no one else: neither by any user nor by a group, except root's and,
+  on macOS, `admin`, which Homebrew's directories belong to. A group is refused even when the user
+  is its only member, as with a group per user and a umask of 002. A sticky directory, such as
+  `/tmp`, is accepted. A `gh` reached through a link is run from the file the link resolves to,
+  which is the one checked. `gh` is not given the providers' API keys. Where `gh` cannot be asked,
+  nothing is installed and the reason is told; `--allow-unverified` then installs on the checksum
+  alone, with a warning. A provenance `gh` refuses is never installed.
 - The new executable is written next to the installed one and replaces it by a rename, once every
   check passed and the installed executable is still the one read at the start: a failure, or an
-  installation made meanwhile by another means, leaves it as it was.
+  installation made meanwhile by another means, leaves it as it was. The rename is the update: what
+  fails after it, such as removing the download's directory, is a warning, and the update is
+  reported as done.
 
 One update runs at a time for an executable: it takes a lock, `.nullrivet-update.lock` beside it,
 which the system releases when the update ends, however it ends; another update refuses while one
 holds it. An update killed or cut off by a power loss leaves its download in a
-`.nullrivet-update.*` directory beside the executable, which the next update removes.
+`.nullrivet-update.*` directory beside the executable, which the next update removes. It removes
+such a directory only when it holds what an update writes there, the download and the marker file
+an update writes first, and nothing else; any other is left in place, with a warning.
 
 An executable is updated by its owner, in place: one that root or another user owns, has the
 setuid or setgid bit, or is in a directory its owner cannot write to is refused, with no attempt to

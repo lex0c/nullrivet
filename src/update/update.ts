@@ -8,10 +8,13 @@ import {
   mkdtempSync,
   openSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
+  rmdirSync,
   statSync,
+  unlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { errorMessage } from '../errors.ts';
@@ -55,6 +58,12 @@ export interface UpdateIO {
 const LOCK_NAME = '.nullrivet-update.lock';
 const WORK_PREFIX = '.nullrivet-update.';
 const WORK_DIRECTORY = /^\.nullrivet-update\.[A-Za-z0-9]{6}$/;
+// Written first in each download directory. A name and an owner do not show that a directory is
+// an update's: an update removes only a directory that holds this file, with this text, and the
+// download, nothing else.
+const WORK_MARKER = 'nullrivet-update';
+const WORK_MARKER_TEXT = 'The download of a nullrivet update. The next update removes it.\n';
+const DOWNLOAD = 'nullrivet';
 
 // The package manager that installed the executable at `real`, by where it is, or null. Each has
 // its own way to update what it installed, and keeps a record of it that a replacement would
@@ -100,6 +109,34 @@ const installedVersion = async (real: string, signal: AbortSignal): Promise<Vers
 
 const text = (version: Version): string => version.join('.');
 
+// Removes the download directory of an update, file by file, or says why it is left in place: it
+// holds what an update does not write there, or files without the marker an update writes first.
+// An empty one is removed: an update killed between making it and marking it leaves it so.
+const removeWorkDirectory = (path: string, uid: number): string | null => {
+  const info = lstatSync(path);
+  if (!info.isDirectory() || info.uid !== uid) return `it is not a directory of uid ${uid}`;
+  const names: string[] = [];
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (!entry.isFile() || (entry.name !== WORK_MARKER && entry.name !== DOWNLOAD)) {
+      return `it holds ${entry.name}, which an update does not write`;
+    }
+    names.push(entry.name);
+  }
+  if (names.length > 0) {
+    const marker = join(path, WORK_MARKER);
+    const marked =
+      names.includes(WORK_MARKER) &&
+      lstatSync(marker).size === Buffer.byteLength(WORK_MARKER_TEXT) &&
+      readFileSync(marker, 'utf8') === WORK_MARKER_TEXT;
+    if (!marked) return 'it does not hold the marker an update writes in its directory';
+  }
+  // The marker last: a removal cut short leaves a directory that is still marked.
+  if (names.includes(DOWNLOAD)) unlinkSync(join(path, DOWNLOAD));
+  if (names.includes(WORK_MARKER)) unlinkSync(join(path, WORK_MARKER));
+  rmdirSync(path);
+  return null;
+};
+
 // Directories of earlier updates that ended without their cleanup, as on SIGKILL or a power loss.
 // Removed under the lock, so that none of them is another update's.
 const removeLeftovers = (dir: string, uid: number, warn: (text: string) => void): void => {
@@ -107,7 +144,8 @@ const removeLeftovers = (dir: string, uid: number, warn: (text: string) => void)
     if (!entry.isDirectory() || !WORK_DIRECTORY.test(entry.name)) continue;
     const path = join(dir, entry.name);
     try {
-      if (lstatSync(path).uid === uid) rmSync(path, { recursive: true, force: true });
+      const kept = removeWorkDirectory(path, uid);
+      if (kept !== null) warn(`the directory ${path} was left in place: ${kept}`);
     } catch (error) {
       warn(
         `the directory ${path}, left by an earlier update, cannot be removed: ${errorMessage(error)}`,
@@ -158,14 +196,26 @@ const install = async (
   const lock = takeLock(join(dir, LOCK_NAME));
   if ('held' in lock) throw new Error(`another update of ${real} is running`);
   if ('problem' in lock) throw new Error(lock.problem);
+  const warn = (text: string): void => io.stderr(`warning: ${text}\n`);
+  // Never throws: it runs after the rename too, once the update is done.
   let work: string | null = null;
   const cleanup = (): void => {
-    if (work !== null) rmSync(work, { recursive: true, force: true });
+    if (work === null) return;
+    const path = work;
+    work = null;
+    try {
+      const kept = removeWorkDirectory(path, io.uid);
+      if (kept !== null) warn(`the update's directory ${path} was left in place: ${kept}`);
+    } catch (error) {
+      warn(
+        `the update's directory ${path} cannot be removed: ${errorMessage(error)}; the next update tries again`,
+      );
+    }
   };
   // A second interrupt ends the process at once; the exit handlers still run.
   process.on('exit', cleanup);
   try {
-    removeLeftovers(dir, io.uid, (warning) => io.stderr(`warning: ${warning}\n`));
+    removeLeftovers(dir, io.uid, warn);
     // The executable is read once the lock is held, and compared before it is replaced: an
     // update that found a version before another installed a later one would otherwise put it
     // back.
@@ -206,11 +256,12 @@ const install = async (
     io.stderr(`${real}: installing ${version} in place of ${from}\n`);
 
     work = mkdtempSync(join(dir, WORK_PREFIX));
+    writeFileSync(join(work, WORK_MARKER), WORK_MARKER_TEXT, { flag: 'wx', mode: 0o600 });
     const url = `${RELEASES_URL}/download/v${version}`;
     const sums = await downloadText(`${url}/SHA256SUMS`, io.fetch, io.signal);
     const expected = listedDigest(sums, asset);
     if (expected === null) throw new Error(`the release's SHA256SUMS does not list ${asset} once`);
-    const file = join(work, 'nullrivet');
+    const file = join(work, DOWNLOAD);
     if ((await downloadFile(`${url}/${asset}`, file, io.fetch, io.signal)) !== expected) {
       throw new Error(`${asset} is not the file the release's SHA256SUMS lists`);
     }
@@ -241,11 +292,13 @@ const install = async (
     if (identityOf(real) !== identity) {
       throw new Error(`${real} was replaced during the update, by another installation`);
     }
+    // The update is done once the rename is: what fails after it is told as a warning, and the
+    // outcome stays `updated`.
     renameSync(file, real);
     try {
       syncDirectory(dir);
     } catch (error) {
-      io.stderr(`warning: ${dir} could not be synced to disk: ${errorMessage(error)}\n`);
+      warn(`${dir} could not be synced to disk: ${errorMessage(error)}`);
     }
     io.stdout(`updated ${real} from ${from} to nullrivet ${version}\n`);
     if (installed !== null) {
@@ -257,7 +310,13 @@ const install = async (
   } finally {
     cleanup();
     process.removeListener('exit', cleanup);
-    lock.release();
+    try {
+      lock.release();
+    } catch (error) {
+      warn(
+        `the lock ${join(dir, LOCK_NAME)} could not be released: ${errorMessage(error)}; it is released when nullrivet exits`,
+      );
+    }
   }
 };
 

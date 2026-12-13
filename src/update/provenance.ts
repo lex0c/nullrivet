@@ -18,11 +18,22 @@ const GH_TIMEOUT_MS = 30_000;
 const VERIFY_TIMEOUT_MS = 120_000;
 const KEPT_OUTPUT_CHARS = 2_000;
 
-// Why `path` could be replaced by a user other than root and `uid`, or null. gh decides what is
-// installed, so a gh another user can replace is not asked. A directory others can write to is
-// refused unless sticky; one its group can write to is not, as Homebrew's and those of systems that
-// give each user a group of their own are.
-export const replaceableBy = (path: string, uid: number): string | null => {
+// Groups whose members are administrators, who can replace any file already: root's, and on macOS
+// admin, which Homebrew's directories belong to and are writable by.
+export const ADMIN_GROUPS: readonly number[] = process.platform === 'darwin' ? [0, 80] : [0];
+
+// Why `path` could be replaced by a user other than root, an administrator and `uid`, or null. gh
+// decides what is installed, so a gh another user can replace is not asked. The file and every
+// directory above it must belong to root or `uid`, and be writable by no one else: neither by any
+// user nor by a group other than the administrators'. A group is refused even when `uid` is its
+// only member, as on systems that give each user a group of their own: who else belongs to it
+// cannot be told from here. A sticky directory lets no one rename or remove another's entries, and
+// is accepted.
+export const replaceableBy = (
+  path: string,
+  uid: number,
+  adminGroups: readonly number[] = ADMIN_GROUPS,
+): string | null => {
   let real: string;
   try {
     real = realpathSync(path);
@@ -33,7 +44,10 @@ export const replaceableBy = (path: string, uid: number): string | null => {
     const info = lstatSync(level);
     if (info.uid !== 0 && info.uid !== uid) return `${level} belongs to uid ${info.uid}`;
     const sticky = info.isDirectory() && (info.mode & 0o1000) !== 0;
-    if ((info.mode & 0o002) !== 0 && !sticky) return `${level} can be written by any user`;
+    if (!sticky && (info.mode & 0o002) !== 0) return `${level} can be written by any user`;
+    if (!sticky && (info.mode & 0o020) !== 0 && !adminGroups.includes(info.gid)) {
+      return `${level} can be written by the members of group ${info.gid}`;
+    }
     if (dirname(level) === level) return null;
   }
 };
