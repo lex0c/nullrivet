@@ -24,6 +24,12 @@ limit of 10 minutes, and checks the outcome on disk and in the events. The runne
 per task (steps, tokens, compactions, duration) with the reasons for any failure, and exits with 1
 when a task fails.
 
+The CLI gets the runner's environment, credentials included, without nullrivet's own settings:
+`NULLRIVET_MODEL`, `NULLRIVET_EFFORT`, `NULLRIVET_PERMISSION`, `NULLRIVET_SANDBOX`,
+`NULLRIVET_MAX_STEPS`, `NULLRIVET_MAX_TOKENS` and `NULLRIVET_TIMEOUT`. Each task sets the mode,
+sandbox and limits it needs, and `--model` and `--effort` the rest, so a shell that makes
+`readonly` its default changes no run.
+
 A model's answers vary from run to run, so a single pass or failure says little about a task the
 model gets right only some of the time. With `--repeat`, the line of a task gives how many of its
 runs passed and the median of their statistics, and each reason for a failure with the number of
@@ -32,11 +38,14 @@ runs that gave it; the runner exits with 1 when any run fails. The runs are sequ
 ## Results
 
 With `--results`, each run appends one line to the file: the task, the run's number, the model and
-effort, the commit the CLI ran from, marked `-dirty` when the tree differs from it, the results
-file aside, whether it passed and the reasons it did not, how it ended and its exit code, its
-duration, steps, compactions, tokens by kind and tool errors. No event, material or text of the
-model is written. Runs of several models, efforts and commits can be appended to one file and
-compared by those fields.
+effort, the commit the CLI ran from, whether it passed and the reasons it did not, how it ended and
+its exit code, its duration, steps, compactions, tokens by kind and tool errors. No event, material
+or text of the model is written. Runs of several models, efforts and commits can be appended to one
+file and compared by those fields.
+
+The commit is read before each run, since the tree can change between runs, and is marked `-dirty`
+when the tree differs from it. Results files do not count: the one given, and any other `*.jsonl`.
+When git cannot tell, as outside a repository or without git, the commit is `unknown`.
 
 ```bash
 bun --env-file=.env evals/run.ts --model anthropic/claude-haiku-5-5 --task unattended/ \

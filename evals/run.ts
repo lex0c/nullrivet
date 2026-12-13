@@ -62,10 +62,63 @@ const selected = tasks.filter(
   (task) => values.task === undefined || values.task.some((name) => task.name.startsWith(name)),
 );
 
-const runTask = async (task: EvalTask): Promise<EvalRun & { ms: number }> => {
+// The settings of nullrivet that the CLI would take from the environment, which the runner and
+// each task give it instead: a shell that sets one, as NULLRIVET_PERMISSION=readonly to make
+// readonly its default, would otherwise change what every task runs with, and an effort taken from
+// it would be missing from the results.
+const CLI_SETTINGS = [
+  'NULLRIVET_MODEL',
+  'NULLRIVET_EFFORT',
+  'NULLRIVET_PERMISSION',
+  'NULLRIVET_SANDBOX',
+  'NULLRIVET_MAX_STEPS',
+  'NULLRIVET_MAX_TOKENS',
+  'NULLRIVET_TIMEOUT',
+];
+const taskEnv = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !CLI_SETTINGS.includes(name)),
+);
+
+// The commit the CLI runs from, marked when the tree differs from it: a result is reproduced from
+// that tree, not from the commit alone. It is read before each run, as the tree may change between
+// two of them. Results files are data, not code the CLI runs: the one given and any other *.jsonl
+// do not count. 'unknown' when git cannot tell.
+const commitOf = (results: string): string => {
+  const git = (...args: string[]): string | null => {
+    try {
+      const done = Bun.spawnSync(['git', ...args], { cwd: import.meta.dir });
+      return done.success ? done.stdout.toString().trim() : null;
+    } catch {
+      return null;
+    }
+  };
+  const head = git('rev-parse', '--verify', 'HEAD');
+  const top = git('rev-parse', '--show-toplevel');
+  if (head === null || top === null) return 'unknown';
+  const inTree = relative(top, resolve(results));
+  const excluded =
+    inTree.startsWith('..') || isAbsolute(inTree) ? [] : [`:(top,literal,exclude)${inTree}`];
+  const status = git(
+    'status',
+    '--porcelain',
+    '--untracked-files=normal',
+    '--',
+    ':/',
+    ':(top,glob,exclude)**/*.jsonl',
+    ...excluded,
+  );
+  if (status === null) return 'unknown';
+  return status === '' ? head : `${head}-dirty`;
+};
+
+// A run as the report and the results take it.
+type TaskRun = EvalRun & { ms: number; commit: string };
+
+const runTask = async (task: EvalTask): Promise<TaskRun> => {
   const dir = mkdtempSync(join(tmpdir(), 'nullrivet-eval-'));
   task.setup(dir);
   const before = snapshot(dir);
+  const commit = values.results === undefined ? '' : commitOf(values.results);
   const started = performance.now();
   const child = Bun.spawn(
     [
@@ -81,7 +134,7 @@ const runTask = async (task: EvalTask): Promise<EvalRun & { ms: number }> => {
     ],
     {
       cwd: dir,
-      env: process.env,
+      env: taskEnv,
       stdin: task.input === undefined ? 'ignore' : Buffer.from(task.input),
       stdout: 'pipe',
       stderr: 'pipe',
@@ -102,7 +155,7 @@ const runTask = async (task: EvalTask): Promise<EvalRun & { ms: number }> => {
     if (e.type === 'tool:start') answer = '';
     else if (e.type === 'text:delta') answer += String(e.text);
   }
-  const run: EvalRun & { ms: number } = {
+  const run: TaskRun = {
     dir,
     code,
     events,
@@ -114,6 +167,7 @@ const runTask = async (task: EvalTask): Promise<EvalRun & { ms: number }> => {
     tools: events.filter((e) => e.type === 'tool:start').map((e) => String(e.name)),
     changed: snapshot(dir) !== before,
     ms: performance.now() - started,
+    commit,
   };
   return run;
 };
@@ -131,30 +185,9 @@ const tokenCountsOf = (run: EvalRun): Record<(typeof TOKEN_KINDS)[number], numbe
 const tokensOf = (run: EvalRun): number =>
   Object.values(tokenCountsOf(run)).reduce((sum, count) => sum + count, 0);
 
-// The commit the CLI ran from, marked when the tree differs from it: a result is reproduced from
-// that tree, not from the commit alone. The results file does not count, as it may be in the tree.
-const commitOf = (results: string): string => {
-  const git = (...args: string[]) =>
-    Bun.spawnSync(['git', ...args], { cwd: import.meta.dir })
-      .stdout.toString()
-      .trim();
-  const head = git('rev-parse', 'HEAD');
-  if (head === '') return 'unknown';
-  const inTree = relative(git('rev-parse', '--show-toplevel'), resolve(results));
-  const excluded =
-    inTree.startsWith('..') || isAbsolute(inTree) ? [] : [`:(top,literal,exclude)${inTree}`];
-  return git('status', '--porcelain', '--', ':/', ...excluded) === '' ? head : `${head}-dirty`;
-};
-const commit = values.results === undefined ? '' : commitOf(values.results);
-
 // One line of `--results` for a run: what it was given and what it did, never its events, which
 // hold the material and the model's text.
-const writeResult = (
-  task: EvalTask,
-  run: EvalRun & { ms: number },
-  index: number,
-  failures: string[],
-) => {
+const writeResult = (task: EvalTask, run: TaskRun, index: number, failures: string[]) => {
   if (values.results === undefined) return;
   const line = {
     at: new Date().toISOString(),
@@ -162,7 +195,7 @@ const writeResult = (
     run: index + 1,
     model,
     effort: values.effort ?? null,
-    commit,
+    commit: run.commit,
     passed: failures.length === 0,
     failures,
     endReason: run.events.findLast((e) => e.type === 'agent:end')?.reason ?? null,
@@ -194,7 +227,7 @@ interface RunSummary {
   kept: string | undefined;
 }
 
-const summarize = (task: EvalTask, run: EvalRun & { ms: number }, index: number): RunSummary => {
+const summarize = (task: EvalTask, run: TaskRun, index: number): RunSummary => {
   const failures = task.check(run);
   writeResult(task, run, index, failures);
   const keep = values.keep === true || failures.length > 0;
