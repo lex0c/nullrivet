@@ -38,15 +38,21 @@ runs that gave it; the runner exits with 1 when any run fails. The runs are sequ
 ## Results
 
 With `--results`, each run appends one line to the file: the task, the run's number, the model and
-effort, the provider's endpoint and settings, the commit the CLI ran from, whether it passed and the
-reasons it did not, how it ended and its exit code, its duration, steps, compactions, tokens by kind
-and tool errors. Runs of several models, efforts, endpoints and commits can be appended to one file
-and compared by those fields.
+the effort asked for, the provider's endpoint and settings, the commit the CLI ran from, whether it
+passed and the reasons it did not, how it ended and its exit code, its duration, steps, compactions,
+tokens by kind and tool errors. Runs of several models, efforts, endpoints and commits can be
+appended to one file and compared by those fields.
 
-The endpoint is the one the model's requests go to, as `--list-models` shows it: without
-credentials, query or fragment. The settings are the other `NULLRIVET_<FAMILY>_*` variables of the
-model's family that are set, such as `NULLRIVET_OLLAMA_NUM_CTX`, with their values; credentials are
-in the families' own variables, such as `ANTHROPIC_API_KEY`, which are not written.
+The effort is the one given with `--effort`. Each provider maps it to what the model takes, which
+can be a lower level, a budget of thinking tokens, or nothing: the line records what was asked.
+
+The endpoint is the origin the model's requests go to, resolved as the CLI resolves it, and
+`endpointPathSha256` the SHA-256 of its path, which can hold a gateway's credential: two paths on
+one origin are told apart without the path being written. The settings are those of the model's
+family that change what the model is asked or how its answer is counted, such as
+`NULLRIVET_OLLAMA_NUM_CTX` and `NULLRIVET_ANTHROPIC_THINKING`, with their values, when set. Other
+variables of the family's prefix are not written, nor credentials, which are in the families' own
+variables, such as `ANTHROPIC_API_KEY`.
 
 No event, material, transcript or reply of the model is written. The reasons a run failed are the
 checks' own sentences, which can quote what the run did, such as a command the model ran or the

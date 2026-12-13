@@ -3,10 +3,8 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
-import { FAMILY_ADAPTERS, findCatalogEntry } from '../src/providers/catalog.ts';
-import { displayUrl } from '../src/providers/discovery.ts';
-import { isProviderFamily, modelBaseUrl } from '../src/providers/resolve.ts';
 import { OPS_TASKS } from './ops.ts';
+import { providerRecord } from './provider-settings.ts';
 import { type EvalRun, type EvalTask, snapshot, TASKS } from './tasks.ts';
 
 // Runs the evaluation tasks against a real model and prints one line per task. Each task runs the
@@ -185,33 +183,7 @@ const tokenCountsOf = (run: EvalRun): Record<(typeof TOKEN_KINDS)[number], numbe
   return counts;
 };
 
-// What the model's family is run with besides the model and the effort, which two runs of one model
-// can differ by: the endpoint, as --list-models shows it, without credentials, query or fragment;
-// and the family's other NULLRIVET_<FAMILY>_* settings, such as Ollama's context size. A family's
-// credentials are in variables of its own, as ANTHROPIC_API_KEY, never NULLRIVET_ ones.
-const providerOf = (id: string): { endpoint: string | null; settings: Record<string, string> } => {
-  const family = id.slice(0, Math.max(id.indexOf('/'), 0));
-  if (!isProviderFamily(family)) return { endpoint: null, settings: {} };
-  const adapter = FAMILY_ADAPTERS[family];
-  const url = modelBaseUrl(adapter, findCatalogEntry(id), taskEnv);
-  const prefix = `NULLRIVET_${family.toUpperCase()}_`;
-  const settings: Record<string, string> = {};
-  for (const [name, value] of Object.entries(taskEnv).sort(([a], [b]) => a.localeCompare(b))) {
-    if (
-      name.startsWith(prefix) &&
-      name !== adapter.baseUrlEnv &&
-      value !== undefined &&
-      value !== ''
-    ) {
-      settings[name] = value;
-    }
-  }
-  return {
-    endpoint: url === undefined ? `invalid ${adapter.baseUrlEnv}` : displayUrl(url),
-    settings,
-  };
-};
-const provider = providerOf(model);
+const provider = providerRecord(model, taskEnv);
 
 const tokensOf = (run: EvalRun): number =>
   Object.values(tokenCountsOf(run)).reduce((sum, count) => sum + count, 0);
@@ -226,8 +198,11 @@ const writeResult = (task: EvalTask, run: TaskRun, index: number, failures: stri
     task: task.name,
     run: index + 1,
     model,
+    // As asked: each provider maps it to what the model takes, which can be a lower level, a
+    // budget of tokens, or nothing.
     effort: values.effort ?? null,
     endpoint: provider.endpoint,
+    endpointPathSha256: provider.endpointPathSha256,
     providerSettings: provider.settings,
     commit: run.commit,
     passed: failures.length === 0,
