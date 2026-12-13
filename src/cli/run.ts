@@ -30,6 +30,7 @@ import { excludeFromChildEnv } from '../tools/env.ts';
 import { BUILTIN_TOOLS } from '../tools/index.ts';
 import type { JobSession } from '../tools/jobs.ts';
 import { outputFiles } from '../tools/output-files.ts';
+import { isLooserMode } from '../tools/policy.ts';
 import type { ToolEffect } from '../tools/types.ts';
 import { parseCli, USAGE, USAGE_HINT, UsageError } from './args.ts';
 import { EVIDENCE_EXIT_CODES, EXIT_CODES, UPDATE_EXIT_CODES } from './exit-codes.ts';
@@ -193,6 +194,15 @@ export const runCli = async (io: CliIO): Promise<number> => {
   const jobSession: JobSession = interactive ? 'interactive' : 'one-shot';
   if (prompt.length === 0 && !interactive) {
     return fail('no prompt given; pass the task as an argument or on stdin', 'usage');
+  }
+  // Nobody answers the requests of a task that runs on its own. It is refused rather than run in
+  // another mode: in auto it would change what the operator meant to approve, and in readonly it
+  // would fail at its first change.
+  if (config.mode === 'ask' && !interactive) {
+    return fail(
+      'ask mode needs the interactive session, where the operator approves each change and command: start nullrivet in a terminal without a prompt, piped input or --json, or choose auto or readonly for this task',
+      'usage',
+    );
   }
   if (interactive && config.apply) {
     return fail(
@@ -413,9 +423,13 @@ export const runCli = async (io: CliIO): Promise<number> => {
     }
     if (resumed !== null) {
       agent.conversation.restore(resumed.conversation);
-      if (resumed.mode === 'readonly' && config.mode === 'auto') {
+      if (isLooserMode(config.mode, resumed.mode)) {
+        const keep =
+          resumed.mode === 'readonly'
+            ? 'keep it read-only'
+            : 'keep approving its changes and commands';
         warnings.push(
-          'this session was last run in readonly mode and continues in auto mode; pass --permission readonly to keep it read-only',
+          `this session was last run in ${resumed.mode} mode and continues in ${config.mode} mode; pass --permission ${resumed.mode} to ${keep}`,
         );
       }
       if (resumed.sandbox !== undefined && config.sandbox === undefined) {

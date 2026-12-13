@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  EXECUTION_MODE_NAMES,
   type ExecutionMode,
   isExecutionMode,
+  isLooserMode,
   isToolAllowed,
   nextExecutionMode,
   permissionDecision,
@@ -84,5 +86,22 @@ describe('nextExecutionMode', () => {
     expect(nextExecutionMode('auto')).toBe('readonly');
     expect(nextExecutionMode('readonly')).toBe('ask');
     expect(nextExecutionMode('ask')).toBe('auto');
+  });
+});
+
+describe('isLooserMode', () => {
+  test('orders the modes from readonly to ask to auto', () => {
+    expect(isLooserMode('auto', 'readonly')).toBe(true);
+    expect(isLooserMode('auto', 'ask')).toBe(true);
+    expect(isLooserMode('ask', 'readonly')).toBe(true);
+    expect(isLooserMode('ask', 'auto')).toBe(false);
+    expect(isLooserMode('readonly', 'ask')).toBe(false);
+    for (const mode of ['auto', 'readonly', 'ask'] as const) {
+      expect(isLooserMode(mode, mode)).toBe(false);
+    }
+  });
+
+  test('the names of the modes read as a list', () => {
+    expect(EXECUTION_MODE_NAMES).toBe('auto, readonly or ask');
   });
 });

@@ -1,7 +1,7 @@
 import { SUMMARY_OPEN } from '../context/compaction.ts';
 import { isProviderFamily } from '../providers/resolve.ts';
 import type { ProviderContentBlock, ProviderMessage } from '../providers/types.ts';
-import { type ExecutionMode, isExecutionMode } from '../tools/policy.ts';
+import { EXECUTION_MODES, type ExecutionMode, isExecutionMode } from '../tools/policy.ts';
 import type { SummaryState } from './conversation.ts';
 
 // The state of a conversation, enough to continue it: the history as the agent keeps it and what
@@ -174,7 +174,7 @@ export const parseConversationSnapshot = (value: unknown): SnapshotResult => {
       requestMode !== null &&
       (typeof requestMode !== 'string' || !isExecutionMode(requestMode))
     ) {
-      fail('requestMode must be auto, readonly or null');
+      fail(`requestMode must be null or one of ${EXECUTION_MODES.join(', ')}`);
     }
     checkStructure(messages, summary);
     return {

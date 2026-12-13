@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { parseCli, parseDuration, UsageError } from '../../src/cli/args.ts';
+import { parseCli, parseDuration, USAGE, UsageError } from '../../src/cli/args.ts';
 
 describe('parseDuration', () => {
   test('accepts seconds, minutes and hours', () => {
@@ -115,6 +115,39 @@ describe('--sandbox', () => {
     const unset = parseCli(['go'], { NULLRIVET_SANDBOX: '', NULLRIVET_PERMISSION: '' }, '/tmp');
     expect(unset.sandbox).toBeUndefined();
     expect(unset.mode).toBe('auto');
+  });
+});
+
+describe('--permission', () => {
+  test('accepts ask from the flag and from the environment', () => {
+    expect(parseCli(['-p', 'ask'], {}, '/tmp').mode).toBe('ask');
+    expect(parseCli([], { NULLRIVET_PERMISSION: 'ask' }, '/tmp').mode).toBe('ask');
+    expect(parseCli(['-p', 'readonly'], { NULLRIVET_PERMISSION: 'ask' }, '/tmp').mode).toBe(
+      'readonly',
+    );
+  });
+
+  test('refuses any other mode, naming the three', () => {
+    expect(() => parseCli(['--permission', 'supervised', 'go'], {}, '/tmp')).toThrow(
+      "--permission must be auto, readonly or ask, got 'supervised'",
+    );
+    expect(() => parseCli(['go'], { NULLRIVET_PERMISSION: 'yes' }, '/tmp')).toThrow(
+      "NULLRIVET_PERMISSION must be auto, readonly or ask, got 'yes'",
+    );
+  });
+
+  test('an unattended task refuses ask, which nobody would answer', () => {
+    expect(() => parseCli(['--unattended', 'defensive', '-p', 'ask', 'go'], {}, '/tmp')).toThrow(
+      '--unattended defensive runs with the permission auto; --permission ask is refused',
+    );
+    expect(() =>
+      parseCli(['--unattended', 'monitor', 'go'], { NULLRIVET_PERMISSION: 'ask' }, '/tmp'),
+    ).toThrow('NULLRIVET_PERMISSION=ask is refused');
+  });
+
+  test('the help names ask and says it needs the interactive session', () => {
+    expect(USAGE).toContain('auto (default), readonly, or ask');
+    expect(USAGE).toContain('(interactive session only)');
   });
 });
 

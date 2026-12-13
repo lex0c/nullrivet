@@ -314,6 +314,51 @@ describe('/apply', () => {
   });
 });
 
+describe('/apply and /discard in ask mode', () => {
+  test('keep the approvals of the session, whose context they do not change', async () => {
+    const h = await harness();
+    await run(h, '/permission ask');
+    h.agent.approvals.grant('project', {
+      tool: { name: 'write_file', effect: 'write', targetPaths: () => [] },
+      input: { path: 'a', content: '' },
+      targets: ['/tmp/a'],
+      root: '/tmp',
+    });
+    h.ctx.workspace = {
+      root: '/tmp',
+      active: true,
+      busy: false,
+      runningJobs: () => 0,
+      failure: () => null,
+      preview: () => ({
+        entries: [{ path: 'a', change: 'added', kind: 'file' }],
+        shown: new Map(),
+        pending: 1,
+      }),
+      apply: async () => ({
+        report: { applied: ['a'], notApplied: [], stopped: null },
+        failure: null,
+        instructionsChanged: false,
+        stopped: null,
+        warnings: [],
+      }),
+      discard: async () => ({ warnings: [], stopped: null }),
+    } as unknown as WorkspaceSession;
+    h.ctx.ask = async (question) => {
+      const code = /(apply|discard) ([0-9A-F]{4})/.exec(question);
+      return code === null ? null : `${code[1]} ${code[2]}`;
+    };
+    await run(h, '/apply');
+    await run(h, '/discard');
+    expect(h.notices.map((notice) => notice.text)).toEqual([
+      'Execution mode set to ask; it applies from the next tool call.',
+      'A new sandbox runs on the project as it is now.',
+      'The changes were discarded. A new sandbox runs on the project as it is.',
+    ]);
+    expect(h.agent.approvals.list().map((approval) => approval.scope)).toEqual(['project']);
+  });
+});
+
 describe('/apply during a task', () => {
   test('reads the AGENTS.md files again once the task ends, not while it runs', async () => {
     const h = await harness();

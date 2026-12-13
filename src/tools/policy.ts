@@ -6,8 +6,17 @@ export type ExecutionMode = 'auto' | 'readonly' | 'ask';
 // first press goes to readonly, so tightening never passes through a looser mode.
 export const EXECUTION_MODES: readonly ExecutionMode[] = ['auto', 'readonly', 'ask'];
 
+export const EXECUTION_MODE_NAMES = `${EXECUTION_MODES.slice(0, -1).join(', ')} or ${EXECUTION_MODES.at(-1)}`;
+
 export const nextExecutionMode = (mode: ExecutionMode): ExecutionMode =>
   EXECUTION_MODES[(EXECUTION_MODES.indexOf(mode) + 1) % EXECUTION_MODES.length] ?? 'readonly';
+
+// How far a mode lets a task act: readonly changes nothing, ask only what the operator approves,
+// auto whatever its tools allow.
+const LOOSENESS: Readonly<Record<ExecutionMode, number>> = { readonly: 0, ask: 1, auto: 2 };
+
+export const isLooserMode = (mode: ExecutionMode, than: ExecutionMode): boolean =>
+  LOOSENESS[mode] > LOOSENESS[than];
 
 // What the broker does with a call: run it, run it once the operator approves it, or refuse it.
 export type PermissionDecision = 'allow' | 'ask' | 'deny';

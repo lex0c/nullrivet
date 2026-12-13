@@ -242,6 +242,24 @@ describe('SessionFile', () => {
     expect((await openOk(path)).data?.conversation).toEqual(state('mine').conversation);
   });
 
+  test('the mode is one of the three, ask included', () => {
+    const parse = (mode: unknown) =>
+      parseSessionFile(
+        JSON.stringify({
+          format: SESSION_FORMAT,
+          version: 1,
+          createdAt: 'a',
+          updatedAt: 'b',
+          ...state(),
+          mode,
+        }),
+      );
+    const ask = parse('ask');
+    expect(ask.ok && ask.data.mode).toBe('ask');
+    const unknown = parse('supervised');
+    expect(unknown.ok ? 'ok' : unknown.error).toBe('mode must be auto, readonly or ask');
+  });
+
   test('an invalid conversation inside a session file is refused', () => {
     const parsed = parseSessionFile(
       JSON.stringify({
@@ -297,6 +315,40 @@ describe('SessionLink', () => {
     agent.clear();
     await agent.checkpoint?.();
     expect(JSON.parse(readFileSync(path, 'utf8')).mcp).toEqual(['issues']);
+    link.detach();
+  });
+
+  // Approvals hold for the session that gave them: a conversation continued from the file starts
+  // with none.
+  test('saves the mode but never the approvals kept for the session', async () => {
+    const agent = await agentWith();
+    agent.mode = 'ask';
+    const path = join(tempDir(), 's.json');
+    const link = new SessionLink(agent, '/tmp', () => undefined, new PromptHistory());
+    link.attach((await openOk(path)).file);
+    agent.conversation.appendUser('run the tests');
+    agent.approvals.grant('call', {
+      tool: { name: 'bash', effect: 'exec' },
+      input: { command: 'npm test' },
+      targets: [],
+      root: '/tmp',
+    });
+    agent.approvals.grant('project', {
+      tool: { name: 'write_file', effect: 'write', targetPaths: () => [] },
+      input: { path: 'a', content: '' },
+      targets: ['/tmp/a'],
+      root: '/tmp',
+    });
+    await agent.checkpoint?.();
+    const saved = readFileSync(path, 'utf8');
+    expect(JSON.parse(saved).mode).toBe('ask');
+    expect(saved).not.toContain('npm test');
+    expect(saved).not.toMatch(/approv/i);
+    const reopened = await openOk(path);
+    const resumed = await agentWith();
+    if (reopened.data === null) throw new Error('nothing saved');
+    resumed.conversation.restore(reopened.data.conversation);
+    expect(resumed.approvals.list()).toEqual([]);
     link.detach();
   });
 

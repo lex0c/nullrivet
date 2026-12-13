@@ -9,6 +9,7 @@ import type { ProviderEffort, ProviderMessage } from '../providers/types.ts';
 import { atomicWrite } from '../tools/atomic-write.ts';
 import { isNotFoundError, readUpTo } from '../tools/file-io.ts';
 import {
+  EXECUTION_MODE_NAMES,
   type ExecutionMode,
   isExecutionMode,
   isSandboxProfile,
@@ -84,7 +85,7 @@ export const parseSessionFile = (text: string): Parsed => {
     return { ok: false, error: 'createdAt, updatedAt, model and cwd must be strings' };
   }
   if (typeof mode !== 'string' || !isExecutionMode(mode)) {
-    return { ok: false, error: 'mode must be auto or readonly' };
+    return { ok: false, error: `mode must be ${EXECUTION_MODE_NAMES}` };
   }
   if (sandbox !== undefined && (typeof sandbox !== 'string' || !isSandboxProfile(sandbox))) {
     return { ok: false, error: `sandbox must be ${SANDBOX_PROFILE_NAMES}` };

@@ -509,6 +509,82 @@ describe('ask mode', () => {
     40_000,
   );
 
+  test('a task given on the command line, on stdin or with --json is refused, and nothing runs', async () => {
+    const cwd = tempDir();
+    server.handle(toolsThenText([{ name: 'bash', args: { command: 'touch touched.txt' } }]));
+    const before = server.requests.length;
+    const refusal = 'ask mode needs the interactive session';
+
+    const json = startCli(['--permission', 'ask', 'change things'], { env: cliEnv(server), cwd });
+    expect((await json.finished).code).toBe(2);
+    expect(json.events).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        code: 'usage',
+        message: expect.stringContaining(refusal),
+      }),
+    );
+
+    const plain = Bun.spawn(cliCommand(['-p', 'ask', 'change things']), {
+      env: cliEnv(server),
+      cwd,
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const [plainErr, plainCode] = await Promise.all([
+      new Response(plain.stderr).text(),
+      plain.exited,
+    ]);
+    expect(plainCode).toBe(2);
+    expect(plainErr).toContain(refusal);
+
+    const piped = Bun.spawn(cliCommand([]), {
+      env: cliEnv(server, { NULLRIVET_PERMISSION: 'ask' }),
+      cwd,
+      stdin: 'pipe',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    piped.stdin.write('change things');
+    piped.stdin.end();
+    const [pipedErr, pipedCode] = await Promise.all([
+      new Response(piped.stderr).text(),
+      piped.exited,
+    ]);
+    expect(pipedCode).toBe(2);
+    expect(pipedErr).toContain(refusal);
+
+    expect(server.requests.length).toBe(before);
+    expect(existsSync(join(cwd, 'touched.txt'))).toBe(false);
+  }, 30_000);
+
+  test('a session last run in ask mode warns when it continues in a looser mode only', async () => {
+    const cwd = tempDir();
+    server.handle(() => ({ text: 'ok' }));
+    const first = startCli(['--session', 's.json', 'look'], { env: cliEnv(server), cwd });
+    expect((await first.finished).code).toBe(0);
+    // As an interactive session in ask mode leaves it.
+    const path = join(cwd, 's.json');
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), mode: 'ask' }));
+    const loose = startCli(['--session', 's.json', 'go on'], { env: cliEnv(server), cwd });
+    expect((await loose.finished).code).toBe(0);
+    expect(loose.events).toContainEqual(
+      expect.objectContaining({
+        type: 'warning',
+        message:
+          'this session was last run in ask mode and continues in auto mode; pass --permission ask to keep approving its changes and commands',
+      }),
+    );
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), mode: 'ask' }));
+    const strict = startCli(['-p', 'readonly', '--session', 's.json', 'go on'], {
+      env: cliEnv(server),
+      cwd,
+    });
+    expect((await strict.finished).code).toBe(0);
+    expect(strict.events.filter((event) => event.type === 'warning')).toEqual([]);
+  }, 30_000);
+
   test.skipIf(Bun.which('python3') === null)(
     'a request waiting when the terminal is gone never runs its call',
     async () => {
@@ -769,7 +845,7 @@ describe('sessions', () => {
     const { code, stderr } = await cli.finished;
     expect(code).toBe(2);
     expect(stderr).toContain(
-      "error: --permission must be auto or readonly, got 'sometimes'\nRun 'nullrivet --help' for the options.\n",
+      "error: --permission must be auto, readonly or ask, got 'sometimes'\nRun 'nullrivet --help' for the options.\n",
     );
     // The help itself would push the error off screen.
     expect(stderr).not.toContain('Options:');
@@ -777,7 +853,7 @@ describe('sessions', () => {
       {
         v: 1,
         type: 'error',
-        message: "--permission must be auto or readonly, got 'sometimes'",
+        message: "--permission must be auto, readonly or ask, got 'sometimes'",
         code: 'usage',
       },
     ]);

@@ -5,6 +5,7 @@ import { errorMessage } from '../errors.ts';
 import type { ProviderEffort } from '../providers/types.ts';
 import { ADVISORY_ID } from '../sandbox/vm/advisories.ts';
 import {
+  EXECUTION_MODE_NAMES,
   type ExecutionMode,
   isExecutionMode,
   isSandboxProfile,
@@ -207,7 +208,8 @@ and for rules that run at an interval.
 Options:
   -m, --model <id>            Model as <family>/<model>, e.g. anthropic/claude-sonnet-5-5
   -e, --effort <level>        Reasoning effort: ${EFFORT_LEVELS.join(', ')}
-  -p, --permission <mode>     auto (default) or readonly
+  -p, --permission <mode>     auto (default), readonly, or ask, where each change and command
+                              waits for the operator's approval (interactive session only)
       --sandbox <profile>     Run the tools in a sandbox (Linux, Bubblewrap): inspect;
                               workspace, where changes to the project stay in the sandbox;
                               or security, with the network of an engagement's scope
@@ -338,7 +340,7 @@ const parseMode = (value: string | undefined, name: string): ExecutionMode | und
   refuseEmptyFlag(value, name);
   if (value === undefined || value === '') return undefined;
   if (!isExecutionMode(value))
-    throw new UsageError(`${name} must be auto or readonly, got '${value}'`);
+    throw new UsageError(`${name} must be ${EXECUTION_MODE_NAMES}, got '${value}'`);
   return value;
 };
 

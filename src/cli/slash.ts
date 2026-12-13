@@ -10,6 +10,7 @@ import type { RefreshReport } from '../sandbox/security.ts';
 import { reviewText } from '../sanitize/display.ts';
 import { resolvePath } from '../tools/paths.ts';
 import {
+  EXECUTION_MODE_NAMES,
   EXECUTION_MODES,
   type ExecutionMode,
   isExecutionMode,
@@ -134,8 +135,6 @@ const describeMcp = (
 
 const plural = (count: number, one: string, many: string): string =>
   `${count} ${count === 1 ? one : many}`;
-
-const MODE_NAMES = `${EXECUTION_MODES.slice(0, -1).join(', ')} or ${EXECUTION_MODES.at(-1)}`;
 
 // What an approval covers, on one line. Hidden characters, line feeds included, are written as
 // their code points.
@@ -303,7 +302,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
         return;
       }
       if (!isExecutionMode(args)) {
-        ctx.notice('error', `Unknown mode '${args}'; use ${MODE_NAMES}.`);
+        ctx.notice('error', `Unknown mode '${args}'; use ${EXECUTION_MODE_NAMES}.`);
         return;
       }
       ctx.agent.mode = args;
