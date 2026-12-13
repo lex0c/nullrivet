@@ -38,10 +38,19 @@ runs that gave it; the runner exits with 1 when any run fails. The runs are sequ
 ## Results
 
 With `--results`, each run appends one line to the file: the task, the run's number, the model and
-effort, the commit the CLI ran from, whether it passed and the reasons it did not, how it ended and
-its exit code, its duration, steps, compactions, tokens by kind and tool errors. No event, material
-or text of the model is written. Runs of several models, efforts and commits can be appended to one
-file and compared by those fields.
+effort, the provider's endpoint and settings, the commit the CLI ran from, whether it passed and the
+reasons it did not, how it ended and its exit code, its duration, steps, compactions, tokens by kind
+and tool errors. Runs of several models, efforts, endpoints and commits can be appended to one file
+and compared by those fields.
+
+The endpoint is the one the model's requests go to, as `--list-models` shows it: without
+credentials, query or fragment. The settings are the other `NULLRIVET_<FAMILY>_*` variables of the
+model's family that are set, such as `NULLRIVET_OLLAMA_NUM_CTX`, with their values; credentials are
+in the families' own variables, such as `ANTHROPIC_API_KEY`, which are not written.
+
+No event, material, transcript or reply of the model is written. The reasons a run failed are the
+checks' own sentences, which can quote what the run did, such as a command the model ran or the
+error that ended it: a results file is not free of what the model wrote.
 
 The commit is read before each run, since the tree can change between runs, and is marked `-dirty`
 when the tree differs from it. Results files do not count: the one given, and any other `*.jsonl`.
