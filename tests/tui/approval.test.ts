@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { type ApprovalRequest, approvalScopes } from '../../src/agent/approvals.ts';
+import {
+  type ApprovalRequest,
+  approvalScopes,
+  type SessionApproval,
+} from '../../src/agent/approvals.ts';
 import type { ToolCall } from '../../src/agent/tool-broker.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
 import type { SandboxProfile } from '../../src/tools/policy.ts';
@@ -11,6 +15,7 @@ import {
   approvalOptions,
   CONTENT_PREVIEW_LINES,
   describeAnswer,
+  describeKept,
   openApproval,
 } from '../../src/tui/approval.ts';
 import type { KeyEvent } from '../../src/tui/keys.ts';
@@ -274,19 +279,47 @@ describe('approvalKey', () => {
 });
 
 describe('describeAnswer', () => {
-  test('names what was allowed and for how long', () => {
-    const req = edit();
-    expect(describeAnswer(req, { allow: true })).toBe('Allowed once.');
-    expect(describeAnswer(req, { allow: true, remember: 'file' })).toContain(
-      `edits and overwrites of ${ROOT}/src/a.ts are allowed for the rest of the session`,
+  test('gives the answer alone, and does not say an approval is kept before it is', () => {
+    expect(describeAnswer({ allow: true })).toBe('Allowed once.');
+    for (const remember of ['call', 'file', 'project', 'tool'] as const) {
+      const said = describeAnswer({ allow: true, remember });
+      expect(said).toBe(
+        'Allowed. The approval is kept for the session if the call is cleared to run.',
+      );
+    }
+    expect(describeAnswer({ allow: false })).toBe('Denied.');
+    expect(describeAnswer({ allow: false, feedback: 'no' })).toBe('Denied: no');
+  });
+});
+
+describe('describeKept', () => {
+  const kept = (
+    scope: SessionApproval['scope'],
+    tool: string,
+    subject: string,
+  ): SessionApproval => ({
+    id: 1,
+    scope,
+    tool,
+    subject,
+    uses: 0,
+  });
+
+  test('names what the approval kept for the session covers', () => {
+    expect(describeKept(kept('call', 'bash', '{}'))).toBe(
+      'This exact bash command is allowed for the rest of the session.',
     );
-    expect(describeAnswer(req, { allow: true, remember: 'project' })).toContain(
-      `file changes in ${ROOT} are allowed`,
+    expect(describeKept(kept('call', 'mcp__records__update', '{}'))).toBe(
+      'mcp__records__update calls with these exact arguments are allowed for the rest of the session.',
     );
-    expect(describeAnswer(bash(), { allow: true, remember: 'call' })).toContain(
-      'this exact command is allowed',
+    expect(describeKept(kept('file', 'edit_file', `${ROOT}/src/a\u202E\n.ts`))).toBe(
+      `Edits and overwrites of ${ROOT}/src/a<U+202E><U+000A>.ts are allowed for the rest of the session.`,
     );
-    expect(describeAnswer(req, { allow: false })).toBe('Denied.');
-    expect(describeAnswer(req, { allow: false, feedback: 'no' })).toBe('Denied: no');
+    expect(describeKept(kept('project', 'write_file', ROOT))).toBe(
+      `File changes in ${ROOT}, but in its .git directories, are allowed for the rest of the session.`,
+    );
+    expect(describeKept(kept('tool', 'bash_jobs', 'bash_jobs'))).toBe(
+      'Every bash_jobs call is allowed for the rest of the session.',
+    );
   });
 });

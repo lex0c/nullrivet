@@ -53,12 +53,14 @@ Common behavior:
   for the same tool with the same arguments, and for `edit_file` and `write_file` the same file as
   the write reaches it; for `edit_file` and `write_file`, for edits and overwrites of one file,
   compared as the write reaches it, links followed, or for every file in the project directory but
-  those in a `.git` directory, which ask each time; and for every call of `bash_jobs`, the one tool that declares it can be
-  approved as a whole, since it changes nothing. A call refused this way ends with
+  those in a `.git` directory, which ask each time; and for every call of `bash_jobs`, the one tool
+  that declares it can be approved as a whole, since it changes nothing. Right before the write
+  runs, the files it reaches are resolved again. A call refused this way ends with
   `approval.denied`, with the operator's reason when one was given; `approval.interrupted` when the
-  task ended while it waited; `approval.unavailable` when nobody can be asked, which the CLI
-  prevents by refusing `ask` mode outside the interactive session; and `approval.failed` when the
-  request could not be made. A command still waiting when the engagement's window ends is refused
+  task ended while it waited; `approval.stale` when a write now reaches another file than the one
+  approved, as when a link changed while the operator answered, and its approval is not kept;
+  `approval.unavailable` when nobody can be asked, which the CLI prevents by refusing `ask` mode
+  outside the interactive session; and `approval.failed` when the request could not be made. A command still waiting when the engagement's window ends is refused
   with `engagement.window`. A subagent never asks: it runs in `readonly`.
 - **Arguments** come from the model and are validated by each tool. Invalid arguments come back as
   an `input.invalid` error result.

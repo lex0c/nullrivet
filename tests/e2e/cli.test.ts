@@ -454,7 +454,8 @@ describe('ask mode', () => {
       await Bun.sleep(1_500);
       type('change things\r');
       await Bun.sleep(UNTIL_ARMED_MS);
-      type('1\r');
+      // Allowed for the session: the second option of a command.
+      type('2\r');
       await Bun.sleep(UNTIL_ARMED_MS);
       type('\x1b');
       const results = await resultsReceived(before, 2);
@@ -467,7 +468,12 @@ describe('ask mode', () => {
       expect(existsSync(join(cwd, 'allowed.txt'))).toBe(true);
       expect(existsSync(join(cwd, 'denied.txt'))).toBe(false);
       expect(output).toContain('Permission required');
-      expect(output).toContain('Allowed once.');
+      const answered = output.indexOf('Allowed. The approval is kept for the session if the call');
+      const kept = output.indexOf(
+        'This exact bash command is allowed for the rest of the session.',
+      );
+      expect(answered).toBeGreaterThan(-1);
+      expect(kept).toBeGreaterThan(answered);
       expect(output).toContain('Denied.');
     },
     40_000,

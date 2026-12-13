@@ -80,6 +80,13 @@ const interruptedWaiting = (name: string): ToolResult =>
     `${name} was not executed: the task was interrupted while the call waited for the user's approval`,
   );
 
+const targetMoved = (name: string, target: string): ToolResult =>
+  toolError(
+    'approval.stale',
+    `${name} was not executed: the file it writes to changed after its approval was given, and is now ${target}`,
+    'Issue the call again if it is still needed: the user is then asked about the file it reaches now.',
+  );
+
 const deepFreeze = <T>(value: T): T => {
   if (value !== null && typeof value === 'object') {
     for (const item of Object.values(value)) deepFreeze(item);
@@ -90,6 +97,8 @@ const deepFreeze = <T>(value: T): T => {
 
 interface Approved {
   approval: CallApproval;
+  // The first file the call writes to now that is not one the approval was given for, if any.
+  moved(): string | null;
   // Keeps or counts the session's approval, once the call is cleared to run.
   confirm(): void;
 }
@@ -116,10 +125,16 @@ const seekApproval = async (
     targets: targets.map(gate.writeTarget),
     root: gate.writeTarget(gate.root),
   };
+  // A link on a path can change while the operator reads the request, or while the start of the
+  // call is written: the files are resolved again right before the dispatch, and a call that would
+  // reach another file than the one approved does not run.
+  const moved = (): string | null =>
+    targets.map(gate.writeTarget).find((target, i) => target !== subject.targets[i]) ?? null;
   const kept = gate.approvals.covering(subject);
   if (kept !== null) {
     return {
       approval: { by: 'session', scope: kept.scope },
+      moved,
       confirm: () => gate.approvals.use(kept),
     };
   }
@@ -160,6 +175,7 @@ const seekApproval = async (
   }
   return {
     approval: { by: 'operator', scope: remember ?? 'once' },
+    moved,
     confirm: () => {
       if (remember !== undefined) gate.approvals.use(gate.approvals.grant(remember, subject));
     },
@@ -350,6 +366,10 @@ export const executeToolCall = async (
       const endedSince = window?.closed() ?? null;
       if (endedSince !== null) return refuse(windowRefusal(call.name, endedSince), true);
     }
+    // With nothing awaited between this and the dispatch. A write that reaches another file than the
+    // one approved is refused, and its approval is not kept.
+    const moved = approved?.moved() ?? null;
+    if (moved !== null) return refuse(targetMoved(call.name, moved), started);
     // The call is cleared to run: only now is an approval kept for the session, so that one given
     // for a call refused after it, as by a lost backend or a closed window, is not.
     approved?.confirm();

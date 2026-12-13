@@ -137,6 +137,9 @@ interface Entry extends SessionApproval {
 export class SessionApprovals {
   private readonly entries = new Map<string, Entry>();
   private lastId = 0;
+  // Told of each approval as it is kept: the interface says so then, and not when the operator
+  // answers, since the call may still be refused before it runs and its approval not kept.
+  onKept: ((approval: SessionApproval) => void) | null = null;
 
   constructor(private readonly context: () => ApprovalContext) {}
 
@@ -168,19 +171,22 @@ export class SessionApprovals {
             ? subject.root
             : (subject.targets[0] as string);
     const key = entryKey(scope, covered);
-    const existing = this.entries.get(key);
-    if (existing !== undefined) return this.copy(existing);
-    this.lastId += 1;
-    const entry: Entry = {
-      id: this.lastId,
-      scope,
-      tool: subject.tool.name,
-      subject: covered,
-      uses: 0,
-      context: this.contextDigest(),
-    };
-    this.entries.set(key, entry);
-    return this.copy(entry);
+    let entry = this.entries.get(key);
+    if (entry === undefined) {
+      this.lastId += 1;
+      entry = {
+        id: this.lastId,
+        scope,
+        tool: subject.tool.name,
+        subject: covered,
+        uses: 0,
+        context: this.contextDigest(),
+      };
+      this.entries.set(key, entry);
+    }
+    const kept = this.copy(entry);
+    this.onKept?.(kept);
+    return kept;
   }
 
   // Counts a call that ran under the approval.

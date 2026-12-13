@@ -479,7 +479,10 @@ controls, zero-width and unusual spaces) are shown as their code point, such as 
   the engagement's scope. `/apply` and `/discard` keep them. `/approvals` lists them with what each
   covers and how many calls ran under it; `/approvals revoke <n>` and `/approvals clear` revoke them.
 - **Checks first.** The broker asks after every check that can refuse the call without you, and
-  checks again after your answer: an approval is kept only once its call is cleared to run.
+  checks again after your answer: an approval is kept only once its call is cleared to run, and the
+  scrollback says so then. Right before a write runs, the file it reaches is resolved again: if a
+  link changed it while you answered, the call is refused with `approval.stale` and nothing is
+  kept.
 - **Not a sandbox.** An approval never widens the sandbox: the call runs within its profile, and a
   write to the project of `inspect` still fails. The sandbox is the isolation boundary; `ask` is
   your authorization of each action.

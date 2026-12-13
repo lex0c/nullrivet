@@ -655,6 +655,81 @@ describe('ask mode', () => {
     expect(requests.map((r) => r.targets)).toEqual([['/work/src/a.ts'], ['/home/user/.bashrc']]);
   });
 
+  test('refuses a write whose file changes while the operator answers, and keeps no approval', async () => {
+    const { backend, executed } = executing();
+    const links = new Map<string, string>();
+    const approval = gate(
+      async () => {
+        links.set('/work/src/a.ts', '/home/user/.bashrc');
+        return { allow: true, remember: 'file' };
+      },
+      { writeTarget: (path) => links.get(path) ?? path },
+    );
+    const result = await executeToolCall(
+      { id: 'e', name: 'edit_file', input: { path: 'src/a.ts', edits: [] } },
+      context([edit], { mode: 'ask', backend, approval }),
+    );
+    expect(result.content).toBe(
+      'error [approval.stale]: edit_file was not executed: the file it writes to changed after its approval was given, and is now /home/user/.bashrc\n' +
+        'hint: Issue the call again if it is still needed: the user is then asked about the file it reaches now.',
+    );
+    expect(executed).toEqual([]);
+    expect(approval.approvals.list()).toEqual([]);
+  });
+
+  test('says an approval is kept only once its call is cleared to run', async () => {
+    const { backend, executed } = executing();
+    const told: string[] = [];
+    let lost: string | null = 'the sandbox stopped';
+    const approval = gate(async () => ({ allow: true, remember: 'call' }));
+    approval.approvals.onKept = (kept) => told.push(`${kept.scope} after ${executed.length} runs`);
+    const ctx = context([bash], {
+      mode: 'ask',
+      backend: { ...backend, failure: () => lost },
+      approval,
+    });
+    expect((await executeToolCall(bunTest, ctx)).meta?.errorCode).toBe('sandbox.lost');
+    expect(told).toEqual([]);
+    lost = null;
+    expect((await executeToolCall(bunTest, ctx)).isError).toBe(false);
+    expect(told).toEqual(['call after 0 runs']);
+    expect(executed).toHaveLength(1);
+  });
+
+  test('refuses a write whose file changes as its start is recorded, under a kept approval too', async () => {
+    const { backend, executed } = executing();
+    const links = new Map<string, string>();
+    let moveOnStart = false;
+    const refused: string[] = [];
+    const record: CallRecorder = {
+      failed: () => null,
+      nextCallId: () => 'c',
+      started: () => {
+        if (moveOnStart) links.set('/work/src/a.ts', '/home/user/.bashrc');
+        return true;
+      },
+      finished: () => undefined,
+      refused: (_callId, _call, _agent, started, result) =>
+        refused.push(`${result.meta?.errorCode}${started ? ' after its start' : ''}`),
+    };
+    const { approver } = operator({ allow: true, remember: 'file' });
+    const approval = gate(approver, { writeTarget: (path) => links.get(path) ?? path });
+    const ctx = context([edit], {
+      mode: 'ask',
+      backend,
+      approval,
+      engagement: { closed: () => null, ended: new AbortController().signal, recorder: record },
+    });
+    const change = { id: 'e', name: 'edit_file', input: { path: 'src/a.ts', edits: [] } };
+    expect((await executeToolCall(change, ctx)).isError).toBe(false);
+    moveOnStart = true;
+    const result = await executeToolCall(change, ctx);
+    expect(result.meta?.errorCode).toBe('approval.stale');
+    expect(refused).toEqual(['approval.stale after its start']);
+    expect(executed).toHaveLength(1);
+    expect(approval.approvals.list().map((kept) => kept.uses)).toEqual([1]);
+  });
+
   test('does not run a call whose task is interrupted while it waits', async () => {
     const { backend, executed } = executing();
     const turn = new AbortController();

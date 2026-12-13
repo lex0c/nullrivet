@@ -9,7 +9,13 @@ import type { ResolveResult } from '../providers/resolve.ts';
 import { formatApplyReport, formatChanges, type Paint } from '../sandbox/changeset/summary.ts';
 import { terminalText } from '../sanitize/display.ts';
 import { nextExecutionMode, type SandboxProfile } from '../tools/policy.ts';
-import { type ApprovalPanel, approvalKey, describeAnswer, openApproval } from '../tui/approval.ts';
+import {
+  type ApprovalPanel,
+  approvalKey,
+  describeAnswer,
+  describeKept,
+  openApproval,
+} from '../tui/approval.ts';
 import { applyKey, type InputState, inputWithText } from '../tui/input-editor.ts';
 import { createKeyParser, type KeyEvent } from '../tui/keys.ts';
 import { formatPermanent } from '../tui/permanent.ts';
@@ -249,6 +255,7 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
         () => cancelQuestion(),
         () => {
           agent.approver = null;
+          agent.approvals.onKept = null;
         },
         () => stopBackgroundEvents(),
         () => stopSubagentActivity(),
@@ -451,7 +458,7 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
           dispatch({
             type: 'approval-close',
             level: 'info',
-            text: describeAnswer(request, decision),
+            text: describeAnswer(decision),
             now: Date.now(),
           });
           resolve(decision);
@@ -466,6 +473,12 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
         });
       });
     agent.approver = approve;
+    // Said once the call is cleared to run, after the answer: a call refused meanwhile, as by a lost
+    // sandbox or a file that changed, keeps no approval.
+    agent.approvals.onKept = (approval) => {
+      dispatch({ type: 'notice', level: 'info', text: describeKept(approval) });
+      syncApprovals();
+    };
 
     // The keys of a call waiting for approval, but Ctrl+C, which interrupts the task as it does
     // otherwise, and so withdraws the request.

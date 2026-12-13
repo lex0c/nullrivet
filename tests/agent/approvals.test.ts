@@ -168,6 +168,19 @@ describe('an approval of a tool', () => {
 });
 
 describe('the approvals of a session', () => {
+  test('tell their listener of each approval as it is kept, and of nothing else', () => {
+    const approvals = new SessionApprovals(() => context());
+    const told: string[] = [];
+    approvals.onKept = (kept) => told.push(`${kept.id} ${kept.scope}`);
+    approvals.covering(command({ command: 'bun test' }));
+    const kept = approvals.grant('call', command({ command: 'bun test' }));
+    approvals.use(kept);
+    approvals.grant('file', change('/work/src/a.ts'));
+    approvals.revoke(1);
+    approvals.clear();
+    expect(told).toEqual(['1 call', '2 file']);
+  });
+
   test('are listed with what they cover and how many calls ran under them', () => {
     const approvals = new SessionApprovals(() => context());
     const kept = approvals.grant('call', command({ command: 'bun test' }));

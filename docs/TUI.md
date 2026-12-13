@@ -210,7 +210,10 @@ session's approver (`src/cli/repl.ts`), which shows it and waits for the answer.
   a second, which the agent does not make, would be refused. A request ends without an answer when
   its call is withdrawn: the task interrupted, the engagement's window closed for a command, or the
   session closing. The scrollback then says that the call did not run. Each answer is recorded in
-  the scrollback with what it allowed (`Allowed once.`, `Denied: <reason>`).
+  the scrollback (`Allowed once.`, `Denied: <reason>`). An approval kept for the session is
+  announced on a line of its own only once it is kept, as its call is cleared to run
+  (`SessionApprovals.onKept`): the answer says only that it will be kept, since the call may still
+  be refused after it, by a lost sandbox or a file that changed, and then keeps nothing.
 - **The count.** An approval is kept as its call is cleared to run, so the status line's count is
   read again at the end of each tool call and after each command; `/approvals` lists and revokes
   them.

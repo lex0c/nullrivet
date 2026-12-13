@@ -1,4 +1,9 @@
-import type { ApprovalDecision, ApprovalRequest, ApprovalScope } from '../agent/approvals.ts';
+import type {
+  ApprovalDecision,
+  ApprovalRequest,
+  ApprovalScope,
+  SessionApproval,
+} from '../agent/approvals.ts';
 import { mcpServerOf } from '../mcp/config.ts';
 import { reviewText } from '../sanitize/display.ts';
 import type { SandboxProfile } from '../tools/policy.ts';
@@ -204,22 +209,28 @@ export const approvalKey = (panel: ApprovalPanel, key: KeyEvent, now: number): P
 };
 
 // What the operator answered, for the scrollback.
-export const describeAnswer = (request: ApprovalRequest, decision: ApprovalDecision): string => {
+export const describeAnswer = (decision: ApprovalDecision): string => {
   if (!decision.allow) {
     return decision.feedback === undefined ? 'Denied.' : `Denied: ${decision.feedback}`;
   }
-  const scope = decision.remember;
-  if (scope === undefined) return 'Allowed once.';
-  switch (scope) {
+  return decision.remember === undefined
+    ? 'Allowed once.'
+    : 'Allowed. The approval is kept for the session if the call is cleared to run.';
+};
+
+// An approval kept for the session, once its call is cleared to run. A path is kept to one line.
+export const describeKept = (approval: SessionApproval): string => {
+  const path = reviewText(approval.subject).replace(/\n/g, '<U+000A>');
+  switch (approval.scope) {
     case 'call':
-      return isCommandTool(request.tool.name)
-        ? 'Allowed, and this exact command is allowed for the rest of the session.'
-        : 'Allowed, and calls with these exact arguments are allowed for the rest of the session.';
+      return isCommandTool(approval.tool)
+        ? `This exact ${approval.tool} command is allowed for the rest of the session.`
+        : `${approval.tool} calls with these exact arguments are allowed for the rest of the session.`;
     case 'file':
-      return `Allowed, and edits and overwrites of ${reviewText(request.targets[0] ?? 'this file')} are allowed for the rest of the session.`;
+      return `Edits and overwrites of ${path} are allowed for the rest of the session.`;
     case 'project':
-      return `Allowed, and file changes in ${reviewText(request.root)} are allowed for the rest of the session.`;
+      return `File changes in ${path}, but in its .git directories, are allowed for the rest of the session.`;
     case 'tool':
-      return `Allowed, and every ${request.tool.name} call is allowed for the rest of the session.`;
+      return `Every ${approval.tool} call is allowed for the rest of the session.`;
   }
 };
