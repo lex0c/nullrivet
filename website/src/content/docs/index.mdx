@@ -1,7 +1,7 @@
 ---
 title: Overview
 searchTitle: AI agent for infrastructure and security
-description: Open-source, ephemeral AI agent for infrastructure and security in the terminal, with runtime-enforced permissions, sandboxed commands and the model you choose.
+description: "Open-source AI agent for infrastructure and security in the terminal: autonomous investigations, scoped engagements, verifiable evidence, the model you choose."
 ---
 
 import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
@@ -10,15 +10,16 @@ import BoundaryDiagram from '../../components/diagrams/BoundaryDiagram.astro';
 <div class="not-content">
   <p class="hero-tagline">An ephemeral AI agent for infrastructure and security</p>
   <p class="hero-subline">
-    Model-agnostic. Runtime-enforced permissions. Sandboxed execution on demand. Autonomous
-    investigations.
+    Autonomous investigations. Scoped engagements with verifiable evidence. Runtime-enforced
+    permissions, with the model you choose.
   </p>
 </div>
 
-nullrivet reads and edits files, runs commands and inspects git repositories, using the model of
-your choice. Run it [interactively](/using/interactive-mode/),
+nullrivet investigates hosts, services, logs and alerts with the model of your choice, and runs
+commands within the limits you set. Work with it [interactively](/using/interactive-mode/),
 [compose it](/using/one-shot-tasks/) with pipes and scripts, or deploy it as a
-[daemon](/automation/daemon/) that investigates events and reports structured findings.
+[daemon](/automation/daemon/) that investigates events as they arrive and reports structured
+findings.
 
 ```sh title="Terminal"
 journalctl -u ssh --since today -o cat |
@@ -48,12 +49,16 @@ only: see [what runs on each platform](/getting-started/installation/#platforms)
 
     <a class="more" href="/automation/unattended-tasks/">Unattended tasks</a>
   </Card>
-  <Card title="Software engineering" icon="laptop">
-    Read and change code, run builds and tests, review diffs and history.
+  <Card title="Incident response" icon="warning">
+    Examine the disk image of a host suspected of compromise, and run a suspicious file in a
+    virtual machine, without changing the evidence. Linux only.
 
-    <a class="more" href="/getting-started/quickstart/">Quickstart</a>
+    <a class="more" href="/use-cases/incident-response/">Incident response</a>
   </Card>
 </CardGrid>
+
+nullrivet also reads and changes code, runs builds and tests, and reviews diffs and history, under
+the same execution modes and sandboxes: see the [Quickstart](/getting-started/quickstart/).
 
 ## Designed around boundaries
 
@@ -63,17 +68,12 @@ what they can reach; a refused call returns to the model as an error.
 <BoundaryDiagram />
 
 <CardGrid>
-  <Card title="Ephemeral by design">
-    The conversation lives in memory. nullrivet writes only what you ask for: a session file, an
-    evidence log, the daemon's records.
+  <Card title="Scoped engagements">
+    An engagement file sets the destinations, ports and time window a security task may reach, and
+    the sandbox enforces them in its network, whatever the model asks. A hash-chained
+    [evidence log](/security/evidence-log/) records what ran and what the sandbox could reach.
 
-    <a class="more" href="/architecture/state-and-persistence/">State and persistence</a>
-  </Card>
-  <Card title="Runtime-enforced permissions">
-    The execution mode you set decides which tools the model is offered, and the tool broker
-    refuses any other call, whatever the model asks.
-
-    <a class="more" href="/security/execution-modes/">Execution modes</a>
+    <a class="more" href="/security/engagement-scope/">Engagement scope</a>
   </Card>
   <Card title="Isolated execution">
     Opt-in Linux sandboxes limit what commands see, reach on the network and consume. For security
@@ -81,10 +81,11 @@ what they can reach; a refused call returns to the model as an error.
 
     <a class="more" href="/security/sandbox-profiles/">Sandbox profiles</a>
   </Card>
-  <Card title="Model-agnostic">
-    Anthropic, OpenAI, Google, xAI and OpenRouter, or a local Ollama server.
+  <Card title="Runtime-enforced permissions">
+    The execution mode you set decides which tools the model is offered, and the tool broker
+    refuses any other call, whatever the model asks.
 
-    <a class="more" href="/using/models-and-providers/">Models and providers</a>
+    <a class="more" href="/security/execution-modes/">Execution modes</a>
   </Card>
   <Card title="Composable automation">
     Plain answers on stdout or NDJSON events, unattended tasks, a daemon that turns events into
@@ -92,10 +93,16 @@ what they can reach; a refused call returns to the model as an error.
 
     <a class="more" href="/automation/events/">Events</a>
   </Card>
-  <Card title="Verifiable evidence">
-    In a security engagement, a hash-chained log of what ran and of what the sandbox could reach.
+  <Card title="Model-agnostic">
+    Anthropic, OpenAI, Google, xAI and OpenRouter, or a local Ollama server.
 
-    <a class="more" href="/security/evidence-log/">Evidence log</a>
+    <a class="more" href="/using/models-and-providers/">Models and providers</a>
+  </Card>
+  <Card title="Ephemeral by design">
+    The conversation lives in memory. nullrivet writes only what you ask for: a session file, an
+    evidence log, the daemon's records.
+
+    <a class="more" href="/architecture/state-and-persistence/">State and persistence</a>
   </Card>
 </CardGrid>
 

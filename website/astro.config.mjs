@@ -3,7 +3,7 @@ import { defineConfig } from 'astro/config';
 import { base, name, repository, site } from './site.ts';
 
 const description =
-  'Open-source, ephemeral AI agent for infrastructure and security in the terminal, with runtime-enforced permissions, sandboxed commands and the model you choose.';
+  'Open-source AI agent for infrastructure and security in the terminal: autonomous investigations, scoped engagements, verifiable evidence, the model you choose.';
 
 export default defineConfig({
   site,

@@ -1,17 +1,17 @@
 # Nullrivet
 
-**Ephemeral, model-agnostic AI agent for the terminal, designed for software engineering, infrastructure operations, and authorized cybersecurity work.**
+**Ephemeral, model-agnostic AI agent for infrastructure operations and authorized security work, in the terminal.**
 
-Nullrivet investigates systems, analyzes code, executes commands, and automates complex tasks through an interactive terminal interface, one-shot execution, or event-driven autonomous investigations.
+Nullrivet investigates hosts, services, logs and alerts, and runs commands within limits the runtime enforces: in an interactive session, as a one-shot task in a pipeline, or unattended, in response to events, where it reports structured findings. It also reads and changes code, under the same limits.
 
-- **Ephemeral by design.** Conversations live in memory. No implicit database, persistent history, cache, or configuration. Session persistence and evidence collection are explicit.
-- **Model-agnostic.** Supports Anthropic, OpenAI, Google, xAI, OpenRouter, and Ollama. Use cloud-hosted or local models without changing your workflow.
-- **Enforced execution policies.** Tool permissions are enforced by the runtime, not merely described in the system prompt. Supports unrestricted `auto` and broker-enforced `readonly` execution modes.
-- **Isolated execution.** Optional Linux [sandbox profiles](#sandbox) provide filesystem isolation, network restrictions, resource limits, and disposable workspaces. KVM-backed virtual machines add a separate kernel boundary.
 - **Scoped security operations.** Authorized engagements enforce network destinations, ports, and time windows independently of the model, with optional verifiable, hash-chained evidence logs.
 - **Autonomous investigations.** Run unattended tasks on demand, on a schedule, or in response to external events through the [daemon](#daemon), with execution limits and structured findings.
-- **Extensible.** Supports read-only subagents, MCP servers, and directory-scoped `AGENTS.md` instructions.
+- **Isolated execution.** Optional Linux [sandbox profiles](#sandbox) provide filesystem isolation, network restrictions, resource limits, and disposable workspaces. KVM-backed virtual machines add a separate kernel boundary.
+- **Enforced execution policies.** Tool permissions are enforced by the runtime, not merely described in the system prompt. Supports unrestricted `auto` and broker-enforced `readonly` execution modes.
+- **Model-agnostic.** Supports Anthropic, OpenAI, Google, xAI, OpenRouter, and Ollama. Use cloud-hosted or local models without changing your workflow.
+- **Ephemeral by design.** Conversations live in memory. No implicit database, persistent history, cache, or configuration. Session persistence and evidence collection are explicit.
 - **Automation-friendly.** Interactive sessions, one-shot tasks, stdin pipelines, structured NDJSON events, and meaningful exit codes.
+- **Extensible.** Supports read-only subagents, MCP servers, and directory-scoped `AGENTS.md` instructions.
 
 > **Security boundary:** The default `auto` mode is not sandboxed. `--cwd` is a starting directory, not an access boundary. Sandboxing is opt-in and fails closed. Commands and model providers may retain their own records.
 
