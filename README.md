@@ -303,6 +303,11 @@ in a container or VM for risky work ([trust boundaries](docs/ARCHITECTURE.md#tru
 use the [sandbox](#sandbox). `readonly` prevents changes made through nullrivet's tools, not the
 reading of sensitive files.
 
+To make `readonly` the default, set `NULLRIVET_PERMISSION=readonly` in your shell's profile; a
+session that changes files then needs `--permission auto`. The `defensive` and `offensive`
+[unattended](#unattended-tasks) presets run in `auto` and refuse that variable: run them with
+`NULLRIVET_PERMISSION=`, which counts as unset.
+
 ### Sandbox
 
 `--sandbox inspect` runs the tools that touch files, commands and the network in a worker process
