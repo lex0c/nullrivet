@@ -256,6 +256,11 @@ rejected. OpenRouter `:free` models are used like any other; their routes can be
 rate-limited more strictly, and some record prompts. `nullrivet --list-models` prints the catalog;
 a model missing from it can still be used. Details: [docs/MODELS.md](docs/MODELS.md).
 
+The execution mode, the sandbox and the limits hold whatever the model. The quality of an
+investigation and of its findings does not: it depends on the model, its version and its reasoning
+effort. Evaluate a model on representative material before relying on it unattended, and again
+when any of these changes ([docs/EVALS.md](docs/EVALS.md)).
+
 ## Execution modes
 
 | Mode | Tools offered to the model | Enforcement |

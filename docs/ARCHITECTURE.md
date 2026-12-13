@@ -21,6 +21,10 @@ file.
   NDJSON output and the interactive session are consumers of the same events.
 - **Policy enforced in code.** The execution mode is checked by the tool broker before every tool
   call, not only by choosing which tools the model sees.
+- **Bounded authority is not correct judgment.** The execution mode, the sandbox and the limits
+  bound what a task can do; none checks that its conclusions are right. The quality of
+  investigations and findings depends on the model, its version and its reasoning effort, and is
+  measured, not assumed: [EVALS.md](EVALS.md).
 - **Not a sandbox by default.** The working directory is a starting point, not a boundary.
   Isolation, when needed, comes from the operating system: `--sandbox inspect`,
   `--sandbox workspace` and `--sandbox security` run the tools in Bubblewrap
