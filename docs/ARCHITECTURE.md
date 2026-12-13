@@ -58,6 +58,7 @@ src/
     snapshot.ts            the conversation as data: snapshot format and its validation
     subagent.ts            the delegate tool and the registry of background subagents
     tool-broker.ts         authorization, dispatch to a backend, error containment, sanitizing
+    approvals.ts           ask mode: the scopes of an approval and those kept for the session
     collect.ts             turns a provider stream into one collected step
     retry.ts               retries before the first streamed event
     abortable.ts           abort and stall handling for streams
@@ -141,10 +142,12 @@ src/
     view.ts, permanent.ts  live region and scrollback formatting
     screen.ts              inline differential renderer
     markdown-stream.ts     splits streamed Markdown into settled and pending blocks
+    approval.ts            the choice of a call waiting for approval: options and keys
     keys.ts, input-editor.ts, term.ts, render/
   sanitize/
     ansi.ts                removes terminal escape sequences and control bytes
-    display.ts             cleans text for the terminal, bidirectional controls included
+    display.ts             cleans text for the terminal, bidirectional controls included, or
+                           shows hidden characters as code points for a review
     fence.ts               fences around untrusted text embedded in prompts
 ```
 
@@ -354,16 +357,39 @@ lines (or bytes, for very long lines) with a marker showing how much was dropped
 When `bash`, `git`, `delegate` or an MCP tool reduce a result, the complete output is also written
 to private temporary files, split into parts no larger than what `read_file` and `grep` accept, and
 a line below the reduced text names them. Reduction then affects what the model sees first, not what
-it can recover: it reads the omitted part with the read tools, in either mode, instead of running
+it can recover: it reads the omitted part with the read tools, in every mode, instead of running
 the command again. The files are removed when nullrivet exits and never before, so a path in the
 conversation stays valid for the whole run. Limits and states are described in
 [TOOLS.md](TOOLS.md#saved-output).
 
 ## Tools and the execution policy
 
-A tool declares its effect: `read`, `write` or `exec`. In `readonly` mode only `read` tools are
-offered to the model, and the tool broker refuses any other call before running it, so a call the
-model was not offered, or a mode change during a turn, cannot cause a side effect.
+A tool declares its effect: `read`, `write` or `exec`. `permissionDecision` in
+`tools/policy.ts` turns a mode and an effect into one of three decisions: `read` tools are allowed
+in every mode; `write` and `exec` tools are allowed in `auto`, asked for in `ask` and refused in
+`readonly`; an effect or a mode the policy does not know is refused in every mode. Only the tools
+a mode does not refuse are offered to the model, and the tool broker decides again before running
+each call, so a call the model was not offered, or a mode change during a turn, cannot cause a side
+effect.
+
+In `ask` mode, the broker gets the operator's approval of a call after every check that can refuse
+it without the operator (an unknown tool, the policy, the last step, a closed window, new
+`AGENTS.md` instructions), and the checks a wait can change (a lost backend, an ended window, the
+start of the evidence record) run again after the answer. The operator is shown a frozen copy of
+the call, with the files a write reaches; the wait ends with the task, and for a command with the
+engagement's window. The operator can keep an approval for the session (`agent/approvals.ts`): for
+the same tool with the same canonical arguments, for one file or for the project directory (for
+`edit_file` and `write_file` alike), or for every call of a tool that declares `approvableByTool`,
+which only `bash_jobs`, which changes nothing, does. File scopes compare the paths as the write
+reaches them: on the host, with links followed as `atomicWrite` follows them; in a sandbox, the
+paths themselves, since the sandbox keeps writes in its own directories. An approval is kept only
+once its call is cleared to run, right before it is dispatched, so the approval of a call refused
+after the answer is not kept. Approvals belong to one agent and live in memory: `clear()` revokes
+them, and each records a digest of the context it was given in (the starting directory, the
+project root, the sandbox profile, the engagement's scope), so a change of context drops it. A
+call with no approver, as outside the interactive session, is refused with `approval.unavailable`;
+the CLI refuses `ask` mode there before anything starts. The evidence log records how each call
+was approved. Subagents run in `readonly` whatever the session's mode, and never ask.
 
 The conversation records the mode of its last request. When the next request is made in another
 mode, an `<agent-note>` saying so is added to the last user message, after the prompt or the tool
@@ -578,8 +604,10 @@ The CLI edge does the rest:
   SIGHUP the process exits right after, without waiting for the turn to end.
 - **Continuing.** The file records the model, effort, mode and sandbox profile it was last run
   with. The model and effort are used when the invocation does not choose them; the mode and the
-  sandbox only produce a warning, when a session continues in `auto` after `readonly` or without
-  the sandbox it ran in, because permissions come from the invocation alone. `AGENTS.md` files
+  sandbox only produce a warning, when a session continues in a looser mode (in the order
+  `readonly`, `ask`, `auto`) or without the sandbox it ran in, because permissions come from the
+  invocation alone. Approvals given in `ask` mode are never saved, so a continued session starts
+  with none. `AGENTS.md` files
   are not stored, since they are added when each request is built, so a continued session reads
   them again from disk.
 - **Prompt history.** The file also holds the prompt history of the interactive session, with the

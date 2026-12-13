@@ -1,23 +1,26 @@
 # Tools
 
 nullrivet exposes eleven tools to the model. Each declares an effect, which decides whether it is
-available in `readonly` mode. `delegate` is offered only in the interactive session. With `--mcp`,
-the tools of MCP servers are added, with the effect the MCP file gives each; in a sandbox, only
-those it gives `read` ([MCP.md](MCP.md)).
+available in `readonly` mode and whether it waits for the operator's approval in `ask` mode.
+`delegate` is offered only in the interactive session. With `--mcp`, the tools of MCP servers are
+added, with the effect the MCP file gives each; in a sandbox, only those it gives `read`
+([MCP.md](MCP.md)).
 
-| Tool | Effect | `auto` | `readonly` |
-|---|---|---|---|
-| `read_file` | read | yes | yes |
-| `glob` | read | yes | yes |
-| `grep` | read | yes | yes |
-| `git` | read | yes | yes |
-| `delegate` | read | yes | yes |
-| `edit_file` | write | yes | no |
-| `write_file` | write | yes | no |
-| `bash` | exec | yes | no |
-| `bash_background` | exec | yes | no |
-| `bash_jobs` | exec | yes | no |
-| `bash_kill` | exec | yes | no |
+| Tool | Effect | `auto` | `readonly` | `ask` |
+|---|---|---|---|---|
+| `read_file` | read | yes | yes | yes |
+| `glob` | read | yes | yes | yes |
+| `grep` | read | yes | yes | yes |
+| `git` | read | yes | yes | yes |
+| `delegate` | read | yes | yes | yes |
+| `edit_file` | write | yes | no | once approved |
+| `write_file` | write | yes | no | once approved |
+| `bash` | exec | yes | no | once approved |
+| `bash_background` | exec | yes | no | once approved |
+| `bash_jobs` | exec | yes | no | once approved |
+| `bash_kill` | exec | yes | no | once approved |
+
+A tool of an effect the policy does not know is refused in every mode.
 
 Common behavior:
 
@@ -44,6 +47,18 @@ Common behavior:
   sandbox, and one interrupted while it waits ends with `tool.cancelled` without running.
   Background jobs end with the old sandbox and are reported as lost. A sandbox that stops on its
   own, or a new one that does not start, ends every later call with `sandbox.lost`.
+- **Approval.** In `ask` mode, the broker holds a call of a `write` or `exec` tool until the
+  operator answers, after every check that can refuse it without the operator, and checks again
+  after the answer. The operator can approve the call once, or keep the approval for the session:
+  for the same tool with the same arguments; for `edit_file` and `write_file`, for edits and
+  overwrites of one file, compared as the write reaches it, links followed, or for every file in the
+  project directory; and for every call of `bash_jobs`, the one tool that declares it can be
+  approved as a whole, since it changes nothing. A call refused this way ends with
+  `approval.denied`, with the operator's reason when one was given; `approval.interrupted` when the
+  task ended while it waited; `approval.unavailable` when nobody can be asked, which the CLI
+  prevents by refusing `ask` mode outside the interactive session; and `approval.failed` when the
+  request could not be made. A command still waiting when the engagement's window ends is refused
+  with `engagement.window`. A subagent never asks: it runs in `readonly`.
 - **Arguments** come from the model and are validated by each tool. Invalid arguments come back as
   an `input.invalid` error result.
 - **Errors** come back to the model as text of the form `error [<code>]: <message>`, followed by a
@@ -451,7 +466,7 @@ that had already ended is left as it was.
 - **Notices.** When a job ends or becomes ready, a runtime note (`<agent-note>`) is added before the
   next request: at the next step of a running task, or with the next prompt. It holds the id, what
   happened, the duration and the log files, never output or the command: runtime notes are trusted,
-  and command output is not. It points to the log, which `read_file` and `grep` read in either mode.
+  and command output is not. It points to the log, which `read_file` and `grep` read in every mode.
   Each event is reported once: one already shown by `bash_jobs` for that job, or by `bash_kill`,
   gets no note; a listing, which has no log details, does not count. A job that has ended by the
   time its notes are taken is reported by its end alone, without the note that it became ready.

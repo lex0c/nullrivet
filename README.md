@@ -7,7 +7,7 @@ Nullrivet investigates hosts, services, logs and alerts, and runs commands withi
 - **Scoped security operations.** Authorized engagements enforce network destinations, ports, and time windows independently of the model, with optional verifiable, hash-chained evidence logs.
 - **Autonomous investigations.** Run unattended tasks on demand, on a schedule, or in response to external events through the [daemon](#daemon), with execution limits and structured findings.
 - **Isolated execution.** Optional Linux [sandbox profiles](#sandbox) provide filesystem isolation, network restrictions, resource limits, and disposable workspaces. KVM-backed virtual machines add a separate kernel boundary.
-- **Enforced execution policies.** Tool permissions are enforced by the runtime, not merely described in the system prompt. Supports unrestricted `auto` and broker-enforced `readonly` execution modes.
+- **Enforced execution policies.** Tool permissions are enforced by the runtime, not merely described in the system prompt. Supports unrestricted `auto`, broker-enforced `readonly`, and `ask`, where each change and command waits for your approval.
 - **Model-agnostic.** Supports Anthropic, OpenAI, Google, xAI, OpenRouter, and Ollama. Use cloud-hosted or local models without changing your workflow.
 - **Ephemeral by design.** Conversations live in memory. No implicit database, persistent history, cache, or configuration. Session persistence and evidence collection are explicit.
 - **Automation-friendly.** Interactive sessions, one-shot tasks, stdin pipelines, structured NDJSON events, and meaningful exit codes.
@@ -258,7 +258,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 |---|---|
 | `-m, --model <id>` | Model as `<family>/<model>`, e.g. `openrouter/deepseek/deepseek-v4-flash`. Required unless `NULLRIVET_MODEL` is set. |
 | `-e, --effort <level>` | Reasoning effort: `low`, `medium`, `high`, `xhigh`, `max`. Ignored by models without reasoning. |
-| `-p, --permission <mode>` | `auto` (default) or `readonly`. An empty value is refused; an empty `NULLRIVET_PERMISSION` counts as unset. |
+| `-p, --permission <mode>` | `auto` (default), `readonly` or `ask`. `ask` needs the interactive session: a task given as an argument, on stdin or with `--json` is refused in it. An empty value is refused; an empty `NULLRIVET_PERMISSION` counts as unset. See [Execution modes](#execution-modes). |
 | `--sandbox <profile>` | Run the tools in a sandbox. Linux with Bubblewrap installed in a system directory; the profile is `inspect` (Bubblewrap 0.8 or later), `workspace` or `security` (0.10 or later). An empty value is refused; an empty `NULLRIVET_SANDBOX` counts as unset. See [Sandbox](#sandbox). |
 | `--engagement <file>` | With `--sandbox security`, which requires it: the engagement file, which sets what the sandbox may reach and when. |
 | `--engagement-sha256 <hash>` | With `--engagement`: the SHA-256 the file must have; a file whose bytes, as they are read, have another is refused. |
@@ -342,7 +342,7 @@ the Bun runtime reads when nullrivet starts:
 |---|---|
 | `0` | The task finished. |
 | `1` | The task failed, or could not start (provider error, unrecoverable stream error, a sandbox or an MCP server that did not start, stdin that could not be read), or its output could not be written to stdout. |
-| `2` | Invalid usage or configuration (bad flag, unknown model, missing credentials). |
+| `2` | Invalid usage or configuration (bad flag, unknown model, missing credentials, `ask` mode outside the interactive session). |
 | `3` | A limit was reached: step limit, time limit, token limit, output limit, or the conversation no longer fits the context window. |
 | `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied (a conflict with a change made on the host during the task, a refusal, or changes that could not be read); the project holds those reported as applied. With `--check-update`: a later release exists. |
 | `5` | With `--sandbox workspace --apply`: applying the changes stopped part-way, on a failure or on a change made on the host during the application itself; the project holds those reported as applied. |
@@ -368,7 +368,7 @@ the tokens spent. The older part of a long conversation is summarized automatica
 |---|---|
 | `Enter` | Send the prompt (or run the selected command). |
 | `Shift+Enter`, `Alt+Enter`, `\` then `Enter` | Insert a newline (`Shift+Enter` only in terminals that report it). |
-| `Shift+Tab` | Switch between `auto` and `readonly`, also while a task runs; it applies from the next tool call and does not stop one already running. |
+| `Shift+Tab` | Step through the execution modes, `auto`, `readonly`, `ask` and back to `auto`, also while a task runs; it applies from the next tool call and does not stop one already running. |
 | `Esc` or `Ctrl+C` while a task runs | Interrupt the task; running commands are terminated. A second `Ctrl+C` exits if the task does not stop. |
 | `Ctrl+C` on a non-empty prompt | Clear the prompt. |
 | `Ctrl+C` twice on an empty prompt | Exit (code 0). With `--sandbox workspace`, the changes not applied are discarded; the first press says how many. |
@@ -383,7 +383,8 @@ the tokens spent. The older part of a long conversation is summarized automatica
 | `/help` | List the commands and keys. |
 | `/model [family/model]` | Show the model, or switch to another one for the next prompts. |
 | `/effort [low\|medium\|high\|xhigh\|max\|off]` | Show or set the reasoning effort. |
-| `/permission [auto\|readonly]` | Show or change the execution mode, like `Shift+Tab`; it applies from the next tool call. |
+| `/permission [auto\|readonly\|ask]` | Show or change the execution mode, like `Shift+Tab`; it applies from the next tool call. |
+| `/approvals [revoke <n>\|clear]` | List the approvals kept for the session in `ask` mode, or revoke one or all of them. See [Ask mode](#ask-mode). |
 | `/compact [focus]` | Summarize the older part of the conversation now; the focus guides the summary. |
 | `/clear` | Discard the conversation and clear the screen. A session file stops being saved and keeps the cleared conversation. |
 | `/instructions [reload]` | List the loaded `AGENTS.md` files, or read them again. |
@@ -422,12 +423,13 @@ when any of these changes ([docs/EVALS.md](docs/EVALS.md)).
 |---|---|---|
 | `auto` (default) | `read_file`, `glob`, `grep`, `git`, `edit_file`, `write_file`, `bash`, `bash_background`, `bash_jobs`, `bash_kill`, `delegate` | None beyond operating system permissions. |
 | `readonly` | `read_file`, `glob`, `grep`, `git`, `delegate` | The other tools are neither offered nor executed, even if the model calls them. |
+| `ask` | The same as `auto` | Read tools run at once; every other call runs only once you approve it, in the interactive session. See [Ask mode](#ask-mode). |
 
 `delegate` is offered only in the interactive session, and `report_finding` only to
-[unattended tasks](#unattended-tasks), in both modes. The tools of [MCP servers](#mcp-servers)
+[unattended tasks](#unattended-tasks), in every mode. The tools of [MCP servers](#mcp-servers)
 follow the effect the MCP file gives them: in `readonly`, only those it classifies `read`.
-Subagents always run in `readonly`, in both modes: only the main agent changes files or runs
-commands.
+Subagents always run in `readonly`, in every mode: only the main agent changes files or runs
+commands, and a subagent never asks for approval.
 
 `auto` is **not a sandbox**: commands run with your privileges, and anything the agent reads (files,
 command output, `AGENTS.md`) can carry prompt injection. Run nullrivet as an unprivileged user, and
@@ -439,6 +441,51 @@ To make `readonly` the default, set `NULLRIVET_PERMISSION=readonly` in your shel
 session that changes files then needs `--permission auto`. The `defensive` and `offensive`
 [unattended](#unattended-tasks) presets run in `auto` and refuse that variable: run them with
 `NULLRIVET_PERMISSION=`, which counts as unset.
+
+### Ask mode
+
+`ask` offers the tools of `auto`, and holds each call of a `write` or `exec` tool, MCP tools
+included, until you approve it; read tools run at once. It needs the interactive session: a task
+given as an argument, on stdin or with `--json` is refused in it, with exit code 2, rather than run
+in another mode.
+
+Each request is printed in full to the scrollback: the sandbox the call runs in, the directory of a
+command and every line of it, each replacement of an `edit_file` call, the size and the first 40
+lines of a `write_file` content (`v` shows the rest), the server and arguments of an MCP call, and
+the file a write reaches when a link leads elsewhere. Long lines wrap; nothing is cut short.
+Characters a terminal would hide or show as something else (control characters, bidirectional
+controls, zero-width and unusual spaces) are shown as their code point, such as `<U+202E>`.
+
+| Choice | Effect |
+|---|---|
+| Allow once | This call runs. |
+| Allow this exact command (or these exact arguments) for this session | Calls of the same tool with the same arguments run without asking. A command allowed for `bash` still asks as `bash_background`. |
+| Allow edits and overwrites of this file for this session | `edit_file` and `write_file` calls on that file run without asking. The file is the one the write reaches, links followed. |
+| Allow all file changes in this project for this session | `edit_file` and `write_file` calls on files in the project directory run without asking. Without a sandbox they write to your files directly. |
+| Allow every `bash_jobs` call for this session | Offered for `bash_jobs` alone, which changes nothing. `bash_kill` is approved call by call. |
+| Deny, or Deny and give a reason | The call does not run. The model gets an `approval.denied` error, with your reason when you gave one, and is told not to reach the same effect another way. |
+
+- **Deliberate answers.** The selection starts on Deny, so `Enter` alone never approves. Keys count
+  only once the keyboard has been idle for 400 ms after the request opens, so keys typed or held as
+  it opens answer nothing; pasted text is ignored. `↑`/`↓` then `Enter`, or the option's number,
+  choose; `Esc` denies; `Ctrl+C` interrupts the task, and the call does not run. A terminal that
+  closes while a request waits ends the session without running the call.
+- **Lifetime.** Approvals live in memory, for the session that gave them. They are never saved to a
+  session file, `/clear` revokes them, and they apply in `ask` mode only. They are dropped when the
+  context they were given in changes: the starting directory, the project, the sandbox profile or
+  the engagement's scope. `/apply` and `/discard` keep them. `/approvals` lists them with what each
+  covers and how many calls ran under it; `/approvals revoke <n>` and `/approvals clear` revoke them.
+- **Checks first.** The broker asks after every check that can refuse the call without you, and
+  checks again after your answer: an approval is kept only once its call is cleared to run.
+- **Not a sandbox.** An approval never widens the sandbox: the call runs within its profile, and a
+  write to the project of `inspect` still fails. The sandbox is the isolation boundary; `ask` is
+  your authorization of each action.
+
+> **Remembered commands may execute code modified during this session.** File permissions and
+> command approvals can combine to allow execution of agent-written code: a command allowed for the
+> session, such as `npm test`, runs again with the project's code as it is then, and file changes
+> allowed for the session let the agent change that code without asking. Allow for the session
+> only commands that do not run the project's code, or run the session in a sandbox.
 
 ### Sandbox
 
@@ -755,8 +802,10 @@ nullrivet --session ci.json "Fix the first failure"   # same conversation, next 
 - The file is written atomically after each step, compaction and task, and when you leave the
   interactive session; a crash loses at most the step in progress.
 - Continuing uses the session's last model and effort unless the invocation sets them. The
-  execution mode and the sandbox always come from the invocation: pass `--permission readonly` or
-  `--sandbox inspect` again to keep them. Continuing without them prints a warning.
+  execution mode and the sandbox always come from the invocation: pass `--permission readonly`
+  (or `ask`) or `--sandbox inspect` again to keep them. Continuing in a looser mode, in the order
+  `readonly`, `ask`, `auto`, or without the sandbox prints a warning. Approvals given in `ask` mode
+  are never saved: a continued session starts with none.
 - `/session <file>` saves to a new file from then on, and the previous file keeps the conversation
   so far; `/session off` stops saving; `/session` shows the state. `/clear` stops saving too.
 - The file also keeps the prompt history, one-shot prompts included, so `↑` recalls them when the

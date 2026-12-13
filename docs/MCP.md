@@ -55,10 +55,11 @@ failed. A server whose end cannot be confirmed when the session ends, a process 
 SIGKILL or a session the server does not end, is named in a warning.
 
 In an interactive session, `/mcp` lists the servers, whether each can still be called or why not,
-and the tools of each with their effects, those `readonly` mode does not offer marked. A session
-file records the servers a session ran with and those its conversation called; a session continued
-without one of them says so at the start, each time while a call to one is still in the
-conversation, which may count on tools that are no longer offered.
+and the tools of each with their effects, those `readonly` mode does not offer marked, and in
+`ask` mode those that wait for the operator's approval. A session file records the servers a
+session ran with and those its conversation called; a session continued without one of them says
+so at the start, each time while a call to one is still in the conversation, which may count on
+tools that are no longer offered.
 
 ## The file
 
@@ -97,7 +98,7 @@ conversation, which may count on tools that are no longer offered.
 | `timeout` | The time limit of each call: `1s` to `30m`, as `--timeout` writes it; `60s` by default. |
 | `sandboxes` | With `url`, optional: the sandbox profiles a session may call the server's `read` tools from, `inspect`, `workspace` or both. See [Sandboxes](#sandboxes). |
 | `tools` | 1 to 32 tools per server, 64 in all. A tool the server offers and the file does not name never reaches the model. |
-| `tools.<name>.effect` | `read`, `write` or `exec`. Only `read` tools are offered in `readonly` mode and to subagents. |
+| `tools.<name>.effect` | `read`, `write` or `exec`. Only `read` tools are offered in `readonly` mode and to subagents; in `ask` mode, a call of a `write` or `exec` tool waits for the operator's approval. |
 | `tools.<name>.sha256` | Required: the hash of the approved definition, from `--list-mcp-tools`. |
 | `tools.<name>.description` | Optional, up to 4,096 characters: sent to the model instead of the server's description. |
 

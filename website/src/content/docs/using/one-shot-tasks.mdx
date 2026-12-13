@@ -102,7 +102,7 @@ the provider guarantees, and a request can be counted above its estimate.
 |---|---|
 | `0` | The task finished. |
 | `1` | The task failed, or could not start: a provider error, an unrecoverable stream error, a sandbox or an MCP server that did not start, piped input that could not be read. Or its output could not be written to stdout. |
-| `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials. |
+| `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials, `ask` mode outside the interactive session. |
 | `3` | A limit was reached: steps, time, tokens, output, or a conversation that no longer fits the context window. |
 | `4`, `5` | With `--sandbox workspace --apply`: some or all of the changes were not applied, or applying them stopped part-way. |
 | `130` | Interrupted. |
@@ -125,7 +125,8 @@ nullrivet --session ci.json "Fix the first failure"   # same conversation, next 
 - The file is written after each step, so a crash loses at most the step in progress.
 - Continuing uses the session's last model and effort unless the invocation sets them.
 - The execution mode and the sandbox come from the invocation, never from the file. Continuing
-  without them prints a warning.
+  in a looser mode, or without the sandbox, prints a warning. `ask` mode needs the interactive
+  session: a one-shot task is refused in it.
 - A file that belongs to another user, that its group or others can write, a symbolic link or an
   invalid file is refused, and left untouched.
 

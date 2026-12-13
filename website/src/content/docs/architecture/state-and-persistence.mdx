@@ -39,9 +39,10 @@ servers it used, the starting directory and the prompt history.
   session is refused and left untouched. If something else changes the file during the session,
   nullrivet stops saving to it, with a warning, rather than overwrite that change.
 - **Continuing it.** The model and effort it recorded are used unless the command line chooses
-  others. The execution mode and the sandbox always come from the command line: continuing in
-  `auto` a session that ran in `readonly`, or without the sandbox it ran in, prints a warning. The
-  `AGENTS.md` files are read again from disk.
+  others. The execution mode and the sandbox always come from the command line: continuing in a
+  looser mode than the session last ran in (`readonly`, then `ask`, then `auto`), or without the
+  sandbox it ran in, prints a warning. The approvals given in `ask` mode are not in the file, so a
+  continued session asks again. The `AGENTS.md` files are read again from disk.
 - **Switching files.** `/session <file>` saves to a new file from then on, and the previous one
   keeps the conversation as it was. A file that already holds a session is refused there: a session
   is continued only at start. `/clear` detaches the file instead of saving an empty conversation

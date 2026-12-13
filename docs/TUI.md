@@ -43,7 +43,8 @@ slash commands ─────────┘        └──> permanent items 
   result and the reason last. The model's text, file content, command lines and
   messages from tools and providers have escape sequences, control bytes and Unicode
   bidirectional controls removed before they are drawn, so a row shows the characters it holds,
-  in their order.
+  in their order. A request for approval is the exception: what it shows is what runs, so those
+  characters are written as their code points instead (see [Approvals](#approvals)).
 - **Screen** (`src/tui/screen.ts`): draws frames; it knows nothing about the agent.
 - **Controller** (`src/cli/repl.ts`): wires the terminal, the keys, the agent and the commands
   together and schedules redraws at up to 30 frames per second.
@@ -98,12 +99,15 @@ does not settle it. Any remaining text is settled when a tool call starts or the
   Recalled entries are cleaned like pasted text, since a one-shot prompt kept in a session file
   can hold escape sequences. `/clear` keeps the history. It lives in memory and, when a session
   file is attached, in that file.
-- `Shift+Tab` switches the execution mode between `auto` and `readonly`, also while a task runs:
-  the tool broker reads the mode before every tool call, so the switch applies from the next one.
-  It does not stop or undo a call already running: a command started in `auto` runs to its end.
-  Each switch prints a line in the scrollback, the only record of which mode the tool calls around
-  it ran in. The status line shows the mode, followed by the sandbox profile when the tools run in
-  one (`inspect sandbox`, `workspace sandbox`, `security sandbox`), with the `Shift+Tab` hint when no task runs and the interrupt hint while
+- `Shift+Tab` steps through the execution modes, `auto`, `readonly`, `ask` and back to `auto`,
+  also while a task runs: the tool broker reads the mode before every tool call, so the switch
+  applies from the next one. From `auto`, the first press goes to `readonly`, so tightening the mode
+  never passes through a looser one. It does not stop or undo a call already running: a command
+  started in `auto` runs to its end. Each switch prints a line in the scrollback, the only record
+  of which mode the tool calls around it ran in. The status line shows the mode, in `ask` mode
+  followed by the number of approvals kept (`ask mode on · 2 approvals`), then the sandbox profile
+  when the tools run in one (`inspect sandbox`, `workspace sandbox`, `security sandbox`), with the
+  `Shift+Tab` hint when no task runs and the interrupt hint while
   one does, so the latter stays visible in narrow terminals. With no task running and subagents in
   the background, the hint says that `Esc` cancels them instead. With the command list open,
   `Shift+Tab` completes the selected command, like `Tab`.
@@ -157,6 +161,50 @@ What the sandbox changed is written to the scrollback as a summary: each path wi
 the lines added and removed, modes, link targets and the excerpt of up to ten diffs, with the
 files that run without being invoked marked. After an application, a report lists what was
 applied and what was not, with the reason.
+
+## Approvals
+
+In `ask` mode, the tool broker hands each call it must not run without the operator to the
+session's approver (`src/cli/repl.ts`), which shows it and waits for the answer.
+
+- **The request, in the scrollback.** It is written once, in full, when the call starts waiting
+  (`src/tui/render/approval.ts`): the sandbox the call runs in (`none` without one, and the profile
+  with `but this tool runs outside it` for a tool of the host), the directory and every line of a
+  command, each replacement of an `edit_file` call as removed and added lines, the size and first
+  40 lines of a `write_file` content, the server, effect and arguments of an MCP call as JSON, and
+  the other arguments by name. When the file a write reaches differs from the path, through a
+  link, it is named on a `Writes to` line. Long lines wrap and nothing is cut short. Each
+  character a terminal would hide or show as something else (control characters but the line
+  feed, format characters such as bidirectional controls and zero-width spaces, line and paragraph
+  separators, spaces other than U+0020, lone surrogates) is written as its code point,
+  `<U+202E>`, in yellow, by `reviewText` (`src/sanitize/display.ts`), instead of being removed as
+  everywhere else, so what the operator reads is what runs. Argument names come from the model too,
+  and are shown the same way.
+- **The choice, in the live region.** It takes the place of the input box and the status lines,
+  and the draft in the input box is kept for after. It names the call on one line, cut to the
+  frame, asks the question and lists the options (`src/tui/approval.ts`): `Allow once`, one option
+  for each scope the call can be approved for, `Deny and give a reason` and `Deny`. The project
+  option says where the changes go: to the host's files without a sandbox, to the overlay with
+  `workspace`. The rule and title are yellow without a sandbox, blue in one.
+  The phase indicator says `Waiting for approval…`, and the call's row shows
+  `[waiting for approval]` instead of a running time, which starts once the call is answered.
+- **Keys.** The selection starts on `Deny`, so `Enter` alone never approves. A key counts only once
+  the keyboard has been idle for 400 ms since the request opened: each earlier key is dropped and
+  restarts the wait, so a key typed or held as the request appears, such as the `Enter` of the
+  prompt, answers nothing, and the hints say so until then. Pasted text is ignored. `↑`/`↓` move
+  the selection and `Enter` confirms it; a digit chooses its option at once; `v` writes the rest of
+  a long `write_file` content to the scrollback; `Esc` denies. `Deny and give a reason` opens an
+  input whose text reaches the model with the denial; `Enter` sends it and `Esc` goes back to the
+  options. `Ctrl+C` is not handled by the request: it interrupts the task, as everywhere else, and
+  the request ends with it, without an answer.
+- **One at a time.** The agent's calls run one after another, so the approver holds one request;
+  a second, which the agent does not make, would be refused. A request ends without an answer when
+  its call is withdrawn: the task interrupted, the engagement's window closed for a command, or the
+  session closing. The scrollback then says that the call did not run. Each answer is recorded in
+  the scrollback with what it allowed (`Allowed once.`, `Denied: <reason>`).
+- **The count.** An approval is kept as its call is cleared to run, so the status line's count is
+  read again at the end of each tool call and after each command; `/approvals` lists and revokes
+  them.
 
 ## Interrupting and exiting
 

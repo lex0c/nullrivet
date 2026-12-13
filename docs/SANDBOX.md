@@ -59,9 +59,13 @@ operator confirms.
 
 ## Profiles
 
-The execution mode (`auto`, `readonly`) and the sandbox profile are independent settings, and the
-effective policy is the intersection of both: a profile never grants what the mode withholds, and
-the mode never lifts a restriction of the profile.
+The execution mode (`auto`, `readonly`, `ask`) and the sandbox profile are independent settings,
+and the effective policy is the intersection of both: a profile never grants what the mode
+withholds, and the mode never lifts a restriction of the profile. In `ask` mode, the operator's
+approval of a call is an authorization within the profile, not an exception to it: an approved
+write to the project of `inspect` still fails, and an approved change in `workspace` still waits
+in the overlay for `/apply`. The sandbox is the isolation boundary; `ask` is the operator's
+decision on each action.
 
 | Profile | Files | Network | Use |
 |---|---|---|---|
@@ -75,6 +79,7 @@ the mode never lifts a restriction of the profile.
 | `readonly` | `inspect` | Reading only, no network but for opted-in MCP servers |
 | `auto` | `inspect` | Reading and commands, on a read-only project, no network but for opted-in MCP servers |
 | `auto` | `workspace` | Writes held in the overlay, reviewable before they reach the project |
+| `ask` | `workspace` | Each write and command approved as it is made, then held in the overlay; `/apply` asks again |
 | `readonly` | `security` | Local investigation of the working directory, without commands |
 | `auto` | `security` | Every tool, with the network limited to the scope |
 
@@ -949,12 +954,15 @@ the engagement file the parser read, and the copies of outputs.
 - `tool.started`: written and synced before the call is dispatched, or it is not; a call the broker
   then refuses ends as `tool.refused` with the same id. It holds the call's `callId`, the provider's
   id, the agent (`main` or a subagent's id), the tool, the arguments with credentials taken out, the
-  directory, and whether the tool runs on the host. Every call is recorded, those of the host and of
-  subagents included.
+  directory, and whether the tool runs on the host. In `ask` mode, a call that was approved has
+  `approval`: `by`, `operator` when the operator answered the call or `session` when an approval
+  kept for the session covered it, and `scope`, `once`, `call`, `file`, `project` or `tool`. Every
+  call is recorded, those of the host and of subagents included.
 - `tool.finished`: whether the call failed, its result with the host's secrets taken out, its exit
   code, signal and termination, and its outputs.
-- `tool.refused`: a call the broker did not dispatch, with why: the window, the policy, a lost
-  backend, the evidence log. With `started`, after its start was written.
+- `tool.refused`: a call the broker did not dispatch, with why: the window, the policy, the
+  operator's denial in `ask` mode, with the reason given, a lost backend, the evidence log. With
+  `started`, after its start was written.
 - `job.started`: a background job with the `callId` of the call that started it, as the worker
   reports it. `job.finished`: its status, exit code and log. `job.lost`, with why: a job whose end
   the worker never reported, as when the sandbox was lost while it ran, written at the close once

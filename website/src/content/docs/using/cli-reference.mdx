@@ -29,7 +29,7 @@ Options take precedence over environment variables, which take precedence over t
 
 | Option | Description |
 |---|---|
-| `-p, --permission <mode>` | `auto` (default) or `readonly`. |
+| `-p, --permission <mode>` | `auto` (default), `readonly` or `ask`. `ask` needs the interactive session; a task given as an argument, on stdin or with `--json` is refused in it. See [Execution modes](/security/execution-modes/). |
 | `-C, --cwd <dir>` | Starting directory for relative paths, commands and `AGENTS.md` lookup. It does not restrict file access. |
 | `--no-agents` | Do not load `AGENTS.md` files. |
 | `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor` (`readonly`, `inspect`), `defensive` (`auto`, `inspect`) or `offensive` (`auto`, `security`, with an engagement that has a window). |
@@ -132,7 +132,7 @@ connection the proxy carries, and the proxy of host names of the `security` sand
 |---|---|
 | `0` | The task finished. |
 | `1` | The task failed, or could not start: a provider error, an unrecoverable stream error, a sandbox or an MCP server that did not start, piped input that could not be read. Or its output could not be written to stdout. |
-| `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials. |
+| `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials, `ask` mode outside the interactive session. |
 | `3` | A limit was reached: steps, time, tokens, output, or a conversation that no longer fits the context window. |
 | `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied. With `--check-update`: a later release exists. |
 | `5` | With `--sandbox workspace --apply`: applying the changes stopped part-way. |
