@@ -1391,20 +1391,22 @@ describe.if(networkTestsRun && process.platform === 'linux')("the proxy's port",
     if (code !== 0) throw new Error(`the probe failed (code ${code}): ${errors}`);
     const seen = JSON.parse(output) as {
       port: number;
-      held: number;
+      endpoint: string;
+      held: { sockets: string[] };
       taken: string | null;
       givenUp: string | null;
-      left: number;
+      left: { sockets: string[] };
     };
     expect(seen.port).toBe(3128);
-    expect(seen.held).toBe(1);
+    // Once the helpers' standard streams closed, the socket of the endpoint alone is held, and
+    // none is left after it closed. The whole of what the probe saw is printed on a failure.
+    expect(seen).toMatchObject({ held: { sockets: [seen.endpoint] }, left: { sockets: [] } });
     // The port is taken in the namespace by the first socket.
     expect(seen.taken).toMatch(
       /^the proxy's socket could not be made in the sandbox's network: .*the proxy's socket could not listen on port 3128 of the loopback$/,
     );
     // A start given up is told as such, which the session leaves out of what failed.
     expect(seen.givenUp).toBe(GIVEN_UP);
-    expect(seen.left).toBe(0);
   }, 30_000);
 
   test('refuses the proxy outside the window, in the kernel', async () => {
