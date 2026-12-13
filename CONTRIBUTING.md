@@ -18,8 +18,10 @@ full; coding agents read it, and it applies to every contribution, whoever or wh
 
 - Linux or macOS, `bash` and `git`, and [Bun](https://bun.sh) 1.4.4 or newer.
 - For the sandbox tests, on Linux: Bubblewrap, nftables and passt; QEMU with KVM for the virtual
-  machine tests. Where they are missing, those tests are skipped. `NULLRIVET_TEST_REQUIRE_SANDBOX=1`
-  makes a missing sandbox a failure, as in CI.
+  machine tests. Some also need an IPv4 address of the host, and system files owned by root, which
+  a rootless container shows as another user's. Where one is missing, the tests that need it are
+  skipped, and the run prints which and why. `NULLRIVET_TEST_REQUIRE_SANDBOX=1` and the other
+  `NULLRIVET_TEST_REQUIRE_*` variables make a missing one a failure, as in CI.
 
 ```bash
 bun install

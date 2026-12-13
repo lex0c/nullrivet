@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer, type Server, Socket } from 'node:net';
-import { networkInterfaces, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sandboxHost } from '../../src/sandbox/bwrap.ts';
 import { prepareLimits } from '../../src/sandbox/limits.ts';
@@ -46,7 +46,11 @@ import {
   rulesetFor,
   type Scope,
 } from '../../src/sandbox/network/ruleset.ts';
-import { cgroupTestsRun, networkTestsRun } from '../helpers/sandbox.ts';
+import {
+  cgroupTestsRun,
+  HOST_ADDRESS as hostAddress,
+  networkTestsRun,
+} from '../helpers/sandbox.ts';
 
 // The transactions of a scope installed into one table in place of the other.
 const generate = (scope: Scope): string[] => rulesetFor(scope, 'nullrivet_b', 'nullrivet_a');
@@ -302,9 +306,6 @@ describe('the listing an installed ruleset is checked by', () => {
 // A sandbox in new namespaces, as the security profile starts it, whose command waits until the
 // host writes to its block descriptor.
 const tools = networkTools();
-const hostAddress = Object.values(networkInterfaces())
-  .flat()
-  .find((entry) => entry !== undefined && entry.family === 'IPv4' && !entry.internal)?.address;
 
 // The sandbox's address and gateway, so that the host's own address is another machine's to it.
 const ADDRESS = { address: '10.0.2.15', prefix: 24, gateway: '10.0.2.2' };

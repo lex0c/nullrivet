@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -13,6 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeToolCall } from '../../src/agent/tool-broker.ts';
+import { errorMessage } from '../../src/errors.ts';
 import {
   findBwrap,
   inspectLaunch,
@@ -29,7 +31,7 @@ import { WorkerBackend } from '../../src/sandbox/worker-backend.ts';
 import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
 import type { Tool, ToolResult } from '../../src/tools/types.ts';
-import { sandboxTestsRun } from '../helpers/sandbox.ts';
+import { runWhere, sandboxTestsRun, systemFilesTestsRun } from '../helpers/sandbox.ts';
 
 const host = sandboxHost();
 const runs = sandboxTestsRun;
@@ -492,6 +494,37 @@ describe('the project root of a sandbox', () => {
     });
   });
 
+  // A directory inside /sys, which a /sys where sysfs is not mounted does not hold.
+  const sysDirectory = ((): { path: string } | { missing: string } => {
+    if (process.platform !== 'linux') return { missing: '/sys is Linux' };
+    let names: string[];
+    try {
+      names = readdirSync('/sys', { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
+    } catch (error) {
+      return { missing: `/sys cannot be listed: ${errorMessage(error)}` };
+    }
+    const name = names.includes('class') ? 'class' : names.sort()[0];
+    return name === undefined
+      ? { missing: '/sys holds no directory, as where sysfs is not mounted' }
+      : { path: `/sys/${name}` };
+  })();
+
+  test.if(
+    process.platform === 'linux' &&
+      runWhere(
+        'the test of a project inside /sys',
+        'missing' in sysDirectory ? sysDirectory.missing : null,
+        'NULLRIVET_TEST_REQUIRE_SANDBOX',
+      ),
+  )('is refused inside /sys, where the sandbox has its own', async () => {
+    if ('missing' in sysDirectory) throw new Error(sysDirectory.missing);
+    expect(await resolve(sysDirectory.path)).toMatchObject({
+      error: expect.stringContaining('it is inside /sys'),
+    });
+  });
+
   test.if(process.platform === 'linux')(
     "is refused where the sandbox has its own, which the project would replace with the host's",
     async () => {
@@ -502,7 +535,6 @@ describe('the project root of a sandbox', () => {
         ['/proc', 'it contains /proc'],
         ['/proc/self', 'it is inside /proc'],
         ['/dev/shm', 'it is inside /dev'],
-        ['/sys/class', 'it is inside /sys'],
         ['/var/tmp', 'it contains'],
       ] as const) {
         expect(await resolve(cwd)).toMatchObject({ error: expect.stringContaining(error) });
@@ -534,20 +566,32 @@ describe('the sandbox launch', () => {
     });
   });
 
-  test('takes bwrap only from a file that only root can replace, never from PATH', () => {
+  // A file of the user, as a project's node_modules/.bin could hold.
+  const userBwrap = (): string => {
     const dir = join(scratch, 'bin');
     mkdirSync(dir, { recursive: true });
-    // A file of the user, as a project's node_modules/.bin could hold.
     writeFileSync(join(dir, 'bwrap'), '#!/bin/sh\n', { mode: 0o755 });
-    expect(trustedExecutable(join(dir, 'bwrap'))).toBeNull();
-    expect(findBwrap([join(dir, 'bwrap')])).toBeNull();
+    return join(dir, 'bwrap');
+  };
+
+  test('refuses bwrap from a file the user can replace, and a missing one', () => {
+    const bwrap = userBwrap();
+    expect(trustedExecutable(bwrap)).toBeNull();
+    expect(findBwrap([bwrap])).toBeNull();
     expect(trustedExecutable('/nonexistent/bwrap')).toBeNull();
-    // A link resolves to its target, which is what runs.
-    const env = realpathSync('/usr/bin/env');
-    symlinkSync('/usr/bin/env', join(dir, 'env-link'));
-    expect(trustedExecutable(join(dir, 'env-link'))).toBe(env);
-    expect(findBwrap([join(dir, 'bwrap'), '/usr/bin/env'])).toBe(env);
   });
+
+  test.if(systemFilesTestsRun)(
+    'takes bwrap only from a file that only root can replace, never from PATH',
+    () => {
+      const bwrap = userBwrap();
+      // A link resolves to its target, which is what runs.
+      const env = realpathSync('/usr/bin/env');
+      symlinkSync('/usr/bin/env', join(scratch, 'bin', 'env-link'));
+      expect(trustedExecutable(join(scratch, 'bin', 'env-link'))).toBe(env);
+      expect(findBwrap([bwrap, '/usr/bin/env'])).toBe(env);
+    },
+  );
 
   test('refuses a missing Bubblewrap and one that does not report a version of 0.8 or later', () => {
     expect(parseBwrapVersion('bubblewrap 0.9.0\n')).toEqual([0, 9, 0]);
@@ -561,12 +605,18 @@ describe('the sandbox launch', () => {
     expect(sandboxHost(['/nonexistent/bwrap'])).toContain(
       'need Bubblewrap (bwrap) in a system directory owned by root: /nonexistent/bwrap',
     );
-    // A trusted executable that is not Bubblewrap reports no version it understands.
-    // Named by its real path, which can differ: /usr/bin/true is a link to gnutrue on some systems.
-    expect(sandboxHost(['/usr/bin/true'])).toContain(
-      `or later; ${realpathSync('/usr/bin/true')} is an unknown version`,
-    );
   });
+
+  test.if(process.platform === 'linux' && systemFilesTestsRun)(
+    'refuses an executable only root can replace that reports no version of Bubblewrap',
+    () => {
+      // Named by its real path, which can differ: /usr/bin/true is a link to gnutrue on some
+      // systems.
+      expect(sandboxHost(['/usr/bin/true'])).toContain(
+        `or later; ${realpathSync('/usr/bin/true')} is an unknown version`,
+      );
+    },
+  );
 
   test('the seccomp program is the one checked against the kernel', () => {
     expect(Buffer.from(seccompProgram('x64')).toString('hex')).toBe(

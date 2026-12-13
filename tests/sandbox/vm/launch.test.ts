@@ -20,6 +20,7 @@ import {
   linkedSlirp,
   processorWarnings,
 } from '../../../src/sandbox/vm/launch.ts';
+import { systemFilesTestsRun } from '../../helpers/sandbox.ts';
 
 const MiB = 1024 * 1024;
 
@@ -223,24 +224,27 @@ describe.if(process.platform === 'linux' && process.arch === 'x64')("the guest's
       kernel: '/nonexistent/vmlinuz',
     });
 
-  test('refuses a QEMU released before a fix of its 9p server, unless the operator says otherwise', () => {
-    expect(host('QEMU emulator version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)')).toMatchObject({
-      error: expect.stringContaining('QEMU 10.0.13 predates the fixes of 11 flaws:'),
-    });
-    // Past the version's check, the next requirement speaks: the kernel.
-    expect(host('QEMU emulator version 11.1.2')).toMatchObject({
-      error: expect.stringContaining('/nonexistent/vmlinuz cannot be read'),
-    });
-    const qemuFlaws = ADVISORIES.filter((advisory) => advisory.program === 'QEMU').map(
-      (advisory) => advisory.id,
-    );
-    expect(host('QEMU emulator version 10.0.13', qemuFlaws)).toMatchObject({
-      error: expect.stringContaining('/nonexistent/vmlinuz cannot be read'),
-    });
-    expect(host('no version here')).toMatchObject({
-      error: expect.stringContaining('does not tell its version'),
-    });
-  });
+  test.if(systemFilesTestsRun)(
+    'refuses a QEMU released before a fix of its 9p server, unless the operator says otherwise',
+    () => {
+      expect(host('QEMU emulator version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)')).toMatchObject({
+        error: expect.stringContaining('QEMU 10.0.13 predates the fixes of 11 flaws:'),
+      });
+      // Past the version's check, the next requirement speaks: the kernel.
+      expect(host('QEMU emulator version 11.1.2')).toMatchObject({
+        error: expect.stringContaining('/nonexistent/vmlinuz cannot be read'),
+      });
+      const qemuFlaws = ADVISORIES.filter((advisory) => advisory.program === 'QEMU').map(
+        (advisory) => advisory.id,
+      );
+      expect(host('QEMU emulator version 10.0.13', qemuFlaws)).toMatchObject({
+        error: expect.stringContaining('/nonexistent/vmlinuz cannot be read'),
+      });
+      expect(host('no version here')).toMatchObject({
+        error: expect.stringContaining('does not tell its version'),
+      });
+    },
+  );
 
   test('refuses to run the guest as root, whose ids would own its kernel settings', () => {
     for (const user of [
@@ -261,27 +265,32 @@ describe.if(process.platform === 'linux' && process.arch === 'x64')("the guest's
     }
   });
 
-  test('refuses the libslirp QEMU runs released before a fix the guest reaches, or one whose release cannot be read', () => {
-    const qemu = 'QEMU emulator version 11.1.2';
-    expect(host(qemu, [], { version: '4.9.5' })).toMatchObject({
-      error: expect.stringContaining(
-        'libslirp 4.9.5 predates the fixes of 2 flaws: CVE-2026-120830',
-      ),
-    });
-    expect(host(qemu, [], { unknown: 'QEMU loads no libslirp as a library' })).toMatchObject({
-      error: expect.stringContaining(
-        'the release of libslirp cannot be read, QEMU loads no libslirp',
-      ),
-    });
-    expect(host(qemu, [], { version: 'not a release' })).toMatchObject({
-      error: expect.stringContaining('the release of libslirp cannot be read, libslirp gives'),
-    });
-    expect(host(qemu, ['CVE-2026-120830', 'CVE-2026-120831'], { version: '4.9.5' })).toMatchObject({
-      error: expect.stringContaining('/nonexistent/vmlinuz cannot be read'),
-    });
-  });
+  test.if(systemFilesTestsRun)(
+    'refuses the libslirp QEMU runs released before a fix the guest reaches, or one whose release cannot be read',
+    () => {
+      const qemu = 'QEMU emulator version 11.1.2';
+      expect(host(qemu, [], { version: '4.9.5' })).toMatchObject({
+        error: expect.stringContaining(
+          'libslirp 4.9.5 predates the fixes of 2 flaws: CVE-2026-120830',
+        ),
+      });
+      expect(host(qemu, [], { unknown: 'QEMU loads no libslirp as a library' })).toMatchObject({
+        error: expect.stringContaining(
+          'the release of libslirp cannot be read, QEMU loads no libslirp',
+        ),
+      });
+      expect(host(qemu, [], { version: 'not a release' })).toMatchObject({
+        error: expect.stringContaining('the release of libslirp cannot be read, libslirp gives'),
+      });
+      expect(
+        host(qemu, ['CVE-2026-120830', 'CVE-2026-120831'], { version: '4.9.5' }),
+      ).toMatchObject({
+        error: expect.stringContaining('/nonexistent/vmlinuz cannot be read'),
+      });
+    },
+  );
 
-  test.if(existsSync('/usr/bin/qemu-system-x86_64'))(
+  test.if(systemFilesTestsRun && existsSync('/usr/bin/qemu-system-x86_64'))(
     "reads the release of the libslirp this host's QEMU loads",
     () => {
       const slirp = linkedSlirp('/usr/bin/qemu-system-x86_64');
