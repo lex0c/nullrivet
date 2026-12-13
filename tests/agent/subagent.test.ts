@@ -120,6 +120,52 @@ const delegateCall = (id: string, args: Record<string, unknown> = {}) => ({
 const toolContext = () => ({ cwd: '/tmp', signal: new AbortController().signal });
 
 describe('delegate', () => {
+  test('in ask mode, a subagent still only reads, and never asks the operator', async () => {
+    let childCalls = 0;
+    let parentCalls = 0;
+    const provider = routedProvider((req) => {
+      if (isChild(req)) {
+        childCalls += 1;
+        return childCalls === 1
+          ? toolTurn([{ id: 'b1', name: 'bash', args: { command: 'id' } }])
+          : textTurn('report');
+      }
+      parentCalls += 1;
+      return parentCalls === 1 ? toolTurn([delegateCall('d1')]) : textTurn('done');
+    });
+    const ran: string[] = [];
+    const bash: Tool = {
+      ...fakeTool('bash', 'exec'),
+      async execute() {
+        ran.push('bash');
+        return { content: 'bash ok', isError: false };
+      },
+    };
+    const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: [fakeTool('read_file', 'read'), bash],
+      mode: 'ask',
+      cwd: '/tmp',
+      instructions: null,
+      delegation: true,
+    });
+    let asked = 0;
+    agent.approver = async () => {
+      asked += 1;
+      return { allow: true, remember: 'tool' };
+    };
+    await agent.run('go');
+    expect(await waitUntil(() => agent.hasBackgroundEvents())).toBe(true);
+    const children = provider.calls.filter((c) => isChild(c.req));
+    expect(toolNames(children[0]?.req)).toEqual(['read_file']);
+    expect(JSON.stringify(children[1]?.req.messages.at(-1))).toContain(
+      "error [policy.denied]: tool 'bash' is not available in readonly mode",
+    );
+    expect(asked).toBe(0);
+    expect(ran).toEqual([]);
+  });
+
   test('returns at once; the report arrives later as a runtime note with the report as data', async () => {
     const gate = Promise.withResolvers<void>();
     let parentCalls = 0;

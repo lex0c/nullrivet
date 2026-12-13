@@ -1,4 +1,12 @@
 import { describe, expect, test } from 'bun:test';
+import { resolve } from 'node:path';
+import {
+  type ApprovalDecision,
+  type ApprovalGate,
+  type ApprovalRequest,
+  type Approver,
+  SessionApprovals,
+} from '../../src/agent/approvals.ts';
 import {
   BackendLostError,
   type CallRecorder,
@@ -476,5 +484,377 @@ describe('the record of each call, when the engagement keeps an evidence log', (
       "refused c1 nope: error [tool.unknown]: unknown tool 'nope'",
       "refused c2 write_file: error [policy.denied]: tool 'write_file' is not available in readonly mode",
     ]);
+  });
+});
+
+describe('ask mode', () => {
+  // An operator who gives the answers in order, and keeps what each request showed.
+  const operator = (...answers: ApprovalDecision[]) => {
+    const requests: ApprovalRequest[] = [];
+    const signals: AbortSignal[] = [];
+    const approver: Approver = async (request, signal) => {
+      requests.push(request);
+      signals.push(signal);
+      const answer = answers.shift();
+      if (answer === undefined) throw new Error('the operator was asked once too often');
+      return answer;
+    };
+    return { approver, requests, signals };
+  };
+  // An operator who never answers: the request ends when its signal aborts.
+  const silent: Approver = (_request, signal) =>
+    new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  const executing = () => {
+    const executed: { name: string; input: Record<string, unknown> }[] = [];
+    const backend: ToolBackend = {
+      execute: async (tool, input) => {
+        executed.push({ name: tool.name, input });
+        return { content: `${tool.name} ran`, isError: false };
+      },
+    };
+    return { backend, executed };
+  };
+  const gate = (
+    approver: Approver | null,
+    overrides: Partial<ApprovalGate> = {},
+  ): ApprovalGate => ({
+    approvals: new SessionApprovals(() => ({
+      cwd: '/work',
+      root: '/work',
+      sandbox: null,
+      engagement: null,
+    })),
+    approver,
+    root: '/work',
+    writeTarget: (path) => path,
+    ...overrides,
+  });
+  const bash: Tool = { ...ok('bash', 'exec'), startsCommands: true };
+  const edit: Tool = {
+    ...ok('edit_file', 'write'),
+    targetPaths: (input, cwd) => [resolve(cwd, String(input.path))],
+  };
+  const bunTest = { id: 'p', name: 'bash', input: { command: 'bun test' } };
+
+  test('asks for nothing in auto or readonly mode, nor for read tools in ask mode', async () => {
+    const { approver, requests } = operator();
+    const tools = [bash, ok('read_file', 'read')];
+    const approval = gate(approver);
+    const read = await executeToolCall(
+      { id: 'r', name: 'read_file', input: {} },
+      context(tools, { mode: 'ask', approval }),
+    );
+    expect(read.content).toBe('read_file ran');
+    expect((await executeToolCall(bunTest, context(tools, { approval }))).content).toBe('bash ran');
+    const readonly = await executeToolCall(bunTest, context(tools, { mode: 'readonly', approval }));
+    expect(readonly.meta?.errorCode).toBe('policy.denied');
+    expect(requests).toEqual([]);
+  });
+
+  test('refuses every call that needs approval when nobody can be asked', async () => {
+    const { backend, executed } = executing();
+    for (const approval of [undefined, gate(null)]) {
+      const result = await executeToolCall(
+        bunTest,
+        context([bash], { mode: 'ask', backend, ...(approval === undefined ? {} : { approval }) }),
+      );
+      expect(result.content).toBe(
+        "error [approval.unavailable]: bash was not executed: in ask mode it needs the user's approval, and this session has nobody to ask",
+      );
+    }
+    expect(executed).toEqual([]);
+  });
+
+  test('runs a call approved once, and asks again for the next one', async () => {
+    const { approver, requests } = operator({ allow: true }, { allow: true });
+    const { backend, executed } = executing();
+    const approval = gate(approver);
+    const ctx = context([bash], { mode: 'ask', backend, approval });
+    expect((await executeToolCall(bunTest, ctx)).content).toBe('bash ran');
+    expect((await executeToolCall(bunTest, ctx)).content).toBe('bash ran');
+    expect(requests).toHaveLength(2);
+    expect(executed).toHaveLength(2);
+    expect(approval.approvals.list()).toEqual([]);
+  });
+
+  test('does not run a denied call, and gives the model the reason', async () => {
+    const { approver } = operator(
+      { allow: false, feedback: '  Use the existing test results instead. ' },
+      { allow: false },
+    );
+    const { backend, executed } = executing();
+    const ctx = context([bash], { mode: 'ask', backend, approval: gate(approver) });
+    const hint =
+      'hint: Do not issue it again, and do not reach the same effect another way; adapt your plan to the reason given, or explain what you would do.';
+    expect((await executeToolCall(bunTest, ctx)).content).toBe(
+      `error [approval.denied]: bash was not executed: the user denied it. The user's reason: Use the existing test results instead.\n${hint}`,
+    );
+    const denied = await executeToolCall(bunTest, ctx);
+    expect(denied.content).toBe(
+      `error [approval.denied]: bash was not executed: the user denied it\n${hint}`,
+    );
+    expect(denied.isError).toBe(true);
+    expect(executed).toEqual([]);
+  });
+
+  test('keeps an approval for the session, which covers the same call only', async () => {
+    const { approver, requests } = operator({ allow: true, remember: 'call' }, { allow: true });
+    const { backend, executed } = executing();
+    const approval = gate(approver);
+    const ctx = context([bash], { mode: 'ask', backend, approval });
+    await executeToolCall(bunTest, ctx);
+    await executeToolCall(bunTest, ctx);
+    await executeToolCall({ ...bunTest, input: { command: 'bun test src/' } }, ctx);
+    expect(requests.map((r) => r.call.input.command)).toEqual(['bun test', 'bun test src/']);
+    expect(executed).toHaveLength(3);
+    expect(approval.approvals.list()).toMatchObject([{ scope: 'call', uses: 2 }]);
+  });
+
+  test('shows a frozen copy of the call, its targets as the write reaches them, and its scopes', async () => {
+    let mutation: unknown = null;
+    const { backend, executed } = executing();
+    const approver: Approver = async (request) => {
+      expect(request).toEqual({
+        call: { id: 'e', name: 'edit_file', input: { path: 'src/a.ts', edits: [] } },
+        tool: { name: 'edit_file', effect: 'write', runsOnHost: false },
+        targets: ['/work/real/a.ts'],
+        root: '/work',
+        scopes: ['call', 'file', 'project'],
+      });
+      try {
+        (request.call.input as { path: string }).path = '/etc/passwd';
+      } catch (error) {
+        mutation = error;
+      }
+      return { allow: true };
+    };
+    const approval = gate(approver, {
+      writeTarget: (path) => (path === '/work/src/a.ts' ? '/work/real/a.ts' : path),
+    });
+    await executeToolCall(
+      { id: 'e', name: 'edit_file', input: { path: 'src/a.ts', edits: [] } },
+      context([edit], { mode: 'ask', backend, approval }),
+    );
+    expect(mutation).toBeInstanceOf(TypeError);
+    expect(executed).toEqual([{ name: 'edit_file', input: { path: 'src/a.ts', edits: [] } }]);
+  });
+
+  test('asks again for a file whose path now leads to another one', async () => {
+    const { approver, requests } = operator({ allow: true, remember: 'file' }, { allow: true });
+    const links = new Map<string, string>();
+    const approval = gate(approver, { writeTarget: (path) => links.get(path) ?? path });
+    const ctx = context([edit], { mode: 'ask', approval });
+    const change = { id: 'e', name: 'edit_file', input: { path: 'src/a.ts', edits: [] } };
+    await executeToolCall(change, ctx);
+    await executeToolCall(change, ctx);
+    expect(requests).toHaveLength(1);
+    links.set('/work/src/a.ts', '/home/user/.bashrc');
+    await executeToolCall(change, ctx);
+    expect(requests.map((r) => r.targets)).toEqual([['/work/src/a.ts'], ['/home/user/.bashrc']]);
+  });
+
+  test('does not run a call whose task is interrupted while it waits', async () => {
+    const { backend, executed } = executing();
+    const turn = new AbortController();
+    const waiting = executeToolCall(
+      bunTest,
+      context([bash], { mode: 'ask', backend, approval: gate(silent), signal: turn.signal }),
+    );
+    turn.abort();
+    expect((await waiting).content).toBe(
+      "error [approval.interrupted]: bash was not executed: the task was interrupted while the call waited for the user's approval",
+    );
+
+    // An approval that comes as the task is interrupted does not run the call either.
+    const late = new AbortController();
+    const approval = gate(async () => {
+      late.abort();
+      return { allow: true, remember: 'call' };
+    });
+    const result = await executeToolCall(
+      bunTest,
+      context([bash], { mode: 'ask', backend, approval, signal: late.signal }),
+    );
+    expect(result.meta?.errorCode).toBe('approval.interrupted');
+    expect(approval.approvals.list()).toEqual([]);
+    expect(executed).toEqual([]);
+  });
+
+  test('stops waiting when the window of the engagement ends, and refuses the command', async () => {
+    const { backend, executed } = executing();
+    const ended = new AbortController();
+    let closed: string | null = null;
+    const signals: AbortSignal[] = [];
+    const approver: Approver = (request, signal) => {
+      signals.push(signal);
+      return silent(request, signal);
+    };
+    const waiting = executeToolCall(
+      bunTest,
+      context([bash], {
+        mode: 'ask',
+        backend,
+        approval: gate(approver),
+        engagement: { closed: () => closed, ended: ended.signal },
+      }),
+    );
+    closed = 'the engagement window ended at 18:00';
+    ended.abort();
+    expect((await waiting).content).toStartWith(
+      'error [engagement.window]: bash was not executed: the engagement window ended at 18:00',
+    );
+    expect(signals[0]?.aborted).toBe(true);
+    expect(executed).toEqual([]);
+  });
+
+  test('keeps no approval for a call refused after it was given', async () => {
+    // The backend is lost, the window closes, or the start cannot be written, while the operator
+    // answers: the call does not run, and the next one is asked again.
+    let lost: string | null = null;
+    let closed: string | null = null;
+    let writable = true;
+    const backend: ToolBackend = {
+      execute: async () => ({ content: 'ran', isError: false }),
+      failure: () => lost,
+    };
+    const record: CallRecorder = {
+      failed: () => null,
+      nextCallId: () => 'c',
+      started: () => writable,
+      finished: () => undefined,
+      refused: () => undefined,
+    };
+    const cases: [() => void, string][] = [
+      [() => (lost = 'the worker exited'), 'sandbox.lost'],
+      [() => (closed = 'the engagement window ended at 18:00'), 'engagement.window'],
+      [() => (writable = false), 'evidence.failed'],
+    ];
+    for (const [happen, code] of cases) {
+      lost = null;
+      closed = null;
+      writable = true;
+      const approval = gate(async () => {
+        happen();
+        return { allow: true, remember: 'call' };
+      });
+      const result = await executeToolCall(
+        bunTest,
+        context([bash], {
+          mode: 'ask',
+          backend,
+          approval,
+          engagement: {
+            closed: () => closed,
+            ended: new AbortController().signal,
+            recorder: record,
+          },
+        }),
+      );
+      expect(result.meta?.errorCode).toBe(code);
+      expect(approval.approvals.list()).toEqual([]);
+    }
+  });
+
+  test('records in the evidence log how each call was approved, and each denial', async () => {
+    const entries: string[] = [];
+    let ids = 0;
+    const record: CallRecorder = {
+      failed: () => null,
+      nextCallId: () => {
+        ids += 1;
+        return `c${ids}`;
+      },
+      started: (callId, call, details) => {
+        entries.push(`started ${callId} ${call.name} ${JSON.stringify(details.approval ?? null)}`);
+        return true;
+      },
+      finished: () => undefined,
+      refused: (callId, call, _agent, _started, result) =>
+        entries.push(`refused ${callId} ${call.name}: ${result.meta?.errorCode}`),
+    };
+    const { approver } = operator(
+      { allow: true, remember: 'call' },
+      { allow: true },
+      { allow: false },
+    );
+    const ctx = context([bash, ok('read_file', 'read')], {
+      mode: 'ask',
+      approval: gate(approver),
+      engagement: { closed: () => null, ended: new AbortController().signal, recorder: record },
+    });
+    await executeToolCall(bunTest, ctx);
+    await executeToolCall(bunTest, ctx);
+    await executeToolCall({ ...bunTest, input: { command: 'id' } }, ctx);
+    await executeToolCall({ ...bunTest, input: { command: 'rm -rf build' } }, ctx);
+    await executeToolCall({ id: 'r', name: 'read_file', input: {} }, ctx);
+    expect(entries).toEqual([
+      'started c1 bash {"by":"operator","scope":"call"}',
+      'started c2 bash {"by":"session","scope":"call"}',
+      'started c3 bash {"by":"operator","scope":"once"}',
+      'refused c4 bash: approval.denied',
+      'started c5 read_file null',
+    ]);
+  });
+
+  test('refuses without asking a call that another check refuses', async () => {
+    const { approver, requests } = operator();
+    const approval = gate(approver);
+    const refusals = [
+      await executeToolCall(
+        { id: 'e', name: 'edit_file', input: { path: 'a.ts' } },
+        context([edit], {
+          mode: 'ask',
+          approval,
+          newInstructions: async () => 'Use tabs.',
+        }),
+      ),
+      await executeToolCall(
+        bunTest,
+        context([bash], { mode: 'ask', approval, onlyTools: new Set(['report_finding']) }),
+      ),
+      await executeToolCall(
+        bunTest,
+        context([bash], {
+          mode: 'ask',
+          approval,
+          engagement: {
+            closed: () => 'it has not opened yet',
+            ended: new AbortController().signal,
+          },
+        }),
+      ),
+    ];
+    expect(refusals.map((r) => r.meta?.errorCode)).toEqual([
+      'instructions.new',
+      'step.last',
+      'engagement.window',
+    ]);
+    expect(requests).toEqual([]);
+  });
+
+  test('refuses a call when its approval fails, or names a scope the call does not offer', async () => {
+    const { backend, executed } = executing();
+    const failing = gate(async () => {
+      throw new Error('the terminal was closed');
+    });
+    const failed = await executeToolCall(
+      bunTest,
+      context([bash], { mode: 'ask', backend, approval: failing }),
+    );
+    expect(failed.content).toBe(
+      'error [approval.failed]: bash was not executed: its approval could not be asked: the terminal was closed',
+    );
+    const wide = gate(async () => ({ allow: true, remember: 'project' }));
+    const refused = await executeToolCall(
+      bunTest,
+      context([bash], { mode: 'ask', backend, approval: wide }),
+    );
+    expect(refused.content).toBe(
+      'error [approval.failed]: bash was not executed: it was approved for the scope project, which this call does not offer',
+    );
+    expect(wide.approvals.list()).toEqual([]);
+    expect(executed).toEqual([]);
   });
 });

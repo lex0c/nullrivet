@@ -94,6 +94,26 @@ const resolveWriteTarget = (absPath: string): string => {
   }
 };
 
+// The file a write to `absPath` changes, as atomicWrite reaches it: a link at the path is followed
+// as the write follows it, and links in the directories above, as the kernel follows them when it
+// creates the file. Directories the write would create resolve to themselves. Another process can
+// still change a link between this answer and the write.
+export const writtenPath = (absPath: string): string => {
+  const target = resolveWriteTarget(absPath);
+  const missing: string[] = [];
+  let dir = target;
+  while (true) {
+    try {
+      return join(realpathSync(dir), ...missing);
+    } catch {
+      const parent = dirname(dir);
+      if (parent === dir) return target;
+      missing.unshift(basename(dir));
+      dir = parent;
+    }
+  }
+};
+
 const fsyncDirectory = (dir: string): void => {
   try {
     const dirFd = openSync(dir, 'r');

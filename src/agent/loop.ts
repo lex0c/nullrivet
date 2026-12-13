@@ -28,6 +28,7 @@ import {
   StepStallError,
   stallWatchdog,
 } from './abortable.ts';
+import type { ApprovalGate } from './approvals.ts';
 import { buildAssistantContent } from './assistant-content.ts';
 import {
   answered,
@@ -99,6 +100,8 @@ export interface TurnDependencies {
   toolBackend: ToolBackend;
   // Read before every request and every tool call, so a mode change takes effect immediately.
   mode: () => ExecutionMode;
+  // How a call gets the operator's approval in ask mode.
+  approval?: ApprovalGate;
   engagement?: EngagementWindow;
   // Which agent this is, for the evidence log: main, or a subagent's id.
   agent?: string;
@@ -320,6 +323,7 @@ const executeToolCalls = async (
       signal,
       backend: deps.toolBackend,
       newInstructions: unseenBeforeWrite,
+      ...(deps.approval === undefined ? {} : { approval: deps.approval }),
       ...(deps.engagement === undefined ? {} : { engagement: deps.engagement }),
       ...(deps.agent === undefined ? {} : { agent: deps.agent }),
       ...(onlyTools === undefined ? {} : { onlyTools }),

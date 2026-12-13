@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { contextBudget } from '../context/budget.ts';
 import type { InstructionFile, InstructionsLoader } from '../instructions/agents-loader.ts';
 import type { Provider, ProviderEffort } from '../providers/types.ts';
+import { writtenPath } from '../tools/atomic-write.ts';
 import {
   type BackgroundJobs,
   createJobTools,
@@ -15,6 +16,7 @@ import type { ExecutionMode, SandboxScope, UnattendedPreset } from '../tools/pol
 import { MAX_TIMER_DELAY_MS } from '../tools/process.ts';
 import { createReportFindingTool } from '../tools/report-finding.ts';
 import type { Tool } from '../tools/types.ts';
+import { type Approver, SessionApprovals } from './approvals.ts';
 import { type CompactionOutcome, compactConversation } from './compactor.ts';
 import { Conversation } from './conversation.ts';
 import type { AgentEventListener, BackgroundWork, PendingEventSource } from './events.ts';
@@ -135,6 +137,12 @@ export interface Agent {
   // conversation drops it.
   notify(notice: RuntimeNotice): void;
   readonly conversation: Conversation;
+  // The approvals the operator kept for the session in ask mode. Clearing the conversation revokes
+  // them.
+  readonly approvals: SessionApprovals;
+  // Asks the operator to approve a call in ask mode. Set by the interface that can ask; null, the
+  // default, refuses every call that needs approval.
+  approver: Approver | null;
   readonly bootWarnings: readonly string[];
   // The sandbox the tools run in, fixed for the agent's life; undefined when they run in process.
   readonly sandbox: SandboxScope | undefined;
@@ -297,6 +305,13 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
   const isGitRepo = await isInsideGitRepo(options.cwd);
   let running = false;
   const notes: RuntimeNotice[] = [];
+  const projectRoot = options.sandbox?.root ?? options.cwd;
+  const approvals = new SessionApprovals(() => ({
+    cwd: options.cwd,
+    root: projectRoot,
+    sandbox: options.sandbox?.profile ?? null,
+    engagement: options.engagement?.scope() ?? null,
+  }));
 
   const systemPrompt = (): string =>
     buildSystemPrompt({
@@ -357,6 +372,14 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           tools,
           toolBackend,
           mode: () => agent.mode,
+          approval: {
+            approvals,
+            approver: agent.approver,
+            root: projectRoot,
+            // On the host, a write follows links wherever they lead; a sandbox keeps writes in its
+            // own directories, which the host does not see.
+            writeTarget: options.sandbox === undefined ? writtenPath : (path) => path,
+          },
           ...(options.engagement === undefined ? {} : { engagement: options.engagement.window }),
           cwd: options.cwd,
           systemPrompt,
@@ -393,6 +416,8 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
 
   const agent: Agent = {
     conversation,
+    approvals,
+    approver: null,
     bootWarnings,
     sandbox: options.sandbox,
     mcp: options.mcp ?? [],
@@ -421,6 +446,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
     clear(): void {
       conversation.clear();
       notes.length = 0;
+      approvals.clear();
       // Boot instructions are sent with every request; the ones attached to tool results of the
       // discarded conversation must be attached again when needed.
       options.instructions?.retainOnly(new Set(bootInstructions.map((file) => file.path)));

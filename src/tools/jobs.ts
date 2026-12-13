@@ -755,6 +755,7 @@ export const createJobTools = (registry: JobRegistry | null, session: JobSession
       },
     },
     effect: 'exec',
+    approvableByTool: true,
     async execute(input, ctx): Promise<ToolResult> {
       if (registry === null) return unavailable();
       const id = optionalString(input, 'id');

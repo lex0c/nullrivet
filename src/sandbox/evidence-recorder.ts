@@ -302,6 +302,7 @@ export const callRecorder = (
       arguments: redactStrings(call.input, (text) => redactText(text, secrets)),
       cwd: details.cwd,
       runsOnHost: details.runsOnHost,
+      ...(details.approval === undefined ? {} : { approval: details.approval }),
     }),
   finished: (callId, call, agent, result) => {
     const base = {

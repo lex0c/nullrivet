@@ -1,8 +1,12 @@
 import type { Tool } from './types.ts';
 
-export type ExecutionMode = 'auto' | 'readonly';
+export type ExecutionMode = 'auto' | 'readonly' | 'ask';
 
+// The modes an operator can choose.
 export const EXECUTION_MODES: readonly ExecutionMode[] = ['auto', 'readonly'];
+
+// What the broker does with a call: run it, run it once the operator approves it, or refuse it.
+export type PermissionDecision = 'allow' | 'ask' | 'deny';
 
 export const isExecutionMode = (value: string): value is ExecutionMode =>
   (EXECUTION_MODES as readonly string[]).includes(value);
@@ -42,10 +46,24 @@ export interface SandboxScope {
   root: string;
 }
 
+// Read tools run in every mode. An effect or a mode this policy does not know is refused, so a
+// value that bypassed the types, such as one read from a file, never runs a tool.
+export const permissionDecision = (
+  mode: ExecutionMode,
+  tool: Pick<Tool, 'effect'>,
+): PermissionDecision => {
+  const effect: string = tool.effect;
+  if (effect === 'read') return 'allow';
+  if (effect !== 'write' && effect !== 'exec') return 'deny';
+  if (mode === 'auto') return 'allow';
+  if (mode === 'ask') return 'ask';
+  return 'deny';
+};
+
 // Used both to filter the schemas sent to the model and again by the tool broker before every
-// call, so a tool call that bypasses the model is still refused.
+// call, so a tool call that bypasses the model is still refused. Ask mode offers what auto does.
 export const isToolAllowed = (mode: ExecutionMode, tool: Pick<Tool, 'effect'>): boolean =>
-  mode === 'auto' || tool.effect === 'read';
+  permissionDecision(mode, tool) !== 'deny';
 
 export const toolsForMode = <T extends Pick<Tool, 'effect'>>(
   mode: ExecutionMode,

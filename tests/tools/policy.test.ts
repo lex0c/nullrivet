@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { isExecutionMode, isToolAllowed, toolsForMode } from '../../src/tools/policy.ts';
+import {
+  type ExecutionMode,
+  isExecutionMode,
+  isToolAllowed,
+  permissionDecision,
+  toolsForMode,
+} from '../../src/tools/policy.ts';
 import type { Tool, ToolEffect } from '../../src/tools/types.ts';
 
 const tool = (name: string, effect: ToolEffect): Pick<Tool, 'name' | 'effect'> => ({
@@ -25,7 +31,31 @@ describe('isToolAllowed', () => {
   });
 });
 
+describe('permissionDecision', () => {
+  test('runs read tools in every mode, and asks for the others in ask mode', () => {
+    const decisions = (mode: ExecutionMode) =>
+      [read, git, write, bash].map((t) => permissionDecision(mode, t));
+    expect(decisions('auto')).toEqual(['allow', 'allow', 'allow', 'allow']);
+    expect(decisions('ask')).toEqual(['allow', 'allow', 'ask', 'ask']);
+    expect(decisions('readonly')).toEqual(['allow', 'allow', 'deny', 'deny']);
+  });
+
+  test('refuses an effect or a mode it does not know, in every mode', () => {
+    const unknown = { effect: 'network' } as unknown as Pick<Tool, 'effect'>;
+    for (const mode of ['auto', 'ask', 'readonly'] as const) {
+      expect(permissionDecision(mode, unknown)).toBe('deny');
+      expect(isToolAllowed(mode, unknown)).toBe(false);
+    }
+    expect(permissionDecision('supervised' as ExecutionMode, bash)).toBe('deny');
+  });
+});
+
 describe('toolsForMode', () => {
+  test('offers in ask mode what auto mode offers', () => {
+    const tools = [bash, read, write, git];
+    expect(toolsForMode('ask', tools)).toEqual(toolsForMode('auto', tools));
+  });
+
   test('keeps the original order and drops tools with side effects in readonly', () => {
     const tools = [bash, read, write, git];
     expect(toolsForMode('auto', tools).map((t) => t.name)).toEqual([

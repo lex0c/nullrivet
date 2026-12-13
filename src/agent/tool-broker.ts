@@ -2,8 +2,15 @@ import { errorMessage } from '../errors.ts';
 import { stripAnsi } from '../sanitize/ansi.ts';
 import { InvalidArgumentError } from '../tools/args.ts';
 import type { BackgroundJobs } from '../tools/jobs.ts';
-import { type ExecutionMode, isToolAllowed } from '../tools/policy.ts';
+import { type ExecutionMode, permissionDecision } from '../tools/policy.ts';
 import { type Tool, type ToolContext, type ToolResult, toolError } from '../tools/types.ts';
+import {
+  type ApprovalDecision,
+  type ApprovalGate,
+  type ApprovalSubject,
+  approvalScopes,
+  type CallApproval,
+} from './approvals.ts';
 
 export interface ToolCall {
   id: string;
@@ -58,6 +65,107 @@ const lostBackend = (name: string, reason: string, started: boolean): ToolResult
     'No tool can run for the rest of this session.',
   );
 
+const deniedByUser = (name: string, feedback: string | undefined): ToolResult => {
+  const reason = feedback?.trim() ?? '';
+  return toolError(
+    'approval.denied',
+    `${name} was not executed: the user denied it${reason.length === 0 ? '' : `. The user's reason: ${reason}`}`,
+    'Do not issue it again, and do not reach the same effect another way; adapt your plan to the reason given, or explain what you would do.',
+  );
+};
+
+const interruptedWaiting = (name: string): ToolResult =>
+  toolError(
+    'approval.interrupted',
+    `${name} was not executed: the task was interrupted while the call waited for the user's approval`,
+  );
+
+const deepFreeze = <T>(value: T): T => {
+  if (value !== null && typeof value === 'object') {
+    for (const item of Object.values(value)) deepFreeze(item);
+    Object.freeze(value);
+  }
+  return value;
+};
+
+interface Approved {
+  approval: CallApproval;
+  // Keeps or counts the session's approval, once the call is cleared to run.
+  confirm(): void;
+}
+
+// The operator's approval of a call in ask mode: one the session kept, or the operator's answer.
+// A refusal is returned as the call's result.
+const seekApproval = async (
+  call: ToolCall,
+  tool: Tool,
+  targets: readonly string[],
+  context: ToolExecutionContext,
+  window: EngagementWindow | undefined,
+): Promise<Approved | ToolResult> => {
+  const gate = context.approval;
+  if (gate === undefined || gate.approver === null) {
+    return toolError(
+      'approval.unavailable',
+      `${call.name} was not executed: in ask mode it needs the user's approval, and this session has nobody to ask`,
+    );
+  }
+  const subject: ApprovalSubject = {
+    tool,
+    input: call.input,
+    targets: targets.map(gate.writeTarget),
+    root: gate.writeTarget(gate.root),
+  };
+  const kept = gate.approvals.covering(subject);
+  if (kept !== null) {
+    return {
+      approval: { by: 'session', scope: kept.scope },
+      confirm: () => gate.approvals.use(kept),
+    };
+  }
+  const scopes = approvalScopes(subject);
+  // A command's approval is not waited for past the end of the window that allows it.
+  const waiting =
+    window === undefined ? context.signal : AbortSignal.any([context.signal, window.ended]);
+  let decision: ApprovalDecision;
+  try {
+    decision = await gate.approver(
+      {
+        call: deepFreeze(structuredClone(call)),
+        tool: { name: tool.name, effect: tool.effect, runsOnHost: tool.runsOnHost === true },
+        targets: subject.targets,
+        root: subject.root,
+        scopes,
+      },
+      waiting,
+    );
+  } catch (error) {
+    if (context.signal.aborted) return interruptedWaiting(call.name);
+    const closed = window?.closed() ?? null;
+    if (closed !== null) return windowRefusal(call.name, closed);
+    return toolError(
+      'approval.failed',
+      `${call.name} was not executed: its approval could not be asked: ${errorMessage(error)}`,
+    );
+  }
+  // An answer that came as the task was interrupted does not run the call.
+  if (context.signal.aborted) return interruptedWaiting(call.name);
+  if (!decision.allow) return deniedByUser(call.name, decision.feedback);
+  const remember = decision.remember;
+  if (remember !== undefined && !scopes.includes(remember)) {
+    return toolError(
+      'approval.failed',
+      `${call.name} was not executed: it was approved for the scope ${remember}, which this call does not offer`,
+    );
+  }
+  return {
+    approval: { by: 'operator', scope: remember ?? 'once' },
+    confirm: () => {
+      if (remember !== undefined) gate.approvals.use(gate.approvals.grant(remember, subject));
+    },
+  };
+};
+
 // An authorized engagement, in a sandbox of the security profile: its scope as lines of facts for
 // the system prompts, and its window.
 export interface AgentEngagement {
@@ -101,6 +209,8 @@ export interface CallDetails {
   agent: string;
   cwd: string;
   runsOnHost: boolean;
+  // Set in ask mode for a call that needed approval: who gave it.
+  approval?: CallApproval;
 }
 
 export interface ToolExecutionContext {
@@ -119,13 +229,18 @@ export interface ToolExecutionContext {
   // When set, only these tools may run, whatever the mode allows: a step that only finishes the
   // task. Any other call is refused before its backend.
   onlyTools?: ReadonlySet<string>;
+  // How a call gets the operator's approval in ask mode. Without it, every call that needs
+  // approval is refused.
+  approval?: ApprovalGate;
 }
 
 // Every tool call passes here: it is authorized in this process, then dispatched to the backend,
 // which may run it elsewhere, or run here when the tool declares that it acts on the host. Every
 // failure becomes a structured result for the model; nothing a tool or a backend does can throw
 // past this point. The policy is checked here as well as when building the request, so a call to
-// a tool that was not offered (or a mode change mid-turn) is still refused.
+// a tool that was not offered (or a mode change mid-turn) is still refused. In ask mode, a call
+// that needs approval waits for it after every check that could refuse it without the operator,
+// and the checks that a wait can change are made again after it.
 export const executeToolCall = async (
   call: ToolCall,
   context: ToolExecutionContext,
@@ -157,12 +272,13 @@ export const executeToolCall = async (
       toolError('tool.unknown', `unknown tool '${call.name}'`, `available tools: ${available}`),
     );
   }
-  if (!isToolAllowed(context.mode, tool)) {
+  const decision = permissionDecision(context.mode, tool);
+  if (decision === 'deny') {
     return refuse(
       toolError(
         'policy.denied',
         `tool '${call.name}' is not available in ${context.mode} mode`,
-        'only read tools can be used in readonly mode',
+        context.mode === 'readonly' ? 'only read tools can be used in readonly mode' : undefined,
       ),
     );
   }
@@ -182,8 +298,11 @@ export const executeToolCall = async (
   let started = false;
   try {
     // Inside the try: targetPaths is tool code and may reject its arguments.
+    const targets = tool.targetPaths?.(call.input, context.cwd) ?? [];
+    // Before the approval, so that a call refused for the instructions, which the model then issues
+    // again adjusted to them, is not shown to the operator twice.
     if (tool.targetPaths !== undefined && context.newInstructions !== undefined) {
-      const instructions = await context.newInstructions(tool.targetPaths(call.input, context.cwd));
+      const instructions = await context.newInstructions(targets);
       if (instructions !== null) {
         const refusal = toolError(
           'instructions.new',
@@ -193,16 +312,27 @@ export const executeToolCall = async (
         return refuse({ ...refusal, content: `${refusal.content}\n\n${instructions}` });
       }
     }
+    let approved: Approved | undefined;
+    if (decision === 'ask') {
+      const answer = await seekApproval(call, tool, targets, context, window);
+      if (!('approval' in answer)) return refuse(answer);
+      approved = answer;
+    }
     // Checked last before the dispatch, after any wait above, so a call the backend never received
     // is reported as not executed rather than as interrupted.
     const lost = context.backend.failure?.() ?? null;
     if (lost !== null) return refuse(lostBackend(call.name, lost, false));
-    // Again, after the wait above: a window that ended meanwhile refuses the command before it is
+    // Again, after the waits above: a window that ended meanwhile refuses the command before it is
     // sent, and the end of the window, which stops the jobs, cannot fall between this and the send.
     const ended = window?.closed() ?? null;
     if (ended !== null) return refuse(windowRefusal(call.name, ended));
     if (recorder !== undefined && callId !== undefined) {
-      const details = { agent, cwd: context.cwd, runsOnHost: tool.runsOnHost === true };
+      const details = {
+        agent,
+        cwd: context.cwd,
+        runsOnHost: tool.runsOnHost === true,
+        ...(approved === undefined ? {} : { approval: approved.approval }),
+      };
       if (!recorder.started(callId, call, details)) {
         return refuse(
           toolError(
@@ -220,6 +350,9 @@ export const executeToolCall = async (
       const endedSince = window?.closed() ?? null;
       if (endedSince !== null) return refuse(windowRefusal(call.name, endedSince), true);
     }
+    // The call is cleared to run: only now is an approval kept for the session, so that one given
+    // for a call refused after it, as by a lost backend or a closed window, is not.
+    approved?.confirm();
     // Only the calls that start commands end with the window: the others, such as reading a file
     // or listing jobs, go on after it.
     const result = await backend.execute(tool, call.input, {
