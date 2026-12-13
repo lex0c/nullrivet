@@ -5,7 +5,7 @@ import { PROXY_ARGUMENT, WORKER_ARGUMENT } from './protocol.ts';
 // The compiled binary embeds its modules under /$bunfs/ and runs its own entry point whatever
 // arguments it gets. From source, bun runs the entry point with the flags of its shebang, which
 // keep a project's .env and bunfig.toml from being loaded.
-const COMPILED = import.meta.url.startsWith('file:///$bunfs/');
+export const COMPILED = import.meta.url.startsWith('file:///$bunfs/');
 // Only the source directory: the package root above it may hold a .env with keys.
 const SOURCE_DIR = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 
