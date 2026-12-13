@@ -39,9 +39,15 @@ The sandboxes, and what runs in one, need Linux:
 ## Installation
 
 Download the executable for your platform from the
-[latest release](https://github.com/lex0c/nullrivet/releases/latest), and check it against
-`SHA256SUMS`. The check finds a download that was corrupted or cut short; `SHA256SUMS` comes from
-the same release, so it does not show who published the release. The provenance, below, does.
+[latest release](https://github.com/lex0c/nullrivet/releases/latest). The commands below check it
+in a temporary directory, and install it in `~/.local/bin` only once both checks pass:
+
+- `SHA256SUMS` finds a download that was corrupted or cut short. It comes from the same release, so
+  it does not show who published the release.
+- The provenance attestation names the repository, the workflow and the commit that built the
+  file, signed through Sigstore with the identity of the release workflow once every test passed.
+  `gh attestation verify`, of the [GitHub CLI](https://cli.github.com), accepts it only from this
+  repository and its release workflow. Releases up to 1.6.0 have none, and the check refuses them.
 
 | Platform | File |
 |---|---|
@@ -51,24 +57,30 @@ the same release, so it does not show who published the release. The provenance,
 | macOS, Intel | `nullrivet-darwin-x64` |
 
 ```bash
-curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/nullrivet-linux-x64
-curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS
-chmod +x nullrivet-linux-x64
-mv nullrivet-linux-x64 ~/.local/bin/nullrivet
+target=linux-x64   # or linux-arm64
+(
+  set -euo pipefail
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  cd "$dir"
+  url=https://github.com/lex0c/nullrivet/releases/latest/download
+  curl -fsSLO "$url/nullrivet-$target"
+  curl -fsSLO "$url/SHA256SUMS"
+  grep " nullrivet-$target\$" SHA256SUMS | sha256sum --check
+  gh attestation verify "nullrivet-$target" --repo lex0c/nullrivet \
+    --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+  mkdir -p ~/.local/bin
+  install -m 755 "nullrivet-$target" ~/.local/bin/.nullrivet.new
+  mv -f ~/.local/bin/.nullrivet.new ~/.local/bin/nullrivet
+)
 ```
 
-Releases after 1.6.0 also publish a provenance attestation of each executable, signed through
-Sigstore with the identity of the release workflow, once every test passed: it names the
-repository, the workflow and the commit that built the file. With the
-[GitHub CLI](https://cli.github.com):
-
-```bash
-gh attestation verify ~/.local/bin/nullrivet --repo lex0c/nullrivet \
-  --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
-```
-
-The attestation shows where the file was built, not that the code it was built from is sound.
+On macOS, the target is `darwin-arm64` or `darwin-x64`, and `shasum -a 256 --check` takes the
+place of `sha256sum --check`. A check that fails ends the commands before the installation, and an
+executable installed before stays as it was: the new one replaces it by a rename in its directory.
+Without the GitHub CLI, leave out the `gh` command: the checksum then shows only that the download
+is intact. The attestation shows where the file was built, not that the code it was built from is
+sound.
 
 From source:
 

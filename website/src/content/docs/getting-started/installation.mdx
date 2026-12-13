@@ -42,49 +42,66 @@ includes the Bun runtime; Bun needs to be installed only to run from source.
 | macOS, Apple silicon | `nullrivet-darwin-arm64` |
 | macOS, Intel | `nullrivet-darwin-x64` |
 
-Download the file for your platform and check it against `SHA256SUMS`. Only a file that passes
-the check is installed, in `~/.local/bin`, which must be on your `PATH`. The check finds a download
-that was corrupted or cut short; `SHA256SUMS` comes from the same release, so it does not show who
-published the release. The [provenance](#verify-the-provenance) does.
+The commands below download the file for your platform into a temporary directory, check it, and
+install it in `~/.local/bin`, which must be on your `PATH`, only once both checks pass. A check
+that fails ends them before the installation, and an executable installed before stays as it was:
+the new one replaces it by a rename in its directory.
 
 <Tabs syncKey="os">
   <TabItem label="Linux">
     ```bash
     target=linux-x64   # or linux-arm64
-    curl -fsSLO "https://github.com/lex0c/nullrivet/releases/latest/download/nullrivet-$target"
-    curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/SHA256SUMS
-    grep " nullrivet-$target\$" SHA256SUMS | sha256sum --check &&
-      chmod +x "nullrivet-$target" &&
-      mkdir -p ~/.local/bin &&
-      mv "nullrivet-$target" ~/.local/bin/nullrivet
+    (
+      set -euo pipefail
+      dir=$(mktemp -d)
+      trap 'rm -rf "$dir"' EXIT
+      cd "$dir"
+      url=https://github.com/lex0c/nullrivet/releases/latest/download
+      curl -fsSLO "$url/nullrivet-$target"
+      curl -fsSLO "$url/SHA256SUMS"
+      grep " nullrivet-$target\$" SHA256SUMS | sha256sum --check
+      gh attestation verify "nullrivet-$target" --repo lex0c/nullrivet \
+        --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+      mkdir -p ~/.local/bin
+      install -m 755 "nullrivet-$target" ~/.local/bin/.nullrivet.new
+      mv -f ~/.local/bin/.nullrivet.new ~/.local/bin/nullrivet
+    )
     ```
   </TabItem>
   <TabItem label="macOS">
     ```bash
     target=darwin-arm64   # or darwin-x64
-    curl -fsSLO "https://github.com/lex0c/nullrivet/releases/latest/download/nullrivet-$target"
-    curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/SHA256SUMS
-    grep " nullrivet-$target\$" SHA256SUMS | shasum -a 256 --check &&
-      chmod +x "nullrivet-$target" &&
-      mkdir -p ~/.local/bin &&
-      mv "nullrivet-$target" ~/.local/bin/nullrivet
+    (
+      set -euo pipefail
+      dir=$(mktemp -d)
+      trap 'rm -rf "$dir"' EXIT
+      cd "$dir"
+      url=https://github.com/lex0c/nullrivet/releases/latest/download
+      curl -fsSLO "$url/nullrivet-$target"
+      curl -fsSLO "$url/SHA256SUMS"
+      grep " nullrivet-$target\$" SHA256SUMS | shasum -a 256 --check
+      gh attestation verify "nullrivet-$target" --repo lex0c/nullrivet \
+        --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+      mkdir -p ~/.local/bin
+      install -m 755 "nullrivet-$target" ~/.local/bin/.nullrivet.new
+      mv -f ~/.local/bin/.nullrivet.new ~/.local/bin/nullrivet
+    )
     ```
   </TabItem>
 </Tabs>
 
 ### Verify the provenance
 
-Releases after 1.6.0 also publish a provenance attestation of each executable, signed through
-Sigstore with the identity of the release workflow, once every test passed. It names the
-repository, the workflow and the commit that built the file. Verify it with the
-[GitHub CLI](https://cli.github.com):
+`SHA256SUMS` finds a download that was corrupted or cut short. It comes from the same release, so
+it does not show who published the release. The provenance attestation does: it names the
+repository, the workflow and the commit that built the file, signed through Sigstore with the
+identity of the release workflow once every test passed. `gh attestation verify`, of the
+[GitHub CLI](https://cli.github.com), accepts it only from this repository and its release
+workflow. Releases up to 1.6.0 have no attestation, and the check refuses them.
 
-```bash
-gh attestation verify ~/.local/bin/nullrivet --repo lex0c/nullrivet \
-  --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
-```
-
-The attestation shows where the file was built, not that the code it was built from is sound.
+Without the GitHub CLI, leave out the `gh` command: the checksum then shows only that the download
+is intact. The attestation shows where the file was built, not that the code it was built from is
+sound.
 
 Check that it runs:
 
