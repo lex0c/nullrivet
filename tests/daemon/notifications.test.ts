@@ -325,6 +325,35 @@ describe('notificationsOf', () => {
         routeSeverity: 'info',
       });
     }
+    for (const [installedVersion, title] of [
+      ['1.8.0', 'nullrivet 1.8.0'],
+      [null, 'one that reports no version'],
+    ] as const) {
+      expect(
+        of({
+          type: 'daemon.restart_required',
+          executable: '/opt/nullrivet',
+          runningVersion: '1.7.0',
+          installedVersion,
+        })[0],
+      ).toMatchObject({
+        severity: 'medium',
+        routeSeverity: 'medium',
+        title: `the daemon runs nullrivet 1.7.0, and its executable was replaced by ${title}: restart the daemon`,
+      });
+    }
+    // A second replacement within the repeat window is told: it can hold back what the first let
+    // start.
+    const replaced = (installedVersion: string | null) =>
+      derive({
+        type: 'daemon.restart_required',
+        executable: '/opt/nullrivet',
+        runningVersion: '1.7.0',
+        installedVersion,
+      } as OutputRecord)[0]?.fingerprint;
+    expect(replaced('1.8.0')).toBe(replaced('1.8.0') as string);
+    expect(replaced('2.0.0')).not.toBe(replaced('1.8.0') as string);
+    expect(replaced(null)).not.toBe(replaced('1.8.0') as string);
     expect(
       of({ type: 'scope.expired', rule: 'ssh', until: '2026-12-02T00:00:00.000Z' })[0],
     ).toMatchObject({

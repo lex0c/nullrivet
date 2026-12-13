@@ -194,7 +194,8 @@ installed by a package manager (under `/usr`, Nix, Homebrew, snap) is left to th
 from source, update the checkout.
 
 Sessions and a daemon that were running keep their version until they end. Restart the daemon after
-an update.
+an update: it reports `daemon.restart_required` once it sees its executable replaced, and refuses
+to start tasks of another major version or of an earlier release.
 
 ## Run from source
 

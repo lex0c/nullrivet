@@ -169,7 +169,9 @@ Sessions and a daemon started before an update keep running the version they sta
 they end or are restarted. A sandbox or a network started later in such a session runs its worker
 and its proxy from the new executable; the host refuses one whose protocol version is not its own,
 so a change of protocol between the two releases fails the start rather than mixing them. The
-daemon starts each task from the installed executable. Restart the daemon after an update.
+daemon starts each task from the installed executable, records `daemon.restart_required` once it
+sees that executable replaced, and starts no task from one of another major version or older than
+its own. Restart the daemon after an update.
 
 From source:
 

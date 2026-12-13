@@ -55,6 +55,7 @@ const SEVERITY: Record<Exclude<NotificationType, 'finding'>, FindingSeverity> = 
   'input.closed': 'low',
   'daemon.started': 'info',
   'daemon.stopping': 'info',
+  'daemon.restart_required': 'medium',
 };
 
 // The codes of a task's errors and notices that say its sandbox failed: it did not start, it was
@@ -180,6 +181,8 @@ const operationalTitle = (record: OutputRecord): string | null => {
       return `the daemon ${record.version} started with ${(record.rules as unknown[]).length} rule(s)`;
     case 'daemon.stopping':
       return `the daemon is stopping: ${record.reason}`;
+    case 'daemon.restart_required':
+      return `the daemon runs nullrivet ${record.runningVersion}, and its executable was replaced by ${record.installedVersion === null ? 'one that reports no version' : `nullrivet ${record.installedVersion}`}: restart the daemon`;
     default:
       return null;
   }
@@ -215,11 +218,13 @@ export const notificationsOf = (
           title: plainText(title, secrets),
           at,
         },
-        // Each input closes once: the close of one is no repeat of another's.
+        // Each input closes once: the close of one is no repeat of another's. Each replacement of the
+        // executable is told: a later one can hold back the tasks an earlier one let start.
         fingerprint: digest([
           type,
           rule?.id ?? '',
           typeof record.input === 'string' ? record.input : '',
+          ...(type === 'daemon.restart_required' ? [String(record.installedVersion)] : []),
         ]),
       },
     ];
