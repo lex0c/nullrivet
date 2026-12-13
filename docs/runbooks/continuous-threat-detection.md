@@ -1160,9 +1160,10 @@ daemon, or while it restarts, waits for its socket. The shell waits for `socat` 
 daemon stops, `socat` ends at its next write, the shim ends with it, and it is started again 5
 seconds later. As the last command of a pipeline, `socat` would end alone, and the commands before
 it would keep running without a reader, since systemd ignores SIGPIPE in a unit by default: the shim
-would stay active while every alert is lost. The alert `socat` was writing is lost, and `tail -n 0`
-starts at the end of the file: the alerts written until the shim starts again are neither sent nor
-recorded in the history, and remain in Wazuh. On a manager that runs
+would stay active while every alert is lost. The alert `socat` was writing is lost: the first one
+after each stop or restart of the daemon, however long after it comes. `tail -n 0` starts at the
+end of the file: the alerts written until the shim starts again are neither sent nor recorded in
+the history, and remain in Wazuh. On a manager that runs
 [SIEM alert triage](siem-alert-triage.md), this shim and its rule take the place of `wazuh-shim` and
 `wazuh-triage`, which would read the same alerts again.
 

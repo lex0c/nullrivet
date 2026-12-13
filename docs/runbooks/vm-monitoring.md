@@ -259,8 +259,9 @@ WantedBy=multi-user.target
   `socat` would end alone, and the commands before it would keep running without a reader, since
   systemd ignores SIGPIPE in a unit by default: the shim would stay active while every entry is
   lost.
-- The entry `socat` was writing is lost, and `-n 0` starts at the end of the journal: the entries
-  written until the shim starts again are not sent; the journal keeps them.
+- The entry `socat` was writing is lost: the first one after each stop or restart of the daemon,
+  however long after it comes. `-n 0` starts at the end of the journal: the entries written until
+  the shim starts again are not sent; the journal keeps them.
 
 ### Changes and health
 
@@ -875,7 +876,8 @@ WantedBy=multi-user.target
   not sent; the file keeps it.
 - The connection to the daemon's socket behaves as `auth-shim`'s in
   [Logins and sudo](#logins-and-sudo): it waits up to two minutes for the socket, and once the
-  daemon stops, `socat` ends at its next write, with the shim, and the alert it was writing is lost.
+  daemon stops, `socat` ends at its next write, with the shim: the first alert after each stop or
+  restart of the daemon is lost, however long after it comes.
 
 As `secops`, the rule's working directory:
 
