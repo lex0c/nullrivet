@@ -82,7 +82,8 @@ have checked the distribution's advisory, say so with `--vm-qemu-fixed <id>,...`
 it, and the evidence log records it with both releases.
 
 The evidence log names what ran: QEMU's release and SHA-256, libslirp's, the firmware, the kernel,
-its modules and the generated initramfs.
+its modules and the generated initramfs. A firmware file the start cannot identify does not stop
+it, as QEMU may still find one: the start warns of it, and the log records the warning.
 
 <Aside type="note" title="Requirements">
   Linux on x86-64; `/dev/kvm` readable and writable by your user, who is not root;

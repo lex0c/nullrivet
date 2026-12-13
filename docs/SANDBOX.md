@@ -1184,7 +1184,8 @@ failed); the kernel's path, release and SHA-256 and whether it is the distributi
 operator's, and its command line; the modules and the initramfs by their SHA-256; the machine, the
 guest's memory, processors and networks; the host processor's SMT control and the state the kernel
 gives each of its flaws, `null` where it cannot be read; and the flaws the operator said fixed. The
-start does not refuse a firmware file it cannot identify, which QEMU may still find.
+start does not refuse a firmware file it cannot identify, which QEMU may still find: it warns of
+it, with why, and the evidence records the warning.
 
 ### The review of advisories
 

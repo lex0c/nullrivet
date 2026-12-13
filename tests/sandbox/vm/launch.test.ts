@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { ADVISORIES } from '../../../src/sandbox/vm/advisories.ts';
 import {
   firmwareOf,
+  firmwareWarnings,
   guestHost,
   guestResources,
   hostProcessor,
@@ -182,6 +183,26 @@ describe.if(process.platform === 'linux')("the guest's firmware", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('warns of each file the start could not identify, with why, and of none it identified', () => {
+    expect(
+      firmwareWarnings({
+        directories: ['/usr/share/qemu'],
+        files: [
+          { name: 'bios-256k.bin', path: '/usr/share/qemu/bios-256k.bin', sha256: 'a'.repeat(64) },
+          { name: 'linuxboot_dma.bin', missing: "in none of QEMU's data directories" },
+        ],
+      }),
+    ).toEqual([
+      "QEMU's firmware linuxboot_dma.bin was not identified, in none of QEMU's data directories: the evidence does not say which file runs in the guest before its kernel, which QEMU may still find and load",
+    ]);
+    expect(
+      firmwareWarnings({
+        directories: [],
+        files: [{ name: 'bios-256k.bin', path: '/x', sha256: 'b'.repeat(64) }],
+      }),
+    ).toEqual([]);
   });
 });
 

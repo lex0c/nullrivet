@@ -213,6 +213,18 @@ export const firmwareOf = (qemu: string): Firmware => {
   };
 };
 
+// The firmware files the start could not identify, as warnings: the evidence then does not say what
+// runs in the guest before its kernel. The start goes on, as QEMU may still find and load a file
+// of that name.
+export const firmwareWarnings = (firmware: Firmware): string[] =>
+  firmware.files.flatMap((file) =>
+    'missing' in file
+      ? [
+          `QEMU's firmware ${file.name} was not identified, ${file.missing}: the evidence does not say which file runs in the guest before its kernel, which QEMU may still find and load`,
+        ]
+      : [],
+  );
+
 const printedVersion = (qemu: string): string => {
   const run = spawnSync(qemu, ['--version'], { encoding: 'utf8', timeout: 5_000, env: {} });
   return `${run.stdout ?? ''}${run.stderr ?? ''}`;
