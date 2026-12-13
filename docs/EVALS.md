@@ -17,6 +17,7 @@ bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --task ops/ --repea
 | `--task <name>` | Run only the tasks whose name starts with this; repeatable. A name that matches no task is an error. |
 | `--repeat <n>` | Run each task `n` times, from 1 to 100, and report how many runs passed. |
 | `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |
+| `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
@@ -27,6 +28,20 @@ A model's answers vary from run to run, so a single pass or failure says little 
 model gets right only some of the time. With `--repeat`, the line of a task gives how many of its
 runs passed and the median of their statistics, and each reason for a failure with the number of
 runs that gave it; the runner exits with 1 when any run fails. The runs are sequential.
+
+## Results
+
+With `--results`, each run appends one line to the file: the task, the run's number, the model and
+effort, the commit the CLI ran from, marked `-dirty` when the tree differs from it, the results
+file aside, whether it passed and the reasons it did not, how it ended and its exit code, its
+duration, steps, compactions, tokens by kind and tool errors. No event, material or text of the
+model is written. Runs of several models, efforts and commits can be appended to one file and
+compared by those fields.
+
+```bash
+bun --env-file=.env evals/run.ts --model anthropic/claude-haiku-5-5 --task unattended/ \
+  --repeat 10 --results unattended.jsonl
+```
 
 ## Tasks
 
