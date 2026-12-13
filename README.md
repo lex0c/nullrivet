@@ -55,13 +55,14 @@ by a rename, so a check that fails leaves the executable installed before as it 
   it does not show who published the release.
 - The provenance attestation names the repository, the workflow, the tag and the commit that built
   the file, signed through Sigstore with the identity of the release workflow once every test
-  passed. The script verifies it with `gh attestation verify`, of the
-  [GitHub CLI](https://cli.github.com), accepting it only from this repository, its release
-  workflow and the tag of the version asked for, where a gh installed and signed in can: gh 2.49
-  or later, with `--source-ref`. Elsewhere it says why the provenance was not verified before it
-  runs the executable, installs on the checksum, and prints the command that verifies the
-  installed executable. With `--require-provenance` (`sh -s -- --require-provenance`), it installs
-  nothing unless the provenance is verified.
+  passed. The script verifies it with `gh attestation verify`, of the [GitHub
+  CLI](https://cli.github.com), accepting it only from this repository, its release workflow and the
+  tag of the version asked for, where a gh installed and signed in to github.com can: gh 2.49 or
+  later, with `--source-ref`. gh is held to github.com, whatever `GH_HOST` names, and is given no
+  GitHub Enterprise token. Elsewhere it says why the provenance was not verified before it runs the
+  executable, installs on the checksum, and prints the command that verifies the installed
+  executable. With `--require-provenance` (`sh -s -- --require-provenance`), it installs nothing
+  unless the provenance is verified.
 - The executable is run with `--version`, and must report the version asked for. That finds one
   that does not run on the system, such as a Linux executable on a distribution built on musl, and
   where the provenance is not verified, an executable of an earlier release served for this one
@@ -144,15 +145,16 @@ nullrivet --update-to 1.8.0     # a given release, an earlier one included
 - A release is downloaded from `github.com` and GitHub's storage only, over HTTPS, with a bounded
   number of redirects, a size limit and time limits.
 - The `gh` used is the first on `PATH`, among its absolute entries. It needs to be 2.49 or later,
-  with `--source-ref`, and signed in, and no user other than root, the administrators and the one
-  updating may be able to replace it. The file and every directory above it must belong to root or
-  that user, and be writable by no one else: neither by any user nor by a group, except root's and,
-  on macOS, `admin`, which Homebrew's directories belong to. A group is refused even when the user
-  is its only member, as with a group per user and a umask of 002. A sticky directory, such as
-  `/tmp`, is accepted. A `gh` reached through a link is run from the file the link resolves to,
-  which is the one checked. `gh` is not given the providers' API keys. Where `gh` cannot be asked,
-  nothing is installed and the reason is told; `--allow-unverified` then installs on the checksum
-  alone, with a warning. A provenance `gh` refuses is never installed.
+  with `--source-ref`, and signed in to github.com, and no user other than root, the administrators
+  and the one updating may be able to replace it. The file and every directory above it must belong
+  to root or that user, and be writable by no one else: neither by any user nor by a group, except
+  root's and, on macOS, `admin`, which Homebrew's directories belong to. A group is refused even
+  when the user is its only member, as with a group per user and a umask of 002. A sticky directory,
+  such as `/tmp`, is accepted. A `gh` reached through a link is run from the file the link resolves
+  to, which is the one checked. `gh` is held to github.com, whatever `GH_HOST` names, and is given
+  neither the providers' API keys nor a GitHub Enterprise token. Where `gh` cannot be asked, nothing
+  is installed and the reason is told; `--allow-unverified` then installs on the checksum alone,
+  with a warning. A provenance `gh` refuses is never installed.
 - The new executable is written next to the installed one and replaces it by a rename, once every
   check passed and the installed executable is still the one read at the start: a failure, or an
   installation made meanwhile by another means, leaves it as it was. The rename is the update: what

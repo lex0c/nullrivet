@@ -89,7 +89,8 @@ const latestIs = (routes: Map<string, Route>, version: string): void => {
 };
 
 // A gh that answers as it is told, and logs what it was asked and the path it was run by. It
-// refuses to answer when given a provider's key, which nullrivet keeps from it.
+// refuses to answer when given a provider's key or a GitHub Enterprise token, which nullrivet keeps
+// from it, or when it would ask another host than github.com.
 const fakeGh = (dir: string): void => {
   mkdirSync(dir, { recursive: true });
   // Whatever the umask: a directory its group can write to is refused.
@@ -97,6 +98,8 @@ const fakeGh = (dir: string): void => {
   executable(
     join(dir, 'gh'),
     `[ -z "$ANTHROPIC_API_KEY" ] || { echo "gh was given ANTHROPIC_API_KEY" >&2; exit 97; }
+[ "$GH_HOST" = github.com ] || { echo "gh would ask $GH_HOST" >&2; exit 98; }
+[ -z "$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN" ] || { echo "gh was given an Enterprise token" >&2; exit 96; }
 printf '%s\\n' "$*" >> "$GH_LOG"
 printf '%s\\n' "$0" >> "$GH_LOG.paths"
 case $* in
@@ -105,7 +108,7 @@ case $* in
     echo "  --signer-workflow string   Workflow that signed the attestation"
     [ "$FAKE_GH_SOURCE_REF" = 1 ] && echo "  --source-ref string        Git ref of the source repository"
     ;;
-  'auth status') exit "$FAKE_GH_AUTH" ;;
+  'auth status --hostname github.com') exit "$FAKE_GH_AUTH" ;;
   attestation*) [ "$FAKE_GH_VERIFY" = 0 ] || echo "no attestation matched the policy" >&2; exit "$FAKE_GH_VERIFY" ;;
 esac`,
   );
@@ -158,6 +161,10 @@ const setup = (options: Setup = {}) => {
       // either.
       PATH: ghDir,
       ANTHROPIC_API_KEY: 'sk-ant-not-for-gh',
+      // A gh set up for a GitHub Enterprise server.
+      GH_HOST: 'ghe.example.com',
+      GH_ENTERPRISE_TOKEN: 'ghe-token',
+      GITHUB_ENTERPRISE_TOKEN: 'ghe-token',
       GH_LOG: ghLog,
       FAKE_GH_VERSION: options.gh?.version ?? '2.63.2',
       FAKE_GH_SOURCE_REF: options.gh?.sourceRef === false ? '0' : '1',
@@ -201,7 +208,7 @@ describe('an update', () => {
     expect(run.gh).toEqual([
       '--version',
       'attestation verify --help',
-      'auth status',
+      'auth status --hostname github.com',
       expect.stringMatching(
         new RegExp(
           `^attestation verify ${at.bin}/\\.nullrivet-update\\.\\w{6}/nullrivet --repo lex0c/nullrivet --signer-workflow ${SIGNER_WORKFLOW} --source-ref refs/tags/v1\\.8\\.0$`,
@@ -278,7 +285,7 @@ describe('an update', () => {
       [null, 'the GitHub CLI (gh) is not installed'],
       [{ version: '2.45.0' }, 'gh 2.45 is older than 2.49, which verifies attestations'],
       [{ sourceRef: false }, 'gh 2.63 has no --source-ref, which holds an attestation to a tag'],
-      [{ signedIn: false }, 'gh is not signed in'],
+      [{ signedIn: false }, 'gh is not signed in to github.com'],
     ] as const) {
       const at = setup({ gh });
       publish(at.routes, '1.8.0');

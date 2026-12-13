@@ -87,14 +87,16 @@ const ghDir = join(root, 'gh');
 mkdirSync(ghDir);
 executable(
   join(ghDir, 'gh'),
-  `printf '%s\\n' "$*" >> "$GH_LOG"
+  `[ "$GH_HOST" = github.com ] || { echo "gh would ask $GH_HOST" >&2; exit 98; }
+[ -z "$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN" ] || { echo "gh was given an Enterprise token" >&2; exit 96; }
+printf '%s\\n' "$*" >> "$GH_LOG"
 case $* in
   --version) echo "gh version $FAKE_GH_VERSION (2026-11-01)" ;;
   'attestation verify --help')
     echo "  --signer-workflow string   Workflow that signed the attestation"
     [ "$FAKE_GH_SOURCE_REF" = 1 ] && echo "  --source-ref string        Git ref of the source repository"
     ;;
-  'auth status') exit "$FAKE_GH_AUTH" ;;
+  'auth status --hostname github.com') exit "$FAKE_GH_AUTH" ;;
   attestation*) exit "$FAKE_GH_VERIFY" ;;
 esac`,
 );
@@ -156,6 +158,10 @@ const install = (options: Options = {}) => {
       PATH: path,
       CURL_LOG: curlLog,
       GH_LOG: ghLog,
+      // A gh set up for a GitHub Enterprise server, which the script holds to github.com.
+      GH_HOST: 'ghe.example.com',
+      GH_ENTERPRISE_TOKEN: 'ghe-token',
+      GITHUB_ENTERPRISE_TOKEN: 'ghe-token',
       FAKE_RELEASES: releases,
       FAKE_LATEST: options.latest ?? '1.7.0',
       FAKE_GH_VERSION: options.gh?.version ?? '2.63.2',
@@ -224,7 +230,7 @@ describe.if(process.platform === 'linux' || process.platform === 'darwin')(
       expect(run.gh).toEqual([
         '--version',
         'attestation verify --help',
-        'auth status',
+        'auth status --hostname github.com',
         expect.stringMatching(
           new RegExp(
             `^attestation verify ${run.bin}/\\.nullrivet-install\\.\\w+/${TARGET} --repo lex0c/nullrivet --signer-workflow ${SIGNER} --source-ref refs/tags/v1\\.7\\.0$`,
@@ -238,7 +244,11 @@ describe.if(process.platform === 'linux' || process.platform === 'darwin')(
     test('installs on the checksum alone where gh cannot verify, and says why', () => {
       const help = ['--version', 'attestation verify --help'];
       for (const [gh, reason, calls] of [
-        [{ signedIn: false }, 'gh is not signed in', [...help, 'auth status']],
+        [
+          { signedIn: false },
+          'gh is not signed in to github.com',
+          [...help, 'auth status --hostname github.com'],
+        ],
         [
           { sourceRef: false },
           'gh 2.63 has no --source-ref, which holds an attestation to a tag',
@@ -268,7 +278,7 @@ describe.if(process.platform === 'linux' || process.platform === 'darwin')(
         previous: true,
       });
       expect(unsigned).toMatchObject({ code: 1, installed: PREVIOUS });
-      expect(unsigned.stderr).toContain('gh is not signed in; nothing was installed');
+      expect(unsigned.stderr).toContain('gh is not signed in to github.com; nothing was installed');
       const verified = install({ args: ['--require-provenance'], gh: {}, previous: true });
       expect(verified).toMatchObject({ code: 0, installed: NEW, leftovers: [] });
     });

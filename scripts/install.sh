@@ -117,6 +117,12 @@ actual=$(sha256 "$work/$file" | cut -d ' ' -f 1)
 # tag: an authentic executable of another release does not pass for this one. It is verified where
 # gh can: gh attestation came in gh 2.49, and --source-ref, which holds it to the tag, later. Where
 # gh cannot, why is told before the executable runs.
+# The releases and their attestations are on github.com. gh is held to it whatever GH_HOST names: a
+# gh set up for a GitHub Enterprise server would ask that server, and its refusal would stop the
+# installation as if the release were not authentic. The server's tokens are of no use to gh here.
+GH_HOST=github.com
+export GH_HOST
+unset GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 unverified=
 if ! command -v gh >/dev/null 2>&1; then
   unverified="the GitHub CLI (gh) is not installed"
@@ -132,8 +138,8 @@ else
         unverified="gh $gh_version is older than 2.49, which verifies attestations"
       elif ! gh attestation verify --help 2>/dev/null | grep -q -- '--source-ref'; then
         unverified="gh $gh_version has no --source-ref, which holds an attestation to a tag"
-      elif ! gh auth status >/dev/null 2>&1; then
-        unverified="gh is not signed in"
+      elif ! gh auth status --hostname github.com >/dev/null 2>&1; then
+        unverified="gh is not signed in to github.com"
       fi
       ;;
   esac

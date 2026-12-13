@@ -17,6 +17,11 @@ const MIN_GH = [2, 49] as const;
 const GH_TIMEOUT_MS = 30_000;
 const VERIFY_TIMEOUT_MS = 120_000;
 const KEPT_OUTPUT_CHARS = 2_000;
+// The releases and their attestations are on github.com. gh is held to it whatever GH_HOST names:
+// a gh set up for a GitHub Enterprise server would ask that server, and its refusal would be taken
+// for a rejection of the release. The server's tokens are of no use to gh here, and are not given.
+const GITHUB_HOST = 'github.com';
+const ENTERPRISE_TOKENS = ['GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
 
 // Groups whose members are administrators, who can replace any file already: root's, and on macOS
 // admin, which Homebrew's directories belong to and are writable by.
@@ -118,6 +123,7 @@ const said = (output: string): string =>
 // Verifies the attestation of `file` with gh: from this repository, signed by its release workflow
 // for the tag of `version`. --source-ref holds it to the tag, so an authentic executable of another
 // release does not pass for this one. gh is not given the providers' keys, which it does not use.
+// gh asks github.com, and is signed in when it is signed in there, whatever other host it knows.
 export const verifyProvenance = async (
   file: string,
   version: string,
@@ -128,7 +134,7 @@ export const verifyProvenance = async (
   const found = findGh(environment.PATH, uid);
   if ('reason' in found) return { status: 'unavailable', reason: found.reason };
   const { gh } = found;
-  const env = scrubAgentEnv(environment);
+  const env = { ...scrubAgentEnv(environment, ENTERPRISE_TOKENS), GH_HOST: GITHUB_HOST };
   const printed = await run([gh, '--version'], env, GH_TIMEOUT_MS, signal);
   const match = /^gh version (\d+)\.(\d+)/.exec(printed.output.trim());
   if (printed.code !== 0 || match === null) {
@@ -149,8 +155,14 @@ export const verifyProvenance = async (
       reason: `gh ${shownVersion} has no --source-ref, which holds an attestation to a tag`,
     };
   }
-  if ((await run([gh, 'auth', 'status'], env, GH_TIMEOUT_MS, signal)).code !== 0) {
-    return { status: 'unavailable', reason: 'gh is not signed in' };
+  const signedIn = await run(
+    [gh, 'auth', 'status', '--hostname', GITHUB_HOST],
+    env,
+    GH_TIMEOUT_MS,
+    signal,
+  );
+  if (signedIn.code !== 0) {
+    return { status: 'unavailable', reason: `gh is not signed in to ${GITHUB_HOST}` };
   }
   const verified = await run(
     [

@@ -46,9 +46,9 @@ check passed, and a check that fails leaves the executable installed before as i
 - the download is checked against the release's `SHA256SUMS`;
 - its [provenance](#verify-the-provenance) is verified with the GitHub CLI, from this repository,
   its release workflow and the tag of the version asked for only, where gh 2.49 or later, with
-  `--source-ref`, is installed and signed in. Elsewhere the script says why the provenance was not
-  verified before it runs the executable, installs on the checksum, and prints the command that
-  verifies it;
+  `--source-ref`, is installed and signed in to github.com, which the script asks whatever `GH_HOST`
+  names. Elsewhere the script says why the provenance was not verified before it runs the
+  executable, installs on the checksum, and prints the command that verifies it;
 - the executable is run once and must report the version asked for, which finds one that does not
   run on your system, such as a Linux executable on a distribution built on musl, and an executable
   of an earlier release served for this one.
@@ -178,14 +178,15 @@ An update makes the same checks as the install script, and installs nothing unle
 - the version the new executable reports, which must be the one asked for.
 
 The provenance is required. When `gh` cannot be asked (it is missing, older than 2.49, lacks
-`--source-ref`, is not signed in, or sits where another user could replace it), the update stops and
-says why. `--allow-unverified` then installs on the checksum alone, with a warning. A provenance
-that `gh` refuses is never installed, whatever the options. The `gh` file and the directories above
-it must belong to root or to you, and must not be writable by other users or by a group, except
-`root` and, on macOS, `admin`, which Homebrew uses. If a group can write to one of them, even a
-group of your own, remove that write permission (`chmod g-w`). A `gh` reached through a link is run
-from the file the link points to, which is the one checked, and is not given your providers' API
-keys.
+`--source-ref`, is not signed in to github.com, or sits where another user could replace it), the
+update stops and says why. `--allow-unverified` then installs on the checksum alone, with a warning.
+A provenance that `gh` refuses is never installed, whatever the options. The `gh` file and the
+directories above it must belong to root or to you, and must not be writable by other users or by a
+group, except `root` and, on macOS, `admin`, which Homebrew uses. If a group can write to one of
+them, even a group of your own, remove that write permission (`chmod g-w`). A `gh` reached through a
+link is run from the file the link points to, which is the one checked, and is not given your
+providers' API keys. nullrivet asks github.com even when your `gh` is set up for a GitHub Enterprise
+server through `GH_HOST`.
 
 The new executable replaces the installed one by a rename, so a failed or interrupted update leaves
 your installation as it was. One update runs at a time: a second one refuses while the first holds
