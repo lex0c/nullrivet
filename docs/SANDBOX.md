@@ -803,6 +803,13 @@ pasta's end included, stops the proxy. A close, the end of the window and a star
 the network before they stop the proxy. The proxy reports each connection it
 authorizes and each it refuses, for the evidence log.
 
+**Its release.** The proxy and the helper that makes its socket are started from the executable
+installed when the network starts, which an update can have replaced since the session started. The
+policy the host sends and the proxy's answer that it listens each carry the version of their lines,
+and each side refuses another version, or none, as releases up to 1.7.0 send: the network of a
+session whose host and proxy come from different releases does not start. The helper's work is
+checked by its result: the host takes the socket only when it listens on the port it asked for.
+
 **Its window.** The kernel refuses the proxy's port outside the window. The connections the proxy
 opens leave from the host's network, which the ruleset does not see, so the proxy checks the window
 when a connection arrives and before it relays each chunk, in both directions, and the window's end

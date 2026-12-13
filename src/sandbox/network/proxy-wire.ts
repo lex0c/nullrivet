@@ -15,13 +15,33 @@ export const MAX_PROXY_LINE_BYTES = 8 * 1024 * 1024;
 // Where the proxy's process finds the listening socket the host made and holds.
 export const PROXY_LISTEN_FD = 4;
 
+// The version of these lines, which the policy and the answer that the proxy listens each carry.
+// The host and the proxy can come from different releases: the proxy is started from the
+// executable installed when the session's network starts, which an update can have replaced since
+// the host started. Each side refuses the other's lines of another version, or of none, as an
+// earlier release sends.
+export const PROXY_PROTOCOL_VERSION = 1;
+
+// Why lines of `protocol` from `side` cannot be taken, or null.
+export const protocolProblem = (
+  side: 'the host' | 'the proxy',
+  protocol: number | null,
+): string | null =>
+  protocol === PROXY_PROTOCOL_VERSION
+    ? null
+    : `the host and the proxy come from different releases of nullrivet, as after an update during the session: ${side} sends ${protocol === null ? 'no protocol version' : `protocol ${protocol}`}, not ${PROXY_PROTOCOL_VERSION}`;
+
+// A version as a line holds it: a whole number, or null for none.
+const versionOf = (value: unknown): number | null =>
+  Number.isSafeInteger(value) ? (value as number) : null;
+
 export type HostToProxy =
-  | { type: 'policy'; policy: ProxyPolicy }
+  | { type: 'policy'; protocol: number | null; policy: ProxyPolicy }
   // The direct scope a refresh put in force; the proxy answers scope.set once it holds it.
   | { type: 'scope'; direct: Scope };
 
 export type ProxyToHost =
-  | { type: 'listening'; port: number }
+  | { type: 'listening'; protocol: number | null; port: number }
   | { type: 'scope.set' }
   | { type: 'error'; message: string }
   | ProxyEvent;
@@ -101,7 +121,7 @@ export const parseHostLine = (line: string): HostToProxy | null => {
     }
     policy.newConnectionsPerSecond = newConnectionsPerSecond;
   }
-  return { type: 'policy', policy };
+  return { type: 'policy', protocol: versionOf(value.protocol), policy };
 };
 
 // A line from the proxy's process, which runs where the sandbox's traffic reaches it: what it says
@@ -121,7 +141,7 @@ export const parseProxyLine = (line: string): ProxyToHost | null => {
       return Number.isInteger(value.port) &&
         (value.port as number) > 0 &&
         (value.port as number) < 65_536
-        ? { type: 'listening', port: value.port as number }
+        ? { type: 'listening', protocol: versionOf(value.protocol), port: value.port as number }
         : null;
     case 'scope.set':
       return { type: 'scope.set' };

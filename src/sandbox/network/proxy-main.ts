@@ -7,8 +7,10 @@ import {
   encodeLine,
   MAX_PROXY_LINE_BYTES,
   PROXY_LISTEN_FD,
+  PROXY_PROTOCOL_VERSION,
   type ProxyToHost,
   parseHostLine,
+  protocolProblem,
 } from './proxy-wire.ts';
 
 // The proxy's process: it takes its policy from the host on standard input, says where it listens,
@@ -31,6 +33,8 @@ export const runProxy = (): void => {
       if (message === null) return fail('the host sent a malformed line');
       if (message.type === 'policy') {
         if (starting) return fail('the host sent a second policy');
+        const problem = protocolProblem('the host', message.protocol);
+        if (problem !== null) return fail(problem);
         starting = true;
         ScopeProxy.listen(
           message.policy,
@@ -46,7 +50,7 @@ export const runProxy = (): void => {
         ).then(
           (listening) => {
             proxy = listening;
-            send({ type: 'listening', port: listening.port });
+            send({ type: 'listening', protocol: PROXY_PROTOCOL_VERSION, port: listening.port });
           },
           (error: unknown) => fail(`the proxy cannot listen: ${errorMessage(error)}`),
         );
