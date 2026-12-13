@@ -164,7 +164,9 @@ which the system releases when the update ends, however it ends; another update 
 holds it. An update killed or cut off by a power loss leaves its download in a
 `.nullrivet-update.*` directory beside the executable, which the next update removes. It removes
 such a directory only when it holds what an update writes there, the download and the marker file
-an update writes first, and nothing else; any other is left in place, with a warning.
+an update writes first, and nothing else; any other is left in place, with a warning. An empty one,
+without the marker, is removed as well: an update killed between creating it and writing the
+marker leaves it so, and removing an empty directory deletes nothing.
 
 An executable is updated by its owner, in place: one that root or another user owns, has the
 setuid or setgid bit, or is in a directory its owner cannot write to is refused, with no attempt to
