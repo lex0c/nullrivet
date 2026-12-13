@@ -476,9 +476,13 @@ describe('an update', () => {
     const at = setup();
     const body = publish(at.routes, '1.8.0');
     let work = '';
+    // The lock beside it shares its prefix, and directories list their entries in no set order.
     storedExecutable(at.routes, '1.8.0').onFetch = () => {
-      const name = readdirSync(at.bin).find((entry) => entry.startsWith('.nullrivet-update.'));
-      work = join(at.bin, name ?? 'none');
+      const name = readdirSync(at.bin).find(
+        (entry) => entry.startsWith('.nullrivet-update.') && entry !== '.nullrivet-update.lock',
+      );
+      if (name === undefined) throw new Error(`the update made no directory in ${at.bin}`);
+      work = join(at.bin, name);
       writeFileSync(join(work, 'notes'), 'not the download');
     };
     const run = await at.update();
