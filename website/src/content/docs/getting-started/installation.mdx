@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install nullrivet with its script or by hand, check what you downloaded, or run it from source.
+description: Install nullrivet with its script or by hand, check what you downloaded, update it, or run it from source.
 ---
 
 import { Aside, TabItem, Tabs } from '@astrojs/starlight/components';
@@ -159,6 +159,46 @@ nullrivet --version   # prints the version
   The executable does not load `.env` or `bunfig.toml` from the directory nullrivet runs in, so a
   project cannot configure nullrivet or run code in it. Credentials come from the environment.
 </Aside>
+
+## Update
+
+An executable installed from a release updates itself:
+
+```bash
+nullrivet --check-update        # exit 0 when you have the latest, 4 when a later one exists
+nullrivet --update              # install the latest release
+nullrivet --update-to 1.8.0     # install a given release, an earlier one included
+```
+
+An update makes the same checks as the install script, and installs nothing unless they all pass:
+
+- the release's checksum;
+- its [provenance](#verify-the-provenance), verified with the GitHub CLI against this repository,
+  its release workflow and the tag of the version being installed;
+- the version the new executable reports, which must be the one asked for.
+
+The provenance is required. When `gh` cannot be asked (it is missing, older than 2.49, lacks
+`--source-ref`, is not signed in, or sits where another user could replace it), the update stops and
+says why. `--allow-unverified` then installs on the checksum alone, with a warning. A provenance
+that `gh` refuses is never installed, whatever the options. The `gh` file and the directories above
+it must belong to root or to you, and must not be writable by other users or by a group, except
+`root` and, on macOS, `admin`, which Homebrew uses. If a group can write to one of them, even a
+group of your own, remove that write permission (`chmod g-w`). A `gh` reached through a link is run
+from the file the link points to, which is the one checked, and is not given your providers' API
+keys.
+
+The new executable replaces the installed one by a rename, so a failed or interrupted update leaves
+your installation as it was. One update runs at a time: a second one refuses while the first holds
+its lock, a `.nullrivet-update.lock` file beside the executable. An update that found a release
+does not overwrite an executable that another installation put in place meanwhile.
+
+Update as the user who owns the executable: nullrivet never asks for more privileges. An executable
+installed by a package manager (under `/usr`, Nix, Homebrew, snap) is left to that manager. Running
+from source, update the checkout.
+
+Sessions and a daemon that were running keep their version until they end. Restart the daemon after
+an update: it reports `daemon.restart_required` once it sees its executable replaced, and refuses
+to start tasks of another major version or of an earlier release.
 
 ## Run from source
 

@@ -78,6 +78,7 @@ export const NOTIFICATION_TYPES = [
   'input.closed',
   'daemon.started',
   'daemon.stopping',
+  'daemon.restart_required',
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];

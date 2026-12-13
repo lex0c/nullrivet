@@ -123,6 +123,65 @@ against the certificate identity
 `https://github.com/lex0c/nullrivet/.github/workflows/release.yml@refs/tags/v<version>` and the
 issuer `https://token.actions.githubusercontent.com`.
 
+### Update
+
+An executable installed from a release replaces itself with a later one:
+
+```bash
+nullrivet --check-update        # exit 0 when none is later, 4 when one is
+nullrivet --update              # the latest release
+nullrivet --update-to 1.8.0     # a given release, an earlier one included
+```
+
+`--update` and `--update-to` make the checks of the install script, and require the provenance:
+
+- The latest release is resolved to its version first. `--update` installs nothing when it is the
+  installed one, and refuses when it is older; `--update-to` installs a later or an earlier release,
+  from 1.7.0, the first with an attestation.
+- The executable is checked against the release's `SHA256SUMS`, its attestation is verified with
+  `gh attestation verify`, from this repository, its release workflow and the release's tag, and
+  it is run with `--version`, without the environment, and must report that version.
+- A release is downloaded from `github.com` and GitHub's storage only, over HTTPS, with a bounded
+  number of redirects, a size limit and time limits.
+- The `gh` used is the first on `PATH`, among its absolute entries. It needs to be 2.49 or later,
+  with `--source-ref`, and signed in, and no user other than root, the administrators and the one
+  updating may be able to replace it. The file and every directory above it must belong to root or
+  that user, and be writable by no one else: neither by any user nor by a group, except root's and,
+  on macOS, `admin`, which Homebrew's directories belong to. A group is refused even when the user
+  is its only member, as with a group per user and a umask of 002. A sticky directory, such as
+  `/tmp`, is accepted. A `gh` reached through a link is run from the file the link resolves to,
+  which is the one checked. `gh` is not given the providers' API keys. Where `gh` cannot be asked,
+  nothing is installed and the reason is told; `--allow-unverified` then installs on the checksum
+  alone, with a warning. A provenance `gh` refuses is never installed.
+- The new executable is written next to the installed one and replaces it by a rename, once every
+  check passed and the installed executable is still the one read at the start: a failure, or an
+  installation made meanwhile by another means, leaves it as it was. The rename is the update: what
+  fails after it, such as removing the download's directory, is a warning, and the update is
+  reported as done.
+
+One update runs at a time for an executable: it takes a lock, `.nullrivet-update.lock` beside it,
+which the system releases when the update ends, however it ends; another update refuses while one
+holds it. An update killed or cut off by a power loss leaves its download in a
+`.nullrivet-update.*` directory beside the executable, which the next update removes. It removes
+such a directory only when it holds what an update writes there, the download and the marker file
+an update writes first, and nothing else; any other is left in place, with a warning. An empty one,
+without the marker, is removed as well: an update killed between creating it and writing the
+marker leaves it so, and removing an empty directory deletes nothing.
+
+An executable is updated by its owner, in place: one that root or another user owns, has the
+setuid or setgid bit, or is in a directory its owner cannot write to is refused, with no attempt to
+gain privileges. One that a package manager installed, under `/usr` (not `/usr/local`), Nix's
+store, Homebrew's `Cellar` or a snap, is refused: update it with that manager. Running from source,
+update the checkout.
+
+Sessions and a daemon started before an update keep running the version they started with until
+they end or are restarted. A sandbox or a network started later in such a session runs its worker
+and its proxy from the new executable; the host refuses one whose protocol version is not its own,
+so a change of protocol between the two releases fails the start rather than mixing them. The
+daemon starts each task from the installed executable, records `daemon.restart_required` once it
+sees that executable replaced, and starts no task from one of another major version or older than
+its own. Restart the daemon after an update.
+
 From source:
 
 ```bash
@@ -208,6 +267,10 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--list-models` | List the models of the built-in catalog and exit. See [Models](#models). |
 | `--verify-evidence <file>` | Check an evidence log of `--sandbox security` and the copies beside it, print its final hash, and exit: 0 when complete, 4 when consistent but incomplete, 1 when corrupted or when a complete log's verdict cannot be written to stdout. |
 | `--expected-hash <sha256>` | With `--verify-evidence`: the final hash kept apart from the log, which the log's must be. |
+| `--update` | Replace this executable with the latest release, once its checksum, its provenance and its version are checked. See [Update](#update). |
+| `--update-to <version>` | The same with a given release from 1.7.0 on, an earlier one than the installed included. |
+| `--check-update` | Say whether a later release exists and exit: 0 when none, 4 when one does, 1 when the check fails. |
+| `--allow-unverified` | With `--update` or `--update-to`: where `gh` cannot be asked, install on the checksum alone. A provenance `gh` refuses is never installed. |
 | `-h, --help` | Show help. |
 | `-v, --version` | Show the version. |
 
@@ -265,7 +328,7 @@ the Bun runtime reads when nullrivet starts:
 | `1` | The task failed, or could not start (provider error, unrecoverable stream error, a sandbox or an MCP server that did not start, stdin that could not be read), or its output could not be written to stdout. |
 | `2` | Invalid usage or configuration (bad flag, unknown model, missing credentials). |
 | `3` | A limit was reached: step limit, time limit, token limit, output limit, or the conversation no longer fits the context window. |
-| `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied (a conflict with a change made on the host during the task, a refusal, or changes that could not be read); the project holds those reported as applied. |
+| `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied (a conflict with a change made on the host during the task, a refusal, or changes that could not be read); the project holds those reported as applied. With `--check-update`: a later release exists. |
 | `5` | With `--sandbox workspace --apply`: applying the changes stopped part-way, on a failure or on a change made on the host during the application itself; the project holds those reported as applied. |
 | `130` | Interrupted. |
 

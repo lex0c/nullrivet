@@ -23,6 +23,7 @@ import { formatVerdict, verifyEvidence } from '../sandbox/evidence-verify.ts';
 import type { SecurityNotice } from '../sandbox/security.ts';
 import { SandboxSession } from '../sandbox/session.ts';
 import { type StartedSandbox, type StartedWorkspace, startSandbox } from '../sandbox/start.ts';
+import { COMPILED } from '../sandbox/worker-command.ts';
 import { isLiveWorkspaceDirectory, removeWorkspaceDirectory } from '../sandbox/workspace.ts';
 import { terminalText } from '../sanitize/display.ts';
 import { excludeFromChildEnv } from '../tools/env.ts';
@@ -31,7 +32,7 @@ import type { JobSession } from '../tools/jobs.ts';
 import { outputFiles } from '../tools/output-files.ts';
 import type { ToolEffect } from '../tools/types.ts';
 import { parseCli, USAGE, USAGE_HINT, UsageError } from './args.ts';
-import { EVIDENCE_EXIT_CODES, EXIT_CODES } from './exit-codes.ts';
+import { EVIDENCE_EXIT_CODES, EXIT_CODES, UPDATE_EXIT_CODES } from './exit-codes.ts';
 import { formatModelList } from './list-models.ts';
 import { createJsonSink, createPlainSink, type NoticeCode } from './output.ts';
 import { PromptHistory } from './prompt-history.ts';
@@ -120,6 +121,23 @@ export const runCli = async (io: CliIO): Promise<number> => {
     // The verdict quotes the log, which the sandbox's commands wrote in part.
     io.stdout(`${terminalText(formatVerdict(verdict))}\n`);
     return EVIDENCE_EXIT_CODES[verdict.status];
+  }
+  if (config.update !== undefined) {
+    // Loaded only here: nothing else of the CLI needs it.
+    const { runUpdate } = await import('../update/update.ts');
+    const outcome = await runUpdate(config.update, {
+      executable: process.execPath,
+      compiled: COMPILED,
+      platform: process.platform,
+      arch: process.arch,
+      uid: process.getuid?.() ?? -1,
+      env: io.env,
+      fetch: io.fetch ?? fetch,
+      stdout: io.stdout,
+      stderr: io.stderr,
+      signal: io.signal,
+    });
+    return UPDATE_EXIT_CODES[outcome];
   }
   // The MCP file as read, refused when its hash is not the one a caller that checked it gave: it
   // could have changed since.

@@ -25,6 +25,47 @@ describe('--list-models', () => {
   });
 });
 
+describe('--update, --update-to and --check-update', () => {
+  test('ask for an update, of a given release, or for a check, and need no model or prompt', () => {
+    expect(parseCli(['--update'], {}, '/').update).toEqual({
+      kind: 'latest',
+      allowUnverified: false,
+    });
+    expect(parseCli(['--update', '--allow-unverified'], {}, '/').update).toEqual({
+      kind: 'latest',
+      allowUnverified: true,
+    });
+    for (const version of ['1.7.0', 'v1.7.0']) {
+      expect(parseCli(['--update-to', version], {}, '/').update).toEqual({
+        kind: 'version',
+        version: '1.7.0',
+        allowUnverified: false,
+      });
+    }
+    expect(parseCli(['--check-update'], {}, '/').update).toEqual({ kind: 'check' });
+    expect(parseCli([], {}, '/').update).toBeUndefined();
+    // NULLRIVET_SANDBOX applies to a task, which an update is not.
+    expect(parseCli(['--update'], { NULLRIVET_SANDBOX: 'workspace' }, '/').update).toBeDefined();
+  });
+
+  test('refuse a release that is not one, a prompt, each other, and --allow-unverified alone', () => {
+    for (const [argv, message] of [
+      [['--update-to', '1.7'], "--update-to needs a release's version, such as 1.7.0, not '1.7'"],
+      [['--update-to', '../1.7.0'], 'such as 1.7.0'],
+      [['--update', 'now'], '--update runs no task, and takes no prompt'],
+      [['--update', '--check-update'], '--update and --check-update cannot be given together'],
+      [['--update', '--update-to', '1.7.0'], '--update and --update-to cannot be given together'],
+      [['--allow-unverified'], '--allow-unverified needs --update or --update-to'],
+      [
+        ['--check-update', '--allow-unverified'],
+        '--allow-unverified needs --update or --update-to',
+      ],
+    ] as const) {
+      expect(() => parseCli(argv, {}, '/')).toThrow(message);
+    }
+  });
+});
+
 describe('--timeout', () => {
   test('the flag takes precedence over the environment', () => {
     expect(

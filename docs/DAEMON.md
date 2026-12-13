@@ -443,6 +443,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `scope.expired` | An offensive rule's window ended | `rule`, `until` |
 | `events.dropped` | Once a minute when events were dropped, and at the end | `invalid`, `unrouted`, `queue`, `window`, `stopped`, `memory`, `unrecorded` (the events of a session that could not be started, or whose record could not be made), and `severity`, the highest severity the shims gave the events dropped, when one gave one; the events of an engagement window that ended, which `scope.expired` tells, give none |
 | `daemon.stopping` | The daemon begins to stop | `reason`: `input closed`, `signal <name>`, `output failed`, `socket failed`, `internal error` |
+| `daemon.restart_required` | The executable the daemon starts its tasks from was replaced, as by an update; once for each replacement | `executable`, `runningVersion`, `installedVersion` (null when the new one reports no version) |
 | `notification.failed` | A notification was not sent | `channel`, `notification` (its id), `kind` (its type), `rule`, `attempts`, `error` |
 | `heartbeat.withheld` | The daemon began to withhold its beats, or their reasons changed | `reason`: every reason, separated by `; ` |
 | `heartbeat.failed` | The check did not take a beat, after beats it took or withheld ones | `error` |
@@ -451,6 +452,25 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `canary.failed` | A canary's check did not take a post, after a post it took | `source`, `key`, `error` |
 | `canary.restored` | A canary's check took a post after a refusal or a failure was told, while its canaries come in time | `source`, `key` |
 | `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
+
+**An update while the daemon runs.** The daemon starts each task from its executable's path, which
+`--update` can replace while the daemon runs its own version. It compares the file at that path
+with the one it runs, `/proc/self/exe`, before each session and once a minute, and records
+`daemon.restart_required` once for each replacement it sees, with the version the new executable
+reports, run without the environment; each replacement is notified, a second one within the
+repeat window included. Tasks are started from a new executable of the same major version and not
+older than the daemon's as before. A session whose executable reports another major version, an
+earlier release or no version is not started, and fails as `unsafe` with the reason, until the
+daemon is restarted: the options and records of a task can change between major versions, and an
+earlier release may not know an option the daemon passes. The evidence log of a session that ends
+meanwhile is left unverified (`verified: null`) rather than verified by that executable, which may
+read it otherwise than the release that wrote it.
+
+The executable is the last check before a task starts, and the file is compared again when that
+check answers, with nothing awaited between the answer and the start: a replacement made in the
+instant between the two is seen by the next session, not by that one. The daemon does not restart
+itself. Run from source, it watches nothing: its tasks run the sources, which an update does not
+replace.
 
 A `session` record holds:
 
@@ -500,6 +520,7 @@ recipient and no format.
 | `input.closed` | The record of that type | `low` |
 | `daemon.started` | The record of that type | `info` |
 | `daemon.stopping` | The record of that type | `info`, or `high` when the daemon stops for a failure: `output failed`, `socket failed` or `internal error` |
+| `daemon.restart_required` | The record of that type | `medium` |
 
 A failed notification is told in the records only, as `notification.failed`, and never routed: a
 failing channel does not notify of itself. The daemon cannot notify of its own death; a unit's

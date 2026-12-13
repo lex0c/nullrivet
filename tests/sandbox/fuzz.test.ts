@@ -180,7 +180,7 @@ describe("the worker's messages, as the host reads them", () => {
 
 describe("the proxy process's messages, as the host reads them", () => {
   const SEEDS = [
-    { type: 'listening', port: 3128 },
+    { type: 'listening', protocol: 1, port: 3128 },
     { type: 'scope.set' },
     { type: 'error', message: 'it failed' },
     { type: 'refused', reason: 'out of scope', direct: true },

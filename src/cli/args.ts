@@ -14,6 +14,8 @@ import {
   UNATTENDED_PRESETS,
   type UnattendedPreset,
 } from '../tools/policy.ts';
+import { parseVersion } from '../update/release.ts';
+import type { UpdateRequest } from '../update/update.ts';
 
 export const EFFORT_LEVELS: readonly ProviderEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -58,6 +60,7 @@ export interface CliConfig {
   // An evidence log to check instead of running, with the final hash kept elsewhere when given.
   verifyEvidence: string | undefined;
   expectedHash: string | undefined;
+  update: UpdateRequest | undefined;
 }
 
 export class UsageError extends Error {
@@ -98,6 +101,10 @@ const OPTIONS = {
   'list-models': { type: 'boolean' },
   'verify-evidence': { type: 'string' },
   'expected-hash': { type: 'string' },
+  update: { type: 'boolean' },
+  'update-to': { type: 'string' },
+  'check-update': { type: 'boolean' },
+  'allow-unverified': { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
 } as const satisfies ParseArgsOptionsConfig;
@@ -154,6 +161,39 @@ const parseArgsMessage = (error: unknown, argv: readonly string[]): string => {
     }
   }
   return message.replace(/\s+/g, ' ').trim();
+};
+
+// --update, --update-to or --check-update, one of them at most, and what goes with it. None runs a
+// task, so a prompt is refused rather than dropped.
+const parseUpdate = (
+  values: Record<string, string | boolean | undefined>,
+  updateTo: string | undefined,
+  positionals: readonly string[],
+): UpdateRequest | undefined => {
+  const given = [
+    values.update === true ? '--update' : null,
+    updateTo === undefined ? null : '--update-to',
+    values['check-update'] === true ? '--check-update' : null,
+  ].filter((flag) => flag !== null);
+  const allowUnverified = values['allow-unverified'] === true;
+  if (allowUnverified && !given.some((flag) => flag === '--update' || flag === '--update-to')) {
+    throw new UsageError(
+      '--allow-unverified needs --update or --update-to, whose download it lets install unverified',
+    );
+  }
+  if (given.length === 0) return undefined;
+  if (given.length > 1) throw new UsageError(`${given.join(' and ')} cannot be given together`);
+  if (positionals.length > 0) throw new UsageError(`${given[0]} runs no task, and takes no prompt`);
+  if (updateTo !== undefined) {
+    const version = updateTo.replace(/^v/, '');
+    if (parseVersion(version) === null) {
+      throw new UsageError(
+        `--update-to needs a release's version, such as 1.7.0, not '${updateTo}'`,
+      );
+    }
+    return { kind: 'version', version, allowUnverified };
+  }
+  return values.update === true ? { kind: 'latest', allowUnverified } : { kind: 'check' };
 };
 
 export const USAGE = `Usage: nullrivet [options] [prompt...]
@@ -218,6 +258,14 @@ Options:
       --expected-hash <sha256>
                               With --verify-evidence: the final hash kept apart from the log,
                               which the log's must be
+      --update                Replace this executable with the latest release, once its
+                              checksum, its provenance (verified with gh) and its version
+                              are checked
+      --update-to <version>   The same with a given release, an earlier one included
+      --check-update          Say whether a later release exists: exit 0 when none, 4 when one
+      --allow-unverified      With --update or --update-to: where gh cannot verify the
+                              provenance, install on the checksum alone; a provenance gh
+                              refuses is never installed
   -h, --help                  Show this help
   -v, --version               Show the version
 
@@ -346,6 +394,7 @@ export const parseCli = (
 
   const unattended = parseUnattended(str('unattended'));
   const verifyEvidence = str('verify-evidence');
+  const update = parseUpdate(values, str('update-to'), parsed.positionals);
   // A run of a task: not one that only prints help, the version or the models, or checks an
   // evidence log. NULLRIVET_SANDBOX can name the profile for every run, and the engagement file
   // comes with each, so their checks apply to a run only, as the preset's do.
@@ -355,7 +404,8 @@ export const parseCli = (
     values.version !== true &&
     values['list-models'] !== true &&
     !listMcpTools &&
-    verifyEvidence === undefined;
+    verifyEvidence === undefined &&
+    update === undefined;
   const sandbox =
     unattended === undefined
       ? (parseSandbox(str('sandbox'), '--sandbox') ??
@@ -535,5 +585,6 @@ export const parseCli = (
     listModels: values['list-models'] === true,
     verifyEvidence,
     expectedHash,
+    update,
   };
 };

@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { createHmac } from 'node:crypto';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,7 +15,8 @@ import {
 } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import packageJson from '../../package.json' with { type: 'json' };
 import type { McpToolDefinition } from '../../src/mcp/client.ts';
 import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
 import { remoteMcpFile, startRemoteMcp } from '../helpers/mcp-http.ts';
@@ -1207,3 +1209,57 @@ describe.if(process.platform !== 'linux')('--daemon off Linux', () => {
     expect(stderr).toContain('the daemon runs on Linux only');
   }, 30_000);
 });
+
+// The compiled executable only: from source, the daemon's tasks run the sources, which an update
+// does not replace.
+describe.if(process.platform === 'linux' && process.env.NULLRIVET_EXECUTABLE !== undefined)(
+  '--daemon after an update',
+  () => {
+    test('records the replacement of its executable once, and starts no task of another major version', async () => {
+      const { base, config, home } = setUp();
+      const bin = join(base, 'bin');
+      mkdirSync(bin);
+      const executable = join(bin, 'nullrivet');
+      copyFileSync(resolve(process.env.NULLRIVET_EXECUTABLE as string), executable);
+      chmodSync(executable, 0o755);
+      const child = Bun.spawn([executable, '--daemon', config], {
+        env: env(home),
+        stdin: 'pipe',
+        stdout: 'ignore',
+        stderr: 'pipe',
+      });
+      const output = join(base, 'records.jsonl');
+      const recorded = (): Record<string, unknown>[] =>
+        existsSync(output)
+          ? readFileSync(output, 'utf8')
+              .split('\n')
+              .filter((line) => line.startsWith('{'))
+              .map((line) => JSON.parse(line))
+          : [];
+      await waitFor(() => recorded().some((record) => record.type === 'daemon.started'));
+      // What --update does: a new executable put in place by a rename.
+      writeFileSync(join(bin, 'staged'), '#!/bin/sh\necho "nullrivet 99.0.0"\n', { mode: 0o755 });
+      renameSync(join(bin, 'staged'), executable);
+      child.stdin.write(
+        events([
+          { source: 'sshd', data: 'Failed password for root from 10.0.0.7' },
+          { source: 'sshd', data: 'Failed password for root from 10.0.0.8' },
+        ]),
+      );
+      await child.stdin.end();
+      expect(await child.exited).toBe(0);
+      const records = recorded();
+      expect(records.filter((record) => record.type === 'daemon.restart_required')).toEqual([
+        expect.objectContaining({
+          executable,
+          runningVersion: packageJson.version,
+          installedVersion: '99.0.0',
+        }),
+      ]);
+      expect(records.find((record) => record.type === 'session')).toMatchObject({
+        failure: 'unsafe',
+        problem: `the executable ${executable} was replaced by nullrivet 99.0.0, of another major version than the daemon's ${packageJson.version}: restart the daemon`,
+      });
+    }, 60_000);
+  },
+);

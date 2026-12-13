@@ -8,7 +8,14 @@ import { sandboxedProxy } from '../worker-command.ts';
 import type { ProxyEndpoint } from './endpoint.ts';
 import { GIVEN_UP } from './namespace.ts';
 import type { ProxyEvent, ProxyPolicy } from './proxy.ts';
-import { encodeLine, MAX_PROXY_LINE_BYTES, PROXY_LISTEN_FD, parseProxyLine } from './proxy-wire.ts';
+import {
+  encodeLine,
+  MAX_PROXY_LINE_BYTES,
+  PROXY_LISTEN_FD,
+  PROXY_PROTOCOL_VERSION,
+  parseProxyLine,
+  protocolProblem,
+} from './proxy-wire.ts';
 import type { Scope } from './ruleset.ts';
 import { confirmScope, emptied, type HelperScope, unitCgroup } from './scoped.ts';
 
@@ -70,7 +77,8 @@ class ProxyProcess implements RunningProxy {
   private stopped: Promise<void> | null = null;
   private cgroup: string | null = null;
   private failure: string | null = null;
-  private onListening: ((port: number) => void) | null = null;
+  private onListening: ((listening: { protocol: number | null; port: number }) => void) | null =
+    null;
   private onScopeSet: (() => void) | null = null;
 
   constructor(
@@ -92,7 +100,7 @@ class ProxyProcess implements RunningProxy {
         if (message === null) return this.lose('the proxy sent a malformed line');
         switch (message.type) {
           case 'listening':
-            this.onListening?.(message.port);
+            this.onListening?.(message);
             return;
           case 'scope.set':
             this.onScopeSet?.();
@@ -123,7 +131,7 @@ class ProxyProcess implements RunningProxy {
   // Resolves once the proxy listens, in the scope named with its limits.
   async ready(policy: ProxyPolicy, signal?: AbortSignal): Promise<void> {
     let settle: () => void = () => undefined;
-    const listening = new Promise<number>((resolve, reject) => {
+    const listening = new Promise<{ protocol: number | null; port: number }>((resolve, reject) => {
       const timer = setTimeout(
         () => reject(new Error(`the proxy did not listen within ${READY_TIMEOUT_MS} ms`)),
         READY_TIMEOUT_MS,
@@ -139,13 +147,18 @@ class ProxyProcess implements RunningProxy {
       void this.ended.then((reason) => reject(new Error(reason)));
       this.onListening = resolve;
     });
-    this.child.stdin?.write(encodeLine({ type: 'policy', policy }));
-    let port: number;
+    this.child.stdin?.write(
+      encodeLine({ type: 'policy', protocol: PROXY_PROTOCOL_VERSION, policy }),
+    );
+    let answer: { protocol: number | null; port: number };
     try {
-      port = await listening;
+      answer = await listening;
     } finally {
       settle();
     }
+    const problem = protocolProblem('the proxy', answer.protocol);
+    if (problem !== null) throw new Error(problem);
+    const { port } = answer;
     if (port !== this.port) {
       throw new Error(`the proxy listens on port ${port}, not on the socket it was given`);
     }

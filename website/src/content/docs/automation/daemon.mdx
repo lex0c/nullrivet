@@ -224,6 +224,7 @@ Each record is one NDJSON line with `v: 1`, on stdout and, with `output`, append
 | `type` | When |
 |---|---|
 | `daemon.started`, `daemon.stopping` | The daemon starts, or begins to stop, with the reason. |
+| `daemon.restart_required` | The executable the daemon starts its tasks from was replaced, as by `--update`: once for each replacement, with the running and the installed versions. |
 | `session` | A session ended: its rule, preset, events, exit code and end, tokens, findings, the model's last report, MCP calls and the evidence log, verified. |
 | `budget.exceeded`, `scope.expired` | The budget held a session back, or an `offensive` rule's window ended. |
 | `input.closed` | An input ended. |
@@ -232,6 +233,11 @@ Each record is one NDJSON line with `v: 1`, on stdout and, with `output`, append
 | `heartbeat.withheld`, `heartbeat.failed`, `heartbeat.restored` | The daemon began to withhold its beats, with why; the check did not take one; the check takes them again. |
 | `canary.refused`, `canary.failed`, `canary.restored` | A canary renewed nothing, with why; its check did not take a post; the check takes them again. |
 | `stats` | Every 15 minutes and at the end: events, sessions, findings, budget, notifications, beats and canaries. |
+
+After `nullrivet --update`, restart the daemon. Until then it keeps running its own version, and
+starts its tasks from the new executable as long as it has the same major version and is not older;
+otherwise the task is not started, and its session fails with the reason. The evidence log of a
+session that ends meanwhile is then left unverified.
 
 In a `session` record, each finding carries `modelSeverity`, the model's, `sourceSeverity`, the
 shim's floor, and `severity`, the higher of the two: an event cannot talk the model into lowering an

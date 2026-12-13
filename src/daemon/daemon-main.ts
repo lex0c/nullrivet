@@ -3,7 +3,8 @@ import { resolve } from 'node:path';
 import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { LineSplitter } from '../sandbox/lines.ts';
-import { nullrivetCommand } from '../sandbox/worker-command.ts';
+import { COMPILED, nullrivetCommand } from '../sandbox/worker-command.ts';
+import { executableVersion } from '../update/release.ts';
 import { type KeptBudget, keptBudget, WRITE_MS } from './budget-file.ts';
 import { Canaries } from './canary.ts';
 import {
@@ -15,6 +16,7 @@ import {
   mcpChanged,
 } from './config.ts';
 import { type Batch, MAX_EVENT_LINE_BYTES } from './events.ts';
+import { ExecutableWatch, verifiedWhileUsable } from './executable.ts';
 import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendSignal } from './heartbeat.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
@@ -206,6 +208,16 @@ const run = async (args: readonly string[]): Promise<number> => {
     output.write(written);
     notifier?.observe(written, batch);
   };
+  // From source, the tasks run the sources, which an update does not replace.
+  const executable = COMPILED
+    ? new ExecutableWatch(
+        process.execPath,
+        '/proc/self/exe',
+        packageJson.version,
+        executableVersion,
+        record,
+      )
+    : null;
 
   let kept: KeptBudget | null = null;
   if (config.budget.file !== undefined) {
@@ -256,12 +268,16 @@ const run = async (args: readonly string[]): Promise<number> => {
       startSession(batch, {
         command: nullrivetCommand,
         env: process.env,
+        // The executable is looked at last: the task is started from it next, with nothing
+        // awaited in between.
         check: async (rule) =>
           (await engagementChanged(rule)) ??
           (await mcpChanged(rule, process.env)) ??
-          (await exposureProblem(rule, config, process.env)),
+          (await exposureProblem(rule, config, process.env)) ??
+          (await executable?.problem()) ??
+          null,
         stalled,
-        verify: evidenceVerifier(nullrivetCommand, process.env),
+        verify: verifiedWhileUsable(executable, evidenceVerifier(nullrivetCommand, process.env)),
       }),
     write: record,
     fault,
@@ -327,7 +343,11 @@ const run = async (args: readonly string[]): Promise<number> => {
     inputs: [...inputs],
   });
   if (inputs.size === 0) supervisor.closeInput();
+  let ticks = 0;
   const ticker = setInterval(() => {
+    // A replaced executable is told within a minute, without waiting for a task to start.
+    ticks += 1;
+    if (ticks % 60 === 0) void executable?.problem();
     supervisor.tick();
     notifier?.tick();
     heartbeat?.tick();

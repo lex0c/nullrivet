@@ -77,6 +77,15 @@ the requirements.
 | `-h, --help` | Show help. |
 | `-v, --version` | Show the version. |
 
+## Update
+
+| Option | Description |
+|---|---|
+| `--update` | Replace this executable with the latest release, once its checksum, its provenance and its version are checked. See [Update](/getting-started/installation/#update). |
+| `--update-to <version>` | The same with a given release from 1.7.0 on, earlier than the installed one included. |
+| `--check-update` | Say whether a later release exists, and exit: 0 when none, 4 when one does, 1 when the check fails. |
+| `--allow-unverified` | With `--update` or `--update-to`: where `gh` cannot be asked, install on the checksum alone. A provenance `gh` refuses is never installed. |
+
 ## Environment
 
 | Variable | Description |
@@ -125,7 +134,7 @@ connection the proxy carries, and the proxy of host names of the `security` sand
 | `1` | The task failed, or could not start: a provider error, an unrecoverable stream error, a sandbox or an MCP server that did not start, piped input that could not be read. Or its output could not be written to stdout. |
 | `2` | Invalid usage or configuration: a bad option, an unknown model, missing credentials. |
 | `3` | A limit was reached: steps, time, tokens, output, or a conversation that no longer fits the context window. |
-| `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied. |
+| `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied. With `--check-update`: a later release exists. |
 | `5` | With `--sandbox workspace --apply`: applying the changes stopped part-way. |
 | `130` | Interrupted. |
 
