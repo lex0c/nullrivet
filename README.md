@@ -46,23 +46,39 @@ The install script downloads the executable for your platform from the
 curl -fsSL https://github.com/lex0c/nullrivet/releases/latest/download/install.sh | sh
 ```
 
-Piped to `sh -s -- 1.7.0` instead of `sh`, it installs that release. The script installs the
+Piped to `sh -s -- 1.7.0` instead of `sh`, it installs that release; without a version, it first
+resolves the latest release to its version, and holds each check to it. The script installs the
 executable only once every check passed, writing it next to the installed one and replacing that
 by a rename, so a check that fails leaves the executable installed before as it was:
 
 - `SHA256SUMS` finds a download that was corrupted or cut short. It comes from the same release, so
   it does not show who published the release.
-- The provenance attestation names the repository, the workflow and the commit that built the
-  file, signed through Sigstore with the identity of the release workflow once every test passed.
-  The script verifies it with `gh attestation verify`, of the [GitHub CLI](https://cli.github.com),
-  accepting it only from this repository and its release workflow, where gh 2.49 or later is
-  installed and signed in. Elsewhere it installs on the checksum, says why the provenance was not
-  verified, and prints the command that verifies the installed executable.
-- The executable is run with `--version`, which finds one that does not run on the system, such as
-  a Linux executable on a distribution built on musl.
+- The provenance attestation names the repository, the workflow, the tag and the commit that built
+  the file, signed through Sigstore with the identity of the release workflow once every test
+  passed. The script verifies it with `gh attestation verify`, of the
+  [GitHub CLI](https://cli.github.com), accepting it only from this repository, its release
+  workflow and the tag of the version asked for, where a gh installed and signed in can: gh 2.49
+  or later, with `--source-ref`. Elsewhere it says why the provenance was not verified before it
+  runs the executable, installs on the checksum, and prints the command that verifies the
+  installed executable. With `--require-provenance` (`sh -s -- --require-provenance`), it installs
+  nothing unless the provenance is verified.
+- The executable is run with `--version`, and must report the version asked for. That finds one
+  that does not run on the system, such as a Linux executable on a distribution built on musl, and
+  where the provenance is not verified, an executable of an earlier release served for this one
+  with its own checksum.
 
 The script does not change your `PATH`; it says so when `~/.local/bin` is not on it. Releases after
 1.6.0 publish it, attested with the executables; releases up to 1.6.0 have no attestation.
+
+Piped to `sh`, the script runs before anything checks it. To check it first, download it, verify
+its attestation, and run it:
+
+```bash
+curl -fsSLO https://github.com/lex0c/nullrivet/releases/latest/download/install.sh
+gh attestation verify install.sh --repo lex0c/nullrivet \
+  --signer-workflow lex0c/nullrivet/.github/workflows/release.yml
+sh install.sh --require-provenance
+```
 
 To install by hand, check the file in a temporary directory before installing it:
 
@@ -101,7 +117,8 @@ sound.
 
 Each release after 1.6.0 also publishes the attestation as a Sigstore bundle,
 `nullrivet.sigstore.json`. With `--bundle nullrivet.sigstore.json`, `gh attestation verify` reads it
-instead of GitHub's attestation API. Other Sigstore clients, such as cosign, verify the same bundle
+instead of GitHub's attestation API; `--source-ref refs/tags/v<version>` holds it to the release's
+tag. Other Sigstore clients, such as cosign, verify the same bundle
 against the certificate identity
 `https://github.com/lex0c/nullrivet/.github/workflows/release.yml@refs/tags/v<version>` and the
 issuer `https://token.actions.githubusercontent.com`.

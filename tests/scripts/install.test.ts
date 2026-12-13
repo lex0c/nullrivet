@@ -15,8 +15,9 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// The install script, run as it is published, against a curl that serves a fake release from
-// disk and a gh that reports what it is told to: no download, no GitHub account.
+// The install script, run as it is published, against a curl that serves fake releases from disk,
+// and answers the latest release's address with a redirect to its tag, and a gh that reports what
+// it is told to: no download, no GitHub account.
 
 const SCRIPT = join(import.meta.dir, '../../scripts/install.sh');
 const RELEASES = 'https://github.com/lex0c/nullrivet/releases';
@@ -70,6 +71,11 @@ for arg do
   [ "$previous" = --output ] && output=$arg
   previous=$arg
 done
+if [ "$previous" = ${RELEASES}/latest ]; then
+  [ -n "$FAKE_LATEST" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+  printf '%s' "${RELEASES}/tag/v$FAKE_LATEST"
+  exit 0
+fi
 path=\${previous#${RELEASES}/}
 if [ "$path" = "$previous" ] || [ ! -f "$FAKE_RELEASES/$path" ]; then
   echo "curl: (22) The requested URL returned error: 404" >&2
@@ -82,10 +88,14 @@ mkdirSync(ghDir);
 executable(
   join(ghDir, 'gh'),
   `printf '%s\\n' "$*" >> "$GH_LOG"
-case $1 in
+case $* in
   --version) echo "gh version $FAKE_GH_VERSION (2026-11-01)" ;;
-  auth) exit "$FAKE_GH_AUTH" ;;
-  attestation) exit "$FAKE_GH_VERIFY" ;;
+  'attestation verify --help')
+    echo "  --signer-workflow string   Workflow that signed the attestation"
+    [ "$FAKE_GH_SOURCE_REF" = 1 ] && echo "  --source-ref string        Git ref of the source repository"
+    ;;
+  'auth status') exit "$FAKE_GH_AUTH" ;;
+  attestation*) exit "$FAKE_GH_VERIFY" ;;
 esac`,
 );
 
@@ -104,7 +114,6 @@ const release = (path: string, files: Record<string, string>, sums?: string): vo
   writeFileSync(join(dir, 'SHA256SUMS'), sums ?? listed);
 };
 const good = { [TARGET]: runs('nullrivet 1.7.0'), 'nullrivet-other-x64': runs('other') };
-release('latest/download', good);
 release('download/v1.7.0', good);
 release('download/v1.7.1', good, `${'0'.repeat(64)}  ${TARGET}\n`);
 release(
@@ -116,10 +125,13 @@ release('download/v1.7.3', good, `${'0'.repeat(64)}  nullrivet-other-x64\n`);
 release('download/v1.7.4', {
   [TARGET]: 'echo "cannot execute binary file: Exec format error" >&2\nexit 126',
 });
+// An authentic executable of an earlier release, listed with its own checksum.
+release('download/v1.7.5', { [TARGET]: runs('nullrivet 1.6.0') });
 
 interface Options {
   args?: readonly string[];
-  gh?: { version?: string; signedIn?: boolean; verifies?: boolean };
+  gh?: { version?: string; sourceRef?: boolean; signedIn?: boolean; verifies?: boolean };
+  latest?: string;
   previous?: boolean;
   onPath?: boolean;
 }
@@ -145,7 +157,9 @@ const install = (options: Options = {}) => {
       CURL_LOG: curlLog,
       GH_LOG: ghLog,
       FAKE_RELEASES: releases,
+      FAKE_LATEST: options.latest ?? '1.7.0',
       FAKE_GH_VERSION: options.gh?.version ?? '2.63.2',
+      FAKE_GH_SOURCE_REF: options.gh?.sourceRef === false ? '0' : '1',
       FAKE_GH_AUTH: options.gh?.signedIn === false ? '1' : '0',
       FAKE_GH_VERIFY: options.gh?.verifies === false ? '1' : '0',
     },
@@ -173,35 +187,47 @@ const PREVIOUS = `#!/bin/sh\n${runs('nullrivet 1.6.0')}\n`;
 describe.if(process.platform === 'linux' || process.platform === 'darwin')(
   'the install script',
   () => {
-    test('installs the latest release on its checksum, and says why its provenance was not verified', () => {
+    test('resolves the latest release to its version, and holds every download to it', () => {
       const run = install();
       expect(run).toMatchObject({ code: 0, installed: NEW, mode: 0o755, leftovers: [] });
       expect(run.curl).toEqual([
+        `--fail --silent --show-error --proto =https --tlsv1.2 --output /dev/null --write-out %{redirect_url} ${RELEASES}/latest`,
         expect.stringMatching(
-          new RegExp(`--proto =https --tlsv1\\.2 .*${RELEASES}/latest/download/${TARGET}$`),
+          new RegExp(`--proto =https --tlsv1\\.2 .*${RELEASES}/download/v1\\.7\\.0/${TARGET}$`),
         ),
-        expect.stringMatching(/--proto =https --tlsv1\.2 .*\/latest\/download\/SHA256SUMS$/),
+        expect.stringMatching(
+          new RegExp(`--proto =https --tlsv1\\.2 .*${RELEASES}/download/v1\\.7\\.0/SHA256SUMS$`),
+        ),
       ]);
       expect(run.stderr).toContain(`installed nullrivet 1.7.0 in ${run.bin}/nullrivet`);
-      expect(run.stderr).toContain(
-        'its provenance was not verified: the GitHub CLI (gh) is not installed.',
-      );
-      expect(run.stderr).toContain(
-        `gh attestation verify ${run.bin}/nullrivet --repo lex0c/nullrivet --signer-workflow ${SIGNER}`,
-      );
       expect(run.stderr).toContain(`${run.bin} is not on your PATH`);
     });
 
-    test('verifies the provenance with gh, limited to the repository and its release workflow', () => {
+    test('says before the executable runs that its provenance was not verified, and why', () => {
+      // An executable that does not run: the notice came before it was run.
+      const run = install({ args: ['1.7.4'], previous: true });
+      expect(run).toMatchObject({ code: 1, installed: PREVIOUS });
+      const notice = run.stderr.indexOf(
+        'its provenance was not verified: the GitHub CLI (gh) is not installed.',
+      );
+      expect(notice).toBeGreaterThan(-1);
+      expect(notice).toBeLessThan(run.stderr.indexOf('does not run on this system'));
+      expect(run.stderr).toContain(
+        `gh attestation verify ${run.bin}/nullrivet --repo lex0c/nullrivet --signer-workflow ${SIGNER} --source-ref refs/tags/v1.7.4`,
+      );
+    });
+
+    test('verifies the provenance with gh, held to the repository, its release workflow and the tag', () => {
       const run = install({ args: ['v1.7.0'], gh: {}, previous: true, onPath: true });
       expect(run).toMatchObject({ code: 0, installed: NEW, mode: 0o755, leftovers: [] });
       expect(run.curl[0]).toEndWith(`${RELEASES}/download/v1.7.0/${TARGET}`);
       expect(run.gh).toEqual([
         '--version',
+        'attestation verify --help',
         'auth status',
         expect.stringMatching(
           new RegExp(
-            `^attestation verify ${run.bin}/\\.nullrivet-install\\.\\w+/${TARGET} --repo lex0c/nullrivet --signer-workflow ${SIGNER}$`,
+            `^attestation verify ${run.bin}/\\.nullrivet-install\\.\\w+/${TARGET} --repo lex0c/nullrivet --signer-workflow ${SIGNER} --source-ref refs/tags/v1\\.7\\.0$`,
           ),
         ),
       ]);
@@ -210,8 +236,14 @@ describe.if(process.platform === 'linux' || process.platform === 'darwin')(
     });
 
     test('installs on the checksum alone where gh cannot verify, and says why', () => {
+      const help = ['--version', 'attestation verify --help'];
       for (const [gh, reason, calls] of [
-        [{ signedIn: false }, 'gh is not signed in', ['--version', 'auth status']],
+        [{ signedIn: false }, 'gh is not signed in', [...help, 'auth status']],
+        [
+          { sourceRef: false },
+          'gh 2.63 has no --source-ref, which holds an attestation to a tag',
+          help,
+        ],
         [{ version: '2.45.0' }, 'gh 2.45 is older than 2.49', ['--version']],
         [{ version: '1.14.0' }, 'gh 1.14 is older than 2.49', ['--version']],
         [{ version: 'unknown' }, 'the version of gh cannot be read', ['--version']],
@@ -222,11 +254,30 @@ describe.if(process.platform === 'linux' || process.platform === 'darwin')(
       }
     });
 
+    test('with --require-provenance, installs only once the provenance is verified', () => {
+      for (const args of [['--require-provenance'], ['1.7.0', '--require-provenance']]) {
+        const run = install({ args, previous: true });
+        expect(run).toMatchObject({ code: 1, installed: PREVIOUS, mode: 0o755, leftovers: [] });
+        expect(run.stderr).toContain(
+          `the provenance of ${TARGET} cannot be verified, which --require-provenance asks for: the GitHub CLI (gh) is not installed; nothing was installed`,
+        );
+      }
+      const unsigned = install({
+        args: ['--require-provenance'],
+        gh: { signedIn: false },
+        previous: true,
+      });
+      expect(unsigned).toMatchObject({ code: 1, installed: PREVIOUS });
+      expect(unsigned.stderr).toContain('gh is not signed in; nothing was installed');
+      const verified = install({ args: ['--require-provenance'], gh: {}, previous: true });
+      expect(verified).toMatchObject({ code: 0, installed: NEW, leftovers: [] });
+    });
+
     test('leaves the installed executable as it was when a check fails, and nothing of the download', () => {
       for (const [options, message] of [
         [
           { gh: { verifies: false } },
-          `the provenance of ${TARGET} could not be verified; nothing was installed`,
+          `the provenance of ${TARGET} could not be verified for v1.7.0; nothing was installed`,
         ],
         [
           { args: ['1.7.1'] },
@@ -242,8 +293,17 @@ describe.if(process.platform === 'linux' || process.platform === 'darwin')(
         ],
         [{ args: ['1.7.4'] }, `${TARGET} does not run on this system: cannot execute binary file`],
         [
+          { args: ['1.7.5'] },
+          `${TARGET} reports 'nullrivet 1.6.0', not nullrivet 1.7.5; nothing was installed`,
+        ],
+        [
           { args: ['1.8.0'] },
           `${RELEASES}/download/v1.8.0/${TARGET} could not be downloaded; nothing was installed`,
+        ],
+        [{ latest: '' }, 'the latest release could not be found'],
+        [
+          { latest: 'x' },
+          `the latest release could not be found: ${RELEASES}/latest leads to '${RELEASES}/tag/vx'`,
         ],
       ] as const) {
         const run = install({ ...options, previous: true });
@@ -258,9 +318,11 @@ describe.if(process.platform === 'linux' || process.platform === 'darwin')(
         expect(run).toMatchObject({ code: 1, installed: PREVIOUS, curl: [] });
         expect(run.stderr).toContain('the version must be a release such as 1.7.0');
       }
-      const run = install({ args: ['1.7.0', '1.8.0'] });
-      expect(run).toMatchObject({ code: 1, curl: [] });
-      expect(run.stderr).toContain('usage: install.sh [version]');
+      for (const args of [['1.7.0', '1.8.0'], ['--other'], ['-1.7.0']]) {
+        const run = install({ args });
+        expect(run).toMatchObject({ code: 1, curl: [] });
+        expect(run.stderr).toContain('usage: install.sh [--require-provenance] [version]');
+      }
     });
   },
 );

@@ -2,12 +2,14 @@
 # Installs nullrivet from a release on GitHub in ~/.local/bin:
 #
 #   curl -fsSL https://github.com/lex0c/nullrivet/releases/latest/download/install.sh | sh
-#   ... | sh -s -- 1.7.0    # a given release
+#   ... | sh -s -- 1.7.0                  # a given release
+#   ... | sh -s -- --require-provenance   # only once the provenance is verified
 #
-# The executable is checked against the release's SHA256SUMS, against its provenance attestation
-# where the GitHub CLI can verify it, and by running it, in a directory next to the installed one.
-# It replaces the installed one by a rename once every check passed: a failed installation leaves
-# the previous executable as it was.
+# The latest release is resolved to its version first, and each check holds the file to that
+# version: the release's SHA256SUMS; the provenance attestation of the release workflow run for its
+# tag, where the GitHub CLI can verify it; and the version the executable reports. The checks run in
+# a directory next to the installed executable, which the new one replaces by a rename once every
+# check passed: a failed installation leaves the previous executable as it was.
 set -eu
 
 repo=lex0c/nullrivet
@@ -20,19 +22,43 @@ fail() {
   exit 1
 }
 
-[ $# -le 1 ] || fail "usage: install.sh [version], such as 1.7.0; the latest release without one"
-version=${1:-latest}
-version=${version#v}
-# The version is checked before it is part of a URL: digits and dots only, three numbers.
-case $version in
-  latest) url=$releases/latest/download ;;
-  *[!0-9.]* | '') fail "the version must be a release such as 1.7.0, not '$1'" ;;
-  *)
-    printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' ||
-      fail "the version must be a release such as 1.7.0, not '$1'"
-    url=$releases/download/v$version
-    ;;
-esac
+usage="usage: install.sh [--require-provenance] [version], such as 1.7.0; the latest without one"
+require_provenance=
+requested=
+for arg do
+  case $arg in
+    --require-provenance) require_provenance=1 ;;
+    -*) fail "$usage" ;;
+    *)
+      [ -z "$requested" ] || fail "$usage"
+      requested=$arg
+      ;;
+  esac
+done
+
+# A release's version, checked before it is part of a URL: three numbers, digits and dots only.
+is_release() {
+  case $1 in
+    *[!0-9.]* | '') return 1 ;;
+  esac
+  printf '%s\n' "$1" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'
+}
+
+command -v curl >/dev/null 2>&1 || fail "curl is needed to download nullrivet"
+get() { curl --fail --silent --show-error --proto '=https' --tlsv1.2 "$@"; }
+
+if [ -z "$requested" ]; then
+  # GitHub answers the latest release's address with a redirect to the page of its tag.
+  location=$(get --output /dev/null --write-out '%{redirect_url}' "$releases/latest") ||
+    fail "the latest release could not be found"
+  version=${location##*/tag/v}
+  { [ "$version" != "$location" ] && is_release "$version"; } ||
+    fail "the latest release could not be found: $releases/latest leads to '$location'"
+else
+  version=${requested#v}
+  is_release "$version" || fail "the version must be a release such as 1.7.0, not '$requested'"
+fi
+url=$releases/download/v$version
 
 case $(uname -s) in
   Linux) os=linux ;;
@@ -51,7 +77,6 @@ if [ "$os" = darwin ] && [ "$arch" = x64 ] &&
 fi
 file=nullrivet-$os-$arch
 
-command -v curl >/dev/null 2>&1 || fail "curl is needed to download nullrivet"
 if command -v sha256sum >/dev/null 2>&1; then
   sha256() { sha256sum "$1"; }
 elif command -v shasum >/dev/null 2>&1; then
@@ -70,8 +95,8 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
 fetch() {
-  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-    --output "$work/$1" "$url/$1" || fail "$url/$1 could not be downloaded; nothing was installed"
+  get --location --output "$work/$1" "$url/$1" ||
+    fail "$url/$1 could not be downloaded; nothing was installed"
 }
 fetch "$file"
 fetch SHA256SUMS
@@ -88,8 +113,10 @@ actual=$(sha256 "$work/$file" | cut -d ' ' -f 1)
   fail "$file is not the file the release's SHA256SUMS lists; nothing was installed"
 
 # SHA256SUMS comes from the same release: it finds a damaged download, not a replaced release.
-# The attestation, signed by the release workflow, names where the file was built. It is verified
-# where gh can: gh attestation came in gh 2.49. Where gh cannot, the reason is told.
+# The attestation, signed by the release workflow, names where the file was built, and for which
+# tag: an authentic executable of another release does not pass for this one. It is verified where
+# gh can: gh attestation came in gh 2.49, and --source-ref, which holds it to the tag, later. Where
+# gh cannot, why is told before the executable runs.
 unverified=
 if ! command -v gh >/dev/null 2>&1; then
   unverified="the GitHub CLI (gh) is not installed"
@@ -103,15 +130,27 @@ else
       minor=${gh_version#*.}
       if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 49 ]; }; then
         unverified="gh $gh_version is older than 2.49, which verifies attestations"
+      elif ! gh attestation verify --help 2>/dev/null | grep -q -- '--source-ref'; then
+        unverified="gh $gh_version has no --source-ref, which holds an attestation to a tag"
       elif ! gh auth status >/dev/null 2>&1; then
         unverified="gh is not signed in"
       fi
       ;;
   esac
 fi
+verify="gh attestation verify $bin/nullrivet --repo $repo --signer-workflow $signer"
+verify="$verify --source-ref refs/tags/v$version"
 if [ -z "$unverified" ]; then
-  gh attestation verify "$work/$file" --repo "$repo" --signer-workflow "$signer" >&2 ||
-    fail "the provenance of $file could not be verified; nothing was installed"
+  gh attestation verify "$work/$file" --repo "$repo" --signer-workflow "$signer" \
+    --source-ref "refs/tags/v$version" >&2 ||
+    fail "the provenance of $file could not be verified for v$version; nothing was installed"
+elif [ -n "$require_provenance" ]; then
+  fail "the provenance of $file cannot be verified, which --require-provenance asks for:" \
+    "$unverified; nothing was installed"
+else
+  say "the checksum shows the download is intact; its provenance was not verified: $unverified."
+  say "Once it is installed, verify it with a gh that can, signed in:"
+  say "  $verify"
 fi
 
 chmod 755 "$work/$file"
@@ -119,14 +158,12 @@ if ! printed=$("$work/$file" --version 2>&1); then
   [ "$os" = linux ] && printed="$printed; the Linux executables need glibc"
   fail "$file does not run on this system: $printed; nothing was installed"
 fi
+# Where the provenance was not verified, an authentic executable of another release, listed in
+# that release's SHA256SUMS, passes the checksum: the version it reports must be the one asked for.
+[ "$printed" = "nullrivet $version" ] ||
+  fail "$file reports '$printed', not nullrivet $version; nothing was installed"
 mv -f "$work/$file" "$bin/nullrivet"
-say "installed $printed in $bin/nullrivet"
-
-if [ -n "$unverified" ]; then
-  say "the checksum shows the download is intact; its provenance was not verified: $unverified."
-  say "With gh 2.49 or later, signed in, verify it with:"
-  say "  gh attestation verify $bin/nullrivet --repo $repo --signer-workflow $signer"
-fi
+say "installed nullrivet $version in $bin/nullrivet"
 case ":$PATH:" in
   *":$bin:"*) ;;
   *) say "$bin is not on your PATH; add it in your shell's profile to run nullrivet by name" ;;
