@@ -19,11 +19,11 @@ The sandboxes have requirements of their own, listed [below](#sandbox-requiremen
 ## Platforms
 
 The sandboxes, and what runs in one, need Linux. On macOS, nullrivet works on your files and runs
-commands without a sandbox, in `auto` or `readonly`.
+commands without a sandbox, in `auto`, `readonly` or `ask`.
 
 | Feature | Linux | macOS |
 |---|---|---|
-| [Interactive sessions](/using/interactive-mode/), [one-shot tasks](/using/one-shot-tasks/), `auto` and `readonly`, subagents, MCP servers, sessions | Yes | Yes |
+| [Interactive sessions](/using/interactive-mode/), [one-shot tasks](/using/one-shot-tasks/), `auto`, `readonly` and `ask`, subagents, MCP servers, sessions | Yes | Yes |
 | [Sandbox profiles](/security/sandbox-profiles/): `inspect`, `workspace`, `security` | Yes | No |
 | [Unattended tasks](/automation/unattended-tasks/), which run in a sandbox | Yes | No |
 | [Engagements](/security/engagement-scope/) and the [evidence log](/security/evidence-log/), with `--sandbox security` | Yes | No |

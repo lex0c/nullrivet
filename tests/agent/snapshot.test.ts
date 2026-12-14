@@ -130,7 +130,12 @@ describe('conversation snapshot', () => {
     const older = parse({ messages: [{ role: 'user', content: 'hi' }], summary: null });
     expect(older.ok && older.snapshot.requestMode).toBeNull();
     const invalid = parse({ ...c.snapshot(), requestMode: 'root' });
-    expect(invalid.ok ? 'ok' : invalid.error).toContain('requestMode');
+    expect(invalid.ok ? 'ok' : invalid.error).toContain(
+      'requestMode must be null or one of auto, readonly, ask',
+    );
+    c.setRequestMode('ask');
+    const ask = parse(c.snapshot());
+    expect(ask.ok && ask.snapshot.requestMode).toBe('ask');
   });
 
   test('unknown block types, providers and malformed summaries are refused', () => {

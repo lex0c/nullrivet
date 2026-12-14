@@ -1,16 +1,21 @@
 import { isAbsolute, relative } from 'node:path';
 import type { Agent } from '../agent/agent.ts';
+import type { SessionApproval } from '../agent/approvals.ts';
 import { errorMessage } from '../errors.ts';
 import type { McpServerStatus } from '../mcp/start.ts';
 import type { ResolveResult } from '../providers/resolve.ts';
 import type { ProviderEffort } from '../providers/types.ts';
 import type { ApplyReport, ChangeEntry } from '../sandbox/changeset/summary.ts';
 import type { RefreshReport } from '../sandbox/security.ts';
+import { reviewText } from '../sanitize/display.ts';
 import { resolvePath } from '../tools/paths.ts';
 import {
+  EXECUTION_MODE_NAMES,
+  EXECUTION_MODES,
   type ExecutionMode,
   isExecutionMode,
   isToolAllowed,
+  permissionDecision,
   type SandboxProfile,
 } from '../tools/policy.ts';
 import { EFFORT_LEVELS } from './args.ts';
@@ -117,9 +122,11 @@ const describeMcp = (
       const hidden =
         sandboxed && tool.effect !== 'read'
           ? ', not offered in a sandbox'
-          : isToolAllowed(mode, tool)
-            ? ''
-            : `, not offered in ${mode} mode`;
+          : !isToolAllowed(mode, tool)
+            ? `, not offered in ${mode} mode`
+            : permissionDecision(mode, tool) === 'ask'
+              ? ', asks for approval'
+              : '';
       lines.push(`    ${tool.name} (${tool.effect}${hidden})`);
     }
   }
@@ -128,6 +135,35 @@ const describeMcp = (
 
 const plural = (count: number, one: string, many: string): string =>
   `${count} ${count === 1 ? one : many}`;
+
+// What an approval covers, on one line. Hidden characters, line feeds included, are written as
+// their code points.
+const describeApproval = (approval: SessionApproval): string => {
+  const line = (text: string): string => reviewText(text).replace(/\n/g, '<U+000A>');
+  let what: string;
+  switch (approval.scope) {
+    case 'call': {
+      const { input } = JSON.parse(approval.subject) as { input: Record<string, unknown> };
+      const command = input.command;
+      what =
+        (approval.tool === 'bash' || approval.tool === 'bash_background') &&
+        typeof command === 'string'
+          ? `${approval.tool} of the command ${line(command)}`
+          : `${approval.tool} with the arguments ${line(JSON.stringify(input))}`;
+      break;
+    }
+    case 'file':
+      what = `Edits and overwrites of ${line(approval.subject)}`;
+      break;
+    case 'project':
+      what = `File changes in ${line(approval.subject)}`;
+      break;
+    case 'tool':
+      what = `Every ${approval.tool} call`;
+      break;
+  }
+  return `  ${approval.id}. ${what} (${plural(approval.uses, 'use', 'uses')})`;
+};
 
 const stoppedJobs = (jobs: number): string =>
   jobs === 0 ? '' : ` and stop ${plural(jobs, 'background job', 'background jobs')}`;
@@ -200,8 +236,8 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
           'Commands:',
           ...rows,
           '',
-          'Keys: Enter sends, Shift+Enter or \\+Enter inserts a newline, Shift+Tab switches between',
-          'auto and readonly, Esc interrupts the task, Ctrl+C twice exits.',
+          'Keys: Enter sends, Shift+Enter or \\+Enter inserts a newline, Shift+Tab steps from auto',
+          'to ask to readonly, Esc interrupts the task, Ctrl+C twice exits.',
         ].join('\n'),
       );
     },
@@ -259,19 +295,60 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   {
     name: 'permission',
     description: 'Show or change the execution mode',
-    usage: '[auto|readonly]',
+    usage: `[${EXECUTION_MODES.join('|')}]`,
     async run(args, ctx) {
       if (args.length === 0) {
         ctx.notice('info', `Execution mode: ${ctx.agent.mode}`);
         return;
       }
       if (!isExecutionMode(args)) {
-        ctx.notice('error', `Unknown mode '${args}'; use auto or readonly.`);
+        ctx.notice('error', `Unknown mode '${args}'; use ${EXECUTION_MODE_NAMES}.`);
         return;
       }
       ctx.agent.mode = args;
       await ctx.agent.checkpoint?.();
       ctx.notice('info', describeModeChange(args));
+    },
+  },
+  {
+    name: 'approvals',
+    description: 'List the approvals kept for this session, or revoke them',
+    usage: '[revoke <n>|clear]',
+    run(args, ctx) {
+      const approvals = ctx.agent.approvals;
+      if (args.length === 0) {
+        const kept = approvals.list();
+        if (kept.length === 0) {
+          ctx.notice('info', 'No approval is kept for this session.');
+          return;
+        }
+        const lines = ['Approvals kept for this session:', ...kept.map(describeApproval)];
+        if (ctx.agent.mode !== 'ask')
+          lines.push(`They apply in ask mode only, not in ${ctx.agent.mode} mode.`);
+        ctx.notice('info', lines.join('\n'));
+        return;
+      }
+      if (args === 'clear') {
+        const count = approvals.clear();
+        ctx.notice(
+          'info',
+          count === 0
+            ? 'No approval was kept.'
+            : `Revoked ${plural(count, 'approval', 'approvals')}.`,
+        );
+        return;
+      }
+      const revoke = /^revoke\s+(\d+)$/.exec(args);
+      if (revoke === null) {
+        ctx.notice(
+          'error',
+          `Unknown arguments '${args}'; use /approvals, /approvals revoke <n> or /approvals clear.`,
+        );
+        return;
+      }
+      const id = Number(revoke[1]);
+      if (approvals.revoke(id)) ctx.notice('info', `Revoked approval ${id}.`);
+      else ctx.notice('error', `No approval ${id} is kept; /approvals lists them.`);
     },
   },
   {

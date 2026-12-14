@@ -32,9 +32,12 @@ finding, in [tasks without a user](/using/one-shot-tasks/#tasks-without-a-user).
 |---|---|
 | `auto` (default) | Every tool above. |
 | `readonly` | `read_file`, `glob`, `grep`, `git` and `delegate`. |
+| `ask` | Every tool above; the read tools run at once, and the others wait for your approval. |
 
-`readonly` is enforced by the tool broker, which checks the mode before every call: a tool the
-mode withholds is neither offered nor executed, even if the model calls it. Choose the mode with
+The modes are enforced by the tool broker, which checks the mode before every call: a tool the
+mode withholds is neither offered nor executed, even if the model calls it, and in `ask` a call
+that is not read-only runs only once you approve it, in the interactive session. See
+[Ask mode](/security/execution-modes/#ask-mode). Choose the mode with
 `--permission` or `NULLRIVET_PERMISSION`; in an interactive session, `Shift+Tab` or `/permission`
 switches it from the next tool call.
 
@@ -56,7 +59,8 @@ task's time limit do not stop them. The model is told when a job ends or becomes
 
 `delegate` starts a subagent on a self-contained investigation, in the interactive session only. A
 subagent starts with an empty conversation, the same model and the read tools only, whatever the
-session's mode: only the main agent changes files or runs commands. Up to four run at once, in the
+session's mode: only the main agent changes files or runs commands, and a subagent never asks for
+approval. Up to four run at once, in the
 background, while the main agent keeps working; each report reaches the model as data when it
 ends. Each subagent has its own step and time limits; the time limit is 30 minutes by default.
 

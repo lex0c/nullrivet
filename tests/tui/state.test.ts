@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import type { ApprovalRequest } from '../../src/agent/approvals.ts';
 import type { AgentEvent } from '../../src/agent/events.ts';
+import { openApproval } from '../../src/tui/approval.ts';
 import {
   type Action,
   createInitialState,
@@ -246,5 +248,58 @@ describe('subagents', () => {
     ]);
     expect(state.subagents).toEqual([]);
     expect(state.turn).not.toBeNull();
+  });
+});
+
+describe('approval', () => {
+  const request: ApprovalRequest = {
+    call: { id: 't1', name: 'bash', input: { command: 'npm test' } },
+    tool: { name: 'bash', effect: 'exec', runsOnHost: false },
+    targets: [],
+    root: '/work',
+    scopes: ['call'],
+  };
+
+  const waiting = () =>
+    run([
+      ev({ type: 'agent:start' }),
+      ev(
+        { type: 'tool:start', id: 't1', name: 'bash', args: { command: 'npm test' }, step: 1 },
+        100,
+      ),
+      { type: 'approval-open', panel: openApproval(request, 'workspace', 100), cwd: '/work' },
+    ]);
+
+  test('a request goes to the scrollback in full and its choice to the live region', () => {
+    const { state, permanent } = waiting();
+    expect(state.approval?.request).toBe(request);
+    expect(permanent.at(-1)).toEqual({
+      kind: 'approval',
+      request,
+      cwd: '/work',
+      sandbox: 'workspace',
+    });
+  });
+
+  test('the answer is noted and the time of the call counts from it', () => {
+    const { state } = waiting();
+    const closed = run(
+      [{ type: 'approval-close', level: 'info', text: 'Allowed once.', now: 5_000 }],
+      state,
+    );
+    expect(closed.state.approval).toBeNull();
+    expect(closed.state.turn?.tools[0]?.startedAt).toBe(5_000);
+    expect(closed.permanent).toEqual([{ kind: 'notice', level: 'info', text: 'Allowed once.' }]);
+  });
+
+  test('the rest of the content is written once asked for; nothing happens with no request', () => {
+    const { state } = waiting();
+    expect(run([{ type: 'approval-content' }], state).permanent).toEqual([
+      { kind: 'approval-content', request },
+    ]);
+    const idle = initial();
+    expect(run([{ type: 'approval-content' }], idle).permanent).toEqual([]);
+    const panel = openApproval(request, null, 0);
+    expect(run([{ type: 'approval-update', panel }], idle).state.approval).toBeNull();
   });
 });

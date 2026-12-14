@@ -718,3 +718,148 @@ describe('an unattended task', () => {
     });
   });
 });
+
+describe('ask mode', () => {
+  // A tool that runs commands, and keeps the ones it ran.
+  const runner = () => {
+    const ran: string[] = [];
+    const tool: Tool = {
+      name: 'run',
+      description: 'run',
+      inputSchema: { type: 'object' },
+      effect: 'exec',
+      execute: async (input) => {
+        ran.push(String(input.command));
+        return { content: 'ok', isError: false };
+      },
+    };
+    return { tool, ran };
+  };
+  const command = (id: string, text: string) => ({ id, name: 'run', args: { command: text } });
+  const results = (provider: MockProvider, call: number): string =>
+    JSON.stringify(provider.calls[call]?.req.messages.at(-1));
+
+  test('an approval kept for the session covers the same call later in the same response', async () => {
+    const { tool, ran } = runner();
+    const provider = createMockProvider([
+      toolTurn([
+        command('t1', 'bun test'),
+        command('t2', 'bun test'),
+        command('t3', 'rm -rf build'),
+      ]),
+      textTurn('done'),
+    ]);
+    const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: [tool],
+      mode: 'ask',
+      cwd: '/tmp',
+      instructions: null,
+    });
+    const asked: string[] = [];
+    agent.approver = async (request) => {
+      const text = String(request.call.input.command);
+      asked.push(text);
+      return text === 'bun test' ? { allow: true, remember: 'call' } : { allow: false };
+    };
+    expect((await agent.run('go')).reason).toBe('done');
+    expect(asked).toEqual(['bun test', 'rm -rf build']);
+    expect(ran).toEqual(['bun test', 'bun test']);
+    expect(results(provider, 1)).toContain('error [approval.denied]: run was not executed');
+  });
+
+  test('without an interface that can ask, the model is told that the call did not run', async () => {
+    const { tool, ran } = runner();
+    const provider = createMockProvider([toolTurn([command('t1', 'bun test')]), textTurn('done')]);
+    const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: [tool],
+      mode: 'ask',
+      cwd: '/tmp',
+      instructions: null,
+    });
+    await agent.run('go');
+    expect(ran).toEqual([]);
+    expect(results(provider, 1)).toContain('error [approval.unavailable]: run was not executed');
+  });
+
+  test('offers the tools that auto mode offers', async () => {
+    const provider = createMockProvider([textTurn('done'), textTurn('done')]);
+    const options: AgentOptions = {
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: [runner().tool],
+      mode: 'auto',
+      cwd: '/tmp',
+      instructions: null,
+      backgroundJobs: 'interactive',
+    };
+    await (await createAgent(options)).run('go');
+    await (await createAgent({ ...options, mode: 'ask' })).run('go');
+    const names = (call: number) => (provider.calls[call]?.req.tools ?? []).map((t) => t.name);
+    expect(names(1)).toEqual(names(0));
+    expect(names(1)).toContain('bash_background');
+  });
+
+  test('clearing the conversation revokes the approvals', async () => {
+    const { tool } = runner();
+    const provider = createMockProvider([
+      toolTurn([command('t1', 'bun test')]),
+      textTurn('done'),
+      toolTurn([command('t2', 'bun test')]),
+      textTurn('done'),
+    ]);
+    const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: [tool],
+      mode: 'ask',
+      cwd: '/tmp',
+      instructions: null,
+    });
+    let asked = 0;
+    agent.approver = async () => {
+      asked += 1;
+      return { allow: true, remember: 'call' };
+    };
+    await agent.run('first');
+    expect(agent.approvals.list()).toHaveLength(1);
+    agent.clear();
+    expect(agent.approvals.list()).toEqual([]);
+    await agent.run('second');
+    expect(asked).toBe(2);
+  });
+
+  test('a conversation restored in another session brings no approval with it', async () => {
+    const { tool } = runner();
+    const options = (provider: MockProvider): AgentOptions => ({
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: [tool],
+      mode: 'ask',
+      cwd: '/tmp',
+      instructions: null,
+    });
+    const first = await createAgent(
+      options(createMockProvider([toolTurn([command('t1', 'bun test')]), textTurn('done')])),
+    );
+    first.approver = async () => ({ allow: true, remember: 'call' });
+    await first.run('go');
+    expect(first.approvals.list()).toHaveLength(1);
+
+    const second = await createAgent(
+      options(createMockProvider([toolTurn([command('t2', 'bun test')]), textTurn('done')])),
+    );
+    second.conversation.restore(first.conversation.snapshot());
+    expect(second.approvals.list()).toEqual([]);
+    let asked = 0;
+    second.approver = async () => {
+      asked += 1;
+      return { allow: true };
+    };
+    await second.run('again');
+    expect(asked).toBe(1);
+  });
+});

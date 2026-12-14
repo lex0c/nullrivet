@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { stableStringify } from '../../src/providers/canonical-json.ts';
 import { sha256 } from '../../src/sandbox/evidence.ts';
 import { preserveOutput, type ReportedOutput } from '../../src/sandbox/evidence-copy.ts';
-import { EvidenceRecorder } from '../../src/sandbox/evidence-recorder.ts';
+import { callRecorder, EvidenceRecorder } from '../../src/sandbox/evidence-recorder.ts';
 import { type EvidenceStore, openEvidenceStore } from '../../src/sandbox/evidence-store.ts';
 import { verifyEvidence } from '../../src/sandbox/evidence-verify.ts';
 
@@ -313,5 +313,53 @@ describe.if(linux)('the copies of outputs', () => {
       'the copy of /tmp/nullrivet-7-4242-AbCdEf/1-bash-stdout.001.txt cannot be written',
     );
     closeSync(fd);
+  });
+});
+
+describe.if(linux)('the start of a call', () => {
+  test('says how a call in ask mode was approved, and says nothing of it otherwise', async () => {
+    const store = open(join(scratch(), 'evidence'));
+    if ('error' in store) throw new Error(store.error);
+    stores.splice(stores.indexOf(store), 1);
+    const recorder = new EvidenceRecorder(store);
+    const scope = { allow: [], deny: [] };
+    recorder.sessionStarted({
+      engagement: { sha256: sha256('{"scope":{}}') },
+      scope,
+      scopeSha256: sha256(stableStringify(scope)),
+    });
+    const calls = callRecorder(
+      recorder,
+      [],
+      async () => ({}),
+      () => undefined,
+    );
+    const call = { id: 'toolu_1', name: 'bash', input: { command: 'id' } };
+    const details = { agent: 'main', cwd: '/work', runsOnHost: false };
+    for (const [callId, approval] of [
+      ['c1', { by: 'operator', scope: 'call' }],
+      ['c2', { by: 'session', scope: 'call' }],
+      ['c3', undefined],
+    ] as const) {
+      expect(
+        calls.started(callId, call, {
+          ...details,
+          ...(approval === undefined ? {} : { approval }),
+        }),
+      ).toBe(true);
+      calls.finished(callId, call, 'main', { content: 'uid=1000', isError: false });
+    }
+    await recorder.close();
+    const starts = readFileSync(store.path, 'utf8')
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line) => JSON.parse(line) as { type: string; approval?: unknown })
+      .filter((entry) => entry.type === 'tool.started');
+    expect(starts.map((entry) => entry.approval)).toEqual([
+      { by: 'operator', scope: 'call' },
+      { by: 'session', scope: 'call' },
+      undefined,
+    ]);
+    expect(verifyEvidence(store.path).status).toBe('complete');
   });
 });

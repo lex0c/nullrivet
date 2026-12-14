@@ -3,6 +3,7 @@ import { formatApplyReport, formatChanges, type Paint } from '../sandbox/changes
 import { stripAnsi } from '../sanitize/ansi.ts';
 import { terminalText } from '../sanitize/display.ts';
 import { readFileDiff } from '../tools/line-diff.ts';
+import { approvalContentLines, approvalRequestLines } from './render/approval.ts';
 import { shortenCwd } from './render/cwd.ts';
 import { diffCounts, diffRows } from './render/diff.ts';
 import { formatChipDuration, formatCoarseDuration } from './render/duration.ts';
@@ -167,5 +168,9 @@ export const formatPermanent = (item: PermanentItem, caps: Capabilities): string
       return changesLines(formatChanges(item.entries, changesPaint(caps)), caps);
     case 'applied':
       return changesLines(formatApplyReport(item.report, changesPaint(caps)), caps);
+    case 'approval':
+      return approvalRequestLines(item.request, item.cwd, item.sandbox, caps);
+    case 'approval-content':
+      return approvalContentLines(item.request, caps);
   }
 };

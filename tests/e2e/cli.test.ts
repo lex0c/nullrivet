@@ -410,6 +410,238 @@ describe('readonly mode', () => {
   }, 30_000);
 });
 
+// An interactive session in ask mode, driven through a terminal.
+const askSession = (cwd: string) => {
+  const child = Bun.spawn(inTerminal(cliCommand(['--permission', 'ask'])), {
+    env: { ...cliEnv(server, { HOME: tempDir() }), TERM: 'xterm-256color' },
+    cwd,
+    stdin: 'pipe',
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const type = (text: string): void => {
+    child.stdin.write(text);
+    child.stdin.flush();
+  };
+  return { child, type };
+};
+
+// Waits for the model to receive the result of `count` tool calls.
+const resultsReceived = async (from: number, count: number): Promise<string[]> => {
+  const results = (): string[] =>
+    server.requests.slice(from).flatMap((request) => toolMessages(request).map((m) => m.content));
+  const deadline = Date.now() + 15_000;
+  while (results().length < count && Date.now() < deadline) await Bun.sleep(100);
+  return results();
+};
+
+// Long enough for a request to open and for the keyboard to count as idle.
+const UNTIL_ARMED_MS = 1_200;
+
+describe('ask mode', () => {
+  test.skipIf(Bun.which('python3') === null)(
+    'a command runs once the operator allows it, and one denied does not run',
+    async () => {
+      const cwd = tempDir();
+      server.handle(
+        toolsThenText([
+          { name: 'bash', args: { command: 'echo yes > allowed.txt; echo ran-allowed' } },
+          { name: 'bash', args: { command: 'touch denied.txt' } },
+        ]),
+      );
+      const before = server.requests.length;
+      const { child, type } = askSession(cwd);
+      await Bun.sleep(1_500);
+      type('change things\r');
+      await Bun.sleep(UNTIL_ARMED_MS);
+      // Allowed for the session: the second option of a command.
+      type('2\r');
+      await Bun.sleep(UNTIL_ARMED_MS);
+      type('\x1b');
+      const results = await resultsReceived(before, 2);
+      await Bun.sleep(300);
+      type('/exit\r');
+      const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      expect(code).toBe(0);
+      expect(results[0]).toContain('ran-allowed');
+      expect(results[1]).toContain('[approval.denied]');
+      expect(existsSync(join(cwd, 'allowed.txt'))).toBe(true);
+      expect(existsSync(join(cwd, 'denied.txt'))).toBe(false);
+      expect(output).toContain('Permission required');
+      const answered = output.indexOf('Allowed. The approval is kept for the session if the call');
+      const kept = output.indexOf(
+        'This exact bash command is allowed for the rest of the session.',
+      );
+      expect(answered).toBeGreaterThan(-1);
+      expect(kept).toBeGreaterThan(answered);
+      expect(output).toContain('Denied.');
+    },
+    40_000,
+  );
+
+  test.skipIf(Bun.which('python3') === null)(
+    'keys typed as the request opens answer nothing, and Ctrl+C withdraws it',
+    async () => {
+      const cwd = tempDir();
+      server.handle(toolsThenText([{ name: 'bash', args: { command: 'touch touched.txt' } }]));
+      const before = server.requests.length;
+      const { child, type } = askSession(cwd);
+      await Bun.sleep(1_500);
+      type('change things\r');
+      const deadline = Date.now() + 15_000;
+      while (server.requests.length === before && Date.now() < deadline) await Bun.sleep(100);
+      await Bun.sleep(300);
+      // Typed while the request opens, as by a hand still on the keyboard: each key restarts the
+      // wait for the keyboard to be idle, so none of them allows the call.
+      for (let i = 0; i < 8; i++) {
+        type('1');
+        await Bun.sleep(100);
+      }
+      type('\x03');
+      await Bun.sleep(1_000);
+      // Clears what the keys left in the input box, had any arrived before the request.
+      type('\x03');
+      await Bun.sleep(200);
+      type('/exit\r');
+      const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      expect(code).toBe(0);
+      expect(existsSync(join(cwd, 'touched.txt'))).toBe(false);
+      expect(output).toContain('The request ended without an answer');
+      const results = server.requests
+        .slice(before)
+        .flatMap((request) => toolMessages(request).map((m) => m.content));
+      for (const result of results) expect(result).toContain('[approval.interrupted]');
+    },
+    40_000,
+  );
+
+  test.skipIf(Bun.which('python3') === null)(
+    'text typed once the request is open answers nothing, digits and Enter included',
+    async () => {
+      const cwd = tempDir();
+      server.handle(toolsThenText([{ name: 'bash', args: { command: 'touch touched.txt' } }]));
+      const before = server.requests.length;
+      const { child, type } = askSession(cwd);
+      await Bun.sleep(1_500);
+      type('change things\r');
+      const deadline = Date.now() + 15_000;
+      while (server.requests.length === before && Date.now() < deadline) await Bun.sleep(100);
+      await Bun.sleep(UNTIL_ARMED_MS);
+      // The operator goes on typing the next prompt, at a typing pace, after a pause.
+      for (const key of 'check issue 2 first\r') {
+        type(key);
+        await Bun.sleep(120);
+      }
+      await Bun.sleep(300);
+      type('\x03');
+      await Bun.sleep(1_000);
+      type('/exit\r');
+      const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      expect(code).toBe(0);
+      expect(existsSync(join(cwd, 'touched.txt'))).toBe(false);
+      expect(output).not.toContain('Allowed');
+      expect(output).toContain('The request ended without an answer');
+    },
+    40_000,
+  );
+
+  test('a task given on the command line, on stdin or with --json is refused, and nothing runs', async () => {
+    const cwd = tempDir();
+    server.handle(toolsThenText([{ name: 'bash', args: { command: 'touch touched.txt' } }]));
+    const before = server.requests.length;
+    const refusal = 'ask mode needs the interactive session';
+
+    const json = startCli(['--permission', 'ask', 'change things'], { env: cliEnv(server), cwd });
+    expect((await json.finished).code).toBe(2);
+    expect(json.events).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        code: 'usage',
+        message: expect.stringContaining(refusal),
+      }),
+    );
+
+    const plain = Bun.spawn(cliCommand(['-p', 'ask', 'change things']), {
+      env: cliEnv(server),
+      cwd,
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const [plainErr, plainCode] = await Promise.all([
+      new Response(plain.stderr).text(),
+      plain.exited,
+    ]);
+    expect(plainCode).toBe(2);
+    expect(plainErr).toContain(refusal);
+
+    const piped = Bun.spawn(cliCommand([]), {
+      env: cliEnv(server, { NULLRIVET_PERMISSION: 'ask' }),
+      cwd,
+      stdin: 'pipe',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    piped.stdin.write('change things');
+    piped.stdin.end();
+    const [pipedErr, pipedCode] = await Promise.all([
+      new Response(piped.stderr).text(),
+      piped.exited,
+    ]);
+    expect(pipedCode).toBe(2);
+    expect(pipedErr).toContain(refusal);
+
+    expect(server.requests.length).toBe(before);
+    expect(existsSync(join(cwd, 'touched.txt'))).toBe(false);
+  }, 30_000);
+
+  test('a session last run in ask mode warns when it continues in a looser mode only', async () => {
+    const cwd = tempDir();
+    server.handle(() => ({ text: 'ok' }));
+    const first = startCli(['--session', 's.json', 'look'], { env: cliEnv(server), cwd });
+    expect((await first.finished).code).toBe(0);
+    // As an interactive session in ask mode leaves it.
+    const path = join(cwd, 's.json');
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), mode: 'ask' }));
+    const loose = startCli(['--session', 's.json', 'go on'], { env: cliEnv(server), cwd });
+    expect((await loose.finished).code).toBe(0);
+    expect(loose.events).toContainEqual(
+      expect.objectContaining({
+        type: 'warning',
+        message:
+          'this session was last run in ask mode and continues in auto mode; pass --permission ask to keep approving its changes and commands',
+      }),
+    );
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), mode: 'ask' }));
+    const strict = startCli(['-p', 'readonly', '--session', 's.json', 'go on'], {
+      env: cliEnv(server),
+      cwd,
+    });
+    expect((await strict.finished).code).toBe(0);
+    expect(strict.events.filter((event) => event.type === 'warning')).toEqual([]);
+  }, 30_000);
+
+  test.skipIf(Bun.which('python3') === null)(
+    'a request waiting when the terminal is gone never runs its call',
+    async () => {
+      const cwd = tempDir();
+      server.handle(toolsThenText([{ name: 'bash', args: { command: 'touch touched.txt' } }]));
+      const before = server.requests.length;
+      const { child, type } = askSession(cwd);
+      await Bun.sleep(1_500);
+      type('change things\r');
+      const deadline = Date.now() + 15_000;
+      while (server.requests.length === before && Date.now() < deadline) await Bun.sleep(100);
+      await Bun.sleep(UNTIL_ARMED_MS);
+      child.stdin.end();
+      await Promise.all([new Response(child.stdout).text(), child.exited]);
+      await Bun.sleep(500);
+      expect(existsSync(join(cwd, 'touched.txt'))).toBe(false);
+    },
+    40_000,
+  );
+});
+
 describe('--verify-evidence', () => {
   // A log that was changed can hold anything, and the verdict quotes ids from it.
   test('prints the verdict cleaned for the terminal, one line per reason', () => {
@@ -649,7 +881,7 @@ describe('sessions', () => {
     const { code, stderr } = await cli.finished;
     expect(code).toBe(2);
     expect(stderr).toContain(
-      "error: --permission must be auto or readonly, got 'sometimes'\nRun 'nullrivet --help' for the options.\n",
+      "error: --permission must be auto, readonly or ask, got 'sometimes'\nRun 'nullrivet --help' for the options.\n",
     );
     // The help itself would push the error off screen.
     expect(stderr).not.toContain('Options:');
@@ -657,7 +889,7 @@ describe('sessions', () => {
       {
         v: 1,
         type: 'error',
-        message: "--permission must be auto or readonly, got 'sometimes'",
+        message: "--permission must be auto, readonly or ask, got 'sometimes'",
         code: 'usage',
       },
     ]);
@@ -1012,7 +1244,7 @@ describe('terminal', () => {
   );
 
   test.skipIf(Bun.which('python3') === null)(
-    'Shift+Tab switches the session to readonly before the next tool call',
+    'Shift+Tab steps the session to ask, then to readonly, before the next tool call',
     async () => {
       server.handle(
         toolsThenText([{ name: 'write_file', args: { path: 'created.txt', content: 'x' } }]),
@@ -1026,9 +1258,11 @@ describe('terminal', () => {
         stderr: 'pipe',
       });
       await Bun.sleep(1_500);
-      child.stdin.write('\x1b[Z');
-      child.stdin.flush();
-      await Bun.sleep(300);
+      for (let press = 0; press < 2; press++) {
+        child.stdin.write('\x1b[Z');
+        child.stdin.flush();
+        await Bun.sleep(300);
+      }
       child.stdin.write('create the file\r');
       child.stdin.flush();
       await Bun.sleep(1_500);
@@ -1036,6 +1270,7 @@ describe('terminal', () => {
       child.stdin.flush();
       const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
       expect(code).toBe(0);
+      expect(output).toContain('Execution mode set to ask; it applies from the next tool call.');
       expect(output).toContain('readonly mode on');
       expect(output).toContain(
         'Execution mode set to readonly; it applies from the next tool call.',

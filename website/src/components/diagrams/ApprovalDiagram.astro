@@ -1,0 +1,79 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#approval-arrow)';
+---
+
+<Diagram
+  id="approval"
+  title="A tool call in ask mode"
+  description="In ask mode, a call of a read tool runs at once. A call of a write or exec tool is first compared with the approvals kept for the session: one that covers it lets the call go on without a question. Otherwise you are asked, with Deny selected first; a denial refuses the call with approval.denied. Once you allow the call, once or for the session, and also for a call a kept approval covers, the checks a wait can change are made again: the sandbox still running, the engagement window still open, the start of the call written to the evidence log, and, without a sandbox, the file a write reaches. A call that fails one of them is refused, and no approval is kept for it. Only then is an approval you chose for the session kept, and the tool runs, in the sandbox when there is one and within its profile. Approvals live in memory and end with the session or /clear, /approvals revokes them, and they never widen the sandbox."
+  width={480}
+  height={584}
+>
+  <rect class="d-box" x="150" y="10" width="180" height="50" rx="6"></rect>
+  <text x="240" y="31" text-anchor="middle">Tool call</text>
+  <text class="d-small" x="240" y="50" text-anchor="middle">in ask mode</text>
+
+  <path class="d-line" d="M330 35 H353" marker-end={arrow}></path>
+  <rect class="d-box" x="355" y="10" width="115" height="50" rx="6"></rect>
+  <text x="412" y="31" text-anchor="middle">Read tool</text>
+  <text class="d-small" x="412" y="50" text-anchor="middle">runs at once</text>
+
+  <path class="d-line" d="M240 60 V88" marker-end={arrow}></path>
+  <text class="d-small" x="250" y="79">write, exec</text>
+
+  <rect class="d-box" x="150" y="90" width="180" height="50" rx="6"></rect>
+  <text x="240" y="111" text-anchor="middle">Kept approvals</text>
+  <text class="d-small" x="240" y="130" text-anchor="middle">compared first</text>
+
+  <path class="d-line" d="M330 115 H353" marker-end={arrow}></path>
+  <rect class="d-box" x="355" y="90" width="115" height="50" rx="6"></rect>
+  <text x="412" y="111" text-anchor="middle">Covered</text>
+  <text class="d-small" x="412" y="130" text-anchor="middle">no question</text>
+
+  <path class="d-line" d="M240 140 V168" marker-end={arrow}></path>
+  <text class="d-small" x="250" y="159">not covered</text>
+
+  <rect class="d-box" x="150" y="170" width="180" height="50" rx="6"></rect>
+  <text x="240" y="191" text-anchor="middle">You answer</text>
+  <text class="d-small" x="240" y="210" text-anchor="middle">Deny selected first</text>
+
+  <path class="d-line" d="M150 195 H112" marker-end={arrow}></path>
+  <text class="d-small" x="130" y="188" text-anchor="middle">deny</text>
+
+  <rect class="d-box" x="10" y="170" width="100" height="178" rx="6"></rect>
+  <text x="60" y="244" text-anchor="middle">Refused</text>
+  <text class="d-small" x="60" y="264" text-anchor="middle">error result</text>
+  <text class="d-small" x="60" y="282" text-anchor="middle">nothing kept</text>
+
+  <path class="d-line" d="M240 220 V258" marker-end={arrow}></path>
+  <text class="d-small" x="250" y="236">allow once</text>
+  <text class="d-small" x="250" y="252">or for the session</text>
+
+  <path class="d-line" d="M412 140 V304 H332" marker-end={arrow}></path>
+
+  <rect class="d-box" x="150" y="260" width="180" height="88" rx="6"></rect>
+  <text x="240" y="281" text-anchor="middle">Checked again</text>
+  <text class="d-small" x="240" y="300" text-anchor="middle">sandbox and window</text>
+  <text class="d-small" x="240" y="318" text-anchor="middle">evidence log start</text>
+  <text class="d-small" x="240" y="336" text-anchor="middle">file a write reaches</text>
+
+  <path class="d-line" d="M150 304 H112" marker-end={arrow}></path>
+  <text class="d-small" x="130" y="297" text-anchor="middle">fails</text>
+
+  <path class="d-line" d="M240 348 V376" marker-end={arrow}></path>
+
+  <rect class="d-box" x="150" y="378" width="180" height="50" rx="6"></rect>
+  <text x="240" y="399" text-anchor="middle">Approval kept</text>
+  <text class="d-small" x="240" y="418" text-anchor="middle">if chosen for the session</text>
+
+  <path class="d-line" d="M240 428 V456" marker-end={arrow}></path>
+
+  <rect class="d-box" x="150" y="458" width="180" height="50" rx="6"></rect>
+  <text x="240" y="479" text-anchor="middle">Tool runs</text>
+  <text class="d-small" x="240" y="498" text-anchor="middle">in its sandbox, if any</text>
+
+  <text class="d-small" x="240" y="540" text-anchor="middle">Approvals live in memory and end with the session or /clear;</text>
+  <text class="d-small" x="240" y="560" text-anchor="middle">/approvals revokes them, and they never widen the sandbox.</text>
+</Diagram>

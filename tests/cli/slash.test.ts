@@ -105,8 +105,9 @@ describe('parseSlash', () => {
 
 describe('suggestCommands', () => {
   test('offers the commands of a sandbox in its sessions only', () => {
-    expect(suggestCommands('/ap').map((c) => c.name)).toEqual([]);
-    expect(suggestCommands('/ap', 'workspace').map((c) => c.name)).toEqual(['apply']);
+    expect(suggestCommands('/appl').map((c) => c.name)).toEqual([]);
+    expect(suggestCommands('/appl', 'workspace').map((c) => c.name)).toEqual(['apply']);
+    expect(suggestCommands('/ap').map((c) => c.name)).toEqual(['approvals']);
     expect(findCommand('discard')).toBeUndefined();
     expect(findCommand('changes', 'workspace')?.usage).toBe('[path]');
     expect(findCommand('scope')).toBeUndefined();
@@ -141,6 +142,24 @@ describe('runSlash', () => {
     expect(h.agent.mode).toBe('auto');
     expect(h.agent.effort).toBeUndefined();
     expect(h.notices.map((n) => n.level)).toEqual(['error', 'error']);
+    expect(h.notices[0]?.text).toBe("Unknown mode 'yolo'; use auto, readonly or ask.");
+  });
+
+  test('/help gives the order Shift+Tab steps through the modes in', async () => {
+    const h = await harness();
+    await run(h, '/help');
+    const help = h.notices
+      .map((n) => n.text)
+      .join('\n')
+      .replace(/\s+/g, ' ');
+    expect(help).toContain('Shift+Tab steps from auto to ask to readonly');
+  });
+
+  test('ask mode can be chosen, and its usage lists it', async () => {
+    const h = await harness();
+    await run(h, '/permission ask');
+    expect(h.agent.mode).toBe('ask');
+    expect(findCommand('permission')?.usage).toBe('[auto|readonly|ask]');
   });
 
   test('switches the model only when it resolves', async () => {
@@ -205,6 +224,10 @@ describe('/mcp', () => {
     failure = 'the server answered HTTP 500:\n  other (https://x): available\n';
     await run(h, '/permission readonly');
     await run(h, '/mcp');
+    await run(h, '/permission ask');
+    await run(h, '/mcp');
+    expect(h.notices[4]?.text).toContain('    mcp__records__update (write, asks for approval)');
+    expect(h.notices[4]?.text).toContain('    mcp__records__lookup (read)\n');
     expect(h.notices[0]?.text).toBe(
       [
         'MCP servers:',
@@ -298,6 +321,51 @@ describe('/apply', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('/apply and /discard in ask mode', () => {
+  test('keep the approvals of the session, whose context they do not change', async () => {
+    const h = await harness();
+    await run(h, '/permission ask');
+    h.agent.approvals.grant('project', {
+      tool: { name: 'write_file', effect: 'write', targetPaths: () => [] },
+      input: { path: 'a', content: '' },
+      targets: ['/tmp/a'],
+      root: '/tmp',
+    });
+    h.ctx.workspace = {
+      root: '/tmp',
+      active: true,
+      busy: false,
+      runningJobs: () => 0,
+      failure: () => null,
+      preview: () => ({
+        entries: [{ path: 'a', change: 'added', kind: 'file' }],
+        shown: new Map(),
+        pending: 1,
+      }),
+      apply: async () => ({
+        report: { applied: ['a'], notApplied: [], stopped: null },
+        failure: null,
+        instructionsChanged: false,
+        stopped: null,
+        warnings: [],
+      }),
+      discard: async () => ({ warnings: [], stopped: null }),
+    } as unknown as WorkspaceSession;
+    h.ctx.ask = async (question) => {
+      const code = /(apply|discard) ([0-9A-F]{4})/.exec(question);
+      return code === null ? null : `${code[1]} ${code[2]}`;
+    };
+    await run(h, '/apply');
+    await run(h, '/discard');
+    expect(h.notices.map((notice) => notice.text)).toEqual([
+      'Execution mode set to ask; it applies from the next tool call.',
+      'A new sandbox runs on the project as it is now.',
+      'The changes were discarded. A new sandbox runs on the project as it is.',
+    ]);
+    expect(h.agent.approvals.list().map((approval) => approval.scope)).toEqual(['project']);
   });
 });
 
@@ -433,5 +501,77 @@ describe('/session', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('/approvals', () => {
+  const bash = { name: 'bash', effect: 'exec' as const };
+  const edit = { name: 'edit_file', effect: 'write' as const, targetPaths: () => [] };
+
+  const grantSome = (agent: Agent): void => {
+    agent.approvals.grant('call', {
+      tool: bash,
+      input: { command: 'npm test\u202E\nnpm run lint' },
+      targets: [],
+      root: '/tmp',
+    });
+    agent.approvals.grant('file', {
+      tool: edit,
+      input: { path: 'a.ts', edits: [] },
+      targets: ['/tmp/a.ts'],
+      root: '/tmp',
+    });
+    agent.approvals.grant('project', {
+      tool: edit,
+      input: { path: 'b.ts', edits: [] },
+      targets: ['/tmp/b.ts'],
+      root: '/tmp',
+    });
+  };
+
+  test('lists what each approval covers, with hidden characters and line feeds shown', async () => {
+    const h = await harness();
+    await run(h, '/approvals');
+    grantSome(h.agent);
+    await run(h, '/permission ask');
+    await run(h, '/approvals');
+    expect(h.notices[0]).toEqual({ level: 'info', text: 'No approval is kept for this session.' });
+    expect(h.notices[2]?.text).toBe(
+      [
+        'Approvals kept for this session:',
+        '  1. bash of the command npm test<U+202E><U+000A>npm run lint (0 uses)',
+        '  2. Edits and overwrites of /tmp/a.ts (0 uses)',
+        '  3. File changes in /tmp (0 uses)',
+      ].join('\n'),
+    );
+  });
+
+  test('says the approvals apply in ask mode only, outside it', async () => {
+    const h = await harness();
+    grantSome(h.agent);
+    await run(h, '/approvals');
+    expect(h.notices[0]?.text).toEndWith('They apply in ask mode only, not in auto mode.');
+  });
+
+  test('revokes one approval or all of them', async () => {
+    const h = await harness();
+    grantSome(h.agent);
+    await run(h, '/approvals revoke 2');
+    await run(h, '/approvals revoke 2');
+    expect(h.agent.approvals.list().map((a) => a.id)).toEqual([1, 3]);
+    await run(h, '/approvals clear');
+    await run(h, '/approvals clear');
+    await run(h, '/approvals forget');
+    expect(h.agent.approvals.list()).toEqual([]);
+    expect(h.notices).toEqual([
+      { level: 'info', text: 'Revoked approval 2.' },
+      { level: 'error', text: 'No approval 2 is kept; /approvals lists them.' },
+      { level: 'info', text: 'Revoked 2 approvals.' },
+      { level: 'info', text: 'No approval was kept.' },
+      {
+        level: 'error',
+        text: "Unknown arguments 'forget'; use /approvals, /approvals revoke <n> or /approvals clear.",
+      },
+    ]);
   });
 });

@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import type { Agent } from '../agent/agent.ts';
+import type { ApprovalDecision, Approver } from '../agent/approvals.ts';
 import type { AgentEvent } from '../agent/events.ts';
 import { errorMessage } from '../errors.ts';
 import { formatTokens } from '../format.ts';
@@ -7,7 +8,14 @@ import type { McpServerStatus } from '../mcp/start.ts';
 import type { ResolveResult } from '../providers/resolve.ts';
 import { formatApplyReport, formatChanges, type Paint } from '../sandbox/changeset/summary.ts';
 import { terminalText } from '../sanitize/display.ts';
-import type { SandboxProfile } from '../tools/policy.ts';
+import { nextExecutionMode, type SandboxProfile } from '../tools/policy.ts';
+import {
+  type ApprovalPanel,
+  approvalKey,
+  describeAnswer,
+  describeKept,
+  openApproval,
+} from '../tui/approval.ts';
 import { applyKey, type InputState, inputWithText } from '../tui/input-editor.ts';
 import { createKeyParser, type KeyEvent } from '../tui/keys.ts';
 import { formatPermanent } from '../tui/permanent.ts';
@@ -207,8 +215,15 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
           mode: agent.mode,
           effort: agent.effort,
           contextWindow: agent.provider.capabilities.context_window,
+          approvals: agent.approvals.list().length,
         },
       });
+
+    // An approval is kept as its call is cleared to run, so the count is read at the end of a call.
+    const syncApprovals = (): void => {
+      const approvals = agent.approvals.list().length;
+      if (approvals !== state.status.approvals) dispatch({ type: 'status', patch: { approvals } });
+    };
 
     // Keeps the footer's count of background work current. It changes outside the reducer's
     // events, so it is read again where it can change: at the end of a tool call (a job or
@@ -238,6 +253,10 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
       closed = true;
       const steps: (() => void)[] = [
         () => cancelQuestion(),
+        () => {
+          agent.approver = null;
+          agent.approvals.onKept = null;
+        },
         () => stopBackgroundEvents(),
         () => stopSubagentActivity(),
         () => autoContinue.dispose(),
@@ -355,7 +374,10 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
         signal: controller.signal,
         onEvent: (event: AgentEvent) => {
           dispatch({ type: 'agent', event, now: Date.now() });
-          if (event.type === 'tool:end') syncBackground();
+          if (event.type === 'tool:end') {
+            syncBackground();
+            syncApprovals();
+          }
         },
       };
       (text === null ? agent.runOnBackgroundEvents(runOptions) : agent.run(text, runOptions))
@@ -395,6 +417,76 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
         agent.cancelSubagents();
       }
       dispatch({ type: 'interrupting' });
+    };
+
+    // How the request of the call waiting for approval ends: with the operator's answer, or with
+    // none when the call is withdrawn.
+    let approving: ((decision: ApprovalDecision | null) => void) | null = null;
+
+    // Asks the operator about one call at a time. The agent issues its calls one after another, so
+    // a second request while one waits is refused rather than queued. A request ends without an
+    // answer when its call is withdrawn: the task interrupted, the window of an engagement ended,
+    // or the session closed.
+    const approve: Approver = (request, signal) =>
+      new Promise<ApprovalDecision>((resolve, reject) => {
+        if (closed) {
+          reject(new Error('the session is closing'));
+          return;
+        }
+        if (approving !== null) {
+          reject(new Error('another call is waiting for approval'));
+          return;
+        }
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        const end = (decision: ApprovalDecision | null): void => {
+          if (approving !== end) return;
+          approving = null;
+          signal.removeEventListener('abort', withdraw);
+          if (decision === null) {
+            dispatch({
+              type: 'approval-close',
+              level: 'warning',
+              text: 'The request ended without an answer: the call did not run.',
+              now: Date.now(),
+            });
+            reject(signal.aborted ? signal.reason : new Error('the request was withdrawn'));
+            return;
+          }
+          dispatch({
+            type: 'approval-close',
+            level: 'info',
+            text: describeAnswer(decision),
+            now: Date.now(),
+          });
+          resolve(decision);
+        };
+        const withdraw = (): void => end(null);
+        approving = end;
+        signal.addEventListener('abort', withdraw, { once: true });
+        dispatch({
+          type: 'approval-open',
+          panel: openApproval(request, options.sandbox ?? null, Date.now()),
+          cwd: options.cwd,
+        });
+      });
+    agent.approver = approve;
+    // Said once the call is cleared to run, after the answer: a call refused meanwhile, as by a lost
+    // sandbox or a file that changed, keeps no approval.
+    agent.approvals.onKept = (approval) => {
+      dispatch({ type: 'notice', level: 'info', text: describeKept(approval) });
+      syncApprovals();
+    };
+
+    // The keys of a call waiting for approval, but Ctrl+C, which interrupts the task as it does
+    // otherwise, and so withdraws the request.
+    const onApprovalKey = (panel: ApprovalPanel, key: KeyEvent): void => {
+      const step = approvalKey(panel, key, Date.now());
+      if (step.panel !== panel) dispatch({ type: 'approval-update', panel: step.panel });
+      if (step.showContent === true) dispatch({ type: 'approval-content' });
+      if (step.decision !== undefined) approving?.(step.decision);
     };
 
     // Esc with no task running stops the background subagents. Their cancellations reach the model
@@ -576,6 +668,10 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
     };
 
     const onKey = (key: KeyEvent): void => {
+      if (state.approval !== null && !isCtrlC(key)) {
+        onApprovalKey(state.approval, key);
+        return;
+      }
       if (answering !== null && (isCtrlC(key) || isNamedKey(key, 'escape'))) {
         history.stopBrowsing();
         setInput({ value: '', cursor: 0 });
@@ -622,7 +718,7 @@ export const runRepl = (options: ReplOptions): Promise<number> =>
         // Also while a task runs: the tool broker reads the mode before every tool call, so the
         // switch applies from the next one, as with /permission. The notice records the switch
         // in the scrollback, the only record of which mode the tool calls around it ran in.
-        agent.mode = agent.mode === 'auto' ? 'readonly' : 'auto';
+        agent.mode = nextExecutionMode(agent.mode);
         dispatch({ type: 'exit-disarm' });
         syncStatus();
         notice('info', describeModeChange(agent.mode));

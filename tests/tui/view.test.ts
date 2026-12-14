@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import type { ApprovalRequest } from '../../src/agent/approvals.ts';
 import { formatTokens } from '../../src/format.ts';
 import { stripAnsi } from '../../src/sanitize/ansi.ts';
+import { openApproval } from '../../src/tui/approval.ts';
 import { formatPermanent } from '../../src/tui/permanent.ts';
-import { createInitialState, type TuiState } from '../../src/tui/state.ts';
+import { createInitialState, reduce, type TuiState } from '../../src/tui/state.ts';
 import type { Capabilities } from '../../src/tui/term.ts';
 import { composeLive } from '../../src/tui/view.ts';
 
@@ -384,5 +386,45 @@ describe('subagent progress', () => {
     expect(card).toBeGreaterThanOrEqual(0);
     expect(rows[card]).toContain('[1.0s]');
     expect(rows[card + 1]).toContain('step 3 · Searching TODO in src');
+  });
+});
+
+describe('ask mode', () => {
+  const request: ApprovalRequest = {
+    call: { id: 't1', name: 'bash', input: { command: 'npm test' } },
+    tool: { name: 'bash', effect: 'exec', runsOnHost: false },
+    targets: [],
+    root: '/work/project',
+    scopes: ['call'],
+  };
+
+  test('the footer shows ask mode and the approvals kept', () => {
+    const state = base();
+    const ask = { ...state, status: { ...state.status, mode: 'ask' as const } };
+    expect(footer(ask, 140)).toContain('ask mode on (shift+tab to change)');
+    const kept = { ...ask, status: { ...ask.status, approvals: 2 } };
+    expect(footer(kept, 140)).toContain('ask mode on · 2 approvals');
+  });
+
+  test('a call waiting for approval takes the place of the input box and stops its clock', () => {
+    let state = reduce(base(), { type: 'agent', event: { type: 'agent:start' }, now: 0 }).state;
+    state = reduce(state, {
+      type: 'agent',
+      event: { type: 'tool:start', id: 't1', name: 'bash', args: { command: 'npm test' }, step: 1 },
+      now: 0,
+    }).state;
+    state = reduce(state, {
+      type: 'approval-open',
+      panel: openApproval(request, null, 0),
+      cwd: '/work/project',
+    }).state;
+    const frame = composeLive(state, caps(100), 60_000);
+    const rows = frame.rows.map(stripAnsi);
+    const text = rows.join('\n');
+    expect(text).toContain('Waiting for approval…');
+    expect(text).toContain('[waiting for approval]');
+    expect(text).toContain('Run this command?');
+    expect(text).not.toContain('shift+tab to change');
+    expect(rows[frame.cursor?.row ?? -1]).toBe('  > 4. Deny');
   });
 });

@@ -1,6 +1,7 @@
 import type { ProviderToolInputSchema } from '../providers/types.ts';
 
-// `read` tools have no side effects and are the only ones exposed in readonly mode.
+// `read` tools have no side effects: they are the only ones exposed in readonly mode, and the only
+// ones ask mode runs without the operator's approval.
 export type ToolEffect = 'read' | 'write' | 'exec';
 
 export interface ToolContext {
@@ -53,6 +54,10 @@ export interface Tool {
   // against its targets only within its window: outside it the broker refuses the tool, and a call
   // still running at its end is cancelled.
   startsCommands?: boolean;
+  // In ask mode, the operator may approve every call of the tool for the session, not only one
+  // call or calls with the same arguments. Only for a tool whose calls change nothing, such as
+  // bash_jobs, which reads the state of the jobs that approved calls started.
+  approvableByTool?: boolean;
   // Paths a call will change, known before it runs. The AGENTS.md files that govern them are
   // loaded first, so instructions the model has not seen reach it before the change, not after.
   targetPaths?(input: Record<string, unknown>, cwd: string): string[];

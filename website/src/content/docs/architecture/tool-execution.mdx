@@ -17,7 +17,7 @@ Each tool declares its effect: `read`, `write` or `exec`. Before a call runs, th
 - **The tool.** The tools of a session are fixed when it starts, so the model cannot add one: a
   call to any other name is refused as `tool.unknown`.
 - **The execution mode.** In `readonly`, only `read` tools are offered, and a call to any other is
-  refused even if the model makes it.
+  refused even if the model makes it. An effect the policy does not know is refused in every mode.
 - **The project instructions.** `edit_file` and `write_file` name their target before they run. If
   an `AGENTS.md` file governs it that the model has not seen, the call is refused with
   `instructions.new` and the file attached, and the model repeats it once it has read them. `bash`
@@ -25,6 +25,14 @@ Each tool declares its effect: `read`, `write` or `exec`. Before a call runs, th
 - **The engagement window,** in the `security` sandbox: outside it, `bash` and `bash_background` are
   refused, while reading, searching and editing files stay available. Commands still running when
   the window ends are stopped.
+- **Your approval,** in `ask` mode, for a call that is not read-only: after the checks above, the
+  broker shows you the call and waits for your answer, unless an approval you kept for the session
+  covers it. A denial is refused as `approval.denied`, with your reason. The checks a wait can
+  change, such as the window and the sandbox still running, are made again after your answer, and
+  an approval you asked to keep is kept only once its call is cleared to run. Without a sandbox,
+  the file a write reaches is resolved again right before it runs: if a link changed it while you
+  answered, the call is refused as `approval.stale` and no approval is kept. A sandbox keeps writes
+  in its own directories whatever a link names, so there the path is compared as given.
 
 Each tool then checks its own arguments before it acts, and invalid ones return an `input.invalid`
 error. A refusal, an error of the tool or an exception inside it becomes an error result: nothing a tool

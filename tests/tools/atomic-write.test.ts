@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
-import { atomicWrite, truncateUtf8, writeAll } from '../../src/tools/atomic-write.ts';
+import { atomicWrite, truncateUtf8, writeAll, writtenPath } from '../../src/tools/atomic-write.ts';
 import { TempDirs } from './fixtures.ts';
 
 const temp = new TempDirs();
@@ -31,6 +38,46 @@ describe('atomicWrite', () => {
 
 // A local filesystem does not short-write small buffers, so the loop is exercised with a fake
 // writer that returns chosen byte counts.
+// Each answer is checked against the file the write then changes.
+describe('writtenPath', () => {
+  const scratch = (): string => realpathSync(temp.create('written'));
+
+  test('is the path itself for a file in a directory without links', () => {
+    const dir = scratch();
+    expect(writtenPath(join(dir, 'a.txt'))).toBe(join(dir, 'a.txt'));
+  });
+
+  test('follows a link at the path to the file it names', () => {
+    const dir = scratch();
+    const outside = scratch();
+    writeFileSync(join(outside, 'real.txt'), 'old');
+    symlinkSync(join(outside, 'real.txt'), join(dir, 'link.txt'));
+    expect(writtenPath(join(dir, 'link.txt'))).toBe(join(outside, 'real.txt'));
+    atomicWrite(join(dir, 'link.txt'), 'new');
+    expect(readFileSync(join(outside, 'real.txt'), 'utf8')).toBe('new');
+  });
+
+  test('follows a dangling link to the file the write creates', () => {
+    const dir = scratch();
+    const outside = scratch();
+    symlinkSync(join(outside, 'created.txt'), join(dir, 'dangling.txt'));
+    expect(writtenPath(join(dir, 'dangling.txt'))).toBe(join(outside, 'created.txt'));
+    atomicWrite(join(dir, 'dangling.txt'), 'x');
+    expect(readFileSync(join(outside, 'created.txt'), 'utf8')).toBe('x');
+  });
+
+  test('follows a link among the directories above, and keeps the ones the write creates', () => {
+    const dir = scratch();
+    const outside = scratch();
+    mkdirSync(join(outside, 'real'));
+    symlinkSync(join(outside, 'real'), join(dir, 'src'));
+    const path = join(dir, 'src', 'new', 'deeper', 'file.txt');
+    expect(writtenPath(path)).toBe(join(outside, 'real', 'new', 'deeper', 'file.txt'));
+    atomicWrite(path, 'y');
+    expect(readFileSync(join(outside, 'real', 'new', 'deeper', 'file.txt'), 'utf8')).toBe('y');
+  });
+});
+
 describe('writeAll', () => {
   test('makes one call when the writer accepts everything', () => {
     const offsets: number[] = [];

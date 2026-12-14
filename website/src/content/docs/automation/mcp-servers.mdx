@@ -80,7 +80,8 @@ session; a server that changes them later is not followed.
 
 - The tools appear to the model as `mcp__<server>__<tool>`, after the built-in ones.
 - The tool broker authorizes each call as it does any other: only `read` tools are offered in
-  `readonly` and to subagents.
+  `readonly` and to subagents, and in `ask` a call of a `write` or `exec` tool waits for your
+  approval, with its arguments shown in full.
 - A call runs in the nullrivet process. Its result is data for the model, like a file's content; a
   result over 32 KiB is shortened and saved whole to a private temporary file.
 - No call is sent twice. When a result may have been lost after the server acted, the model is told
