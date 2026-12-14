@@ -7,7 +7,7 @@ const arrow = 'url(#tool-call-arrow)';
 <Diagram
   id="tool-call"
   title="The path of a tool call"
-  description="A tool call from the model reaches the tool broker, which checks that the tool is known, that the execution mode allows it, that the AGENTS.md files governing a write were read, that the engagement window is open in the security profile, and, in ask mode, that you approved a call that is not read-only. A refused or denied call becomes an error result. An authorized call runs in the nullrivet process without a sandbox, in the sandbox's worker with --sandbox, or, for MCP tools, delegate and report_finding, in the process whatever the sandbox. Its result is reduced, saved whole when it was reduced, cleaned of terminal escape sequences and appended to the conversation."
+  description="A tool call from the model reaches the tool broker, which checks that the tool is known, that the execution mode allows it, that the AGENTS.md files governing a write were read, that the engagement window is open for a tool that starts commands in the security profile, and, in ask mode, that you approved a call of a write or exec tool, unless an approval kept for the session covers it. A refused or denied call becomes an error result. An authorized call runs in the nullrivet process without a sandbox, in the sandbox's worker with --sandbox, or, for MCP tools, delegate and report_finding, in the process whatever the sandbox. Its result is reduced, saved whole when it was reduced, cleaned of terminal escape sequences and appended to the conversation."
   width={480}
   height={472}
 >
@@ -20,8 +20,8 @@ const arrow = 'url(#tool-call-arrow)';
   <text class="d-small" x="58" y="118">known tool</text>
   <text class="d-small" x="58" y="138">allowed in the execution mode</text>
   <text class="d-small" x="58" y="158">AGENTS.md read before a write</text>
-  <text class="d-small" x="58" y="178">within the engagement window</text>
-  <text class="d-small" x="58" y="198">approved by you, in ask mode</text>
+  <text class="d-small" x="58" y="178">engagement window, for commands</text>
+  <text class="d-small" x="58" y="198">your approval, when ask mode needs it</text>
 
   <path class="d-line" d="M340 139 H358" marker-end={arrow}></path>
   <rect class="d-box" x="360" y="114" width="110" height="50" rx="6"></rect>

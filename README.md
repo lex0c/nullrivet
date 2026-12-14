@@ -29,7 +29,7 @@ The sandboxes, and what runs in one, need Linux:
 
 | Feature | Linux | macOS |
 |---|---|---|
-| Interactive session, one-shot tasks, `auto` and `readonly`, subagents, MCP servers, sessions | Yes | Yes |
+| Interactive session, one-shot tasks, `auto`, `readonly` and `ask`, subagents, MCP servers, sessions | Yes | Yes |
 | [Sandbox profiles](#sandbox): `inspect`, `workspace`, `security` | Yes | No |
 | [Unattended tasks](#unattended-tasks), which run in a sandbox | Yes | No |
 | Engagements and the evidence log, with `--sandbox security` | Yes | No |

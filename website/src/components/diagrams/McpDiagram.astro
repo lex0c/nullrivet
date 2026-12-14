@@ -9,7 +9,7 @@ const arrow = 'url(#mcp-arrow)';
   title="What reaches an MCP server, and from where"
   description="The model calls an MCP tool by a name that starts with mcp__ and joins the server's name and the tool's, and the tool broker authorizes each call by the tool's effect and the execution mode. The call is made by the nullrivet process, on the host and outside any sandbox, to the MCP server, over HTTP or stdio. The process removes the values of the servers' credentials, of 8 characters or more, from every result and error before the model reads them. When the session starts, a tool's definition, its name, description and input schema, reaches the model only if its SHA-256 is the one the file approved; otherwise the session stops. Without a sandbox, commands do not inherit the variables that hold the credentials, but a command that looks for them can still read them. In the inspect and workspace sandboxes, commands reach neither the servers nor their credentials. The table gives the tools offered by effect: read, write and exec tools in auto and ask modes without a sandbox, in ask mode each write or exec call once you approve it; only read tools in readonly mode and to subagents; only the read tools of HTTP servers opted in to the profile in the inspect and workspace sandboxes, and in the monitor and defensive unattended tasks. The security sandbox, and the offensive unattended task, refuse --mcp."
   width={480}
-  height={586}
+  height={612}
 >
   <rect class="d-box" x="10" y="10" width="460" height="50" rx="6"></rect>
   <text x="240" y="31" text-anchor="middle">Model</text>
@@ -83,4 +83,6 @@ const arrow = 'url(#mcp-arrow)';
   <text x="24" y="545">security</text>
   <text x="350" y="545" text-anchor="middle">--mcp refused</text>
   <text class="d-small" x="24" y="562">offensive tasks</text>
+
+  <text class="d-small" x="240" y="600" text-anchor="middle">In ask mode, each write or exec call waits for your approval.</text>
 </Diagram>

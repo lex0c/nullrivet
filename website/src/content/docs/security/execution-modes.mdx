@@ -4,6 +4,7 @@ description: What auto, readonly and ask allow, how they are enforced, and how t
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import ApprovalDiagram from '../../../components/diagrams/ApprovalDiagram.astro';
 
 The execution mode decides which tools the agent may use. It is set by you, never by the model, a
 file it reads or a session it continues.
@@ -44,6 +45,8 @@ call. Nothing is cut short, and characters a terminal would hide or show as some
 bidirectional controls and zero-width spaces, appear as their code point, `<U+202E>`, so what you
 read is what runs. Each line of a command starts with `$` or `>`, so a long line that wraps never
 looks like a second command. Read tools run without asking.
+
+<ApprovalDiagram />
 
 | Choice | What runs without asking afterwards |
 |---|---|
@@ -107,7 +110,7 @@ never grants what the mode withholds, and the mode never lifts a restriction of 
 | `readonly` | `inspect` | Reading only, on a read-only project, without network |
 | `auto` | `inspect` | Reading and commands, on a read-only project, without network |
 | `auto` | `workspace` | Changes held aside, reviewed before they reach the project |
-| `ask` | `workspace` | Each change and command approved as it is made, then held aside until `/apply` |
+| `ask` | `workspace` | Commands run in the sandbox once approved; changes to the project, theirs included, stay aside until `/apply` |
 | `readonly` | `security` | Local investigation of the project, without commands |
 | `auto` | `security` | Every built-in tool and no MCP; commands only within the window, if the engagement sets one, with the network limited to the scope |
 
