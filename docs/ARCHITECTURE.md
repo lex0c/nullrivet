@@ -376,10 +376,12 @@ In `ask` mode, the broker gets the operator's approval of a call after every che
 it without the operator (an unknown tool, the policy, the last step, a closed window, new
 `AGENTS.md` instructions), and the checks a wait can change (a lost backend, an ended window, the
 start of the evidence record) run again after the answer. Last, with nothing awaited between it
-and the dispatch, the files a write reaches are resolved again: a link changed while the operator
-answered, or while the start was written, makes the write reach another file than the one
-approved, and the call is refused with `approval.stale`. A link changed after that is not seen,
-since the write resolves the path again as it opens it. The operator is shown a frozen copy of
+and the dispatch, the files a write reaches are resolved again through the gate's `writeTarget`:
+on the host, a link changed while the operator answered, or while the start was written, makes the
+write reach another file than the one approved, and the call is refused with `approval.stale`. A
+link changed after that is not seen, since the write resolves the path again as it opens it. In a
+sandbox, `writeTarget` returns the path itself, since the sandbox keeps writes in its own
+directories whatever a link names, so this check never refuses a call there. The operator is shown a frozen copy of
 the call, with the files a write reaches; the wait ends with the task, and for a command with the
 engagement's window. The operator can keep an approval for the session (`agent/approvals.ts`): for
 the same tool with the same canonical arguments, for one file or for the project directory (for

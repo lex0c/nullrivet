@@ -229,7 +229,7 @@ export const describeKept = (approval: SessionApproval): string => {
     case 'file':
       return `Edits and overwrites of ${path} are allowed for the rest of the session.`;
     case 'project':
-      return `File changes in ${path}, but in its .git directories, are allowed for the rest of the session.`;
+      return `File changes in ${path}, except those inside .git directories, are allowed for the rest of the session.`;
     case 'tool':
       return `Every ${approval.tool} call is allowed for the rest of the session.`;
   }

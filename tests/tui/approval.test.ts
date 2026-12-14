@@ -316,7 +316,7 @@ describe('describeKept', () => {
       `Edits and overwrites of ${ROOT}/src/a<U+202E><U+000A>.ts are allowed for the rest of the session.`,
     );
     expect(describeKept(kept('project', 'write_file', ROOT))).toBe(
-      `File changes in ${ROOT}, but in its .git directories, are allowed for the rest of the session.`,
+      `File changes in ${ROOT}, except those inside .git directories, are allowed for the rest of the session.`,
     );
     expect(describeKept(kept('tool', 'bash_jobs', 'bash_jobs'))).toBe(
       'Every bash_jobs call is allowed for the rest of the session.',

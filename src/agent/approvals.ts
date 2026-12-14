@@ -10,8 +10,8 @@ import type { ToolCall } from './tool-broker.ts';
 // operator approves it once, or keeps the approval for the rest of the session, for a scope:
 // - call: calls of the same tool with the same arguments;
 // - file: changes to the same file by the tools that change files, edits and overwrites alike;
-// - project: changes by those tools to any file in the project directory but its .git
-//   directories;
+// - project: changes by those tools to any file in the project directory, except those inside its
+//   .git directories;
 // - tool: every call of a tool that allows it (approvableByTool).
 // Approvals are kept in memory only: a new session, or a cleared conversation, starts without any.
 export type ApprovalScope = 'call' | 'file' | 'project' | 'tool';
