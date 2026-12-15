@@ -135,13 +135,15 @@ namespaces, and a dumpable worker would let them read its environment and descri
 type HostToWorker =
   | { type: 'tool.execute'; id: string; name: string; input: Record<string, unknown>; cwd: string }
   | { type: 'tool.cancel'; id: string }
+  | { type: 'tool.preview'; id: string; name: string; input: Record<string, unknown>; cwd: string }
   | { type: 'jobs.stop' }
   | { type: 'worker.shutdown' }
   | { type: 'worker.environment'; variables: Record<string, string> };
 
 type WorkerToHost =
-  | { type: 'worker.ready'; protocol: 3; tools: string[] }
+  | { type: 'worker.ready'; protocol: 4; tools: string[] }
   | { type: 'tool.result'; id: string; result: ToolResult }
+  | { type: 'tool.previewed'; id: string; replaced: ReplacedFile | null }
   | { type: 'worker.error'; message: string }
   | { type: 'job.started'; jobId: string; callId: string }
   | { type: 'job.event'; seq: number; event: JobEvent }
@@ -151,6 +153,14 @@ type WorkerToHost =
 
 - **Correlation.** The host generates the ids, unique per session. Each `tool.execute` gets exactly
   one `tool.result`.
+- **Previews.** In `ask` mode, before the operator is asked about a `write_file` call, the host
+  sends `tool.preview`, and the worker answers `tool.previewed` with the file the call would
+  replace, as the sandbox sees it: its text, up to 1 MiB, its absence, or one of five reasons it
+  cannot be shown. Nothing runs. The host compares that text with the call's content itself, so a
+  worker can misstate only the file in the sandbox, which the sandbox's commands can change anyway,
+  never the lines the call writes. An answer that does not come within 10 s, or after the task was
+  interrupted, leaves the request without a diff, and is dropped when it comes; one for an id the
+  host never sent, a text over the limit or an unknown reason stops the sandbox.
 - **Untrusted input.** The worker executes commands the model chose, so everything it sends is data
   to validate. Each message is checked against its type, with no field missing or added, and a
   result is bounded: `meta` up to 64 KiB and 32 levels deep, without the marks only the host's

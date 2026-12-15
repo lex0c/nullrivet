@@ -1139,6 +1139,75 @@ describe('ask mode', () => {
     });
   });
 
+  test('the request carries the file a write replaces, read through the backend that runs the call', async () => {
+    const reads: string[] = [];
+    const writer: Tool = {
+      ...ok('write_file', 'write'),
+      targetPaths: (input, cwd) => [resolve(cwd, String(input.path))],
+      replacedFile: async () => ({ kind: 'absent' }),
+    };
+    const backend: ToolBackend = {
+      execute: async (tool) => ({ content: `${tool.name} ran`, isError: false }),
+      replacedFile: async (_tool, input, toolContext) => {
+        reads.push(`${toolContext.cwd}:${String(input.path)}`);
+        if (input.path === 'fails') throw new Error('the worker is gone');
+        return { kind: 'text', text: 'old\n' };
+      },
+    };
+    const { approver, requests } = operator(
+      { allow: true, remember: 'file' },
+      { allow: true },
+      { allow: true },
+    );
+    const ctx = context([writer], { mode: 'ask', backend, approval: gate(approver) });
+    const write = (path: string) =>
+      executeToolCall({ id: path, name: 'write_file', input: { path, content: 'new\n' } }, ctx);
+    expect((await write('a.txt')).content).toBe('write_file ran');
+    // Covered by the approval kept for the file: nothing is asked, and nothing read.
+    expect((await write('a.txt')).content).toBe('write_file ran');
+    await write('fails');
+    expect(reads).toEqual(['/work:a.txt', '/work:fails']);
+    expect(requests.map((request) => request.replaced)).toEqual([
+      { kind: 'text', text: 'old\n' },
+      undefined,
+    ]);
+    expect(Object.isFrozen(requests[0]?.replaced)).toBe(true);
+    const inProcess = context([writer], { mode: 'ask', approval: gate(approver) });
+    await executeToolCall(
+      { id: 'b', name: 'write_file', input: { path: 'b', content: '' } },
+      inProcess,
+    );
+    expect(requests[2]?.replaced).toEqual({ kind: 'absent' });
+  });
+
+  test('a task interrupted while the replaced file is read asks nothing, though the read never ends', async () => {
+    const controller = new AbortController();
+    const writer: Tool = {
+      ...ok('write_file', 'write'),
+      replacedFile: async () => ({ kind: 'absent' }),
+    };
+    const backend: ToolBackend = {
+      execute: async () => ({ content: 'ran', isError: false }),
+      // A read on a file system that stopped answering, which no signal stops.
+      replacedFile: () => {
+        setTimeout(() => controller.abort(), 20);
+        return new Promise(() => undefined);
+      },
+    };
+    const { approver, requests } = operator();
+    const result = await executeToolCall(
+      { id: 'w', name: 'write_file', input: { path: 'a', content: '' } },
+      context([writer], {
+        mode: 'ask',
+        backend,
+        approval: gate(approver),
+        signal: controller.signal,
+      }),
+    );
+    expect(result.meta?.errorCode).toBe('approval.interrupted');
+    expect(requests).toEqual([]);
+  });
+
   test('refuses without asking a call whose arguments the tool refuses, and asks about a valid one', async () => {
     const { approver, requests } = operator({ allow: false }, { allow: false });
     const { backend, executed } = executing();

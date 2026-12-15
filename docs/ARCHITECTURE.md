@@ -375,41 +375,44 @@ effect.
 In `ask` mode, the broker gets the operator's approval of a call after every check that can refuse
 it without the operator (an unknown tool, the policy, the last step, a closed window, the tool's
 `validate`, which reads the arguments as `execute` does without acting, new `AGENTS.md`
-instructions), and the checks a wait can change (a lost backend, an ended window, the
-start of the evidence record) run again after the answer. Last, with nothing awaited between it
-and the dispatch, the files a write reaches are resolved again through the gate's `writeTarget`:
-on the host, a link changed while the operator answered, or while the start was written, makes the
-write reach another file than the one approved, and the call is refused with `approval.stale`. A
-link changed after that is not seen, since the write resolves the path again as it opens it. In a
-sandbox, `writeTarget` returns the path itself, since the sandbox keeps writes in its own
-directories whatever a link names, so this check never refuses a call there. The operator is shown a frozen copy of
-the call, with the files a write reaches; the wait ends with the task, and for a command with the
-engagement's window. The operator can keep an approval for the session (`agent/approvals.ts`): for
-the same tool with the same canonical arguments, for one file or for the project directory (for
-`edit_file` and `write_file` alike), or for every call of a tool that declares `approvableByTool`,
-which only `bash_jobs`, which changes nothing, does. The call scope of a tool that changes files
-also compares the files it reaches, so the same arguments ask again once a link leads elsewhere.
-The project scope never covers a path with a `.git` component, compared without case and without
-default-ignorable characters: git runs the hooks and reads the configuration there, and neither
-`git status` nor `git diff` shows a change to them. Nor does it cover a file that runs, or steers
-the next agent, without anyone invoking it (`agent/marked-targets.ts`): the broker marks a target
-by its name in the project (the list `tools/marked-files.ts` shares with the review of a workspace
-sandbox's changes, compared without case and without default-ignorable characters), as the call
-names it and as the write reaches it; by where a link at a marked place of the project's root
-leads, as `.husky -> tools/hooks` makes `tools/hooks/pre-commit` a git hook; and, without a
-sandbox, by the directory `git rev-parse --git-path hooks` names, run with the hardening
-configuration but for `core.hooksPath`. The request carries the marks, which the interface shows
-with what each file is. A change the broker cannot mark because git did not answer in time is
-refused with `approval.failed`. File scopes compare the paths as the write
-reaches them: on the host, with links followed as `atomicWrite` follows them; in a sandbox, the
-paths themselves, since the sandbox keeps writes in its own directories. An approval is kept only
-once its call is cleared to run, right before it is dispatched, so the approval of a call refused
-after the answer is not kept. Approvals belong to one agent and live in memory: `clear()` revokes
-them, and each records a digest of the context it was given in (the starting directory, the
-project root, the sandbox profile, the engagement's scope), so a change of context drops it. A
-call with no approver, as outside the interactive session, is refused with `approval.unavailable`;
-the CLI refuses `ask` mode there before anything starts. The evidence log records how each call
-was approved. Subagents run in `readonly` whatever the session's mode, and never ask.
+instructions), and the checks a wait can change (a lost backend, an ended window, the start of the
+evidence record) run again after the answer. Last, with nothing awaited between it and the dispatch,
+the files a write reaches are resolved again through the gate's `writeTarget`: on the host, a link
+changed while the operator answered, or while the start was written, makes the write reach another
+file than the one approved, and the call is refused with `approval.stale`. A link changed after that
+is not seen, since the write resolves the path again as it opens it. In a sandbox, `writeTarget`
+returns the path itself, since the sandbox keeps writes in its own directories whatever a link
+names, so this check never refuses a call there. The operator is shown a frozen copy of the call,
+with the files a write reaches and, for a tool that declares `replacedFile`, the file the call
+replaces, read before asking through the backend that runs the call (`tool.preview` to a sandbox's
+worker) and compared by the interface with the call's content; the wait ends with the task, and for
+a command with the engagement's window. The operator can keep an approval for the session
+(`agent/approvals.ts`): for the same tool with the same canonical arguments, for one file or for the
+project directory (for `edit_file` and `write_file` alike), or for every call of a tool that
+declares `approvableByTool`, which only `bash_jobs`, which changes nothing, does. The call scope of
+a tool that changes files also compares the files it reaches, so the same arguments ask again once a
+link leads elsewhere. The project scope never covers a path with a `.git` component, compared
+without case and without default-ignorable characters: git runs the hooks and reads the
+configuration there, and neither `git status` nor `git diff` shows a change to them. Nor does it
+cover a file that runs, or steers the next agent, without anyone invoking it
+(`agent/marked-targets.ts`): the broker marks a target by its name in the project (the list
+`tools/marked-files.ts` shares with the review of a workspace sandbox's changes, compared without
+case and without default-ignorable characters), as the call names it and as the write reaches it; by
+where a link at a marked place of the project's root leads, as `.husky -> tools/hooks` makes
+`tools/hooks/pre-commit` a git hook; and, without a sandbox, by the directory
+`git rev-parse --git-path hooks` names, run with the hardening configuration but for
+`core.hooksPath`. The request carries the marks, which the interface shows with what each file is. A
+change the broker cannot mark because git did not answer in time is refused with `approval.failed`.
+File scopes compare the paths as the write reaches them: on the host, with links followed as
+`atomicWrite` follows them; in a sandbox, the paths themselves, since the sandbox keeps writes in
+its own directories. An approval is kept only once its call is cleared to run, right before it is
+dispatched, so the approval of a call refused after the answer is not kept. Approvals belong to one
+agent and live in memory: `clear()` revokes them, and each records a digest of the context it was
+given in (the starting directory, the project root, the sandbox profile, the engagement's scope), so
+a change of context drops it. A call with no approver, as outside the interactive session, is
+refused with `approval.unavailable`; the CLI refuses `ask` mode there before anything starts. The
+evidence log records how each call was approved. Subagents run in `readonly` whatever the session's
+mode, and never ask.
 
 Without a sandbox, the tools read the operator's own files, and the agent gives the broker a
 `CredentialGuard`, active while its mode is `ask`. The paths a tool declares with `readPaths`

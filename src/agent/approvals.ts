@@ -3,7 +3,7 @@ import { relative, sep } from 'node:path';
 import { stableStringify } from '../providers/canonical-json.ts';
 import { foldName, isWithinDirectory } from '../tools/paths.ts';
 import type { SandboxProfile } from '../tools/policy.ts';
-import type { Tool } from '../tools/types.ts';
+import type { ReplacedFile, Tool } from '../tools/types.ts';
 import type { MarkingContext } from './marked-targets.ts';
 import type { ToolCall } from './tool-broker.ts';
 
@@ -83,6 +83,9 @@ export interface ApprovalRequest {
   root: string;
   // The scopes the operator may keep the approval for, besides this call alone.
   scopes: readonly ApprovalScope[];
+  // The file the call would replace, read where it runs when the request was made, for a tool that
+  // reads it: in a sandbox, as the sandbox sees it.
+  replaced?: ReplacedFile;
 }
 
 export type ApprovalDecision =

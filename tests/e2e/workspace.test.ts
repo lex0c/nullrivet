@@ -555,6 +555,51 @@ const mcpServer = () => {
   };
 };
 
+describe.if(overlayTestsRun)('ask mode in the workspace sandbox', () => {
+  test("a write over a file shows the diff against the sandbox's copy, not the project's", async () => {
+    const w = setup();
+    server.handle((request: ChatRequest) => {
+      const results = toolMessages(request).length;
+      if (results === 0) {
+        return {
+          toolCalls: [
+            { name: 'bash', args: { command: "printf 'one\\ntwo\\nthree\\n' > app.txt" } },
+          ],
+        };
+      }
+      if (results === 1) {
+        return {
+          toolCalls: [
+            { name: 'write_file', args: { path: 'app.txt', content: 'one\nTWO\nthree\n' } },
+          ],
+        };
+      }
+      return { text: 'done' };
+    });
+    const session = interactive(w, ['--permission', 'ask']);
+    await session.waitFor(/Type \/help/);
+    session.type('change it\r');
+    await session.waitFor(/Run this command\?/);
+    await Bun.sleep(1_200);
+    session.type('1\r');
+    const mark = session.text().length;
+    await session.waitFor(/Make this change\?/, mark);
+    const request = session.text().slice(mark);
+    expect(request).toContain('1 line removed, 1 line added, against the file as it is now');
+    expect(request).toMatch(/- two\s/);
+    expect(request).toMatch(/\+ TWO\s/);
+    expect(request).toMatch(/│ three\s/);
+    await Bun.sleep(1_200);
+    session.type('\x1b');
+    await session.waitFor(/done/, mark);
+    session.type('/exit\r');
+    await session.waitFor(/or discard to\s+discard them and exit/, mark);
+    session.type('discard\r');
+    expect(await session.exited()).toBe(0);
+    untouched(w);
+  }, 60_000);
+});
+
 describe.if(overlayTestsRun)('MCP servers in the workspace sandbox', () => {
   test('offer only their read tools, whose calls are outside the changes held for review', async () => {
     const w = setup();

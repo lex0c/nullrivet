@@ -2,7 +2,8 @@ import { constants } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import type { JobEvent } from '../tools/jobs.ts';
 import { MAX_OUTPUT_PARTS, type SavedOutput } from '../tools/output-files.ts';
-import type { CapturedOutput, ToolResult } from '../tools/types.ts';
+import type { CapturedOutput, ReplacedFile, ToolResult } from '../tools/types.ts';
+import { MAX_REPLACED_BYTES } from '../tools/write-file.ts';
 
 // The entry point runs the sandbox worker instead of the CLI when its first argument is this. It
 // is not an option of the CLI, so no prompt or flag can collide with it.
@@ -12,7 +13,7 @@ export const PROXY_ARGUMENT = '--nullrivet-network-proxy';
 // Likewise for the helper that makes the proxy's listening socket in the sandbox's network.
 export const ENDPOINT_ARGUMENT = '--nullrivet-proxy-endpoint';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 // One JSON object per line in each direction. A longer line is a protocol violation.
 export const MAX_LINE_BYTES = 8 * 1024 * 1024;
@@ -45,6 +46,14 @@ export type HostToWorker =
       cwd: string;
     }
   | { type: 'tool.cancel'; id: string }
+  // Reads the file a call would replace, for the operator's review in ask mode; nothing runs.
+  | {
+      type: 'tool.preview';
+      id: string;
+      name: string;
+      input: Record<string, unknown>;
+      cwd: string;
+    }
   // Ends every background job; the worker answers jobs.stopped once they have ended, or could not.
   | { type: 'jobs.stop' }
   | { type: 'worker.shutdown' }
@@ -82,6 +91,8 @@ export const environmentProblem = (variables: Record<string, unknown>): string |
 export type WorkerToHost =
   | { type: 'worker.ready'; protocol: number; tools: string[] }
   | { type: 'tool.result'; id: string; result: ToolResult }
+  // The file a tool.preview reads; null when the tool reads none, or reading it failed.
+  | { type: 'tool.previewed'; id: string; replaced: ReplacedFile | null }
   | { type: 'worker.error'; message: string }
   | { type: 'job.started'; jobId: string; callId: string }
   | { type: 'job.event'; seq: number; event: JobEvent }
@@ -434,6 +445,43 @@ const readJobEvent = (value: unknown): JobEvent | string => {
   return 'a job event of an unknown type';
 };
 
+const UNREADABLE_REASONS: ReadonlySet<string> = new Set([
+  'binary',
+  'not_text',
+  'too_large',
+  'not_a_file',
+  'unreadable',
+]);
+
+// The text a worker sends is compared on the host with what the call writes: the host shows the
+// lines the call adds from its own copy of the call, so a worker can misstate only the file as it
+// is in the sandbox, which the sandbox's commands can change anyway.
+const readReplacedFile = (value: unknown): ReplacedFile | null | string => {
+  if (value === null) return null;
+  if (!isPlainObject(value)) return 'a replaced file that is not an object';
+  switch (value.kind) {
+    case 'text':
+      return hasExactKeys(value, ['kind', 'text']) &&
+        typeof value.text === 'string' &&
+        value.text.length <= MAX_REPLACED_BYTES
+        ? { kind: 'text', text: value.text }
+        : 'a malformed replaced file';
+    case 'absent':
+      return hasExactKeys(value, ['kind']) ? { kind: 'absent' } : 'a malformed replaced file';
+    case 'unreadable':
+      return hasExactKeys(value, ['kind', 'reason']) &&
+        typeof value.reason === 'string' &&
+        UNREADABLE_REASONS.has(value.reason)
+        ? {
+            kind: 'unreadable',
+            reason: value.reason as Extract<ReplacedFile, { kind: 'unreadable' }>['reason'],
+          }
+        : 'a malformed replaced file';
+    default:
+      return 'a replaced file of an unknown kind';
+  }
+};
+
 // Reads a line from the worker. The worker runs commands the model chose, so the line is
 // untrusted: anything that is not exactly one of the messages above is refused with the reason.
 export const parseWorkerMessage = (line: string): Parsed<WorkerToHost> => {
@@ -460,6 +508,14 @@ export const parseWorkerMessage = (line: string): Parsed<WorkerToHost> => {
       const result = readResult(value.result);
       if (typeof result === 'string') return { ok: false, reason: result };
       return { ok: true, message: { type: 'tool.result', id: value.id, result } };
+    }
+    case 'tool.previewed': {
+      if (!hasExactKeys(value, ['type', 'id', 'replaced']) || typeof value.id !== 'string') {
+        return { ok: false, reason: 'a malformed tool.previewed message' };
+      }
+      const replaced = readReplacedFile(value.replaced);
+      if (typeof replaced === 'string') return { ok: false, reason: replaced };
+      return { ok: true, message: { type: 'tool.previewed', id: value.id, replaced } };
     }
     case 'worker.error': {
       const { message } = value;
@@ -515,7 +571,8 @@ export const parseHostMessage = (line: string): HostToWorker | null => {
   const value = parseObject(line);
   if (value === null) return null;
   switch (value.type) {
-    case 'tool.execute': {
+    case 'tool.execute':
+    case 'tool.preview': {
       const { id, name, input, cwd } = value;
       if (
         !hasExactKeys(value, ['type', 'id', 'name', 'input', 'cwd']) ||
@@ -526,7 +583,7 @@ export const parseHostMessage = (line: string): HostToWorker | null => {
       ) {
         return null;
       }
-      return { type: 'tool.execute', id, name, input, cwd };
+      return { type: value.type, id, name, input, cwd };
     }
     case 'tool.cancel':
       return hasExactKeys(value, ['type', 'id']) && typeof value.id === 'string'

@@ -4,7 +4,13 @@ import { InvalidArgumentError } from '../tools/args.ts';
 import type { CredentialsFound } from '../tools/credential-files.ts';
 import type { BackgroundJobs } from '../tools/jobs.ts';
 import { type ExecutionMode, permissionDecision } from '../tools/policy.ts';
-import { type Tool, type ToolContext, type ToolResult, toolError } from '../tools/types.ts';
+import {
+  type ReplacedFile,
+  type Tool,
+  type ToolContext,
+  type ToolResult,
+  toolError,
+} from '../tools/types.ts';
 import {
   type ApprovalDecision,
   type ApprovalGate,
@@ -27,6 +33,13 @@ export interface ToolCall {
 // returns invalid input as an `input.invalid` result itself.
 export interface ToolBackend {
   execute(tool: Tool, input: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+  // The file a call would replace, as the tool would find it here, for the operator's review in
+  // ask mode; null when the tool reads none or it could not be read.
+  replacedFile?(
+    tool: Tool,
+    input: Record<string, unknown>,
+    context: ToolContext,
+  ): Promise<ReplacedFile | null>;
   // Why the backend can no longer run calls, once it cannot, such as a sandbox whose worker
   // exited; null while it can. A lost backend stays lost: the session does not continue its tool
   // calls anywhere else.
@@ -45,6 +58,7 @@ export class BackendLostError extends Error {
 // a tool that throws before returning its promise still yields a rejected promise.
 export const IN_PROCESS_BACKEND: ToolBackend = {
   execute: async (tool, input, context) => tool.execute(input, context),
+  replacedFile: async (tool, input, context) => (await tool.replacedFile?.(input, context)) ?? null,
 };
 
 // The result for an error a tool threw. Shared with backends that run tools in another process.
@@ -129,6 +143,41 @@ const credentialReads = (
     return found === undefined ? [] : [{ requested, ...found }];
   });
 
+// How long the request waits for the file a call replaces. A read in this process does not stop
+// on the signal, and one on a file system that stopped answering would otherwise hold the request.
+const REPLACED_FILE_TIMEOUT_MS = 10_000;
+
+// The file a call would replace, read where the call runs, for the request. Only a view for the
+// operator: a read that fails, throws, takes too long or is interrupted leaves the request without
+// it, and refuses nothing.
+const replacedFile = async (
+  backend: ToolBackend,
+  tool: Tool,
+  input: Record<string, unknown>,
+  cwd: string,
+  signal: AbortSignal,
+): Promise<ReplacedFile | null> => {
+  if (backend.replacedFile === undefined || signal.aborted) return null;
+  let stop = (): void => undefined;
+  const given = new Promise<null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), REPLACED_FILE_TIMEOUT_MS);
+    const onAbort = (): void => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+    stop = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+    };
+  });
+  try {
+    const read = backend.replacedFile(tool, input, { cwd, signal }).catch(() => null);
+    return await Promise.race([read, given]);
+  } catch {
+    return null;
+  } finally {
+    stop();
+  }
+};
+
 interface Approved {
   approval: CallApproval;
   // The refusal of a call whose files are no longer the ones the approval was given for: a write
@@ -146,6 +195,7 @@ const seekApproval = async (
   targets: readonly string[],
   reads: readonly CredentialRead[],
   context: ToolExecutionContext,
+  backend: ToolBackend,
   window: EngagementWindow | undefined,
 ): Promise<Approved | ToolResult> => {
   const gate = context.approval;
@@ -204,6 +254,18 @@ const seekApproval = async (
   // A command's approval is not waited for past the end of the window that allows it.
   const waiting =
     window === undefined ? context.signal : AbortSignal.any([context.signal, window.ended]);
+  // Awaited only for a tool that reads one, so that the operator is asked about any other call at
+  // once. A wait that ended during the read is not handed to the approver, which would not see it.
+  const replaced =
+    tool.replacedFile === undefined
+      ? null
+      : await replacedFile(backend, tool, call.input, context.cwd, waiting);
+  if (waiting.aborted) {
+    const closed = window?.closed() ?? null;
+    return context.signal.aborted || closed === null
+      ? interruptedWaiting(call.name)
+      : windowRefusal(call.name, closed);
+  }
   let decision: ApprovalDecision;
   try {
     decision = await gate.approver(
@@ -217,6 +279,7 @@ const seekApproval = async (
         ],
         root: subject.root,
         scopes,
+        ...(replaced === null ? {} : { replaced: deepFreeze(replaced) }),
       },
       waiting,
     );
@@ -413,7 +476,7 @@ export const executeToolCall = async (
     }
     let approved: Approved | undefined;
     if (asks) {
-      const answer = await seekApproval(call, tool, targets, reads, context, window);
+      const answer = await seekApproval(call, tool, targets, reads, context, backend, window);
       if (!('approval' in answer)) return refuse(answer);
       approved = answer;
     }

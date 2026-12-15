@@ -170,13 +170,15 @@ session's approver (`src/cli/repl.ts`), which shows it and waits for the answer.
 - **The request, in the scrollback.** It is written once, in full, when the call starts waiting
   (`src/tui/render/approval.ts`): the sandbox the call runs in (`none` without one, and the profile
   with `but this tool runs outside it` for a tool of the host), the directory and every line of a
-  command, each replacement of an `edit_file` call as removed and added lines, the size and first
-  40 lines of a `write_file` content, the server, effect and arguments of an MCP call as JSON, and
+  command, each replacement of an `edit_file` call as removed and added lines, the size of a
+  `write_file` content and its first 40 lines, as a diff in hunks against the file it replaces or
+  as the content of a new file, the server, effect and arguments of an MCP call as JSON, and
   the other arguments by name. When the file a write reaches differs from the path, through a
   link, it is named on a `Writes to` line. Long lines wrap and nothing is cut short, and a wrapped
   row never passes for a line of its own, since in a command a line break separates two commands:
   each line of a body starts with a marker (`$` for a command's first line and `>` for the next
-  ones, `-` and `+` for an edit, `│` for an MCP call's JSON), and only the rows that continue a
+  ones, `-` and `+` for an edit, `-`, `+` and `│` for the removed, added and unchanged lines of a
+  diff, `│` for an MCP call's JSON), and only the rows that continue a
   line have none; a field's value keeps to its rows, its line feeds written as `<U+000A>`. Each
   character a terminal would hide or show as something else (control characters but the line
   feed, format characters such as bidirectional controls and zero-width spaces, line and paragraph
@@ -186,6 +188,16 @@ session's approver (`src/cli/repl.ts`), which shows it and waits for the answer.
   `<U+202E>`, in yellow, by `reviewText` (`src/sanitize/display.ts`), instead of being removed as
   everywhere else, so what the operator reads is what runs. Argument names come from the model too,
   and are shown the same way.
+- **The diff of a write.** The broker reads the file a `write_file` call replaces through the
+  backend that runs the call, before asking (`replacedFile`), so in a sandbox it is the file as the
+  sandbox sees it, and the interface compares it with the call's own content (`textDiff`, three
+  lines of context, hunks numbered as in a unified diff). The added lines therefore always come
+  from the call, whatever a sandbox's worker sends. A `Change` field says what was compared: the
+  lines removed and added, a last line that gains or loses its line break, a new file, or why the
+  whole content is shown instead (a binary or non-UTF-8 file, one over 1 MiB, a path that is not a
+  regular file, or a change of more than 1000 edits). The file is read once, when the request
+  opens; a read that fails, takes more than 10 s or is interrupted leaves the request with the
+  content alone.
 - **The choice, in the live region.** It takes the place of the input box and the status lines,
   and the draft in the input box is kept for after. It names the call on one line, cut to the
   frame, asks the question and lists the options (`src/tui/approval.ts`): `Allow once`, one option
@@ -198,8 +210,8 @@ session's approver (`src/cli/repl.ts`), which shows it and waits for the answer.
   the keyboard has been idle for 400 ms since the request opened: each earlier key is dropped and
   restarts the wait, so a key typed or held as the request appears, such as the `Enter` of the
   prompt, answers nothing, and the hints say so until then. `↑`/`↓` and the digits select an
-  option, and only `Enter` confirms it; `v` writes the rest of a long `write_file` content to the
-  scrollback; `Esc` denies. Any other key, pasted text included, means the keys are meant for
+  option, and only `Enter` confirms it; `v` writes the rest of a long `write_file` diff or content
+  to the scrollback; `Esc` denies. Any other key, pasted text included, means the keys are meant for
   something else, as when the operator goes on typing the next prompt: it puts the selection back
   on `Deny` and starts the wait again, so a digit and an `Enter` typed among other text answer
   nothing. `Deny and give a reason` opens an

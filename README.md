@@ -450,9 +450,13 @@ sandbox (see **Credentials** below). It needs the interactive session: a task gi
 on stdin or with `--json` is refused in it, with exit code 2, rather than run in another mode.
 
 Each request is printed in full to the scrollback: the sandbox the call runs in, the directory of a
-command and every line of it, each replacement of an `edit_file` call, the size and the first 40
-lines of a `write_file` content (`v` shows the rest), the server and arguments of an MCP call, and
-the file a write reaches when a link leads elsewhere. Long lines wrap; nothing is cut short, and
+command and every line of it, each replacement of an `edit_file` call, the size of a `write_file`
+content and the diff against the file it replaces, or its content when it makes a new file, the
+server and arguments of an MCP call, and the file a write reaches when a link leads elsewhere. The
+first 40 lines of a diff or a content are shown, and `v` shows the rest. The file is read when the
+request opens, where the call runs: in a sandbox, as the sandbox sees it. A file that is binary,
+not UTF-8, larger than 1 MiB, or too different to compare shows the whole content instead, and the
+request says why. Long lines wrap; nothing is cut short, and
 each line of a command starts with `$` or `>`, so a wrapped row never passes for a line of its own.
 Characters a terminal would hide or show as something else (control characters, bidirectional
 controls, zero-width and unusual spaces) are shown as their code point, such as `<U+202E>`.

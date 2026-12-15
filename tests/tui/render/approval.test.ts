@@ -164,6 +164,79 @@ describe('approvalRequestLines', () => {
     expect(rest).not.toContain('line 40\n');
   });
 
+  describe('a write_file over a file', () => {
+    const replacing = (before: ApprovalRequest['replaced'], content: string): ApprovalRequest => ({
+      ...request('write_file', 'write', { path: 'a.txt', content }, [`${ROOT}/a.txt`]),
+      ...(before === undefined ? {} : { replaced: before }),
+    });
+    const old = `${lines(30)}\n`;
+
+    test('shows the diff against the file, each line behind its marker', () => {
+      const req = replacing(
+        { kind: 'text', text: old },
+        old.replace('line 5\n', 'LINE 5\n').replace('line 30\n', ''),
+      );
+      const shown = text(req, 100);
+      expect(shown).toContain(
+        'Change     2 lines removed, 1 line added, against the file as it is now',
+      );
+      expect(shown).toContain(
+        [
+          '      @@ -2,7 +2,7 @@',
+          '      │ line 2',
+          '      │ line 3',
+          '      │ line 4',
+          '      - line 5',
+          '      + LINE 5',
+          '      │ line 6',
+        ].join('\n'),
+      );
+      expect(shown).toContain('      @@ -27,4 +27,3 @@\n      │ line 27');
+      expect(shown).toContain('      - line 30');
+      expect(shown).not.toContain('line 15');
+      expect(shown).not.toContain('press v');
+    });
+
+    test('a long diff shows its first lines, and v the rest', () => {
+      const req = replacing({ kind: 'text', text: old }, old.replaceAll('line', 'row'));
+      const shown = text(req);
+      // A hunk header and 60 lines, 40 of them shown.
+      expect(shown).toContain('21 more lines of the diff: press v to show them');
+      const rest = approvalContentLines(req, caps(80)).map(stripAnsi).join('\n');
+      expect(rest).toContain('The rest of the diff:');
+      expect(rest).toContain('+ row 30');
+      const panel = openApproval(req, null, 0);
+      expect(panel.hiddenLines).toBe(21);
+      const rows = approvalPanelRows(panel, caps(120), ARM_QUIET_MS).rows.map(stripAnsi).join('\n');
+      expect(rows).toContain('v to show the whole diff');
+    });
+
+    test('says why the whole content is shown instead of a diff', () => {
+      const cases: [ApprovalRequest['replaced'], string][] = [
+        [{ kind: 'absent' }, 'Change     a new file'],
+        [
+          { kind: 'unreadable', reason: 'binary' },
+          'Change     no diff: the file it replaces is binary; the whole content follows',
+        ],
+        [
+          { kind: 'unreadable', reason: 'too_large' },
+          'Change     no diff: the file it replaces is larger than 1 MiB; the whole content',
+        ],
+        [{ kind: 'text', text: 'new\n' }, 'Change     none: the content is the same as the file'],
+        [
+          { kind: 'text', text: 'new' },
+          'Change     no line changes; the last line gains a line break',
+        ],
+      ];
+      for (const [before, change] of cases) {
+        const shown = text(replacing(before, 'new\n'), 100);
+        expect(shown).toContain(change);
+      }
+      expect(text(replacing({ kind: 'absent' }, 'new\n'))).toContain('+ new');
+      expect(text(replacing(undefined, 'new\n'))).not.toContain('Change');
+    });
+  });
+
   test('an MCP call names its server and effect and shows its arguments as JSON', () => {
     const shown = text(
       request('mcp__records__update', 'write', { id: 7, note: 'a​b' }, [], true),

@@ -13,7 +13,7 @@ import {
 } from './file-io.ts';
 import { type FileDiff, lineDiff } from './line-diff.ts';
 import { pathArgument, resolvePath } from './paths.ts';
-import { type Tool, type ToolResult, toolError } from './types.ts';
+import { type ReplacedFile, type Tool, type ToolResult, toolError } from './types.ts';
 
 // The text a file holds before it is replaced, only to show the user what changed: null for a
 // binary file, whose lines mean nothing, and when it cannot be read. Writing does not depend on
@@ -25,6 +25,34 @@ const previousText = async (abs: string): Promise<string | null> => {
     return binaryOffset(read.bytes) === -1 ? new TextDecoder().decode(read.bytes) : null;
   } catch {
     return null;
+  }
+};
+
+// The most of a replaced file read for the operator's review: its text crosses the sandbox's
+// protocol, whose line it must fit with every character escaped, and is compared on the host.
+export const MAX_REPLACED_BYTES = 1024 * 1024;
+// Kept as it is: a byte order mark the content gains or loses is part of the change.
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+// The file a write replaces, read as the write reaches it, links followed.
+const replacedFile = async (abs: string): Promise<ReplacedFile> => {
+  try {
+    const info = await stat(abs);
+    if (!info.isFile()) return { kind: 'unreadable', reason: 'not_a_file' };
+    if (info.size > MAX_REPLACED_BYTES) return { kind: 'unreadable', reason: 'too_large' };
+    const read = await readRegularFile(abs, MAX_REPLACED_BYTES);
+    if (read.kind === 'too_large') return { kind: 'unreadable', reason: 'too_large' };
+    if (read.kind !== 'ok') return { kind: 'unreadable', reason: 'not_a_file' };
+    if (binaryOffset(read.bytes) !== -1) return { kind: 'unreadable', reason: 'binary' };
+    try {
+      return { kind: 'text', text: STRICT_UTF8.decode(read.bytes) };
+    } catch {
+      return { kind: 'unreadable', reason: 'not_text' };
+    }
+  } catch (error) {
+    return isNotFoundError(error)
+      ? { kind: 'absent' }
+      : { kind: 'unreadable', reason: 'unreadable' };
   }
 };
 
@@ -65,6 +93,7 @@ export const writeFileTool: Tool = {
   effect: 'write',
   targetPaths: pathArgument,
   validate: (input) => oversized(readArguments(input).content),
+  replacedFile: (input, ctx) => replacedFile(resolvePath(readArguments(input).path, ctx.cwd)),
   async execute(input, ctx): Promise<ToolResult> {
     const { path, content } = readArguments(input);
     const abs = resolvePath(path, ctx.cwd);

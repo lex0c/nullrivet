@@ -16,6 +16,16 @@ export interface ToolContext {
   withheld?: (path: string) => { what: string } | undefined;
 }
 
+// Why the file a call replaces cannot be compared with what the call writes.
+export type UnreadableReason = 'binary' | 'not_text' | 'too_large' | 'not_a_file' | 'unreadable';
+
+// The file a call replaces, as the backend that runs the call sees it: its text, no file at all,
+// or why its text cannot be shown.
+export type ReplacedFile =
+  | { kind: 'text'; text: string }
+  | { kind: 'absent' }
+  | { kind: 'unreadable'; reason: UnreadableReason };
+
 export interface ToolResult {
   // Sent to the model as the tool_result content.
   content: string;
@@ -73,6 +83,9 @@ export interface Tool {
   // when execute would go on. In ask mode the broker checks a call this way before asking the
   // operator, who is then never asked about a call the tool would refuse at once.
   validate?(input: Record<string, unknown>): ToolResult | null;
+  // Reads the file a call replaces, without changing anything, where the call would run: in ask
+  // mode the operator is then shown what changes in it, not only the text written.
+  replacedFile?(input: Record<string, unknown>, ctx: ToolContext): Promise<ReplacedFile>;
   // Input comes from the model and is untrusted; each tool validates its own arguments with the
   // readers in `args.ts`, whose InvalidArgumentError the tool broker reports as `input.invalid`.
   execute(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>;

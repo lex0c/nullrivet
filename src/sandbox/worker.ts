@@ -7,7 +7,7 @@ import { BUILTIN_TOOLS } from '../tools/index.ts';
 import { createJobTools, JobRegistry } from '../tools/jobs.ts';
 import { jobLogs, outputFiles, removeOutputFiles } from '../tools/output-files.ts';
 import { killAllProcessGroups } from '../tools/process.ts';
-import { type Tool, type ToolResult, toolError } from '../tools/types.ts';
+import { type ReplacedFile, type Tool, type ToolResult, toolError } from '../tools/types.ts';
 import { LineSplitter } from './lines.ts';
 import {
   encodeMessage,
@@ -184,6 +184,37 @@ export const runWorker = (argv: readonly string[]): void => {
     if (!stopping) out.write(resultMessage(id, result));
   };
 
+  // The file a call would replace, for the operator's review on the host. A text too long for the
+  // protocol's line is reported as too large rather than sent.
+  const preview = async (
+    id: string,
+    name: string,
+    input: Record<string, unknown>,
+    cwd: string,
+  ): Promise<void> => {
+    let replaced: ReplacedFile | null = null;
+    try {
+      replaced =
+        (await tools.get(name)?.replacedFile?.(input, {
+          cwd,
+          signal: new AbortController().signal,
+        })) ?? null;
+    } catch {
+      replaced = null;
+    }
+    const line = encodeMessage({ type: 'tool.previewed', id, replaced });
+    if (stopping) return;
+    out.write(
+      Buffer.byteLength(line, 'utf8') <= MAX_LINE_BYTES
+        ? line
+        : encodeMessage({
+            type: 'tool.previewed',
+            id,
+            replaced: { kind: 'unreadable', reason: 'too_large' },
+          }),
+    );
+  };
+
   // Ends every job that runs, each within the registry's wait, and says how many did not end.
   // Ends every job, those that calls received before the stop are still starting included, and says
   // how many did not end.
@@ -217,6 +248,9 @@ export const runWorker = (argv: readonly string[]): void => {
           }
           return;
         }
+        case 'tool.preview':
+          void preview(message.id, message.name, message.input, message.cwd);
+          return;
         case 'tool.cancel':
           running.get(message.id)?.abort();
           return;

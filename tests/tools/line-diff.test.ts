@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { type DiffLine, lineDiff, readFileDiff } from '../../src/tools/line-diff.ts';
+import { type DiffLine, lineDiff, readFileDiff, textDiff } from '../../src/tools/line-diff.ts';
 
 const types = (lines: DiffLine[]): string => lines.map((l) => l.type[0]).join('');
 const texts = (lines: DiffLine[], type: DiffLine['type']): string[] =>
@@ -306,5 +306,84 @@ describe('readFileDiff', () => {
     expect(readFileDiff({ diff: { ...valid, snippet: Array(11).fill(line) } })).toBeNull();
     const long = { ...line, text: 'x'.repeat(501) };
     expect(readFileDiff({ diff: { ...valid, snippet: [long] } })).toBeNull();
+  });
+});
+
+describe('textDiff', () => {
+  const file = (lines: readonly string[]): string => `${lines.join('\n')}\n`;
+
+  test('a change in hunks, with three lines of context, as a unified diff numbers them', () => {
+    const before = file(numbered('l', 30));
+    const after = before.replace('l2\n', 'L2\n').replace('l25\n', 'L25\n');
+    const diff = textDiff(before, after);
+    expect(diff?.added).toBe(2);
+    expect(diff?.removed).toBe(2);
+    expect(diff?.hunks.map((h) => [h.oldStart, h.oldLines, h.newStart, h.newLines])).toEqual([
+      [1, 6, 1, 6],
+      [23, 7, 23, 7],
+    ]);
+    expect(diff?.hunks[1]?.lines).toEqual([
+      { type: 'ctx', text: 'l22' },
+      { type: 'ctx', text: 'l23' },
+      { type: 'ctx', text: 'l24' },
+      { type: 'del', text: 'l25' },
+      { type: 'add', text: 'L25' },
+      { type: 'ctx', text: 'l26' },
+      { type: 'ctx', text: 'l27' },
+      { type: 'ctx', text: 'l28' },
+    ]);
+  });
+
+  test('changes closer than twice the context share a hunk', () => {
+    const before = file(numbered('l', 30));
+    const after = before.replace('l10\n', 'X\n').replace('l16\n', 'Y\n');
+    expect(textDiff(before, after)?.hunks.map((h) => [h.oldStart, h.oldLines])).toEqual([[8, 13]]);
+  });
+
+  test('a file emptied or filled, and a side without lines numbered from the line before', () => {
+    expect(textDiff('', 'a\nb\n')).toEqual({
+      added: 2,
+      removed: 0,
+      hunks: [
+        {
+          oldStart: 0,
+          oldLines: 0,
+          newStart: 1,
+          newLines: 2,
+          lines: [
+            { type: 'add', text: 'a' },
+            { type: 'add', text: 'b' },
+          ],
+        },
+      ],
+    });
+    expect(textDiff('a\n', '')?.hunks[0]).toMatchObject({ oldStart: 1, newStart: 0, newLines: 0 });
+  });
+
+  test('the same content has no hunks; a line break gained or lost at the end is said', () => {
+    expect(textDiff('a\nb\n', 'a\nb\n')).toEqual({ added: 0, removed: 0, hunks: [] });
+    expect(textDiff('a\nb\n', 'a\nb')).toEqual({
+      added: 0,
+      removed: 0,
+      hunks: [],
+      finalNewline: 'removed',
+    });
+    expect(textDiff('a', 'b\n')?.finalNewline).toBe('added');
+  });
+
+  test('keeps every character, a byte order mark and long lines included', () => {
+    const long = 'x'.repeat(5_000);
+    const diff = textDiff('﻿a\n', `a\n${long}\n`);
+    expect(diff?.hunks[0]?.lines).toEqual([
+      { type: 'del', text: '﻿a' },
+      { type: 'add', text: 'a' },
+      { type: 'add', text: long },
+    ]);
+  });
+
+  test('a change with too many edits to recover is not compared', () => {
+    const before = file(numbered('a', 2_000));
+    expect(textDiff(before, file(numbered('b', 2_000)))).toBeNull();
+    expect(textDiff(before, before.replace('a1000\n', 'changed\n'))?.added).toBe(1);
   });
 });

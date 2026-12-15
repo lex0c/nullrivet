@@ -39,13 +39,15 @@ session. The `defensive` and `offensive` presets of `--unattended` run in `auto`
 ## Ask mode
 
 In `ask` mode, nullrivet stops before each change and each command and shows you the call in full:
-the sandbox it runs in, the command and its directory, the replacements of an edit, the content of a
-file it writes (the first 40 lines, and `v` shows the rest), or the server and arguments of an MCP
-call. Nothing is cut short, and characters a terminal would hide or show as something else, such as
-bidirectional controls and zero-width spaces, appear as their code point, `<U+202E>`, so what you
-read is what runs. Each line of a command starts with `$` or `>`, so a long line that wraps never
-looks like a second command. Read tools run without asking, except a read of credentials without a
-sandbox.
+the sandbox it runs in, the command and its directory, the replacements of an edit, what a write
+changes in the file it replaces, as a diff against the file as it is now (in a sandbox, as the
+sandbox sees it), or the content of a new file (the first 40 lines, and `v` shows the rest), or the
+server and arguments of an MCP call. A file that is binary, not UTF-8 text, larger than 1 MiB or too
+different to compare is shown as the whole new content, and the request says why. Nothing is cut
+short, and characters a terminal would hide or show as something else, such as bidirectional
+controls and zero-width spaces, appear as their code point, `<U+202E>`, so what you read is what
+runs. Each line of a command starts with `$` or `>`, so a long line that wraps never looks like a
+second command. Read tools run without asking, except a read of credentials without a sandbox.
 
 <ApprovalDiagram />
 
