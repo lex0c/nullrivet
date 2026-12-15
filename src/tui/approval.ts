@@ -103,6 +103,12 @@ const changeOf = (request: ApprovalRequest, content: string): WrittenChange => {
   const replaced = request.replaced;
   if (replaced === undefined) return contentChange(content, null);
   if (replaced.kind === 'absent') return contentChange(content, 'a new file');
+  if (replaced.kind === 'credentials') {
+    return contentChange(
+      content,
+      'no diff: the file it replaces holds credentials, which are not shown; the whole content follows',
+    );
+  }
   if (replaced.kind === 'unreadable') {
     return contentChange(
       content,

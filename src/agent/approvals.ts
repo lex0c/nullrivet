@@ -84,8 +84,9 @@ export interface ApprovalRequest {
   // The scopes the operator may keep the approval for, besides this call alone.
   scopes: readonly ApprovalScope[];
   // The file the call would replace, read where it runs when the request was made, for a tool that
-  // reads it: in a sandbox, as the sandbox sees it.
-  replaced?: ReplacedFile;
+  // reads it: in a sandbox, as the sandbox sees it. A file of credentials is not read, so that the
+  // request does not show them.
+  replaced?: ReplacedFile | { kind: 'credentials' };
 }
 
 export type ApprovalDecision =

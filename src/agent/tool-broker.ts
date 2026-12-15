@@ -1,7 +1,7 @@
 import { errorMessage } from '../errors.ts';
 import { stripAnsi } from '../sanitize/ansi.ts';
 import { InvalidArgumentError } from '../tools/args.ts';
-import type { CredentialsFound } from '../tools/credential-files.ts';
+import { type CredentialsFound, credentialsAt } from '../tools/credential-files.ts';
 import type { BackgroundJobs } from '../tools/jobs.ts';
 import { type ExecutionMode, permissionDecision } from '../tools/policy.ts';
 import {
@@ -14,6 +14,7 @@ import {
 import {
   type ApprovalDecision,
   type ApprovalGate,
+  type ApprovalRequest,
   type ApprovalSubject,
   approvalScopes,
   type CallApproval,
@@ -180,6 +181,18 @@ const replacedFile = async (
   }
 };
 
+// Whether a call writes over a file of credentials: without a sandbox, as the guard finds them,
+// links followed; in a sandbox, whose files are not the host's, by the name alone.
+const writesOverCredentials = (
+  targets: readonly string[],
+  guard: CredentialGuard | undefined,
+): boolean =>
+  targets.some((target) =>
+    guard === undefined
+      ? credentialsAt(target, []) !== undefined
+      : guard.locate(target) !== undefined,
+  );
+
 interface Approved {
   approval: CallApproval;
   // The refusal of a call whose files are no longer the ones the approval was given for: a write
@@ -258,10 +271,12 @@ const seekApproval = async (
     window === undefined ? context.signal : AbortSignal.any([context.signal, window.ended]);
   // Awaited only for a tool that reads one, so that the operator is asked about any other call at
   // once. A wait that ended during the read is not handed to the approver, which would not see it.
-  const replaced =
+  const replaced: ApprovalRequest['replaced'] | null =
     tool.replacedFile === undefined
       ? null
-      : await replacedFile(backend, tool, call.input, context.cwd, waiting);
+      : writesOverCredentials(targets, context.credentials)
+        ? { kind: 'credentials' }
+        : await replacedFile(backend, tool, call.input, context.cwd, waiting);
   if (waiting.aborted) {
     const closed = window?.closed() ?? null;
     return context.signal.aborted || closed === null

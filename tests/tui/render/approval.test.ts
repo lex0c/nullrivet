@@ -222,6 +222,10 @@ describe('approvalRequestLines', () => {
           { kind: 'unreadable', reason: 'too_large' },
           'Change     no diff: the file it replaces is larger than 1 MiB; the whole content',
         ],
+        [
+          { kind: 'credentials' },
+          'Change     no diff: the file it replaces holds credentials, which are not shown; the',
+        ],
         [{ kind: 'text', text: 'new\n' }, 'Change     none: the content is the same as the file'],
         [
           { kind: 'text', text: 'new' },

@@ -195,9 +195,10 @@ session's approver (`src/cli/repl.ts`), which shows it and waits for the answer.
   from the call, whatever a sandbox's worker sends. A `Change` field says what was compared: the
   lines removed and added, a last line that gains or loses its line break, a new file, or why the
   whole content is shown instead (a binary or non-UTF-8 file, one over 1 MiB, a path that is not a
-  regular file, or a change of more than 1000 edits). The file is read once, when the request
-  opens; a read that fails, takes more than 10 s or is interrupted leaves the request with the
-  content alone.
+  regular file, or a change of more than 1000 edits). A file of credentials, found as the reads of
+  credentials are without a sandbox and by its name in one, is not read, so that its secrets are
+  not shown, and `Change` says so. The file is read once, when the request opens; a read that
+  fails, takes more than 10 s or is interrupted leaves the request with the content alone.
 - **The choice, in the live region.** It takes the place of the input box and the status lines,
   and the draft in the input box is kept for after. It names the call on one line, cut to the
   frame, asks the question and lists the options (`src/tui/approval.ts`): `Allow once`, one option

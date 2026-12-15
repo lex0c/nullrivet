@@ -1186,6 +1186,49 @@ describe('ask mode', () => {
     expect(requests[2]?.replaced).toEqual({ kind: 'absent' });
   });
 
+  test('a write over a file of credentials does not read it for the request', async () => {
+    const reads: string[] = [];
+    const writer: Tool = {
+      ...ok('write_file', 'write'),
+      targetPaths: (input, cwd) => [resolve(cwd, String(input.path))],
+      replacedFile: async () => ({ kind: 'absent' }),
+    };
+    const backend: ToolBackend = {
+      execute: async () => ({ content: 'ran', isError: false }),
+      replacedFile: async (_tool, input) => {
+        reads.push(String(input.path));
+        return { kind: 'text', text: 'TOKEN=old\n' };
+      },
+    };
+    const { approver, requests } = operator({ allow: true }, { allow: true }, { allow: true });
+    const write = (path: string, credentials?: CredentialGuard) =>
+      executeToolCall(
+        { id: path, name: 'write_file', input: { path, content: 'TOKEN=new\n' } },
+        context([writer], {
+          mode: 'ask',
+          backend,
+          approval: gate(approver),
+          ...(credentials === undefined ? {} : { credentials }),
+        }),
+      );
+    // In a sandbox, by the name alone.
+    await write('.env');
+    // Without one, as the guard finds them: here a link to a key.
+    await write('notes.txt', {
+      active: () => true,
+      homes: [],
+      locate: (path) =>
+        path === '/work/notes.txt' ? { path: '/home/user/.ssh/id_rsa', what: 'a key' } : undefined,
+    });
+    await write('app.ts');
+    expect(requests.map((request) => request.replaced)).toEqual([
+      { kind: 'credentials' },
+      { kind: 'credentials' },
+      { kind: 'text', text: 'TOKEN=old\n' },
+    ]);
+    expect(reads).toEqual(['app.ts']);
+  });
+
   test('a task interrupted while the replaced file is read asks nothing, though the read never ends', async () => {
     const controller = new AbortController();
     const writer: Tool = {

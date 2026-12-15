@@ -456,7 +456,8 @@ server and arguments of an MCP call, and the file a write reaches when a link le
 first 40 lines of a diff or a content are shown, and `v` shows the rest. The file is read when the
 request opens, where the call runs: in a sandbox, as the sandbox sees it. A file that is binary,
 not UTF-8, larger than 1 MiB, or too different to compare shows the whole content instead, and the
-request says why. Long lines wrap; nothing is cut short, and
+request says why; so does a file of credentials, such as `.env`, whose secrets it does not show.
+Long lines wrap; nothing is cut short, and
 each line of a command starts with `$` or `>`, so a wrapped row never passes for a line of its own.
 Characters a terminal would hide or show as something else (control characters, bidirectional
 controls, zero-width and unusual spaces) are shown as their code point, such as `<U+202E>`.
