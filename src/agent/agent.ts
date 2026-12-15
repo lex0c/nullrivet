@@ -401,9 +401,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
             writeTarget: options.sandbox === undefined ? writtenPath : (path) => path,
             // Only without a sandbox: in one, writes go to the sandbox's view of the project, and
             // reach the host's files only once the operator applies them.
-            ...(options.sandbox === undefined
-              ? { hooksDirectory: (signal: AbortSignal) => hooksDirectory(projectRoot, signal) }
-              : {}),
+            ...(options.sandbox === undefined ? { hooksDirectory } : {}),
           },
           ...(options.engagement === undefined ? {} : { engagement: options.engagement.window }),
           ...(credentials === undefined ? {} : { credentials }),

@@ -954,7 +954,7 @@ describe('ask mode', () => {
     const { backend, executed } = executing();
     const seen: AbortSignal[] = [];
     const approval = gate(approver, {
-      hooksDirectory: async (signal) => {
+      hooksDirectory: async (_directory, signal) => {
         seen.push(signal);
         throw new Error('git did not answer in time');
       },
