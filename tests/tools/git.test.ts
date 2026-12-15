@@ -9,6 +9,7 @@ import {
   gitEnv,
   gitTool,
   HARDENING_CONFIG,
+  hooksDirectory,
 } from '../../src/tools/git.ts';
 import { removeOutputFiles } from '../../src/tools/output-files.ts';
 import type { ToolContext } from '../../src/tools/types.ts';
@@ -317,5 +318,29 @@ describe('git tool', () => {
       await git({ subcommand: 'status' });
       expect((await stat(join(dir, '.git', 'index'))).mtimeMs).toBe(before);
     });
+  });
+});
+
+describe('hooksDirectory', () => {
+  test('names the directory git runs the hooks from, core.hooksPath applied', async () => {
+    expect(await hooksDirectory(dir)).toBe(join(dir, '.git', 'hooks'));
+    sh('git config core.hooksPath scripts/hooks');
+    expect(await hooksDirectory(dir)).toBe(join(dir, 'scripts', 'hooks'));
+    sh('mkdir -p sub');
+    expect(await hooksDirectory(join(dir, 'sub'))).toBe(join(dir, 'scripts', 'hooks'));
+    sh('git config core.hooksPath /opt/hooks');
+    expect(await hooksDirectory(dir)).toBe('/opt/hooks');
+  });
+
+  test('is null outside a repository, and runs nothing the configuration names', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'nullrivet-nogit-'));
+    try {
+      expect(await hooksDirectory(outside)).toBeNull();
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+    sh('git config core.fsmonitor "touch fsmonitor-ran"');
+    expect(await hooksDirectory(dir)).toBe(join(dir, '.git', 'hooks'));
+    expect(await readdir(dir)).not.toContain('fsmonitor-ran');
   });
 });

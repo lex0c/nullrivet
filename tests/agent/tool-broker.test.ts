@@ -620,6 +620,7 @@ describe('ask mode', () => {
         call: { id: 'e', name: 'edit_file', input: { path: 'src/a.ts', edits: [] } },
         tool: { name: 'edit_file', effect: 'write', runsOnHost: false },
         targets: ['/work/real/a.ts'],
+        attention: [],
         root: '/work',
         scopes: ['call', 'file', 'project'],
       });
@@ -907,6 +908,66 @@ describe('ask mode', () => {
       'engagement.window',
     ]);
     expect(requests).toEqual([]);
+  });
+
+  test('asks each time about a file that runs by itself, whatever the approval of the project', async () => {
+    const { approver, requests } = operator(
+      { allow: true, remember: 'project' },
+      { allow: true },
+      { allow: true },
+    );
+    const { backend, executed } = executing();
+    const approval = gate(approver, { hooksDirectory: async () => '/work/scripts/hooks' });
+    const ctx = context([edit], { mode: 'ask', backend, approval });
+    const change = (path: string) => ({ id: path, name: 'edit_file', input: { path, edits: [] } });
+    await executeToolCall(change('src/a.ts'), ctx);
+    await executeToolCall(change('src/b.ts'), ctx);
+    await executeToolCall(change('.github/workflows/ci.yml'), ctx);
+    await executeToolCall(change('scripts/hooks/pre-commit'), ctx);
+    expect(requests.map((request) => request.call.id)).toEqual([
+      'src/a.ts',
+      '.github/workflows/ci.yml',
+      'scripts/hooks/pre-commit',
+    ]);
+    expect(requests.map((request) => [request.attention, request.scopes])).toEqual([
+      [[], ['call', 'file', 'project']],
+      [[{ path: '/work/.github/workflows/ci.yml', what: 'a CI workflow' }], ['call', 'file']],
+      [
+        [
+          {
+            path: '/work/scripts/hooks/pre-commit',
+            what: 'a git hook, in /work/scripts/hooks, where git runs them from',
+          },
+        ],
+        ['call', 'file'],
+      ],
+    ]);
+    expect(executed).toHaveLength(4);
+  });
+
+  test('refuses a change whose hooks directory cannot be read, and asks git only for changes', async () => {
+    const { approver, requests } = operator({ allow: true });
+    const { backend, executed } = executing();
+    const seen: AbortSignal[] = [];
+    const approval = gate(approver, {
+      hooksDirectory: async (signal) => {
+        seen.push(signal);
+        throw new Error('git did not answer in time');
+      },
+    });
+    const ctx = context([edit, bash], { mode: 'ask', backend, approval });
+    const refused = await executeToolCall(
+      { id: 'e', name: 'edit_file', input: { path: 'a.ts', edits: [] } },
+      ctx,
+    );
+    expect(refused.content).toBe(
+      "error [approval.failed]: edit_file was not executed: the directory git runs the project's hooks from could not be read: git did not answer in time",
+    );
+    expect(seen).toEqual([ctx.signal]);
+    expect((await executeToolCall(bunTest, ctx)).content).toBe('bash ran');
+    expect(seen).toHaveLength(1);
+    expect(requests).toHaveLength(1);
+    expect(executed).toHaveLength(1);
   });
 
   test('refuses without asking a call whose arguments the tool refuses, and asks about a valid one', async () => {

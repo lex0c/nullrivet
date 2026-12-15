@@ -65,14 +65,17 @@ export const writtenContent = (request: ApprovalRequest): string | null => {
   return request.tool.name === 'write_file' && typeof content === 'string' ? content : null;
 };
 
+const STILL_ASKED =
+  "Changes inside .git, and to files that run by themselves, such as git hooks, CI workflows and coding agents' settings and instructions, still ask.";
+
 const projectNote = (sandbox: SandboxProfile | null, root: string): string => {
   switch (sandbox) {
     case null:
-      return `Changes will be written directly to the host filesystem. Scope: ${root}. This permission lasts until the session ends. With a command allowed for the session, the agent can then run code it wrote without asking.`;
+      return `Changes will be written directly to the host filesystem. Scope: ${root}. This permission lasts until the session ends. With a command allowed for the session, the agent can then run code it wrote without asking. ${STILL_ASKED}`;
     case 'workspace':
-      return 'Changes remain isolated in the workspace overlay. Applying them to the host requires separate confirmation.';
+      return `Changes remain isolated in the workspace overlay. Applying them to the host requires separate confirmation. ${STILL_ASKED}`;
     case 'security':
-      return "Changes remain in the sandbox's memory and are discarded when the session ends.";
+      return `Changes remain in the sandbox's memory and are discarded when the session ends. ${STILL_ASKED}`;
     case 'inspect':
       return 'The inspect sandbox keeps the project read-only: changes to it fail.';
   }
@@ -229,7 +232,7 @@ export const describeKept = (approval: SessionApproval): string => {
     case 'file':
       return `Edits and overwrites of ${path} are allowed for the rest of the session.`;
     case 'project':
-      return `File changes in ${path}, except those inside .git directories, are allowed for the rest of the session.`;
+      return `File changes in ${path} are allowed for the rest of the session, except inside .git directories and to files that run by themselves, such as git hooks.`;
     case 'tool':
       return `Every ${approval.tool} call is allowed for the rest of the session.`;
   }

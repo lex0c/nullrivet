@@ -38,8 +38,9 @@ const request = (
     call: { id: 'c1', name, input },
     tool: { name, effect, runsOnHost },
     targets,
+    attention: [],
     root: ROOT,
-    scopes: approvalScopes({ tool, input, targets, root: ROOT }),
+    scopes: approvalScopes({ tool, input, targets, marked: new Map(), root: ROOT }),
   };
 };
 
@@ -122,6 +123,28 @@ describe('approvalRequestLines', () => {
       request('edit_file', 'write', { path: 'link', edits: [] }, ['/etc/target'], false),
     );
     expect(shown).toContain('Writes to  /etc/target');
+  });
+
+  test('a file that runs by itself is named, with what it is, near the top', () => {
+    const hook = {
+      ...request('write_file', 'write', { path: '.husky/pre-commit', content: 'x' }, [
+        `${ROOT}/.husky/pre-commit`,
+      ]),
+      attention: [{ path: `${ROOT}/.husky/pre-commit`, what: 'a git hook' }],
+    };
+    const shown = text(hook, 120);
+    expect(shown).toContain(
+      'Attention  a git hook. An approval of every file change in the project does not cover it.',
+    );
+    expect(shown.indexOf('Attention')).toBeLessThan(shown.indexOf('File '));
+    const two = {
+      ...request('bash', 'exec', { command: 'ls' }),
+      attention: [
+        { path: '/a', what: 'one' },
+        { path: '/b', what: 'two' },
+      ],
+    };
+    expect(text(two)).toContain('  Attention  /a: one\n  Attention  /b: two\n');
   });
 
   test('a long write_file shows its first lines and how to see the rest', () => {

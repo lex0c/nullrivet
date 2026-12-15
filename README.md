@@ -462,7 +462,7 @@ controls, zero-width and unusual spaces) are shown as their code point, such as 
 | Allow once | This call runs. |
 | Allow this exact command (or these exact arguments) for this session | Calls of the same tool with the same arguments run without asking; for `edit_file` and `write_file`, only while the write reaches the same file. A command allowed for `bash` still asks as `bash_background`. |
 | Allow edits and overwrites of this file for this session | `edit_file` and `write_file` calls on that file run without asking. The file is the one the write reaches, links followed. |
-| Allow all file changes in this project for this session | `edit_file` and `write_file` calls on files in the project directory run without asking, except in a `.git` directory, whose hooks and configuration git runs and `git status` does not show: those still ask. Without a sandbox they write to your files directly. |
+| Allow all file changes in this project for this session | `edit_file` and `write_file` calls on files in the project directory run without asking, except those that run without anyone invoking them, which still ask: files in a `.git` directory, whose hooks and configuration git runs and `git status` does not show; git hooks (`.husky/`, `.githooks/`, and without a sandbox the directory `core.hooksPath` names) and the configuration of pre-commit and lefthook; CI workflows; `.envrc`; editor tasks; development containers; and coding agents' settings and instructions (`.claude/`, `.cursor/`, `AGENTS.md`, `CLAUDE.md`). The request says what such a file is. Without a sandbox they write to your files directly. |
 | Allow every `bash_jobs` call for this session | Offered for `bash_jobs` alone, which changes nothing. `bash_kill` is approved call by call. |
 | Deny, or Deny and give a reason | The call does not run. The model gets an `approval.denied` error, with your reason when you gave one, and is told not to reach the same effect another way. |
 
@@ -523,8 +523,8 @@ to running the tools without it.
 `--sandbox workspace` is the same sandbox with the project writable through an overlay: the agent
 edits, builds and tests as usual, and nothing reaches the project while it works. With a task on the
 command line, when the task ends, the changes are listed on stderr (files added, modified and
-removed, lines changed, modes, links), with files that run without being invoked, such as `.envrc`
-or CI workflows, marked. Without `--apply` they are then discarded; with it, they are applied if the
+removed, lines changed, modes, links), with files that run without being invoked, such as `.envrc`,
+CI workflows or the configuration of git hooks, marked. Without `--apply` they are then discarded; with it, they are applied if the
 task finished, each file whole or not at all, and a file you changed during the task is left as you
 made it and reported (exit code 4). Editing the project, or moving its directories, while the
 sandbox runs or while the changes are applied is not supported: what the overlay shows of a project

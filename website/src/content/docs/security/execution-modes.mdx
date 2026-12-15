@@ -53,7 +53,7 @@ looks like a second command. Read tools run without asking.
 | Allow once | Nothing: the next call asks again. |
 | Allow this exact command (or call) for this session | The same command, or the same arguments, in the same tool; for a file change, only while it reaches the same file. The same command through `bash_background` still asks. |
 | Allow edits and overwrites of this file for this session | Edits and rewrites of that file. |
-| Allow all file changes in this project for this session | Edits and rewrites of any file in the project directory, except in `.git`: git runs its hooks and configuration, and `git status` does not show changes there, so those still ask. |
+| Allow all file changes in this project for this session | Edits and rewrites of any file in the project directory, except the files that run without anyone invoking them, which still ask: those in `.git`, whose hooks and configuration git runs and whose changes `git status` does not show; git hooks, their directory set by `core.hooksPath` included, and the configuration of pre-commit and lefthook; CI workflows; `.envrc`; editor tasks; development containers; and coding agents' settings and instructions, such as `.claude/` and `AGENTS.md`. The request tells you what such a file is. |
 | Allow every `bash_jobs` call for this session | Listing and waiting for background jobs, which changes nothing. |
 | Deny, or Deny and give a reason | The call does not run. The agent reads your reason, and is told not to reach the same effect another way. |
 

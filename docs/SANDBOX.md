@@ -493,12 +493,12 @@ each run, and it is a usage error without the `workspace` profile.
   directory held. The comparison stops after 32 MiB read or 20 million comparison steps; a file it
   did not finish shows its size only, marked as not compared. Files that run or steer an agent
   without being invoked (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.claude/` and `.cursor/`
-  settings, `.envrc`, CI workflows, editor tasks, development containers, git hook directories) are
-  marked, listed even inside a new directory. A link at one of those places is marked too, with its
-  target; at the project's root, as `.claude -> tools/agent`, whether the sandbox made it or the
-  project has it, what it leads to is marked as what the place marks
-  (`tools/agent/settings.json`, through the link `.claude`), taken by the target's text without
-  following other links. So are the `config` and the `hooks/` of a git
+  settings, `.envrc`, CI workflows, editor tasks, development containers, git hook directories, the
+  configuration of pre-commit and lefthook) are marked, listed even inside a new directory. A link
+  at one of those places is marked too, with its target; at the project's root, as
+  `.claude -> tools/agent`, whether the sandbox made it or the project has it, what it leads to is
+  marked as what the place marks (`tools/agent/settings.json`, through the link `.claude`), taken
+  by the target's text without following other links. So are the `config` and the `hooks/` of a git
   repository anywhere in the project: git takes a directory for one when it holds a `HEAD`,
   `objects` and `refs`, or when another's `commondir` names it, and runs commands its configuration
   names, wherever the user runs git in it. The mark goes on a `config` or a `hooks/` entry whose

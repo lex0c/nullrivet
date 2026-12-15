@@ -491,6 +491,10 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
     writeFileSync(join(upper, '.claude', 'settings.json'), '{}');
     mkdirSync(join(upper, '.vscode'));
     writeFileSync(join(upper, '.vscode', 'tasks.json'), '{}');
+    writeFileSync(join(upper, '.pre-commit-config.yaml'), 'repos: []\n');
+    mkdirSync(join(upper, '.config'));
+    writeFileSync(join(upper, '.config', 'lefthook.yml'), 'pre-commit: {}\n');
+    writeFileSync(join(upper, '.config', 'other.yml'), 'a: 1\n');
     // Inside a new directory, an entry whose mode deserves a look is listed too.
     mkdirSync(join(upper, 'tools', 'cache'), { recursive: true });
     chmodSync(join(upper, 'tools', 'cache'), 0o777);
@@ -514,6 +518,10 @@ describe.if(process.platform === 'linux')('the workspace directory', () => {
       });
       expect(byPath.get('.claude/settings.json')?.attention).toContain('can run commands');
       expect(byPath.get('.vscode/tasks.json')?.attention).toContain('when the folder opens');
+      for (const path of ['.pre-commit-config.yaml', '.config/lefthook.yml']) {
+        expect(byPath.get(path)?.attention).toContain('git hooks');
+      }
+      expect(byPath.has('.config/other.yml')).toBe(false);
       const plain = {
         added: (text: string) => text,
         removed: (text: string) => text,

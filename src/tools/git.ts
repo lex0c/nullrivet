@@ -1,4 +1,5 @@
 import { stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { HEAD_TAIL_DEFAULT_LINES, headTailSummary } from '../context/output-reduction.ts';
 import { errorMessage } from '../errors.ts';
 import {
@@ -63,6 +64,42 @@ export const gitEnv = (): Record<string, string> => ({
 
 export const configArgs = (entries: readonly string[]): string[] =>
   entries.flatMap((e) => ['-c', e]);
+
+// The directory whose hooks git runs for the repository at `cwd`, core.hooksPath applied, as an
+// absolute path; null when git finds no repository there that it can read, or git is missing.
+// Reading it runs nothing: every program the configuration could name is disabled, but for the
+// hooks path, which is what is asked. Rejects when git does not answer in time.
+export const hooksDirectory = async (cwd: string, signal?: AbortSignal): Promise<string | null> => {
+  let run: ProcessRunResult;
+  try {
+    run = await runProcess({
+      file: 'git',
+      args: [
+        '--no-pager',
+        ...configArgs(HARDENING_CONFIG.filter((entry) => !entry.startsWith('core.hooksPath='))),
+        'rev-parse',
+        '--git-path',
+        'hooks',
+      ],
+      cwd,
+      env: gitEnv(),
+      timeoutMs: GIT_TIMEOUT_MS,
+      ...(signal === undefined ? {} : { signal }),
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (run.termination !== 'exited') {
+    throw new Error(
+      run.termination === 'timeout' ? 'git did not answer in time' : 'git was stopped',
+    );
+  }
+  if (run.exitCode !== 0) return null;
+  // The path is printed as is, relative to `cwd` unless absolute, and ends with one line feed.
+  const path = run.stdout.endsWith('\n') ? run.stdout.slice(0, -1) : run.stdout;
+  return path.length === 0 ? null : resolve(cwd, path);
+};
 
 const FILTER_KEY = /^filter\.(.+)\.(clean|smudge|process|required)$/;
 const DIFF_KEY = /^diff\.(.+)\.(textconv|command)$/;

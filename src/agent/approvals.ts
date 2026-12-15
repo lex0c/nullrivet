@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { relative, sep } from 'node:path';
 import { stableStringify } from '../providers/canonical-json.ts';
+import { foldName } from '../tools/marked-files.ts';
 import { isWithinDirectory } from '../tools/paths.ts';
 import type { SandboxProfile } from '../tools/policy.ts';
 import type { Tool } from '../tools/types.ts';
+import type { MarkingContext } from './marked-targets.ts';
 import type { ToolCall } from './tool-broker.ts';
 
 // In ask mode, every call of a tool that is not a read tool waits for the operator's approval. The
@@ -11,7 +13,8 @@ import type { ToolCall } from './tool-broker.ts';
 // - call: calls of the same tool with the same arguments;
 // - file: changes to the same file by the tools that change files, edits and overwrites alike;
 // - project: changes by those tools to any file in the project directory, except those inside its
-//   .git directories;
+//   .git directories and those that run, or steer the next coding agent, without anyone invoking
+//   them, such as git hooks and CI workflows;
 // - tool: every call of a tool that allows it (approvableByTool).
 // Approvals are kept in memory only: a new session, or a cleared conversation, starts without any.
 export type ApprovalScope = 'call' | 'file' | 'project' | 'tool';
@@ -36,6 +39,9 @@ export interface ApprovalSubject {
   input: Record<string, unknown>;
   // The files the call changes, as its writes reach them; empty for a tool that changes none.
   targets: readonly string[];
+  // The targets that run, or steer the next coding agent, without anyone invoking them, with what
+  // each is: an approval of the project does not cover them.
+  marked: ReadonlyMap<string, string>;
   // The project directory, resolved as the targets are.
   root: string;
 }
@@ -58,11 +64,19 @@ export interface CallApproval {
   scope: 'once' | ApprovalScope;
 }
 
+// A file of the call the operator should know about, with what it is.
+export interface Attention {
+  path: string;
+  what: string;
+}
+
 export interface ApprovalRequest {
   // A frozen copy of the call: nothing the interface does to it reaches the call that runs.
   call: Readonly<ToolCall>;
   tool: Pick<Tool, 'name' | 'effect' | 'runsOnHost'>;
   targets: readonly string[];
+  // Files of the call that run, or steer the next agent, without anyone invoking them.
+  attention: readonly Attention[];
   root: string;
   // The scopes the operator may keep the approval for, besides this call alone.
   scopes: readonly ApprovalScope[];
@@ -75,8 +89,9 @@ export type ApprovalDecision =
 // Asks the operator about one call. Rejects, leaving the call unanswered, once the signal aborts.
 export type Approver = (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalDecision>;
 
-// What the broker needs to get the operator's approval of a call.
-export interface ApprovalGate {
+// What the broker needs to get the operator's approval of a call, and to find the files of a call
+// that an approval of the project does not cover.
+export interface ApprovalGate extends MarkingContext {
   approvals: SessionApprovals;
   // Null when nobody can be asked: every call that needs approval is then refused.
   approver: Approver | null;
@@ -107,12 +122,12 @@ const callSubject = (subject: ApprovalSubject): string =>
 const inGitDirectory = (root: string, target: string): boolean =>
   relative(root, target)
     .split(sep)
-    .some(
-      (part) => part.replace(/\p{Default_Ignorable_Code_Point}/gu, '').toLowerCase() === '.git',
-    );
+    .some((part) => foldName(part) === '.git');
 
-const projectCovers = (root: string, target: string): boolean =>
-  isWithinDirectory(root, target) && !inGitDirectory(root, target);
+const projectCovers = (subject: ApprovalSubject, target: string): boolean =>
+  isWithinDirectory(subject.root, target) &&
+  !inGitDirectory(subject.root, target) &&
+  !subject.marked.has(target);
 
 const entryKey = (scope: ApprovalScope, subject: string): string => `${scope}\0${subject}`;
 
@@ -122,7 +137,7 @@ export const approvalScopes = (subject: ApprovalSubject): ApprovalScope[] => {
   if (
     changesFiles(subject.tool) &&
     subject.targets.length > 0 &&
-    subject.targets.every((target) => projectCovers(subject.root, target))
+    subject.targets.every((target) => projectCovers(subject, target))
   ) {
     scopes.push('project');
   }
@@ -223,7 +238,7 @@ export class SessionApprovals {
     for (const target of subject.targets) {
       const entry =
         this.entries.get(entryKey('file', target)) ??
-        (project !== undefined && projectCovers(subject.root, target) ? project : undefined);
+        (project !== undefined && projectCovers(subject, target) ? project : undefined);
       if (entry === undefined) return undefined;
       first ??= entry;
     }

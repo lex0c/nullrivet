@@ -161,8 +161,8 @@ and nothing reaches the project until you apply it.
   `/discard` ask for a confirmation code first. Leaving with changes to apply asks whether to apply
   or discard them. Each application or discard starts a new sandbox over the project as it is then.
 - **The summary** lists every path with what changes, and marks the files that can run or steer an
-  agent without being invoked, such as `AGENTS.md`, `.envrc`, CI workflows, editor tasks and git
-  hooks, so you see them before they reach the project.
+  agent without being invoked, such as `AGENTS.md`, `.envrc`, CI workflows, editor tasks, git
+  hooks and their configuration, so you see them before they reach the project.
 - **What is applied** is exactly what was shown, checked by the hash of each file. An entry changed
   on the host since the sandbox started is a conflict, shown and not applied. `.git` is never
   changed; a link is applied only when it leads inside the project or under `/usr`; set-user-ID bits

@@ -202,6 +202,18 @@ const requestBody = (request: ApprovalRequest, cwd: string, caps: Capabilities):
   return fields.length === 0 ? fieldRows('Arguments', 'none', caps) : fields;
 };
 
+// What the files of the call that deserve a look are; a write to one is left out of an approval of
+// the whole project.
+const attentionRows = (request: ApprovalRequest, caps: Capabilities): string[] =>
+  request.attention.flatMap(({ path, what }) => {
+    const text = request.attention.length === 1 ? what : `${path}: ${what}`;
+    const note =
+      request.tool.effect === 'write'
+        ? '. An approval of every file change in the project does not cover it.'
+        : '';
+    return fieldRows('Attention', `${text}${note}`, caps);
+  });
+
 export const approvalRequestLines = (
   request: ApprovalRequest,
   cwd: string,
@@ -213,6 +225,7 @@ export const approvalRequestLines = (
     `${paintMulti(caps, ['warn', 'bold'], 'Permission required')}${paint(caps, 'secondary', ` · ${shown(request.tool.name, caps)}`)}`,
   ),
   ...fieldRows('Sandbox', sandboxFact(request, sandbox), caps),
+  ...attentionRows(request, caps),
   ...requestBody(request, cwd, caps),
 ];
 

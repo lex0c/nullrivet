@@ -391,7 +391,16 @@ which only `bash_jobs`, which changes nothing, does. The call scope of a tool th
 also compares the files it reaches, so the same arguments ask again once a link leads elsewhere.
 The project scope never covers a path with a `.git` component, compared without case and without
 default-ignorable characters: git runs the hooks and reads the configuration there, and neither
-`git status` nor `git diff` shows a change to them. File scopes compare the paths as the write
+`git status` nor `git diff` shows a change to them. Nor does it cover a file that runs, or steers
+the next agent, without anyone invoking it (`agent/marked-targets.ts`): the broker marks a target
+by its name in the project (the list `tools/marked-files.ts` shares with the review of a workspace
+sandbox's changes, compared without case and without default-ignorable characters), as the call
+names it and as the write reaches it; by where a link at a marked place of the project's root
+leads, as `.husky -> tools/hooks` makes `tools/hooks/pre-commit` a git hook; and, without a
+sandbox, by the directory `git rev-parse --git-path hooks` names, run with the hardening
+configuration but for `core.hooksPath`. The request carries the marks, which the interface shows
+with what each file is. A change the broker cannot mark because git did not answer in time is
+refused with `approval.failed`. File scopes compare the paths as the write
 reaches them: on the host, with links followed as `atomicWrite` follows them; in a sandbox, the
 paths themselves, since the sandbox keeps writes in its own directories. An approval is kept only
 once its call is cleared to run, right before it is dispatched, so the approval of a call refused

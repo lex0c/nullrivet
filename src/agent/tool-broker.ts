@@ -11,6 +11,7 @@ import {
   approvalScopes,
   type CallApproval,
 } from './approvals.ts';
+import { markedTargets } from './marked-targets.ts';
 
 export interface ToolCall {
   id: string;
@@ -119,10 +120,25 @@ const seekApproval = async (
       `${call.name} was not executed: in ask mode it needs the user's approval, and this session has nobody to ask`,
     );
   }
+  const written = targets.map(gate.writeTarget);
+  let marked: ReadonlyMap<string, string>;
+  try {
+    marked =
+      targets.length === 0
+        ? new Map()
+        : await markedTargets(targets, written, gate, context.signal);
+  } catch (error) {
+    if (context.signal.aborted) return interruptedWaiting(call.name);
+    return toolError(
+      'approval.failed',
+      `${call.name} was not executed: the directory git runs the project's hooks from could not be read: ${errorMessage(error)}`,
+    );
+  }
   const subject: ApprovalSubject = {
     tool,
     input: call.input,
-    targets: targets.map(gate.writeTarget),
+    targets: written,
+    marked,
     root: gate.writeTarget(gate.root),
   };
   // A link on a path can change while the operator reads the request, or while the start of the
@@ -149,6 +165,7 @@ const seekApproval = async (
         call: deepFreeze(structuredClone(call)),
         tool: { name: tool.name, effect: tool.effect, runsOnHost: tool.runsOnHost === true },
         targets: subject.targets,
+        attention: [...marked].map(([path, what]) => ({ path, what })),
         root: subject.root,
         scopes,
       },

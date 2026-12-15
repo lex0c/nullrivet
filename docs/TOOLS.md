@@ -53,7 +53,10 @@ Common behavior:
   for the same tool with the same arguments, and for `edit_file` and `write_file` the same file as
   the write reaches it; for `edit_file` and `write_file`, for edits and overwrites of one file,
   compared as the write reaches it, links followed, or for every file in the project directory
-  except those inside a `.git` directory, which ask each time; and for every call of `bash_jobs`,
+  except those inside a `.git` directory and those that run, or steer the next agent, without
+  anyone invoking them (git hooks and the configuration of hook managers, CI workflows, `.envrc`,
+  editor tasks, development containers, coding agents' settings and instructions, and without a
+  sandbox the files of the directory `core.hooksPath` names), which ask each time; and for every call of `bash_jobs`,
   the one tool that declares it can be approved as a whole, since it changes nothing. Without a
   sandbox, the files a write reaches are resolved again right before it runs, links followed. In a
   sandbox, which keeps writes in its own directories whatever a link names, the paths are compared

@@ -45,8 +45,9 @@ const request = (
     call,
     tool: { name: subject.name, effect: subject.effect, runsOnHost: false },
     targets,
+    attention: [],
     root: ROOT,
-    scopes: approvalScopes({ tool: subject, input, targets, root: ROOT }),
+    scopes: approvalScopes({ tool: subject, input, targets, marked: new Map(), root: ROOT }),
   };
 };
 
@@ -118,11 +119,16 @@ describe('approvalOptions', () => {
       `Changes will be written directly to the host filesystem. Scope: ${ROOT}. This permission lasts until the session ends.`,
     );
     expect(note(null)).toContain('run code it wrote without asking');
-    expect(note('workspace')).toBe(
+    expect(note('workspace')).toContain(
       'Changes remain isolated in the workspace overlay. Applying them to the host requires separate confirmation.',
     );
     expect(note('security')).toContain('discarded when the session ends');
     expect(note('inspect')).toContain('read-only');
+    for (const sandbox of [null, 'workspace', 'security'] as const) {
+      expect(note(sandbox)).toContain(
+        "Changes inside .git, and to files that run by themselves, such as git hooks, CI workflows and coding agents' settings and instructions, still ask.",
+      );
+    }
   });
 
   test('bash_jobs may be allowed for every call, bash_kill for this exact call only', () => {
@@ -316,7 +322,7 @@ describe('describeKept', () => {
       `Edits and overwrites of ${ROOT}/src/a<U+202E><U+000A>.ts are allowed for the rest of the session.`,
     );
     expect(describeKept(kept('project', 'write_file', ROOT))).toBe(
-      `File changes in ${ROOT}, except those inside .git directories, are allowed for the rest of the session.`,
+      `File changes in ${ROOT} are allowed for the rest of the session, except inside .git directories and to files that run by themselves, such as git hooks.`,
     );
     expect(describeKept(kept('tool', 'bash_jobs', 'bash_jobs'))).toBe(
       'Every bash_jobs call is allowed for the rest of the session.',

@@ -332,6 +332,7 @@ describe('/apply and /discard in ask mode', () => {
       tool: { name: 'write_file', effect: 'write', targetPaths: () => [] },
       input: { path: 'a', content: '' },
       targets: ['/tmp/a'],
+      marked: new Map(),
       root: '/tmp',
     });
     h.ctx.workspace = {
@@ -513,18 +514,21 @@ describe('/approvals', () => {
       tool: bash,
       input: { command: 'npm test\u202E\nnpm run lint' },
       targets: [],
+      marked: new Map(),
       root: '/tmp',
     });
     agent.approvals.grant('file', {
       tool: edit,
       input: { path: 'a.ts', edits: [] },
       targets: ['/tmp/a.ts'],
+      marked: new Map(),
       root: '/tmp',
     });
     agent.approvals.grant('project', {
       tool: edit,
       input: { path: 'b.ts', edits: [] },
       targets: ['/tmp/b.ts'],
+      marked: new Map(),
       root: '/tmp',
     });
   };
