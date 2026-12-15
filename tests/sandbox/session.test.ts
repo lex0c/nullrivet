@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeToolCall } from '../../src/agent/tool-broker.ts';
@@ -22,7 +22,7 @@ import { tmpfsDirectory, workspaceDirectoryTestsRun } from '../helpers/sandbox.t
 // in the upper directory by the test itself.
 
 const jobTools = createJobTools(null, 'interactive');
-const TOOLS = ['bash', ...jobTools.map((t) => t.name)];
+const TOOLS = ['bash', 'write_file', ...jobTools.map((t) => t.name)];
 const tool = (name: string): Tool => {
   const found = [...BUILTIN_TOOLS, ...jobTools].find((t) => t.name === name);
   if (found === undefined) throw new Error(`no tool ${name}`);
@@ -109,6 +109,26 @@ describe.if(workspaceDirectoryTestsRun)('a restartable sandbox session', () => {
     expect(existsSync(session.workspace?.directory.upper ?? '')).toBe(true);
     expect(session.failure()).toBeNull();
     expect((await call(session, 'bash', { command: 'echo again' })).content).toContain('again');
+  }, 30_000);
+
+  test('reads the file a write replaces through the running sandbox, and none while it is replaced', async () => {
+    const w = setup();
+    const session = await start(w);
+    const dir = mkdtempSync(join(w.runtime, 'files-'));
+    writeFileSync(join(dir, 'a.txt'), 'old\n');
+    const read = () =>
+      session.replacedFile(
+        tool('write_file'),
+        { path: 'a.txt', content: 'new\n' },
+        { cwd: dir, signal: new AbortController().signal },
+      );
+    expect(await read()).toEqual({ kind: 'text', text: 'old\n' });
+    let during: Promise<unknown> | null = null;
+    await session.cycle(() => {
+      during = read();
+    });
+    expect(await during).toBeNull();
+    expect(await read()).toEqual({ kind: 'text', text: 'old\n' });
   }, 30_000);
 
   test('cuts a call short with a tool error, and makes calls wait until the new sandbox runs', async () => {

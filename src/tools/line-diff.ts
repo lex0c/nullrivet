@@ -132,19 +132,21 @@ const firstLines = (text: string, from: number, to: number, limit: number): stri
 // that grows with that number rather than with the length of the file. Lines are compared by
 // number, one per distinct text. With `trace`, the state after each step is kept there for
 // editPath; it grows with the square of the number of edits. Takes its steps from `budget`, and
-// returns null once it has none left.
+// returns null once it has none left, or once the edits exceed `maxEdits`.
 const editDistance = (
   a: Int32Array,
   b: Int32Array,
   budget: DiffBudget,
   trace?: Int32Array[],
+  maxEdits = a.length + b.length,
 ): number | null => {
   const n = a.length;
   const m = b.length;
   const offset = n + m + 1;
   // furthest[offset + k]: the furthest position in `a` reached on diagonal k (x - y).
   const furthest = new Int32Array(2 * offset + 1);
-  for (let d = 0; d <= n + m; d++) {
+  const limit = Math.min(n + m, maxEdits);
+  for (let d = 0; d <= limit; d++) {
     for (let k = -d; k <= d; k += 2) {
       const above = furthest[offset + k + 1] ?? 0;
       const left = furthest[offset + k - 1] ?? 0;
@@ -166,7 +168,7 @@ const editDistance = (
     budget.steps -= d + 1;
     if (budget.steps < 0) return null;
   }
-  return n + m;
+  return limit < n + m ? null : n + m;
 };
 
 // The edits behind an editDistance trace, recovered by replaying its choices from the end.
@@ -386,6 +388,136 @@ export const lineDiff = (before: string, after: string, budget?: DiffBudget): Fi
   // The lines after the region follow the edits only when the window covers the whole region.
   const whole = windowA.length === n && windowB.length === m;
   return show(whole ? [leading, ...edits, trailing] : [leading, ...edits], counts);
+};
+
+// The whole change to a file, in hunks, for the operator to review a write before it runs. Unlike
+// FileDiff, nothing is cut: the review shows what will be written.
+export interface DiffHunk {
+  // The 1-based first line of the hunk on each side, and how many lines of that side it holds. A
+  // side the hunk holds no line of starts at the line before it, as in a unified diff.
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: { type: DiffLineType; text: string }[];
+}
+
+export interface TextDiff {
+  added: number;
+  removed: number;
+  hunks: DiffHunk[];
+  // The last line gains or loses its line break, which its text alone does not show.
+  finalNewline?: 'added' | 'removed';
+}
+
+const HUNK_CONTEXT = 3;
+// Recovering the edits takes memory in the square of their number. Past this many, or past the
+// comparison's limits, the change is too large to review as a diff.
+const MAX_REVIEW_EDITS = 1000;
+
+const lineBreaks = (text: string): number => {
+  let count = 0;
+  for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) count += 1;
+  return count;
+};
+
+const splitLines = (text: string): string[] => {
+  const body = linesBody(text);
+  return body === null ? [] : body.split('\n');
+};
+
+// The hunks of an edit script over the lines of both sides, each change with HUNK_CONTEXT
+// unchanged lines around it; changes closer than twice that share a hunk.
+const hunksOf = (runs: readonly Run[], a: readonly string[], b: readonly string[]): DiffHunk[] => {
+  const hunks: DiffHunk[] = [];
+  let current: DiffHunk | null = null;
+  let i = 0;
+  let j = 0;
+  const push = (hunk: DiffHunk, type: DiffLineType, text: string): void => {
+    hunk.lines.push({ type, text });
+    if (type !== 'add') hunk.oldLines += 1;
+    if (type !== 'del') hunk.newLines += 1;
+  };
+  const close = (hunk: DiffHunk): void => {
+    if (hunk.oldLines === 0) hunk.oldStart -= 1;
+    if (hunk.newLines === 0) hunk.newStart -= 1;
+    hunks.push(hunk);
+  };
+  runs.forEach(([type, count], index) => {
+    if (type === 'ctx') {
+      if (current !== null) {
+        const last = index === runs.length - 1;
+        const kept = !last && count <= 2 * HUNK_CONTEXT ? count : Math.min(count, HUNK_CONTEXT);
+        for (let k = 0; k < kept; k++) push(current, 'ctx', a[i + k] ?? '');
+        if (kept < count || last) {
+          close(current);
+          current = null;
+        }
+      }
+      i += count;
+      j += count;
+      return;
+    }
+    if (current === null) {
+      const lead = Math.min(HUNK_CONTEXT, i);
+      current = {
+        oldStart: i - lead + 1,
+        oldLines: 0,
+        newStart: j - lead + 1,
+        newLines: 0,
+        lines: [],
+      };
+      for (let k = lead; k > 0; k--) push(current, 'ctx', a[i - k] ?? '');
+    }
+    for (let k = 0; k < count; k++) {
+      push(current, type, (type === 'del' ? a[i + k] : b[j + k]) ?? '');
+    }
+    if (type === 'del') i += count;
+    else j += count;
+  });
+  if (current !== null) close(current);
+  return hunks;
+};
+
+// The whole change from `before` to `after`, by lines; null when it is too large or too costly to
+// compare within the limits.
+export const textDiff = (before: string, after: string): TextDiff | null => {
+  const finalNewline: TextDiff['finalNewline'] =
+    before === '' || after === '' || before.endsWith('\n') === after.endsWith('\n')
+      ? undefined
+      : after.endsWith('\n')
+        ? 'added'
+        : 'removed';
+  const ending = finalNewline === undefined ? {} : { finalNewline };
+  if (before === after) return { added: 0, removed: 0, hunks: [] };
+  if (lineBreaks(before) + lineBreaks(after) > MAX_COMPARED_LINES) return null;
+  const a = splitLines(before);
+  const b = splitLines(after);
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head += 1;
+  let tailA = a.length;
+  let tailB = b.length;
+  while (tailA > head && tailB > head && a[tailA - 1] === b[tailB - 1]) {
+    tailA -= 1;
+    tailB -= 1;
+  }
+  const n = tailA - head;
+  const m = tailB - head;
+  let edits: Run[] = [
+    ['del', n],
+    ['add', m],
+  ];
+  if (n > 0 && m > 0) {
+    const [idsA, idsB] = lineIds(a.slice(head, tailA), b.slice(head, tailB));
+    const trace: Int32Array[] = [];
+    const budget = { steps: MAX_COMPARISON_STEPS };
+    if (editDistance(idsA, idsB, budget, trace, MAX_REVIEW_EDITS) === null) return null;
+    edits = editPath(trace, n, m);
+  }
+  const runs: Run[] = [['ctx', head], ...edits, ['ctx', a.length - tailA]];
+  const kept = runs.filter(([, count]) => count > 0);
+  const counts = countRuns(kept);
+  return { ...counts, hunks: hunksOf(kept, a, b), ...ending };
 };
 
 const isDiffLine = (value: unknown): value is DiffLine => {

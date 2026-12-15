@@ -1176,6 +1176,18 @@ describe.if(process.platform === 'linux' && process.env.NULLRIVET_EXECUTABLE ===
       );
     }, 60_000);
 
+    test('a signal that comes while it starts stops it once started, with its last records', async () => {
+      const { base, config, home } = setUp({}, { socket: './run/daemon.sock' });
+      const end = await endedWithin(startFaulty('signal', config, home), 20_000);
+      expect(end).not.toBeNull();
+      expect(end?.code).toBe(0);
+      expect(end?.records.find((record) => record.type === 'daemon.stopping')).toMatchObject({
+        reason: 'signal SIGTERM',
+      });
+      expect(end?.records.at(-1)?.type).toBe('stats');
+      expect(existsSync(join(base, 'run', 'daemon.sock'))).toBe(false);
+    }, 60_000);
+
     test('takes the first signal after an internal error as the second, and ends at once', async () => {
       // A channel that answers late holds the drain's last notifications for their time.
       const siem = receiver(30_000);

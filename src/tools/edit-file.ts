@@ -570,6 +570,11 @@ export const editFileTool: Tool = {
   },
   effect: 'write',
   targetPaths: pathArgument,
+  validate: (input) => {
+    requireNonEmptyString(input, 'path');
+    readEdits(input);
+    return null;
+  },
   async execute(input, ctx): Promise<ToolResult> {
     const path = requireNonEmptyString(input, 'path');
     const edits = readEdits(input);

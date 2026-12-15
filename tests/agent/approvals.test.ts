@@ -29,6 +29,7 @@ const command = (input: Record<string, unknown>, tool = bashTool): ApprovalSubje
   tool,
   input,
   targets: [],
+  marked: new Map(),
   root: ROOT,
 });
 
@@ -36,6 +37,7 @@ const change = (target: string, tool = editFileTool): ApprovalSubject => ({
   tool,
   input: { path: target, edits: [] },
   targets: [target],
+  marked: new Map(),
   root: ROOT,
 });
 
@@ -59,6 +61,7 @@ describe('an approval of a call', () => {
       tool: writeFileTool,
       input: { path: 'notes.txt', content: 'x' },
       targets: [target],
+      marked: new Map(),
       root: ROOT,
     });
     approvals.grant('call', write('/work/notes.txt'));
@@ -148,6 +151,19 @@ describe('an approval of the project', () => {
     expect(approvals.covering(change('/work/.github/workflows/ci.yml'))).not.toBeNull();
     expect(approvals.covering(change('/work/.gitignore'))).not.toBeNull();
     expect(approvals.covering(change('/work/src/git/x.ts'))).not.toBeNull();
+  });
+
+  test('never covers a file that runs by itself, which the file scope still can', () => {
+    const approvals = new SessionApprovals(() => context());
+    approvals.grant('project', change('/work/src/a.ts'));
+    const hook = (): ApprovalSubject => ({
+      ...change('/work/.husky/pre-commit', writeFileTool),
+      marked: new Map([['/work/.husky/pre-commit', 'a git hook']]),
+    });
+    expect(approvals.covering(hook())).toBeNull();
+    expect(approvalScopes(hook())).toEqual(['call', 'file']);
+    approvals.grant('file', hook());
+    expect(approvals.covering(hook())?.scope).toBe('file');
   });
 
   test('does not cover a project that resolves to another directory', () => {

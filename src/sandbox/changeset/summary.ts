@@ -1,6 +1,13 @@
 import { closeSync, constants, fstatSync, readFileSync } from 'node:fs';
 import { formatBytes } from '../../context/output-reduction.ts';
 import { type DiffBudget, type DiffLine, lineDiff } from '../../tools/line-diff.ts';
+import {
+  MARKED_DIRECTORIES,
+  MARKED_NAMES,
+  MARKED_ROOT_NAMES,
+  markedAs,
+  startsWithNames,
+} from '../../tools/marked-files.ts';
 import type { ApplyOutcome } from './apply.ts';
 import type { Before, Change } from './classify.ts';
 import {
@@ -124,62 +131,20 @@ export const displayPath = (path: readonly Buffer[]): string => path.map(nameTex
 // quote a name or a link target the sandbox chose.
 export const displayText = (text: string): string => escapeControls(text, false);
 
-const AGENT_SETTINGS = "a coding agent's settings, which can run commands";
-
-// Directories of the project's root whose files run, or steer the next agent, without anyone
-// invoking them: those below `dir` that `holds` admits, or all of them.
-const MARKED_DIRECTORIES: readonly {
-  dir: readonly string[];
-  what: string;
-  holds?: (below: readonly string[]) => boolean;
-}[] = [
-  { dir: ['.claude'], what: AGENT_SETTINGS, holds: (below) => below.length > 0 },
-  { dir: ['.cursor'], what: AGENT_SETTINGS, holds: (below) => below.length > 0 },
-  {
-    dir: ['.vscode'],
-    what: 'editor tasks, which can run when the folder opens',
-    holds: (below) => below.at(-1) === 'tasks.json',
-  },
-  { dir: ['.devcontainer'], what: 'runs when a development container is built' },
-  { dir: ['.github', 'workflows'], what: 'a CI workflow' },
-  { dir: ['.husky'], what: 'a git hook' },
-  { dir: ['.githooks'], what: 'a git hook' },
-];
-
-// Files whose name alone marks them, wherever they are, and those marked at the project's root.
-const MARKED_NAMES: ReadonlyMap<string, string> = new Map([
-  ['AGENTS.md', 'instructions for coding agents'],
-  ['CLAUDE.md', 'instructions for coding agents'],
-  ['.cursorrules', 'instructions for coding agents'],
-  ['.envrc', 'runs when a shell enters its directory'],
-]);
-const MARKED_ROOT_NAMES: ReadonlyMap<string, string> = new Map([
-  ['.gitlab-ci.yml', 'a CI workflow'],
-]);
-
-const startsWith = (parts: readonly string[], prefix: readonly string[]): boolean =>
-  prefix.length <= parts.length && prefix.every((part, index) => parts[index] === part);
-
 const textParts = (path: readonly Buffer[]): string[] =>
   path.map((part) => part.toString('latin1'));
 
-// Files that run, or steer the next agent, without anyone invoking them.
-const attentionFor = (path: readonly Buffer[]): string | undefined => {
-  const parts = textParts(path);
-  const name = parts.at(-1) ?? '';
-  const named =
-    MARKED_NAMES.get(name) ?? (parts.length === 1 ? MARKED_ROOT_NAMES.get(name) : undefined);
-  if (named !== undefined) return named;
-  return MARKED_DIRECTORIES.find(
-    ({ dir, holds }) => startsWith(parts, dir) && (holds?.(parts.slice(dir.length)) ?? true),
-  )?.what;
-};
+// Files that run, or steer the next agent, without anyone invoking them. Names are compared byte
+// for byte: the sandbox runs on Linux, whose filesystems tell names apart by case.
+const attentionFor = (path: readonly Buffer[]): string | undefined => markedAs(textParts(path));
 
 // What a link at `path` is read as: what its name marks, or what lies below a marked directory it
 // is, or holds, as `.claude` or `.github`. The files it leads to are read as those.
 const linkAttention = (path: readonly Buffer[]): string | undefined => {
   const parts = textParts(path);
-  return attentionFor(path) ?? MARKED_DIRECTORIES.find(({ dir }) => startsWith(dir, parts))?.what;
+  return (
+    attentionFor(path) ?? MARKED_DIRECTORIES.find(({ dir }) => startsWithNames(dir, parts))?.what
+  );
 };
 
 // The marked places of the project's root: a link at one makes what it leads to read as what the

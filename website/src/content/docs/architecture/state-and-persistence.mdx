@@ -41,7 +41,9 @@ servers it used, the starting directory and the prompt history.
 - **Continuing it.** The model and effort it recorded are used unless the command line chooses
   others. The execution mode and the sandbox always come from the command line: continuing in a
   looser mode than the session last ran in (`readonly`, then `ask`, then `auto`), or without the
-  sandbox it ran in, prints a warning. The approvals given in `ask` mode are not in the file, so a
+  sandbox it ran in, prints a warning. The order is that of what the agent can change: an `ask`
+  session continued in `readonly` gets no warning, though without a sandbox its reads of
+  credentials stop asking. The approvals given in `ask` mode are not in the file, so a
   continued session asks again. The `AGENTS.md` files are read again from disk.
 - **Switching files.** `/session <file>` saves to a new file from then on, and the previous one
   keeps the conversation as it was. A file that already holds a session is refused there: a session

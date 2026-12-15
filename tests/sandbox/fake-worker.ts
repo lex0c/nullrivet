@@ -23,16 +23,44 @@ if (scenario === 'stderr-then-exit') {
 
 if (scenario === 'unasked-jobs-stopped') send({ type: 'jobs.stopped', running: 0 });
 
+// The previews a late scenario holds until the next call.
+const heldPreviews: string[] = [];
+
+const answerPreview = (id: string): void => {
+  switch (scenario) {
+    case 'preview-text':
+      send({ type: 'tool.previewed', id, replaced: { kind: 'text', text: 'old line\n' } });
+      break;
+    case 'preview-late':
+      heldPreviews.push(id);
+      break;
+    case 'preview-unknown-id':
+      send({ type: 'tool.previewed', id: 'p999', replaced: null });
+      break;
+    case 'preview-malformed':
+      send({ type: 'tool.previewed', id, replaced: { kind: 'text', text: 5 } });
+      break;
+    case 'preview-unknown-reason':
+      send({ type: 'tool.previewed', id, replaced: { kind: 'unreadable', reason: 'it is fine' } });
+      break;
+  }
+};
+
 let buffer = '';
 createReadStream('', { fd: 3 }).on('data', (chunk) => {
   buffer += chunk.toString();
   for (let end = buffer.indexOf('\n'); end !== -1; end = buffer.indexOf('\n')) {
     const message = JSON.parse(buffer.slice(0, end));
     buffer = buffer.slice(end + 1);
+    if (message.type === 'tool.preview') answerPreview(message.id);
     if (message.type !== 'tool.execute') continue;
+    for (const held of heldPreviews.splice(0)) {
+      send({ type: 'tool.previewed', id: held, replaced: { kind: 'absent' } });
+    }
     const id: string = message.id;
     switch (scenario) {
       case 'echo':
+      case 'preview-late':
         send({ type: 'tool.result', id, result: result(`ran ${message.name}`) });
         break;
       case 'malformed':

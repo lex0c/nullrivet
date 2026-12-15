@@ -51,7 +51,12 @@ import {
 import type { AgentEndReason, AgentEventListener, CompactReason, TurnLimit } from './events.ts';
 import { generateWithRetry } from './retry.ts';
 import { DISCOVERED_INSTRUCTIONS_HEADER } from './system-prompt.ts';
-import { type EngagementWindow, executeToolCall, type ToolBackend } from './tool-broker.ts';
+import {
+  type CredentialGuard,
+  type EngagementWindow,
+  executeToolCall,
+  type ToolBackend,
+} from './tool-broker.ts';
 
 export interface LoopLimits {
   maxSteps: number;
@@ -102,6 +107,8 @@ export interface TurnDependencies {
   mode: () => ExecutionMode;
   // How a call gets the operator's approval in ask mode.
   approval?: ApprovalGate;
+  // Holds the reads of credentials in ask mode without a sandbox.
+  credentials?: CredentialGuard;
   engagement?: EngagementWindow;
   // Which agent this is, for the evidence log: main, or a subagent's id.
   agent?: string;
@@ -324,6 +331,7 @@ const executeToolCalls = async (
       backend: deps.toolBackend,
       newInstructions: unseenBeforeWrite,
       ...(deps.approval === undefined ? {} : { approval: deps.approval }),
+      ...(deps.credentials === undefined ? {} : { credentials: deps.credentials }),
       ...(deps.engagement === undefined ? {} : { engagement: deps.engagement }),
       ...(deps.agent === undefined ? {} : { agent: deps.agent }),
       ...(onlyTools === undefined ? {} : { onlyTools }),

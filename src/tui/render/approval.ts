@@ -14,8 +14,10 @@ import { resolvePath } from '../../tools/paths.ts';
 import type { SandboxProfile } from '../../tools/policy.ts';
 import {
   type ApprovalPanel,
+  type ChangeLine,
   CONTENT_PREVIEW_LINES,
   isCommandTool,
+  writtenChange,
   writtenContent,
 } from '../approval.ts';
 import { type Capabilities, paint, paintMulti, SGR, type SgrToken } from '../term.ts';
@@ -136,8 +138,34 @@ const editRows = (edits: unknown, caps: Capabilities): string[] => {
   });
 };
 
-const contentRows = (content: string, from: number, to: number, caps: Capabilities): string[] =>
-  bodyRows(content.split('\n').slice(from, to).join('\n'), caps, () => '+ ', 'success');
+// The lines of a write_file change. Unchanged lines carry a marker too, so that a wrapped row
+// never passes for a line of the file.
+const changeRows = (lines: readonly ChangeLine[], caps: Capabilities): string[] => {
+  const rows: string[] = [];
+  // Lines added one after another are wrapped together, as one body: the content of a new file is
+  // all of them.
+  let added: string[] = [];
+  const flush = (): void => {
+    if (added.length > 0) rows.push(...bodyRows(added.join('\n'), caps, () => '+ ', 'success'));
+    added = [];
+  };
+  for (const line of lines) {
+    if (line.type === 'add') {
+      added.push(line.text);
+      continue;
+    }
+    flush();
+    if (line.type === 'hunk') {
+      rows.push(padFrame(paint(caps, 'secondary', `${BODY_INDENT}${line.text}`)));
+    } else if (line.type === 'del') {
+      rows.push(...bodyRows(line.text, caps, () => '- ', 'error'));
+    } else {
+      rows.push(...bodyRows(line.text, caps, () => (caps.unicode ? '│ ' : '| ')));
+    }
+  }
+  flush();
+  return rows;
+};
 
 const requestBody = (request: ApprovalRequest, cwd: string, caps: Capabilities): string[] => {
   const input = request.call.input;
@@ -161,7 +189,8 @@ const requestBody = (request: ApprovalRequest, cwd: string, caps: Capabilities):
     ];
   }
   const content = writtenContent(request);
-  if (content !== null) {
+  const change = writtenChange(request);
+  if (content !== null && change !== null) {
     const lines = content.split('\n').length;
     const rows = [
       ...fieldRows('File', display(input.path ?? ''), caps),
@@ -171,18 +200,19 @@ const requestBody = (request: ApprovalRequest, cwd: string, caps: Capabilities):
         `${Buffer.byteLength(content, 'utf8')} bytes, ${lines} ${lines === 1 ? 'line' : 'lines'}`,
         caps,
       ),
+      ...(change.summary === null ? [] : fieldRows('Change', change.summary, caps)),
       ...otherFields(input, ['path', 'content'], caps),
-      '',
-      ...contentRows(content, 0, CONTENT_PREVIEW_LINES, caps),
+      ...(change.lines.length === 0 ? [] : ['']),
+      ...changeRows(change.lines.slice(0, CONTENT_PREVIEW_LINES), caps),
     ];
-    if (lines > CONTENT_PREVIEW_LINES) {
-      const more = lines - CONTENT_PREVIEW_LINES;
+    if (change.lines.length > CONTENT_PREVIEW_LINES) {
+      const more = change.lines.length - CONTENT_PREVIEW_LINES;
       rows.push(
         padFrame(
           paint(
             caps,
             'secondary',
-            `${BODY_INDENT}${more} more ${more === 1 ? 'line' : 'lines'}: press v to show them`,
+            `${BODY_INDENT}${more} more ${more === 1 ? 'line' : 'lines'}${change.diff ? ' of the diff' : ''}: press v to show them`,
           ),
         ),
       );
@@ -202,6 +232,19 @@ const requestBody = (request: ApprovalRequest, cwd: string, caps: Capabilities):
   return fields.length === 0 ? fieldRows('Arguments', 'none', caps) : fields;
 };
 
+// What the files of the call that deserve a look are: a write to one is left out of an approval of
+// the whole project, and what a read of credentials reaches goes to the model.
+const ATTENTION_NOTES: Readonly<Record<ApprovalRequest['tool']['effect'], string>> = {
+  write: '. An approval of every file change in the project does not cover it.',
+  read: '. What the call reads goes to the model and its provider.',
+  exec: '',
+};
+
+const attentionRows = (request: ApprovalRequest, caps: Capabilities): string[] =>
+  request.attention.flatMap(({ path, what }) =>
+    fieldRows('Attention', `${path}: ${what}${ATTENTION_NOTES[request.tool.effect]}`, caps),
+  );
+
 export const approvalRequestLines = (
   request: ApprovalRequest,
   cwd: string,
@@ -213,19 +256,26 @@ export const approvalRequestLines = (
     `${paintMulti(caps, ['warn', 'bold'], 'Permission required')}${paint(caps, 'secondary', ` · ${shown(request.tool.name, caps)}`)}`,
   ),
   ...fieldRows('Sandbox', sandboxFact(request, sandbox), caps),
+  ...attentionRows(request, caps),
   ...requestBody(request, cwd, caps),
 ];
 
-// The lines of write_file content the request left out.
+// The lines of the write_file change the request left out.
 export const approvalContentLines = (request: ApprovalRequest, caps: Capabilities): string[] => {
-  const content = writtenContent(request);
-  if (content === null) return [];
+  const change = writtenChange(request);
+  if (change === null) return [];
   return [
     '',
     padFrame(
-      paint(caps, 'secondary', `The rest of the content, from line ${CONTENT_PREVIEW_LINES + 1}:`),
+      paint(
+        caps,
+        'secondary',
+        change.diff
+          ? 'The rest of the diff:'
+          : `The rest of the content, from line ${CONTENT_PREVIEW_LINES + 1}:`,
+      ),
     ),
-    ...contentRows(content, CONTENT_PREVIEW_LINES, Number.POSITIVE_INFINITY, caps),
+    ...changeRows(change.lines.slice(CONTENT_PREVIEW_LINES), caps),
   ];
 };
 
@@ -248,7 +298,9 @@ const question = (request: ApprovalRequest): string =>
     ? 'Run this command?'
     : request.tool.effect === 'write'
       ? 'Make this change?'
-      : 'Make this call?';
+      : request.tool.effect === 'read'
+        ? 'Allow this read?'
+        : 'Make this call?';
 
 export interface PanelRows {
   rows: string[];
@@ -305,7 +357,11 @@ export const approvalPanelRows = (
       : [
           `↑↓ or 1-${panel.options.length} to select`,
           'Enter to confirm',
-          ...(panel.hiddenLines > 0 ? ['v to show the whole content'] : []),
+          ...(panel.hiddenLines > 0
+            ? [
+                `v to show the whole ${writtenChange(panel.request)?.diff === true ? 'diff' : 'content'}`,
+              ]
+            : []),
           'Esc to deny',
           'Ctrl+C to interrupt',
         ];

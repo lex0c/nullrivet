@@ -53,20 +53,34 @@ Common behavior:
   for the same tool with the same arguments, and for `edit_file` and `write_file` the same file as
   the write reaches it; for `edit_file` and `write_file`, for edits and overwrites of one file,
   compared as the write reaches it, links followed, or for every file in the project directory
-  except those inside a `.git` directory, which ask each time; and for every call of `bash_jobs`,
-  the one tool that declares it can be approved as a whole, since it changes nothing. Without a
-  sandbox, the files a write reaches are resolved again right before it runs, links followed. In a
-  sandbox, which keeps writes in its own directories whatever a link names, the paths are compared
-  as given and this check never refuses a call. A call refused this way ends with
-  `approval.denied`, with the operator's reason when one was given; `approval.interrupted` when the
-  task ended while it waited; `approval.stale` when a write on the host now reaches another file
-  than the one approved, as when a link changed while the operator answered, and its approval is
-  not kept; `approval.unavailable` when nobody can be asked, which the CLI prevents by refusing
-  `ask` mode outside the interactive session; and `approval.failed` when the request could not be
-  made. A command still waiting when the engagement's window ends is refused with
-  `engagement.window`. A subagent never asks: it runs in `readonly`.
+  except those inside a `.git` directory and those that run, or steer the next agent, without anyone
+  invoking them (git hooks, the configuration and scripts of hook managers, CI workflows, `.envrc`,
+  editor tasks, development containers, coding agents' settings and instructions, and without a
+  sandbox the files of the directory `core.hooksPath` names, the system configuration included, or
+  every file when git refuses the repository; at the project's root and at the root of each git
+  repository inside it), which ask each time; and for every call of `bash_jobs`, the one tool that
+  declares it can be approved as a whole, since it changes nothing. Without a sandbox, the files a
+  write reaches are resolved again right before it runs, links followed. In a sandbox, which keeps
+  writes in its own directories whatever a link names, the paths are compared as given and this
+  check never refuses a call. A call refused this way ends with `approval.denied`, with the
+  operator's reason when one was given; `approval.interrupted` when the task ended while it waited;
+  `approval.stale` when a write on the host now reaches another file than the one approved, as when
+  a link changed while the operator answered, and its approval is not kept; `approval.unavailable`
+  when nobody can be asked, which the CLI prevents by refusing `ask` mode outside the interactive
+  session; and `approval.failed` when the request could not be made. A command still waiting when
+  the engagement's window ends is refused with `engagement.window`. A subagent never asks: it runs
+  in `readonly`. Without a sandbox, a `read_file` or `grep` call whose path reaches credentials
+  (names such as `.env` and `id_rsa` anywhere, the directories of credentials in the home,
+  `/etc/shadow`, the SSH host keys and the environment of processes in `/proc`), as named or with
+  links followed, is held the same way, with the call scope alone, and its request says what the
+  file holds. Its files are located again right before it runs, and the call is refused with
+  `approval.stale` when they changed. A subagent, which cannot ask, is refused it with
+  `credentials.withheld`.
 - **Arguments** come from the model and are validated by each tool. Invalid arguments come back as
-  an `input.invalid` error result.
+  an `input.invalid` error result. In `ask` mode, `bash`, `bash_background`, `bash_jobs`,
+  `bash_kill`, `edit_file`, `write_file`, `read_file` and `grep` check their arguments before the
+  operator is asked, so a call they would refuse at once, `write_file` content over the size limit
+  included, is refused without a request.
 - **Errors** come back to the model as text of the form `error [<code>]: <message>`, followed by a
   `hint:` line when there is one. They never end the task.
 - **Output** has terminal escape sequences and control bytes removed before it enters the
@@ -127,6 +141,10 @@ Searches file contents line by line with a regular expression.
   characters.
 - At most 200 matches or 64 KiB are returned; a note says when the search stopped early.
 - Binary files and files over 10 MiB are skipped.
+- In `ask` mode without a sandbox, the files of credentials found in a directory are left out, and
+  a note counts them and names up to 10. They are found in the search worker, among the files the
+  search reaches before it stops. A `grep` whose path is itself a file or a directory of
+  credentials asks the operator, and searches it whole once allowed.
 - The search runs inside nullrivet and needs no external program. Matching runs in a worker
   thread, because the pattern comes from the model and a regular expression with catastrophic
   backtracking never yields: an interrupt or the time limit terminates the worker, and a search

@@ -423,7 +423,7 @@ when any of these changes ([docs/EVALS.md](docs/EVALS.md)).
 |---|---|---|
 | `auto` (default) | `read_file`, `glob`, `grep`, `git`, `edit_file`, `write_file`, `bash`, `bash_background`, `bash_jobs`, `bash_kill`, `delegate` | None beyond operating system permissions. |
 | `readonly` | `read_file`, `glob`, `grep`, `git`, `delegate` | The other tools are neither offered nor executed, even if the model calls them. |
-| `ask` | The same as `auto` | Read tools run at once; every other call runs only once you approve it, in the interactive session. See [Ask mode](#ask-mode). |
+| `ask` | The same as `auto` | Read tools run at once, except a read of credentials without a sandbox; every other call runs only once you approve it, in the interactive session. See [Ask mode](#ask-mode). |
 
 `delegate` is offered only in the interactive session, and `report_finding` only to
 [unattended tasks](#unattended-tasks), in every mode. The tools of [MCP servers](#mcp-servers)
@@ -435,7 +435,9 @@ commands, and a subagent never asks for approval.
 command output, `AGENTS.md`) can carry prompt injection. Run nullrivet as an unprivileged user, and
 in a container or VM for risky work ([trust boundaries](docs/ARCHITECTURE.md#trust-boundaries)), or
 use the [sandbox](#sandbox). `readonly` prevents changes made through nullrivet's tools, not the
-reading of sensitive files.
+reading of sensitive files, credentials included. Without a sandbox, `ask` makes each read of
+credentials wait for your approval and `readonly` does not: switching from `ask` to `readonly`,
+with `Shift+Tab` or by continuing a session, stops changes and lets those reads run without asking.
 
 To make `readonly` the default, set `NULLRIVET_PERMISSION=readonly` in your shell's profile; a
 session that changes files then needs `--permission auto`. The `defensive` and `offensive`
@@ -445,14 +447,19 @@ session that changes files then needs `--permission auto`. The `defensive` and `
 ### Ask mode
 
 `ask` offers the tools of `auto`, and holds each call of a `write` or `exec` tool, MCP tools
-included, until you approve it; read tools run at once. It needs the interactive session: a task
-given as an argument, on stdin or with `--json` is refused in it, with exit code 2, rather than run
-in another mode.
+included, until you approve it; read tools run at once, except a read of credentials without a
+sandbox (see **Credentials** below). It needs the interactive session: a task given as an argument,
+on stdin or with `--json` is refused in it, with exit code 2, rather than run in another mode.
 
 Each request is printed in full to the scrollback: the sandbox the call runs in, the directory of a
-command and every line of it, each replacement of an `edit_file` call, the size and the first 40
-lines of a `write_file` content (`v` shows the rest), the server and arguments of an MCP call, and
-the file a write reaches when a link leads elsewhere. Long lines wrap; nothing is cut short, and
+command and every line of it, each replacement of an `edit_file` call, the size of a `write_file`
+content and the diff against the file it replaces, or its content when it makes a new file, the
+server and arguments of an MCP call, and the file a write reaches when a link leads elsewhere. The
+first 40 lines of a diff or a content are shown, and `v` shows the rest. The file is read when the
+request opens, where the call runs: in a sandbox, as the sandbox sees it. A file that is binary,
+not UTF-8, larger than 1 MiB, or too different to compare shows the whole content instead, and the
+request says why; so does a file of credentials, such as `.env`, whose secrets it does not show.
+Long lines wrap; nothing is cut short, and
 each line of a command starts with `$` or `>`, so a wrapped row never passes for a line of its own.
 Characters a terminal would hide or show as something else (control characters, bidirectional
 controls, zero-width and unusual spaces) are shown as their code point, such as `<U+202E>`.
@@ -462,7 +469,7 @@ controls, zero-width and unusual spaces) are shown as their code point, such as 
 | Allow once | This call runs. |
 | Allow this exact command (or these exact arguments) for this session | Calls of the same tool with the same arguments run without asking; for `edit_file` and `write_file`, only while the write reaches the same file. A command allowed for `bash` still asks as `bash_background`. |
 | Allow edits and overwrites of this file for this session | `edit_file` and `write_file` calls on that file run without asking. The file is the one the write reaches, links followed. |
-| Allow all file changes in this project for this session | `edit_file` and `write_file` calls on files in the project directory run without asking, except in a `.git` directory, whose hooks and configuration git runs and `git status` does not show: those still ask. Without a sandbox they write to your files directly. |
+| Allow all file changes in this project for this session | `edit_file` and `write_file` calls on files in the project directory run without asking, except those that run without anyone invoking them, which still ask: files in a `.git` directory, whose hooks and configuration git runs and `git status` does not show; git hooks (`.husky/`, `.githooks/`, and without a sandbox the directory `core.hooksPath` names, in any git configuration, and the `.husky` above husky 9's `.husky/_`; when git refuses the repository, as one owned by another user, every file asks) and the configuration of pre-commit, lefthook and husky 4, and lefthook's scripts; CI workflows (GitHub, GitLab, CircleCI, Buildkite, Jenkins, Azure Pipelines, Bitbucket); `.envrc`; editor tasks; development containers; and coding agents' settings and instructions (`.claude/`, `.cursor/`, `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`), at the project's root and at the root of a git repository inside it, such as a submodule. The request says what such a file is. Without a sandbox they write to your files directly. |
 | Allow every `bash_jobs` call for this session | Offered for `bash_jobs` alone, which changes nothing. `bash_kill` is approved call by call. |
 | Deny, or Deny and give a reason | The call does not run. The model gets an `approval.denied` error, with your reason when you gave one, and is told not to reach the same effect another way. |
 
@@ -478,12 +485,30 @@ controls, zero-width and unusual spaces) are shown as their code point, such as 
   context they were given in changes: the starting directory, the project, the sandbox profile or
   the engagement's scope. `/apply` and `/discard` keep them. `/approvals` lists them with what each
   covers and how many calls ran under it; `/approvals revoke <n>` and `/approvals clear` revoke them.
-- **Checks first.** The broker asks after every check that can refuse the call without you, and
-  checks again after your answer: an approval is kept only once its call is cleared to run, and the
-  scrollback says so then. Without a sandbox, the file a write reaches is resolved again right
-  before it runs, links followed: if a link changed it while you answered, the call is refused with
-  `approval.stale` and nothing is kept. In a sandbox, which keeps writes in its own directories
+- **Checks first.** The broker asks after every check that can refuse the call without you, the
+  tool's check of its arguments included: a call the tool would refuse at once, such as an empty
+  command or a timeout out of range, comes back to the model as `input.invalid` without asking you.
+  It checks again after your answer: an approval is kept only once its call is cleared to run,
+  and the scrollback says so then. Without a sandbox, the file a write reaches is resolved again
+  right before it runs, links followed: if a link changed it while you answered, the call is
+  refused with `approval.stale` and nothing is kept. In a sandbox, which keeps writes in its own directories
   whatever a link names, the path is compared as given.
+- **Credentials.** Without a sandbox, the read tools read your own files, so `read_file` and
+  `grep` ask before they read credentials: files named as such wherever they are (`.env` and its
+  variants other than `.env.example`, `.env.sample` and `.env.template`, `.netrc`, `.npmrc`,
+  `.pypirc`, `.git-credentials`, `.aws/credentials`, `.docker/config.json`, and keys and
+  certificates such as `*.pem`, `*.key` and `id_rsa`), the directories of credentials in your home
+  (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`,
+  `~/.password-store`, `~/.local/share/keyrings`), `/etc/shadow`, `/etc/gshadow`, the SSH host
+  keys and the environment of a process in `/proc`. A path is checked as named and as the read
+  reaches it, links followed; the request names the file and what it holds, since what the call
+  reads goes to the model and its provider. Such a call can be allowed once, or for its exact
+  arguments while they reach the same file. A `grep` of a directory leaves the files of
+  credentials in it out and names them; a `grep` of one of those directories asks, and searches it
+  whole once you allow it. A subagent cannot ask, and is refused them with `credentials.withheld`.
+  The list names known places and is not a boundary: `git`, `glob` and the tools of MCP servers
+  are not checked, and credentials kept under another name are read at once. In a sandbox, the
+  profile decides which files the tools see.
 - **Not a sandbox.** An approval never widens the sandbox: the call runs within its profile, and a
   write to the project of `inspect` still fails. The sandbox is the isolation boundary; `ask` is
   your authorization of each action.
@@ -521,8 +546,8 @@ to running the tools without it.
 `--sandbox workspace` is the same sandbox with the project writable through an overlay: the agent
 edits, builds and tests as usual, and nothing reaches the project while it works. With a task on the
 command line, when the task ends, the changes are listed on stderr (files added, modified and
-removed, lines changed, modes, links), with files that run without being invoked, such as `.envrc`
-or CI workflows, marked. Without `--apply` they are then discarded; with it, they are applied if the
+removed, lines changed, modes, links), with files that run without being invoked, such as `.envrc`,
+CI workflows or the configuration of git hooks, marked. Without `--apply` they are then discarded; with it, they are applied if the
 task finished, each file whole or not at all, and a file you changed during the task is left as you
 made it and reported (exit code 4). Editing the project, or moving its directories, while the
 sandbox runs or while the changes are applied is not supported: what the overlay shows of a project
@@ -808,11 +833,13 @@ nullrivet --session ci.json "Fix the first failure"   # same conversation, next 
 
 - The file is written atomically after each step, compaction and task, and when you leave the
   interactive session; a crash loses at most the step in progress.
-- Continuing uses the session's last model and effort unless the invocation sets them. The
-  execution mode and the sandbox always come from the invocation: pass `--permission readonly`
-  (or `ask`) or `--sandbox inspect` again to keep them. Continuing in a looser mode, in the order
-  `readonly`, `ask`, `auto`, or without the sandbox prints a warning. Approvals given in `ask` mode
-  are never saved: a continued session starts with none.
+- Continuing uses the session's last model and effort unless the invocation sets them. The execution
+  mode and the sandbox always come from the invocation: pass `--permission readonly` (or `ask`) or
+  `--sandbox inspect` again to keep them. Continuing in a looser mode, in the order `readonly`,
+  `ask`, `auto`, or without the sandbox prints a warning. That order ranks what a task can change,
+  not what it can read: continuing an `ask` session in `readonly` prints none, though without a
+  sandbox its reads of credentials then run without asking. Approvals given in `ask` mode are never
+  saved: a continued session starts with none.
 - `/session <file>` saves to a new file from then on, and the previous file keeps the conversation
   so far; `/session off` stops saving; `/session` shows the state. `/clear` stops saving too.
 - The file also keeps the prompt history, one-shot prompts included, so `↑` recalls them when the

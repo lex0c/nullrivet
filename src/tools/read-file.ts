@@ -1,7 +1,7 @@
 import { formatBytes } from '../context/output-reduction.ts';
 import { optionalInteger, requireNonEmptyString } from './args.ts';
 import { loadTextFileBytes } from './file-io.ts';
-import { resolvePath } from './paths.ts';
+import { pathArgument, resolvePath } from './paths.ts';
 import { type Tool, type ToolResult, toolError } from './types.ts';
 
 const DEFAULT_LIMIT = 2000;
@@ -76,6 +76,14 @@ const footerFor = (
   return notes.length === 0 ? undefined : `[read_file: ${notes.join(' ')}]`;
 };
 
+const readArguments = (
+  input: Record<string, unknown>,
+): { path: string; offset: number; limit: number } => ({
+  path: requireNonEmptyString(input, 'path'),
+  offset: optionalInteger(input, 'offset', { min: 0 }) ?? 0,
+  limit: optionalInteger(input, 'limit', { min: 1 }) ?? DEFAULT_LIMIT,
+});
+
 export const readFileTool: Tool = {
   name: 'read_file',
   description:
@@ -101,10 +109,13 @@ export const readFileTool: Tool = {
     required: ['path'],
   },
   effect: 'read',
+  readPaths: pathArgument,
+  validate: (input) => {
+    readArguments(input);
+    return null;
+  },
   async execute(input, ctx): Promise<ToolResult> {
-    const path = requireNonEmptyString(input, 'path');
-    const offset = optionalInteger(input, 'offset', { min: 0 }) ?? 0;
-    const limit = optionalInteger(input, 'limit', { min: 1 }) ?? DEFAULT_LIMIT;
+    const { path, offset, limit } = readArguments(input);
     const abs = resolvePath(path, ctx.cwd);
 
     if (ctx.signal.aborted) return toolError('tool.aborted', 'read_file was aborted');

@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
   type ApprovalDecision,
   type ApprovalGate,
@@ -10,16 +12,18 @@ import {
 import {
   BackendLostError,
   type CallRecorder,
+  type CredentialGuard,
   executeToolCall,
   IN_PROCESS_BACKEND,
   type ToolBackend,
   type ToolExecutionContext,
 } from '../../src/agent/tool-broker.ts';
 import { InvalidArgumentError } from '../../src/tools/args.ts';
+import { locateCredentials } from '../../src/tools/credential-files.ts';
 import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
 import type { ExecutionMode } from '../../src/tools/policy.ts';
-import type { Tool, ToolEffect, ToolResult } from '../../src/tools/types.ts';
+import type { Tool, ToolContext, ToolEffect, ToolResult } from '../../src/tools/types.ts';
 
 const makeTool = (
   name: string,
@@ -620,6 +624,7 @@ describe('ask mode', () => {
         call: { id: 'e', name: 'edit_file', input: { path: 'src/a.ts', edits: [] } },
         tool: { name: 'edit_file', effect: 'write', runsOnHost: false },
         targets: ['/work/real/a.ts'],
+        attention: [],
         root: '/work',
         scopes: ['call', 'file', 'project'],
       });
@@ -907,6 +912,386 @@ describe('ask mode', () => {
       'engagement.window',
     ]);
     expect(requests).toEqual([]);
+  });
+
+  test('asks each time about a file that runs by itself, whatever the approval of the project', async () => {
+    const { approver, requests } = operator(
+      { allow: true, remember: 'project' },
+      { allow: true },
+      { allow: true },
+    );
+    const { backend, executed } = executing();
+    const approval = gate(approver, { hooksDirectory: async () => '/work/scripts/hooks' });
+    const ctx = context([edit], { mode: 'ask', backend, approval });
+    const change = (path: string) => ({ id: path, name: 'edit_file', input: { path, edits: [] } });
+    await executeToolCall(change('src/a.ts'), ctx);
+    await executeToolCall(change('src/b.ts'), ctx);
+    await executeToolCall(change('.github/workflows/ci.yml'), ctx);
+    await executeToolCall(change('scripts/hooks/pre-commit'), ctx);
+    expect(requests.map((request) => request.call.id)).toEqual([
+      'src/a.ts',
+      '.github/workflows/ci.yml',
+      'scripts/hooks/pre-commit',
+    ]);
+    expect(requests.map((request) => [request.attention, request.scopes])).toEqual([
+      [[], ['call', 'file', 'project']],
+      [[{ path: '/work/.github/workflows/ci.yml', what: 'a CI workflow' }], ['call', 'file']],
+      [
+        [
+          {
+            path: '/work/scripts/hooks/pre-commit',
+            what: 'a git hook, in /work/scripts/hooks, where git runs them from',
+          },
+        ],
+        ['call', 'file'],
+      ],
+    ]);
+    expect(executed).toHaveLength(4);
+  });
+
+  test('refuses a change whose hooks directory cannot be read, and asks git only for changes', async () => {
+    const { approver, requests } = operator({ allow: true });
+    const { backend, executed } = executing();
+    const seen: AbortSignal[] = [];
+    const approval = gate(approver, {
+      hooksDirectory: async (_directory, signal) => {
+        seen.push(signal);
+        throw new Error('git did not answer in time');
+      },
+    });
+    const ctx = context([edit, bash], { mode: 'ask', backend, approval });
+    const refused = await executeToolCall(
+      { id: 'e', name: 'edit_file', input: { path: 'a.ts', edits: [] } },
+      ctx,
+    );
+    expect(refused.content).toBe(
+      "error [approval.failed]: edit_file was not executed: the directory git runs the project's hooks from could not be read: git did not answer in time",
+    );
+    expect(seen).toEqual([ctx.signal]);
+    expect((await executeToolCall(bunTest, ctx)).content).toBe('bash ran');
+    expect(seen).toHaveLength(1);
+    expect(requests).toHaveLength(1);
+    expect(executed).toHaveLength(1);
+  });
+
+  describe('reads of credentials', () => {
+    // Credentials under /home/user/.ssh; links as the map says.
+    const links = new Map<string, string>();
+    const guard = (active = true): CredentialGuard => ({
+      active: () => active,
+      homes: ['/home/user'],
+      locate: (path) => {
+        const reached = links.get(path) ?? path;
+        return reached.startsWith('/home/user/.ssh')
+          ? { path: reached, what: 'SSH keys and their configuration' }
+          : undefined;
+      },
+    });
+    const seen: ToolContext[] = [];
+    const reader = (name: string): Tool => ({
+      ...ok(name, 'read'),
+      readPaths: (input, cwd) => [resolve(cwd, String(input.path))],
+    });
+    const backend: ToolBackend = {
+      execute: async (tool, _input, toolContext) => {
+        seen.push(toolContext);
+        return { content: `${tool.name} ran`, isError: false };
+      },
+    };
+    const read = (path: string) => ({ id: path, name: 'read_file', input: { path } });
+
+    test('wait for the operator, who is told what the file holds', async () => {
+      links.clear();
+      const { approver, requests } = operator({ allow: false }, { allow: true });
+      const ctx = context([reader('read_file')], {
+        mode: 'ask',
+        backend,
+        approval: gate(approver),
+        credentials: guard(),
+      });
+      expect((await executeToolCall(read('/work/notes.txt'), ctx)).content).toBe('read_file ran');
+      expect(requests).toEqual([]);
+      const denied = await executeToolCall(read('/home/user/.ssh/id_rsa'), ctx);
+      expect(denied.meta?.errorCode).toBe('approval.denied');
+      links.set('/work/innocent.txt', '/home/user/.ssh/id_ed25519');
+      expect((await executeToolCall(read('/work/innocent.txt'), ctx)).content).toBe(
+        'read_file ran',
+      );
+      expect(requests.map((request) => [request.attention, request.scopes])).toEqual([
+        [[{ path: '/home/user/.ssh/id_rsa', what: 'SSH keys and their configuration' }], ['call']],
+        [
+          [{ path: '/home/user/.ssh/id_ed25519', what: 'SSH keys and their configuration' }],
+          ['call'],
+        ],
+      ]);
+    });
+
+    test('run at once while the guard is off, as in auto mode or in a sandbox', async () => {
+      const { approver, requests } = operator();
+      const ctx = context([reader('read_file')], {
+        mode: 'auto',
+        backend,
+        approval: gate(approver),
+        credentials: guard(false),
+      });
+      expect((await executeToolCall(read('/home/user/.ssh/id_rsa'), ctx)).content).toBe(
+        'read_file ran',
+      );
+      expect(requests).toEqual([]);
+    });
+
+    test('are refused where nobody can be asked, as in a subagent', async () => {
+      seen.length = 0;
+      const ctx = context([reader('read_file')], {
+        mode: 'readonly',
+        backend,
+        credentials: guard(),
+      });
+      const refused = await executeToolCall(read('/home/user/.ssh/id_rsa'), ctx);
+      expect(refused.content).toBe(
+        'error [credentials.withheld]: read_file was not executed: /home/user/.ssh/id_rsa holds SSH keys and their configuration, which only the user can allow to be read, and nobody can be asked here\nhint: Report that it is needed: the main agent can read it once the user allows it.',
+      );
+      expect(seen).toEqual([]);
+    });
+
+    test('leave the credentials out of a search, unless the call was approved for them', async () => {
+      seen.length = 0;
+      const { approver } = operator({ allow: true });
+      const ctx = context([reader('grep')], {
+        mode: 'ask',
+        backend,
+        approval: gate(approver),
+        credentials: guard(),
+      });
+      await executeToolCall({ id: 'g', name: 'grep', input: { path: '/home/user' } }, ctx);
+      await executeToolCall({ id: 'g', name: 'grep', input: { path: '/home/user/.ssh' } }, ctx);
+      expect(seen.map((toolContext) => toolContext.withhold)).toEqual([
+        { homes: ['/home/user'] },
+        undefined,
+      ]);
+    });
+
+    test('the tools and the files of credentials: a read through a link asks, and a search leaves them out', async () => {
+      const home = realpathSync(mkdtempSync(join(tmpdir(), 'nullrivet-broker-home-')));
+      try {
+        const project = join(home, 'project');
+        mkdirSync(join(home, '.ssh'));
+        mkdirSync(project);
+        writeFileSync(join(home, '.ssh', 'id_rsa'), 'token=private\n');
+        writeFileSync(join(project, 'app.ts'), 'token=public\n');
+        symlinkSync(join(home, '.ssh', 'id_rsa'), join(project, 'notes.txt'));
+        const { approver, requests } = operator({ allow: false });
+        const ctx = context([...BUILTIN_TOOLS], {
+          mode: 'ask',
+          cwd: project,
+          approval: gate(approver),
+          credentials: {
+            active: () => true,
+            locate: (path) => locateCredentials(path, [home]),
+            homes: [home],
+          },
+        });
+        const read = await executeToolCall(
+          { id: 'r', name: 'read_file', input: { path: 'notes.txt' } },
+          ctx,
+        );
+        expect(read.meta?.errorCode).toBe('approval.denied');
+        expect(requests.map((request) => request.attention)).toEqual([
+          [
+            {
+              path: join(home, '.ssh', 'id_rsa'),
+              what: 'a private key or a certificate, by its name',
+            },
+          ],
+        ]);
+        const search = await executeToolCall(
+          { id: 'g', name: 'grep', input: { pattern: 'token', path: '.', literal: true } },
+          ctx,
+        );
+        expect(search.content).toBe(
+          'app.ts:1: token=public\n\n[grep: 1 file(s) holding credentials were not searched: notes.txt; read_file reads one once the user allows it]',
+        );
+        expect(requests).toHaveLength(1);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    test('are asked about again once the same arguments reach other credentials, and refused if that happens while the operator answers', async () => {
+      links.clear();
+      links.set('/work/key', '/home/user/.ssh/id_rsa');
+      const { approver, requests } = operator({ allow: true, remember: 'call' }, { allow: true });
+      const ctx = context([reader('read_file')], {
+        mode: 'ask',
+        backend,
+        approval: gate(approver),
+        credentials: guard(),
+      });
+      await executeToolCall(read('/work/key'), ctx);
+      await executeToolCall(read('/work/key'), ctx);
+      expect(requests).toHaveLength(1);
+      links.set('/work/key', '/home/user/.ssh/id_ed25519');
+      const moving: Approver = async () => {
+        links.set('/work/key', '/home/user/.ssh/other');
+        return { allow: true };
+      };
+      expect(
+        (await executeToolCall(read('/work/key'), { ...ctx, approval: gate(moving) })).content,
+      ).toBe(
+        'error [approval.stale]: read_file was not executed: the file it reads changed after its approval was given, and is now /home/user/.ssh/other\nhint: Issue the call again if it is still needed: the user is then asked about the file it reaches now.',
+      );
+      await executeToolCall(read('/work/key'), ctx);
+      expect(requests).toHaveLength(2);
+    });
+  });
+
+  test('the request carries the file a write replaces, read through the backend that runs the call', async () => {
+    const reads: string[] = [];
+    const writer: Tool = {
+      ...ok('write_file', 'write'),
+      targetPaths: (input, cwd) => [resolve(cwd, String(input.path))],
+      replacedFile: async () => ({ kind: 'absent' }),
+    };
+    const backend: ToolBackend = {
+      execute: async (tool) => ({ content: `${tool.name} ran`, isError: false }),
+      replacedFile: async (_tool, input, toolContext) => {
+        reads.push(`${toolContext.cwd}:${String(input.path)}`);
+        if (input.path === 'fails') throw new Error('the worker is gone');
+        return { kind: 'text', text: 'old\n' };
+      },
+    };
+    const { approver, requests } = operator(
+      { allow: true, remember: 'file' },
+      { allow: true },
+      { allow: true },
+    );
+    const ctx = context([writer], { mode: 'ask', backend, approval: gate(approver) });
+    const write = (path: string) =>
+      executeToolCall({ id: path, name: 'write_file', input: { path, content: 'new\n' } }, ctx);
+    expect((await write('a.txt')).content).toBe('write_file ran');
+    // Covered by the approval kept for the file: nothing is asked, and nothing read.
+    expect((await write('a.txt')).content).toBe('write_file ran');
+    await write('fails');
+    expect(reads).toEqual(['/work:a.txt', '/work:fails']);
+    expect(requests.map((request) => request.replaced)).toEqual([
+      { kind: 'text', text: 'old\n' },
+      undefined,
+    ]);
+    expect(Object.isFrozen(requests[0]?.replaced)).toBe(true);
+    const inProcess = context([writer], { mode: 'ask', approval: gate(approver) });
+    await executeToolCall(
+      { id: 'b', name: 'write_file', input: { path: 'b', content: '' } },
+      inProcess,
+    );
+    expect(requests[2]?.replaced).toEqual({ kind: 'absent' });
+  });
+
+  test('a write over a file of credentials does not read it for the request', async () => {
+    const reads: string[] = [];
+    const writer: Tool = {
+      ...ok('write_file', 'write'),
+      targetPaths: (input, cwd) => [resolve(cwd, String(input.path))],
+      replacedFile: async () => ({ kind: 'absent' }),
+    };
+    const backend: ToolBackend = {
+      execute: async () => ({ content: 'ran', isError: false }),
+      replacedFile: async (_tool, input) => {
+        reads.push(String(input.path));
+        return { kind: 'text', text: 'TOKEN=old\n' };
+      },
+    };
+    const { approver, requests } = operator({ allow: true }, { allow: true }, { allow: true });
+    const write = (path: string, credentials?: CredentialGuard) =>
+      executeToolCall(
+        { id: path, name: 'write_file', input: { path, content: 'TOKEN=new\n' } },
+        context([writer], {
+          mode: 'ask',
+          backend,
+          approval: gate(approver),
+          ...(credentials === undefined ? {} : { credentials }),
+        }),
+      );
+    // In a sandbox, by the name alone.
+    await write('.env');
+    // Without one, as the guard finds them: here a link to a key.
+    await write('notes.txt', {
+      active: () => true,
+      homes: [],
+      locate: (path) =>
+        path === '/work/notes.txt' ? { path: '/home/user/.ssh/id_rsa', what: 'a key' } : undefined,
+    });
+    await write('app.ts');
+    expect(requests.map((request) => request.replaced)).toEqual([
+      { kind: 'credentials' },
+      { kind: 'credentials' },
+      { kind: 'text', text: 'TOKEN=old\n' },
+    ]);
+    expect(reads).toEqual(['app.ts']);
+  });
+
+  test('a task interrupted while the replaced file is read asks nothing, though the read never ends', async () => {
+    const controller = new AbortController();
+    const writer: Tool = {
+      ...ok('write_file', 'write'),
+      replacedFile: async () => ({ kind: 'absent' }),
+    };
+    const backend: ToolBackend = {
+      execute: async () => ({ content: 'ran', isError: false }),
+      // A read on a file system that stopped answering, which no signal stops.
+      replacedFile: () => {
+        setTimeout(() => controller.abort(), 20);
+        return new Promise(() => undefined);
+      },
+    };
+    const { approver, requests } = operator();
+    const result = await executeToolCall(
+      { id: 'w', name: 'write_file', input: { path: 'a', content: '' } },
+      context([writer], {
+        mode: 'ask',
+        backend,
+        approval: gate(approver),
+        signal: controller.signal,
+      }),
+    );
+    expect(result.meta?.errorCode).toBe('approval.interrupted');
+    expect(requests).toEqual([]);
+  });
+
+  test('refuses without asking a call whose arguments the tool refuses, and asks about a valid one', async () => {
+    const { approver, requests } = operator({ allow: false }, { allow: false });
+    const { backend, executed } = executing();
+    const tools = [...BUILTIN_TOOLS, ...createJobTools(null, 'interactive')];
+    const ctx = context(tools, { mode: 'ask', backend, approval: gate(approver) });
+    const invalid: [string, Record<string, unknown>, string][] = [
+      ['bash', { command: '' }, "'command' must not be empty"],
+      ['bash', { command: 'ls', timeout_ms: 5 }, "'timeout_ms' must be >= 100, got 5"],
+      ['bash_background', { command: 'ls', ready_pattern: '' }, "'ready_pattern' must be 1 to"],
+      ['bash_jobs', { until: 'ready' }, "'until' requires 'wait_ms'"],
+      ['bash_jobs', { wait_ms: 10 }, "'wait_ms' requires 'id'"],
+      ['bash_kill', {}, "'id' must be a string"],
+      ['edit_file', { path: 'a.ts', edits: [] }, "'edits' must contain at least one edit"],
+      ['write_file', { path: 'a.ts' }, "'content' must be a string"],
+      [
+        'write_file',
+        { path: 'a.ts', content: 'x'.repeat(10 * 1024 * 1024 + 1) },
+        'content exceeds',
+      ],
+    ];
+    for (const [name, input, message] of invalid) {
+      const result = await executeToolCall({ id: 'v', name, input }, ctx);
+      expect(result.isError).toBe(true);
+      expect(result.content).toContain(message);
+    }
+    expect(requests).toEqual([]);
+    const valid = [
+      { id: 'b', name: 'bash', input: { command: 'ls', timeout_ms: 100 } },
+      { id: 'w', name: 'write_file', input: { path: 'a.ts', content: '' } },
+    ];
+    for (const call of valid) {
+      expect((await executeToolCall(call, ctx)).meta?.errorCode).toBe('approval.denied');
+    }
+    expect(requests.map((request) => request.call.id)).toEqual(['b', 'w']);
+    expect(executed).toEqual([]);
   });
 
   test('refuses a call when its approval fails, or names a scope the call does not offer', async () => {

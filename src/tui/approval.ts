@@ -6,7 +6,10 @@ import type {
 } from '../agent/approvals.ts';
 import { mcpServerOf } from '../mcp/config.ts';
 import { reviewText } from '../sanitize/display.ts';
+import { textDiff } from '../tools/line-diff.ts';
 import type { SandboxProfile } from '../tools/policy.ts';
+import type { UnreadableReason } from '../tools/types.ts';
+import { MAX_REPLACED_BYTES } from '../tools/write-file.ts';
 import { applyKey, emptyInput, type InputState } from './input-editor.ts';
 import type { KeyEvent } from './keys.ts';
 
@@ -18,7 +21,7 @@ import type { KeyEvent } from './keys.ts';
 
 export const ARM_QUIET_MS = 400;
 
-// Lines of write_file content shown with the request; `v` shows the others.
+// Lines of a write_file change shown with the request; `v` shows the others.
 export const CONTENT_PREVIEW_LINES = 40;
 
 export type ApprovalChoice =
@@ -44,7 +47,7 @@ export interface ApprovalPanel {
   armedAt: number;
   // The reason being written, once the operator chose to deny with one.
   reason: InputState | null;
-  // Lines of write_file content not shown yet.
+  // Lines of the write_file change not shown yet.
   hiddenLines: number;
 }
 
@@ -65,14 +68,113 @@ export const writtenContent = (request: ApprovalRequest): string | null => {
   return request.tool.name === 'write_file' && typeof content === 'string' ? content : null;
 };
 
+export interface ChangeLine {
+  type: 'add' | 'del' | 'ctx' | 'hunk';
+  text: string;
+}
+
+// What a write_file request shows of the change: the diff against the file it replaces, or the
+// whole content, with why there is no diff.
+export interface WrittenChange {
+  // For the request's Change field; null when the file was not read.
+  summary: string | null;
+  diff: boolean;
+  lines: readonly ChangeLine[];
+}
+
+const UNREADABLE: Readonly<Record<UnreadableReason, string>> = {
+  binary: 'the file it replaces is binary',
+  not_text: 'the file it replaces is not UTF-8 text',
+  too_large: `the file it replaces is larger than ${MAX_REPLACED_BYTES / 1024 / 1024} MiB`,
+  not_a_file: 'the path is not a regular file',
+  unreadable: 'the file it replaces could not be read',
+};
+
+const plural = (count: number, word: string): string =>
+  `${count} ${count === 1 ? word : `${word}s`}`;
+
+const contentChange = (content: string, summary: string | null): WrittenChange => ({
+  summary,
+  diff: false,
+  lines: content.split('\n').map((text) => ({ type: 'add', text })),
+});
+
+const changeOf = (request: ApprovalRequest, content: string): WrittenChange => {
+  const replaced = request.replaced;
+  if (replaced === undefined) return contentChange(content, null);
+  if (replaced.kind === 'absent') return contentChange(content, 'a new file');
+  if (replaced.kind === 'credentials') {
+    return contentChange(
+      content,
+      'no diff: the file it replaces holds credentials, which are not shown; the whole content follows',
+    );
+  }
+  if (replaced.kind === 'unreadable') {
+    return contentChange(
+      content,
+      `no diff: ${UNREADABLE[replaced.reason]}; the whole content follows`,
+    );
+  }
+  const diff = textDiff(replaced.text, content);
+  if (diff === null) {
+    return contentChange(
+      content,
+      'no diff: the change is too large to compare; the whole content follows',
+    );
+  }
+  const ending =
+    diff.finalNewline === 'added'
+      ? '; the last line gains a line break'
+      : diff.finalNewline === 'removed'
+        ? '; the last line loses its line break'
+        : '';
+  if (diff.hunks.length === 0) {
+    return {
+      summary:
+        ending === '' ? 'none: the content is the same as the file' : `no line changes${ending}`,
+      diff: true,
+      lines: [],
+    };
+  }
+  return {
+    summary: `${plural(diff.removed, 'line')} removed, ${plural(diff.added, 'line')} added, against the file as it is now${ending}`,
+    diff: true,
+    lines: diff.hunks.flatMap((hunk) => [
+      {
+        type: 'hunk' as const,
+        text: `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`,
+      },
+      ...hunk.lines,
+    ]),
+  };
+};
+
+// Computed once per request: the request is written to the scrollback and the panel shows it.
+const changes = new WeakMap<ApprovalRequest, WrittenChange>();
+
+// The change of a write_file call; null for any other call.
+export const writtenChange = (request: ApprovalRequest): WrittenChange | null => {
+  const content = writtenContent(request);
+  if (content === null) return null;
+  let change = changes.get(request);
+  if (change === undefined) {
+    change = changeOf(request, content);
+    changes.set(request, change);
+  }
+  return change;
+};
+
+const STILL_ASKED =
+  "Changes inside .git, and to files that run by themselves, such as git hooks, CI workflows and coding agents' settings and instructions, still ask.";
+
 const projectNote = (sandbox: SandboxProfile | null, root: string): string => {
   switch (sandbox) {
     case null:
-      return `Changes will be written directly to the host filesystem. Scope: ${root}. This permission lasts until the session ends. With a command allowed for the session, the agent can then run code it wrote without asking.`;
+      return `Changes will be written directly to the host filesystem. Scope: ${root}. This permission lasts until the session ends. With a command allowed for the session, the agent can then run code it wrote without asking. ${STILL_ASKED}`;
     case 'workspace':
-      return 'Changes remain isolated in the workspace overlay. Applying them to the host requires separate confirmation.';
+      return `Changes remain isolated in the workspace overlay. Applying them to the host requires separate confirmation. ${STILL_ASKED}`;
     case 'security':
-      return "Changes remain in the sandbox's memory and are discarded when the session ends.";
+      return `Changes remain in the sandbox's memory and are discarded when the session ends. ${STILL_ASKED}`;
     case 'inspect':
       return 'The inspect sandbox keeps the project read-only: changes to it fail.';
   }
@@ -130,7 +232,7 @@ export const openApproval = (
   now: number,
 ): ApprovalPanel => {
   const options = approvalOptions(request, sandbox);
-  const lines = writtenContent(request)?.split('\n').length ?? 0;
+  const lines = writtenChange(request)?.lines.length ?? 0;
   return {
     request,
     sandbox,
@@ -229,7 +331,7 @@ export const describeKept = (approval: SessionApproval): string => {
     case 'file':
       return `Edits and overwrites of ${path} are allowed for the rest of the session.`;
     case 'project':
-      return `File changes in ${path}, except those inside .git directories, are allowed for the rest of the session.`;
+      return `File changes in ${path} are allowed for the rest of the session, except inside .git directories and to files that run by themselves, such as git hooks.`;
     case 'tool':
       return `Every ${approval.tool} call is allowed for the rest of the session.`;
   }

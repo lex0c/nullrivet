@@ -25,9 +25,9 @@ Each tool declares its effect: `read`, `write` or `exec`. Before a call runs, th
 - **The engagement window,** in the `security` sandbox: outside it, `bash` and `bash_background` are
   refused, while reading, searching and editing files stay available. Commands still running when
   the window ends are stopped.
-- **Your approval,** in `ask` mode, for a call that is not read-only: after the checks above, the
-  broker shows you the call and waits for your answer, unless an approval you kept for the session
-  covers it. A denial is refused as `approval.denied`, with your reason. The checks a wait can
+- **Your approval,** in `ask` mode, for a call that is not read-only, and without a sandbox for a
+  read of credentials, such as `.env` or `~/.ssh`: after the checks above, the broker shows you the
+  call and waits for your answer, unless an approval you kept for the session covers it. A denial is refused as `approval.denied`, with your reason. The checks a wait can
   change, such as the window and the sandbox still running, are made again after your answer, and
   an approval you asked to keep is kept only once its call is cleared to run. Without a sandbox,
   the file a write reaches is resolved again right before it runs: if a link changed it while you

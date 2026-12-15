@@ -809,8 +809,11 @@ The first SIGINT or SIGTERM drains: the daemon stops reading events, drops and c
 batches waiting, cancels the sessions running by their steps of ending, waits for them up to 60
 seconds, and exits with 0. Sessions still running then are sent SIGKILL, their records are waited
 for 10 seconds more, and the daemon exits with 1. A second signal sends SIGKILL to every session and
-exits with 1; a session's sandbox ends with it. A daemon killed by SIGKILL leaves its sessions to
-end by their own limits, since they run in process groups of their own.
+exits with 1; a session's sandbox ends with it. A signal that comes while the daemon starts, from
+the moment it handles its faults, is taken the same way: the daemon finishes starting, writes
+`daemon.started`, and drains at once, so its socket is removed and its last records written. A
+daemon killed by SIGKILL leaves its sessions to end by their own limits, since they run in process
+groups of their own.
 
 An internal error of the daemon, an exception that nothing else handled, stops it as the first
 signal does: it is written on stderr, the daemon drains, writes its last records with the reason

@@ -13,16 +13,18 @@ file it reads or a session it continues.
 |---|---|---|
 | `auto` (default) | Every tool, without confirmation | Work you would let the agent do on its own |
 | `readonly` | Read tools only: `read_file`, `glob`, `grep`, `git`, `delegate`, MCP tools declared `read`, and `report_finding` in an unattended task | Reviews, questions, investigations |
-| `ask` | Every tool; read tools run at once, and every other call waits for your approval | Work you want to follow step by step, in the interactive session |
+| `ask` | Every tool; read tools run at once, except a read of credentials without a sandbox, and every other call waits for your approval | Work you want to follow step by step, in the interactive session |
 
 ## Choosing a mode
 
 - `-p readonly` or `--permission readonly` on the command line, or `NULLRIVET_PERMISSION` in the
   environment; likewise `ask`.
 - In the interactive session, `Shift+Tab` or `/permission`. `Shift+Tab` goes from `auto` to `ask`,
-  then to `readonly` and back to `auto`: each press but that last one tightens the mode, so
-  stopping changes from `ask` never passes through `auto`. The switch applies from the next tool call, a task in progress included, and the
-  conversation records it so the model knows.
+  then to `readonly` and back to `auto`: each press but that last one narrows what the agent can
+  change, so stopping changes from `ask` never passes through `auto`. From `ask` to `readonly`,
+  though, reads of credentials without a sandbox stop asking, since `readonly` does not hold them.
+  The switch applies from the next tool call, a task in progress included, and the conversation
+  records it so the model knows.
 - The presets of `--unattended` set the mode with the sandbox; see below.
 
 To make `readonly` the default, as on a machine used for security work, set it in your shell's
@@ -39,12 +41,16 @@ session. The `defensive` and `offensive` presets of `--unattended` run in `auto`
 ## Ask mode
 
 In `ask` mode, nullrivet stops before each change and each command and shows you the call in full:
-the sandbox it runs in, the command and its directory, the replacements of an edit, the content of a
-file it writes (the first 40 lines, and `v` shows the rest), or the server and arguments of an MCP
-call. Nothing is cut short, and characters a terminal would hide or show as something else, such as
-bidirectional controls and zero-width spaces, appear as their code point, `<U+202E>`, so what you
-read is what runs. Each line of a command starts with `$` or `>`, so a long line that wraps never
-looks like a second command. Read tools run without asking.
+the sandbox it runs in, the command and its directory, the replacements of an edit, what a write
+changes in the file it replaces, as a diff against the file as it is now (in a sandbox, as the
+sandbox sees it), or the content of a new file (the first 40 lines, and `v` shows the rest), or the
+server and arguments of an MCP call. A file that is binary, not UTF-8 text, larger than 1 MiB or too
+different to compare is shown as the whole new content, and the request says why; so is a file of
+credentials, such as `.env`, whose secrets the request does not show. Nothing is cut
+short, and characters a terminal would hide or show as something else, such as bidirectional
+controls and zero-width spaces, appear as their code point, `<U+202E>`, so what you read is what
+runs. Each line of a command starts with `$` or `>`, so a long line that wraps never looks like a
+second command. Read tools run without asking, except a read of credentials without a sandbox.
 
 <ApprovalDiagram />
 
@@ -53,7 +59,7 @@ looks like a second command. Read tools run without asking.
 | Allow once | Nothing: the next call asks again. |
 | Allow this exact command (or call) for this session | The same command, or the same arguments, in the same tool; for a file change, only while it reaches the same file. The same command through `bash_background` still asks. |
 | Allow edits and overwrites of this file for this session | Edits and rewrites of that file. |
-| Allow all file changes in this project for this session | Edits and rewrites of any file in the project directory, except in `.git`: git runs its hooks and configuration, and `git status` does not show changes there, so those still ask. |
+| Allow all file changes in this project for this session | Edits and rewrites of any file in the project directory, except the files that run without anyone invoking them, which still ask: those in `.git`, whose hooks and configuration git runs and whose changes `git status` does not show; git hooks, their directory set by `core.hooksPath` included, the configuration of pre-commit, lefthook and husky 4, and lefthook's scripts; CI workflows of GitHub, GitLab, CircleCI, Buildkite, Jenkins, Azure Pipelines and Bitbucket; `.envrc`; editor tasks; development containers; and coding agents' settings and instructions, such as `.claude/` and `AGENTS.md`; at the project's root and at the root of a git repository inside it, such as a submodule. The request tells you what such a file is. |
 | Allow every `bash_jobs` call for this session | Listing and waiting for background jobs, which changes nothing. |
 | Deny, or Deny and give a reason | The call does not run. The agent reads your reason, and is told not to reach the same effect another way. |
 
@@ -70,6 +76,14 @@ looks like a second command. Read tools run without asking.
   them.
 - **The interactive session only.** A task given on the command line, on stdin or with `--json`
   has nobody to ask: it is refused in `ask` mode rather than run in another mode.
+- **Reading credentials asks too.** Without a sandbox, `read_file` and `grep` read your own files,
+  so they ask before reading a file of credentials: `.env` files, keys and certificates such as
+  `id_rsa` and `*.pem`, `.netrc`, `.npmrc`, `~/.ssh`, `~/.aws`, `~/.kube`, `~/.config/gh` and
+  similar directories of your home, `/etc/shadow` and the environment of processes. The request
+  says what the file holds, since what the agent reads is sent to the model provider. A search of
+  a directory leaves those files out and says which, and a subagent, which cannot ask, is refused
+  them. This covers known names and places, not every secret: `git`, `glob` and MCP tools are not
+  checked, and a secret kept under another name is read without asking.
 
 <Aside type="caution" title="Session approvals can combine">
   Remembered commands may execute code modified during this session. File permissions and command
@@ -83,10 +97,11 @@ looks like a second command. Read tools run without asking.
 
 In `readonly`, the model is offered only the read tools, and the tool broker refuses any other call
 before it runs, whether the model was offered the tool or not. In `ask`, the tool broker holds each
-call that is not read-only until you answer, and checks it again after your answer, including,
-without a sandbox, the file a write reaches: an approval is kept only for a call that then runs,
-and the scrollback says it is kept only then. The mode also appears in the system prompt, but nothing
-depends on the model reading it.
+call that is not read-only, and without a sandbox each read of credentials, until you answer,
+unless the call is refused without you, as one whose arguments the tool rejects, and checks it
+again after your answer, including, without a sandbox, the file a write reaches: an approval is
+kept only for a call that then runs, and the scrollback says it is kept only then. The mode also
+appears in the system prompt, but nothing depends on the model reading it.
 
 The mode is checked before each call, not while one runs: a switch to `readonly` refuses new calls
 and stops nothing `auto` already started. A command in progress runs to its end, and background jobs
@@ -95,7 +110,8 @@ end when nullrivet exits.
 
 <Aside type="caution" title="readonly is not a sandbox">
   It prevents changes made through nullrivet's tools. It does not stop the agent from reading any
-  file your user can read, `~/.ssh` included, and what it reads is sent to the model provider. An MCP
+  file your user can read, `~/.ssh` included, and what it reads is sent to the model provider.
+  Unlike `ask`, it does not hold reads of credentials for your approval. An MCP
   tool is `read` because the MCP file declares it so, not because its server guarantees it has no
   effect, and its arguments reach the server.
 </Aside>
@@ -136,7 +152,9 @@ A task run without a user takes its mode and sandbox from a preset, on Linux onl
 
 - **A session file** records the mode and the sandbox it ran with, but continuing it uses those of
   the command line; continuing in a looser mode (`readonly`, then `ask`, then `auto`), or without
-  the sandbox, prints a warning. Approvals given in `ask` mode are never saved.
+  the sandbox, prints a warning. That order ranks what the agent can change, not what it can read:
+  continuing an `ask` session in `readonly` prints no warning, though without a sandbox its reads
+  of credentials then run without asking. Approvals given in `ask` mode are never saved.
 - **`AGENTS.md` files** are project data: they can say how to build and test, not change the mode.
 - **The MCP file** decides which of a server's tools are offered and with which effect; the mode then
   applies to them like to any other tool.

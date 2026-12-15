@@ -368,7 +368,8 @@ The first `SIGINT` or `SIGTERM` drains: the daemon stops reading events, drops a
 the batches not yet started, cancels the running sessions so that they close their sandboxes and evidence logs, waits up to 60 seconds for
 them, and exits with 0. A cancelled session whose evidence log is not verified within that time
 leaves it unverified in its record. Sessions still running then are killed, and the daemon exits with 1. A
-second signal kills every session at once. An internal error of the daemon stops it as the first
+second signal kills every session at once. A signal sent while the daemon starts is taken the
+same way: it finishes starting and stops at once, with its last records. An internal error of the daemon stops it as the first
 signal does, with the reason `internal error` and its details on stderr, and it exits with 1; the
 next signal kills every session at once.
 

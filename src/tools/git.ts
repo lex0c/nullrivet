@@ -1,4 +1,5 @@
 import { stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { HEAD_TAIL_DEFAULT_LINES, headTailSummary } from '../context/output-reduction.ts';
 import { errorMessage } from '../errors.ts';
 import {
@@ -63,6 +64,68 @@ export const gitEnv = (): Record<string, string> => ({
 
 export const configArgs = (entries: readonly string[]): string[] =>
   entries.flatMap((e) => ['-c', e]);
+
+// Thrown when git finds a repository it does not read, as one owned by another user or with a
+// configuration it cannot parse: where it runs the hooks from is then not known.
+export class GitRefusedError extends Error {
+  override name = 'GitRefusedError';
+}
+
+const REFUSAL_SHOWN_CHARS = 300;
+
+// The directory whose hooks git runs for the repository at `cwd`, core.hooksPath applied, as an
+// absolute path; null when there is no repository there, or git is missing. Reading it runs
+// nothing: every program the configuration could name is disabled, but for the hooks path, which
+// is what is asked. The system configuration is read, unlike in the tool's own commands: it can
+// set core.hooksPath, and the git the session's commands run reads it. Rejects with
+// GitRefusedError when git refuses the repository, and with an Error when it does not answer in
+// time.
+export const hooksDirectory = async (cwd: string, signal?: AbortSignal): Promise<string | null> => {
+  const { GIT_CONFIG_NOSYSTEM: _hidden, ...env } = gitEnv();
+  const inherited = process.env.GIT_CONFIG_NOSYSTEM;
+  let run: ProcessRunResult;
+  try {
+    run = await runProcess({
+      file: 'git',
+      args: [
+        '--no-pager',
+        ...configArgs(HARDENING_CONFIG.filter((entry) => !entry.startsWith('core.hooksPath='))),
+        'rev-parse',
+        '--git-path',
+        'hooks',
+      ],
+      cwd,
+      // In English, so that a missing repository is told apart from a refused one.
+      env: {
+        ...env,
+        ...(inherited === undefined ? {} : { GIT_CONFIG_NOSYSTEM: inherited }),
+        LC_ALL: 'C',
+      },
+      timeoutMs: GIT_TIMEOUT_MS,
+      ...(signal === undefined ? {} : { signal }),
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (run.termination !== 'exited') {
+    throw new Error(
+      run.termination === 'timeout' ? 'git did not answer in time' : 'git was stopped',
+    );
+  }
+  if (run.exitCode !== 0) {
+    if (run.stderr.includes('not a git repository')) return null;
+    const reason = run.stderr.trim().split('\n')[0] ?? '';
+    throw new GitRefusedError(
+      reason.length === 0
+        ? `git exited with code ${run.exitCode}`
+        : reason.slice(0, REFUSAL_SHOWN_CHARS),
+    );
+  }
+  // The path is printed as is, relative to `cwd` unless absolute, and ends with one line feed.
+  const path = run.stdout.endsWith('\n') ? run.stdout.slice(0, -1) : run.stdout;
+  return path.length === 0 ? null : resolve(cwd, path);
+};
 
 const FILTER_KEY = /^filter\.(.+)\.(clean|smudge|process|required)$/;
 const DIFF_KEY = /^diff\.(.+)\.(textconv|command)$/;

@@ -2,7 +2,12 @@ import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { InvalidArgumentError, optionalBoolean, optionalString, requireString } from './args.ts';
 import { fileSystemError, loadTextFileBytes } from './file-io.ts';
-import { compileGlob, LISTING_TRUNCATED_NOTE, listDirectory } from './file-walk.ts';
+import {
+  compileGlob,
+  LISTING_TRUNCATED_NOTE,
+  listDirectory,
+  type PathMatcher,
+} from './file-walk.ts';
 import type { SearchRequest, SearchResult } from './grep-search.ts';
 import { displayPath, resolvePath } from './paths.ts';
 import { type Tool, type ToolResult, toolError } from './types.ts';
@@ -62,6 +67,22 @@ const runSearch = (request: SearchRequest, signal: AbortSignal): Promise<SearchO
     worker.postMessage(request);
   });
 
+const readArguments = (
+  input: Record<string, unknown>,
+): { regex: RegExp; filter: PathMatcher | undefined; pathArg: string | undefined } => {
+  const pattern = requireString(input, 'pattern');
+  if (pattern.length === 0) throw new InvalidArgumentError("'pattern' must not be empty");
+  const regex = compilePattern(
+    pattern,
+    optionalBoolean(input, 'literal') ?? false,
+    optionalBoolean(input, 'ignore_case') ?? false,
+  );
+  const globArg = optionalString(input, 'glob');
+  const filter =
+    globArg === undefined || globArg.length === 0 ? undefined : compileGlob(globArg, 'glob');
+  return { regex, filter, pathArg: optionalString(input, 'path') };
+};
+
 export const grepTool: Tool = {
   name: 'grep',
   description:
@@ -84,18 +105,16 @@ export const grepTool: Tool = {
     required: ['pattern'],
   },
   effect: 'read',
+  readPaths: (input, cwd) => {
+    const path = input.path;
+    return [resolvePath(typeof path === 'string' && path.length > 0 ? path : '.', cwd)];
+  },
+  validate: (input) => {
+    readArguments(input);
+    return null;
+  },
   async execute(input, ctx): Promise<ToolResult> {
-    const pattern = requireString(input, 'pattern');
-    if (pattern.length === 0) throw new InvalidArgumentError("'pattern' must not be empty");
-    const regex = compilePattern(
-      pattern,
-      optionalBoolean(input, 'literal') ?? false,
-      optionalBoolean(input, 'ignore_case') ?? false,
-    );
-    const globArg = optionalString(input, 'glob');
-    const filter =
-      globArg === undefined || globArg.length === 0 ? undefined : compileGlob(globArg, 'glob');
-    const pathArg = optionalString(input, 'path');
+    const { regex, filter, pathArg } = readArguments(input);
     const target = resolvePath(pathArg ?? '.', ctx.cwd);
     const notes: string[] = [];
 
@@ -124,8 +143,15 @@ export const grepTool: Tool = {
       if (list.truncated) notes.push(LISTING_TRUNCATED_NOTE);
     }
 
+    // A file the search was given by name was checked before the call: only a directory's files
+    // are left out here.
     const outcome = await runSearch(
-      { files, source: regex.source, flags: regex.flags },
+      {
+        files,
+        source: regex.source,
+        flags: regex.flags,
+        ...(isFile || ctx.withhold === undefined ? {} : { withhold: ctx.withhold }),
+      },
       ctx.signal,
     );
     if (outcome === 'aborted') return toolError('tool.aborted', 'grep was aborted');
@@ -138,6 +164,13 @@ export const grepTool: Tool = {
     }
     if (!outcome.ok) return toolError('grep.failed', outcome.message);
     const result = outcome.result;
+    if (result.withheld !== undefined) {
+      const { count, names } = result.withheld;
+      const more = count - names.length;
+      notes.push(
+        `${count} file(s) holding credentials were not searched: ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}; read_file reads one once the user allows it`,
+      );
+    }
 
     if (result.skipped > 0) {
       notes.unshift(`${result.skipped} file(s) over 10 MiB or unreadable were skipped`);

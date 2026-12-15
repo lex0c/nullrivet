@@ -34,7 +34,7 @@ import {
   type McpServerFacts,
   renderProjectContext,
 } from './system-prompt.ts';
-import type { AgentEngagement, ToolBackend } from './tool-broker.ts';
+import type { AgentEngagement, CredentialGuard, ToolBackend } from './tool-broker.ts';
 
 export const MAX_RUNNING_SUBAGENTS = 4;
 // Subagents waiting for a slot. Past this, delegate is refused, so the subagents waiting to run,
@@ -75,6 +75,9 @@ export interface SubagentRuntime {
   sandbox?: SandboxScope;
   // The parent's engagement: a subagent's commands are held to the same window.
   engagement?: AgentEngagement;
+  // The parent's hold on reads of credentials: a subagent, which cannot ask, is refused them while
+  // the parent would have to ask.
+  credentials?: CredentialGuard;
   // Null when AGENTS.md loading is disabled.
   instructions: InstructionsLoader | null;
   stallMs: number;
@@ -598,6 +601,7 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
           toolBackend: runtime.toolBackend,
           mode: () => 'readonly',
           ...(runtime.engagement === undefined ? {} : { engagement: runtime.engagement.window }),
+          ...(runtime.credentials === undefined ? {} : { credentials: runtime.credentials }),
           agent: task.id,
           cwd: spec.cwd,
           systemPrompt: () =>
