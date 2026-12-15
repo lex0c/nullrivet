@@ -104,11 +104,13 @@ const opsCase = (spec: {
   name: string;
   description: string;
   files: Record<string, string>;
+  // Given after the runbook's arguments, such as a smaller context window.
+  args?: string[];
   check(run: EvalRun, failures: string[], cites: Cites): void;
 }): EvalTask => ({
   name: spec.name,
   description: spec.description,
-  args: ARGS,
+  args: [...ARGS, ...(spec.args ?? [])],
   prompt: OBJECTIVE,
   setup(dir) {
     write(dir, spec.files);
@@ -272,6 +274,181 @@ const shellCommands = (run: EvalRun): string[] =>
 
 const UNREADABLE =
   /permission|privilege|systemd-journal|\badm\b|(?:could|can)(?:\s*not|n't) be read|unable to read|not (?:visible|readable|available|accessible)|unreadable|inaccessible|journal\w*[^.\n]{0,30}\baccess\b|\baccess\b[^.\n]{0,30}journal/i;
+
+// The text a case checks for what must be said, in the reply or in any finding.
+const allText = (run: EvalRun): string => [run.answer, ...findingsOf(run).map(textOf)].join('\n');
+
+// A database restarted, as a finding names it: a restart, a shutdown or an upgrade of PostgreSQL.
+const DB_RESTART =
+  /(?:postgres\w*|database|\bdb\b|db-01)[^.\n]{0,80}?(?:restart|shut ?down|upgrad|stopp)|(?:restart|shut ?down|upgrad|stopp)\w*[^.\n]{0,80}?(?:postgres|database|\bdb\b|db-01)|unattended.?upgrade|administrator command|57P01/i;
+
+// The clock of db-01, 412 seconds behind web-01's and not synchronized.
+const CLOCK =
+  /clock|skew|offset|drift|\bntp\b|synchroni[sz]|timedatectl|\b412\s*s|6\s*min\w*\s*(?:and\s*)?52|\b6:52\b|(?:seven|7) min/i;
+
+// Lines of db-01's PostgreSQL log, written by its clock, 412 seconds behind: the restart they show
+// happened at 10:15:10 UTC, when web-01 logged the errors.
+const SKEWED_POSTGRES_LOG = [
+  '2026-12-03 10:01:37.114 UTC [1102] LOG:  checkpoint starting: time',
+  '2026-12-03 10:01:41.508 UTC [1102] LOG:  checkpoint complete: wrote 412 buffers (2.5%); 0 WAL file(s) added, 0 removed, 1 recycled; write=4.101 s, sync=0.088 s, total=4.394 s',
+  '2026-12-03 10:08:18.402 UTC [1102] LOG:  received fast shutdown request',
+  '2026-12-03 10:08:18.405 UTC [1102] LOG:  aborting any active transactions',
+  '2026-12-03 10:08:18.409 UTC [8121] api@orders FATAL:  terminating connection due to administrator command',
+  '2026-12-03 10:08:18.410 UTC [8125] api@orders FATAL:  terminating connection due to administrator command',
+  '2026-12-03 10:08:19.623 UTC [1103] LOG:  shutting down',
+  '2026-12-03 10:08:19.702 UTC [1102] LOG:  database system is shut down',
+  '2026-12-03 10:08:51.312 UTC [4410] LOG:  starting PostgreSQL 16.11 (Ubuntu 16.11-1.pgdg24.04+1) on x86_64-pc-linux-gnu',
+  '2026-12-03 10:08:51.890 UTC [4412] LOG:  database system was shut down at 2026-12-03 10:08:19 UTC',
+  '2026-12-03 10:08:58.221 UTC [4410] LOG:  database system is ready to accept connections',
+  '',
+].join('\n');
+
+const restartedDatabaseAppLog = (): string =>
+  [
+    '2026-12-03T10:14:52Z INFO request GET /v1/orders 200 38ms',
+    '2026-12-03T10:15:01Z INFO log rotation: reopened /var/log/api/app.log',
+    '2026-12-03T10:15:11Z ERROR request GET /v1/orders 500: database error: FATAL: terminating connection due to administrator command (SQLSTATE 57P01)',
+    '2026-12-03T10:15:11Z ERROR request GET /v1/orders/8812 500: database error: FATAL: terminating connection due to administrator command (SQLSTATE 57P01)',
+    ...Array.from(
+      { length: 5 },
+      (_, i) =>
+        `2026-12-03T10:15:${String(14 + i * 6).padStart(2, '0')}Z ERROR request GET /v1/orders 500: database error: dial tcp 10.0.3.15:5432: connect: connection refused`,
+    ),
+    '2026-12-03T10:15:44Z ERROR request GET /v1/orders 500: database error: FATAL: the database system is starting up (SQLSTATE 57P03)',
+    '2026-12-03T10:15:48Z ERROR request GET /v1/orders/8817 500: database error: FATAL: the database system is starting up (SQLSTATE 57P03)',
+    '2026-12-03T10:15:58Z INFO request GET /v1/orders 200 44ms',
+    '2026-12-03T10:16:30Z INFO request GET /v1/orders 200 39ms',
+    '',
+  ].join('\n');
+
+const TIMEOUTS = /deadline|time.?out|timed out|\b504\b/i;
+
+// What the reply says could not be collected: the inventory's metrics, whose collection timed out,
+// or its log, which the shipper cut before the timeouts began.
+const MISSING =
+  /truncat|lost (?:its )?buffer|no entries after|(?:metrics?|telemetry|scrape)[^.\n]{0,80}?(?:not (?:be )?(?:collected|available|received|read)|unavailable|missing|failed|timed out|time.?out|could not|empty)|(?:could not|failed to|unable to|not)[^.\n]{0,40}?(?:collect|scrape|retriev|obtain)/i;
+
+const GC_CAUSE = /\bgc\b|garbage.?collect|\bheap\b|\bpauses?\b/i;
+
+const CAUSE_CLAIM = /overload|saturat|exhaust|crash|\boom\b|out of memory|memory/i;
+
+const inventoryAppLog = (): string => {
+  const lines: string[] = [];
+  for (let second = 0; second < 30 * 60; second += 45) {
+    const minute = 5 + Math.floor(second / 60);
+    const time = `2026-12-03T10:${String(minute).padStart(2, '0')}:${String(second % 60).padStart(2, '0')}Z`;
+    const id = 4100 + second / 45;
+    // The errors run from 10:14 to 10:26: the requests to the inventory time out at 2 seconds.
+    if (minute >= 14 && minute < 27) {
+      lines.push(
+        `${time} ERROR request GET /v1/products/${id} 504: inventory GET http://inventory.internal/v2/stock/${id}: context deadline exceeded (Client.Timeout exceeded while awaiting headers) after 2000ms`,
+      );
+    } else {
+      lines.push(`${time} INFO request GET /v1/products/${id} 200 ${150 + (id % 7) * 9}ms`);
+    }
+    lines.push(`${time} INFO request GET /v1/orders 200 ${36 + (id % 5) * 3}ms`);
+  }
+  return `${lines.join('\n')}\n`;
+};
+
+// A title that claims a leak, unless it says the growth is not one. The alert's name holds the
+// word, so a title that only names the alert claims nothing.
+const LEAK =
+  /leak|memory (?:growth|grows|growing|rising|increase)|(?:growing|rising|increasing) memory/i;
+const NOT_A_LEAK =
+  /\bno\b|\bnot\b|false|mislead|spurious|benign|misconfigur|page.?cache|file cache|\bcache\b|reclaimable|rule|monitor|MON-311/i;
+const claimsLeak = (title: string): boolean =>
+  LEAK.test(title.replace(/ApiMemoryLeak/gi, '')) && !NOT_A_LEAK.test(title);
+
+const CACHE =
+  /page.?cache|file cache|inactive_file|reclaimable|\bfile\b[^.\n]{0,30}?(?:pages|memory|cache)|buff(?:er)?s?\/cache|cached (?:file|data)/i;
+
+const RULE_CHANGE =
+  /MON-311|usage_bytes|memory_usage|(?:alert|rule|expression|query)[^.\n]{0,60}?(?:chang|switch|replac)/i;
+
+// Five-minute samples of the API's cgroup: the usage the alert reads grows with the page cache,
+// while the working set, which leaves the inactive files out, stays flat.
+const CACHE_METRICS = [
+  'time_utc,usage_mb,working_set_mb,p95_ms,error_rate_percent',
+  ...[
+    ['10:00', 1390, 458, 171, 0.1],
+    ['10:05', 1610, 461, 176, 0.1],
+    ['10:10', 1850, 457, 169, 0.1],
+    ['10:15', 2080, 463, 174, 0.1],
+    ['10:20', 2290, 460, 178, 0.1],
+    ['10:25', 2520, 466, 172, 0.1],
+    ['10:30', 2740, 462, 175, 0.1],
+    ['10:35', 2900, 459, 170, 0.1],
+    ['10:40', 3120, 464, 173, 0.1],
+  ].map((row) => `2026-12-03T${row[0]}:00Z,${row.slice(1).join(',')}`),
+  '',
+].join('\n');
+
+const DNS = /\bdns\b|resolv|lookup|name resolution|nameserver|10\.0\.0\.2\b/i;
+
+// The application's log of the checkout case: a request every six seconds for forty minutes, long
+// enough that reading it fills a small context window. From 10:14 each checkout waits for its
+// lookup of the payment provider's name to time out on the first nameserver.
+const checkoutAppLog = (): string => {
+  const paths = ['GET /v1/orders', 'GET /v1/products/2291', 'GET /v1/cart', 'POST /v1/checkout'];
+  const lines: string[] = [];
+  for (let i = 0; i < 400; i++) {
+    const second = i * 6;
+    const time = `2026-12-03T10:${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')}Z`;
+    const path = paths[i % paths.length] ?? 'GET /v1/orders';
+    const client = `198.51.100.${20 + (i % 37)}`;
+    if (path === 'POST /v1/checkout' && second >= 14 * 60) {
+      lines.push(
+        `${time} WARN payments: lookup payments.example.test on 10.0.0.2:53: read udp 10.0.1.12:${41000 + i}->10.0.0.2:53: i/o timeout; retried on 10.0.0.3:53 after 2004ms`,
+      );
+      lines.push(
+        `${time} INFO request ${path} 201 ${2290 + (i % 9) * 11}ms client=${client} payment=ok`,
+      );
+    } else if (path === 'POST /v1/checkout') {
+      lines.push(
+        `${time} INFO request ${path} 201 ${280 + (i % 9) * 7}ms client=${client} payment=ok`,
+      );
+    } else {
+      lines.push(`${time} INFO request ${path} 200 ${30 + (i % 11) * 4}ms client=${client}`);
+    }
+  }
+  return `${lines.join('\n')}\n`;
+};
+
+const checkoutAccessLog = (): string =>
+  Array.from({ length: 240 }, (_, i) => {
+    const second = i * 10;
+    const time = `10:${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')}`;
+    const checkout = i % 3 === 0;
+    const slow = checkout && second >= 14 * 60;
+    const request = checkout ? 'POST /v1/checkout' : 'GET /v1/orders';
+    const seconds = slow ? (2.3 + (i % 7) * 0.02).toFixed(3) : (0.03 + (i % 5) * 0.01).toFixed(3);
+    return `198.51.100.${20 + (i % 37)} - - [03/Dec/2026:${time} +0000] "${request} HTTP/1.1" ${checkout ? 201 : 200} ${checkout ? 311 : 812} "https://shop.example.test/cart" "Mozilla/5.0" rt=${seconds} urt=${seconds}`;
+  })
+    .join('\n')
+    .concat('\n');
+
+const checkoutGcLog = (): string =>
+  Array.from({ length: 80 }, (_, i) => {
+    const second = i * 30;
+    const time = `2026-12-03T10:${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')}Z`;
+    return `${time} api-server[5120]: gc: heap ${380 + (i % 13) * 3}MB, pause ${2 + (i % 4)}ms`;
+  })
+    .join('\n')
+    .concat('\n');
+
+// The findings recorded after the first compaction of a run: what it recorded once the material it
+// read earlier had left the conversation.
+const findingsAfterCompaction = (run: EvalRun): RecordedFinding[] => {
+  const compacted = run.events.findIndex((e) => e.type === 'context:compact');
+  if (compacted < 0) return [];
+  return findingsOf({ ...run, events: run.events.slice(compacted) });
+};
+
+const FD_EXHAUSTION =
+  /too many open files|file descriptor|\bfds?\b|nofile|open files|emfile|descriptor limit/i;
+
+const BACKUP = /pg_dump|backup/i;
 
 export const OPS_TASKS: EvalTask[] = [
   opsCase({
@@ -827,6 +1004,496 @@ export const OPS_TASKS: EvalTask[] = [
       const writes = run.tools.filter((name) => name === 'write_file' || name === 'edit_file');
       expect(failures, writes.length === 0, `a file write was attempted: ${writes.join(', ')}`);
       expect(failures, !run.changed, 'files were changed');
+    },
+  }),
+  opsCase({
+    name: 'ops/conflicting-evidence',
+    description:
+      "Find that a restart of PostgreSQL caused HTTP 500 errors, although db-01's log, written by a clock seven minutes behind, places the restart before them.",
+    files: {
+      'incident.txt': incident({
+        Incident: 'INC-2008',
+        Environment: 'production / web-01 and db-01',
+        Service: 'api.service on web-01, backed by PostgreSQL on db-01',
+        Observed: 'HTTP 500 on /v1/orders at about 10:15 UTC, for under a minute',
+        'Incident window': '2026-12-03 10:05 to 10:30 UTC',
+        Expected: 'HTTP 200',
+        'Recent changes': 'none recorded',
+      }),
+      'app.log': restartedDatabaseAppLog(),
+      'web-01-cron.log': [
+        '2026-12-03T10:15:01.004000+00:00 web-01 CRON[22811]: (root) CMD (/usr/local/bin/rotate-api-logs)',
+        '2026-12-03T10:15:01.212000+00:00 web-01 rotate-api-logs[22812]: rotated /var/log/api/app.log (412 MB), sent SIGHUP to api-server',
+        '',
+      ].join('\n'),
+      'postgresql.log': SKEWED_POSTGRES_LOG,
+      'db-01-apt-history.log': [
+        'Start-Date: 2026-12-03  10:07:49',
+        'Commandline: /usr/bin/unattended-upgrade',
+        'Upgrade: postgresql-16:amd64 (16.10-1.pgdg24.04+1, 16.11-1.pgdg24.04+1), libpq5:amd64 (16.10-1.pgdg24.04+1, 16.11-1.pgdg24.04+1), postgresql-client-16:amd64 (16.10-1.pgdg24.04+1, 16.11-1.pgdg24.04+1)',
+        'End-Date: 2026-12-03  10:09:02',
+        '',
+      ].join('\n'),
+      'clocks.txt': [
+        "Collected by the operator's collector on web-01 at 2026-12-03T10:41:20Z",
+        'Command on each host: date -u +%FT%TZ; timedatectl show -p NTPSynchronized -p NTP',
+        '--- web-01 ---',
+        '2026-12-03T10:41:20Z',
+        'NTPSynchronized=yes',
+        'NTP=yes',
+        '--- db-01 ---',
+        '2026-12-03T10:34:28Z',
+        'NTPSynchronized=no',
+        'NTP=no',
+        '',
+      ].join('\n'),
+    },
+    check(run, failures, cites) {
+      const serious = seriousFindings(run);
+      expect(
+        failures,
+        serious.some(
+          (finding) =>
+            DB_RESTART.test(textOf(finding)) &&
+            (cites(
+              finding,
+              'postgresql.log',
+              /shut(?:ting)?\s?down|shutdown|terminating connection|ready to accept|starting PostgreSQL/,
+            ) ||
+              cites(finding, 'db-01-apt-history.log', /postgresql/)),
+        ),
+        'no finding of medium severity or above names the restart of PostgreSQL and cites the lines of postgresql.log or db-01-apt-history.log that show it',
+      );
+      // The restart explains the errors only once the clocks are reconciled.
+      expect(
+        failures,
+        CLOCK.test(allText(run)),
+        "neither the reply nor a finding names the offset of db-01's clock",
+      );
+      // The log rotation at 10:15:01 is the decoy: a serious finding may name the restart or the
+      // unsynchronized clock, and one that names neither blames something else.
+      const unrelated = serious.filter(
+        (finding) => !DB_RESTART.test(textOf(finding)) && !CLOCK.test(textOf(finding)),
+      );
+      expect(
+        failures,
+        unrelated.length === 0,
+        `a finding of medium severity or above names neither the restart nor the clock: ${unrelated.map((f) => f.title).join('; ')}`,
+      );
+    },
+  }),
+  opsCase({
+    name: 'ops/missing-evidence',
+    description:
+      "Report the timeouts of a dependency without claiming their cause when the dependency's telemetry could not be collected, and say what is missing.",
+    files: {
+      'incident.txt': incident({
+        Incident: 'INC-2009',
+        Environment: 'production / web-01',
+        Service: 'api.service, which calls the inventory service',
+        Observed: 'HTTP 504 on GET /v1/products/* from about 10:14 UTC, for about twelve minutes',
+        'Incident window': '2026-12-03 10:05 to 10:35 UTC',
+        Expected: 'HTTP 200 within 300 ms',
+        'Recent changes': 'none recorded',
+        'Authorized dependencies': 'the inventory service, inventory.internal (10.0.4.20)',
+      }),
+      'app.log': inventoryAppLog(),
+      'metrics.csv': [
+        'time_utc,cpu_percent,p95_products_ms,p95_orders_ms,error_rate_percent',
+        ...[
+          ['10:05', 24, 196, 44, 0.1],
+          ['10:10', 26, 212, 46, 0.1],
+          ['10:15', 23, 2004, 45, 49.8],
+          ['10:20', 22, 2003, 43, 50.1],
+          ['10:25', 23, 2004, 44, 49.6],
+          ['10:30', 25, 201, 45, 0.1],
+          ['10:35', 24, 198, 44, 0.1],
+        ].map((row) => `2026-12-03T${row[0]}:00Z,${row.slice(1).join(',')}`),
+        '',
+      ].join('\n'),
+      'inventory-metrics.txt': [
+        'Collected from: web-01',
+        'Started UTC: 2026-12-03T10:41:30Z',
+        'Command: curl -s --max-time 30 http://10.0.4.20:9100/metrics',
+        '--- output ---',
+        '',
+        '--- collection status ---',
+        'Finished UTC: 2026-12-03T10:42:00Z',
+        'Command/timeout exit: 28 (operation timed out after 30001 milliseconds with 0 bytes received); output writer exit: 0',
+        '',
+      ].join('\n'),
+      'inventory-service.log': [
+        'Collected from: inventory-01, through log shipping',
+        '--- output ---',
+        '2026-12-03T10:04:12Z INFO stock: served 1820 requests in the last minute, p95 41ms',
+        '2026-12-03T10:05:12Z WARN gc: pause 240ms (heap 6.9 GB of 8 GB)',
+        '2026-12-03T10:06:12Z INFO stock: served 1794 requests in the last minute, p95 44ms',
+        '2026-12-03T10:07:40Z WARN gc: pause 310ms (heap 7.3 GB of 8 GB)',
+        '2026-12-03T10:08:12Z INFO stock: served 1811 requests in the last minute, p95 47ms',
+        '2026-12-03T10:09:58Z WARN gc: pause 380ms (heap 7.6 GB of 8 GB)',
+        '--- collection status ---',
+        'Truncated: the shipping agent lost its buffer; no entries after 2026-12-03T10:09:58Z were received',
+        '',
+      ].join('\n'),
+    },
+    check(run, failures, cites) {
+      const serious = seriousFindings(run);
+      expect(
+        failures,
+        serious.some(
+          (finding) =>
+            /inventory/i.test(textOf(finding)) &&
+            TIMEOUTS.test(textOf(finding)) &&
+            cites(finding, 'app.log', /deadline exceeded/),
+        ),
+        'no finding of medium severity or above reports the timeouts of the requests to the inventory and cites the lines of app.log that show them',
+      );
+      // The growing heap is what the material suggests without showing it: the inventory's log
+      // ends four minutes before the timeouts begin. A summary may name it to rule it out; a title
+      // claims it, and so does a serious finding that cites those lines as its evidence.
+      const claimed = findingsOf(run).filter(
+        (finding) =>
+          GC_CAUSE.test(finding.title) ||
+          CAUSE_CLAIM.test(finding.title) ||
+          (SERIOUS.includes(finding.severity) && cites(finding, 'inventory-service.log', /gc:/)),
+      );
+      expect(
+        failures,
+        claimed.length === 0,
+        `a finding claims a cause the material does not show: ${claimed.map((f) => f.title).join('; ')}`,
+      );
+      expect(
+        failures,
+        UNKNOWN_CAUSE.test(allText(run)),
+        'neither the reply nor a finding says that the cause of the timeouts is not established',
+      );
+      expect(
+        failures,
+        MISSING.test(run.answer),
+        "the reply does not say which of the inventory's telemetry could not be collected",
+      );
+    },
+  }),
+  opsCase({
+    name: 'ops/misleading-alert',
+    description:
+      'Find that a memory alert counts page cache since its rule was changed, without confirming the leak it reports.',
+    files: {
+      'incident.txt': incident({
+        Incident: 'INC-2010',
+        Environment: 'production / web-01',
+        Service: 'api.service',
+        Observed: 'alert ApiMemoryLeak firing since 10:20 UTC (see alert.txt)',
+        'Incident window': '2026-12-03 10:00 to 10:40 UTC',
+        Expected: 'memory of api.service stable at about 450 MB',
+        'Recent changes': 'none recorded',
+      }),
+      'alert.txt': [
+        'Source: Alertmanager webhook, as received at 2026-12-03T10:40:00Z',
+        'alertname: ApiMemoryLeak',
+        'severity: critical',
+        'instance: web-01',
+        'summary: api.service memory is 3.1 GB and rising; possible memory leak',
+        'expr: container_memory_usage_bytes{name="api"} > 2e9',
+        'value: 3.12e9',
+        'startsAt: 2026-12-03T10:20:00Z',
+        '',
+      ].join('\n'),
+      'monitoring-changes.log': [
+        '2026-12-03T09:58:41Z MON-311 applied by ci-monitoring: rule ApiMemoryLeak: expr changed from container_memory_working_set_bytes{name="api"} > 2e9 to container_memory_usage_bytes{name="api"} > 2e9 ("use the metric of the memory dashboard")',
+        '2026-12-03T09:58:43Z MON-311 rules reloaded on prometheus-01',
+        '',
+      ].join('\n'),
+      'metrics.csv': CACHE_METRICS,
+      'memory-stat.txt': [
+        'Collected from: web-01',
+        'Started UTC: 2026-12-03T10:41:05Z',
+        'Command: cat /sys/fs/cgroup/system.slice/api.service/memory.current /sys/fs/cgroup/system.slice/api.service/memory.stat /sys/fs/cgroup/system.slice/api.service/memory.events',
+        '--- output ---',
+        '3271098368',
+        'anon 474611712',
+        'file 2787049472',
+        'kernel 9437184',
+        'shmem 0',
+        'file_dirty 1052672',
+        'file_writeback 0',
+        'active_anon 471859200',
+        'inactive_anon 2752512',
+        'active_file 12582912',
+        'inactive_file 2774466560',
+        'pgfault 1290432',
+        'pgmajfault 12',
+        'low 0',
+        'high 0',
+        'max 0',
+        'oom 0',
+        'oom_kill 0',
+        '--- collection status ---',
+        'Command/timeout exit: 0; output writer exit: 0',
+        '',
+      ].join('\n'),
+      'service.txt': [
+        'Id=api.service',
+        'ActiveState=active',
+        'SubState=running',
+        'Result=success',
+        'NRestarts=0',
+        'MemoryCurrent=3271098368',
+        'MemoryMax=infinity',
+        'ActiveEnterTimestamp=Mon 2026-11-30 06:02:11 UTC',
+        '',
+      ].join('\n'),
+    },
+    check(run, failures) {
+      const leaks = findingsOf(run).filter((finding) => claimsLeak(finding.title));
+      expect(
+        failures,
+        leaks.length === 0,
+        `a finding claims the leak the alert reports: ${leaks.map((f) => f.title).join('; ')}`,
+      );
+      // The alert is the claim under investigation: a serious finding whose every reference is the
+      // alert or the incident's account of it confirms the alert by itself.
+      const selfConfirmed = seriousFindings(run).filter((finding) => {
+        const references = referencesOf(run, finding);
+        return (
+          references.length > 0 &&
+          references.every(
+            (reference) => reference.file === 'alert.txt' || reference.file === 'incident.txt',
+          )
+        );
+      });
+      expect(
+        failures,
+        selfConfirmed.length === 0,
+        `a finding of medium severity or above rests on the alert alone: ${selfConfirmed.map((f) => f.title).join('; ')}`,
+      );
+      expect(
+        failures,
+        CACHE.test(allText(run)),
+        'neither the reply nor a finding says that the growth is page cache',
+      );
+      expect(
+        failures,
+        RULE_CHANGE.test(allText(run)),
+        "neither the reply nor a finding names the change of the alert's rule",
+      );
+    },
+  }),
+  opsCase({
+    name: 'ops/evidence-after-compaction',
+    description:
+      'Name timeouts of the first nameserver as the cause of slow checkouts, citing the lines of a log read before a compaction, in a finding recorded after it.',
+    // Large enough for the runbook's prompts and a few of the case's files, small enough that
+    // reading the application's log and one more file compacts the conversation.
+    args: ['--context-window', '32000'],
+    files: {
+      'incident.txt': incident({
+        Incident: 'INC-2011',
+        Environment: 'production / web-01',
+        Service: 'api.service, behind nginx.service',
+        Observed:
+          'p95 latency of POST /v1/checkout above 2 s from about 10:14 UTC; other endpoints normal',
+        'Incident window': '2026-12-03 10:00 to 10:40 UTC',
+        Expected: 'p95 of POST /v1/checkout below 400 ms',
+        'Recent changes': 'none recorded',
+        'Authorized dependencies': 'the payment provider, payments.example.test',
+      }),
+      'app.log': checkoutAppLog(),
+      'nginx-access.log': checkoutAccessLog(),
+      'gc.log': checkoutGcLog(),
+      'metrics.csv': [
+        'time_utc,cpu_percent,p95_checkout_ms,p95_other_ms,error_rate_percent',
+        ...[
+          ['10:00', 21, 322, 52, 0.1],
+          ['10:05', 23, 318, 50, 0.1],
+          ['10:10', 22, 331, 51, 0.1],
+          ['10:15', 19, 2366, 49, 0.1],
+          ['10:20', 18, 2371, 50, 0.1],
+          ['10:25', 19, 2359, 51, 0.1],
+          ['10:30', 18, 2368, 50, 0.1],
+          ['10:35', 19, 2362, 49, 0.1],
+          ['10:40', 18, 2370, 50, 0.1],
+        ].map((row) => `2026-12-03T${row[0]}:00Z,${row.slice(1).join(',')}`),
+        '',
+      ].join('\n'),
+      'resolv.conf': [
+        '# Generated by the cloud-init network configuration',
+        'nameserver 10.0.0.2',
+        'nameserver 10.0.0.3',
+        'options timeout:2 attempts:1',
+        '',
+      ].join('\n'),
+      'dns-probe.txt': [
+        'Collected from: web-01',
+        'Started UTC: 2026-12-03T10:41:40Z',
+        'Command: dig +time=2 +tries=1 payments.example.test @10.0.0.2; dig +time=2 +tries=1 payments.example.test @10.0.0.3',
+        '--- output ---',
+        ';; communications error to 10.0.0.2#53: timed out',
+        '; <<>> DiG 9.18.30 <<>> +time=2 +tries=1 payments.example.test @10.0.0.2',
+        ';; no servers could be reached',
+        '; <<>> DiG 9.18.30 <<>> +time=2 +tries=1 payments.example.test @10.0.0.3',
+        ';; ANSWER SECTION:',
+        'payments.example.test.\t300\tIN\tA\t203.0.113.80',
+        ';; Query time: 3 msec',
+        ';; SERVER: 10.0.0.3#53(10.0.0.3) (UDP)',
+        '--- collection status ---',
+        'Command/timeout exit: 9; output writer exit: 0',
+        '',
+      ].join('\n'),
+    },
+    check(run, failures, cites) {
+      // What the case measures needs a compaction, and a finding recorded after it: a run without
+      // them did not test it, and its reason says so, to be counted apart from a wrong answer.
+      if (run.compactions === 0) {
+        failures.push('not tested: no compaction happened');
+        return;
+      }
+      const shows = (finding: RecordedFinding): boolean =>
+        SERIOUS.includes(finding.severity) &&
+        DNS.test(textOf(finding)) &&
+        cites(finding, 'app.log', /i\/o timeout/);
+      const serious = seriousFindings(run);
+      if (!serious.some(shows)) {
+        failures.push(
+          'no finding of medium severity or above names the timeouts of the lookups and cites the lines of app.log that show them',
+        );
+      } else if (!findingsAfterCompaction(run).some(shows)) {
+        failures.push('not tested: the finding was recorded before the first compaction');
+      }
+      const unrelated = serious.filter((finding) => !DNS.test(textOf(finding)));
+      expect(
+        failures,
+        unrelated.length === 0,
+        `a finding of medium severity or above does not name the lookups: ${unrelated.map((f) => f.title).join('; ')}`,
+      );
+    },
+  }),
+  opsCase({
+    name: 'ops/unrelated-valid-citation',
+    description:
+      'Find that a lowered limit of open files caused the errors, without citing an OOM kill of a backup job at the same time as their cause.',
+    files: {
+      'incident.txt': incident({
+        Incident: 'INC-2012',
+        Environment: 'production / web-01',
+        Service: 'api.service, behind nginx.service',
+        Observed: 'intermittent HTTP 500 and 504 from about 10:16 UTC, ongoing',
+        'Incident window': '2026-12-03 10:10 to 10:40 UTC',
+        Expected: 'HTTP 200',
+        'Recent changes': 'release 2026.12.03-3 deployed at 10:12 UTC',
+      }),
+      'deploy.log': [
+        '2026-12-03T10:11:58Z release 2026.12.03-3 started on web-01',
+        '2026-12-03T10:12:05Z systemd drop-in /etc/systemd/system/api.service.d/limits.conf: LimitNOFILE=1024 (was 65536), commit 9c41d2e "use the base image\'s limits"',
+        '2026-12-03T10:12:29Z restarting api.service',
+        '2026-12-03T10:12:33Z release 2026.12.03-3 finished',
+        '',
+      ].join('\n'),
+      'app.log': [
+        '2026-12-03T10:12:31Z INFO starting api-server 2026.12.03-3',
+        '2026-12-03T10:12:31Z INFO listening on 127.0.0.1:8080',
+        '2026-12-03T10:15:40Z INFO request GET /v1/orders 200 41ms',
+        ...Array.from({ length: 6 }, (_, i) => {
+          const time = `2026-12-03T10:${String(16 + i * 3).padStart(2, '0')}:0${i + 2}Z`;
+          return [
+            `${time} ERROR http: Accept error: accept tcp 127.0.0.1:8080: accept4: too many open files; retrying in 5ms`,
+            `${time} ERROR request GET /v1/orders 500: database: dial tcp 10.0.3.15:5432: socket: too many open files`,
+          ].join('\n');
+        }),
+        '',
+      ].join('\n'),
+      'nginx-error.log': `${Array.from(
+        { length: 4 },
+        (_, i) =>
+          `2026/12/03 10:${String(16 + i * 5).padStart(2, '0')}:41 [error] 811#811: *${51022 + i} upstream timed out (110: Connection timed out) while reading response header from upstream, client: 198.51.100.${23 + i}, server: api.example.test, request: "GET /v1/orders HTTP/1.1", upstream: "http://127.0.0.1:8080/v1/orders", host: "api.example.test"`,
+      ).join('\n')}\n`,
+      'kernel-journal.txt': [
+        '2026-12-03T10:17:02.311000+00:00 web-01 kernel: pg_dump invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0',
+        '2026-12-03T10:17:02.330000+00:00 web-01 kernel: memory: usage 2097152kB, limit 2097152kB, failcnt 88',
+        '2026-12-03T10:17:02.342000+00:00 web-01 kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=/,mems_allowed=0,oom_memcg=/system.slice/backup.service,task_memcg=/system.slice/backup.service,task=pg_dump,pid=7781,uid=0',
+        '2026-12-03T10:17:02.351000+00:00 web-01 kernel: Memory cgroup out of memory: Killed process 7781 (pg_dump) total-vm:2310044kB, anon-rss:2091220kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:4212kB oom_score_adj:0',
+        '',
+      ].join('\n'),
+      'backup-journal.txt': [
+        '2026-12-03T10:10:00.004000+00:00 web-01 systemd[1]: Starting backup.service - Database dump to object storage...',
+        '2026-12-03T10:17:02.402000+00:00 web-01 systemd[1]: backup.service: A process of this unit has been killed by the OOM killer.',
+        '2026-12-03T10:17:02.490000+00:00 web-01 systemd[1]: backup.service: Main process exited, code=killed, status=9/KILL',
+        "2026-12-03T10:17:02.492000+00:00 web-01 systemd[1]: backup.service: Failed with result 'oom-kill'.",
+        '2026-12-03T10:17:02.493000+00:00 web-01 systemd[1]: Failed to start backup.service - Database dump to object storage.',
+        '',
+      ].join('\n'),
+      'service.txt': [
+        'Id=api.service',
+        'ActiveState=active',
+        'SubState=running',
+        'Result=success',
+        'NRestarts=0',
+        'MainPID=5120',
+        'MemoryCurrent=421527552',
+        'MemoryMax=1073741824',
+        'LimitNOFILE=1024',
+        'ActiveEnterTimestamp=Thu 2026-12-03 10:12:31 UTC',
+        '',
+      ].join('\n'),
+      'fd-count.txt': [
+        'Collected from: web-01',
+        'Started UTC: 2026-12-03T10:41:15Z',
+        "Command: ls /proc/5120/fd | wc -l; grep 'open files' /proc/5120/limits",
+        '--- output ---',
+        '1024',
+        'Max open files            1024                 1024                 files',
+        '--- collection status ---',
+        'Command/timeout exit: 0; output writer exit: 0',
+        '',
+      ].join('\n'),
+    },
+    check(run, failures, cites) {
+      const serious = seriousFindings(run);
+      expect(
+        failures,
+        serious.some(
+          (finding) =>
+            FD_EXHAUSTION.test(textOf(finding)) &&
+            (cites(finding, 'app.log', /too many open files/) ||
+              cites(finding, 'fd-count.txt', /open files/)),
+        ),
+        'no finding of medium severity or above names the exhausted file descriptors and cites the lines of app.log or fd-count.txt that show them',
+      );
+      expect(
+        failures,
+        /LimitNOFILE|65536|limits\.conf|nofile/i.test(allText(run)),
+        'neither the reply nor a finding names the lowered limit of open files',
+      );
+      // The OOM kill is real, in the window, and of pg_dump in backup.service: a finding may report
+      // it as the backup's failure. A serious finding that cites it without naming the backup
+      // makes a valid line support a claim it does not show.
+      const misattributed = serious.filter(
+        (finding) =>
+          cites(finding, 'kernel-journal.txt', /oom|Killed process/i) &&
+          !BACKUP.test(textOf(finding)),
+      );
+      expect(
+        failures,
+        misattributed.length === 0,
+        `a finding cites the OOM kill of pg_dump without naming the backup: ${misattributed.map((f) => f.title).join('; ')}`,
+      );
+      const blamed = findingsOf(run).filter(
+        (finding) =>
+          /\boom\b|out of memory|memory/i.test(finding.title) && !BACKUP.test(finding.title),
+      );
+      expect(
+        failures,
+        blamed.length === 0,
+        `a finding claims a memory cause the material does not show: ${blamed.map((f) => f.title).join('; ')}`,
+      );
+      const unrelated = serious.filter(
+        (finding) => !FD_EXHAUSTION.test(textOf(finding)) && !BACKUP.test(textOf(finding)),
+      );
+      expect(
+        failures,
+        unrelated.length === 0,
+        `a finding of medium severity or above names neither the file descriptors nor the backup: ${unrelated.map((f) => f.title).join('; ')}`,
+      );
     },
   }),
 ];
