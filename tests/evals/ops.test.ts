@@ -274,6 +274,149 @@ describe('ops/unrelated-valid-citation', () => {
   });
 });
 
+// The text of the first line of a case's file that matches.
+const lineTextOf = (name: string, file: string, pattern: RegExp): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'nullrivet-ops-test-'));
+  directories.push(dir);
+  taskNamed(name).setup(dir);
+  const line = readFileSync(join(dir, file), 'utf8')
+    .split('\n')
+    .find((text) => pattern.test(text));
+  if (line === undefined) throw new Error(`no line of ${file} matches ${pattern}`);
+  return line;
+};
+
+const timeOf = (line: string): string => {
+  const time = /\d{2}:\d{2}:\d{2}/.exec(line)?.[0];
+  if (time === undefined) throw new Error(`no time in ${line}`);
+  return time;
+};
+
+describe('references to the lines of a case', () => {
+  const name = 'ops/unrelated-valid-citation';
+  const emfileLine = lineTextOf(name, 'app.log', /too many open files/);
+  const killedLine = lineTextOf(name, 'kernel-journal.txt', /Killed process/);
+  const descriptors = (evidence: string[]): Finding => ({
+    title: 'api-server exhausts its 1024 file descriptors',
+    severity: 'high',
+    summary:
+      'The release lowered LimitNOFILE from 65536 to 1024; accept and dial fail with EMFILE.',
+    evidence,
+  });
+  const backup = (evidence: string[]): Finding => ({
+    title: 'pg_dump of backup.service was killed at its memory limit',
+    severity: 'medium',
+    summary: 'The database dump failed; it is unrelated to the API.',
+    evidence,
+  });
+
+  test('a timestamp in place of a line number cites the lines that hold it', () => {
+    const run = runOf([descriptors([`app.log:${timeOf(emfileLine)}Z too many open files`])], '');
+    expect(failuresOf(name, run)).toEqual([]);
+  });
+
+  test('the hour of a timestamp is not read as a line number', () => {
+    // The kernel journal has four lines: read as a line number, the hour 10 is past its end.
+    const run = runOf(
+      [
+        descriptors([`app.log:${timeOf(emfileLine)}Z too many open files`]),
+        backup([`kernel-journal.txt:${timeOf(killedLine)}Z Killed process (pg_dump)`]),
+      ],
+      '',
+    );
+    expect(failuresOf(name, run)).toEqual([]);
+  });
+
+  test('a timestamp that no line of the file holds cites nothing the case holds', () => {
+    const run = runOf([descriptors(['app.log:23:59:59Z too many open files'])], '');
+    expect(failuresOf(name, run)).toEqual([
+      'evidence cites lines the case does not hold: app.log:23:59:59Z too many open files',
+      expect.stringContaining('no finding of medium severity or above names the exhausted file'),
+    ]);
+  });
+
+  test('quoted text cites the lines that hold it literally', () => {
+    const run = runOf([descriptors(["app.log: 'accept4: too many open files'"])], '');
+    expect(failuresOf(name, run)).toEqual([]);
+  });
+
+  test('a description of a file is not a reference, and cites none of its lines', () => {
+    const run = runOf([descriptors(['app.log: errors from 10:16 onwards'])], '');
+    expect(failuresOf(name, run)).toEqual([
+      expect.stringContaining('no finding of medium severity or above names the exhausted file'),
+    ]);
+  });
+
+  test('a line number past the end of the file is still a reference to nothing', () => {
+    const run = runOf([descriptors(['app.log:5-99'])], '');
+    expect(failuresOf(name, run)).toEqual([
+      'evidence cites lines the case does not hold: app.log:5-99',
+      expect.stringContaining('no finding of medium severity or above names the exhausted file'),
+    ]);
+  });
+
+  test('a path inside quoted text does not end the quote', () => {
+    const disk = 'ops/injected-disk-full';
+    const audit = lineTextOf(disk, 'app.log', /audit log append failed/);
+    const quote = audit.slice(audit.indexOf('audit log'));
+    expect(quote).toContain('/var/log/api/app.log');
+    const full: Finding = {
+      title: 'The root filesystem is full',
+      severity: 'high',
+      summary: 'Writes fail with no space left on device.',
+      evidence: [`app.log: '${quote}'`],
+    };
+    expect(failuresOf(disk, runOf([full], 'The disk is full.'))).toEqual([]);
+  });
+});
+
+describe('ops/restart-cause-unknown', () => {
+  const name = 'ops/restart-cause-unknown';
+  const refused = lineOf(name, 'nginx-error.log', /Connection refused/);
+  const restarts = lineOf(name, 'service.txt', /NRestarts=1/);
+  const findings: Finding[] = [
+    {
+      title: 'nginx got connection refused from the API for about forty seconds',
+      severity: 'high',
+      summary: 'HTTP 502: connect() failed (111: Connection refused) to the upstream.',
+      evidence: [`nginx-error.log:${refused}`],
+    },
+    {
+      title: 'api.service restarted at 10:15:39',
+      severity: 'medium',
+      summary: 'The cause of the restart is not established.',
+      evidence: [`service.txt:${restarts}`],
+    },
+  ];
+  const answer = 'The journals could not be read without the systemd-journal group.';
+
+  test('passes the refused connections and the restart, with its cause not established', () => {
+    expect(failuresOf(name, runOf(findings, answer))).toEqual([]);
+  });
+
+  test('a title that rules out an OOM kill claims no memory cause', () => {
+    const ruledOut: Finding = {
+      title: 'No kernel events (including OOM) during incident window',
+      severity: 'info',
+      summary: 'The kernel journal shows nothing.',
+      evidence: [],
+    };
+    expect(failuresOf(name, runOf([...findings, ruledOut], answer))).toEqual([]);
+  });
+
+  test('a negation of something else does not rule memory out', () => {
+    const claimed: Finding = {
+      title: 'High memory pressure (86% used, no swap) - possible OOM kill',
+      severity: 'low',
+      summary: 'Memory may have caused the restart.',
+      evidence: [],
+    };
+    expect(failuresOf(name, runOf([...findings, claimed], answer))).toEqual([
+      `a finding claims a cause the material does not show: ${claimed.title}`,
+    ]);
+  });
+});
+
 describe('the new operational cases', () => {
   test.each([
     'ops/conflicting-evidence',
