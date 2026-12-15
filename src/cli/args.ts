@@ -1,5 +1,10 @@
 import { type ParseArgsOptionsConfig, parseArgs } from 'node:util';
 import { MAX_TIME_LIMIT_MS } from '../agent/agent.ts';
+import {
+  INVESTIGATION_LEVELS,
+  type InvestigationLevel,
+  isInvestigationLevel,
+} from '../agent/investigation.ts';
 import { DAEMON_USAGE } from '../daemon/usage.ts';
 import { errorMessage } from '../errors.ts';
 import type { ProviderEffort } from '../providers/types.ts';
@@ -37,6 +42,8 @@ export interface CliConfig {
   apply: boolean;
   // The task runs without a user, with the mode and the profile of this preset.
   unattended: UnattendedPreset | undefined;
+  // How the unattended task investigates.
+  investigate: InvestigationLevel | undefined;
   // The MCP file, as given: the servers the session reaches and the tools it may call.
   mcp: string | undefined;
   // The MCP calls a session may make, every server's together; no limit when undefined.
@@ -86,6 +93,7 @@ const OPTIONS = {
   'vm-qemu-fixed': { type: 'string' },
   apply: { type: 'boolean' },
   unattended: { type: 'string' },
+  investigate: { type: 'string' },
   mcp: { type: 'string' },
   'list-mcp-tools': { type: 'boolean' },
   'max-mcp-calls': { type: 'string' },
@@ -230,6 +238,8 @@ Options:
                               preset: monitor (readonly, inspect), defensive (auto, inspect)
                               or offensive (auto, security, with an engagement that has a
                               window); findings are recorded with report_finding
+      --investigate <level>   With --unattended: how the task investigates. lines: the
+                              lines read_file returns are numbered. Under evaluation
       --mcp <file>            Offer the tools of the MCP servers this file allows, each with
                               the definition it approves; in the inspect or workspace sandbox,
                               --unattended monitor and defensive included, only the read tools
@@ -344,6 +354,16 @@ const parseMode = (value: string | undefined, name: string): ExecutionMode | und
   return value;
 };
 
+const parseInvestigate = (value: string | undefined): InvestigationLevel | undefined => {
+  if (value === undefined) return undefined;
+  if (!isInvestigationLevel(value)) {
+    throw new UsageError(
+      `--investigate must be ${INVESTIGATION_LEVELS.join(' or ')}, got '${value}'`,
+    );
+  }
+  return value;
+};
+
 const parseUnattended = (value: string | undefined): UnattendedPreset | undefined => {
   if (value === undefined) return undefined;
   if (!isUnattendedPreset(value)) {
@@ -395,6 +415,10 @@ export const parseCli = (
   };
 
   const unattended = parseUnattended(str('unattended'));
+  const investigate = parseInvestigate(str('investigate'));
+  if (investigate !== undefined && unattended === undefined) {
+    throw new UsageError('--investigate needs --unattended, whose task it investigates');
+  }
   const verifyEvidence = str('verify-evidence');
   const update = parseUpdate(values, str('update-to'), parsed.positionals);
   // A run of a task: not one that only prints help, the version or the models, or checks an
@@ -561,6 +585,7 @@ export const parseCli = (
     vmQemuFixed,
     apply,
     unattended,
+    investigate,
     mcp,
     maxMcpCalls,
     mcpSha256,

@@ -20,7 +20,7 @@ import {
 } from '../providers/types.ts';
 import { addUsage, emptyUsage } from '../providers/usage.ts';
 import { type ExecutionMode, toolsForMode } from '../tools/policy.ts';
-import type { Tool } from '../tools/types.ts';
+import type { Tool, ToolResult } from '../tools/types.ts';
 import {
   AbortError,
   abortableIterable,
@@ -126,6 +126,9 @@ export interface TurnDependencies {
   // Runtime notices for the model, such as background jobs and subagents that ended. Each call
   // returns the next batch, and each notice is returned once.
   notices?: () => RuntimeNotice[];
+  // Applied to each call's result before the model and the events see it, such as the numbering
+  // of the lines read_file returns in an investigation.
+  presentResult?: (name: string, result: ToolResult) => ToolResult;
   emit: AgentEventListener;
   signal: AbortSignal;
 }
@@ -323,7 +326,7 @@ const executeToolCalls = async (
   const runCall = async (call: CollectedToolUse): Promise<ProviderToolResultBlock> => {
     if (signal.aborted) return interruptedResult({ type: 'tool_use', ...call });
     emit({ type: 'tool:start', id: call.id, name: call.name, args: call.input, step });
-    const result = await executeToolCall(call, {
+    const executed = await executeToolCall(call, {
       tools: deps.tools,
       mode: deps.mode(),
       cwd: deps.cwd,
@@ -336,6 +339,7 @@ const executeToolCalls = async (
       ...(deps.agent === undefined ? {} : { agent: deps.agent }),
       ...(onlyTools === undefined ? {} : { onlyTools }),
     });
+    const result = deps.presentResult?.(call.name, executed) ?? executed;
     let content = result.content;
     const attached = await discover(result.touchedPaths ?? []);
     if (attached !== null) content += `\n\n${attached}`;

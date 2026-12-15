@@ -97,7 +97,10 @@ Reads a UTF-8 text file.
 | `offset` | 0-based index of the first line (default 0). |
 | `limit` | Maximum number of lines (default 2000). |
 
-- Lines are returned verbatim, without line-number prefixes.
+- Lines are returned verbatim, without line-number prefixes. In an unattended task run with
+  `--investigate lines`, each line is preceded by its number in the file and a tab, and the tool's
+  description says so; the session numbers them once the result is back, so a sandbox runs the
+  tool unchanged.
 - Lines longer than 2000 characters are cut and end with `…`.
 - At most 256 KiB of text is returned per call.
 - When the result does not reach the end of the file, it ends with a `[read_file: …]` note giving

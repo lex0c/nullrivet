@@ -18,8 +18,8 @@ baseline only as [Freeze](#freeze) allows, with each change recorded there.
 | Variant | What runs |
 |---|---|
 | A, baseline | The agent as it is on the frozen commit, with each task's arguments. |
-| A2, numbered lines | A, with each line `read_file` returns preceded by its number in the file, in unattended tasks only. |
-| B, evidence-driven | A2, with `--investigate`: each tool result carries an evidence id given by the runtime, the input is evidence of its own kind, and the model has `hypothesis`, `evidence_read` and `conclude`, and `report_finding` with `evidenceIds`, `hypothesisIds`, `confidence` and optional `quotes`, each id and quote checked. |
+| A2, numbered lines | A, with `--investigate lines`: each line `read_file` returns is preceded by its number in the file. |
+| B, evidence-driven | A2, with `--investigate evidence`, which numbers the lines too: each tool result carries an evidence id given by the runtime, the input is evidence of its own kind, and the model has `hypothesis`, `evidence_read` and `conclude`, and `report_finding` with `evidenceIds`, `hypothesisIds`, `confidence` and optional `quotes`, each id and quote checked. |
 
 The three variants run the same tasks, model, prompts, sandbox, step and token budgets and time
 limit. A2 and B are not implemented when this protocol is fixed; the way their runs are read is

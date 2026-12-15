@@ -264,6 +264,27 @@ describe('--apply', () => {
   });
 });
 
+describe('--investigate', () => {
+  test('takes its level with an unattended task', () => {
+    expect(
+      parseCli(['--unattended', 'defensive', '--investigate', 'lines', 'go'], {}, '/tmp'),
+    ).toMatchObject({
+      unattended: 'defensive',
+      investigate: 'lines',
+    });
+    expect(parseCli(['--unattended', 'defensive', 'go'], {}, '/tmp').investigate).toBeUndefined();
+  });
+
+  test('refuses an unknown level, and a task that is not unattended', () => {
+    expect(() =>
+      parseCli(['--unattended', 'monitor', '--investigate', 'deep', 'go'], {}, '/tmp'),
+    ).toThrow("--investigate must be lines, got 'deep'");
+    expect(() => parseCli(['--investigate', 'lines', 'go'], {}, '/tmp')).toThrow(
+      '--investigate needs --unattended, whose task it investigates',
+    );
+  });
+});
+
 describe('--unattended', () => {
   test('takes the mode and the profile of its preset', () => {
     const run = (argv: string[]) => parseCli(argv, {}, '/tmp');

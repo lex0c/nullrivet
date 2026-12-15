@@ -101,6 +101,21 @@ nullrivet --json --unattended monitor "Classify the alerts in the input" < alert
   Confirm a finding before acting on it.
 </Aside>
 
+## Numbered lines
+
+With `--investigate lines`, the lines `read_file` returns are numbered, each preceded by its
+number in the file. A finding's evidence can then name the line it rests on without the model
+counting them, which models often get wrong.
+
+```bash
+nullrivet --json --unattended defensive --investigate lines "Find the cause of the 502 errors in work/"
+```
+
+<Aside type="note" title="Under evaluation">
+  `--investigate` is being measured against the agent without it, and can change or be removed in
+  a later release.
+</Aside>
+
 ## Exit codes
 
 | Code | Meaning |

@@ -390,6 +390,7 @@ export const runCli = async (io: CliIO): Promise<number> => {
       ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),
       ...(config.timeLimitMs === undefined ? {} : { timeLimitMs: config.timeLimitMs }),
       ...(config.unattended === undefined ? {} : { unattended: config.unattended }),
+      ...(config.investigate === undefined ? {} : { investigation: config.investigate }),
       ...(mcp === null ? {} : { mcp: mcp.servers }),
     });
     const warnings = [...resolved.warnings, ...agent.bootWarnings, ...(sandbox?.warnings ?? [])];
