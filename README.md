@@ -267,7 +267,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |
 | `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. The interactive session uses `/apply` instead. |
 | `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor`, `defensive` or `offensive`. See [Unattended tasks](#unattended-tasks). |
-| `--investigate <level>` | With `--unattended`: how the task investigates. `lines`: the lines `read_file` returns are numbered. `evidence`: the same, and what the task observes becomes evidence under an id, which `report_finding` cites. Under evaluation. See [Unattended tasks](#unattended-tasks). |
+| `--investigate <level>` | With `--unattended`: how the task investigates. `lines`: the lines `read_file` returns are numbered. `evidence`: the same, and what the task observes becomes evidence under an id, which the task's hypotheses, findings and conclusion cite. Under evaluation. See [Unattended tasks](#unattended-tasks). |
 | `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. With `--sandbox inspect` or `workspace`, and `--unattended monitor` or `defensive`, every server must be an HTTP one the file opts in to that sandbox, with a read tool, or the session does not start; only the read tools are offered. Refused with `--sandbox security` and `--unattended offensive`. See [MCP servers](#mcp-servers). |
 | `--mcp-sha256 <hash>` | With `--mcp`: the SHA-256 the file must have; a file whose text, as it is read, has another is refused. |
 | `--max-mcp-calls <n>` | With `--mcp`: the calls a session may make to its servers, all of them together; 50 with `--unattended`. A call the server never received is not counted. |
@@ -427,8 +427,8 @@ when any of these changes ([docs/EVALS.md](docs/EVALS.md)).
 | `ask` | The same as `auto` | Read tools run at once, except a read of credentials without a sandbox; every other call runs only once you approve it, in the interactive session. See [Ask mode](#ask-mode). |
 
 `delegate` is offered only in the interactive session, and `report_finding` only to
-[unattended tasks](#unattended-tasks), in every mode, with `evidence_read` under `--investigate
-evidence`. The tools of [MCP servers](#mcp-servers)
+[unattended tasks](#unattended-tasks), in every mode, with `evidence_read`, `hypothesis` and
+`conclude` under `--investigate evidence`. The tools of [MCP servers](#mcp-servers)
 follow the effect the MCP file gives them: in `readonly`, only those it classifies `read`.
 Subagents always run in `readonly`, in every mode: only the main agent changes files or runs
 commands, and a subagent never asks for approval.
@@ -669,10 +669,18 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
   - `evidence` numbers them too, and records what the task observes as evidence, each item under
     an id the runtime gives in order: the material attached to the task is `E1`, and the result of
     each call that reads or runs something begins with the id it became, such as `[evidence E3]`.
-    `report_finding` then requires `evidenceIds`, the ids a finding rests on, and refuses an id the
-    task does not have; `evidence_read` returns an item again by its id. With `--json`, a result's
-    id, kind and source are in its `meta.investigation`, and a finding's ids in
-    `meta.finding.evidenceIds`. See [docs/TOOLS.md](docs/TOOLS.md#evidence_read).
+    The model records its hypotheses with `hypothesis` and its assessment with `conclude`
+    (`incident_supported`, `likely_benign` or `inconclusive`, with a confidence), and
+    `report_finding` requires `evidenceIds` and a `confidence`, and takes `hypothesisIds` and
+    `quotes`. The runtime refuses an id the task does not have, a quote that does not occur in its
+    evidence, and a supported hypothesis or assessment that rests on the attached material alone;
+    whether the evidence supports what the model concludes is not checked. `evidence_read` returns
+    an item again by its id, and a compaction keeps the hypotheses, an index of the evidence and
+    the conclusion. With `--json`, a result's id is in its `meta.investigation`, a hypothesis or
+    conclusion in the `meta.investigation` of its call, and a finding's ids, confidence and the
+    lines its quotes occur in, without their text, in `meta.finding`. The model's assessment is
+    not the task's outcome, which the exit code gives. See
+    [docs/TOOLS.md](docs/TOOLS.md#evidence-driven-investigation).
 
 ### Daemon
 
@@ -717,6 +725,8 @@ journalctl -u ssh -f -o json | jq -c --unbuffered '{source: "sshd", data: .MESSA
 | `delegate` | read | Start a read-only subagent in the background on a self-contained investigation; only its report enters the conversation. |
 | `report_finding` | read | Record a finding of an [unattended task](#unattended-tasks), offered only with `--unattended`. |
 | `evidence_read` | read | Return an item of an unattended task's evidence by its id, offered only with `--investigate evidence`. |
+| `hypothesis` | read | Record or update a hypothesis of an unattended task and the evidence for and against it, offered only with `--investigate evidence`. |
+| `conclude` | read | Record the model's assessment of an unattended task, offered only with `--investigate evidence`. |
 
 Building, testing and git operations that change state go through `bash`. Background jobs run
 until they end, are stopped, or nullrivet exits, and the model is told when one ends or becomes
@@ -816,7 +826,7 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `text:delta` | `text`; separate text blocks of one response are joined by a blank line |
 | `thinking:delta` | `text` |
 | `tool:start` | `id`, `name`, `args`, `step` (the model request of the turn that made the call) |
-| `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)); for `report_finding`, `meta.finding` holds the finding; with `--investigate evidence`, `meta.investigation` holds the evidence id a result became, its kind and its source |
+| `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)); for `report_finding`, `meta.finding` holds the finding; with `--investigate evidence`, `meta.investigation` holds the evidence id a result became, its kind and its source, or the hypothesis or conclusion a `hypothesis` or `conclude` call recorded |
 | `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `compaction: true` for a summary request; `estimated: true` under `--max-tokens` for a request the provider answered without reporting its usage, counted at its estimated prompt and its whole output limit, and for the rest of the output limit of a response or a summary cut after part of its usage was reported |
 | `context:compact:start` | `reason` (`auto`, `manual`, `overflow`) |
 | `context:compact` | `reason`, `strategy` (`llm`, `fallback`), `before`, `after` (estimated tokens) |

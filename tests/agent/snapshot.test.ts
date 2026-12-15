@@ -42,6 +42,24 @@ describe('conversation snapshot', () => {
     expect(parsed.ok && parsed.snapshot.summary).toEqual(summary);
   });
 
+  test("keeps an investigation's part of the summary, and refuses one that is not text", () => {
+    const c = new Conversation();
+    const summary = {
+      ...emptySummary(),
+      llmSummary: 'GOAL:\nx',
+      investigation: 'HYPOTHESES:\nnone',
+    };
+    c.replaceAfterCompaction(
+      assembleHistory(summary, [{ role: 'user', content: 'next' }]),
+      summary,
+    );
+    const snapshot = c.snapshot();
+    const parsed = parse(snapshot);
+    expect(parsed.ok && parsed.snapshot.summary).toEqual(summary);
+    const malformed = parse({ ...snapshot, summary: { ...summary, investigation: 3 } });
+    expect(malformed.ok).toBe(false);
+  });
+
   test('a snapshot is a copy that later changes do not affect', () => {
     const c = toolStep();
     const snapshot = c.snapshot();

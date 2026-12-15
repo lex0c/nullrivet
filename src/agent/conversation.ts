@@ -67,6 +67,9 @@ export interface SummaryState {
   omittedRequests: number;
   filesRead: string[];
   filesModified: string[];
+  // In an evidence-driven investigation, its state when the summary was made, as the runtime
+  // renders it: the investigation, not the summarizer, keeps it.
+  investigation?: string;
 }
 
 export interface PromptShape {

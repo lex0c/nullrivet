@@ -1,12 +1,11 @@
-import { formatBytes } from '../context/output-reduction.ts';
-import { optionalInteger, requireNonEmptyString } from '../tools/args.ts';
 import { numberReadLines, readLines } from '../tools/read-file.ts';
-import { type Tool, type ToolResult, toolError } from '../tools/types.ts';
+import type { Confidence } from '../tools/report-finding.ts';
+import type { Tool, ToolResult } from '../tools/types.ts';
 
 // How an unattended task investigates, beyond its preset. `lines`: the lines read_file returns are
 // numbered, so that a finding cites them by number without counting them. `evidence`: the same,
-// and what the task observes becomes evidence with an id the runtime gives, which report_finding
-// requires and evidence_read returns again.
+// and what the task observes becomes evidence with an id the runtime gives, which the task's
+// hypotheses, findings and conclusion cite.
 export type InvestigationLevel = 'lines' | 'evidence';
 
 export const INVESTIGATION_LEVELS: readonly InvestigationLevel[] = ['lines', 'evidence'];
@@ -40,9 +39,9 @@ export const MAX_EVIDENCE_TEXT_BYTES = 16 * 1024 * 1024;
 // The call's arguments as an item describes its origin, cut to this length.
 const CALL_INPUT_MAX_CHARS = 200;
 
-// Tools whose results are records of the task itself, not of what it investigates: their
-// results become no evidence.
-const RECORDS = new Set(['report_finding', 'evidence_read']);
+// The investigation's own tools and report_finding: their results are records of the task, not of
+// what it investigates, and citing them would make the task its own evidence.
+const RECORDS = new Set(['report_finding', 'evidence_read', 'hypothesis', 'conclude']);
 
 // What a tool's results are as evidence; undefined for a tool whose results become none: the
 // task's records, and the tools that write, whose results report their own change.
@@ -69,6 +68,10 @@ export class EvidenceRegistry {
 
   has(id: string): boolean {
     return this.items.has(id);
+  }
+
+  all(): EvidenceItem[] {
+    return [...this.items.values()];
   }
 
   // The material attached to the task, recorded before any call so that it is E1.
@@ -117,87 +120,132 @@ export class EvidenceRegistry {
   }
 }
 
-const DEFAULT_READ_LIMIT = 2000;
-// As read_file: one result of evidence_read stays within roughly 64k tokens.
-const MAX_READ_BYTES = 256 * 1024;
-
-const originOf = (item: EvidenceItem): string => {
+// Where an item describes its origin, for evidence_read and the summary of a compaction.
+export const originOf = (item: EvidenceItem): string => {
   if (item.call === undefined) return 'the material attached to the task';
   return `${item.call.name} ${item.call.input}${item.isError ? ', which failed' : ''}`;
 };
 
-// Returns an item of the task's evidence again, such as one whose result has left the conversation
-// after a compaction. Its calls become no evidence.
-export const createEvidenceReadTool = (registry: EvidenceRegistry): Tool => ({
-  name: 'evidence_read',
-  description:
-    "Return an item of this task's evidence again by its id, the one on the first line of the tool result it came from, such as [evidence E3]: for one whose result has left the conversation, or to check what it says before you cite it. Returns what the item is and where it came from, then its lines, each preceded by its number and a tab (for a file read with read_file, its number in the file): up to `limit` lines (default 2000) from the 0-based line `offset`.",
-  inputSchema: {
-    type: 'object',
-    properties: {
-      id: { type: 'string', description: 'The evidence id, such as E3.' },
-      offset: {
-        type: 'integer',
-        minimum: 0,
-        description: "0-based index of the first of the item's lines to return (default 0).",
-      },
-      limit: {
-        type: 'integer',
-        minimum: 1,
-        description: `Maximum number of lines to return (default ${DEFAULT_READ_LIMIT}).`,
-      },
-    },
-    required: ['id'],
-  },
-  effect: 'read',
-  // The evidence is kept in this process, never in a sandbox.
-  runsOnHost: true,
-  async execute(input): Promise<ToolResult> {
-    const id = requireNonEmptyString(input, 'id').trim();
-    const offset = optionalInteger(input, 'offset', { min: 0 }) ?? 0;
-    const limit = optionalInteger(input, 'limit', { min: 1 }) ?? DEFAULT_READ_LIMIT;
-    const item = registry.get(id);
-    if (item === undefined) {
-      return toolError(
-        'investigation.unknown_evidence',
-        `this task has no evidence ${id}`,
-        'An evidence id is on the first line of the tool result it came from, such as [evidence E3].',
-      );
+// The number of the first line of the item that holds `quote`, as the tool returned it or as it
+// was shown, preceded by its number and a tab; undefined when no line holds it. A quote is one
+// line: the item's lines are searched one by one.
+export const lineHolding = (item: EvidenceItem, quote: string): number | undefined => {
+  const lines = item.text?.split('\n') ?? [];
+  const index = lines.findIndex(
+    (line, i) => line.includes(quote) || `${item.firstLine + i}\t${line}`.includes(quote),
+  );
+  return index === -1 ? undefined : item.firstLine + index;
+};
+
+export const HYPOTHESIS_STATUSES = [
+  'pending',
+  'supported',
+  'contradicted',
+  'inconclusive',
+] as const;
+
+export type HypothesisStatus = (typeof HYPOTHESIS_STATUSES)[number];
+
+// A hypothesis as the model recorded it: the runtime gives its id and checks that the evidence it
+// cites exists, and that a supported one cites an observation.
+export interface Hypothesis {
+  id: string;
+  statement: string;
+  status: HypothesisStatus;
+  supportingEvidenceIds: string[];
+  contradictingEvidenceIds: string[];
+  openQuestions: string[];
+}
+
+export const ASSESSMENTS = ['incident_supported', 'likely_benign', 'inconclusive'] as const;
+
+export type Assessment = (typeof ASSESSMENTS)[number];
+
+// The model's assessment of the task, which conclude records. The runtime's own status of the task,
+// whether it ended, at a limit or on an error, is its exit and its stop reason, never this.
+export interface Conclusion {
+  assessment: Assessment;
+  confidence: Confidence;
+  hypothesisIds: string[];
+  evidenceIds: string[];
+  limitations: string[];
+}
+
+// The state of one task's investigation.
+export class Investigation {
+  readonly evidence = new EvidenceRegistry();
+  readonly hypotheses = new Map<string, Hypothesis>();
+  conclusion: Conclusion | undefined;
+
+  // Whether the item is evidence a call observed, which alone can confirm what the task concludes.
+  isObservation(id: string): boolean {
+    return this.evidence.get(id)?.kind === 'observation';
+  }
+}
+
+// The investigation's part of a compaction's summary: its hypotheses, in the order they were
+// recorded, an index of its evidence, newest kept first, and its conclusion, at most this long, of
+// which the hypotheses take at most HYPOTHESES_MAX_CHARS. Results are left out: evidence_read
+// returns them.
+export const INVESTIGATION_SUMMARY_MAX_CHARS = 4_000;
+const HYPOTHESES_MAX_CHARS = 2_000;
+const INDEX_ORIGIN_MAX_CHARS = 120;
+// Room kept for the line that says what a list left out.
+const OMITTED_NOTE_CHARS = 40;
+
+const idList = (ids: readonly string[]): string => (ids.length === 0 ? 'none' : ids.join(', '));
+
+// The entries that fit in `room` characters, one per line, taken from the start or, with `newest`,
+// from the end, with a line that names the first and last left out.
+const fitting = (
+  entries: readonly { id: string; text: string }[],
+  room: number,
+  newest: boolean,
+): string[] => {
+  const ordered = newest ? [...entries].reverse() : [...entries];
+  const kept: string[] = [];
+  let left = room - OMITTED_NOTE_CHARS;
+  for (const [index, entry] of ordered.entries()) {
+    if (entry.text.length + 1 > left) {
+      const omitted = ordered.slice(index).map((e) => e.id);
+      const range = newest ? [...omitted].reverse() : omitted;
+      const note = `(${range[0]}${range.length > 1 ? ` to ${range.at(-1)}` : ''} not listed)`;
+      return newest ? [note, ...kept.reverse()] : [...kept, note];
     }
-    if (item.text === undefined) {
-      return toolError(
-        'investigation.evidence_not_kept',
-        `the text of ${id} was not kept: this task's evidence reached ${formatBytes(MAX_EVIDENCE_TEXT_BYTES)}`,
-        'Run the call it came from again to read what it returns now.',
-      );
-    }
-    const lines = item.text.split('\n');
-    if (offset >= lines.length) {
-      return {
-        content: `[evidence_read: offset ${offset} is past the end of ${item.id}, which has ${lines.length} line(s)]`,
-        isError: false,
-        meta: { evidenceId: item.id },
-      };
-    }
-    const shown: string[] = [];
-    let bytes = 0;
-    for (let index = offset; index < Math.min(lines.length, offset + limit); index++) {
-      const line = `${item.firstLine + index}\t${lines[index] ?? ''}`;
-      const added = Buffer.byteLength(line, 'utf8') + 1;
-      if (shown.length > 0 && bytes + added > MAX_READ_BYTES) break;
-      shown.push(line);
-      bytes += added;
-    }
-    const next = offset + shown.length;
-    const notes = [
-      `[evidence ${item.id}: ${item.kind}, from ${originOf(item)}]`,
-      ...shown,
-      ...(next < lines.length
-        ? [
-            `[evidence_read: showing lines ${offset + 1}-${next} of ${lines.length} of ${item.id}; call evidence_read with offset=${next} to continue.]`,
-          ]
-        : []),
-    ];
-    return { content: notes.join('\n'), isError: false, meta: { evidenceId: item.id } };
-  },
-});
+    kept.push(entry.text);
+    left -= entry.text.length + 1;
+  }
+  return newest ? kept.reverse() : kept;
+};
+
+export const renderInvestigation = (investigation: Investigation): string => {
+  const hypotheses = [...investigation.hypotheses.values()].map((h) => ({
+    id: h.id,
+    text: [
+      `${h.id} ${h.status}: ${h.statement}`,
+      `  supporting: ${idList(h.supportingEvidenceIds)}; contradicting: ${idList(h.contradictingEvidenceIds)}`,
+      ...h.openQuestions.map((question) => `  open: ${question}`),
+    ].join('\n'),
+  }));
+  const conclusion = investigation.conclusion;
+  const conclusionLine = `CONCLUSION: ${
+    conclusion === undefined
+      ? 'none recorded'
+      : `${conclusion.assessment}, confidence ${conclusion.confidence}; hypotheses ${idList(conclusion.hypothesisIds)}; evidence ${idList(conclusion.evidenceIds)}`
+  }`;
+  const head = [
+    'HYPOTHESES:',
+    ...(hypotheses.length === 0 ? ['none'] : fitting(hypotheses, HYPOTHESES_MAX_CHARS, false)),
+    'EVIDENCE (evidence_read returns an item by its id):',
+  ];
+  const evidence = investigation.evidence.all().map((item) => ({
+    id: item.id,
+    text: `${item.id} ${item.kind}, from ${originOf(item).slice(0, INDEX_ORIGIN_MAX_CHARS)}`,
+  }));
+  const room = INVESTIGATION_SUMMARY_MAX_CHARS - [...head, conclusionLine].join('\n').length - 2;
+  return [
+    ...head,
+    ...(evidence.length === 0 ? ['none'] : fitting(evidence, room, true)),
+    conclusionLine,
+  ].join('\n');
+};

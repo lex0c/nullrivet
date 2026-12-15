@@ -1,4 +1,5 @@
 import type { AgentEvent } from '../agent/events.ts';
+import type { Conclusion, Hypothesis } from '../agent/investigation.ts';
 import {
   displayText,
   formatApplyReport,
@@ -44,6 +45,17 @@ export const NDJSON_VERSION = 1;
 const recordedFinding = (meta: Record<string, unknown> | undefined): Finding | null => {
   const finding = meta?.finding;
   return typeof finding === 'object' && finding !== null ? (finding as Finding) : null;
+};
+
+// The hypothesis or conclusion an evidence-driven investigation recorded, from the meta of the
+// result of its tool; the investigation's mark is set only by tools on the host.
+const recordedInvestigation = (
+  meta: Record<string, unknown> | undefined,
+): { hypothesis?: Hypothesis; conclusion?: Conclusion } | null => {
+  const record = meta?.investigation;
+  return typeof record === 'object' && record !== null
+    ? (record as { hypothesis?: Hypothesis; conclusion?: Conclusion })
+    : null;
 };
 
 // stdout carries only NDJSON so it can be piped into another program; every line is one event.
@@ -150,6 +162,25 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
             }
             if (finding.evidenceIds !== undefined) {
               diagnostic(grey(`    evidence ids: ${terminalText(finding.evidenceIds.join(', '))}`));
+            }
+            if (finding.confidence !== undefined) {
+              diagnostic(grey(`    confidence: ${terminalText(finding.confidence)}`));
+            }
+            return;
+          }
+          const recorded = recordedInvestigation(event.meta);
+          if (recorded?.hypothesis !== undefined) {
+            const { id, status, statement } = recorded.hypothesis;
+            diagnostic(grey(`  hypothesis ${terminalText(`${id} ${status}: ${statement}`)}`));
+            return;
+          }
+          if (recorded?.conclusion !== undefined) {
+            const { assessment, confidence, limitations } = recorded.conclusion;
+            diagnostic(
+              yellow(`  conclusion: ${terminalText(`${assessment} (confidence ${confidence})`)}`),
+            );
+            for (const limitation of limitations) {
+              diagnostic(grey(`    limitation: ${terminalText(limitation)}`));
             }
             return;
           }

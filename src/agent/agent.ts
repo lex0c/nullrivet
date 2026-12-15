@@ -25,11 +25,13 @@ import type { CollectedToolUse } from './collect.ts';
 import { type CompactionOutcome, compactConversation } from './compactor.ts';
 import { Conversation } from './conversation.ts';
 import type { AgentEventListener, BackgroundWork, PendingEventSource } from './events.ts';
+import { Investigation, type InvestigationLevel, renderInvestigation } from './investigation.ts';
 import {
+  createConcludeTool,
   createEvidenceReadTool,
-  EvidenceRegistry,
-  type InvestigationLevel,
-} from './investigation.ts';
+  createHypothesisTool,
+  withEvidence,
+} from './investigation-tools.ts';
 import {
   type LoopLimits,
   promptShape,
@@ -329,18 +331,27 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
       : options.tools.map((tool) =>
           tool.name === numberedReadFileTool.name ? numberedReadFileTool : tool,
         );
-  // An evidence-driven investigation gives each task a registry of its own, read by tools of its
-  // own. The ones made here, on an empty registry, set the tools' definitions and their place in
-  // the request.
-  const evidence = options.investigation === 'evidence' ? new EvidenceRegistry() : undefined;
-  const investigationTools = evidence === undefined ? [] : [createEvidenceReadTool(evidence)];
   // Last, after the tools every session offers, so the request prefix of the others stays the same.
-  const findings = options.unattended === undefined ? [] : [createReportFindingTool(evidence)];
+  // An evidence-driven investigation gives each task an investigation of its own, read by tools of
+  // its own; the ones made here, on an empty one, set their definitions and place in the request.
+  const taskTools = (investigation: Investigation | undefined): Tool[] => {
+    if (options.unattended === undefined) return [];
+    if (investigation === undefined) return [createReportFindingTool()];
+    return [
+      createEvidenceReadTool(investigation),
+      createHypothesisTool(investigation),
+      createConcludeTool(investigation),
+      withEvidence(createReportFindingTool(), investigation),
+    ];
+  };
+  const evidenceDriven = options.investigation === 'evidence';
   const tools = new Map(
-    [...builtin, ...delegate, ...jobTools, ...investigationTools, ...findings].map((tool) => [
-      tool.name,
-      tool,
-    ]),
+    [
+      ...builtin,
+      ...delegate,
+      ...jobTools,
+      ...taskTools(evidenceDriven ? new Investigation() : undefined),
+    ].map((tool) => [tool.name, tool]),
   );
   const bootWarnings: string[] = [];
   let bootInstructions: InstructionFile[] = [];
@@ -389,21 +400,14 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
         ? undefined
         : setTimeout(() => deadline.abort(new TimeLimitReached(timeLimitMs ?? 0)), timeLimitMs);
     const signal = deadline === null ? external : AbortSignal.any([external, deadline.signal]);
-    // Each task records its own findings, up to the tool's limit, and has its own evidence. The new
-    // tools' definitions are the same, and so is the request prefix.
-    const taskEvidence = options.investigation === 'evidence' ? new EvidenceRegistry() : undefined;
-    if (taskEvidence !== undefined) {
-      // Recorded before any call, so that the attached material is E1, as the system prompt says.
-      if (prompt !== null && runOptions.input !== undefined && runOptions.input.length > 0) {
-        taskEvidence.recordInput(runOptions.input);
-      }
-      const read = createEvidenceReadTool(taskEvidence);
-      tools.set(read.name, read);
+    // Each task records its own findings, up to the tool's limit, and has its own investigation.
+    // The new tools' definitions are the same, and so is the request prefix.
+    const investigation = evidenceDriven ? new Investigation() : undefined;
+    // Recorded before any call, so that the attached material is E1, as the system prompt says.
+    if (investigation !== undefined && prompt !== null && (runOptions.input ?? '').length > 0) {
+      investigation.evidence.recordInput(runOptions.input ?? '');
     }
-    if (options.unattended !== undefined) {
-      const tool = createReportFindingTool(taskEvidence);
-      tools.set(tool.name, tool);
-    }
+    for (const tool of taskTools(investigation)) tools.set(tool.name, tool);
     try {
       const limits: LoopLimits = {
         maxSteps,
@@ -467,10 +471,15 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
                 presentResult: (call: CollectedToolUse, result: ToolResult) => {
                   const tool = tools.get(call.name);
                   if (tool === undefined) return result;
-                  if (taskEvidence !== undefined) return taskEvidence.present(tool, call, result);
+                  if (investigation !== undefined) {
+                    return investigation.evidence.present(tool, call, result);
+                  }
                   return tool.name === numberedReadFileTool.name ? numberReadLines(result) : result;
                 },
               }),
+          ...(investigation === undefined
+            ? {}
+            : { investigationSummary: () => renderInvestigation(investigation) }),
           emit: runOptions.onEvent ?? (() => undefined),
           signal,
         },

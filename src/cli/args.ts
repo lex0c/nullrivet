@@ -240,9 +240,9 @@ Options:
                               window); findings are recorded with report_finding
       --investigate <level>   With --unattended: how the task investigates. lines: the
                               lines read_file returns are numbered. evidence: the same,
-                              and each result becomes evidence with an id, which
-                              report_finding requires and evidence_read returns. Under
-                              evaluation
+                              each result becomes evidence with an id, and the model
+                              records hypotheses and a conclusion that cite it, with
+                              report_finding requiring evidence ids. Under evaluation
       --mcp <file>            Offer the tools of the MCP servers this file allows, each with
                               the definition it approves; in the inspect or workspace sandbox,
                               --unattended monitor and defensive included, only the read tools

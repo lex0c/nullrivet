@@ -41,7 +41,7 @@ const filled = (): Conversation => {
 const run = async (
   conversation: Conversation,
   turns: ScriptedTurn[],
-  options: { signal?: AbortSignal; instructions?: string } = {},
+  options: { signal?: AbortSignal; instructions?: string; investigation?: () => string } = {},
 ) => {
   const provider = createMockProvider(turns, { context_window: 16_000, output_max_tokens: 4_000 });
   const events: AgentEvent[] = [];
@@ -51,6 +51,7 @@ const run = async (
     shape,
     reason: 'manual',
     ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
+    ...(options.investigation === undefined ? {} : { investigation: options.investigation }),
     emit: (e) => events.push(e),
     signal: options.signal ?? new AbortController().signal,
   });
@@ -82,6 +83,27 @@ describe('compactConversation', () => {
     expect(types[0]).toBe('context:compact:start');
     expect(types.at(-1)).toBe('context:compact');
     expect(types.filter((t) => t === 'usage').length).toBeGreaterThan(0);
+  });
+
+  test("puts an investigation's state as it is when each summary is made", async () => {
+    const conversation = filled();
+    let state = 'HYPOTHESES:\nH1 pending: first';
+    await run(conversation, summaries(), { investigation: () => state });
+    expect(firstText(conversation.messages()[0])).toContain('H1 pending: first');
+    expect(conversation.summary()?.investigation).toBe(state);
+    for (let i = 6; i < 10; i++) {
+      conversation.appendUser(`request ${i} ${'p'.repeat(500)}`);
+      conversation.appendAssistant([{ type: 'text', text: `answer ${i} ${'a'.repeat(8_000)}` }]);
+    }
+    state = 'HYPOTHESES:\nH1 supported: first';
+    // An unusable summary falls back, and keeps it too: the runtime holds it, not the summarizer.
+    const { outcome } = await run(conversation, [textTurn('no'), textTurn('no')], {
+      investigation: () => state,
+    });
+    expect(outcome?.strategy).toBe('fallback');
+    const head = firstText(conversation.messages()[0]);
+    expect(head).toContain('H1 supported: first');
+    expect(head).not.toContain('H1 pending');
   });
 
   test('a second compaction updates the previous summary instead of discarding it', async () => {

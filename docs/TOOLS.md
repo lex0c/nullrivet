@@ -405,7 +405,10 @@ tool, so the request prefix of other sessions stays the same.
 | `evidence` | Up to 20 references of one line and up to 512 characters each: `file:line`, commands and what they showed, events of the input. |
 | `actionRequired` | Whether a person needs to act. Left out, it is `true` when `action` is given and `false` otherwise. |
 | `action` | What a person needs to do, up to 1,024 characters; required when `actionRequired` is `true`, and refused when it is `false`. An empty one counts as none. |
-| `evidenceIds` | Only with `--investigate evidence`, and then required: 1 to 20 ids of the task's evidence, such as `E3`, that the finding rests on (see [evidence_read](#evidence_read)). Repeats are recorded once. |
+| `evidenceIds` | Only with `--investigate evidence`, and then required: 1 to 20 ids of the task's evidence, such as `E3`, that the finding rests on (see [Evidence-driven investigation](#evidence-driven-investigation)). Repeats are recorded once. |
+| `confidence` | Only with `--investigate evidence`, and then required: `low`, `medium` or `high`, how firmly the evidence supports the finding. |
+| `hypothesisIds` | Only with `--investigate evidence`: up to 20 ids of the task's hypotheses the finding confirms. |
+| `quotes` | Only with `--investigate evidence`: up to 10 quotes, each `{ "evidenceId", "text" }`, the text one line of up to 512 characters copied from one line of that evidence. |
 
 - **Text.** Fields are trimmed, and a blank one is refused. A finding is read by programs that
   print it in terminals and chats, and the model wrote it after reading material an attacker may
@@ -426,23 +429,31 @@ tool, so the request prefix of other sessions stays the same.
 - **References.** The references are the model's: nothing checks them, and an empty list means it
   gave none. They are not required, since a model made to give one would write one it does not
   have, which would read as checked.
-- **Evidence ids.** With `--investigate evidence`, each id is checked against the task's evidence:
-  a call that cites an id the task does not have is refused with `investigation.unknown_evidence`,
-  naming each, and records nothing. An id that is not of the form `E<n>` is refused with
-  `input.invalid`. That an item supports the finding is the model's claim, which nothing checks.
+- **Evidence ids and quotes.** With `--investigate evidence`, each id is checked against the
+  task's evidence and hypotheses: a call that cites an id the task does not have is refused with
+  `investigation.unknown_evidence` or `investigation.unknown_hypothesis`, naming each, and records
+  nothing; an id that is not of the form `E<n>` or `H<n>` is refused with `input.invalid`. A quote
+  must occur in one line of its evidence, as the tool returned it or as it was shown with its line
+  number, or the call is refused with `investigation.quote_mismatch`; the evidence a quote comes
+  from counts among those the finding rests on. The finding records the number of the line each
+  quote occurs in (`quotes: [{ "evidenceId", "line" }]`), not its text, which the call's arguments
+  already hold. That the evidence supports the finding is the model's claim, which nothing checks.
 - **Where it runs.** On the host, whatever the sandbox: a finding is the task's output, as the
   final reply is. Its effect is `read`, since it changes no file and runs no command, so `monitor`,
   which runs in `readonly`, has it too. The tool knows no channel, recipient or credential: what
   becomes of a finding is decided by the program that reads the output. With an evidence log, the
   call is recorded like any other.
 
-## evidence_read
+## Evidence-driven investigation
 
-Returns an item of an unattended task's evidence again, by its id. It is offered only with
-`--investigate evidence`, before `report_finding`.
+With `--investigate evidence`, an unattended task has three more tools, offered before
+`report_finding`: `evidence_read`, `hypothesis` and `conclude`. They act only on the task's
+investigation, kept in the agent's process: their effect is `read`, they run on the host whatever
+the sandbox, and a sandbox cannot set `meta.investigation` (see [SANDBOX.md](SANDBOX.md)). Each
+task of an agent has an investigation of its own.
 
-In such a task, the runtime records what the task observes, each item under an id it gives in
-order, `E1` first. Ids are never reused, and each task of an agent has evidence of its own.
+The runtime records what the task observes as evidence, each item under an id it gives in order,
+`E1` first, never reused:
 
 | Kind | What it is |
 |---|---|
@@ -452,8 +463,25 @@ order, `E1` first. Ids are never reused, and each task of an agent has evidence 
 
 The result of each such call begins with a line `[evidence E<n>]`, and its `meta.investigation`
 holds the id, the kind and the source (`stdin`, `file`, `command`, `mcp` or `agent`). A call that
-failed is evidence too, since its error says what was found. The results of `evidence_read`,
-`report_finding` and the tools that write are not evidence.
+failed is evidence too, since its error says what was found. The results of the investigation's
+tools, of `report_finding` and of the tools that write are not evidence, so that the task cannot
+cite its own records.
+
+The attached material may have been written by whoever caused the events it describes. A
+hypothesis marked `supported`, and an assessment of `incident_supported` or `likely_benign`, must
+cite at least one `observation`; resting on `E1` alone, or on another agent's report, they are
+refused with `investigation.unsupported`. A finding is not held to this rule, since the `monitor`
+preset classifies the attached material itself.
+
+A compaction keeps the investigation's state in the summary, rendered by the runtime when the
+summary is made: the hypotheses, an index of the evidence with the call each item came from, and
+the conclusion, within 4,000 characters, the oldest evidence left out of the index first. Results
+are not kept there; `evidence_read` returns them. The statements and questions are the model's,
+so the section is fenced as data.
+
+### evidence_read
+
+Returns an item of the task's evidence again, by its id.
 
 | Parameter | Description |
 |---|---|
@@ -469,8 +497,45 @@ failed is evidence too, since its error says what was found. The results of `evi
 - **Errors.** An id the task does not have is refused with `investigation.unknown_evidence`. A
   task keeps up to 16 MB of its evidence's text; past that, an item keeps its id and origin, and
   reading it is refused with `investigation.evidence_not_kept`.
-- **Where it runs.** On the host: the evidence is kept in the agent's process, never in a sandbox,
-  and a sandbox cannot set `meta.investigation` (see [SANDBOX.md](SANDBOX.md)).
+
+### hypothesis
+
+Records a hypothesis of the task, or updates one. A new one gets the next id, `H1` first.
+
+| Parameter | Description |
+|---|---|
+| `id` | The hypothesis to update, such as `H2`; left out, the call records a new one. |
+| `statement` | One line of up to 300 characters; required for a new hypothesis, and replaces the recorded one when given. |
+| `status` | `pending`, `supported`, `contradicted` or `inconclusive`. A new hypothesis is `pending` unless given. |
+| `supportingEvidenceIds` | Up to 20 evidence ids, added to those recorded. |
+| `contradictingEvidenceIds` | Up to 20 evidence ids, added to those recorded. |
+| `openQuestions` | Up to 5 lines of up to 200 characters, what would settle it; replaces those recorded. |
+
+- **Result.** `H<n> recorded: <status>; supporting <ids>; contradicting <ids>.`, or `updated`.
+  The hypothesis, as recorded, is in the result's `meta.investigation.hypothesis`.
+- **Errors.** An id the task does not have: `investigation.unknown_evidence` or
+  `investigation.unknown_hypothesis`. A `supported` hypothesis without an observation among its
+  supporting evidence, or a `contradicted` one without contradicting evidence:
+  `investigation.unsupported`. Past 20 hypotheses, a new one is refused with
+  `investigation.hypothesis_limit`. A refused call records nothing.
+
+### conclude
+
+Records the model's assessment of the task; a later call replaces it.
+
+| Parameter | Description |
+|---|---|
+| `assessment` | Required: `incident_supported`, when the evidence shows the problem or incident happened; `likely_benign`, when it shows it did not or is harmless; `inconclusive`, when it does not settle it. |
+| `confidence` | Required: `low`, `medium` or `high`. |
+| `hypothesisIds` | Up to 20 ids of the hypotheses it rests on. |
+| `evidenceIds` | Up to 20 ids of the evidence it rests on; at least one observation unless the assessment is `inconclusive`. |
+| `limitations` | Up to 10 lines of up to 300 characters, what the evidence could not show. |
+
+- **Result.** `Conclusion recorded: <assessment>, confidence <confidence>.`, or `replaced`. The
+  conclusion is in the result's `meta.investigation.conclusion`.
+- **The task's outcome.** The assessment is the model's statement, in a validated form. Whether
+  the task ended, at a limit, on an error or by cancellation is the runtime's, given by the exit
+  code and the stop reason; a task that ends before `conclude` has no assessment.
 
 ## Background jobs
 

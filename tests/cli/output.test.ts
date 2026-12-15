@@ -156,6 +156,7 @@ describe('findings in one-shot output', () => {
           actionRequired: true,
           action: 'Block the address.\nRotate the password.',
           evidenceIds: ['E1', 'E4'],
+          confidence: 'high',
         },
       },
     });
@@ -168,6 +169,48 @@ describe('findings in one-shot output', () => {
       '    evidence: auth.log:12\n',
       '    evidence: batch:3\n',
       '    evidence ids: E1, E4\n',
+      '    confidence: high\n',
+    ]);
+  });
+
+  test("the plain output shows an investigation's hypotheses and conclusion", () => {
+    const stderr: string[] = [];
+    const sink = createPlainSink({
+      stdout: () => {},
+      stderr: (text) => stderr.push(text),
+      color: false,
+    });
+    const end = (meta: Record<string, unknown>) =>
+      sink.event({ type: 'tool:end', id: 'c', name: 'x', content: '', isError: false, meta });
+    end({
+      investigation: {
+        hypothesis: {
+          id: 'H1',
+          statement: 'The worker ran out\u001b[2J of memory',
+          status: 'supported',
+          supportingEvidenceIds: ['E2'],
+          contradictingEvidenceIds: [],
+          openQuestions: [],
+        },
+      },
+    });
+    end({
+      investigation: {
+        conclusion: {
+          assessment: 'incident_supported',
+          confidence: 'medium',
+          hypothesisIds: ['H1'],
+          evidenceIds: ['E2'],
+          limitations: ['No history of the limit'],
+        },
+      },
+    });
+    // The evidence id of a call's result is not shown.
+    end({ investigation: { evidenceId: 'E3', kind: 'observation', source: 'file' } });
+    expect(stderr).toEqual([
+      '  hypothesis H1 supported: The worker ran out of memory\n',
+      '  conclusion: incident_supported (confidence medium)\n',
+      '    limitation: No history of the limit\n',
     ]);
   });
 });

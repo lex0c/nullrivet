@@ -335,6 +335,14 @@ export const renderSummary = (state: SummaryState): string => {
     ...(requests.length === 0 ? ['(none)'] : requests),
     `FILES_READ: ${list(state.filesRead)}`,
     `FILES_MODIFIED: ${list(state.filesModified)}`,
+    // The runtime lists the ids, but the statements and questions are the agent's, written after
+    // reading the evidence, so the section is fenced as data like the notes.
+    ...(state.investigation === undefined
+      ? []
+      : [
+          'INVESTIGATION (kept by the runtime, statements and questions written by the agent):',
+          fenced('investigation', state.investigation),
+        ]),
     SUMMARY_CLOSE,
   ].join('\n');
 };

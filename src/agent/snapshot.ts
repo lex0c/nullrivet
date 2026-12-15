@@ -158,6 +158,9 @@ const summaryState = (value: unknown): SummaryState | null => {
     omittedRequests: omitted as number,
     filesRead: strings(value.filesRead, 'summary.filesRead'),
     filesModified: strings(value.filesModified, 'summary.filesModified'),
+    ...(value.investigation === undefined
+      ? {}
+      : { investigation: string(value.investigation, 'summary.investigation') }),
   };
 };
 

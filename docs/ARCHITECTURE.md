@@ -54,6 +54,8 @@ src/
     agent.ts               createAgent(): the public API of the core
     loop.ts                runTurn(): the request / tool execution loop
     compactor.ts           summary requests of a compaction, in chunks
+    investigation.ts       --investigate: evidence registry, hypotheses, conclusion, its summary
+    investigation-tools.ts evidence_read, hypothesis, conclude, report_finding with evidence ids
     conversation.ts        in-memory history and its invariants
     snapshot.ts            the conversation as data: snapshot format and its validation
     subagent.ts            the delegate tool and the registry of background subagents
@@ -327,7 +329,11 @@ When the estimate exceeds the trigger before a request (or on `/compact`):
    and `write_file` calls; files read or changed through `bash` are not listed. A section the
    updated summary leaves out entirely is carried over from the previous summary, marked as such,
    so an omitted heading does not erase what earlier compactions recorded; a section kept as
-   "(none)" is the model's decision.
+   "(none)" is the model's decision. In an unattended task with `--investigate evidence`, the
+   summary also holds the investigation's state, rendered by code from the runtime's records at
+   each compaction and replacing the previous one: hypotheses, an index of the evidence ids and the
+   calls they came from, and the conclusion, within 4,000 characters, without results. It is fenced
+   as data, since the statements are the model's ([TOOLS.md](TOOLS.md#evidence-driven-investigation)).
 4. **Assembly.** The summary becomes the first block of the first user message, followed by the
    kept tail. If the result is still above the target, tool results in the tail are shortened,
    except errors and the latest results. If the latest results alone keep it above the trigger,

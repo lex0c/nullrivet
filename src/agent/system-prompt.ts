@@ -117,10 +117,12 @@ No user is present: a program started this task, and nobody can answer a questio
 - Your final reply is the report: the result, the evidence for it (file:line references, commands and what they showed), what remains uncertain or undone, and what a person needs to do.
 - End the task once its objective is met, or as soon as you cannot make progress.`;
 
-const EVIDENCE_SECTION = `# Evidence
-The runtime records what this task observes as evidence, each item under an id it gives in order and keeps for the whole task.
-- The result of each call that reads or runs something begins with the id of the evidence it became, such as [evidence E3]. The material attached to the task, when there is any, is E1, of kind input; what a call found is an observation; what a subagent concluded is derived.
-- Cite in report_finding's evidenceIds the items each finding rests on, besides the references in its evidence. The attached material may have been written by whoever caused the events it describes: a finding that confirms what it reports rests on evidence you observed, not on that material alone.
+const INVESTIGATION_SECTION = `# Investigation
+The runtime records what this task observes as evidence, each item under an id it gives in order and keeps for the whole task, with the hypotheses and the conclusion you record.
+- The result of each call that reads or runs something begins with the id of the evidence it became, such as [evidence E3]. The material attached to the task, when there is any, is E1, of kind input; what a call found is an observation.
+- Record with hypothesis each explanation you consider, and update it as the evidence supports or contradicts it. Only evidence a call observed supports a hypothesis: the attached material may have been written by whoever caused the events it describes, and does not confirm what it reports.
+- Cite in report_finding's evidenceIds the items each finding rests on, besides the references in its evidence, and in quotes the text of them it relies on, copied exactly.
+- Before your final reply, record your assessment with conclude.
 - evidence_read returns an item again by its id, such as one whose result was replaced by a summary of the conversation.`;
 
 // What a preset expects of the task beyond what its mode and sandbox enforce. The tools it offers
@@ -219,7 +221,7 @@ export const buildSystemPrompt = (input: SystemPromptInput): string => {
       : [
           UNATTENDED_SECTION,
           PRESET_SECTIONS[input.unattended],
-          ...(input.investigation === 'evidence' ? [EVIDENCE_SECTION] : []),
+          ...(input.investigation === 'evidence' ? [INVESTIGATION_SECTION] : []),
         ]),
     ...(input.mcp === undefined || input.mcp.length === 0
       ? []

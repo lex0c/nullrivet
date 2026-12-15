@@ -272,7 +272,7 @@ describe('an unattended task', () => {
     for (const name of ['edit_file', 'write_file', 'bash']) expect(text).not.toContain(name);
   });
 
-  test('is told how evidence is cited only in an evidence-driven investigation', () => {
+  test('is told how evidence, hypotheses and the conclusion are recorded only in an evidence-driven investigation', () => {
     const investigating = (investigation?: 'lines' | 'evidence') =>
       buildSystemPrompt({
         cwd: '/work',
@@ -284,11 +284,13 @@ describe('an unattended task', () => {
         ...(investigation === undefined ? {} : { investigation }),
       });
     const text = investigating('evidence');
-    expect(text).toContain('# Evidence');
+    expect(text).toContain('# Investigation');
+    expect(text).toContain('Record with hypothesis');
+    expect(text).toContain('record your assessment with conclude');
     expect(text).toContain('[evidence E3]');
     expect(text).toContain('evidenceIds');
     expect(text).toContain('evidence_read');
-    expect(text).toContain('not on that material alone');
+    expect(text).toContain('does not confirm what it reports');
     expect(investigating('lines')).toBe(investigating());
   });
 });

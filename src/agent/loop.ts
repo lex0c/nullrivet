@@ -129,6 +129,8 @@ export interface TurnDependencies {
   // Applied to each call's result before the model and the events see it, such as the numbering
   // of the lines read_file returns and the evidence id of an investigation.
   presentResult?: (call: CollectedToolUse, result: ToolResult) => ToolResult;
+  // In an evidence-driven investigation, its part of a compaction's summary.
+  investigationSummary?: () => string;
   emit: AgentEventListener;
   signal: AbortSignal;
 }
@@ -481,6 +483,9 @@ export const runTurn = async (
                 limit,
             }),
         ...(limit === undefined ? {} : { estimateUnreported: true }),
+        ...(deps.investigationSummary === undefined
+          ? {}
+          : { investigation: deps.investigationSummary }),
         emit: (event) => (event.type === 'usage' ? account(event) : emit(event)),
         signal,
       });

@@ -92,6 +92,8 @@ export interface CompactionOptions {
   // Under a token limit: a summary request the provider answered without reporting its usage is
   // counted at its estimated prompt and its output limit, in a usage event marked estimated.
   estimateUnreported?: boolean;
+  // The investigation's part of the summary, rendered when the summary is made.
+  investigation?: () => string;
   emit: AgentEventListener;
   signal: AbortSignal;
 }
@@ -275,7 +277,11 @@ export const compactConversation = async (
     ]
       .filter((p) => p.length > 0)
       .join('\n\n');
-  const state: SummaryState = { ...updateDeterministic(previous, span), llmSummary };
+  const state: SummaryState = {
+    ...updateDeterministic(previous, span),
+    llmSummary,
+    ...(options.investigation === undefined ? {} : { investigation: options.investigation() }),
+  };
 
   let history = assembleHistory(state, tail);
   const estimate = (messages: typeof history): number =>

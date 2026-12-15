@@ -11,6 +11,10 @@ export const FINDING_SEVERITIES = ['info', 'low', 'medium', 'high', 'critical'] 
 
 export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
 
+export const CONFIDENCES = ['low', 'medium', 'high'] as const;
+
+export type Confidence = (typeof CONFIDENCES)[number];
+
 // A finding as the tool validated it. It reaches the program that started the task in the
 // result's meta, which the model never reads back.
 export interface Finding {
@@ -21,16 +25,13 @@ export interface Finding {
   evidence: string[];
   actionRequired: boolean;
   action?: string;
-  // In an evidence-driven investigation: the ids of the evidence it rests on, each one the task has.
+  // In an evidence-driven investigation: the evidence and hypotheses it rests on, the model's
+  // confidence, and the line of the evidence each quote occurs in, without the quote's text.
   evidenceIds?: string[];
+  hypothesisIds?: string[];
+  confidence?: Confidence;
+  quotes?: { evidenceId: string; line: number }[];
 }
-
-// The evidence of an investigation, as report_finding checks the ids a finding cites against it.
-export interface EvidenceIds {
-  has(id: string): boolean;
-}
-
-const EVIDENCE_ID = /^E[1-9][0-9]*$/;
 
 // Findings of one task. Past it the call is refused: a task that records more is repeating itself,
 // or is being made to by its input.
@@ -38,7 +39,7 @@ export const MAX_FINDINGS = 20;
 const TITLE_MAX_CHARS = 200;
 const CATEGORY_MAX_CHARS = 64;
 const SUMMARY_MAX_CHARS = 4096;
-const EVIDENCE_MAX_ITEMS = 20;
+export const EVIDENCE_MAX_ITEMS = 20;
 const EVIDENCE_ITEM_MAX_CHARS = 512;
 const ACTION_MAX_CHARS = 1024;
 
@@ -79,6 +80,11 @@ const checked = (value: string, key: string, max: number, refused: RegExp): stri
   }
   return value;
 };
+
+// A value of one line, as the one-line fields of a finding are checked: within `max` characters and
+// free of control, format and line separator characters. Throws InvalidArgumentError naming `key`.
+export const checkedLine = (value: string, key: string, max: number): string =>
+  checked(value, key, max, NOT_ONE_LINE);
 
 // Reads a finding as the tool validates it, throwing InvalidArgumentError on the first field that
 // fails: also what a program reading the output checks a recorded finding with.
@@ -127,44 +133,14 @@ export const parseFinding = (input: Record<string, unknown>): Finding => {
   };
 };
 
-// The evidence ids a finding cites: at least one, each an id as the runtime gives them, without
-// repeats. Whether the task has each is the tool's to check.
-const evidenceIdsOf = (input: Record<string, unknown>): string[] => {
-  const ids = optionalStringArray(input, 'evidenceIds')?.map((id) => id.trim()) ?? [];
-  if (ids.length === 0) {
-    throw new InvalidArgumentError(
-      '\'evidenceIds\' must name the evidence the finding rests on, such as ["E3"]',
-    );
-  }
-  if (ids.length > EVIDENCE_MAX_ITEMS) {
-    throw new InvalidArgumentError(
-      `'evidenceIds' must hold at most ${EVIDENCE_MAX_ITEMS} ids, got ${ids.length}`,
-    );
-  }
-  const malformed = ids.find((id) => !EVIDENCE_ID.test(id));
-  if (malformed !== undefined) {
-    throw new InvalidArgumentError(
-      `'evidenceIds' holds ${JSON.stringify(malformed.slice(0, 40))}, which is not an evidence id such as E3`,
-    );
-  }
-  return [...new Set(ids)];
-};
-
-// One tool per task, which counts the findings it recorded. With `evidence`, the tool of an
-// evidence-driven investigation: each finding cites the ids of the evidence it rests on, and one
-// that cites an id the task does not have is refused.
-export const createReportFindingTool = (evidence?: EvidenceIds): Tool => {
+// One tool per task, which counts the findings it recorded.
+export const createReportFindingTool = (): Tool => {
   let recorded = 0;
   return {
     name: 'report_finding',
     description: [
       'Record a finding of this task: a fact you confirmed that the people who started the task need to know, such as a vulnerability, an anomaly or a sign of compromise.',
       'Record each finding once, when it is confirmed, with the references that support it; your final reply does not record findings.',
-      ...(evidence === undefined
-        ? []
-        : [
-            'Cite in evidenceIds the evidence it rests on, by the ids the tool results begin with.',
-          ]),
       `At most ${MAX_FINDINGS} findings per task.`,
     ].join(' '),
     // The schema states the limits and which field holds what, since the model reads nothing else of
@@ -211,26 +187,8 @@ export const createReportFindingTool = (evidence?: EvidenceIds): Tool => {
           maxLength: ACTION_MAX_CHARS,
           description: `What a person needs to do, such as the change and how to verify it, at most ${ACTION_MAX_CHARS} characters. Required when actionRequired is true, and refused when it is false; an empty one counts as none.`,
         },
-        ...(evidence === undefined
-          ? {}
-          : {
-              evidenceIds: {
-                type: 'array',
-                minItems: 1,
-                maxItems: EVIDENCE_MAX_ITEMS,
-                items: { type: 'string', pattern: EVIDENCE_ID.source },
-                description:
-                  'The ids of the evidence the finding rests on, as the tool results begin with them, such as ["E3", "E7"]. An id this task does not have is refused.',
-              },
-            }),
       },
-      required: [
-        'title',
-        'severity',
-        'category',
-        'summary',
-        ...(evidence === undefined ? [] : ['evidenceIds']),
-      ],
+      required: ['title', 'severity', 'category', 'summary'],
     },
     // The effect is on the task's output, as the final reply is, and on no file, command or
     // network, which is what the execution mode limits: the tool is offered in readonly too.
@@ -245,20 +203,7 @@ export const createReportFindingTool = (evidence?: EvidenceIds): Tool => {
           'Put what remains in your final reply.',
         );
       }
-      const parsed = parseFinding(input);
-      let finding: Finding = parsed;
-      if (evidence !== undefined) {
-        const evidenceIds = evidenceIdsOf(input);
-        const unknown = evidenceIds.filter((id) => !evidence.has(id));
-        if (unknown.length > 0) {
-          return toolError(
-            'investigation.unknown_evidence',
-            `this task has no evidence ${unknown.join(', ')}`,
-            'Cite the ids the tool results begin with, such as [evidence E3]; evidence_read shows what an id holds.',
-          );
-        }
-        finding = { ...parsed, evidenceIds };
-      }
+      const finding = parseFinding(input);
       recorded += 1;
       return {
         content: `Finding ${recorded} recorded.`,

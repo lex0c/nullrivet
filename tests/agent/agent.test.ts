@@ -641,7 +641,7 @@ describe('an investigation', () => {
     expect(read.shown).toBe('first\nsecond\n');
   });
 
-  test('records what each task observes as evidence, which its findings cite', async () => {
+  test('records what each task observes as evidence, which its hypotheses, findings and conclusion cite', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'nullrivet-investigation-'));
     try {
       await writeFile(join(dir, 'app.log'), 'first\nsecond\n');
@@ -652,12 +652,27 @@ describe('an investigation', () => {
         category: 'availability',
         summary: 'It logged two lines.',
         evidenceIds,
+        confidence: 'medium',
       });
       const provider = createMockProvider([
         toolTurn([read]),
+        toolTurn([
+          {
+            id: 'h1',
+            name: 'hypothesis',
+            args: { statement: 'It stopped', status: 'supported', supportingEvidenceIds: ['E2'] },
+          },
+        ]),
         toolTurn([{ id: 'f1', name: 'report_finding', args: finding(['E2', 'E5']) }]),
         toolTurn([{ id: 'f2', name: 'report_finding', args: finding(['E1', 'E2']) }]),
         toolTurn([{ id: 'e1', name: 'evidence_read', args: { id: 'E2' } }]),
+        toolTurn([
+          {
+            id: 'c1',
+            name: 'conclude',
+            args: { assessment: 'incident_supported', confidence: 'medium', evidenceIds: ['E2'] },
+          },
+        ]),
         textTurn('done'),
         toolTurn([read]),
         textTurn('done'),
@@ -680,24 +695,41 @@ describe('an investigation', () => {
         });
         return events.flatMap((event) => (event.type === 'tool:end' ? [event] : []));
       };
-      const [shown, refused, recorded, reread] = await ends('alert: the application is down');
+      const [shown, hypothesis, refused, recorded, reread, concluded] = await ends(
+        'alert: the application is down',
+      );
       expect(shown?.content).toBe('[evidence E2]\n1\tfirst\n2\tsecond\n');
       expect(shown?.meta?.investigation).toEqual({
         evidenceId: 'E2',
         kind: 'observation',
         source: 'file',
       });
+      expect(hypothesis?.content).toBe(
+        'H1 recorded: supported; supporting E2; contradicting none.',
+      );
       expect(refused?.content).toStartWith(
         'error [investigation.unknown_evidence]: this task has no evidence E5',
       );
-      expect(recorded?.meta?.finding).toMatchObject({ evidenceIds: ['E1', 'E2'] });
+      expect(recorded?.meta?.finding).toMatchObject({
+        evidenceIds: ['E1', 'E2'],
+        confidence: 'medium',
+      });
       expect(reread?.content).toBe(
         '[evidence E2: observation, from read_file {"path":"app.log"}]\n1\tfirst\n2\tsecond',
       );
       expect(reread?.meta?.investigation).toBeUndefined();
+      expect(concluded?.content).toBe(
+        'Conclusion recorded: incident_supported, confidence medium.',
+      );
       const request = provider.calls[0]?.req;
-      expect(request?.system).toContain('# Evidence');
-      expect(request?.tools?.map((tool) => tool.name)).toContain('evidence_read');
+      expect(request?.system).toContain('# Investigation');
+      // The task's own tools come last, report_finding the last of them.
+      expect(request?.tools?.map((tool) => tool.name).slice(-4)).toEqual([
+        'evidence_read',
+        'hypothesis',
+        'conclude',
+        'report_finding',
+      ]);
       // The next task has evidence of its own, from E1.
       const [next] = await ends();
       expect(next?.content).toStartWith('[evidence E1]\n');

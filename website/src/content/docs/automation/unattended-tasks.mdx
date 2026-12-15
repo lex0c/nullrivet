@@ -111,25 +111,40 @@ counting them, which models often get wrong.
 nullrivet --json --unattended defensive --investigate lines "Find the cause of the 502 errors in work/"
 ```
 
-## Evidence ids
+## Evidence-driven investigation
 
 With `--investigate evidence`, the lines are numbered too, and nullrivet records what the task
 observes as evidence, each item under an id it gives in order. The material piped to the task is
 `E1`; the result of each file read, search, command or MCP call begins with the id it became,
 such as `[evidence E3]`.
 
-Each finding then names the evidence it rests on in `evidenceIds`, and nullrivet refuses a finding
-that names an id the task does not have. The model can read an item again by its id, such as one
-whose output was summarized away in a long task.
+The model then works from those ids:
+
+- It records each explanation it considers as a **hypothesis**, `H1` and on, and marks it
+  supported, contradicted or inconclusive as it gathers evidence for and against it.
+- Each **finding** names the evidence it rests on, its confidence, and optionally the hypotheses
+  it confirms and quotes of the evidence.
+- Before its report, it records a **conclusion**: `incident_supported`, `likely_benign` or
+  `inconclusive`, with a confidence.
+
+nullrivet refuses an id the task does not have and a quote that does not occur in its evidence. It
+also refuses a hypothesis marked supported, or a conclusion that the incident happened or is
+benign, that rests only on the piped material: an alert can be written by whoever caused it, and
+does not confirm itself. It does not check that the evidence supports what the model concludes;
+that remains the model's judgment.
+
+In a long task whose older output is summarized, the summary keeps the hypotheses, an index of
+the evidence and the conclusion, and the model can read an item again by its id.
 
 ```bash
 journalctl -u api --since "-1h" | nullrivet --json --unattended monitor --investigate evidence \
   "Classify these logs and report what needs attention"
 ```
 
-In the JSON output, a finding's ids are in `meta.finding.evidenceIds`, and the id of each tool
-result in its `meta.investigation`. nullrivet checks that the ids exist, not that the evidence
-supports the finding: that remains the model's judgment.
+In the JSON output, a finding's ids, its confidence and the lines its quotes occur in are in
+`meta.finding`, the id of each tool result in its `meta.investigation`, and each hypothesis and
+conclusion in the `meta.investigation` of the call that recorded it. The conclusion is the model's
+assessment; whether the task finished is given by the exit code.
 
 <Aside type="note" title="Under evaluation">
   `--investigate` is being measured against the agent without it, and can change or be removed in

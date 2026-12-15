@@ -3,12 +3,14 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  createEvidenceReadTool,
   EvidenceRegistry,
+  INVESTIGATION_SUMMARY_MAX_CHARS,
+  Investigation,
+  lineHolding,
   MAX_EVIDENCE_TEXT_BYTES,
+  renderInvestigation,
 } from '../../src/agent/investigation.ts';
 import { readFileTool } from '../../src/tools/read-file.ts';
-import { createReportFindingTool } from '../../src/tools/report-finding.ts';
 import type { Tool, ToolResult } from '../../src/tools/types.ts';
 
 const ctx = { cwd: '/tmp', signal: new AbortController().signal };
@@ -81,8 +83,10 @@ describe('the evidence registry', () => {
     const registry = new EvidenceRegistry();
     const result = ok('Finding 1 recorded.');
     const records = [
-      createReportFindingTool(),
-      createEvidenceReadTool(registry),
+      tool('report_finding'),
+      tool('evidence_read'),
+      tool('hypothesis'),
+      tool('conclude'),
       tool('edit_file', 'write'),
     ];
     for (const record of records) {
@@ -117,63 +121,106 @@ describe('the evidence registry', () => {
   });
 });
 
-describe('evidence_read', () => {
-  const withItems = () => {
-    const registry = new EvidenceRegistry();
-    registry.recordInput('alert\nfrom host-7');
-    registry.present(
-      readFileTool,
-      { id: 'r1', input: { path: 'app.log' } },
-      {
-        content: 'b\nc\nd',
-        isError: false,
-        meta: { offset: 1, linesReturned: 3, totalLines: 4 },
-      },
-    );
-    return { registry, read: createEvidenceReadTool(registry) };
+describe('the line a quote occurs in', () => {
+  const registry = new EvidenceRegistry();
+  registry.present(
+    readFileTool,
+    { id: 'r1', input: { path: 'app.log' } },
+    { content: 'b\tx\nc\nd', isError: false, meta: { offset: 4, linesReturned: 3, totalLines: 7 } },
+  );
+  const item = registry.get('E1');
+
+  test('is its number in the file, the quote copied as the tool returned it or as it was shown', () => {
+    if (item === undefined) throw new Error('no item');
+    expect(lineHolding(item, 'b\tx')).toBe(5);
+    expect(lineHolding(item, 'd')).toBe(7);
+    expect(lineHolding(item, '6\tc')).toBe(6);
+  });
+
+  test('is undefined for text in no line, across lines, or after a wrong number', () => {
+    if (item === undefined) throw new Error('no item');
+    expect(lineHolding(item, 'e')).toBeUndefined();
+    expect(lineHolding(item, 'c\nd')).toBeUndefined();
+    expect(lineHolding(item, '7\tc')).toBeUndefined();
+  });
+});
+
+describe("the investigation's part of a summary", () => {
+  const investigation = () => {
+    const state = new Investigation();
+    state.evidence.recordInput('alert');
+    state.evidence.present(tool('grep'), { id: 'g', input: { pattern: 'OOM' } }, ok('x'));
+    return state;
   };
 
-  test('returns an item with what it is, its lines numbered from where they start', async () => {
-    const { read } = withItems();
-    expect((await read.execute({ id: 'E1' }, ctx)).content).toBe(
-      '[evidence E1: input, from the material attached to the task]\n1\talert\n2\tfrom host-7',
-    );
-    expect((await read.execute({ id: ' E2 ' }, ctx)).content).toBe(
-      '[evidence E2: observation, from read_file {"path":"app.log"}]\n2\tb\n3\tc\n4\td',
+  test('lists the hypotheses, the evidence index and the conclusion, without results', () => {
+    const state = investigation();
+    state.hypotheses.set('H1', {
+      id: 'H1',
+      statement: 'The kernel killed the worker',
+      status: 'supported',
+      supportingEvidenceIds: ['E2'],
+      contradictingEvidenceIds: [],
+      openQuestions: ['Was the limit lowered?'],
+    });
+    state.conclusion = {
+      assessment: 'incident_supported',
+      confidence: 'high',
+      hypothesisIds: ['H1'],
+      evidenceIds: ['E2'],
+      limitations: [],
+    };
+    expect(renderInvestigation(state)).toBe(
+      [
+        'HYPOTHESES:',
+        'H1 supported: The kernel killed the worker',
+        '  supporting: E2; contradicting: none',
+        '  open: Was the limit lowered?',
+        'EVIDENCE (evidence_read returns an item by its id):',
+        'E1 input, from the material attached to the task',
+        'E2 observation, from grep {"pattern":"OOM"}',
+        'CONCLUSION: incident_supported, confidence high; hypotheses H1; evidence E2',
+      ].join('\n'),
     );
   });
 
-  test('returns a window of the lines, and says where the rest starts', async () => {
-    const { read } = withItems();
-    const window = await read.execute({ id: 'E2', offset: 1, limit: 1 }, ctx);
-    expect(window.content).toBe(
-      '[evidence E2: observation, from read_file {"path":"app.log"}]\n3\tc\n[evidence_read: showing lines 2-2 of 3 of E2; call evidence_read with offset=2 to continue.]',
-    );
-    expect((await read.execute({ id: 'E2', offset: 3 }, ctx)).content).toBe(
-      '[evidence_read: offset 3 is past the end of E2, which has 3 line(s)]',
-    );
-  });
-
-  test('refuses an id the task does not have, and says where ids are', async () => {
-    const { read } = withItems();
-    const unknown = await read.execute({ id: 'E9' }, ctx);
-    expect(unknown.isError).toBe(true);
-    expect(unknown.content).toStartWith(
-      'error [investigation.unknown_evidence]: this task has no evidence E9',
+  test('says when nothing was recorded', () => {
+    expect(renderInvestigation(new Investigation())).toBe(
+      [
+        'HYPOTHESES:',
+        'none',
+        'EVIDENCE (evidence_read returns an item by its id):',
+        'none',
+        'CONCLUSION: none recorded',
+      ].join('\n'),
     );
   });
 
-  test('says when the text of an item was not kept', async () => {
-    const registry = new EvidenceRegistry();
-    registry.recordInput('x'.repeat(MAX_EVIDENCE_TEXT_BYTES));
-    registry.recordInput('y');
-    const result = await createEvidenceReadTool(registry).execute({ id: 'E2' }, ctx);
-    expect(result.content).toStartWith('error [investigation.evidence_not_kept]');
-  });
-
-  test('is a read tool that runs on the host', () => {
-    const read = createEvidenceReadTool(new EvidenceRegistry());
-    expect(read.effect).toBe('read');
-    expect(read.runsOnHost).toBe(true);
+  test('stays within its length, keeping the newest evidence and the first hypotheses', () => {
+    const state = investigation();
+    for (let n = 1; n <= 20; n++) {
+      state.hypotheses.set(`H${n}`, {
+        id: `H${n}`,
+        statement: 's'.repeat(300),
+        status: 'pending',
+        supportingEvidenceIds: [],
+        contradictingEvidenceIds: [],
+        openQuestions: [],
+      });
+    }
+    for (let n = 0; n < 500; n++) {
+      state.evidence.present(
+        tool('grep'),
+        { id: 'g', input: { pattern: 'p'.repeat(150) } },
+        ok(''),
+      );
+    }
+    const text = renderInvestigation(state);
+    expect(text.length).toBeLessThanOrEqual(INVESTIGATION_SUMMARY_MAX_CHARS);
+    expect(text).toContain('H1 pending');
+    expect(text).toMatch(/\(H\d+ to H20 not listed\)/);
+    expect(text).toMatch(/\(E1 to E\d+ not listed\)\nE\d+ observation/);
+    expect(text).toContain('E502 observation');
+    expect(text.endsWith('CONCLUSION: none recorded')).toBe(true);
   });
 });

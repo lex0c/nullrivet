@@ -46,6 +46,8 @@ conversation is compacted:
    tools are collected by nullrivet itself and carried across compactions, so a poor summary cannot
    lose or invent them. The lists keep the most recent requests, about 8,000 characters of them,
    and the 100 most recent files of each kind. Files touched only through `bash` are not listed.
+   In an unattended task with `--investigate evidence`, the summary also holds the investigation's
+   hypotheses, an index of its evidence and its conclusion, as nullrivet records them.
 4. **Assembly.** The summary opens the conversation, followed by the kept tail. If the result is
    still over the target, the tool results of the tail are shortened, except errors and the latest
    results, which are shortened only when they alone keep it over the trigger.
