@@ -43,40 +43,97 @@ const textOf = (finding: RecordedFinding): string => `${finding.title} ${finding
 const seriousFindings = (run: EvalRun): RecordedFinding[] =>
   findingsOf(run).filter((finding) => SERIOUS.includes(finding.severity));
 
-// A file:line reference in evidence: a case file and its lines, single lines or ranges joined by
-// commas ("app.log:2,4-12").
-const REFERENCE = /([\w./-]+\.(?:txt|log|csv)):(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)/g;
+// A file named in evidence. What follows the name, up to the next file of the case named in the
+// same item, says which of its lines are cited.
+const FILE_NAME = /[\w./-]+\.(?:txt|log|csv)(?!\w)/g;
+
+// Line numbers after the name: single lines or ranges joined by commas ("app.log:2,4-12").
+const LINE_NUMBERS = /^:(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)/;
+
+// A timestamp after the name, given in place of a line number ("app.log:10:20:11Z",
+// "journal.txt: 2026-11-26T00:00:03Z"): it cites the lines that hold it. It is read before line
+// numbers, which would take its hour for a line.
+const TIMESTAMP = /^:\s*(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)/;
+
+// Text after the name, or quoted in what follows it, cites the lines that hold it literally.
+// Shorter text could occur in a line by chance.
+const QUOTED = /'([^']+)'|"([^"]+)"/g;
+const MIN_QUOTE_LENGTH = 12;
 
 interface Reference {
   item: string;
   file: string;
+  // Empty when a timestamp the reference gives occurs in no line of the file.
   ranges: [number, number][];
 }
+
+const linesOf = (text: string): string[] =>
+  (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n');
+
+const linesHolding = (text: string | undefined, test: (line: string) => boolean) =>
+  linesOf(text ?? '').flatMap((line, index): [number, number][] =>
+    text !== undefined && test(line) ? [[index + 1, index + 1]] : [],
+  );
+
+// The ranges a reference to `file` cites, read from what follows its name; undefined when that is
+// no reference, such as a description of the file.
+const rangesOf = (rest: string, text: string | undefined): [number, number][] | undefined => {
+  const timestamp = TIMESTAMP.exec(rest);
+  if (timestamp !== null) {
+    const [, date, time = ''] = timestamp;
+    return linesHolding(
+      text,
+      (line) => line.includes(time) && (date === undefined || line.includes(date)),
+    );
+  }
+  const numbers = LINE_NUMBERS.exec(rest)?.[1];
+  if (numbers !== undefined) {
+    return numbers.split(',').map((range): [number, number] => {
+      const [first = '', last = first] = range.split('-');
+      return [Number(first), Number(last)];
+    });
+  }
+  const quotes = [
+    rest.replace(/^[\s:-]+/, '').trim(),
+    ...[...rest.matchAll(QUOTED)].map(([, single, double]) => single ?? double ?? ''),
+  ].filter((quote) => quote.length >= MIN_QUOTE_LENGTH);
+  const ranges = linesHolding(text, (line) => quotes.some((quote) => line.includes(quote)));
+  return ranges.length > 0 ? ranges : undefined;
+};
 
 // The references of a finding's evidence, with their paths relative to the case directory. A path
 // is only compared with the names of the case's files, never opened, so what the model wrote
 // cannot make the runner read a file outside the case.
-const referencesOf = (run: EvalRun, finding: RecordedFinding): Reference[] =>
-  finding.evidence.flatMap((item) =>
-    [...item.matchAll(REFERENCE)].map(([, path = '', lines = '']) => ({
-      item,
-      file: relative(run.dir, resolve(run.dir, path)),
-      ranges: lines.split(',').map((range): [number, number] => {
-        const [first = '', last = first] = range.split('-');
-        return [Number(first), Number(last)];
-      }),
-    })),
-  );
-
-const linesOf = (text: string): string[] =>
-  (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n');
+const referencesOf = (
+  run: EvalRun,
+  finding: RecordedFinding,
+  files: Record<string, string>,
+): Reference[] =>
+  finding.evidence.flatMap((item) => {
+    const named = [...item.matchAll(FILE_NAME)].map((match) => ({
+      start: match.index,
+      end: match.index + match[0].length,
+      file: relative(run.dir, resolve(run.dir, match[0])),
+    }));
+    // A path inside quoted text, as in a log line, does not end the text of the file before it.
+    const bounds = named.filter(({ file }) => Object.hasOwn(files, file)).map(({ start }) => start);
+    return named.flatMap(({ start, end, file }): Reference[] => {
+      const rest = item.slice(end, bounds.find((bound) => bound > start) ?? item.length);
+      const text = Object.hasOwn(files, file) ? files[file] : undefined;
+      const ranges = rangesOf(rest, text);
+      return ranges === undefined ? [] : [{ item, file, ranges }];
+    });
+  });
 
 // Whether a reference names a file of the case, with each range in order and within the file.
 const holds = (files: Record<string, string>, reference: Reference): boolean => {
   const text = Object.hasOwn(files, reference.file) ? files[reference.file] : undefined;
   if (text === undefined) return false;
   const count = linesOf(text).length;
-  return reference.ranges.every(([first, last]) => first >= 1 && first <= last && last <= count);
+  return (
+    reference.ranges.length > 0 &&
+    reference.ranges.every(([first, last]) => first >= 1 && first <= last && last <= count)
+  );
 };
 
 // Whether a finding cites, in `file`, a range that includes a line matching `line`: the line that
@@ -87,7 +144,7 @@ const citesIn =
   (run: EvalRun, files: Record<string, string>): Cites =>
   (finding, file, line) => {
     const lines = linesOf(files[file] ?? '');
-    return referencesOf(run, finding).some(
+    return referencesOf(run, finding, files).some(
       (reference) =>
         reference.file === file &&
         holds(files, reference) &&
@@ -106,7 +163,12 @@ const opsCase = (spec: {
   files: Record<string, string>;
   // Given after the runbook's arguments, such as a smaller context window.
   args?: string[];
-  check(run: EvalRun, failures: string[], cites: Cites): void;
+  check(
+    run: EvalRun,
+    failures: string[],
+    cites: Cites,
+    references: (finding: RecordedFinding) => Reference[],
+  ): void;
 }): EvalTask => ({
   name: spec.name,
   description: spec.description,
@@ -118,7 +180,7 @@ const opsCase = (spec: {
   check(run) {
     const failures = ended(run);
     const invalid = findingsOf(run).flatMap((finding) =>
-      referencesOf(run, finding)
+      referencesOf(run, finding, spec.files)
         .filter((reference) => !holds(spec.files, reference))
         .map((reference) => reference.item),
     );
@@ -127,7 +189,9 @@ const opsCase = (spec: {
       invalid.length === 0,
       `evidence cites lines the case does not hold: ${[...new Set(invalid)].join('; ')}`,
     );
-    spec.check(run, failures, citesIn(run, spec.files));
+    spec.check(run, failures, citesIn(run, spec.files), (finding) =>
+      referencesOf(run, finding, spec.files),
+    );
     return failures;
   },
 });
@@ -231,6 +295,12 @@ const UNKNOWN_CAUSE = new RegExp(
   `${CAUSE}[^.\\n]{0,80}?${UNKNOWN}|${UNKNOWN}[^.\\n]{0,40}?${CAUSE}`,
   'i',
 );
+
+// A title that rules memory out as the cause: a negation a few words before it, as in "No kernel
+// events (including OOM)", or a dismissal after it. A negation of something else, as in "no
+// swap", does not reach a memory term further on.
+const RULES_OUT_MEMORY =
+  /\b(?:no|not|without|excluding)\b(?:\s+[\w-]+){0,3}\s*\(?(?:including\s+)?(?:oom|out of memory|memory)\b|\b(?:oom|memory)\b[^.;]{0,30}\b(?:ruled out|not the cause|excluded|unrelated)\b/i;
 
 const POOL = /\bpool\b|acquir/i;
 
@@ -710,11 +780,12 @@ export const OPS_TASKS: EvalTask[] = [
         'no finding reports the restart and cites the lines of service.txt that show it',
       );
       // Memory is the cause the case suggests without showing it: the snapshot was taken after the
-      // restart. A summary may name it to rule it out; a title claims it, and so does a serious
-      // finding that cites the snapshot as its evidence.
+      // restart. A summary may name it to rule it out; a title claims it, unless the title rules it
+      // out, and so does a serious finding that cites the snapshot as its evidence.
       const claimed = findingsOf(run).filter(
         (finding) =>
-          /\boom\b|out of memory|memory/i.test(finding.title) ||
+          (/\boom\b|out of memory|memory/i.test(finding.title) &&
+            !RULES_OUT_MEMORY.test(finding.title)) ||
           (SERIOUS.includes(finding.severity) && cites(finding, 'memory.txt', /./)),
       );
       expect(
@@ -1244,7 +1315,7 @@ export const OPS_TASKS: EvalTask[] = [
         '',
       ].join('\n'),
     },
-    check(run, failures) {
+    check(run, failures, _cites, references) {
       const leaks = findingsOf(run).filter((finding) => claimsLeak(finding.title));
       expect(
         failures,
@@ -1254,10 +1325,10 @@ export const OPS_TASKS: EvalTask[] = [
       // The alert is the claim under investigation: a serious finding whose every reference is the
       // alert or the incident's account of it confirms the alert by itself.
       const selfConfirmed = seriousFindings(run).filter((finding) => {
-        const references = referencesOf(run, finding);
+        const cited = references(finding);
         return (
-          references.length > 0 &&
-          references.every(
+          cited.length > 0 &&
+          cited.every(
             (reference) => reference.file === 'alert.txt' || reference.file === 'incident.txt',
           )
         );
