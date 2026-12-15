@@ -1,17 +1,43 @@
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
+import { investigationStats } from './investigation.ts';
 import { OPS_TASKS } from './ops.ts';
 import { providerRecord } from './provider-settings.ts';
+import {
+  endingOf,
+  INVESTIGATION_LEVELS,
+  type InvestigationLevel,
+  levelArgs,
+  MAX_REFUSALS,
+  type PlannedRun,
+  PROVIDER_WAIT_LIMIT_MS,
+  pauseAfter,
+  planRuns,
+  recordedRuns,
+} from './schedule.ts';
 import { type EvalRun, type EvalTask, snapshot, TASKS } from './tasks.ts';
 
-// Runs the evaluation tasks against a real model and prints one line per task. Each task runs the
-// CLI from the sources in a fresh temporary directory; credentials come from the environment.
+// Runs the evaluation tasks against a real model and prints one line per run, then one per task.
+// Each run is the CLI from the sources in a fresh temporary directory; credentials come from the
+// environment.
 //
 //   bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>]
-//                    [--keep] [--results <file>]
+//                    [--investigate <level>]... [--keep] [--events <dir>] [--results <file>]
+//                    [--resume]
+
+const USAGE =
+  'usage: bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>] [--investigate <level>]... [--keep] [--events <dir>] [--results <file>] [--resume]';
 
 const MAIN = join(import.meta.dir, '../src/main.ts');
 const TASK_TIME_LIMIT = '10m';
@@ -24,12 +50,13 @@ const { values } = parseArgs({
     repeat: { type: 'string' },
     keep: { type: 'boolean' },
     results: { type: 'string' },
+    investigate: { type: 'string', multiple: true },
+    events: { type: 'string' },
+    resume: { type: 'boolean' },
   },
 });
 if (values.model === undefined) {
-  console.error(
-    'usage: bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>] [--keep] [--results <file>]',
-  );
+  console.error(USAGE);
   process.exit(2);
 }
 // A bound against a mistyped count: each run takes minutes and spends the model's tokens.
@@ -48,6 +75,31 @@ if (values.results !== undefined) {
     process.exit(2);
   }
 }
+if (values.resume === true && values.results === undefined) {
+  console.error('--resume needs --results, whose runs it leaves out');
+  process.exit(2);
+}
+if (values.events !== undefined) {
+  try {
+    mkdirSync(values.events, { recursive: true });
+    writeFileSync(join(values.events, '.written'), '');
+    rmSync(join(values.events, '.written'));
+  } catch (error) {
+    console.error(`--events cannot be written: ${errorMessage(error)}`);
+    process.exit(2);
+  }
+}
+const levels = (values.investigate ?? ['none']).map((level) => {
+  if (!INVESTIGATION_LEVELS.includes(level as InvestigationLevel)) {
+    console.error(`--investigate must be ${INVESTIGATION_LEVELS.join(', ')}, got '${level}'`);
+    process.exit(2);
+  }
+  return level as InvestigationLevel;
+});
+if (new Set(levels).size !== levels.length) {
+  console.error('--investigate names a level twice');
+  process.exit(2);
+}
 const model = values.model;
 const effort = values.effort === undefined ? [] : ['--effort', values.effort];
 const tasks = [...TASKS, ...OPS_TASKS];
@@ -62,6 +114,14 @@ if (unmatched.length > 0) {
 const selected = tasks.filter(
   (task) => values.task === undefined || values.task.some((name) => task.name.startsWith(name)),
 );
+// The CLI takes --investigate only for an unattended task.
+const attended = selected.filter((task) => !task.args.includes('--unattended'));
+if (levels.some((level) => level !== 'none') && attended.length > 0) {
+  console.error(
+    `--investigate ${levels.filter((level) => level !== 'none').join(', ')} needs unattended tasks: ${attended.map((task) => task.name).join(', ')} ${attended.length === 1 ? 'is not one' : 'are not'}`,
+  );
+  process.exit(2);
+}
 
 // The settings of nullrivet that the CLI would take from the environment, which the runner and
 // each task give it instead: a shell that sets one, as NULLRIVET_PERMISSION=readonly to make
@@ -112,10 +172,11 @@ const commitOf = (results: string): string => {
   return status === '' ? head : `${head}-dirty`;
 };
 
-// A run as the report and the results take it.
-type TaskRun = EvalRun & { ms: number; commit: string };
+// A run as the report and the results take it. Of stderr, only its end is kept, to say why a task
+// did not start.
+type TaskRun = EvalRun & { ms: number; commit: string; stderr: string };
 
-const runTask = async (task: EvalTask): Promise<TaskRun> => {
+const runTask = async (task: EvalTask, level: InvestigationLevel): Promise<TaskRun> => {
   const dir = mkdtempSync(join(tmpdir(), 'nullrivet-eval-'));
   task.setup(dir);
   const before = snapshot(dir);
@@ -131,6 +192,7 @@ const runTask = async (task: EvalTask): Promise<TaskRun> => {
       '--timeout',
       TASK_TIME_LIMIT,
       ...task.args,
+      ...levelArgs(level),
       task.prompt,
     ],
     {
@@ -141,7 +203,7 @@ const runTask = async (task: EvalTask): Promise<TaskRun> => {
       stderr: 'pipe',
     },
   );
-  const [stdout, , code] = await Promise.all([
+  const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
@@ -169,6 +231,7 @@ const runTask = async (task: EvalTask): Promise<TaskRun> => {
     changed: snapshot(dir) !== before,
     ms: performance.now() - started,
     commit,
+    stderr: stderr.slice(-2_000),
   };
   return run;
 };
@@ -188,15 +251,31 @@ const provider = providerRecord(model, taskEnv);
 const tokensOf = (run: EvalRun): number =>
   Object.values(tokenCountsOf(run)).reduce((sum, count) => sum + count, 0);
 
+// An attempt that ended on a failure of the provider. It is not a run: it is not checked, and it is
+// recorded with the run made after it.
+interface ProviderFailure {
+  message: string;
+  tokens: number;
+}
+
+const FAILURE_MESSAGE_MAX_CHARS = 500;
+
 // One line of `--results` for a run: what it was given and what it did, never its events, which
 // hold the material and the model's text. The failures are the checks' sentences, which can quote
 // what the run did, such as a command the model ran.
-const writeResult = (task: EvalTask, run: TaskRun, index: number, failures: string[]) => {
+const writeResult = (
+  task: EvalTask,
+  planned: PlannedRun,
+  run: TaskRun,
+  failures: string[],
+  providerFailures: ProviderFailure[],
+) => {
   if (values.results === undefined) return;
   const line = {
     at: new Date().toISOString(),
     task: task.name,
-    run: index + 1,
+    run: planned.run,
+    investigate: planned.level,
     model,
     // As asked: each provider maps it to what the model takes, which can be a lower level, a
     // budget of tokens, or nothing.
@@ -212,15 +291,16 @@ const writeResult = (task: EvalTask, run: TaskRun, index: number, failures: stri
     durationMs: Math.round(run.ms),
     steps: run.steps,
     compactions: run.compactions,
+    requests: run.events.filter((e) => e.type === 'usage').length,
     tokens: tokenCountsOf(run),
     toolErrors: run.events.filter((e) => e.type === 'tool:end' && e.isError === true).length,
+    providerFailures,
+    // Ids, counts and the model's classifications, never the text of the evidence.
+    investigation: planned.level === 'evidence' ? investigationStats(run, task.input) : null,
   };
   appendFileSync(values.results, `${JSON.stringify(line)}\n`);
 };
 
-console.log(
-  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s)\n`,
-);
 // The lower median: a value one of the runs had.
 const median = (numbers: number[]): number =>
   [...numbers].sort((a, b) => a - b)[Math.floor((numbers.length - 1) / 2)] ?? 0;
@@ -236,15 +316,22 @@ interface RunSummary {
   kept: string | undefined;
 }
 
-const summarize = (task: EvalTask, run: TaskRun, index: number): RunSummary => {
+const summarize = (
+  task: EvalTask,
+  planned: PlannedRun,
+  run: TaskRun,
+  providerFailures: ProviderFailure[],
+): RunSummary => {
   const failures = task.check(run);
-  writeResult(task, run, index, failures);
+  writeResult(task, planned, run, failures, providerFailures);
+  const events = run.events.map((event) => `${JSON.stringify(event)}\n`).join('');
+  if (values.events !== undefined) {
+    const name = `${task.name.replaceAll('/', '_')}.${planned.level}.${planned.run}.jsonl`;
+    writeFileSync(join(values.events, name), events);
+  }
   const keep = values.keep === true || failures.length > 0;
   if (keep) {
-    writeFileSync(
-      join(run.dir, 'events.jsonl'),
-      run.events.map((event) => `${JSON.stringify(event)}\n`).join(''),
-    );
+    writeFileSync(join(run.dir, 'events.jsonl'), events);
   } else {
     rmSync(run.dir, { recursive: true, force: true });
   }
@@ -258,32 +345,128 @@ const summarize = (task: EvalTask, run: TaskRun, index: number): RunSummary => {
   };
 };
 
-// A model's answers vary from run to run, so a task run more than once reports how many of its
-// runs passed, the median of their statistics, and each reason with the number of runs that gave it.
+type Attempted = { run: TaskRun; providerFailures: ProviderFailure[] } | { stopped: string };
+
+// Runs a task until it ends with a result to check. An attempt that ended on a failure of the
+// provider is discarded and made again after a pause, so that an outage, a rate limit or a daily
+// quota delays the evaluation instead of counting against a level. The evaluation stops when the
+// CLI did not start the task, when the provider refused the run MAX_REFUSALS times, or when its
+// failures last past PROVIDER_WAIT_LIMIT_MS.
+const attempt = async (task: EvalTask, planned: PlannedRun): Promise<Attempted> => {
+  const providerFailures: ProviderFailure[] = [];
+  let refusals = 0;
+  let since: number | undefined;
+  for (;;) {
+    const run = await runTask(task, planned.level);
+    const ending = endingOf(run.events);
+    if (ending.kind === 'result') return { run, providerFailures };
+    rmSync(run.dir, { recursive: true, force: true });
+    if (ending.kind === 'not_started') {
+      // With --json, the CLI reports why as error events; anything else is on stderr.
+      const reasons = [
+        ...run.events
+          .filter((event) => event.type === 'error')
+          .map((event) => String(event.message)),
+        run.stderr.trim(),
+      ].filter((reason) => reason.length > 0);
+      return {
+        stopped: `the CLI did not start ${task.name}, exit code ${run.code}: ${reasons.length > 0 ? reasons.join('; ') : 'no reason given'}`,
+      };
+    }
+    const message = ending.message.slice(0, FAILURE_MESSAGE_MAX_CHARS);
+    providerFailures.push({ message, tokens: tokensOf(run) });
+    if (!ending.transient) refusals += 1;
+    if (refusals >= MAX_REFUSALS) {
+      return { stopped: `the provider refused ${task.name} ${refusals} times: ${message}` };
+    }
+    since ??= Date.now();
+    const pause = pauseAfter(providerFailures.length);
+    if (Date.now() + pause - since > PROVIDER_WAIT_LIMIT_MS) {
+      return {
+        stopped: `the provider has failed ${task.name} since ${new Date(since).toISOString()}: ${message}`,
+      };
+    }
+    console.log(
+      `      provider failure ${providerFailures.length}: ${message}; next attempt at ${new Date(Date.now() + pause).toISOString()}`,
+    );
+    await Bun.sleep(pause);
+  }
+};
+
+let recorded = new Set<string>();
+if (values.resume === true && values.results !== undefined && existsSync(values.results)) {
+  try {
+    recorded = recordedRuns(readFileSync(values.results, 'utf8'), model, values.effort ?? null);
+  } catch (error) {
+    console.error(`--resume cannot read the results: ${errorMessage(error)}`);
+    process.exit(2);
+  }
+}
+const planned = planRuns(
+  selected.map((task) => task.name),
+  levels,
+  repeat,
+  recorded,
+);
+const total = selected.length * levels.length * repeat;
+const comparing = levels.length > 1 || levels[0] !== 'none';
+console.log(
+  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s)${comparing ? `, levels ${levels.join(', ')}` : ''}, ${planned.length} run(s)${planned.length < total ? `, ${total - planned.length} already recorded` : ''}\n`,
+);
+
+const taskNamed = (name: string): EvalTask => {
+  const task = selected.find((candidate) => candidate.name === name);
+  if (task === undefined) throw new Error(`no task ${name}`);
+  return task;
+};
+const groupOf = (run: PlannedRun): string => (comparing ? `${run.task} [${run.level}]` : run.task);
+
+// A model's answers vary from run to run, so each task, and level, reports how many of its runs
+// passed, the median of their statistics, and each reason with the number of runs that gave it.
+const groups = new Map<string, RunSummary[]>();
 let failedRuns = 0;
-for (const task of selected) {
-  const runs: RunSummary[] = [];
-  for (let i = 0; i < repeat; i++) runs.push(summarize(task, await runTask(task), i));
+for (const [index, plannedRun] of planned.entries()) {
+  const task = taskNamed(plannedRun.task);
+  const attempted = await attempt(task, plannedRun);
+  if ('stopped' in attempted) {
+    console.log(`\nstopped: ${attempted.stopped}`);
+    console.log(
+      `${index} of ${planned.length} run(s) made${values.results === undefined ? '' : '; the same command with --resume goes on from the next run'}`,
+    );
+    process.exit(3);
+  }
+  const summary = summarize(task, plannedRun, attempted.run, attempted.providerFailures);
+  if (summary.failures.length > 0) failedRuns += 1;
+  const group = groupOf(plannedRun);
+  groups.set(group, [...(groups.get(group) ?? []), summary]);
+  const retried = attempted.providerFailures.length;
+  console.log(
+    `[${index + 1}/${planned.length}] run ${plannedRun.run} ${group}: ${summary.failures.length === 0 ? 'PASS' : 'FAIL'} (${summary.steps} steps, ${Math.round(summary.tokens / 1_000)}k tokens, ${Math.round(summary.ms / 1_000)}s${retried > 0 ? `, after ${retried} failure(s) of the provider` : ''})`,
+  );
+  for (const failure of summary.failures) console.log(`      ${failure}`);
+  if (summary.kept !== undefined) console.log(`      kept in ${summary.kept}`);
+}
+
+console.log('');
+for (const [group, runs] of groups) {
   const failed = runs.filter((run) => run.failures.length > 0);
-  failedRuns += failed.length;
   const stats = [
     `${median(runs.map((run) => run.steps))} steps`,
     `${Math.round(median(runs.map((run) => run.tokens)) / 1_000)}k tokens`,
     `${median(runs.map((run) => run.compactions))} compactions`,
     `${Math.round(median(runs.map((run) => run.ms)) / 1_000)}s`,
   ].join(', ');
-  const tally = repeat === 1 ? '' : `  ${runs.length - failed.length}/${repeat}`;
-  const label = repeat === 1 ? '' : 'median ';
-  console.log(`${failed.length === 0 ? 'PASS' : 'FAIL'}  ${task.name}${tally}  (${label}${stats})`);
+  const single = runs.length === 1;
+  console.log(
+    `${failed.length === 0 ? 'PASS' : 'FAIL'}  ${group}${single ? '' : `  ${runs.length - failed.length}/${runs.length}`}  (${single ? '' : 'median '}${stats})`,
+  );
   const reasons = new Map<string, number>();
   for (const run of failed) {
     for (const failure of run.failures) reasons.set(failure, (reasons.get(failure) ?? 0) + 1);
   }
   for (const [reason, count] of reasons) {
-    console.log(`      ${repeat === 1 ? '' : `${count}x `}${reason}`);
+    console.log(`      ${single ? '' : `${count}x `}${reason}`);
   }
-  for (const run of runs) if (run.kept !== undefined) console.log(`      kept in ${run.kept}`);
 }
-const total = selected.length * repeat;
-console.log(`\n${total - failedRuns}/${total} ${repeat === 1 ? 'passed' : 'runs passed'}`);
+console.log(`\n${planned.length - failedRuns}/${planned.length} runs passed`);
 process.exit(failedRuns === 0 ? 0 : 1);

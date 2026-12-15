@@ -65,6 +65,12 @@ export interface RecordedFinding {
   severity: string;
   summary: string;
   evidence: string[];
+  // With --investigate evidence: the ids it rests on, and the line of its evidence each quote
+  // occurs in, as the runtime found it.
+  evidenceIds?: string[];
+  hypothesisIds?: string[];
+  confidence?: string;
+  quotes?: { evidenceId: string; line: number }[];
 }
 
 // The findings an unattended task recorded, as the tool accepted them.

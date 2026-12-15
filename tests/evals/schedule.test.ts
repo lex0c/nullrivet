@@ -1,0 +1,170 @@
+import { describe, expect, test } from 'bun:test';
+import { endingOf, levelArgs, pauseAfter, planRuns, recordedRuns } from '../../evals/schedule.ts';
+import type { EvalRun } from '../../evals/tasks.ts';
+
+describe('the order of the runs', () => {
+  test('runs each task in every level back to back, the levels turning each repetition', () => {
+    const order = planRuns(['t1', 't2'], ['none', 'lines', 'evidence'], 4).map(
+      ({ run, task, level }) => `${run} ${task} ${level}`,
+    );
+    expect(order).toEqual([
+      '1 t1 none',
+      '1 t1 lines',
+      '1 t1 evidence',
+      '1 t2 none',
+      '1 t2 lines',
+      '1 t2 evidence',
+      '2 t1 lines',
+      '2 t1 evidence',
+      '2 t1 none',
+      '2 t2 lines',
+      '2 t2 evidence',
+      '2 t2 none',
+      '3 t1 evidence',
+      '3 t1 none',
+      '3 t1 lines',
+      '3 t2 evidence',
+      '3 t2 none',
+      '3 t2 lines',
+      '4 t1 none',
+      '4 t1 lines',
+      '4 t1 evidence',
+      '4 t2 none',
+      '4 t2 lines',
+      '4 t2 evidence',
+    ]);
+  });
+
+  test('runs one level as before, task after task', () => {
+    expect(planRuns(['t1', 't2'], ['none'], 2).map(({ run, task }) => `${run} ${task}`)).toEqual([
+      '1 t1',
+      '1 t2',
+      '2 t1',
+      '2 t2',
+    ]);
+  });
+
+  test('passes --investigate for every level but none', () => {
+    expect(levelArgs('none')).toEqual([]);
+    expect(levelArgs('lines')).toEqual(['--investigate', 'lines']);
+    expect(levelArgs('evidence')).toEqual(['--investigate', 'evidence']);
+  });
+});
+
+describe('resuming from a results file', () => {
+  const line = (fields: Record<string, unknown>) =>
+    JSON.stringify({ model: 'm', effort: null, task: 't1', run: 1, ...fields });
+
+  test('leaves out the runs recorded for the same model and effort, and only those', () => {
+    const results = [
+      line({ investigate: 'lines' }),
+      line({ investigate: 'evidence', run: 2, task: 't2' }),
+      // Another model, another effort: not this evaluation's runs.
+      line({ investigate: 'none', model: 'other' }),
+      line({ investigate: 'none', effort: 'high' }),
+      '',
+    ].join('\n');
+    const recorded = recordedRuns(results, 'm', null);
+    const left = planRuns(['t1', 't2'], ['none', 'lines', 'evidence'], 2, recorded).map(
+      ({ run, task, level }) => `${run} ${task} ${level}`,
+    );
+    expect(left).toHaveLength(10);
+    expect(left).not.toContain('1 t1 lines');
+    expect(left).not.toContain('2 t2 evidence');
+    expect(left).toContain('1 t1 none');
+  });
+
+  test('takes a line without a level for a run without --investigate', () => {
+    const recorded = recordedRuns(line({}), 'm', null);
+    expect(planRuns(['t1'], ['none', 'lines'], 1, recorded).map(({ level }) => level)).toEqual([
+      'lines',
+    ]);
+  });
+
+  test('refuses a file it cannot read as results, naming the line', () => {
+    expect(() => recordedRuns(`${line({})}\nnot json\n`, 'm', null)).toThrow(
+      'line 2 of the results is not JSON',
+    );
+    expect(() => recordedRuns(line({ investigate: 'deep' }), 'm', null)).toThrow(
+      'line 1 of the results has an unknown level: deep',
+    );
+  });
+});
+
+describe('how a run ended', () => {
+  const ended = (end: Record<string, unknown> | null, extra: EvalRun['events'] = []) => [
+    { type: 'agent:start' },
+    ...extra,
+    ...(end === null ? [] : [{ type: 'agent:end', ...end }]),
+  ];
+
+  test('a task that never started is not a run', () => {
+    expect(endingOf([])).toEqual({ kind: 'not_started' });
+  });
+
+  test('a limit, an answer, a crash of the agent and a lost sandbox are results', () => {
+    expect(endingOf(ended({ reason: 'done' }))).toEqual({ kind: 'result' });
+    expect(endingOf(ended({ reason: 'budget', limit: 'steps' }))).toEqual({ kind: 'result' });
+    expect(endingOf(ended(null))).toEqual({ kind: 'result' });
+    expect(
+      endingOf(
+        ended({ reason: 'error', message: 'the tool sandbox stopped: x' }, [
+          { type: 'error', message: 'the tool sandbox stopped: x', code: 'sandbox.lost' },
+        ]),
+      ),
+    ).toEqual({ kind: 'result' });
+  });
+
+  test('a failed request, a cut stream and a stall are transient failures of the provider', () => {
+    for (const message of [
+      'provider request failed: 429 Rate limit exceeded: free-models-per-day',
+      'provider request failed: 503 Service Unavailable',
+      'provider request failed: 408 Request Timeout',
+      'provider request failed: Connection error.',
+      'stream.incomplete: the response stream ended before the model finished',
+      'the provider stopped responding (no data for 120s)',
+    ]) {
+      expect(endingOf(ended({ reason: 'error', message }))).toEqual({
+        kind: 'provider',
+        transient: true,
+        message,
+      });
+    }
+  });
+
+  test('a request the provider refused is a failure that a later attempt is likely to meet', () => {
+    for (const message of [
+      'provider request failed: 400 Provider returned error',
+      'provider request failed: 401 No auth credentials found',
+      'provider request failed: 402 Insufficient credits',
+    ]) {
+      expect(endingOf(ended({ reason: 'error', message }))).toEqual({
+        kind: 'provider',
+        transient: false,
+        message,
+      });
+    }
+  });
+
+  test('a run whose model capabilities could not be read ran as another model', () => {
+    const unread =
+      'capabilities of "openrouter/x/y" are unknown (GET https://openrouter.ai/api/v1/models failed: ECONNREFUSED); using defaults: context window 32768';
+    expect(endingOf([{ type: 'warning', message: unread }, ...ended({ reason: 'done' })])).toEqual({
+      kind: 'provider',
+      transient: true,
+      message: unread,
+    });
+    // A family without that endpoint always runs with the defaults.
+    const none =
+      'capabilities of "openai/x" are unknown (the provider has no discovery endpoint); using defaults';
+    expect(endingOf([{ type: 'warning', message: none }, ...ended({ reason: 'done' })])).toEqual({
+      kind: 'result',
+    });
+  });
+
+  test('waits a minute after the first failure, doubling up to half an hour', () => {
+    expect([1, 2, 3, 4, 5, 6, 7, 20].map((n) => pauseAfter(n) / 60_000)).toEqual([
+      1, 2, 4, 8, 16, 30, 30, 30,
+    ]);
+  });
+});

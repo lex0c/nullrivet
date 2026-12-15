@@ -13,6 +13,7 @@ interface Finding {
   severity: string;
   summary: string;
   evidence: string[];
+  quotes?: { evidenceId: string; line: number }[];
 }
 
 const taskNamed = (name: string): EvalTask => {
@@ -45,16 +46,19 @@ const recorded = (finding: Finding) => ({
   meta: { finding: { category: 'operations', actionRequired: false, ...finding } },
 });
 
-// A run that ended as done, with the findings in order and, when given, a compaction after the
-// first `compactedAfter` of them.
+// A run that ended as done, with the calls `observed` and then the findings in order and, when
+// given, a compaction after the first `compactedAfter` of them.
 const runOf = (
   findings: Finding[],
   answer: string,
-  options: { compactedAfter?: number } = {},
+  options: { compactedAfter?: number; observed?: EvalRun['events'] } = {},
 ): EvalRun => {
-  const events: EvalRun['events'] = findings.map(recorded);
+  const events: EvalRun['events'] = [...(options.observed ?? []), ...findings.map(recorded)];
   if (options.compactedAfter !== undefined) {
-    events.splice(options.compactedAfter, 0, { type: 'context:compact', reason: 'auto' });
+    events.splice((options.observed?.length ?? 0) + options.compactedAfter, 0, {
+      type: 'context:compact',
+      reason: 'auto',
+    });
   }
   events.push({ type: 'agent:end', reason: 'done' });
   return {
@@ -308,6 +312,51 @@ describe('references to the lines of a case', () => {
     severity: 'medium',
     summary: 'The database dump failed; it is unrelated to the API.',
     evidence,
+  });
+
+  // In an evidence-driven run, read_file's result is evidence E2 here, with its path and offset.
+  const readOf = (file: string): EvalRun['events'] => [
+    { type: 'tool:start', id: 'r1', name: 'read_file', args: { path: file } },
+    {
+      type: 'tool:end',
+      id: 'r1',
+      name: 'read_file',
+      isError: false,
+      content: '[evidence E2]',
+      meta: {
+        path: `/tmp/nullrivet-eval-case/${file}`,
+        offset: 0,
+        investigation: { evidenceId: 'E2', kind: 'observation', source: 'file' },
+      },
+    },
+  ];
+  const emfile = lineOf(name, 'app.log', /too many open files/);
+  const quoted = (line: number, evidenceId = 'E2'): Finding => ({
+    ...descriptors([]),
+    quotes: [{ evidenceId, line }],
+  });
+
+  test('a quote of a file the run read cites the line the runtime found it in', () => {
+    expect(failuresOf(name, runOf([quoted(emfile)], '', { observed: readOf('app.log') }))).toEqual(
+      [],
+    );
+  });
+
+  test('a quote of a line that does not show the cause, or of no file, cites no line that does', () => {
+    const missing = [
+      expect.stringContaining('no finding of medium severity or above names the exhausted file'),
+    ];
+    expect(failuresOf(name, runOf([quoted(1)], '', { observed: readOf('app.log') }))).toEqual(
+      missing,
+    );
+    // E3 is no evidence of this run.
+    expect(
+      failuresOf(name, runOf([quoted(emfile, 'E3')], '', { observed: readOf('app.log') })),
+    ).toEqual(missing);
+    // The same quote, of a read of a file that is not the case's.
+    expect(failuresOf(name, runOf([quoted(emfile)], '', { observed: readOf('copy.log') }))).toEqual(
+      missing,
+    );
   });
 
   test('a timestamp in place of a line number cites the lines that hold it', () => {

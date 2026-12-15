@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { quotedLines } from './investigation.ts';
 import {
   type EvalRun,
   type EvalTask,
@@ -116,15 +117,16 @@ const rangesOf = (rest: string, text: string | undefined): [number, number][] | 
   return ranges.length > 0 ? ranges : undefined;
 };
 
-// The references of a finding's evidence, with their paths relative to the case directory. A path
-// is only compared with the names of the case's files, never opened, so what the model wrote
-// cannot make the runner read a file outside the case.
+// The references of a finding's evidence, with their paths relative to the case directory, and,
+// in an evidence-driven run, the lines its quotes of the case's files occur in. A path is only
+// compared with the names of the case's files, never opened, so what the model wrote cannot make
+// the runner read a file outside the case.
 const referencesOf = (
   run: EvalRun,
   finding: RecordedFinding,
   files: Record<string, string>,
-): Reference[] =>
-  finding.evidence.flatMap((item) => {
+): Reference[] => [
+  ...finding.evidence.flatMap((item) => {
     const named = [...item.matchAll(FILE_NAME)].map((match) => ({
       start: match.index,
       end: match.index + match[0].length,
@@ -138,7 +140,15 @@ const referencesOf = (
       const ranges = rangesOf(rest, text);
       return ranges === undefined ? [] : [{ item, file, ranges }];
     });
-  });
+  }),
+  ...quotedLines(run, finding, files).map(
+    ({ evidenceId, file, line }): Reference => ({
+      item: `${evidenceId} quoted at ${file}:${line}`,
+      file,
+      ranges: [[line, line]],
+    }),
+  ),
+];
 
 // Whether a reference names a file of the case, with each range in order and within the file.
 const holds = (files: Record<string, string>, reference: Reference): boolean => {

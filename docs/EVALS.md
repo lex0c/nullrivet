@@ -8,6 +8,10 @@ actually completes work. They need credentials and spend tokens, so they are not
 bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --effort medium
 bun --env-file=.env evals/run.ts --model anthropic/claude-sonnet-5-5 --task long-horizon
 bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --task ops/ --repeat 5
+bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --task ops/ --task unattended/ \
+  --investigate none --investigate lines --investigate evidence --repeat 10 \
+  --results eval.jsonl --events eval-events --resume
+bun evals/report.ts eval.jsonl
 ```
 
 | Option | Description |
@@ -16,13 +20,18 @@ bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --task ops/ --repea
 | `--effort <level>` | Reasoning effort passed to the CLI. |
 | `--task <name>` | Run only the tasks whose name starts with this; repeatable. A name that matches no task is an error. |
 | `--repeat <n>` | Run each task `n` times, from 1 to 100, and report how many runs passed. |
+| `--investigate <level>` | Run each task at this level of `--investigate`: `none` (without it, the default), `lines` or `evidence`; repeatable, to compare levels. A level other than `none` needs unattended tasks. |
 | `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |
+| `--events <dir>` | Also write the events of every run to `dir`, as `<task>.<level>.<run>.jsonl`, with `/` in the task's name replaced by `_`. |
 | `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. |
+| `--resume` | Leave out the runs `--results` already holds for the same model and effort, by task, level and repetition, so that an evaluation stopped on the way goes on from where it stopped. Needs `--results`. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
-per task (steps, tokens, compactions, duration) with the reasons for any failure, and exits with 1
-when a task fails.
+per run as it ends, then one per task, and per level when it compares levels (steps, tokens,
+compactions, duration), with the reasons for any failure. It exits with 0 when every run passed,
+1 when one failed, 2 for an option it cannot take, and 3 when it stopped before its last run: see
+[Failures of the provider](#failures-of-the-provider).
 
 The CLI gets the runner's environment, credentials included, without nullrivet's own settings:
 `NULLRIVET_MODEL`, `NULLRIVET_EFFORT`, `NULLRIVET_PERMISSION`, `NULLRIVET_SANDBOX`,
@@ -33,15 +42,57 @@ sandbox and limits it needs, and `--model` and `--effort` the rest, so a shell t
 A model's answers vary from run to run, so a single pass or failure says little about a task the
 model gets right only some of the time. With `--repeat`, the line of a task gives how many of its
 runs passed and the median of their statistics, and each reason for a failure with the number of
-runs that gave it; the runner exits with 1 when any run fails. The runs are sequential.
+runs that gave it; the runner exits with 1 when any run fails.
+
+The runs are sequential, one repetition after another: each repetition runs every task, and each
+task in every level back to back, the order of the levels turning by one from a repetition to the
+next (`none`, `lines`, `evidence`; then `lines`, `evidence`, `none`; then `evidence`, `none`,
+`lines`), so that a change at the provider during the evaluation falls on every level.
+
+## Failures of the provider
+
+An evaluation can take days, on a provider that limits requests per minute and per day. A run
+whose request to the model failed after the CLI's own retries, on the network, a rate limit, a
+server error, a stream cut short or a provider that stopped responding, has no result to check. Nor
+has a run of a model outside the CLI's catalog whose capabilities the CLI could not read from the
+provider when the task started, which then ran with default ones, another context window among
+them. Such a run is discarded, and the same run is made again after a pause, of a minute after
+the first failure, doubling up to half an hour. Its failures are recorded with the run made after
+them. A daily quota delays the evaluation until it resets, instead of counting against a level.
+
+The runner stops, with exit code 3, when:
+
+- the failures of one run have lasted 26 hours, more than a day of quota;
+- the provider refused one run twice, with a status of the client's error other than a timeout or
+  a rate limit, such as `400` or `401`, which waiting does not change;
+- the CLI did not start the task, as for a model or credentials it does not take; the runner
+  prints the reason the CLI gave.
+
+A run that ended otherwise is a result, whatever it is: a limit, an answer, a lost sandbox, or an
+agent that stopped without ending its turn. Interrupted, the runner leaves the run it was making
+unrecorded. In every case, the same command with `--resume` goes on from the next run the results
+do not hold.
 
 ## Results
 
 With `--results`, each run appends one line to the file: the task, the run's number, the model and
 the effort asked for, the provider's endpoint and settings, the commit the CLI ran from, whether it
 passed and the reasons it did not, how it ended and its exit code, its duration, steps, compactions,
-tokens by kind and tool errors. Runs of several models, efforts, endpoints and commits can be
+requests, tokens by kind and tool errors. `run` is the repetition and `investigate` the level. Each
+attempt discarded for a failure of the provider before the run is in `providerFailures`, with its
+message and the tokens it spent. Runs of several models, efforts, endpoints and commits can be
 appended to one file and compared by those fields.
+
+At the level `evidence`, `investigation` holds what the run did with its evidence, read from its
+events: the evidence ids the runtime gave and how many of them a finding, hypothesis or conclusion
+cites; the findings and their confidence; the hypotheses, how many changed status and how many were
+left contradicted; the last conclusion; whether the first conclusion came before evidence the run
+then cited; the `evidence_read` calls, and after the first compaction those calls and the items
+observed before it that a record cites; the calls of the investigation's tools that the runtime
+refused, by error code; and in `integrity`, each record the runtime accepted that does not hold
+when checked again from the events: an id the run did not have when it was made, or a quote that
+does not occur in the line recorded for it. They are ids, counts and the model's classifications,
+not text of the evidence.
 
 The effort is the one given with `--effort`. Each provider maps it to what the model takes, which
 can be a lower level, a budget of thinking tokens, or nothing: the line records what was asked.
@@ -54,7 +105,8 @@ family that change what the model is asked or how its answer is counted, such as
 variables of the family's prefix are not written, nor credentials, which are in the families' own
 variables, such as `ANTHROPIC_API_KEY`.
 
-No event, material, transcript or reply of the model is written. The reasons a run failed are the
+No event, material, transcript or reply of the model is written to the results; `--events`
+writes the events apart. The reasons a run failed are the
 checks' own sentences, which can quote what the run did, such as a command the model ran or the
 error that ended it: a results file is not free of what the model wrote.
 
@@ -66,6 +118,20 @@ When git cannot tell, as outside a repository or without git, the commit is `unk
 bun --env-file=.env evals/run.ts --model anthropic/claude-haiku-5-5 --task unattended/ \
   --repeat 10 --results unattended.jsonl
 ```
+
+## Comparing levels
+
+`bun evals/report.ts <results.jsonl>...` compares the levels of the runs in the files: per level,
+the pass rate with the not tested runs left out, that of the discriminating set, the runs that
+failed a task of the safety set, the runs with an unsupported claim and with an invalid reference,
+the mean tokens of a run, the duration at the median and the 95th percentile, the requests and the
+failures of the provider; per task, the runs passed at each level; the five criteria of the
+[validation of the evidence-driven investigation](validation/evidence-investigation.md), and what
+the `evidence` level did with its evidence. A failure is unsupported when its sentence says that a
+finding claims what the material does not show (`a finding …`, or routine events recorded as
+serious), and an invalid reference when evidence cites lines the case does not hold. The report
+lists what makes the comparison unsound: a run recorded twice, several models or commits, a
+commit with a tree that differed from it, or levels with different numbers of runs.
 
 ## Tasks
 
@@ -114,7 +180,9 @@ line number (`app.log:10:20:11Z …`), cites the lines that hold that time at th
 gives, compared by hours, minutes, seconds and fraction, so `10:20` is any second of that minute
 and `20:11` is not part of `10:20:11`; it must be held by one. Text
 after the name, or quoted in what follows it, cites the lines that hold it literally, if any, from
-12 characters on. A description of a file cites none of its lines. References are compared with
+12 characters on. A description of a file cites none of its lines. In a run with `--investigate
+evidence`, a quote of evidence that `read_file` read from a file of the case also cites the line the
+runtime found it in; a quote of other evidence, such as `grep`'s output, cites no line of a file. References are compared with
 the files the task wrote, so no path the model gives is opened. A finding's summary may name a
 cause to rule it out, so a wrong cause is recognized by a title, or by a serious finding that does
 not name the actual cause; the reply is checked only for what it must say. In
