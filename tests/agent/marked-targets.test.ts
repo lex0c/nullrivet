@@ -86,6 +86,24 @@ describe('markedTargets', () => {
     expect((await marks(['src/a.ts'], host(root)))[0]).toContain('a git hook');
   });
 
+  test('marks the hooks husky 9 runs from beside its hooks path, wherever .husky is', async () => {
+    const stubs = join(root, 'packages', 'web', '.husky', '_');
+    expect(
+      await marks(
+        ['packages/web/.husky/pre-commit', 'packages/web/.husky/_/h', 'packages/web/src/a.ts'],
+        host(stubs),
+      ),
+    ).toEqual([
+      `a git hook, in ${join(root, 'packages', 'web', '.husky')}, which husky runs from ${stubs}`,
+      `a git hook, in ${stubs}, where git runs them from`,
+      undefined,
+    ]);
+    // Only a directory named _ inside .husky.
+    expect(
+      (await marks(['packages/web/hooks/a'], host(join(root, 'packages', 'web', 'hooks', '_'))))[0],
+    ).toBeUndefined();
+  });
+
   test('marks every target when git refuses the repository, and lets other failures through', async () => {
     const refused: MarkingContext = {
       root,

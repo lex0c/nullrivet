@@ -1,4 +1,4 @@
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { GitRefusedError } from '../tools/git.ts';
 import {
   foldedName,
@@ -66,6 +66,13 @@ export const markedTargets = async (
     hooksUnknown = error.message;
   }
   const reachedHooks = hooks === null ? null : writeTarget(hooks);
+  // Husky 9 sets the hooks path to .husky/_, whose scripts run the hooks written one level up, in
+  // .husky itself, wherever in the project it is.
+  const huskyHooks =
+    hooks !== null && basename(hooks) === '_' && foldName(basename(dirname(hooks))) === '.husky'
+      ? dirname(hooks)
+      : null;
+  const reachedHusky = huskyHooks === null ? null : writeTarget(huskyHooks);
   const marked = new Map<string, string>();
   targets.forEach((target, index) => {
     const path = paths[index] ?? target;
@@ -84,8 +91,11 @@ export const markedTargets = async (
       if (hooksUnknown !== null) {
         return `possibly a git hook: git did not read the project's repository (${hooksUnknown}), so where it runs the hooks from is not known`;
       }
-      return reachedHooks !== null && namesBelow(reachedHooks, target) !== null
-        ? `a git hook, in ${hooks}, where git runs them from`
+      if (reachedHooks !== null && namesBelow(reachedHooks, target) !== null) {
+        return `a git hook, in ${hooks}, where git runs them from`;
+      }
+      return reachedHusky !== null && namesBelow(reachedHusky, target) !== null
+        ? `a git hook, in ${huskyHooks}, which husky runs from ${hooks}`
         : undefined;
     };
     const what = byName ?? throughPlace() ?? asHook();

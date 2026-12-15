@@ -402,7 +402,8 @@ where a link at a marked place of the project's root leads, as `.husky -> tools/
 `tools/hooks/pre-commit` a git hook; and, without a sandbox, by the directory
 `git rev-parse --git-path hooks` names, run with the hardening configuration but for
 `core.hooksPath`, and with the system configuration, which can set it and which the git of the
-session's commands reads. When git refuses the repository, as one owned by another user or with a
+session's commands reads; when that directory is husky 9's `.husky/_`, the `.husky` directory
+above it too, whose hooks the scripts of `_` run, wherever it is in the project. When git refuses the repository, as one owned by another user or with a
 configuration it cannot parse, every target is marked, since where git runs the hooks from is not
 known; only a missing repository means there are none. The request carries the marks, which the
 interface shows with what each file is. A change the broker cannot mark because git did not answer
