@@ -8,7 +8,8 @@ export const EXECUTION_MODES: readonly ExecutionMode[] = ['auto', 'readonly', 'a
 export const EXECUTION_MODE_NAMES = `${EXECUTION_MODES.slice(0, -1).join(', ')} or ${EXECUTION_MODES.at(-1)}`;
 
 // The mode Shift+Tab switches to: the next stricter one, and from the strictest back to auto. Every
-// press but that last one tightens the mode, so stopping changes never passes through auto.
+// press but that last one narrows what a task can change, so stopping changes never passes through
+// auto. Reads are not ranked: from ask to readonly, reads of credentials stop waiting for approval.
 const NEXT_MODE: Readonly<Record<ExecutionMode, ExecutionMode>> = {
   auto: 'ask',
   ask: 'readonly',
@@ -18,7 +19,8 @@ const NEXT_MODE: Readonly<Record<ExecutionMode, ExecutionMode>> = {
 export const nextExecutionMode = (mode: ExecutionMode): ExecutionMode => NEXT_MODE[mode];
 
 // How far a mode lets a task act: readonly changes nothing, ask only what the operator approves,
-// auto whatever its tools allow.
+// auto whatever its tools allow. Reads are not ranked: without a sandbox, ask holds reads of
+// credentials for the operator and readonly does not, which this order does not tell.
 const LOOSENESS: Readonly<Record<ExecutionMode, number>> = { readonly: 0, ask: 1, auto: 2 };
 
 export const isLooserMode = (mode: ExecutionMode, than: ExecutionMode): boolean =>

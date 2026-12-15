@@ -650,14 +650,15 @@ The CLI edge does the rest:
 - **Exit.** The interactive session saves once more on the way out, since a turn interrupted then
   may not reach its own checkpoint. The save completes before the session closes: on SIGTERM and
   SIGHUP the process exits right after, without waiting for the turn to end.
-- **Continuing.** The file records the model, effort, mode and sandbox profile it was last run
-  with. The model and effort are used when the invocation does not choose them; the mode and the
-  sandbox only produce a warning, when a session continues in a looser mode (in the order
-  `readonly`, `ask`, `auto`) or without the sandbox it ran in, because permissions come from the
-  invocation alone. Approvals given in `ask` mode are never saved, so a continued session starts
-  with none. `AGENTS.md` files
-  are not stored, since they are added when each request is built, so a continued session reads
-  them again from disk.
+- **Continuing.** The file records the model, effort, mode and sandbox profile it was last run with.
+  The model and effort are used when the invocation does not choose them; the mode and the sandbox
+  only produce a warning, when a session continues in a looser mode (in the order `readonly`, `ask`,
+  `auto`) or without the sandbox it ran in, because permissions come from the invocation alone. The
+  order ranks what a task can change (`isLooserMode`): reads are not ranked, so a session of `ask`
+  continued in `readonly` is not warned about, though without a sandbox its reads of credentials
+  then run without the operator. Approvals given in `ask` mode are never saved, so a continued
+  session starts with none. `AGENTS.md` files are not stored, since they are added when each request
+  is built, so a continued session reads them again from disk.
 - **Prompt history.** The file also holds the prompt history of the interactive session, with the
   prompt of each one-shot run added, so a continued session recalls them. A new entry alone is
   enough to save the file again.

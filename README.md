@@ -435,7 +435,9 @@ commands, and a subagent never asks for approval.
 command output, `AGENTS.md`) can carry prompt injection. Run nullrivet as an unprivileged user, and
 in a container or VM for risky work ([trust boundaries](docs/ARCHITECTURE.md#trust-boundaries)), or
 use the [sandbox](#sandbox). `readonly` prevents changes made through nullrivet's tools, not the
-reading of sensitive files.
+reading of sensitive files, credentials included. Without a sandbox, `ask` makes each read of
+credentials wait for your approval and `readonly` does not: switching from `ask` to `readonly`,
+with `Shift+Tab` or by continuing a session, stops changes and lets those reads run without asking.
 
 To make `readonly` the default, set `NULLRIVET_PERMISSION=readonly` in your shell's profile; a
 session that changes files then needs `--permission auto`. The `defensive` and `offensive`
@@ -831,11 +833,13 @@ nullrivet --session ci.json "Fix the first failure"   # same conversation, next 
 
 - The file is written atomically after each step, compaction and task, and when you leave the
   interactive session; a crash loses at most the step in progress.
-- Continuing uses the session's last model and effort unless the invocation sets them. The
-  execution mode and the sandbox always come from the invocation: pass `--permission readonly`
-  (or `ask`) or `--sandbox inspect` again to keep them. Continuing in a looser mode, in the order
-  `readonly`, `ask`, `auto`, or without the sandbox prints a warning. Approvals given in `ask` mode
-  are never saved: a continued session starts with none.
+- Continuing uses the session's last model and effort unless the invocation sets them. The execution
+  mode and the sandbox always come from the invocation: pass `--permission readonly` (or `ask`) or
+  `--sandbox inspect` again to keep them. Continuing in a looser mode, in the order `readonly`,
+  `ask`, `auto`, or without the sandbox prints a warning. That order ranks what a task can change,
+  not what it can read: continuing an `ask` session in `readonly` prints none, though without a
+  sandbox its reads of credentials then run without asking. Approvals given in `ask` mode are never
+  saved: a continued session starts with none.
 - `/session <file>` saves to a new file from then on, and the previous file keeps the conversation
   so far; `/session off` stops saving; `/session` shows the state. `/clear` stops saving too.
 - The file also keeps the prompt history, one-shot prompts included, so `↑` recalls them when the

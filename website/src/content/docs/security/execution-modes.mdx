@@ -20,9 +20,11 @@ file it reads or a session it continues.
 - `-p readonly` or `--permission readonly` on the command line, or `NULLRIVET_PERMISSION` in the
   environment; likewise `ask`.
 - In the interactive session, `Shift+Tab` or `/permission`. `Shift+Tab` goes from `auto` to `ask`,
-  then to `readonly` and back to `auto`: each press but that last one tightens the mode, so
-  stopping changes from `ask` never passes through `auto`. The switch applies from the next tool call, a task in progress included, and the
-  conversation records it so the model knows.
+  then to `readonly` and back to `auto`: each press but that last one narrows what the agent can
+  change, so stopping changes from `ask` never passes through `auto`. From `ask` to `readonly`,
+  though, reads of credentials without a sandbox stop asking, since `readonly` does not hold them.
+  The switch applies from the next tool call, a task in progress included, and the conversation
+  records it so the model knows.
 - The presets of `--unattended` set the mode with the sandbox; see below.
 
 To make `readonly` the default, as on a machine used for security work, set it in your shell's
@@ -108,7 +110,8 @@ end when nullrivet exits.
 
 <Aside type="caution" title="readonly is not a sandbox">
   It prevents changes made through nullrivet's tools. It does not stop the agent from reading any
-  file your user can read, `~/.ssh` included, and what it reads is sent to the model provider. An MCP
+  file your user can read, `~/.ssh` included, and what it reads is sent to the model provider.
+  Unlike `ask`, it does not hold reads of credentials for your approval. An MCP
   tool is `read` because the MCP file declares it so, not because its server guarantees it has no
   effect, and its arguments reach the server.
 </Aside>
@@ -149,7 +152,9 @@ A task run without a user takes its mode and sandbox from a preset, on Linux onl
 
 - **A session file** records the mode and the sandbox it ran with, but continuing it uses those of
   the command line; continuing in a looser mode (`readonly`, then `ask`, then `auto`), or without
-  the sandbox, prints a warning. Approvals given in `ask` mode are never saved.
+  the sandbox, prints a warning. That order ranks what the agent can change, not what it can read:
+  continuing an `ask` session in `readonly` prints no warning, though without a sandbox its reads
+  of credentials then run without asking. Approvals given in `ask` mode are never saved.
 - **`AGENTS.md` files** are project data: they can say how to build and test, not change the mode.
 - **The MCP file** decides which of a server's tools are offered and with which effect; the mode then
   applies to them like to any other tool.
