@@ -122,7 +122,8 @@ runner's variants and order.
 | Change | Reason | Commit |
 |---|---|---|
 | A timestamp or literal text after a file name cites the lines that hold it. In `ops/restart-cause-unknown`, a title that rules memory out claims no memory cause. | The checks read `app.log:10:20:11Z` as line 10: five runs of the smoke with a correct diagnosis failed by it, and one passed by chance. A title that ruled out an OOM kill was counted as claiming one. | 31750bd |
-| Variant A2 is added, B is built on it, and criterion 5 compares B with A2. Not a change the list above allows: decided after the smoke, before any run of A2 or B. | The smoke's most frequent failure with a correct diagnosis, in 7 runs, was a line counted wrong in a file read without line numbers. Without A2, B would be credited with what numbering alone gives. | the commit of this row |
+| Variant A2 is added, B is built on it, and criterion 5 compares B with A2. Not a change the list above allows: decided after the smoke, before any run of A2 or B. | The smoke's most frequent failure with a correct diagnosis, in 7 runs, was a line counted wrong in a file read without line numbers. Without A2, B would be credited with what numbering alone gives. | 3625dba |
+| A timestamp cites the lines that hold its time at the precision it gives, compared by hours, minutes, seconds and fraction. | A review found that `app.log:16:02Z` cited the lines of 10:16:02, its minutes and seconds read as hours and minutes, which would accept a time the file does not hold. Re-scored with it, no run of the smoke changes outcome or failure. | the commit of this row |
 
 Frozen commit: not yet.
 
