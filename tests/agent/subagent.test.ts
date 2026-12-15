@@ -212,6 +212,43 @@ describe('delegate', () => {
     expect(ran).toEqual([]);
   });
 
+  test('with its parent in readonly, a subagent reads credentials as its parent does, without asking', async () => {
+    let childCalls = 0;
+    let parentCalls = 0;
+    const provider = routedProvider((req) => {
+      if (isChild(req)) {
+        childCalls += 1;
+        return childCalls === 1
+          ? toolTurn([{ id: 'r1', name: 'read_file', args: { path: '/tmp/project/.env' } }])
+          : textTurn('report');
+      }
+      parentCalls += 1;
+      return parentCalls === 1 ? toolTurn([delegateCall('d1')]) : textTurn('done');
+    });
+    const ran: string[] = [];
+    const reader: Tool = {
+      ...fakeTool('read_file', 'read'),
+      readPaths: (input) => [String(input.path)],
+      async execute(input) {
+        ran.push(String(input.path));
+        return { content: 'SECRET=1', isError: false };
+      },
+    };
+    // readonly restricts changes and commands, not reads: it holds none of them.
+    const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: [reader],
+      mode: 'readonly',
+      cwd: '/tmp',
+      instructions: null,
+      delegation: true,
+    });
+    await agent.run('go');
+    expect(await waitUntil(() => agent.hasBackgroundEvents())).toBe(true);
+    expect(ran).toEqual(['/tmp/project/.env']);
+  });
+
   test('returns at once; the report arrives later as a runtime note with the report as data', async () => {
     const gate = Promise.withResolvers<void>();
     let parentCalls = 0;

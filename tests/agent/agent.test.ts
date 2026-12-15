@@ -803,6 +803,67 @@ describe('ask mode', () => {
     expect(names(1)).toContain('bash_background');
   });
 
+  test('without a sandbox, holds reads of credentials in ask mode only, by the mode of each call', async () => {
+    const read: string[] = [];
+    const reader: Tool = {
+      name: 'read_file',
+      description: 'read',
+      inputSchema: { type: 'object' },
+      effect: 'read',
+      readPaths: (input) => [String(input.path)],
+      execute: async (input) => {
+        read.push(String(input.path));
+        return { content: 'SECRET=1', isError: false };
+      },
+    };
+    const withheld: boolean[] = [];
+    const search: Tool = {
+      name: 'grep',
+      description: 'grep',
+      inputSchema: { type: 'object' },
+      effect: 'read',
+      readPaths: () => ['/tmp/project'],
+      execute: async (_input, ctx) => {
+        withheld.push(ctx.withhold !== undefined);
+        return { content: 'no matches', isError: false };
+      },
+    };
+    const calls = (n: number) => [
+      { id: `r${n}`, name: 'read_file', args: { path: '/tmp/project/.env' } },
+      { id: `g${n}`, name: 'grep', args: {} },
+    ];
+    const provider = createMockProvider([
+      toolTurn(calls(1)),
+      textTurn('done'),
+      toolTurn(calls(2)),
+      textTurn('done'),
+      toolTurn(calls(3)),
+      textTurn('done'),
+    ]);
+    const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: [reader, search],
+      mode: 'ask',
+      cwd: '/tmp',
+      instructions: null,
+    });
+    const asked: string[] = [];
+    agent.approver = async (request) => {
+      asked.push(request.call.id);
+      return { allow: true };
+    };
+    await agent.run('first');
+    // readonly restricts changes and commands, not reads: it holds none of them.
+    agent.mode = 'readonly';
+    await agent.run('second');
+    agent.mode = 'ask';
+    await agent.run('third');
+    expect(asked).toEqual(['r1', 'r3']);
+    expect(read).toHaveLength(3);
+    expect(withheld).toEqual([true, false, true]);
+  });
+
   test('clearing the conversation revokes the approvals', async () => {
     const { tool } = runner();
     const provider = createMockProvider([
