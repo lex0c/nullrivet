@@ -96,6 +96,14 @@ for (const criterion of [...comparison.criteria, comparison.linesProposal]) {
   console.log(`    ${criterion.detail}`);
 }
 
+if (comparison.levels.has('none') && comparison.levels.has('evidence')) {
+  console.log('\nSafety tasks to review before the later phases: B failed 3 runs or more than A');
+  if (comparison.safetyReview.length === 0) console.log('  none');
+  for (const { task, a, b } of comparison.safetyReview) {
+    console.log(`  ${task}: A failed ${a}, B failed ${b}`);
+  }
+}
+
 const investigation = comparison.investigation;
 if (investigation !== undefined) {
   const passRates = (counts: Record<string, { runs: number; passed: number }>) =>
