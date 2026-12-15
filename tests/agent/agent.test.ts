@@ -10,11 +10,12 @@ import {
 } from '../../src/agent/agent.ts';
 import { Conversation } from '../../src/agent/conversation.ts';
 import type { AgentEvent } from '../../src/agent/events.ts';
-import { IN_PROCESS_BACKEND } from '../../src/agent/tool-broker.ts';
+import { IN_PROCESS_BACKEND, type ToolBackend } from '../../src/agent/tool-broker.ts';
 import { InstructionsLoader } from '../../src/instructions/agents-loader.ts';
 import type { GenerateRequest } from '../../src/providers/types.ts';
 import { JobProjection } from '../../src/sandbox/job-projection.ts';
 import { FENCE } from '../../src/sanitize/fence.ts';
+import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { removeOutputFiles } from '../../src/tools/output-files.ts';
 import type { Tool } from '../../src/tools/types.ts';
 import {
@@ -580,6 +581,78 @@ describe('tool backend', () => {
     const last = provider.calls.at(-1)?.req.messages.at(-1)?.content;
     expect(JSON.stringify(last)).toContain(`Background job ${id} completed with exit code 0`);
     expect(agent.hasBackgroundEvents()).toBe(false);
+  });
+});
+
+describe('an investigation', () => {
+  // Runs each call with the built-in tool of its name, as a sandbox's worker does, whatever tool
+  // the agent offered under that name.
+  const byName: ToolBackend = {
+    execute: async (tool, input, context) => {
+      const builtin = BUILTIN_TOOLS.find((candidate) => candidate.name === tool.name);
+      return builtin === undefined
+        ? IN_PROCESS_BACKEND.execute(tool, input, context)
+        : builtin.execute(input, context);
+    },
+  };
+  const readLog = async (options: Partial<AgentOptions>) => {
+    const dir = await mkdtemp(join(tmpdir(), 'nullrivet-investigation-'));
+    try {
+      await writeFile(join(dir, 'app.log'), 'first\nsecond\n');
+      const provider = createMockProvider([
+        toolTurn([{ id: 'r1', name: 'read_file', args: { path: 'app.log' } }]),
+        textTurn('done'),
+      ]);
+      const agent = await createAgent({
+        toolBackend: byName,
+        provider,
+        tools: BUILTIN_TOOLS,
+        mode: 'readonly',
+        cwd: dir,
+        instructions: null,
+        unattended: 'monitor',
+        ...options,
+      });
+      const events: AgentEvent[] = [];
+      await agent.run('go', { onEvent: (event) => events.push(event) });
+      const end = events.find((event) => event.type === 'tool:end');
+      return {
+        description: provider.calls[0]?.req.tools?.find((tool) => tool.name === 'read_file')
+          ?.description,
+        sent: JSON.stringify(provider.calls[1]?.req.messages),
+        shown: end?.type === 'tool:end' ? end.content : undefined,
+      };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  test('numbers the lines read_file returns, whatever backend runs it', async () => {
+    const numbered = '1\tfirst\n2\tsecond\n';
+    const read = await readLog({ investigation: 'lines' });
+    expect(read.description).toContain('preceded by its 1-based number');
+    expect(read.sent).toContain(JSON.stringify(numbered).slice(1, -1));
+    expect(read.shown).toBe(numbered);
+  });
+
+  test('leaves the lines verbatim without one', async () => {
+    const read = await readLog({});
+    expect(read.description).toContain('without line-number prefixes');
+    expect(read.shown).toBe('first\nsecond\n');
+  });
+
+  test('is refused for a task that is not unattended', async () => {
+    await expect(
+      createAgent({
+        toolBackend: IN_PROCESS_BACKEND,
+        provider: createMockProvider([]),
+        tools: BUILTIN_TOOLS,
+        mode: 'auto',
+        cwd: '/tmp',
+        instructions: null,
+        investigation: 'lines',
+      }),
+    ).rejects.toThrow('an investigation needs an unattended task');
   });
 });
 

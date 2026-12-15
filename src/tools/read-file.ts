@@ -84,10 +84,12 @@ const readArguments = (
   limit: optionalInteger(input, 'limit', { min: 1 }) ?? DEFAULT_LIMIT,
 });
 
+const DESCRIPTION_REST =
+  'Returns up to `limit` lines (default 2000) starting at the 0-based line `offset`. Lines longer than 2000 characters are cut and end with "…". When the result does not reach the end of the file, it ends with a bracketed "[read_file: …]" note giving the lines shown and the offset to continue from. Binary files, directories and files over 10 MiB are refused. Several read_file calls can be issued in the same turn.';
+
 export const readFileTool: Tool = {
   name: 'read_file',
-  description:
-    'Read a UTF-8 text file. Returns the lines verbatim, without line-number prefixes. Returns up to `limit` lines (default 2000) starting at the 0-based line `offset`. Lines longer than 2000 characters are cut and end with "…". When the result does not reach the end of the file, it ends with a bracketed "[read_file: …]" note giving the lines shown and the offset to continue from. Binary files, directories and files over 10 MiB are refused. Several read_file calls can be issued in the same turn.',
+  description: `Read a UTF-8 text file. Returns the lines verbatim, without line-number prefixes. ${DESCRIPTION_REST}`,
   inputSchema: {
     type: 'object',
     properties: {
@@ -150,4 +152,35 @@ export const readFileTool: Tool = {
       touchedPaths: [abs],
     };
   },
+};
+
+// read_file as an investigation offers it: the same tool, whose lines reach the model numbered by
+// numberReadLines. The name stays, since a sandbox runs the tool by its name.
+export const numberedReadFileTool: Tool = {
+  ...readFileTool,
+  description: `Read a UTF-8 text file. Returns each line preceded by its 1-based number in the file and a tab; the rest of the line is verbatim. ${DESCRIPTION_REST}`,
+};
+
+// The lines of a read_file result, each preceded by its number in the file and a tab. The window
+// comes from the result's meta, since a sandbox returns the lines verbatim; the note after them is
+// left as it is. The empty text after a file's last newline is not a line, and gets no number. A
+// result without that window, or an error, is returned unchanged.
+export const numberReadLines = (result: ToolResult): ToolResult => {
+  const { offset, linesReturned, totalLines } = result.meta ?? {};
+  if (
+    result.isError ||
+    typeof offset !== 'number' ||
+    typeof linesReturned !== 'number' ||
+    typeof totalLines !== 'number'
+  ) {
+    return result;
+  }
+  const lines = result.content.split('\n');
+  if (lines.length < linesReturned) return result;
+  const endsFile = offset + linesReturned === totalLines && lines[linesReturned - 1] === '';
+  const count = endsFile ? linesReturned - 1 : linesReturned;
+  const numbered = lines.map((line, index) =>
+    index < count ? `${offset + index + 1}\t${line}` : line,
+  );
+  return { ...result, content: numbered.join('\n') };
 };

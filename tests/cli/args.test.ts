@@ -192,6 +192,7 @@ describe('--doctor', () => {
       [['--max-tokens', value], '--max-tokens must be a positive integer', []],
       [['--sandbox', value], '--sandbox must be inspect, workspace or security', []],
       [['--unattended', value], '--unattended must be monitor, defensive or offensive', []],
+      [['--unattended', 'monitor', '--investigate', value], '--investigate must be lines', []],
       [['--context-window', value], '--context-window must be a positive integer', []],
       [['--max-output', value], '--max-output must be a positive integer', []],
       [
@@ -458,6 +459,27 @@ describe('--apply', () => {
     ]) {
       expect(() => parseCli(argv, {}, '/tmp')).toThrow('--apply needs --sandbox workspace');
     }
+  });
+});
+
+describe('--investigate', () => {
+  test('takes its level with an unattended task', () => {
+    expect(
+      parseCli(['--unattended', 'defensive', '--investigate', 'lines', 'go'], {}, '/tmp'),
+    ).toMatchObject({
+      unattended: 'defensive',
+      investigate: 'lines',
+    });
+    expect(parseCli(['--unattended', 'defensive', 'go'], {}, '/tmp').investigate).toBeUndefined();
+  });
+
+  test('refuses an unknown level, and a task that is not unattended', () => {
+    expect(() =>
+      parseCli(['--unattended', 'monitor', '--investigate', 'deep', 'go'], {}, '/tmp'),
+    ).toThrow("--investigate must be lines, got 'deep'");
+    expect(() => parseCli(['--investigate', 'lines', 'go'], {}, '/tmp')).toThrow(
+      '--investigate needs --unattended, whose task it investigates',
+    );
   });
 });
 

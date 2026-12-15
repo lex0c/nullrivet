@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'no
 import { basename, join } from 'node:path';
 import { InvalidArgumentError } from '../../src/tools/args.ts';
 import { readRegularFile } from '../../src/tools/file-io.ts';
-import { readFileTool } from '../../src/tools/read-file.ts';
+import { numberedReadFileTool, numberReadLines, readFileTool } from '../../src/tools/read-file.ts';
 import { abortedContext, errorCode, isRoot, TempDirs, toolContext } from './fixtures.ts';
 
 const temp = new TempDirs();
@@ -303,5 +303,50 @@ describe('readRegularFile', () => {
   test('refuses a directory and a device', async () => {
     expect(await readRegularFile(dir, 10)).toEqual({ kind: 'not_regular' });
     expect(await readRegularFile('/dev/null', 10)).toEqual({ kind: 'not_regular' });
+  });
+});
+
+describe('numberReadLines', () => {
+  test('numbers the lines from the offset, and leaves the note after them as it is', async () => {
+    const path = join(dir, 'many.txt');
+    writeFileSync(path, Array.from({ length: 100 }, (_, i) => `line${i}`).join('\n'));
+    const out = numberReadLines(await read({ path, offset: 10, limit: 3 }));
+    expect(out.content).toBe(
+      '11\tline10\n12\tline11\n13\tline12\n\n[read_file: showing lines 11-13 of 100; call read_file with offset=13 to continue.]',
+    );
+    expect(out.isError).toBe(false);
+  });
+
+  test('numbers empty lines, but not the empty text after the last newline', async () => {
+    const path = join(dir, 'blank.txt');
+    writeFileSync(path, 'a\n\nb\n');
+    expect(numberReadLines(await read({ path })).content).toBe('1\ta\n2\t\n3\tb\n');
+    const empty = join(dir, 'empty.txt');
+    writeFileSync(empty, '');
+    expect(numberReadLines(await read({ path: empty })).content).toBe('');
+    // A window that stops before the end numbers an empty line it ends on.
+    writeFileSync(path, 'a\n\nb');
+    expect(numberReadLines(await read({ path, limit: 2 })).content).toContain('1\ta\n2\t\n\n');
+  });
+
+  test('leaves an error, a read past the end and a result without its window unchanged', async () => {
+    const missing = await read({ path: join(dir, 'missing.txt') });
+    expect(numberReadLines(missing)).toEqual(missing);
+    const path = join(dir, 'short.txt');
+    writeFileSync(path, 'only');
+    const past = await read({ path, offset: 5 });
+    expect(numberReadLines(past)).toEqual(past);
+    const bare = { content: 'text', isError: false };
+    expect(numberReadLines(bare)).toEqual(bare);
+  });
+});
+
+describe('numberedReadFileTool', () => {
+  test('is read_file under its name and schema, described with numbered lines', () => {
+    expect(numberedReadFileTool.name).toBe(readFileTool.name);
+    expect(numberedReadFileTool.inputSchema).toEqual(readFileTool.inputSchema);
+    expect(numberedReadFileTool.effect).toBe('read');
+    expect(numberedReadFileTool.description).toContain('preceded by its 1-based number');
+    expect(readFileTool.description).toContain('without line-number prefixes');
   });
 });

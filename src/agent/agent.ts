@@ -17,12 +17,14 @@ import {
 } from '../tools/jobs.ts';
 import type { ExecutionMode, SandboxScope, UnattendedPreset } from '../tools/policy.ts';
 import { MAX_TIMER_DELAY_MS } from '../tools/process.ts';
+import { numberedReadFileTool, numberReadLines } from '../tools/read-file.ts';
 import { createReportFindingTool } from '../tools/report-finding.ts';
-import type { Tool } from '../tools/types.ts';
+import type { Tool, ToolResult } from '../tools/types.ts';
 import { type Approver, SessionApprovals } from './approvals.ts';
 import { type CompactionOutcome, compactConversation } from './compactor.ts';
 import { Conversation } from './conversation.ts';
 import type { AgentEventListener, BackgroundWork, PendingEventSource } from './events.ts';
+import type { InvestigationLevel } from './investigation.ts';
 import {
   type LoopLimits,
   promptShape,
@@ -99,6 +101,8 @@ export interface AgentOptions {
   // asks for the report, since nobody can ask for it after; a task that reaches it ends at that
   // limit, so the caller tells a task cut short from a finished one.
   unattended?: UnattendedPreset;
+  // How the unattended task investigates; only with `unattended`.
+  investigation?: InvestigationLevel;
   // The MCP servers whose tools are among `tools`, which the system prompts name.
   mcp?: readonly McpServerFacts[];
   stallMs?: number;
@@ -249,6 +253,9 @@ export const nextNotices = (
 };
 
 export const createAgent = async (options: AgentOptions): Promise<Agent> => {
+  if (options.investigation !== undefined && options.unattended === undefined) {
+    throw new Error('an investigation needs an unattended task');
+  }
   const conversation = new Conversation();
   // The limits of each task, which apply to each subagent too.
   const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
@@ -310,10 +317,17 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
       jobTools.push(...createJobTools(registry, options.backgroundJobs));
     }
   }
+  // An investigation offers read_file with its lines numbered, under the same name.
+  const builtin =
+    options.investigation === undefined
+      ? options.tools
+      : options.tools.map((tool) =>
+          tool.name === numberedReadFileTool.name ? numberedReadFileTool : tool,
+        );
   // Last, after the tools every session offers, so the request prefix of the others stays the same.
   const findings = options.unattended === undefined ? [] : [createReportFindingTool()];
   const tools = new Map(
-    [...options.tools, ...delegate, ...jobTools, ...findings].map((tool) => [tool.name, tool]),
+    [...builtin, ...delegate, ...jobTools, ...findings].map((tool) => [tool.name, tool]),
   );
   const bootWarnings: string[] = [];
   let bootInstructions: InstructionFile[] = [];
@@ -424,6 +438,12 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
                   reportDataBudget(agent.provider.capabilities.context_window),
                 )),
           ],
+          ...(options.investigation === undefined
+            ? {}
+            : {
+                presentResult: (name: string, result: ToolResult) =>
+                  name === numberedReadFileTool.name ? numberReadLines(result) : result,
+              }),
           emit: runOptions.onEvent ?? (() => undefined),
           signal,
         },

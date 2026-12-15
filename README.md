@@ -315,6 +315,7 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--vm-qemu-fixed <ids>` | With `--vm`: flaws of QEMU or of the libslirp it runs, as CVE identifiers separated by commas, whose fix the distribution's build holds though its version predates it. A QEMU released before the fix of a flaw of its 9p server, or a libslirp released before the fix of a flaw the guest reaches, is otherwise refused. |
 | `--apply` | With `--sandbox workspace` and a task: apply the task's changes to the project if the task finishes. Without it, they are shown and discarded. The interactive session uses `/apply` instead. |
 | `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor`, `defensive` or `offensive`. See [Unattended tasks](#unattended-tasks). |
+| `--investigate <level>` | With `--unattended`: how the task investigates. `lines`: the lines `read_file` returns are numbered. Under evaluation. See [Unattended tasks](#unattended-tasks). |
 | `--mcp <file>` | Offer the tools of the MCP servers the file allows, each with the definition it approves. With `--sandbox inspect` or `workspace`, and `--unattended monitor` or `defensive`, every server must be an HTTP one the file opts in to that sandbox, with a read tool, or the session does not start; only the read tools are offered. Refused with `--sandbox security` and `--unattended offensive`. See [MCP servers](#mcp-servers). |
 | `--mcp-sha256 <hash>` | With `--mcp`: the SHA-256 the file must have; a file whose text, as it is read, has another is refused. |
 | `--max-mcp-calls <n>` | With `--mcp`: the calls a session may make to its servers, all of them together; 50 with `--unattended`. A call the server never received is not counted. |
@@ -708,6 +709,10 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
   (`info`, `low`, `medium`, `high`, `critical`), `category`, `summary`, `evidence`,
   `actionRequired` and `action`. The model never reads `meta` back. Without `--json`, each
   finding's severity, title and references are shown on stderr.
+- `--investigate lines` numbers the lines `read_file` returns, each preceded by its number in the
+  file and a tab, so that a finding cites a line by number instead of counting it. It is under
+  evaluation, in [the validation of the evidence-driven
+  investigation](docs/validation/evidence-investigation.md), and can change or be removed.
 
 ### Daemon
 
