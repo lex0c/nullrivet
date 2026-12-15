@@ -53,28 +53,28 @@ Common behavior:
   for the same tool with the same arguments, and for `edit_file` and `write_file` the same file as
   the write reaches it; for `edit_file` and `write_file`, for edits and overwrites of one file,
   compared as the write reaches it, links followed, or for every file in the project directory
-  except those inside a `.git` directory and those that run, or steer the next agent, without
-  anyone invoking them (git hooks and the configuration of hook managers, CI workflows, `.envrc`,
+  except those inside a `.git` directory and those that run, or steer the next agent, without anyone
+  invoking them (git hooks, the configuration and scripts of hook managers, CI workflows, `.envrc`,
   editor tasks, development containers, coding agents' settings and instructions, and without a
   sandbox the files of the directory `core.hooksPath` names, the system configuration included, or
-  every file when git refuses the repository), which ask each time; and for every call of `bash_jobs`,
-  the one tool that declares it can be approved as a whole, since it changes nothing. Without a
-  sandbox, the files a write reaches are resolved again right before it runs, links followed. In a
-  sandbox, which keeps writes in its own directories whatever a link names, the paths are compared
-  as given and this check never refuses a call. A call refused this way ends with
+  every file when git refuses the repository), which ask each time; and for every call of
+  `bash_jobs`, the one tool that declares it can be approved as a whole, since it changes nothing.
+  Without a sandbox, the files a write reaches are resolved again right before it runs, links
+  followed. In a sandbox, which keeps writes in its own directories whatever a link names, the paths
+  are compared as given and this check never refuses a call. A call refused this way ends with
   `approval.denied`, with the operator's reason when one was given; `approval.interrupted` when the
   task ended while it waited; `approval.stale` when a write on the host now reaches another file
-  than the one approved, as when a link changed while the operator answered, and its approval is
-  not kept; `approval.unavailable` when nobody can be asked, which the CLI prevents by refusing
-  `ask` mode outside the interactive session; and `approval.failed` when the request could not be
-  made. A command still waiting when the engagement's window ends is refused with
-  `engagement.window`. A subagent never asks: it runs in `readonly`. Without a sandbox, a
-  `read_file` or `grep` call whose path reaches credentials (names such as `.env` and `id_rsa`
-  anywhere, the directories of credentials in the home, `/etc/shadow`, the SSH host keys and the
-  environment of processes in `/proc`), as named or with links followed, is held the same way,
-  with the call scope alone, and its request says what the file holds. Its files are located
-  again right before it runs, and the call is refused with `approval.stale` when they changed. A
-  subagent, which cannot ask, is refused it with `credentials.withheld`.
+  than the one approved, as when a link changed while the operator answered, and its approval is not
+  kept; `approval.unavailable` when nobody can be asked, which the CLI prevents by refusing `ask`
+  mode outside the interactive session; and `approval.failed` when the request could not be made. A
+  command still waiting when the engagement's window ends is refused with `engagement.window`. A
+  subagent never asks: it runs in `readonly`. Without a sandbox, a `read_file` or `grep` call whose
+  path reaches credentials (names such as `.env` and `id_rsa` anywhere, the directories of
+  credentials in the home, `/etc/shadow`, the SSH host keys and the environment of processes in
+  `/proc`), as named or with links followed, is held the same way, with the call scope alone, and
+  its request says what the file holds. Its files are located again right before it runs, and the
+  call is refused with `approval.stale` when they changed. A subagent, which cannot ask, is refused
+  it with `credentials.withheld`.
 - **Arguments** come from the model and are validated by each tool. Invalid arguments come back as
   an `input.invalid` error result. In `ask` mode, `bash`, `bash_background`, `bash_jobs`,
   `bash_kill`, `edit_file`, `write_file`, `read_file` and `grep` check their arguments before the

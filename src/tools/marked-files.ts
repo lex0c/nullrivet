@@ -17,6 +17,8 @@ const AGENT_SETTINGS = "a coding agent's settings, which can run commands";
 const AGENT_INSTRUCTIONS = 'instructions for coding agents';
 const HOOK_CONFIGURATION = 'the configuration of git hooks, which run what it names at each commit';
 const CI_WORKFLOW = 'a CI workflow';
+const DEV_CONTAINER = 'runs when a development container is built';
+const LEFTHOOK_SCRIPT = 'a script lefthook runs from a git hook';
 
 // lefthook reads its configuration from any of these names at the project's root, a leading dot
 // allowed, and from .config without one.
@@ -41,10 +43,14 @@ export const MARKED_DIRECTORIES: readonly MarkedDirectory[] = [
     what: 'editor tasks, which can run when the folder opens',
     holds: (below, same) => same(below.at(-1) ?? '', 'tasks.json'),
   },
-  { dir: ['.devcontainer'], what: 'runs when a development container is built' },
+  { dir: ['.devcontainer'], what: DEV_CONTAINER },
   { dir: ['.github', 'workflows'], what: CI_WORKFLOW },
+  { dir: ['.circleci'], what: CI_WORKFLOW },
+  { dir: ['.buildkite'], what: CI_WORKFLOW },
   { dir: ['.husky'], what: 'a git hook' },
   { dir: ['.githooks'], what: 'a git hook' },
+  { dir: ['.lefthook'], what: LEFTHOOK_SCRIPT },
+  { dir: ['.lefthook-local'], what: LEFTHOOK_SCRIPT },
   {
     dir: ['.config'],
     what: HOOK_CONFIGURATION,
@@ -57,13 +63,26 @@ export const MARKED_DIRECTORIES: readonly MarkedDirectory[] = [
 export const MARKED_NAMES: ReadonlyMap<string, string> = new Map([
   ['AGENTS.md', AGENT_INSTRUCTIONS],
   ['CLAUDE.md', AGENT_INSTRUCTIONS],
+  ['CLAUDE.local.md', AGENT_INSTRUCTIONS],
   ['.cursorrules', AGENT_INSTRUCTIONS],
   ['.envrc', 'runs when a shell enters its directory'],
 ]);
 
+// Where husky 4 read the commands of its hooks from, besides package.json.
+const HUSKY_4_NAMES: readonly string[] = [
+  ...['', '.json', '.yaml', '.yml', '.js', '.cjs'].map((extension) => `.huskyrc${extension}`),
+  'husky.config.js',
+  'husky.config.cjs',
+];
+
 // Files marked at the project's root only.
 export const MARKED_ROOT_NAMES: ReadonlyMap<string, string> = new Map([
   ['.gitlab-ci.yml', CI_WORKFLOW],
+  ['Jenkinsfile', CI_WORKFLOW],
+  ['azure-pipelines.yml', CI_WORKFLOW],
+  ['bitbucket-pipelines.yml', CI_WORKFLOW],
+  ['.devcontainer.json', DEV_CONTAINER],
+  ...HUSKY_4_NAMES.map((name): [string, string] => [name, HOOK_CONFIGURATION]),
   ['.pre-commit-config.yaml', HOOK_CONFIGURATION],
   ['.pre-commit-config.yml', HOOK_CONFIGURATION],
   ...LEFTHOOK_NAMES.flatMap((name): [string, string][] => [

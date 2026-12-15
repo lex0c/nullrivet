@@ -38,6 +38,27 @@ describe('markedAs', () => {
     expect(marked('.config/nested/lefthook.yml')).toBeUndefined();
   });
 
+  test("marks other CI systems, lefthook's scripts, husky 4, a root devcontainer and local agent instructions", () => {
+    for (const path of [
+      '.circleci/config.yml',
+      '.buildkite/pipeline.yml',
+      'Jenkinsfile',
+      'azure-pipelines.yml',
+      'bitbucket-pipelines.yml',
+    ]) {
+      expect(marked(path)).toBe('a CI workflow');
+    }
+    expect(marked('.lefthook/pre-commit/check.sh')).toBe('a script lefthook runs from a git hook');
+    expect(marked('.lefthook-local/pre-push/x')).toBe('a script lefthook runs from a git hook');
+    for (const path of ['.huskyrc', '.huskyrc.json', '.huskyrc.yml', 'husky.config.js']) {
+      expect(marked(path)).toContain('configuration of git hooks');
+    }
+    expect(marked('.devcontainer.json')).toContain('development container');
+    expect(marked('src/CLAUDE.local.md')).toBe('instructions for coding agents');
+    expect(marked('ci/Jenkinsfile')).toBeUndefined();
+    expect(marked('packages/web/.devcontainer.json')).toBeUndefined();
+  });
+
   test('leaves other files, and the marked directories themselves, unmarked', () => {
     expect(marked('src/index.ts')).toBeUndefined();
     expect(marked('.claude')).toBeUndefined();
