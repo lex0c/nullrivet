@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type MarkingContext, markedTargets } from '../../src/agent/marked-targets.ts';
 import { writtenPath } from '../../src/tools/atomic-write.ts';
+import { GitRefusedError } from '../../src/tools/git.ts';
 
 let root: string;
 
@@ -83,6 +84,26 @@ describe('markedTargets', () => {
     ]);
     // A hooks path at the project's root makes every file of the project one.
     expect((await marks(['src/a.ts'], host(root)))[0]).toContain('a git hook');
+  });
+
+  test('marks every target when git refuses the repository, and lets other failures through', async () => {
+    const refused: MarkingContext = {
+      root,
+      writeTarget: writtenPath,
+      hooksDirectory: async () => {
+        throw new GitRefusedError("fatal: detected dubious ownership in repository at '/x'");
+      },
+    };
+    expect(await marks(['src/a.ts'], refused)).toEqual([
+      "possibly a git hook: git did not read the project's repository (fatal: detected dubious ownership in repository at '/x'), so where it runs the hooks from is not known",
+    ]);
+    const late: MarkingContext = {
+      ...refused,
+      hooksDirectory: async () => {
+        throw new Error('git did not answer in time');
+      },
+    };
+    await expect(marks(['src/a.ts'], late)).rejects.toThrow('git did not answer in time');
   });
 
   test('in a sandbox, where links are not followed, marks by the names as given', async () => {

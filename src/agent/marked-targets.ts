@@ -1,4 +1,5 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { GitRefusedError } from '../tools/git.ts';
 import {
   foldedName,
   MARKED_DIRECTORIES,
@@ -15,7 +16,8 @@ export interface MarkingContext {
   // The file a write to a path changes, as the approval gate resolves it.
   writeTarget: (path: string) => string;
   // The directory git runs the project's hooks from, core.hooksPath applied; null when it has
-  // none. Absent where the files a call writes are not the host's, as in a sandbox.
+  // none, and rejected with GitRefusedError when git refuses the repository. Absent where the files
+  // a call writes are not the host's, as in a sandbox.
   hooksDirectory?: (signal: AbortSignal) => Promise<string | null>;
 }
 
@@ -54,7 +56,15 @@ export const markedTargets = async (
     const at = join(root, name);
     return { what, at, reached: writeTarget(at) };
   });
-  const hooks = (await context.hooksDirectory?.(signal)) ?? null;
+  let hooks: string | null = null;
+  // Why git did not say where it runs the hooks from: every target may then be a hook, and asks.
+  let hooksUnknown: string | null = null;
+  try {
+    hooks = (await context.hooksDirectory?.(signal)) ?? null;
+  } catch (error) {
+    if (!(error instanceof GitRefusedError)) throw error;
+    hooksUnknown = error.message;
+  }
   const reachedHooks = hooks === null ? null : writeTarget(hooks);
   const marked = new Map<string, string>();
   targets.forEach((target, index) => {
@@ -70,10 +80,14 @@ export const markedTargets = async (
       const file = files.find(({ reached }) => foldName(reached) === foldName(target));
       return file === undefined ? undefined : `${file.what}, reached through ${file.at}`;
     };
-    const asHook = (): string | undefined =>
-      reachedHooks !== null && namesBelow(reachedHooks, target) !== null
+    const asHook = (): string | undefined => {
+      if (hooksUnknown !== null) {
+        return `possibly a git hook: git did not read the project's repository (${hooksUnknown}), so where it runs the hooks from is not known`;
+      }
+      return reachedHooks !== null && namesBelow(reachedHooks, target) !== null
         ? `a git hook, in ${hooks}, where git runs them from`
         : undefined;
+    };
     const what = byName ?? throughPlace() ?? asHook();
     if (what !== undefined) marked.set(target, what);
   });

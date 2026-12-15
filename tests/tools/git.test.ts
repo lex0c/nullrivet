@@ -6,6 +6,7 @@ import { listFiles } from '../../src/tools/file-walk.ts';
 import {
   configArgs,
   GIT_TIMEOUT_MS,
+  GitRefusedError,
   gitEnv,
   gitTool,
   HARDENING_CONFIG,
@@ -330,6 +331,33 @@ describe('hooksDirectory', () => {
     expect(await hooksDirectory(join(dir, 'sub'))).toBe(join(dir, 'scripts', 'hooks'));
     sh('git config core.hooksPath /opt/hooks');
     expect(await hooksDirectory(dir)).toBe('/opt/hooks');
+  });
+
+  test("reads the system configuration, as the session's git does, unless the user turned it off", async () => {
+    const system = join(dir, 'system-gitconfig');
+    await writeFile(system, '[core]\n\thooksPath = system/hooks\n');
+    const saved = { file: process.env.GIT_CONFIG_SYSTEM, off: process.env.GIT_CONFIG_NOSYSTEM };
+    process.env.GIT_CONFIG_SYSTEM = system;
+    delete process.env.GIT_CONFIG_NOSYSTEM;
+    try {
+      expect(await hooksDirectory(dir)).toBe(join(dir, 'system', 'hooks'));
+      process.env.GIT_CONFIG_NOSYSTEM = '1';
+      expect(await hooksDirectory(dir)).toBe(join(dir, '.git', 'hooks'));
+    } finally {
+      for (const [key, value] of [
+        ['GIT_CONFIG_SYSTEM', saved.file],
+        ['GIT_CONFIG_NOSYSTEM', saved.off],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test('rejects when git refuses the repository, which is not the same as having none', async () => {
+    await writeFile(join(dir, '.git', 'config'), '[core\nnot a config\n');
+    await expect(hooksDirectory(dir)).rejects.toThrow(GitRefusedError);
+    await expect(hooksDirectory(dir)).rejects.toThrow('bad config line 1');
   });
 
   test('is null outside a repository, and runs nothing the configuration names', async () => {
