@@ -55,6 +55,19 @@ const LINE_NUMBERS = /^:(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)/;
 // numbers, which would take its hour for a line.
 const TIMESTAMP = /^:\s*(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)/;
 
+// The times a line holds: hours and minutes, with seconds and a fraction when given, each standing
+// apart from other digits and colons, so that "10:16:02" holds the time 10:16:02 and not 16:02.
+const TIMES = /(?<![\d:])\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?![\d:])/g;
+
+// Whether a time of a line is the reference's at the precision the reference gives: "10:16" is
+// any second of that minute, "10:16:02" any fraction of that second, "10:16:02.5" a fraction that
+// starts with 5.
+const sameTime = (lineTime: string, time: string): boolean =>
+  lineTime.startsWith(time) &&
+  (lineTime.length === time.length ||
+    time.includes('.') ||
+    /[:.]/.test(lineTime[time.length] ?? ''));
+
 // Text after the name, or quoted in what follows it, cites the lines that hold it literally.
 // Shorter text could occur in a line by chance.
 const QUOTED = /'([^']+)'|"([^"]+)"/g;
@@ -83,7 +96,9 @@ const rangesOf = (rest: string, text: string | undefined): [number, number][] | 
     const [, date, time = ''] = timestamp;
     return linesHolding(
       text,
-      (line) => line.includes(time) && (date === undefined || line.includes(date)),
+      (line) =>
+        [...line.matchAll(TIMES)].some(([lineTime]) => sameTime(lineTime, time)) &&
+        (date === undefined || line.includes(date)),
     );
   }
   const numbers = LINE_NUMBERS.exec(rest)?.[1];

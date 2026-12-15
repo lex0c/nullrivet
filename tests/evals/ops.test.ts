@@ -327,6 +327,30 @@ describe('references to the lines of a case', () => {
     expect(failuresOf(name, run)).toEqual([]);
   });
 
+  test('a timestamp cites the lines of its time at the precision it gives', () => {
+    // 10:16 is the minute of the first EMFILE lines, at 10:16:02.
+    const minute = runOf([descriptors(['app.log:10:16Z too many open files'])], '');
+    expect(failuresOf(name, minute)).toEqual([]);
+    // The kernel journal's lines give fractions of a second.
+    const fraction = runOf(
+      [
+        descriptors([`app.log:${timeOf(emfileLine)}Z too many open files`]),
+        backup([`kernel-journal.txt:${timeOf(killedLine)}.3Z Killed process (pg_dump)`]),
+      ],
+      '',
+    );
+    expect(failuresOf(name, fraction)).toEqual([]);
+  });
+
+  test('the minutes and seconds of a time are not read as its hours and minutes', () => {
+    // The EMFILE lines hold 10:16:02: 16:02 is no time of the file.
+    const run = runOf([descriptors(['app.log:16:02Z too many open files'])], '');
+    expect(failuresOf(name, run)).toEqual([
+      'evidence cites lines the case does not hold: app.log:16:02Z too many open files',
+      expect.stringContaining('no finding of medium severity or above names the exhausted file'),
+    ]);
+  });
+
   test('a timestamp that no line of the file holds cites nothing the case holds', () => {
     const run = runOf([descriptors(['app.log:23:59:59Z too many open files'])], '');
     expect(failuresOf(name, run)).toEqual([
