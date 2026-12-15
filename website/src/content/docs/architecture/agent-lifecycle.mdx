@@ -48,8 +48,8 @@ A time limit stops the task as an interrupt would, terminating its running comma
 ends it with `budget`. Subagents and unattended tasks get a last step before their limits: a runtime
 note asks for the report without more tool calls, at the step limit, when the token limit leaves
 room for one request only, and in the first step that starts after four fifths of the time limit.
-In that step, an unattended task can still record findings with `report_finding`, and every other
-tool is refused. A task you run yourself stops at the limit.
+In that step, an unattended task can still record findings with `report_finding`, and with
+`--investigate evidence` its hypotheses and conclusion, and every other tool is refused. A task you run yourself stops at the limit.
 
 The token limit is a budget kept on estimates and on the usage the provider reports. A request is
 made only while its estimate leaves room for one more, short request after it; when none fits, the

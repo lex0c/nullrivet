@@ -38,8 +38,13 @@ describe('the evidence registry', () => {
 
   test('puts the id on the first line of the result and in its meta, in order', () => {
     const registry = new EvidenceRegistry();
-    const first = registry.present(tool('bash', 'exec'), { id: 'c1', input: {} }, ok('exit 0'));
-    const second = registry.present(tool('git'), { id: 'c2', input: {} }, ok('log'));
+    const first = registry.present(
+      tool('bash', 'exec'),
+      { id: 'c1', input: {} },
+      ok('exit 0'),
+      true,
+    );
+    const second = registry.present(tool('git'), { id: 'c2', input: {} }, ok('log'), true);
     expect(first.content).toBe('[evidence E1]\nexit 0');
     expect(first.meta).toEqual({
       investigation: { evidenceId: 'E1', kind: 'observation', source: 'command' },
@@ -55,7 +60,7 @@ describe('the evidence registry', () => {
       const input = { path: 'app.log', offset: 1, limit: 2 };
       const read = await readFileTool.execute(input, { ...ctx, cwd: dir });
       const registry = new EvidenceRegistry();
-      const shown = registry.present(readFileTool, { id: 'r1', input }, read);
+      const shown = registry.present(readFileTool, { id: 'r1', input }, read, true);
       expect(shown.content).toStartWith('[evidence E1]\n2\tb\n3\tc\n');
       expect(shown.meta).toMatchObject({ offset: 1, linesReturned: 2 });
       expect(registry.get('E1')).toMatchObject({
@@ -72,7 +77,8 @@ describe('the evidence registry', () => {
   test('tells the kind and source of each tool', () => {
     const registry = new EvidenceRegistry();
     const source = (name: string, effect: Tool['effect'] = 'read') =>
-      registry.present(tool(name, effect), { id: name, input: {} }, ok('x')).meta?.investigation;
+      registry.present(tool(name, effect), { id: name, input: {} }, ok('x'), true).meta
+        ?.investigation;
     expect(source('grep')).toMatchObject({ kind: 'observation', source: 'file' });
     expect(source('bash_jobs', 'exec')).toMatchObject({ kind: 'observation', source: 'command' });
     expect(source('mcp__siem__search')).toMatchObject({ kind: 'observation', source: 'mcp' });
@@ -90,7 +96,7 @@ describe('the evidence registry', () => {
       tool('edit_file', 'write'),
     ];
     for (const record of records) {
-      expect(registry.present(record, { id: 'c', input: {} }, result)).toBe(result);
+      expect(registry.present(record, { id: 'c', input: {} }, result, true)).toBe(result);
     }
     expect(registry.has('E1')).toBe(false);
   });
@@ -98,7 +104,7 @@ describe('the evidence registry', () => {
   test('gives an id to a failed call, which says what was found', () => {
     const registry = new EvidenceRegistry();
     const failed: ToolResult = { content: 'error [fs.not_found]: x', isError: true };
-    const shown = registry.present(tool('read_file'), { id: 'c', input: {} }, failed);
+    const shown = registry.present(tool('read_file'), { id: 'c', input: {} }, failed, true);
     expect(shown).toMatchObject({
       content: '[evidence E1]\nerror [fs.not_found]: x',
       isError: true,
@@ -106,17 +112,29 @@ describe('the evidence registry', () => {
     expect(registry.get('E1')?.isError).toBe(true);
   });
 
+  test('gives no id to a call whose tool did not run, which observed nothing', () => {
+    const registry = new EvidenceRegistry();
+    const refused: ToolResult = {
+      content: "error [policy.denied]: tool 'bash' is not available in readonly mode",
+      isError: true,
+    };
+    expect(registry.present(tool('bash', 'exec'), { id: 'c', input: {} }, refused, false)).toBe(
+      refused,
+    );
+    expect(registry.has('E1')).toBe(false);
+  });
+
   test('keeps the id of an item past its limit, not its text', () => {
     const registry = new EvidenceRegistry();
     registry.recordInput('x'.repeat(MAX_EVIDENCE_TEXT_BYTES));
-    const past = registry.present(tool('grep'), { id: 'c', input: {} }, ok('y'));
+    const past = registry.present(tool('grep'), { id: 'c', input: {} }, ok('y'), true);
     expect(past.content).toBe('[evidence E2]\ny');
     expect(registry.get('E2')?.text).toBeUndefined();
   });
 
   test('cuts the arguments an item keeps', () => {
     const registry = new EvidenceRegistry();
-    registry.present(tool('grep'), { id: 'c', input: { pattern: 'p'.repeat(500) } }, ok(''));
+    registry.present(tool('grep'), { id: 'c', input: { pattern: 'p'.repeat(500) } }, ok(''), true);
     expect(registry.get('E1')?.call?.input).toHaveLength(200);
   });
 });
@@ -126,22 +144,46 @@ describe('the line a quote occurs in', () => {
   registry.present(
     readFileTool,
     { id: 'r1', input: { path: 'app.log' } },
-    { content: 'b\tx\nc\nd', isError: false, meta: { offset: 4, linesReturned: 3, totalLines: 7 } },
+    {
+      content: 'b\tx\nworker active\nworker idle',
+      isError: false,
+      meta: { offset: 4, linesReturned: 3, totalLines: 7 },
+    },
+    true,
   );
   const item = registry.get('E1');
+  const line = (quote: string) => {
+    if (item === undefined) throw new Error('no item');
+    return lineHolding(item, quote);
+  };
 
   test('is its number in the file, the quote copied as the tool returned it or as it was shown', () => {
-    if (item === undefined) throw new Error('no item');
-    expect(lineHolding(item, 'b\tx')).toBe(5);
-    expect(lineHolding(item, 'd')).toBe(7);
-    expect(lineHolding(item, '6\tc')).toBe(6);
+    expect(line('b\tx')).toBe(5);
+    expect(line('idle')).toBe(7);
+    expect(line('6\tworker act')).toBe(6);
+    expect(line('7\tworker idle')).toBe(7);
   });
 
-  test('is undefined for text in no line, across lines, or after a wrong number', () => {
-    if (item === undefined) throw new Error('no item');
-    expect(lineHolding(item, 'e')).toBeUndefined();
-    expect(lineHolding(item, 'c\nd')).toBeUndefined();
-    expect(lineHolding(item, '7\tc')).toBeUndefined();
+  test('is undefined for text in no line, or across lines', () => {
+    expect(line('busy')).toBeUndefined();
+    expect(line('active\nworker')).toBeUndefined();
+  });
+
+  test('is undefined for the line number alone, or one that is not the line of the text', () => {
+    // The numbers are the runtime's: "6" and "7" occur in no line of the evidence.
+    expect(line('6')).toBeUndefined();
+    expect(line('7\t')).toBeUndefined();
+    expect(line('7\t ')).toBeUndefined();
+    expect(line('6\tworker idle')).toBeUndefined();
+    expect(line('9\tworker idle')).toBeUndefined();
+  });
+
+  test('takes a number and a tab in the text itself as text', () => {
+    const tabbed = new EvidenceRegistry();
+    tabbed.recordInput('id\tstate\n12\tdown');
+    const input = tabbed.get('E1');
+    if (input === undefined) throw new Error('no item');
+    expect(lineHolding(input, '12\tdown')).toBe(2);
   });
 });
 
@@ -149,7 +191,7 @@ describe("the investigation's part of a summary", () => {
   const investigation = () => {
     const state = new Investigation();
     state.evidence.recordInput('alert');
-    state.evidence.present(tool('grep'), { id: 'g', input: { pattern: 'OOM' } }, ok('x'));
+    state.evidence.present(tool('grep'), { id: 'g', input: { pattern: 'OOM' } }, ok('x'), true);
     return state;
   };
 
@@ -213,6 +255,7 @@ describe("the investigation's part of a summary", () => {
         tool('grep'),
         { id: 'g', input: { pattern: 'p'.repeat(150) } },
         ok(''),
+        true,
       );
     }
     const text = renderInvestigation(state);

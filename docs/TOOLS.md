@@ -425,7 +425,9 @@ tool, so the request prefix of other sessions stays the same.
 - **The last step.** An unattended task's last step offers `report_finding` alone, and the
   broker refuses a call to any other tool with `step.last`, recording the refusal in the evidence
   log like any other. Its note asks for the findings not recorded yet, in the same response as the
-  report, since no step follows.
+  report, since no step follows. With `--investigate evidence`, it offers `hypothesis` and
+  `conclude` too, and its note also asks for the assessment; `evidence_read` is not offered. The
+  task still ends at its limit, whatever the assessment.
 - **References.** The references are the model's: nothing checks them, and an empty list means it
   gave none. They are not required, since a model made to give one would write one it does not
   have, which would read as checked.
@@ -433,8 +435,10 @@ tool, so the request prefix of other sessions stays the same.
   task's evidence and hypotheses: a call that cites an id the task does not have is refused with
   `investigation.unknown_evidence` or `investigation.unknown_hypothesis`, naming each, and records
   nothing; an id that is not of the form `E<n>` or `H<n>` is refused with `input.invalid`. A quote
-  must occur in one line of its evidence, as the tool returned it or as it was shown with its line
-  number, or the call is refused with `investigation.quote_mismatch`; the evidence a quote comes
+  must occur in one line of its evidence, or the call is refused with
+  `investigation.quote_mismatch`. A quote copied from a line as it was shown, with its number and
+  a tab, counts when the number is that line's and the text after the tab, not empty, starts it:
+  the numbers are the runtime's, not text of the evidence. The evidence a quote comes
   from counts among those the finding rests on. The finding records the number of the line each
   quote occurs in (`quotes: [{ "evidenceId", "line" }]`), not its text, which the call's arguments
   already hold. That the evidence supports the finding is the model's claim, which nothing checks.
@@ -462,8 +466,11 @@ The runtime records what the task observes as evidence, each item under an id it
 | `derived` | The report of a subagent, through `delegate`. |
 
 The result of each such call begins with a line `[evidence E<n>]`, and its `meta.investigation`
-holds the id, the kind and the source (`stdin`, `file`, `command`, `mcp` or `agent`). A call that
-failed is evidence too, since its error says what was found. The results of the investigation's
+holds the id, the kind and the source (`stdin`, `file`, `command`, `mcp` or `agent`). A call whose
+tool ran and reported an error is evidence too, such as a file that does not exist. A call that did
+not run is not: refused by the policy, its arguments, the last step or an approval, or one whose
+tool crashed or whose sandbox was lost observed nothing, and its result has no id. The results of
+the investigation's
 tools, of `report_finding` and of the tools that write are not evidence, so that the task cannot
 cite its own records.
 
@@ -507,8 +514,8 @@ Records a hypothesis of the task, or updates one. A new one gets the next id, `H
 | `id` | The hypothesis to update, such as `H2`; left out, the call records a new one. |
 | `statement` | One line of up to 300 characters; required for a new hypothesis, and replaces the recorded one when given. |
 | `status` | `pending`, `supported`, `contradicted` or `inconclusive`. A new hypothesis is `pending` unless given. |
-| `supportingEvidenceIds` | Up to 20 evidence ids, added to those recorded. |
-| `contradictingEvidenceIds` | Up to 20 evidence ids, added to those recorded. |
+| `supportingEvidenceIds` | Evidence ids, added to those recorded, up to 20 in all. |
+| `contradictingEvidenceIds` | Evidence ids, added to those recorded, up to 20 in all. |
 | `openQuestions` | Up to 5 lines of up to 200 characters, what would settle it; replaces those recorded. |
 
 - **Result.** `H<n> recorded: <status>; supporting <ids>; contradicting <ids>.`, or `updated`.
@@ -516,8 +523,9 @@ Records a hypothesis of the task, or updates one. A new one gets the next id, `H
 - **Errors.** An id the task does not have: `investigation.unknown_evidence` or
   `investigation.unknown_hypothesis`. A `supported` hypothesis without an observation among its
   supporting evidence, or a `contradicted` one without contradicting evidence:
-  `investigation.unsupported`. Past 20 hypotheses, a new one is refused with
-  `investigation.hypothesis_limit`. A refused call records nothing.
+  `investigation.unsupported`. Supporting or contradicting evidence that would pass 20 ids, those
+  recorded included: `investigation.evidence_limit`. Past 20 hypotheses, a new one is refused
+  with `investigation.hypothesis_limit`. A refused call records nothing.
 
 ### conclude
 

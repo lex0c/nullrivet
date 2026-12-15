@@ -648,7 +648,8 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
 - Without `--timeout`, the task gets 30 minutes, and `--max-tokens` bounds what it spends. Its last
   step, at the step limit, once four fifths of its time have passed, or when the token limit would
   leave no room for another, asks for the report and for the findings not recorded yet: it offers
-  `report_finding` alone, and any other call is refused without running. A task that
+  `report_finding` alone (with `--investigate evidence`, `hypothesis` and `conclude` too), and any
+  other call is refused without running. A task that
   reaches that step ends at its limit, with exit code 3, even when the model answers in it: it was
   cut short, and its caller can tell.
 - The system prompt says that nobody can answer or confirm, and gives the preset's conduct. That
@@ -674,7 +675,8 @@ nullrivet --json --unattended offensive --engagement lab.json "Re-validate the f
     `report_finding` requires `evidenceIds` and a `confidence`, and takes `hypothesisIds` and
     `quotes`. The runtime refuses an id the task does not have, a quote that does not occur in its
     evidence, and a supported hypothesis or assessment that rests on the attached material alone;
-    whether the evidence supports what the model concludes is not checked. `evidence_read` returns
+    a call refused before its tool ran is no evidence. Whether the evidence supports what the
+    model concludes is not checked. `evidence_read` returns
     an item again by its id, and a compaction keeps the hypotheses, an index of the evidence and
     the conclusion. With `--json`, a result's id is in its `meta.investigation`, a hypothesis or
     conclusion in the `meta.investigation` of its call, and a finding's ids, confidence and the

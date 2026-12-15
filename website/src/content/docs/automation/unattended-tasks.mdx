@@ -65,7 +65,8 @@ close it, for example with `< /dev/null`.
 
 Before a limit cuts the task short, its last step asks the model for the report and for the
 findings it has not recorded yet. That step offers `report_finding` alone, and any other call is
-refused without running. It comes at the step limit, in the first step that starts after four
+refused without running; an [evidence-driven investigation](#evidence-driven-investigation) can
+also record its hypotheses and conclusion in it. It comes at the step limit, in the first step that starts after four
 fifths of the time limit, or when the token limit leaves room for one more request only.
 
 A task that reaches that step ends at its limit with exit code 3, even when the model answers in
@@ -130,8 +131,9 @@ The model then works from those ids:
 nullrivet refuses an id the task does not have and a quote that does not occur in its evidence. It
 also refuses a hypothesis marked supported, or a conclusion that the incident happened or is
 benign, that rests only on the piped material: an alert can be written by whoever caused it, and
-does not confirm itself. It does not check that the evidence supports what the model concludes;
-that remains the model's judgment.
+does not confirm itself. A call nullrivet refused before it ran, such as a command the preset
+does not allow, observed nothing and gets no id. It does not check that the evidence supports
+what the model concludes; that remains the model's judgment.
 
 In a long task whose older output is summarized, the summary keeps the hypotheses, an index of
 the evidence and the conclusion, and the model can read an item again by its id.

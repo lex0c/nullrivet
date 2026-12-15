@@ -31,8 +31,9 @@ const investigated = () => {
     grep,
     { id: 'g1', input: {} },
     found('10:20:11 oom-kill: worker\n10:20:12 worker restarted'),
+    true,
   );
-  investigation.evidence.present(grep, { id: 'g2', input: {} }, found('10:19:00 deploy v2'));
+  investigation.evidence.present(grep, { id: 'g2', input: {} }, found('10:19:00 deploy v2'), true);
   return investigation;
 };
 
@@ -48,6 +49,7 @@ describe('evidence_read', () => {
         isError: false,
         meta: { offset: 1, linesReturned: 3, totalLines: 4 },
       },
+      true,
     );
     return { read: createEvidenceReadTool(investigation) };
   };
@@ -194,6 +196,30 @@ describe('hypothesis', () => {
     await expect(
       hypothesis.execute({ statement: 'x', openQuestions: ['1', '2', '3', '4', '5', '6'] }, ctx),
     ).rejects.toThrow(InvalidArgumentError);
+  });
+
+  test('bounds the evidence a hypothesis accumulates across updates', async () => {
+    const investigation = new Investigation();
+    for (let n = 0; n < 25; n++) {
+      investigation.evidence.present(
+        grep,
+        { id: `g${n}`, input: {} },
+        { content: '', isError: false },
+        true,
+      );
+    }
+    const ids = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => `E${from + i}`);
+    const hypothesis = createHypothesisTool(investigation);
+    await hypothesis.execute({ statement: 'x', supportingEvidenceIds: ids(1, 15) }, ctx);
+    const refused = await hypothesis.execute({ id: 'H1', supportingEvidenceIds: ids(14, 21) }, ctx);
+    expect(refused.content).toStartWith(
+      'error [investigation.evidence_limit]: H1 would cite 21 items in supportingEvidenceIds, past 20',
+    );
+    expect(investigation.hypotheses.get('H1')?.supportingEvidenceIds).toHaveLength(15);
+    const added = await hypothesis.execute({ id: 'H1', supportingEvidenceIds: ids(16, 20) }, ctx);
+    expect(added.isError).toBe(false);
+    expect(investigation.hypotheses.get('H1')?.supportingEvidenceIds).toHaveLength(20);
   });
 
   test(`records at most ${MAX_HYPOTHESES} hypotheses per task`, async () => {

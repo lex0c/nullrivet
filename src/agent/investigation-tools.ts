@@ -308,6 +308,19 @@ export const createHypothesisTool = (investigation: Investigation): Tool => ({
       ],
       openQuestions: questions ?? existing?.openQuestions ?? [],
     };
+    // The ids an update adds accumulate: their total is bounded, not only each call's.
+    for (const [key, ids] of [
+      ['supportingEvidenceIds', hypothesis.supportingEvidenceIds],
+      ['contradictingEvidenceIds', hypothesis.contradictingEvidenceIds],
+    ] as const) {
+      if (ids.length > EVIDENCE_MAX_ITEMS) {
+        return toolError(
+          'investigation.evidence_limit',
+          `${existing === undefined ? 'a new hypothesis' : hypothesis.id} would cite ${ids.length} items in ${key}, past ${EVIDENCE_MAX_ITEMS}`,
+          'Cite the items that settle it; a hypothesis keeps the ids recorded.',
+        );
+      }
+    }
     if (
       hypothesis.status === 'supported' &&
       !hypothesis.supportingEvidenceIds.some((evidence) => investigation.isObservation(evidence))

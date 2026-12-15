@@ -71,6 +71,13 @@ export const MAX_TIME_LIMIT_MS = MAX_TIMER_DELAY_MS;
 export const UNATTENDED_FINAL_STEP_NOTE =
   'This is your last step. Do not run commands or read anything more. In this response, record with report_finding each confirmed finding you have not recorded yet, and write your report from what you have found, listing what remains undone.';
 
+// An evidence-driven investigation's last step also records where its hypotheses stand and its
+// assessment, which a task cut short by a limit would otherwise end without. Reading evidence
+// again is not offered: the budget is spent.
+export const INVESTIGATION_FINAL_STEP_NOTE =
+  'This is your last step. Do not run commands or read anything more. In this response, record with report_finding each confirmed finding you have not recorded yet, update your hypotheses with hypothesis, record your assessment with conclude, and write your report from what you have found, listing what remains undone.';
+const INVESTIGATION_LAST_STEP_TOOLS = ['report_finding', 'conclude', 'hypothesis'];
+
 export interface AgentOptions {
   provider: Provider;
   tools: readonly Tool[];
@@ -417,9 +424,11 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
         ...(options.unattended === undefined
           ? {}
           : {
-              finalStepNote: UNATTENDED_FINAL_STEP_NOTE,
+              finalStepNote: evidenceDriven
+                ? INVESTIGATION_FINAL_STEP_NOTE
+                : UNATTENDED_FINAL_STEP_NOTE,
               lastStepEndsAtLimit: true,
-              lastStepTools: ['report_finding'],
+              lastStepTools: evidenceDriven ? INVESTIGATION_LAST_STEP_TOOLS : ['report_finding'],
               ...(timeLimitMs === undefined
                 ? {}
                 : { finalStepAt: Date.now() + timeLimitMs * FINAL_STEP_TIME_SHARE }),
@@ -468,11 +477,11 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           ...(options.investigation === undefined
             ? {}
             : {
-                presentResult: (call: CollectedToolUse, result: ToolResult) => {
+                presentResult: (call: CollectedToolUse, result: ToolResult, ran: boolean) => {
                   const tool = tools.get(call.name);
                   if (tool === undefined) return result;
                   if (investigation !== undefined) {
-                    return investigation.evidence.present(tool, call, result);
+                    return investigation.evidence.present(tool, call, result, ran);
                   }
                   return tool.name === numberedReadFileTool.name ? numberReadLines(result) : result;
                 },

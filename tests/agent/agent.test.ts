@@ -6,6 +6,7 @@ import {
   type Agent,
   type AgentOptions,
   createAgent,
+  INVESTIGATION_FINAL_STEP_NOTE,
   UNATTENDED_FINAL_STEP_NOTE,
 } from '../../src/agent/agent.ts';
 import { Conversation } from '../../src/agent/conversation.ts';
@@ -738,6 +739,40 @@ describe('an investigation', () => {
     }
   });
 
+  test('takes no refused call for evidence a conclusion can rest on', async () => {
+    const provider = createMockProvider([
+      toolTurn([{ id: 'b1', name: 'bash', args: { command: 'uptime' } }]),
+      toolTurn([
+        {
+          id: 'c1',
+          name: 'conclude',
+          args: { assessment: 'likely_benign', confidence: 'high', evidenceIds: ['E1'] },
+        },
+      ]),
+      textTurn('done'),
+    ]);
+    const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: BUILTIN_TOOLS,
+      mode: 'readonly',
+      cwd: '/tmp',
+      instructions: null,
+      unattended: 'monitor',
+      investigation: 'evidence',
+    });
+    const events: AgentEvent[] = [];
+    await agent.run('go', { onEvent: (event) => events.push(event) });
+    const [refused, concluded] = events.flatMap((event) =>
+      event.type === 'tool:end' ? [event] : [],
+    );
+    expect(refused?.content).toStartWith('error [policy.denied]');
+    expect(refused?.meta?.investigation).toBeUndefined();
+    expect(concluded?.content).toStartWith(
+      'error [investigation.unknown_evidence]: this task has no evidence E1',
+    );
+  });
+
   test('offers no evidence_read with numbered lines alone', async () => {
     const provider = createMockProvider([textTurn('done')]);
     const agent = await createAgent({
@@ -827,6 +862,36 @@ describe('an unattended task', () => {
     const answered = await (await start(attended, { maxSteps: 1 }, true)).run('go');
     expect(lastMessage(attended, 0)).not.toContain(UNATTENDED_FINAL_STEP_NOTE);
     expect(answered.reason).toBe('done');
+  });
+
+  test('in an investigation, may record hypotheses and its conclusion at the last step, which still ends at the limit', async () => {
+    const provider = createMockProvider([
+      toolTurn([
+        {
+          id: 'c1',
+          name: 'conclude',
+          args: { assessment: 'inconclusive', confidence: 'low' },
+        },
+      ]),
+    ]);
+    const events: AgentEvent[] = [];
+    const result = await (await start(provider, { maxSteps: 1, investigation: 'evidence' })).run(
+      'go',
+      { onEvent: (event) => events.push(event) },
+    );
+    expect(lastMessage(provider, 0)).toContain(INVESTIGATION_FINAL_STEP_NOTE);
+    // Reading the evidence again is not offered: the budget is spent.
+    expect(provider.calls[0]?.req.tools?.map((tool) => tool.name)).toEqual([
+      'hypothesis',
+      'conclude',
+      'report_finding',
+    ]);
+    const concluded = events.find((event) => event.type === 'tool:end');
+    expect(concluded?.type === 'tool:end' && concluded.content).toBe(
+      'Conclusion recorded: inconclusive, confidence low.',
+    );
+    // The conclusion is the model's; the task still ended at its step limit.
+    expect(result).toMatchObject({ reason: 'budget', limit: 'steps' });
   });
 
   test('is asked for its report at the step after four fifths of its time limit', async () => {

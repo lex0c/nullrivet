@@ -13,6 +13,7 @@ import {
   BackendLostError,
   type CallRecorder,
   type CredentialGuard,
+  dispatchToolCall,
   executeToolCall,
   IN_PROCESS_BACKEND,
   type ToolBackend,
@@ -58,6 +59,41 @@ const context = (
 
 const run = (name: string, mode: ExecutionMode, tools: Tool[]) =>
   executeToolCall({ id: 'c1', name, input: {} }, context(tools, { mode }));
+
+describe('dispatchToolCall', () => {
+  // What an evidence-driven investigation takes for an observation: a result the tool returned,
+  // an error it reported included, and nothing the broker or a crash put in its place.
+  test('tells whether the tool ran and returned the result', async () => {
+    const failing = makeTool('grep', 'read', async () => ({
+      content: 'error [fs.not_found]: no such file',
+      isError: true,
+    }));
+    const invalid = makeTool('glob', 'read', async () => {
+      throw new InvalidArgumentError("'pattern' is required");
+    });
+    const crashing = makeTool('git', 'read', async () => {
+      throw new Error('boom');
+    });
+    const tools = [ok('read_file', 'read'), ok('bash', 'exec'), failing, invalid, crashing];
+    const dispatched = async (name: string, overrides: Partial<ToolExecutionContext> = {}) => {
+      const outcome = await dispatchToolCall(
+        { id: 'c1', name, input: {} },
+        context(tools, { mode: 'readonly', ...overrides }),
+      );
+      return { ran: outcome.ran, code: outcome.result.meta?.errorCode };
+    };
+    expect(await dispatched('read_file')).toEqual({ ran: true, code: undefined });
+    expect(await dispatched('grep')).toEqual({ ran: true, code: undefined });
+    expect(await dispatched('bash')).toEqual({ ran: false, code: 'policy.denied' });
+    expect(await dispatched('glob')).toEqual({ ran: false, code: 'input.invalid' });
+    expect(await dispatched('git')).toEqual({ ran: false, code: 'tool.crashed' });
+    expect(await dispatched('nope')).toEqual({ ran: false, code: 'tool.unknown' });
+    expect(await dispatched('read_file', { onlyTools: new Set(['report_finding']) })).toEqual({
+      ran: false,
+      code: 'step.last',
+    });
+  });
+});
 
 describe('executeToolCall', () => {
   test('runs an allowed tool', async () => {

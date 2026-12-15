@@ -409,6 +409,31 @@ export interface ToolExecutionContext {
 export const executeToolCall = async (
   call: ToolCall,
   context: ToolExecutionContext,
+): Promise<ToolResult> => (await dispatchToolCall(call, context)).result;
+
+// A call's result, and whether the tool ran and returned it. False for a call refused before it
+// ran, by the policy, its arguments, the last step or an approval, and for one whose tool threw or
+// whose backend was lost: such a result says nothing of what the call would have found.
+export interface CallOutcome {
+  result: ToolResult;
+  ran: boolean;
+}
+
+export const dispatchToolCall = async (
+  call: ToolCall,
+  context: ToolExecutionContext,
+): Promise<CallOutcome> => {
+  let ran = false;
+  const result = await brokerCall(call, context, () => {
+    ran = true;
+  });
+  return { result, ran };
+};
+
+const brokerCall = async (
+  call: ToolCall,
+  context: ToolExecutionContext,
+  onRan: () => void,
 ): Promise<ToolResult> => {
   const recorder = context.engagement?.recorder;
   const agent = context.agent ?? 'main';
@@ -546,6 +571,7 @@ export const executeToolCall = async (
       ...(callId === undefined ? {} : { callId }),
       ...(guard === undefined || reads.length > 0 ? {} : { withhold: { homes: guard.homes } }),
     });
+    onRan();
     return finish({ ...result, content: stripAnsi(result.content) });
   } catch (error) {
     const result =

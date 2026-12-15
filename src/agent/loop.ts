@@ -53,8 +53,8 @@ import { generateWithRetry } from './retry.ts';
 import { DISCOVERED_INSTRUCTIONS_HEADER } from './system-prompt.ts';
 import {
   type CredentialGuard,
+  dispatchToolCall,
   type EngagementWindow,
-  executeToolCall,
   type ToolBackend,
 } from './tool-broker.ts';
 
@@ -128,7 +128,7 @@ export interface TurnDependencies {
   notices?: () => RuntimeNotice[];
   // Applied to each call's result before the model and the events see it, such as the numbering
   // of the lines read_file returns and the evidence id of an investigation.
-  presentResult?: (call: CollectedToolUse, result: ToolResult) => ToolResult;
+  presentResult?: (call: CollectedToolUse, result: ToolResult, ran: boolean) => ToolResult;
   // In an evidence-driven investigation, its part of a compaction's summary.
   investigationSummary?: () => string;
   emit: AgentEventListener;
@@ -328,7 +328,7 @@ const executeToolCalls = async (
   const runCall = async (call: CollectedToolUse): Promise<ProviderToolResultBlock> => {
     if (signal.aborted) return interruptedResult({ type: 'tool_use', ...call });
     emit({ type: 'tool:start', id: call.id, name: call.name, args: call.input, step });
-    const executed = await executeToolCall(call, {
+    const { result: executed, ran } = await dispatchToolCall(call, {
       tools: deps.tools,
       mode: deps.mode(),
       cwd: deps.cwd,
@@ -341,7 +341,7 @@ const executeToolCalls = async (
       ...(deps.agent === undefined ? {} : { agent: deps.agent }),
       ...(onlyTools === undefined ? {} : { onlyTools }),
     });
-    const result = deps.presentResult?.(call, executed) ?? executed;
+    const result = deps.presentResult?.(call, executed, ran) ?? executed;
     let content = result.content;
     const attached = await discover(result.touchedPaths ?? []);
     if (attached !== null) content += `\n\n${attached}`;

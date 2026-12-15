@@ -81,11 +81,18 @@ export class EvidenceRegistry {
 
   // A call's result as the model reads it: the id of the evidence it became on its first line,
   // then what the tool returned, the lines read_file read numbered. The id is in its meta too, for
-  // the events. A result of a tool that produces no evidence only has its read lines numbered.
-  present(tool: Tool, call: { id: string; input: Record<string, unknown> }, result: ToolResult) {
+  // the events. A call whose tool did not run (`ran` false), refused by the policy, its arguments
+  // or the last step, or whose tool threw, observed nothing and becomes no evidence, as the
+  // results of a tool that produces none; their read lines are only numbered.
+  present(
+    tool: Tool,
+    call: { id: string; input: Record<string, unknown> },
+    result: ToolResult,
+    ran: boolean,
+  ) {
     const numbered = tool.name === 'read_file' ? numberReadLines(result) : result;
     const source = sourceOf(tool);
-    if (source === undefined) return numbered;
+    if (source === undefined || !ran) return numbered;
     const read = tool.name === 'read_file' ? readLines(result) : undefined;
     const item = this.add({
       kind: kindOf(source),
@@ -126,14 +133,19 @@ export const originOf = (item: EvidenceItem): string => {
   return `${item.call.name} ${item.call.input}${item.isError ? ', which failed' : ''}`;
 };
 
-// The number of the first line of the item that holds `quote`, as the tool returned it or as it
-// was shown, preceded by its number and a tab; undefined when no line holds it. A quote is one
-// line: the item's lines are searched one by one.
+// The number of the first line of the item that holds `quote`, undefined when none does. A quote
+// is one line, so the item's lines are searched one by one. A quote copied from the line as it was
+// shown starts with the line's number and a tab: then the rest, which must not be empty, must
+// start that line. The number alone, which the runtime added, is no text of the evidence.
 export const lineHolding = (item: EvidenceItem, quote: string): number | undefined => {
   const lines = item.text?.split('\n') ?? [];
-  const index = lines.findIndex(
-    (line, i) => line.includes(quote) || `${item.firstLine + i}\t${line}`.includes(quote),
-  );
+  const numbered = /^(\d+)\t(.*)$/.exec(quote);
+  if (numbered !== null) {
+    const [, number = '', rest = ''] = numbered;
+    const line = lines[Number(number) - item.firstLine];
+    if (rest.trim().length > 0 && line?.startsWith(rest) === true) return Number(number);
+  }
+  const index = lines.findIndex((line) => line.includes(quote));
   return index === -1 ? undefined : item.firstLine + index;
 };
 
