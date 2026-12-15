@@ -411,6 +411,21 @@ call with no approver, as outside the interactive session, is refused with `appr
 the CLI refuses `ask` mode there before anything starts. The evidence log records how each call
 was approved. Subagents run in `readonly` whatever the session's mode, and never ask.
 
+Without a sandbox, the tools read the operator's own files, and the agent gives the broker a
+`CredentialGuard`, active while its mode is `ask`. The paths a tool declares with `readPaths`
+(`read_file`, and the path `grep` searches) are located by `locateCredentials`
+(`tools/credential-files.ts`), as reached, links followed, and as named: names of credentials
+anywhere (the list the sandbox's hiding of project secrets shares), the directories of credentials
+in the home, the password hashes and SSH host keys in `/etc`, and the environment of processes in
+`/proc`. A call that reads one is held for the operator although its effect is `read`, with the
+files reached in its subject, so the call scope asks again once a link leads elsewhere, and they
+are located again right before the dispatch, as the files of a write are. Where nobody can be
+asked, as in a subagent, whose runtime carries the parent's guard, the call is refused with
+`credentials.withheld`. A call not held this way gets `withheld` in its `ToolContext`, by which
+`grep` leaves those files out of a directory's walk and names them in a note. The list names known
+places and is not a boundary: `git`, `glob` and MCP tools declare no read paths. In a sandbox
+there is no guard: the profile decides which files the tools see.
+
 The conversation records the mode of its last request. When the next request is made in another
 mode, an `<agent-note>` saying so is added to the last user message, after the prompt or the tool
 results. The system prompt already states the current mode, but answers given under the previous

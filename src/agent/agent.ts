@@ -1,9 +1,11 @@
 import { stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { contextBudget } from '../context/budget.ts';
 import type { InstructionFile, InstructionsLoader } from '../instructions/agents-loader.ts';
 import type { Provider, ProviderEffort } from '../providers/types.ts';
 import { writtenPath } from '../tools/atomic-write.ts';
+import { locateCredentials } from '../tools/credential-files.ts';
 import { hooksDirectory } from '../tools/git.ts';
 import {
   type BackgroundJobs,
@@ -44,7 +46,12 @@ import {
   type McpServerFacts,
   renderProjectContext,
 } from './system-prompt.ts';
-import { type AgentEngagement, IN_PROCESS_BACKEND, type ToolBackend } from './tool-broker.ts';
+import {
+  type AgentEngagement,
+  type CredentialGuard,
+  IN_PROCESS_BACKEND,
+  type ToolBackend,
+} from './tool-broker.ts';
 
 export const DEFAULT_MAX_STEPS = 200;
 export const DEFAULT_STALL_MS = 120_000;
@@ -259,6 +266,15 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
   ) {
     throw new Error('background jobs need a tool backend that runs them');
   }
+  // Without a sandbox, the tools read the user's files: in ask mode, a read of credentials waits
+  // for the operator. In a sandbox, the profile decides what the tools see.
+  const credentials: CredentialGuard | undefined =
+    options.sandbox === undefined
+      ? {
+          active: () => agent.mode === 'ask',
+          locate: (path) => locateCredentials(path, homedir()),
+        }
+      : undefined;
   const subagents =
     options.delegation !== true
       ? null
@@ -270,6 +286,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           toolBackend,
           ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
           ...(options.engagement === undefined ? {} : { engagement: options.engagement }),
+          ...(credentials === undefined ? {} : { credentials }),
           instructions: options.instructions,
           stallMs: options.stallMs ?? DEFAULT_STALL_MS,
           maxSteps,
@@ -387,6 +404,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
               : {}),
           },
           ...(options.engagement === undefined ? {} : { engagement: options.engagement.window }),
+          ...(credentials === undefined ? {} : { credentials }),
           cwd: options.cwd,
           systemPrompt,
           projectContext,

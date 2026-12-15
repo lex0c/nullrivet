@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto';
 import { relative, sep } from 'node:path';
 import { stableStringify } from '../providers/canonical-json.ts';
-import { foldName } from '../tools/marked-files.ts';
-import { isWithinDirectory } from '../tools/paths.ts';
+import { foldName, isWithinDirectory } from '../tools/paths.ts';
 import type { SandboxProfile } from '../tools/policy.ts';
 import type { Tool } from '../tools/types.ts';
 import type { MarkingContext } from './marked-targets.ts';
 import type { ToolCall } from './tool-broker.ts';
 
-// In ask mode, every call of a tool that is not a read tool waits for the operator's approval. The
+// In ask mode, every call of a tool that is not a read tool waits for the operator's approval, and,
+// without a sandbox, every read of credentials. The
 // operator approves it once, or keeps the approval for the rest of the session, for a scope:
 // - call: calls of the same tool with the same arguments;
 // - file: changes to the same file by the tools that change files, edits and overwrites alike;
@@ -42,6 +42,8 @@ export interface ApprovalSubject {
   // The targets that run, or steer the next coding agent, without anyone invoking them, with what
   // each is: an approval of the project does not cover them.
   marked: ReadonlyMap<string, string>;
+  // The files of credentials the call reads, as its reads reach them, when it reads any.
+  reads?: readonly string[];
   // The project directory, resolved as the targets are.
   root: string;
 }
@@ -75,7 +77,8 @@ export interface ApprovalRequest {
   call: Readonly<ToolCall>;
   tool: Pick<Tool, 'name' | 'effect' | 'runsOnHost'>;
   targets: readonly string[];
-  // Files of the call that run, or steer the next agent, without anyone invoking them.
+  // Files of the call that run, or steer the next agent, without anyone invoking them, and the
+  // credentials it reads.
   attention: readonly Attention[];
   root: string;
   // The scopes the operator may keep the approval for, besides this call alone.
@@ -106,13 +109,15 @@ export interface ApprovalGate extends MarkingContext {
 const changesFiles = (tool: ApprovalSubject['tool']): boolean =>
   tool.effect === 'write' && tool.targetPaths !== undefined;
 
-// The files a call changes are part of it: the same arguments that wrote one file write another
-// once a link on the path leads elsewhere, and that call is asked about again.
+// The files a call changes, and the credentials it reads, are part of it: the same arguments that
+// reached one file reach another once a link on the path leads elsewhere, and that call is asked
+// about again.
 const callSubject = (subject: ApprovalSubject): string =>
   stableStringify({
     tool: subject.tool.name,
     input: subject.input,
     ...(changesFiles(subject.tool) ? { targets: subject.targets } : {}),
+    ...(subject.reads === undefined || subject.reads.length === 0 ? {} : { reads: subject.reads }),
   });
 
 // Git runs the hooks and reads the configuration of a .git directory, and neither git status nor

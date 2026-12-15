@@ -10,6 +10,10 @@ export interface ToolContext {
   // The call's id in the session's evidence log, when it keeps one: a sandboxed worker's backend
   // uses it as the call's id, so that what the worker reports of the call names it.
   callId?: string;
+  // Files a search of a directory leaves out, when the call itself was not approved to read them:
+  // set in ask mode without a sandbox, where they are the files of credentials. Returns what the
+  // file holds when it is left out.
+  withheld?: (path: string) => { what: string } | undefined;
 }
 
 export interface ToolResult {
@@ -61,6 +65,9 @@ export interface Tool {
   // Paths a call will change, known before it runs. The AGENTS.md files that govern them are
   // loaded first, so instructions the model has not seen reach it before the change, not after.
   targetPaths?(input: Record<string, unknown>, cwd: string): string[];
+  // Paths a call reads, files or directories, known before it runs. In ask mode without a sandbox,
+  // a call that reads credentials among them waits for the operator's approval.
+  readPaths?(input: Record<string, unknown>, cwd: string): string[];
   // Checks the arguments as execute reads them, without touching files, processes or the network:
   // throws InvalidArgumentError, or returns the error execute would return before acting; null
   // when execute would go on. In ask mode the broker checks a call this way before asking the

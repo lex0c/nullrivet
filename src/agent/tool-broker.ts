@@ -1,6 +1,7 @@
 import { errorMessage } from '../errors.ts';
 import { stripAnsi } from '../sanitize/ansi.ts';
 import { InvalidArgumentError } from '../tools/args.ts';
+import type { CredentialsFound } from '../tools/credential-files.ts';
 import type { BackgroundJobs } from '../tools/jobs.ts';
 import { type ExecutionMode, permissionDecision } from '../tools/policy.ts';
 import { type Tool, type ToolContext, type ToolResult, toolError } from '../tools/types.ts';
@@ -81,11 +82,18 @@ const interruptedWaiting = (name: string): ToolResult =>
     `${name} was not executed: the task was interrupted while the call waited for the user's approval`,
   );
 
-const targetMoved = (name: string, target: string): ToolResult =>
+const fileMoved = (name: string, verb: 'writes to' | 'reads', now: string): ToolResult =>
   toolError(
     'approval.stale',
-    `${name} was not executed: the file it writes to changed after its approval was given, and is now ${target}`,
+    `${name} was not executed: the file it ${verb} changed after its approval was given, and is now ${now}`,
     'Issue the call again if it is still needed: the user is then asked about the file it reaches now.',
+  );
+
+const credentialsWithheld = (name: string, read: CredentialRead): ToolResult =>
+  toolError(
+    'credentials.withheld',
+    `${name} was not executed: ${read.path} holds ${read.what}, which only the user can allow to be read, and nobody can be asked here`,
+    'Report that it is needed: the main agent can read it once the user allows it.',
   );
 
 const deepFreeze = <T>(value: T): T => {
@@ -96,10 +104,36 @@ const deepFreeze = <T>(value: T): T => {
   return value;
 };
 
+// A read of credentials a call makes: the path as named, absolute, and what it reaches.
+export interface CredentialRead extends CredentialsFound {
+  requested: string;
+}
+
+// Holds the reads of credentials in ask mode, where the tools read the host's files.
+export interface CredentialGuard {
+  // Whether reads of credentials wait for the operator now.
+  active(): boolean;
+  // The credentials a read of the path, absolute, reaches; undefined when it reaches none.
+  locate(path: string): CredentialsFound | undefined;
+}
+
+// The reads of credentials a call makes, by the paths its tool declares.
+const credentialReads = (
+  tool: Tool,
+  input: Record<string, unknown>,
+  cwd: string,
+  guard: CredentialGuard,
+): CredentialRead[] =>
+  (tool.readPaths?.(input, cwd) ?? []).flatMap((requested) => {
+    const found = guard.locate(requested);
+    return found === undefined ? [] : [{ requested, ...found }];
+  });
+
 interface Approved {
   approval: CallApproval;
-  // The first file the call writes to now that is not one the approval was given for, if any.
-  moved(): string | null;
+  // The refusal of a call whose files are no longer the ones the approval was given for: a write
+  // that reaches another file, or a read that reaches other credentials or none.
+  stale(): ToolResult | null;
   // Keeps or counts the session's approval, once the call is cleared to run.
   confirm(): void;
 }
@@ -110,6 +144,7 @@ const seekApproval = async (
   call: ToolCall,
   tool: Tool,
   targets: readonly string[],
+  reads: readonly CredentialRead[],
   context: ToolExecutionContext,
   window: EngagementWindow | undefined,
 ): Promise<Approved | ToolResult> => {
@@ -139,18 +174,29 @@ const seekApproval = async (
     input: call.input,
     targets: written,
     marked,
+    ...(reads.length === 0 ? {} : { reads: reads.map((read) => read.path) }),
     root: gate.writeTarget(gate.root),
   };
   // A link on a path can change while the operator reads the request, or while the start of the
   // call is written: the files are resolved again right before the dispatch, and a call that would
   // reach another file than the one approved does not run.
-  const moved = (): string | null =>
-    targets.map(gate.writeTarget).find((target, i) => target !== subject.targets[i]) ?? null;
+  const stale = (): ToolResult | null => {
+    const written = targets
+      .map(gate.writeTarget)
+      .find((target, i) => target !== subject.targets[i]);
+    if (written !== undefined) return fileMoved(call.name, 'writes to', written);
+    for (const read of reads) {
+      const now = context.credentials?.locate(read.requested)?.path;
+      if (now !== read.path)
+        return fileMoved(call.name, 'reads', now ?? 'a file of no credentials');
+    }
+    return null;
+  };
   const kept = gate.approvals.covering(subject);
   if (kept !== null) {
     return {
       approval: { by: 'session', scope: kept.scope },
-      moved,
+      stale,
       confirm: () => gate.approvals.use(kept),
     };
   }
@@ -165,7 +211,10 @@ const seekApproval = async (
         call: deepFreeze(structuredClone(call)),
         tool: { name: tool.name, effect: tool.effect, runsOnHost: tool.runsOnHost === true },
         targets: subject.targets,
-        attention: [...marked].map(([path, what]) => ({ path, what })),
+        attention: [
+          ...[...marked].map(([path, what]) => ({ path, what })),
+          ...reads.map(({ path, what }) => ({ path, what })),
+        ],
         root: subject.root,
         scopes,
       },
@@ -192,7 +241,7 @@ const seekApproval = async (
   }
   return {
     approval: { by: 'operator', scope: remember ?? 'once' },
-    moved,
+    stale,
     confirm: () => {
       if (remember !== undefined) gate.approvals.use(gate.approvals.grant(remember, subject));
     },
@@ -265,6 +314,9 @@ export interface ToolExecutionContext {
   // How a call gets the operator's approval in ask mode. Without it, every call that needs
   // approval is refused.
   approval?: ApprovalGate;
+  // Holds the reads of credentials, for the main agent and for its subagents, which cannot ask
+  // and are refused them.
+  credentials?: CredentialGuard;
 }
 
 // Every tool call passes here: it is authorized in this process, then dispatched to the backend,
@@ -330,9 +382,18 @@ export const executeToolCall = async (
   const backend = tool.runsOnHost === true ? IN_PROCESS_BACKEND : context.backend;
   let started = false;
   try {
-    // Inside the try, as targetPaths below: both are tool code and may reject the arguments. A call
-    // the tool would refuse at once is refused before the operator is asked about it.
-    if (decision === 'ask') {
+    // Inside the try, as validate and targetPaths below: all are tool code and may reject the
+    // arguments. A read tool waits for the operator when it reads credentials; where nobody can be
+    // asked, as in a subagent, it is refused.
+    const guard = context.credentials?.active() === true ? context.credentials : undefined;
+    const reads = guard === undefined ? [] : credentialReads(tool, call.input, context.cwd, guard);
+    const asks = decision === 'ask' || reads.length > 0;
+    const first = reads[0];
+    if (first !== undefined && (context.approval?.approver ?? null) === null) {
+      return refuse(credentialsWithheld(call.name, first));
+    }
+    // A call the tool would refuse at once is refused before the operator is asked about it.
+    if (asks) {
       const invalid = tool.validate?.(call.input) ?? null;
       if (invalid !== null) return refuse(invalid);
     }
@@ -351,8 +412,8 @@ export const executeToolCall = async (
       }
     }
     let approved: Approved | undefined;
-    if (decision === 'ask') {
-      const answer = await seekApproval(call, tool, targets, context, window);
+    if (asks) {
+      const answer = await seekApproval(call, tool, targets, reads, context, window);
       if (!('approval' in answer)) return refuse(answer);
       approved = answer;
     }
@@ -389,19 +450,21 @@ export const executeToolCall = async (
       if (endedSince !== null) return refuse(windowRefusal(call.name, endedSince), true);
     }
     // With nothing awaited between this and the dispatch. A write that reaches another file than the
-    // one approved is refused, and its approval is not kept.
-    const moved = approved?.moved() ?? null;
-    if (moved !== null) return refuse(targetMoved(call.name, moved), started);
+    // one approved, or a read other credentials, is refused, and its approval is not kept.
+    const stale = approved?.stale() ?? null;
+    if (stale !== null) return refuse(stale, started);
     // The call is cleared to run: only now is an approval kept for the session, so that one given
     // for a call refused after it, as by a lost backend or a closed window, is not.
     approved?.confirm();
     // Only the calls that start commands end with the window: the others, such as reading a file
-    // or listing jobs, go on after it.
+    // or listing jobs, go on after it. A search of a directory leaves out the files of credentials
+    // in it, unless the operator approved the call for reading the credentials it names.
     const result = await backend.execute(tool, call.input, {
       cwd: context.cwd,
       signal:
         window === undefined ? context.signal : AbortSignal.any([context.signal, window.ended]),
       ...(callId === undefined ? {} : { callId }),
+      ...(guard === undefined || reads.length > 0 ? {} : { withheld: guard.locate }),
     });
     return finish({ ...result, content: stripAnsi(result.content) });
   } catch (error) {

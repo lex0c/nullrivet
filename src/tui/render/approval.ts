@@ -202,17 +202,18 @@ const requestBody = (request: ApprovalRequest, cwd: string, caps: Capabilities):
   return fields.length === 0 ? fieldRows('Arguments', 'none', caps) : fields;
 };
 
-// What the files of the call that deserve a look are; a write to one is left out of an approval of
-// the whole project.
+// What the files of the call that deserve a look are: a write to one is left out of an approval of
+// the whole project, and what a read of credentials reaches goes to the model.
+const ATTENTION_NOTES: Readonly<Record<ApprovalRequest['tool']['effect'], string>> = {
+  write: '. An approval of every file change in the project does not cover it.',
+  read: '. What the call reads goes to the model and its provider.',
+  exec: '',
+};
+
 const attentionRows = (request: ApprovalRequest, caps: Capabilities): string[] =>
-  request.attention.flatMap(({ path, what }) => {
-    const text = request.attention.length === 1 ? what : `${path}: ${what}`;
-    const note =
-      request.tool.effect === 'write'
-        ? '. An approval of every file change in the project does not cover it.'
-        : '';
-    return fieldRows('Attention', `${text}${note}`, caps);
-  });
+  request.attention.flatMap(({ path, what }) =>
+    fieldRows('Attention', `${path}: ${what}${ATTENTION_NOTES[request.tool.effect]}`, caps),
+  );
 
 export const approvalRequestLines = (
   request: ApprovalRequest,
@@ -261,7 +262,9 @@ const question = (request: ApprovalRequest): string =>
     ? 'Run this command?'
     : request.tool.effect === 'write'
       ? 'Make this change?'
-      : 'Make this call?';
+      : request.tool.effect === 'read'
+        ? 'Allow this read?'
+        : 'Make this call?';
 
 export interface PanelRows {
   rows: string[];

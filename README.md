@@ -423,7 +423,7 @@ when any of these changes ([docs/EVALS.md](docs/EVALS.md)).
 |---|---|---|
 | `auto` (default) | `read_file`, `glob`, `grep`, `git`, `edit_file`, `write_file`, `bash`, `bash_background`, `bash_jobs`, `bash_kill`, `delegate` | None beyond operating system permissions. |
 | `readonly` | `read_file`, `glob`, `grep`, `git`, `delegate` | The other tools are neither offered nor executed, even if the model calls them. |
-| `ask` | The same as `auto` | Read tools run at once; every other call runs only once you approve it, in the interactive session. See [Ask mode](#ask-mode). |
+| `ask` | The same as `auto` | Read tools run at once, except a read of credentials without a sandbox; every other call runs only once you approve it, in the interactive session. See [Ask mode](#ask-mode). |
 
 `delegate` is offered only in the interactive session, and `report_finding` only to
 [unattended tasks](#unattended-tasks), in every mode. The tools of [MCP servers](#mcp-servers)
@@ -445,9 +445,9 @@ session that changes files then needs `--permission auto`. The `defensive` and `
 ### Ask mode
 
 `ask` offers the tools of `auto`, and holds each call of a `write` or `exec` tool, MCP tools
-included, until you approve it; read tools run at once. It needs the interactive session: a task
-given as an argument, on stdin or with `--json` is refused in it, with exit code 2, rather than run
-in another mode.
+included, until you approve it; read tools run at once, except a read of credentials without a
+sandbox (see **Credentials** below). It needs the interactive session: a task given as an argument,
+on stdin or with `--json` is refused in it, with exit code 2, rather than run in another mode.
 
 Each request is printed in full to the scrollback: the sandbox the call runs in, the directory of a
 command and every line of it, each replacement of an `edit_file` call, the size and the first 40
@@ -486,6 +486,22 @@ controls, zero-width and unusual spaces) are shown as their code point, such as 
   right before it runs, links followed: if a link changed it while you answered, the call is
   refused with `approval.stale` and nothing is kept. In a sandbox, which keeps writes in its own directories
   whatever a link names, the path is compared as given.
+- **Credentials.** Without a sandbox, the read tools read your own files, so `read_file` and
+  `grep` ask before they read credentials: files named as such wherever they are (`.env` and its
+  variants other than `.env.example`, `.env.sample` and `.env.template`, `.netrc`, `.npmrc`,
+  `.pypirc`, `.git-credentials`, `.aws/credentials`, `.docker/config.json`, and keys and
+  certificates such as `*.pem`, `*.key` and `id_rsa`), the directories of credentials in your home
+  (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`,
+  `~/.password-store`, `~/.local/share/keyrings`), `/etc/shadow`, `/etc/gshadow`, the SSH host
+  keys and the environment of a process in `/proc`. A path is checked as named and as the read
+  reaches it, links followed; the request names the file and what it holds, since what the call
+  reads goes to the model and its provider. Such a call can be allowed once, or for its exact
+  arguments while they reach the same file. A `grep` of a directory leaves the files of
+  credentials in it out and names them; a `grep` of one of those directories asks, and searches it
+  whole once you allow it. A subagent cannot ask, and is refused them with `credentials.withheld`.
+  The list names known places and is not a boundary: `git`, `glob` and the tools of MCP servers
+  are not checked, and credentials kept under another name are read at once. In a sandbox, the
+  profile decides which files the tools see.
 - **Not a sandbox.** An approval never widens the sandbox: the call runs within its profile, and a
   write to the project of `inspect` still fails. The sandbox is the isolation boundary; `ask` is
   your authorization of each action.

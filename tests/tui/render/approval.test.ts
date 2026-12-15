@@ -134,7 +134,7 @@ describe('approvalRequestLines', () => {
     };
     const shown = text(hook, 120);
     expect(shown).toContain(
-      'Attention  a git hook. An approval of every file change in the project does not cover it.',
+      `Attention  ${ROOT}/.husky/pre-commit: a git hook. An approval of every file change in the`,
     );
     expect(shown.indexOf('Attention')).toBeLessThan(shown.indexOf('File '));
     const two = {
@@ -214,6 +214,20 @@ describe('approvalPanelRows', () => {
     expect(ready).toContain('Esc to deny');
     expect(ready).toContain('$ npm test');
     expect(ready).toContain('Run this command?');
+  });
+
+  test('a read of credentials says what the file holds and where it goes, and asks to allow the read', () => {
+    const read = {
+      ...request('read_file', 'read', { path: 'notes.txt' }),
+      attention: [{ path: '/home/user/.ssh/id_rsa', what: 'SSH keys and their configuration' }],
+    };
+    expect(text(read, 160)).toContain(
+      'Attention  /home/user/.ssh/id_rsa: SSH keys and their configuration. What the call reads goes to the model and its provider.',
+    );
+    const panel = openApproval(read, null, 0);
+    const rows = approvalPanelRows(panel, caps(80), ARM_QUIET_MS).rows.map(stripAnsi).join('\n');
+    expect(rows).toContain('Allow this read?');
+    expect(rows).toContain('read_file notes.txt');
   });
 
   test('the cursor sits on the selected option, which starts on Deny', () => {

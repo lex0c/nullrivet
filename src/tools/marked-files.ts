@@ -4,15 +4,12 @@
 // workspace sandbox's changes marks them, and an approval of every file change in the project, in
 // ask mode, does not cover them.
 
+import { foldName } from './paths.ts';
+
 // Compares two names of a path.
 export type SameName = (a: string, b: string) => boolean;
 
 export const exactName: SameName = (a, b) => a === b;
-
-// A name as a case-insensitive filesystem compares it, without the characters a renderer leaves
-// out and that some filesystems ignore in names, such as a zero-width joiner.
-export const foldName = (name: string): string =>
-  name.replace(/\p{Default_Ignorable_Code_Point}/gu, '').toLowerCase();
 
 export const foldedName: SameName = (a, b) => foldName(a) === foldName(b);
 

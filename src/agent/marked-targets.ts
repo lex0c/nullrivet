@@ -1,12 +1,12 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
 import {
   foldedName,
-  foldName,
   MARKED_DIRECTORIES,
   MARKED_NAMES,
   MARKED_ROOT_NAMES,
   markedAs,
 } from '../tools/marked-files.ts';
+import { foldName } from '../tools/paths.ts';
 
 // Where the files a call writes are found, for the marks of its targets.
 export interface MarkingContext {

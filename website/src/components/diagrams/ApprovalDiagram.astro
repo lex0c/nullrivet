@@ -7,7 +7,7 @@ const arrow = 'url(#approval-arrow)';
 <Diagram
   id="approval"
   title="A tool call in ask mode"
-  description="In ask mode, a call of a read tool runs at once. A call of a write or exec tool is first compared with the approvals kept for the session: one that covers it lets the call go on without a question. Otherwise you are asked, with Deny selected first; a denial refuses the call with approval.denied. Once you allow the call, once or for the session, and also for a call a kept approval covers, the checks a wait can change are made again: the sandbox still running, the engagement window still open, the start of the call written to the evidence log, and, without a sandbox, the file a write reaches. A call that fails one of them is refused, and no approval is kept for it. Only then is an approval you chose for the session kept, and the tool runs, in the sandbox when there is one and within its profile. Approvals live in memory and end with the session or /clear, /approvals revokes them, and they never widen the sandbox."
+  description="In ask mode, a call of a read tool runs at once, except, without a sandbox, one that reads credentials, which is asked about as a write is. A call of a write or exec tool, or such a read, is first compared with the approvals kept for the session: one that covers it lets the call go on without a question. Otherwise you are asked, with Deny selected first; a denial refuses the call with approval.denied. Once you allow the call, once or for the session, and also for a call a kept approval covers, the checks a wait can change are made again: the sandbox still running, the engagement window still open, the start of the call written to the evidence log, and, without a sandbox, the file a write reaches. A call that fails one of them is refused, and no approval is kept for it. Only then is an approval you chose for the session kept, and the tool runs, in the sandbox when there is one and within its profile. Approvals live in memory and end with the session or /clear, /approvals revokes them, and they never widen the sandbox."
   width={480}
   height={584}
 >
@@ -21,7 +21,7 @@ const arrow = 'url(#approval-arrow)';
   <text class="d-small" x="412" y="50" text-anchor="middle">runs at once</text>
 
   <path class="d-line" d="M240 60 V88" marker-end={arrow}></path>
-  <text class="d-small" x="250" y="79">write, exec</text>
+  <text class="d-small" x="250" y="79">write, exec, read of credentials</text>
 
   <rect class="d-box" x="150" y="90" width="180" height="50" rx="6"></rect>
   <text x="240" y="111" text-anchor="middle">Kept approvals</text>

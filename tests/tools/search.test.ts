@@ -270,6 +270,25 @@ describe('grep', () => {
     expect(errorCode(missing)).toBe('fs.not_found');
   });
 
+  test('leaves out the files it is told to withhold, and names them', async () => {
+    const root = temp.create('search-withheld');
+    write(root, 'notes.txt', 'token=public\n');
+    write(root, 'keys/server.key', 'token=secret\n');
+    write(root, 'keys/deploy.key', 'token=secret\n');
+    const result = await grepTool.execute(
+      { pattern: 'token' },
+      {
+        ...toolContext(root),
+        withheld: (path) => (path.endsWith('.key') ? { what: 'a private key' } : undefined),
+      },
+    );
+    expect(result.content).toBe(
+      'notes.txt:1: token=public\n\n[grep: 2 file(s) holding credentials were not searched: keys/deploy.key, keys/server.key; read_file reads one once the user allows it]',
+    );
+    const named = await run(grepTool, { pattern: 'token' }, root);
+    expect(named.content).toContain('keys/server.key:1: token=secret');
+  });
+
   test('a deleted tracked file is not an error', async () => {
     const root = repo();
     rmSync(join(root, 'src/new.ts'));

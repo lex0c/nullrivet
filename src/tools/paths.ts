@@ -26,3 +26,8 @@ export const isWithinDirectory = (dir: string, path: string): boolean => {
 // The `path` argument of a file tool, when it is usable; invalid input is reported by the tool.
 export const pathArgument = (input: Record<string, unknown>, cwd: string): string[] =>
   typeof input.path === 'string' && input.path.length > 0 ? [resolvePath(input.path, cwd)] : [];
+
+// A name, or a path, as a case-insensitive filesystem compares it, without the characters a
+// renderer leaves out and that some filesystems ignore in names, such as a zero-width joiner.
+export const foldName = (name: string): string =>
+  name.replace(/\p{Default_Ignorable_Code_Point}/gu, '').toLowerCase();
