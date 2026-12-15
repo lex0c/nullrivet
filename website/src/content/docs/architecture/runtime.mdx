@@ -19,7 +19,7 @@ main process; what runs commands can be moved into a sandbox.
 | Provider adapters | Translate requests and streams for Anthropic, OpenAI, Google, xAI, OpenRouter and Ollama, and hold the provider keys. |
 | Tool broker | Authorizes every tool call, the subagents' included, and hands it to a backend. |
 | Tool backend | Runs the file tools, `git` and `bash`: in the process itself, or in the sandbox's worker with `--sandbox`. |
-| Host tools | `delegate`, `report_finding` and the tools of MCP servers. They act on the agent or call a server, and run in the process whatever the sandbox. |
+| Host tools | `delegate`, `report_finding`, `evidence_read` and the tools of MCP servers. They act on the agent or call a server, and run in the process whatever the sandbox. |
 | Interface | Plain output, the `--json` stream or the interactive session, each a reader of the agent's events. |
 
 The session file, the review of a `workspace` sandbox's changes and the evidence log also live in

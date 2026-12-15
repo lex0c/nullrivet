@@ -164,7 +164,8 @@ type WorkerToHost =
 - **Untrusted input.** The worker executes commands the model chose, so everything it sends is data
   to validate. Each message is checked against its type, with no field missing or added, and a
   result is bounded: `meta` up to 64 KiB and 32 levels deep, without the marks only the host's
-  tools set (`mcp` and `finding`, which later layers count and show as the runtime's), at most 64
+  tools set (`mcp`, `finding` and `investigation`, which later layers count and show as the
+  runtime's), at most 64
   touched paths, each absolute, normalized and without NUL. The depth is checked before anything
   walks `meta` by recursion: a line can nest a value a million levels deep, which exhausts the
   stack of `JSON.stringify`. The worker holds its own results to these bounds before sending them.

@@ -155,6 +155,7 @@ describe('findings in one-shot output', () => {
           evidence: ['auth.log:12', 'batch:3'],
           actionRequired: true,
           action: 'Block the address.\nRotate the password.',
+          evidenceIds: ['E1', 'E4'],
         },
       },
     });
@@ -166,6 +167,7 @@ describe('findings in one-shot output', () => {
       '            Rotate the password.\n',
       '    evidence: auth.log:12\n',
       '    evidence: batch:3\n',
+      '    evidence ids: E1, E4\n',
     ]);
   });
 });

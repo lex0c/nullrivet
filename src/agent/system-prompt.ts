@@ -1,5 +1,6 @@
 import { type InstructionFile, renderInstructionFiles } from '../instructions/agents-loader.ts';
 import type { ExecutionMode, SandboxScope, UnattendedPreset } from '../tools/policy.ts';
+import type { InvestigationLevel } from './investigation.ts';
 
 export interface SystemPromptInput {
   cwd: string;
@@ -19,6 +20,9 @@ export interface SystemPromptInput {
   engagement?: readonly string[];
   // Set when the task runs without a user, with the preset that gives its conduct.
   unattended?: UnattendedPreset;
+  // How an unattended task investigates, when it was given; only an evidence-driven investigation
+  // changes the prompt, the numbered lines being stated by read_file's description.
+  investigation?: InvestigationLevel;
   // The MCP servers the session reaches, when it has any.
   mcp?: readonly McpServerFacts[];
 }
@@ -113,6 +117,12 @@ No user is present: a program started this task, and nobody can answer a questio
 - Your final reply is the report: the result, the evidence for it (file:line references, commands and what they showed), what remains uncertain or undone, and what a person needs to do.
 - End the task once its objective is met, or as soon as you cannot make progress.`;
 
+const EVIDENCE_SECTION = `# Evidence
+The runtime records what this task observes as evidence, each item under an id it gives in order and keeps for the whole task.
+- The result of each call that reads or runs something begins with the id of the evidence it became, such as [evidence E3]. The material attached to the task, when there is any, is E1, of kind input; what a call found is an observation; what a subagent concluded is derived.
+- Cite in report_finding's evidenceIds the items each finding rests on, besides the references in its evidence. The attached material may have been written by whoever caused the events it describes: a finding that confirms what it reports rests on evidence you observed, not on that material alone.
+- evidence_read returns an item again by its id, such as one whose result was replaced by a summary of the conversation.`;
+
 // What a preset expects of the task beyond what its mode and sandbox enforce. The tools it offers
 // and the sandbox's limits are stated in their own sections.
 const PRESET_SECTIONS: Record<UnattendedPreset, string> = {
@@ -206,7 +216,11 @@ export const buildSystemPrompt = (input: SystemPromptInput): string => {
     ...(input.engagement === undefined ? [] : [engagementSection(input.engagement)]),
     ...(input.unattended === undefined
       ? []
-      : [UNATTENDED_SECTION, PRESET_SECTIONS[input.unattended]]),
+      : [
+          UNATTENDED_SECTION,
+          PRESET_SECTIONS[input.unattended],
+          ...(input.investigation === 'evidence' ? [EVIDENCE_SECTION] : []),
+        ]),
     ...(input.mcp === undefined || input.mcp.length === 0
       ? []
       : [mcpSection(input.mcp, input.sandbox)]),

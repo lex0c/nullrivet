@@ -111,6 +111,26 @@ counting them, which models often get wrong.
 nullrivet --json --unattended defensive --investigate lines "Find the cause of the 502 errors in work/"
 ```
 
+## Evidence ids
+
+With `--investigate evidence`, the lines are numbered too, and nullrivet records what the task
+observes as evidence, each item under an id it gives in order. The material piped to the task is
+`E1`; the result of each file read, search, command or MCP call begins with the id it became,
+such as `[evidence E3]`.
+
+Each finding then names the evidence it rests on in `evidenceIds`, and nullrivet refuses a finding
+that names an id the task does not have. The model can read an item again by its id, such as one
+whose output was summarized away in a long task.
+
+```bash
+journalctl -u api --since "-1h" | nullrivet --json --unattended monitor --investigate evidence \
+  "Classify these logs and report what needs attention"
+```
+
+In the JSON output, a finding's ids are in `meta.finding.evidenceIds`, and the id of each tool
+result in its `meta.investigation`. nullrivet checks that the ids exist, not that the evidence
+supports the finding: that remains the model's judgment.
+
 <Aside type="note" title="Under evaluation">
   `--investigate` is being measured against the agent without it, and can change or be removed in
   a later release.

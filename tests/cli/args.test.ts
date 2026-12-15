@@ -272,13 +272,17 @@ describe('--investigate', () => {
       unattended: 'defensive',
       investigate: 'lines',
     });
+    expect(
+      parseCli(['--unattended', 'monitor', '--investigate', 'evidence', 'go'], {}, '/tmp')
+        .investigate,
+    ).toBe('evidence');
     expect(parseCli(['--unattended', 'defensive', 'go'], {}, '/tmp').investigate).toBeUndefined();
   });
 
   test('refuses an unknown level, and a task that is not unattended', () => {
     expect(() =>
       parseCli(['--unattended', 'monitor', '--investigate', 'deep', 'go'], {}, '/tmp'),
-    ).toThrow("--investigate must be lines, got 'deep'");
+    ).toThrow("--investigate must be lines or evidence, got 'deep'");
     expect(() => parseCli(['--investigate', 'lines', 'go'], {}, '/tmp')).toThrow(
       '--investigate needs --unattended, whose task it investigates',
     );

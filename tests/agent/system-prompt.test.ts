@@ -271,6 +271,26 @@ describe('an unattended task', () => {
     const text = unattended('monitor', 'readonly');
     for (const name of ['edit_file', 'write_file', 'bash']) expect(text).not.toContain(name);
   });
+
+  test('is told how evidence is cited only in an evidence-driven investigation', () => {
+    const investigating = (investigation?: 'lines' | 'evidence') =>
+      buildSystemPrompt({
+        cwd: '/work',
+        mode: 'readonly',
+        platform: 'linux',
+        date: '2026-01-02',
+        isGitRepo: true,
+        unattended: 'monitor',
+        ...(investigation === undefined ? {} : { investigation }),
+      });
+    const text = investigating('evidence');
+    expect(text).toContain('# Evidence');
+    expect(text).toContain('[evidence E3]');
+    expect(text).toContain('evidenceIds');
+    expect(text).toContain('evidence_read');
+    expect(text).toContain('not on that material alone');
+    expect(investigating('lines')).toBe(investigating());
+  });
 });
 
 describe('MCP servers', () => {

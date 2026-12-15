@@ -161,11 +161,10 @@ export const numberedReadFileTool: Tool = {
   description: `Read a UTF-8 text file. Returns each line preceded by its 1-based number in the file and a tab; the rest of the line is verbatim. ${DESCRIPTION_REST}`,
 };
 
-// The lines of a read_file result, each preceded by its number in the file and a tab. The window
-// comes from the result's meta, since a sandbox returns the lines verbatim; the note after them is
-// left as it is. The empty text after a file's last newline is not a line, and gets no number. A
-// result without that window, or an error, is returned unchanged.
-export const numberReadLines = (result: ToolResult): ToolResult => {
+// The lines of the file a read_file result holds, and the 0-based index of the first, read from
+// the window its meta gives, since a sandbox returns the lines verbatim. The empty text after a
+// file's last newline is not a line. Undefined for an error, or a result without that window.
+export const readLines = (result: ToolResult): { offset: number; lines: string[] } | undefined => {
   const { offset, linesReturned, totalLines } = result.meta ?? {};
   if (
     result.isError ||
@@ -173,14 +172,20 @@ export const numberReadLines = (result: ToolResult): ToolResult => {
     typeof linesReturned !== 'number' ||
     typeof totalLines !== 'number'
   ) {
-    return result;
+    return undefined;
   }
   const lines = result.content.split('\n');
-  if (lines.length < linesReturned) return result;
+  if (lines.length < linesReturned) return undefined;
   const endsFile = offset + linesReturned === totalLines && lines[linesReturned - 1] === '';
-  const count = endsFile ? linesReturned - 1 : linesReturned;
-  const numbered = lines.map((line, index) =>
-    index < count ? `${offset + index + 1}\t${line}` : line,
-  );
-  return { ...result, content: numbered.join('\n') };
+  return { offset, lines: lines.slice(0, endsFile ? linesReturned - 1 : linesReturned) };
+};
+
+// A read_file result with each of its lines preceded by its number in the file and a tab; the note
+// after them is left as it is. A result readLines cannot read is returned unchanged.
+export const numberReadLines = (result: ToolResult): ToolResult => {
+  const window = readLines(result);
+  if (window === undefined) return result;
+  const rest = result.content.split('\n').slice(window.lines.length);
+  const numbered = window.lines.map((line, index) => `${window.offset + index + 1}\t${line}`);
+  return { ...result, content: [...numbered, ...rest].join('\n') };
 };

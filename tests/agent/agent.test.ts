@@ -641,6 +641,89 @@ describe('an investigation', () => {
     expect(read.shown).toBe('first\nsecond\n');
   });
 
+  test('records what each task observes as evidence, which its findings cite', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nullrivet-investigation-'));
+    try {
+      await writeFile(join(dir, 'app.log'), 'first\nsecond\n');
+      const read = { id: 'r1', name: 'read_file', args: { path: 'app.log' } };
+      const finding = (evidenceIds: string[]) => ({
+        title: 'The application stopped',
+        severity: 'medium',
+        category: 'availability',
+        summary: 'It logged two lines.',
+        evidenceIds,
+      });
+      const provider = createMockProvider([
+        toolTurn([read]),
+        toolTurn([{ id: 'f1', name: 'report_finding', args: finding(['E2', 'E5']) }]),
+        toolTurn([{ id: 'f2', name: 'report_finding', args: finding(['E1', 'E2']) }]),
+        toolTurn([{ id: 'e1', name: 'evidence_read', args: { id: 'E2' } }]),
+        textTurn('done'),
+        toolTurn([read]),
+        textTurn('done'),
+      ]);
+      const agent = await createAgent({
+        toolBackend: byName,
+        provider,
+        tools: BUILTIN_TOOLS,
+        mode: 'readonly',
+        cwd: dir,
+        instructions: null,
+        unattended: 'monitor',
+        investigation: 'evidence',
+      });
+      const ends = async (input?: string) => {
+        const events: AgentEvent[] = [];
+        await agent.run('go', {
+          onEvent: (event) => events.push(event),
+          ...(input === undefined ? {} : { input }),
+        });
+        return events.flatMap((event) => (event.type === 'tool:end' ? [event] : []));
+      };
+      const [shown, refused, recorded, reread] = await ends('alert: the application is down');
+      expect(shown?.content).toBe('[evidence E2]\n1\tfirst\n2\tsecond\n');
+      expect(shown?.meta?.investigation).toEqual({
+        evidenceId: 'E2',
+        kind: 'observation',
+        source: 'file',
+      });
+      expect(refused?.content).toStartWith(
+        'error [investigation.unknown_evidence]: this task has no evidence E5',
+      );
+      expect(recorded?.meta?.finding).toMatchObject({ evidenceIds: ['E1', 'E2'] });
+      expect(reread?.content).toBe(
+        '[evidence E2: observation, from read_file {"path":"app.log"}]\n1\tfirst\n2\tsecond',
+      );
+      expect(reread?.meta?.investigation).toBeUndefined();
+      const request = provider.calls[0]?.req;
+      expect(request?.system).toContain('# Evidence');
+      expect(request?.tools?.map((tool) => tool.name)).toContain('evidence_read');
+      // The next task has evidence of its own, from E1.
+      const [next] = await ends();
+      expect(next?.content).toStartWith('[evidence E1]\n');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('offers no evidence_read with numbered lines alone', async () => {
+    const provider = createMockProvider([textTurn('done')]);
+    const agent = await createAgent({
+      toolBackend: IN_PROCESS_BACKEND,
+      provider,
+      tools: BUILTIN_TOOLS,
+      mode: 'readonly',
+      cwd: '/tmp',
+      instructions: null,
+      unattended: 'monitor',
+      investigation: 'lines',
+    });
+    await agent.run('go');
+    const request = provider.calls[0]?.req;
+    expect(request?.tools?.map((tool) => tool.name)).not.toContain('evidence_read');
+    expect(JSON.stringify(request?.tools)).not.toContain('evidenceIds');
+  });
+
   test('is refused for a task that is not unattended', async () => {
     await expect(
       createAgent({

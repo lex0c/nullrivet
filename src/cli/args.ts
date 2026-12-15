@@ -239,7 +239,10 @@ Options:
                               or offensive (auto, security, with an engagement that has a
                               window); findings are recorded with report_finding
       --investigate <level>   With --unattended: how the task investigates. lines: the
-                              lines read_file returns are numbered. Under evaluation
+                              lines read_file returns are numbered. evidence: the same,
+                              and each result becomes evidence with an id, which
+                              report_finding requires and evidence_read returns. Under
+                              evaluation
       --mcp <file>            Offer the tools of the MCP servers this file allows, each with
                               the definition it approves; in the inspect or workspace sandbox,
                               --unattended monitor and defensive included, only the read tools

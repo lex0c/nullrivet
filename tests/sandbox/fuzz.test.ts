@@ -156,7 +156,7 @@ describe("the worker's messages, as the host reads them", () => {
   });
 
   test('refuses meta that holds a mark only tools on the host set', () => {
-    for (const mark of ['mcp', 'finding']) {
+    for (const mark of ['mcp', 'finding', 'investigation']) {
       const line = `{"type":"tool.result","id":"c1","result":{"content":"","isError":false,"meta":{"${mark}":{}}}}`;
       expect(parseWorkerMessage(line)).toEqual({
         ok: false,

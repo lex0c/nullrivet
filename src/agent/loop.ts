@@ -127,8 +127,8 @@ export interface TurnDependencies {
   // returns the next batch, and each notice is returned once.
   notices?: () => RuntimeNotice[];
   // Applied to each call's result before the model and the events see it, such as the numbering
-  // of the lines read_file returns in an investigation.
-  presentResult?: (name: string, result: ToolResult) => ToolResult;
+  // of the lines read_file returns and the evidence id of an investigation.
+  presentResult?: (call: CollectedToolUse, result: ToolResult) => ToolResult;
   emit: AgentEventListener;
   signal: AbortSignal;
 }
@@ -339,7 +339,7 @@ const executeToolCalls = async (
       ...(deps.agent === undefined ? {} : { agent: deps.agent }),
       ...(onlyTools === undefined ? {} : { onlyTools }),
     });
-    const result = deps.presentResult?.(call.name, executed) ?? executed;
+    const result = deps.presentResult?.(call, executed) ?? executed;
     let content = result.content;
     const attached = await discover(result.touchedPaths ?? []);
     if (attached !== null) content += `\n\n${attached}`;

@@ -34,8 +34,8 @@ const MAX_PATH_CHARS = 4096;
 const MAX_ERROR_CHARS = 4096;
 // Marks that only tools running on the host put in a result's meta, and that later layers count
 // and show as the runtime's: the server and charge of an MCP call, a finding report_finding
-// recorded. No tool of the sandbox sets them.
-const HOST_MARKS = ['mcp', 'finding'];
+// recorded, the evidence id an investigation gave a result. No tool of the sandbox sets them.
+const HOST_MARKS = ['mcp', 'finding', 'investigation'];
 
 export type HostToWorker =
   | {

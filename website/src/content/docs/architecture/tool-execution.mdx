@@ -45,11 +45,11 @@ wrote them.
 |---|---|---|
 | `read_file`, `glob`, `grep`, `edit_file`, `write_file` | In the nullrivet process | In the sandbox's worker |
 | `git`, `bash`, `bash_background`, `bash_jobs`, `bash_kill` | In the nullrivet process | In the sandbox's worker |
-| `delegate`, `report_finding`, MCP tools | In the nullrivet process | In the nullrivet process |
+| `delegate`, `report_finding`, `evidence_read`, MCP tools | In the nullrivet process | In the nullrivet process |
 
 The file tools run in the sandbox too, since a sandbox around `bash` alone would leave the other
-tools reading the host. `delegate` and `report_finding` act on the agent itself, and MCP tools call
-their server from the nullrivet process; see
+tools reading the host. `delegate`, `report_finding` and `evidence_read` act on the agent itself,
+and MCP tools call their server from the nullrivet process; see
 [Network isolation](/security/network-isolation/) for what that means in a sandbox.
 
 ## Commands

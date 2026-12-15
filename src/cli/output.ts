@@ -148,6 +148,9 @@ export const createPlainSink = (options: PlainSinkOptions): OutputSink => {
             for (const reference of finding.evidence) {
               diagnostic(grey(`    evidence: ${terminalText(reference)}`));
             }
+            if (finding.evidenceIds !== undefined) {
+              diagnostic(grey(`    evidence ids: ${terminalText(finding.evidenceIds.join(', '))}`));
+            }
             return;
           }
           const ended = exitLabel(event.meta);

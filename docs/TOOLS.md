@@ -405,6 +405,7 @@ tool, so the request prefix of other sessions stays the same.
 | `evidence` | Up to 20 references of one line and up to 512 characters each: `file:line`, commands and what they showed, events of the input. |
 | `actionRequired` | Whether a person needs to act. Left out, it is `true` when `action` is given and `false` otherwise. |
 | `action` | What a person needs to do, up to 1,024 characters; required when `actionRequired` is `true`, and refused when it is `false`. An empty one counts as none. |
+| `evidenceIds` | Only with `--investigate evidence`, and then required: 1 to 20 ids of the task's evidence, such as `E3`, that the finding rests on (see [evidence_read](#evidence_read)). Repeats are recorded once. |
 
 - **Text.** Fields are trimmed, and a blank one is refused. A finding is read by programs that
   print it in terminals and chats, and the model wrote it after reading material an attacker may
@@ -425,11 +426,51 @@ tool, so the request prefix of other sessions stays the same.
 - **References.** The references are the model's: nothing checks them, and an empty list means it
   gave none. They are not required, since a model made to give one would write one it does not
   have, which would read as checked.
+- **Evidence ids.** With `--investigate evidence`, each id is checked against the task's evidence:
+  a call that cites an id the task does not have is refused with `investigation.unknown_evidence`,
+  naming each, and records nothing. An id that is not of the form `E<n>` is refused with
+  `input.invalid`. That an item supports the finding is the model's claim, which nothing checks.
 - **Where it runs.** On the host, whatever the sandbox: a finding is the task's output, as the
   final reply is. Its effect is `read`, since it changes no file and runs no command, so `monitor`,
   which runs in `readonly`, has it too. The tool knows no channel, recipient or credential: what
   becomes of a finding is decided by the program that reads the output. With an evidence log, the
   call is recorded like any other.
+
+## evidence_read
+
+Returns an item of an unattended task's evidence again, by its id. It is offered only with
+`--investigate evidence`, before `report_finding`.
+
+In such a task, the runtime records what the task observes, each item under an id it gives in
+order, `E1` first. Ids are never reused, and each task of an agent has evidence of its own.
+
+| Kind | What it is |
+|---|---|
+| `input` | The material attached to the task, such as piped stdin: `E1`, recorded before any call. |
+| `observation` | The result of a call that reads or runs something: `read_file`, `grep`, `glob`, `git`, `bash`, the background job tools and MCP tools. |
+| `derived` | The report of a subagent, through `delegate`. |
+
+The result of each such call begins with a line `[evidence E<n>]`, and its `meta.investigation`
+holds the id, the kind and the source (`stdin`, `file`, `command`, `mcp` or `agent`). A call that
+failed is evidence too, since its error says what was found. The results of `evidence_read`,
+`report_finding` and the tools that write are not evidence.
+
+| Parameter | Description |
+|---|---|
+| `id` | The evidence id, such as `E3`. |
+| `offset` | 0-based index of the first of the item's lines to return. Default `0`. |
+| `limit` | Maximum number of lines to return. Default `2000`. |
+
+- **Result.** A first line with the id, the kind and the call it came from (the tool and its
+  arguments, cut to 200 characters), then the item's lines, each preceded by its number and a
+  tab; for a `read_file` result, the number is the line's in the file. What an item holds is what
+  the tool returned, without the id line and the numbering. A window that stops before the end
+  says where the rest starts, and a call returns at most 256 KB of lines.
+- **Errors.** An id the task does not have is refused with `investigation.unknown_evidence`. A
+  task keeps up to 16 MB of its evidence's text; past that, an item keeps its id and origin, and
+  reading it is refused with `investigation.evidence_not_kept`.
+- **Where it runs.** On the host: the evidence is kept in the agent's process, never in a sandbox,
+  and a sandbox cannot set `meta.investigation` (see [SANDBOX.md](SANDBOX.md)).
 
 ## Background jobs
 

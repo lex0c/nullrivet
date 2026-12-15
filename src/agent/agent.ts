@@ -21,10 +21,15 @@ import { numberedReadFileTool, numberReadLines } from '../tools/read-file.ts';
 import { createReportFindingTool } from '../tools/report-finding.ts';
 import type { Tool, ToolResult } from '../tools/types.ts';
 import { type Approver, SessionApprovals } from './approvals.ts';
+import type { CollectedToolUse } from './collect.ts';
 import { type CompactionOutcome, compactConversation } from './compactor.ts';
 import { Conversation } from './conversation.ts';
 import type { AgentEventListener, BackgroundWork, PendingEventSource } from './events.ts';
-import type { InvestigationLevel } from './investigation.ts';
+import {
+  createEvidenceReadTool,
+  EvidenceRegistry,
+  type InvestigationLevel,
+} from './investigation.ts';
 import {
   type LoopLimits,
   promptShape,
@@ -324,10 +329,18 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
       : options.tools.map((tool) =>
           tool.name === numberedReadFileTool.name ? numberedReadFileTool : tool,
         );
+  // An evidence-driven investigation gives each task a registry of its own, read by tools of its
+  // own. The ones made here, on an empty registry, set the tools' definitions and their place in
+  // the request.
+  const evidence = options.investigation === 'evidence' ? new EvidenceRegistry() : undefined;
+  const investigationTools = evidence === undefined ? [] : [createEvidenceReadTool(evidence)];
   // Last, after the tools every session offers, so the request prefix of the others stays the same.
-  const findings = options.unattended === undefined ? [] : [createReportFindingTool()];
+  const findings = options.unattended === undefined ? [] : [createReportFindingTool(evidence)];
   const tools = new Map(
-    [...builtin, ...delegate, ...jobTools, ...findings].map((tool) => [tool.name, tool]),
+    [...builtin, ...delegate, ...jobTools, ...investigationTools, ...findings].map((tool) => [
+      tool.name,
+      tool,
+    ]),
   );
   const bootWarnings: string[] = [];
   let bootInstructions: InstructionFile[] = [];
@@ -358,6 +371,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
       ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
       ...(options.engagement === undefined ? {} : { engagement: options.engagement.scope() }),
       ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
+      ...(options.investigation === undefined ? {} : { investigation: options.investigation }),
       ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
     });
   // Rendered when the instructions are loaded, not for every request.
@@ -375,10 +389,19 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
         ? undefined
         : setTimeout(() => deadline.abort(new TimeLimitReached(timeLimitMs ?? 0)), timeLimitMs);
     const signal = deadline === null ? external : AbortSignal.any([external, deadline.signal]);
-    // Each task records its own findings, up to the tool's limit. The new tool's definition is the
-    // same, and so is the request prefix.
+    // Each task records its own findings, up to the tool's limit, and has its own evidence. The new
+    // tools' definitions are the same, and so is the request prefix.
+    const taskEvidence = options.investigation === 'evidence' ? new EvidenceRegistry() : undefined;
+    if (taskEvidence !== undefined) {
+      // Recorded before any call, so that the attached material is E1, as the system prompt says.
+      if (prompt !== null && runOptions.input !== undefined && runOptions.input.length > 0) {
+        taskEvidence.recordInput(runOptions.input);
+      }
+      const read = createEvidenceReadTool(taskEvidence);
+      tools.set(read.name, read);
+    }
     if (options.unattended !== undefined) {
-      const tool = createReportFindingTool();
+      const tool = createReportFindingTool(taskEvidence);
       tools.set(tool.name, tool);
     }
     try {
@@ -441,8 +464,12 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
           ...(options.investigation === undefined
             ? {}
             : {
-                presentResult: (name: string, result: ToolResult) =>
-                  name === numberedReadFileTool.name ? numberReadLines(result) : result,
+                presentResult: (call: CollectedToolUse, result: ToolResult) => {
+                  const tool = tools.get(call.name);
+                  if (tool === undefined) return result;
+                  if (taskEvidence !== undefined) return taskEvidence.present(tool, call, result);
+                  return tool.name === numberedReadFileTool.name ? numberReadLines(result) : result;
+                },
               }),
           emit: runOptions.onEvent ?? (() => undefined),
           signal,
