@@ -181,6 +181,20 @@ const run = async (args: readonly string[]): Promise<number> => {
   };
   process.on('uncaughtException', fault);
   process.on('unhandledRejection', fault);
+  // Taken before any input opens: without a handler, a signal ends the process at once, so one sent
+  // as the daemon starts, as by a service manager stopping it then, would leave neither its last
+  // records nor its socket cleaned up. A first signal stops the daemon once it has started.
+  let endSessions = (): void => {};
+  const onSignal = (name: NodeJS.Signals): void => {
+    signals += 1;
+    if (signals === 1) {
+      stopping(`signal ${name}`);
+      return;
+    }
+    endSessions();
+    process.exit(EXIT.failure);
+  };
+  for (const name of ['SIGINT', 'SIGTERM'] as const) process.on(name, () => onSignal(name));
   let output: RecordOutput;
   try {
     output = RecordOutput.open(config.output, (why) => {
@@ -192,6 +206,9 @@ const run = async (args: readonly string[]): Promise<number> => {
     process.stderr.write(`error: ${errorMessage(error)}\n`);
     return EXIT.failure;
   }
+  // SIGHUP, which a log rotation sends once it has moved the records file, opens the file again:
+  // the next records go to a new one at its path.
+  process.on('SIGHUP', () => output.reopen());
 
   const secrets = daemonSecrets(config, process.env);
   const notifications = config.notifications;
@@ -294,6 +311,7 @@ const run = async (args: readonly string[]): Promise<number> => {
           canaryStats: () => ({ ...canaries.stats() }),
         }),
   });
+  endSessions = () => supervisor.kill();
 
   // An event that throws must not take the rest of its chunk with it.
   const onLine = (line: string): void => {
@@ -352,20 +370,6 @@ const run = async (args: readonly string[]): Promise<number> => {
     notifier?.tick();
     heartbeat?.tick();
   }, 1000);
-
-  const onSignal = (name: NodeJS.Signals): void => {
-    signals += 1;
-    if (signals === 1) {
-      stopping(`signal ${name}`);
-      return;
-    }
-    supervisor.kill();
-    process.exit(EXIT.failure);
-  };
-  for (const name of ['SIGINT', 'SIGTERM'] as const) process.on(name, () => onSignal(name));
-  // SIGHUP, which a log rotation sends once it has moved the records file, opens the file again:
-  // the next records go to a new one at its path.
-  process.on('SIGHUP', () => output.reopen());
 
   if (stdinIsInput) {
     const splitter = new LineSplitter(
