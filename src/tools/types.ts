@@ -61,6 +61,11 @@ export interface Tool {
   // Paths a call will change, known before it runs. The AGENTS.md files that govern them are
   // loaded first, so instructions the model has not seen reach it before the change, not after.
   targetPaths?(input: Record<string, unknown>, cwd: string): string[];
+  // Checks the arguments as execute reads them, without touching files, processes or the network:
+  // throws InvalidArgumentError, or returns the error execute would return before acting; null
+  // when execute would go on. In ask mode the broker checks a call this way before asking the
+  // operator, who is then never asked about a call the tool would refuse at once.
+  validate?(input: Record<string, unknown>): ToolResult | null;
   // Input comes from the model and is untrusted; each tool validates its own arguments with the
   // readers in `args.ts`, whose InvalidArgumentError the tool broker reports as `input.invalid`.
   execute(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>;

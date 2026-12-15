@@ -909,6 +909,43 @@ describe('ask mode', () => {
     expect(requests).toEqual([]);
   });
 
+  test('refuses without asking a call whose arguments the tool refuses, and asks about a valid one', async () => {
+    const { approver, requests } = operator({ allow: false }, { allow: false });
+    const { backend, executed } = executing();
+    const tools = [...BUILTIN_TOOLS, ...createJobTools(null, 'interactive')];
+    const ctx = context(tools, { mode: 'ask', backend, approval: gate(approver) });
+    const invalid: [string, Record<string, unknown>, string][] = [
+      ['bash', { command: '' }, "'command' must not be empty"],
+      ['bash', { command: 'ls', timeout_ms: 5 }, "'timeout_ms' must be >= 100, got 5"],
+      ['bash_background', { command: 'ls', ready_pattern: '' }, "'ready_pattern' must be 1 to"],
+      ['bash_jobs', { until: 'ready' }, "'until' requires 'wait_ms'"],
+      ['bash_jobs', { wait_ms: 10 }, "'wait_ms' requires 'id'"],
+      ['bash_kill', {}, "'id' must be a string"],
+      ['edit_file', { path: 'a.ts', edits: [] }, "'edits' must contain at least one edit"],
+      ['write_file', { path: 'a.ts' }, "'content' must be a string"],
+      [
+        'write_file',
+        { path: 'a.ts', content: 'x'.repeat(10 * 1024 * 1024 + 1) },
+        'content exceeds',
+      ],
+    ];
+    for (const [name, input, message] of invalid) {
+      const result = await executeToolCall({ id: 'v', name, input }, ctx);
+      expect(result.isError).toBe(true);
+      expect(result.content).toContain(message);
+    }
+    expect(requests).toEqual([]);
+    const valid = [
+      { id: 'b', name: 'bash', input: { command: 'ls', timeout_ms: 100 } },
+      { id: 'w', name: 'write_file', input: { path: 'a.ts', content: '' } },
+    ];
+    for (const call of valid) {
+      expect((await executeToolCall(call, ctx)).meta?.errorCode).toBe('approval.denied');
+    }
+    expect(requests.map((request) => request.call.id)).toEqual(['b', 'w']);
+    expect(executed).toEqual([]);
+  });
+
   test('refuses a call when its approval fails, or names a scope the call does not offer', async () => {
     const { backend, executed } = executing();
     const failing = gate(async () => {

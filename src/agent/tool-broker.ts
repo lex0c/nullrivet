@@ -313,7 +313,12 @@ export const executeToolCall = async (
   const backend = tool.runsOnHost === true ? IN_PROCESS_BACKEND : context.backend;
   let started = false;
   try {
-    // Inside the try: targetPaths is tool code and may reject its arguments.
+    // Inside the try, as targetPaths below: both are tool code and may reject the arguments. A call
+    // the tool would refuse at once is refused before the operator is asked about it.
+    if (decision === 'ask') {
+      const invalid = tool.validate?.(call.input) ?? null;
+      if (invalid !== null) return refuse(invalid);
+    }
     const targets = tool.targetPaths?.(call.input, context.cwd) ?? [];
     // Before the approval, so that a call refused for the instructions, which the model then issues
     // again adjusted to them, is not shown to the operator twice.

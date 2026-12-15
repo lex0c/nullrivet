@@ -373,8 +373,9 @@ each call, so a call the model was not offered, or a mode change during a turn, 
 effect.
 
 In `ask` mode, the broker gets the operator's approval of a call after every check that can refuse
-it without the operator (an unknown tool, the policy, the last step, a closed window, new
-`AGENTS.md` instructions), and the checks a wait can change (a lost backend, an ended window, the
+it without the operator (an unknown tool, the policy, the last step, a closed window, the tool's
+`validate`, which reads the arguments as `execute` does without acting, new `AGENTS.md`
+instructions), and the checks a wait can change (a lost backend, an ended window, the
 start of the evidence record) run again after the answer. Last, with nothing awaited between it
 and the dispatch, the files a write reaches are resolved again through the gate's `writeTarget`:
 on the host, a link changed while the operator answered, or while the start was written, makes the

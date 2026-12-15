@@ -478,11 +478,13 @@ controls, zero-width and unusual spaces) are shown as their code point, such as 
   context they were given in changes: the starting directory, the project, the sandbox profile or
   the engagement's scope. `/apply` and `/discard` keep them. `/approvals` lists them with what each
   covers and how many calls ran under it; `/approvals revoke <n>` and `/approvals clear` revoke them.
-- **Checks first.** The broker asks after every check that can refuse the call without you, and
-  checks again after your answer: an approval is kept only once its call is cleared to run, and the
-  scrollback says so then. Without a sandbox, the file a write reaches is resolved again right
-  before it runs, links followed: if a link changed it while you answered, the call is refused with
-  `approval.stale` and nothing is kept. In a sandbox, which keeps writes in its own directories
+- **Checks first.** The broker asks after every check that can refuse the call without you, the
+  tool's check of its arguments included: a call the tool would refuse at once, such as an empty
+  command or a timeout out of range, comes back to the model as `input.invalid` without asking you.
+  It checks again after your answer: an approval is kept only once its call is cleared to run,
+  and the scrollback says so then. Without a sandbox, the file a write reaches is resolved again
+  right before it runs, links followed: if a link changed it while you answered, the call is
+  refused with `approval.stale` and nothing is kept. In a sandbox, which keeps writes in its own directories
   whatever a link names, the path is compared as given.
 - **Not a sandbox.** An approval never widens the sandbox: the call runs within its profile, and a
   write to the project of `inspect` still fails. The sandbox is the isolation boundary; `ask` is

@@ -66,7 +66,10 @@ Common behavior:
   made. A command still waiting when the engagement's window ends is refused with
   `engagement.window`. A subagent never asks: it runs in `readonly`.
 - **Arguments** come from the model and are validated by each tool. Invalid arguments come back as
-  an `input.invalid` error result.
+  an `input.invalid` error result. In `ask` mode, `bash`, `bash_background`, `bash_jobs`,
+  `bash_kill`, `edit_file` and `write_file` check their arguments before the operator is asked, so
+  a call they would refuse at once, `write_file` content over the size limit included, is refused
+  without a request.
 - **Errors** come back to the model as text of the form `error [<code>]: <message>`, followed by a
   `hint:` line when there is one. They never end the task.
 - **Output** has terminal escape sequences and control bytes removed before it enters the

@@ -28,6 +28,22 @@ const previousText = async (abs: string): Promise<string | null> => {
   }
 };
 
+const readArguments = (input: Record<string, unknown>): { path: string; content: string } => ({
+  path: requireNonEmptyString(input, 'path'),
+  content: requireString(input, 'content'),
+});
+
+// UTF-8 is never shorter than the UTF-16 length, so the first check refuses oversized content
+// without encoding it.
+const oversized = (content: string): ToolResult | null =>
+  content.length > MAX_FILE_BYTES || Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES
+    ? toolError(
+        'fs.too_large',
+        `content exceeds the ${formatBytes(MAX_FILE_BYTES)} limit`,
+        'Generate large files with bash instead.',
+      )
+    : null;
+
 export const writeFileTool: Tool = {
   name: 'write_file',
   description:
@@ -48,20 +64,12 @@ export const writeFileTool: Tool = {
   },
   effect: 'write',
   targetPaths: pathArgument,
+  validate: (input) => oversized(readArguments(input).content),
   async execute(input, ctx): Promise<ToolResult> {
-    const path = requireNonEmptyString(input, 'path');
-    const content = requireString(input, 'content');
+    const { path, content } = readArguments(input);
     const abs = resolvePath(path, ctx.cwd);
-
-    // UTF-8 is never shorter than the UTF-16 length, so the first check refuses oversized content
-    // without encoding it.
-    if (content.length > MAX_FILE_BYTES || Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) {
-      return toolError(
-        'fs.too_large',
-        `content exceeds the ${formatBytes(MAX_FILE_BYTES)} limit`,
-        'Generate large files with bash instead.',
-      );
-    }
+    const tooLarge = oversized(content);
+    if (tooLarge !== null) return tooLarge;
 
     let created = false;
     // The text the file had, for the diff shown to the user; null when it cannot be shown.

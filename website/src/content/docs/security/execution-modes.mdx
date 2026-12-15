@@ -83,7 +83,8 @@ looks like a second command. Read tools run without asking.
 
 In `readonly`, the model is offered only the read tools, and the tool broker refuses any other call
 before it runs, whether the model was offered the tool or not. In `ask`, the tool broker holds each
-call that is not read-only until you answer, and checks it again after your answer, including,
+call that is not read-only until you answer, unless the call is refused without you, as one whose
+arguments the tool rejects, and checks it again after your answer, including,
 without a sandbox, the file a write reaches: an approval is kept only for a call that then runs,
 and the scrollback says it is kept only then. The mode also appears in the system prompt, but nothing
 depends on the model reading it.
