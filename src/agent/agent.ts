@@ -5,7 +5,7 @@ import { contextBudget } from '../context/budget.ts';
 import type { InstructionFile, InstructionsLoader } from '../instructions/agents-loader.ts';
 import type { Provider, ProviderEffort } from '../providers/types.ts';
 import { writtenPath } from '../tools/atomic-write.ts';
-import { locateCredentials } from '../tools/credential-files.ts';
+import { homeDirectories, locateCredentials } from '../tools/credential-files.ts';
 import { hooksDirectory } from '../tools/git.ts';
 import {
   type BackgroundJobs,
@@ -268,11 +268,13 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
   }
   // Without a sandbox, the tools read the user's files: in ask mode, a read of credentials waits
   // for the operator. In a sandbox, the profile decides what the tools see.
+  const homes = homeDirectories(homedir());
   const credentials: CredentialGuard | undefined =
     options.sandbox === undefined
       ? {
           active: () => agent.mode === 'ask',
-          locate: (path) => locateCredentials(path, homedir()),
+          locate: (path) => locateCredentials(path, homes),
+          homes,
         }
       : undefined;
   const subagents =

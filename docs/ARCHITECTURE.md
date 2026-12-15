@@ -429,10 +429,12 @@ in the home, the password hashes and SSH host keys in `/etc`, and the environmen
 files reached in its subject, so the call scope asks again once a link leads elsewhere, and they
 are located again right before the dispatch, as the files of a write are. Where nobody can be
 asked, as in a subagent, whose runtime carries the parent's guard, the call is refused with
-`credentials.withheld`. A call not held this way gets `withheld` in its `ToolContext`, by which
-`grep` leaves those files out of a directory's walk and names them in a note. The list names known
-places and is not a boundary: `git`, `glob` and MCP tools declare no read paths. In a sandbox
-there is no guard: the profile decides which files the tools see.
+`credentials.withheld`. A call not held this way gets `withhold` in its `ToolContext`, the user's
+home resolved once for the session, by which `grep`'s search worker leaves those files out of a
+directory's walk and names them in a note; there, a file is resolved on its own only when it is a
+link, its directory once for the search. The list names known places and is not a boundary: `git`,
+`glob` and MCP tools declare no read paths. In a sandbox there is no guard: the profile decides
+which files the tools see.
 
 The conversation records the mode of its last request. When the next request is made in another
 mode, an `<agent-note>` saying so is added to the last user message, after the prompt or the tool

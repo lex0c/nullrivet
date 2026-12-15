@@ -83,9 +83,6 @@ const readArguments = (
   return { regex, filter, pathArg: optionalString(input, 'path') };
 };
 
-// How many of the files a search left out for holding credentials are named.
-const WITHHELD_NAMED = 10;
-
 export const grepTool: Tool = {
   name: 'grep',
   description:
@@ -139,26 +136,22 @@ export const grepTool: Tool = {
       if (!listed.ok) return listed.error;
       const { root, list } = listed;
       const selected = filter === undefined ? list.files : list.files.filter(filter);
-      const withheld: string[] = [];
-      files = selected.sort().flatMap((path) => {
+      files = selected.sort().map((path) => {
         const abs = join(root, path);
-        if (ctx.withheld?.(abs) !== undefined) {
-          withheld.push(displayPath(abs, ctx.cwd));
-          return [];
-        }
-        return [{ abs, display: displayPath(abs, ctx.cwd) }];
+        return { abs, display: displayPath(abs, ctx.cwd) };
       });
       if (list.truncated) notes.push(LISTING_TRUNCATED_NOTE);
-      if (withheld.length > 0) {
-        const more = withheld.length - WITHHELD_NAMED;
-        notes.push(
-          `${withheld.length} file(s) holding credentials were not searched: ${withheld.slice(0, WITHHELD_NAMED).join(', ')}${more > 0 ? ` and ${more} more` : ''}; read_file reads one once the user allows it`,
-        );
-      }
     }
 
+    // A file the search was given by name was checked before the call: only a directory's files
+    // are left out here.
     const outcome = await runSearch(
-      { files, source: regex.source, flags: regex.flags },
+      {
+        files,
+        source: regex.source,
+        flags: regex.flags,
+        ...(isFile || ctx.withhold === undefined ? {} : { withhold: ctx.withhold }),
+      },
       ctx.signal,
     );
     if (outcome === 'aborted') return toolError('tool.aborted', 'grep was aborted');
@@ -171,6 +164,13 @@ export const grepTool: Tool = {
     }
     if (!outcome.ok) return toolError('grep.failed', outcome.message);
     const result = outcome.result;
+    if (result.withheld !== undefined) {
+      const { count, names } = result.withheld;
+      const more = count - names.length;
+      notes.push(
+        `${count} file(s) holding credentials were not searched: ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}; read_file reads one once the user allows it`,
+      );
+    }
 
     if (result.skipped > 0) {
       notes.unshift(`${result.skipped} file(s) over 10 MiB or unreadable were skipped`);

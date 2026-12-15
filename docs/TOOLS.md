@@ -141,7 +141,8 @@ Searches file contents line by line with a regular expression.
 - At most 200 matches or 64 KiB are returned; a note says when the search stopped early.
 - Binary files and files over 10 MiB are skipped.
 - In `ask` mode without a sandbox, the files of credentials found in a directory are left out, and
-  a note names up to 10 of them. A `grep` whose path is itself a file or a directory of
+  a note counts them and names up to 10. They are found in the search worker, among the files the
+  search reaches before it stops. A `grep` whose path is itself a file or a directory of
   credentials asks the operator, and searches it whole once allowed.
 - The search runs inside nullrivet and needs no external program. Matching runs in a worker
   thread, because the pattern comes from the model and a regular expression with catastrophic

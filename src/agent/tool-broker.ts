@@ -129,6 +129,8 @@ export interface CredentialGuard {
   active(): boolean;
   // The credentials a read of the path, absolute, reaches; undefined when it reaches none.
   locate(path: string): CredentialsFound | undefined;
+  // The user's home, as named and as reached, for the searches that leave credentials out.
+  homes: readonly string[];
 }
 
 // The reads of credentials a call makes, by the paths its tool declares.
@@ -527,7 +529,7 @@ export const executeToolCall = async (
       signal:
         window === undefined ? context.signal : AbortSignal.any([context.signal, window.ended]),
       ...(callId === undefined ? {} : { callId }),
-      ...(guard === undefined || reads.length > 0 ? {} : { withheld: guard.locate }),
+      ...(guard === undefined || reads.length > 0 ? {} : { withhold: { homes: guard.homes } }),
     });
     return finish({ ...result, content: stripAnsi(result.content) });
   } catch (error) {

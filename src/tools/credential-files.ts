@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { foldName } from './paths.ts';
 
 // Files that hold credentials, found by their names and places. The security sandbox hides those
@@ -42,9 +42,22 @@ const SSH_HOST_KEY = /^\/etc\/ssh\/ssh_host_[^/]*_key$/;
 // The environment a process started with, which can hold credentials: its own and its threads'.
 const PROCESS_ENVIRONMENT = /^\/proc\/[^/]+\/(?:task\/[^/]+\/)?environ$/;
 
-const below = (dir: string, path: string): boolean => {
-  const rel = relative(foldName(dir), foldName(path));
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+// A path folded as a case-insensitive filesystem compares it, then normalized.
+const foldedPath = (path: string): string => resolve(foldName(path));
+
+// The directories of credentials of each home, folded once: a search checks every file it lists.
+const homeCredentials = new Map<string, readonly { dir: string; what: string }[]>();
+
+const credentialsOfHome = (home: string): readonly { dir: string; what: string }[] => {
+  let directories = homeCredentials.get(home);
+  if (directories === undefined) {
+    directories = HOME_DIRECTORIES.map(({ dir, what }) => ({
+      dir: foldedPath(join(home, ...dir)),
+      what,
+    }));
+    homeCredentials.set(home, directories);
+  }
+  return directories;
 };
 
 // What the file or directory at `path`, absolute, holds when it is credentials, by its name and
@@ -56,8 +69,11 @@ export const credentialsAt = (path: string, homes: readonly string[]): string | 
     return 'a file of credentials, by its name';
   }
   if (KEY_FILE.test(name)) return 'a private key or a certificate, by its name';
+  const folded = foldedPath(path);
   for (const home of homes) {
-    const found = HOME_DIRECTORIES.find(({ dir }) => below(join(home, ...dir), path));
+    const found = credentialsOfHome(home).find(
+      ({ dir }) => folded === dir || folded.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`),
+    );
     if (found !== undefined) return found.what;
   }
   if (SHADOW_FILES.has(path)) return 'password hashes of the system';
@@ -80,13 +96,46 @@ const realPath = (path: string): string => {
   }
 };
 
-// The credentials a read of `path`, absolute, reaches: by the path as named, or by the file its
-// links lead to, the user's home being `home`; undefined when it reaches none. A link changed after
-// this answer is not seen: the tool opens the path again.
-export const locateCredentials = (path: string, home: string): CredentialsFound | undefined => {
-  const homes = [...new Set([home, realPath(home)])];
-  const reached = realPath(path);
+// The user's home, as named and as reached through its links: resolved once for a session.
+export const homeDirectories = (home: string): string[] => [...new Set([home, realPath(home)])];
+
+const found = (
+  path: string,
+  reached: string,
+  homes: readonly string[],
+): CredentialsFound | undefined => {
   const what =
     credentialsAt(reached, homes) ?? (reached === path ? undefined : credentialsAt(path, homes));
   return what === undefined ? undefined : { path: reached, what };
+};
+
+// The credentials a read of `path`, absolute, reaches: by the path as named, or by the file its
+// links lead to, the user's home being one of `homes`; undefined when it reaches none. A link
+// changed after this answer is not seen: the tool opens the path again.
+export const locateCredentials = (
+  path: string,
+  homes: readonly string[],
+): CredentialsFound | undefined => found(path, realPath(path), homes);
+
+// locateCredentials for the many files of a search: each directory is resolved once, and a file on
+// its own only when it is a link, since a search can list hundreds of thousands of them.
+export const credentialsFilter = (
+  homes: readonly string[],
+): ((path: string) => CredentialsFound | undefined) => {
+  const directories = new Map<string, string>();
+  return (path) => {
+    const dir = dirname(path);
+    let reachedDir = directories.get(dir);
+    if (reachedDir === undefined) {
+      reachedDir = realPath(dir);
+      directories.set(dir, reachedDir);
+    }
+    let link = false;
+    try {
+      link = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+    } catch {
+      // Unreadable: the search does not read it either.
+    }
+    return found(path, link ? realPath(path) : join(reachedDir, basename(path)), homes);
+  };
 };

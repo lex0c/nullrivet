@@ -979,6 +979,7 @@ describe('ask mode', () => {
     const links = new Map<string, string>();
     const guard = (active = true): CredentialGuard => ({
       active: () => active,
+      homes: ['/home/user'],
       locate: (path) => {
         const reached = links.get(path) ?? path;
         return reached.startsWith('/home/user/.ssh')
@@ -1064,9 +1065,10 @@ describe('ask mode', () => {
       });
       await executeToolCall({ id: 'g', name: 'grep', input: { path: '/home/user' } }, ctx);
       await executeToolCall({ id: 'g', name: 'grep', input: { path: '/home/user/.ssh' } }, ctx);
-      expect(
-        seen.map((toolContext) => toolContext.withheld?.('/home/user/.ssh/id_rsa')?.what),
-      ).toEqual(['SSH keys and their configuration', undefined]);
+      expect(seen.map((toolContext) => toolContext.withhold)).toEqual([
+        { homes: ['/home/user'] },
+        undefined,
+      ]);
     });
 
     test('the tools and the files of credentials: a read through a link asks, and a search leaves them out', async () => {
@@ -1083,7 +1085,11 @@ describe('ask mode', () => {
           mode: 'ask',
           cwd: project,
           approval: gate(approver),
-          credentials: { active: () => true, locate: (path) => locateCredentials(path, home) },
+          credentials: {
+            active: () => true,
+            locate: (path) => locateCredentials(path, [home]),
+            homes: [home],
+          },
         });
         const read = await executeToolCall(
           { id: 'r', name: 'read_file', input: { path: 'notes.txt' } },

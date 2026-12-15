@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { credentialsAt, locateCredentials } from '../../src/tools/credential-files.ts';
+import {
+  credentialsAt,
+  credentialsFilter,
+  homeDirectories,
+  locateCredentials,
+} from '../../src/tools/credential-files.ts';
 
 const HOME = '/home/user';
 const at = (path: string): string | undefined => credentialsAt(path, [HOME]);
@@ -78,27 +83,44 @@ describe('locateCredentials', () => {
 
   test('follows links to the file the read reaches', () => {
     symlinkSync(join(home, '.ssh', 'id_rsa'), join(home, 'innocent.txt'));
-    expect(locateCredentials(join(home, 'innocent.txt'), home)).toEqual({
+    expect(locateCredentials(join(home, 'innocent.txt'), [home])).toEqual({
       path: join(home, '.ssh', 'id_rsa'),
       what: 'a private key or a certificate, by its name',
     });
-    expect(locateCredentials(join(home, 'notes.txt'), home)).toBeUndefined();
+    expect(locateCredentials(join(home, 'notes.txt'), [home])).toBeUndefined();
   });
 
   test('finds a link named as credentials, wherever it leads, and a home reached through a link', () => {
     symlinkSync(join(home, 'notes.txt'), join(home, '.env'));
-    expect(locateCredentials(join(home, '.env'), home)).toEqual({
+    expect(locateCredentials(join(home, '.env'), [home])).toEqual({
       path: join(home, 'notes.txt'),
       what: 'a file of credentials, by its name',
     });
     const linkedHome = `${home}-link`;
     symlinkSync(home, linkedHome);
     try {
-      expect(locateCredentials(join(home, '.ssh', 'config'), linkedHome)?.what).toBe(
-        'SSH keys and their configuration',
-      );
+      expect(
+        locateCredentials(join(home, '.ssh', 'config'), homeDirectories(linkedHome))?.what,
+      ).toBe('SSH keys and their configuration');
     } finally {
       rmSync(linkedHome);
     }
+  });
+
+  test('a search filter finds the same, through a link on the file or on its directory', () => {
+    const project = join(home, 'project');
+    mkdirSync(project);
+    writeFileSync(join(project, 'app.ts'), 'x\n');
+    symlinkSync(join(home, '.ssh', 'id_rsa'), join(project, 'notes.txt'));
+    symlinkSync(join(home, '.ssh'), join(project, 'keys'));
+    const filter = credentialsFilter([home]);
+    expect(filter(join(project, 'app.ts'))).toBeUndefined();
+    expect(filter(join(project, 'notes.txt'))?.path).toBe(join(home, '.ssh', 'id_rsa'));
+    // As a search of the index lists a tracked file whose directory became a link.
+    expect(filter(join(project, 'keys', 'config'))).toEqual({
+      path: join(home, '.ssh', 'config'),
+      what: 'SSH keys and their configuration',
+    });
+    expect(filter(join(project, 'gone.txt'))).toBeUndefined();
   });
 });

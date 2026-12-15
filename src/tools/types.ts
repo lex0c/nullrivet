@@ -10,10 +10,9 @@ export interface ToolContext {
   // The call's id in the session's evidence log, when it keeps one: a sandboxed worker's backend
   // uses it as the call's id, so that what the worker reports of the call names it.
   callId?: string;
-  // Files a search of a directory leaves out, when the call itself was not approved to read them:
-  // set in ask mode without a sandbox, where they are the files of credentials. Returns what the
-  // file holds when it is left out.
-  withheld?: (path: string) => { what: string } | undefined;
+  // A search of a directory leaves out the files of credentials, the user's home being one of
+  // `homes`: set in ask mode without a sandbox, unless the call was approved to read credentials.
+  withhold?: { homes: readonly string[] };
 }
 
 // Why the file a call replaces cannot be compared with what the call writes.
