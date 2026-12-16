@@ -89,14 +89,20 @@ const lineOfEvidence = (
   return shown[line - 1];
 };
 
-// Whether a quote occurs in the text of a line. A quote copied as the line was shown starts with
-// its number and a tab, which are not text of the evidence: what follows must occur, and not be
-// empty.
-const quoteOccurs = (text: string, quote: string, line: number): boolean => {
+// Whether a quote occurs in the text of line `line`, read as the runtime reads it: without the
+// whitespace around it. A quote copied as the line was shown starts with the line's number and a
+// tab, which are not text of the evidence: the line must start with what follows, which is not
+// empty. Otherwise the line must hold the quote. Written apart from the runtime's matching, and held
+// to the same cases as it in the tests.
+export const quoteOccurs = (text: string, given: string, line: number): boolean => {
+  const quote = given.trim();
+  if (quote.length === 0) return false;
   const numbered = /^(\d+)\t(.*)$/.exec(quote);
-  const candidates = [quote];
-  if (numbered !== null && Number(numbered[1]) === line) candidates.push(numbered[2] ?? '');
-  return candidates.some((candidate) => candidate.trim().length > 0 && text.includes(candidate));
+  const rest = numbered?.[2] ?? '';
+  if (numbered !== null && Number(numbered[1]) === line && rest.trim().length > 0) {
+    if (text.startsWith(rest)) return true;
+  }
+  return text.includes(quote);
 };
 
 export interface IntegrityProblem {

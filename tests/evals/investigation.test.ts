@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { investigationStats, quotedLines } from '../../evals/investigation.ts';
+import { investigationStats, quotedLines, quoteOccurs } from '../../evals/investigation.ts';
 import type { EvalRun, RecordedFinding } from '../../evals/tasks.ts';
+import { lineHolding } from '../../src/agent/investigation.ts';
 
 // Evidence-driven runs written by hand, as the CLI records them: what the runtime accepted is
 // checked again from the events, and a record it should not have accepted is found.
@@ -227,6 +228,22 @@ describe('what the runtime accepted, checked again', () => {
     ]);
   });
 
+  test('reads a quote without the whitespace around it, and a numbered one from the start of its line', () => {
+    const stats = investigationStats(
+      runOf(
+        read('E1', 'app.log', LOG),
+        finding({ evidenceIds: ['E1'] }, [
+          { evidenceId: 'E1', text: ' worker idle ', line: 3 },
+          { evidenceId: 'E1', text: '3\tworker', line: 3 },
+          // Line 3 holds "idle", but does not start with it.
+          { evidenceId: 'E1', text: '3\tidle', line: 3 },
+        ]),
+      ),
+      undefined,
+    );
+    expect(stats.integrity.map(({ detail }) => detail)).toEqual(['quotes[2] of E1 at line 3']);
+  });
+
   test('checks a quote of the attached material against the task input, which is E1', () => {
     const input = 'Dec  1 sshd: Failed password for root\nDec  1 sshd: Accepted password for root';
     const run = runOf(
@@ -313,4 +330,53 @@ describe('what an evidence-driven run did with its evidence', () => {
       citedAcrossCompaction: 1,
     });
   });
+});
+
+// The runtime locates a quote and records its line; the evaluator, written apart, checks the quote
+// against that line. Each case is read by both: the evaluator must accept a quote at the line the
+// runtime records, and at no line when the runtime locates none. The runtime receives a quote
+// without the whitespace around it, as its arguments give it to the matching.
+describe('quotes, as the runtime and the evaluator read them', () => {
+  const LINES = ['boot ok', 'worker idle', 'db idle'];
+  const cases: { quote: string; lines?: string[]; firstLine?: number; line: number | undefined }[] =
+    [
+      { quote: 'worker idle', line: 2 },
+      { quote: ' worker idle ', line: 2 },
+      { quote: 'idle', line: 2 },
+      { quote: '2\tworker idle', line: 2 },
+      { quote: '2\tworker', line: 2 },
+      { quote: '2\tidle', line: undefined },
+      { quote: '3\tworker idle', line: undefined },
+      { quote: '2\t', line: undefined },
+      { quote: '2', line: undefined },
+      { quote: 'missing', line: undefined },
+      { quote: '12\tworker idle', lines: ['boot ok', 'worker idle'], firstLine: 11, line: 12 },
+      {
+        quote: '2\tworker idle',
+        lines: ['boot ok', 'worker idle'],
+        firstLine: 11,
+        line: undefined,
+      },
+    ];
+  for (const { quote, lines = LINES, firstLine = 1, line } of cases) {
+    test(`${JSON.stringify(quote)} from line ${firstLine}`, () => {
+      const located = lineHolding(
+        {
+          id: 'E2',
+          kind: 'observation',
+          source: 'file',
+          text: lines.join('\n'),
+          firstLine,
+          isError: false,
+        },
+        quote.trim(),
+      );
+      expect(located).toBe(line);
+      const accepted = lines.flatMap((text, index) =>
+        quoteOccurs(text, quote, firstLine + index) ? [firstLine + index] : [],
+      );
+      if (line === undefined) expect(accepted).toEqual([]);
+      else expect(accepted).toContain(line);
+    });
+  }
 });
