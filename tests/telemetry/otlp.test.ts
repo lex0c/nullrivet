@@ -753,6 +753,32 @@ describe('startTraces', () => {
     expect(exported + rejected + lost + dropped + droppedRoots).toBe(created);
   });
 
+  test('sends the full batches that ended during an export as soon as it is taken, burst after burst', async () => {
+    const { traces } = traced(TRACES_URL);
+    for (let burst = 1; burst <= 3; burst++) {
+      // Four traces of 256 spans, the root included: four full batches at once.
+      for (let index = 0; index < 4; index++) {
+        const root = traces.trace({ kind: 'session', name: 'nullrivet.session', startMs: T0 });
+        for (let child = 0; child < 255; child++) {
+          root.child({ kind: 'step', name: 'step', startMs: T0 }).end({ endMs: T0 });
+        }
+        root.end({ endMs: T0 + 1 });
+      }
+      // Far within the 5 seconds of the interval: the batches follow one another, not the timer.
+      for (let waited = 0; traces.counts.exported < burst * 1_024 && waited < 2_000; waited += 20) {
+        await Bun.sleep(20);
+      }
+      expect(traces.counts).toMatchObject({
+        created: burst * 1_024,
+        exported: burst * 1_024,
+        dropped: 0,
+        droppedRoots: 0,
+      });
+    }
+    expect(RECEIVER.received).toHaveLength(12);
+    await traces.shutdown(5_000);
+  });
+
   test('drops children past the bytes the queue holds, before it is full of them', async () => {
     const silent = blackhole();
     stops.push(silent.stop);
@@ -820,7 +846,7 @@ describe('startTraces', () => {
       RECEIVER.answer(() => new Response('', { status: 400 }));
       const { traces, outcomes } = traced(TRACES_URL);
       // A trace a batch, each within the spans a trace may hold.
-      const roots = [0, 1].map(() =>
+      const roots = [0, 1, 2].map(() =>
         traces.trace({ kind: 'session', name: 'nullrivet.session', startMs: T0 }),
       );
       const batch = (root: OpenSpan | undefined) => {
@@ -828,23 +854,27 @@ describe('startTraces', () => {
           root?.child({ kind: 'step', name: 'step', startMs: T0 }).end({ endMs: T0 });
         }
       };
+      // The second batch ends during the first export, and the third after it failed: neither
+      // follows it.
       batch(roots[0]);
+      batch(roots[1]);
       for (let waited = 0; outcomes.length === 0 && waited < 2_000; waited += 20) {
         await Bun.sleep(20);
       }
-      batch(roots[1]);
+      batch(roots[2]);
       await Bun.sleep(200);
       expect(RECEIVER.received).toHaveLength(1);
       for (const root of roots) root.end({ endMs: T0 + 1 });
       await traces.shutdown(5_000);
-      // At its stop, what is left is sent: the 256 spans held back and the roots.
-      expect(RECEIVER.received).toHaveLength(3);
+      // At its stop, what is left is sent: the 512 spans held back and the roots.
+      expect(RECEIVER.received).toHaveLength(4);
       expect(outcomes.map((outcome) => outcome.error)).toEqual([
         'HTTP 400',
         'HTTP 400',
         'HTTP 400',
+        'HTTP 400',
       ]);
-      expect(traces.counts).toMatchObject({ created: 514, lost: 514 });
+      expect(traces.counts).toMatchObject({ created: 771, lost: 771 });
     });
   });
 

@@ -756,11 +756,15 @@ export const startTraces = (options: TracesOptions): TracesExport => {
     safely(() => options.exported(outcome));
   };
 
-  // One export at a time; resolves when the one under way, or the one started, has ended.
+  // One export at a time; resolves when the one under way, or the one started, has ended. A full
+  // batch that waited for it follows at once while the receiver takes the exports: the spans that
+  // end during an export would otherwise wait for the next span or the interval, and fill the queue
+  // past its bounds under bursts. At the stop the drain of the shutdown sends what is left.
   const flush = (): Promise<void> => {
     if (exporting === null && queue.length > 0 && !stopped.signal.aborted) {
       exporting = exportBatch().finally(() => {
         exporting = null;
+        if (taking && !closed && queue.length >= MAX_BATCH_SPANS) void flush();
       });
     }
     return exporting ?? Promise.resolve();
