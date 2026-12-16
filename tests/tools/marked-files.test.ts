@@ -19,12 +19,27 @@ describe('markedAs', () => {
   });
 
   test("marks the MCP servers, settings and instructions of other coding agents, and Gitea's and Forgejo's CI", () => {
-    for (const path of ['.mcp.json', 'packages/web/.mcp.json', '.gemini/settings.json']) {
+    for (const path of [
+      '.mcp.json',
+      'packages/web/.mcp.json',
+      '.gemini/settings.json',
+      '.vscode/mcp.json',
+    ]) {
       expect(marked(path)).toContain('can run commands');
     }
-    for (const path of ['GEMINI.md', 'src/GEMINI.md', '.github/copilot-instructions.md']) {
+    expect(marked('.VSCode/MCP.json', true)).toContain('can run commands');
+    for (const path of [
+      'GEMINI.md',
+      'src/GEMINI.md',
+      '.github/copilot-instructions.md',
+      '.github/instructions/api.instructions.md',
+      '.github/instructions/backend/db.instructions.md',
+    ]) {
       expect(marked(path)).toBe('instructions for coding agents');
     }
+    expect(marked('.vscode/settings.json')).toBeUndefined();
+    expect(marked('.vscode/servers/mcp.json')).toBeUndefined();
+    expect(marked('.github/instructions')).toBeUndefined();
     expect(marked('.gitea/workflows/ci.yml')).toBe('a CI workflow');
     expect(marked('.forgejo/workflows/ci.yaml')).toBe('a CI workflow');
     expect(marked('.gemini')).toBeUndefined();

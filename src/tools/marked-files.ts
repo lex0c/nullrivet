@@ -44,12 +44,24 @@ export const MARKED_DIRECTORIES: readonly MarkedDirectory[] = [
     what: 'editor tasks, which can run when the folder opens',
     holds: (below, same) => same(below.at(-1) ?? '', 'tasks.json'),
   },
+  // The MCP servers of the workspace, which the editor's agent runs as commands.
+  {
+    dir: ['.vscode'],
+    what: AGENT_SETTINGS,
+    holds: (below, same) => below.length === 1 && same(below[0] ?? '', 'mcp.json'),
+  },
   { dir: ['.devcontainer'], what: DEV_CONTAINER },
   { dir: ['.github', 'workflows'], what: CI_WORKFLOW },
   {
     dir: ['.github'],
     what: AGENT_INSTRUCTIONS,
     holds: (below, same) => below.length === 1 && same(below[0] ?? '', 'copilot-instructions.md'),
+  },
+  // Copilot's instructions for the files their patterns name.
+  {
+    dir: ['.github', 'instructions'],
+    what: AGENT_INSTRUCTIONS,
+    holds: (below) => below.length > 0,
   },
   { dir: ['.gitea', 'workflows'], what: CI_WORKFLOW },
   { dir: ['.forgejo', 'workflows'], what: CI_WORKFLOW },

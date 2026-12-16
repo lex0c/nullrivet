@@ -503,7 +503,8 @@ each run, and it is a usage error without the `workspace` profile.
   directory held. The comparison stops after 32 MiB read or 20 million comparison steps; a file it
   did not finish shows its size only, marked as not compared. Files that run or steer an agent
   without being invoked (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.cursorrules`,
-  `.github/copilot-instructions.md`, `.mcp.json`, `.claude/`, `.cursor/` and `.gemini/` settings,
+  `.github/copilot-instructions.md`, `.github/instructions/`, `.mcp.json`, `.vscode/mcp.json`,
+  `.claude/`, `.cursor/` and `.gemini/` settings,
   `.envrc`, CI workflows of GitHub, GitLab, Gitea, Forgejo, CircleCI, Buildkite, Jenkins, Azure
   Pipelines and Bitbucket, editor tasks, development containers, git hook directories, the
   configuration of pre-commit, lefthook and husky 4, and lefthook's script directories) are
