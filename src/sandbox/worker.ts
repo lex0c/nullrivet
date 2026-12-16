@@ -25,13 +25,14 @@ import {
 // The host stops the sandbox on a result over the protocol's bounds, so a legitimate result is
 // held to them: meta the host would refuse is left out, and only the first valid touched paths are
 // kept, which leaves the AGENTS.md files of the others undiscovered.
-const resultMessage = (id: string, result: ToolResult): string => {
+const resultMessage = (id: string, result: ToolResult, ran: boolean): string => {
   const meta =
     result.meta === undefined || metaProblem(result.meta) !== null ? undefined : result.meta;
   const touchedPaths = result.touchedPaths?.filter(isTouchedPath).slice(0, MAX_TOUCHED_PATHS);
   const line = encodeMessage({
     type: 'tool.result',
     id,
+    ...(ran ? {} : { ran: false }),
     result: {
       content: result.content,
       isError: result.isError,
@@ -46,6 +47,7 @@ const resultMessage = (id: string, result: ToolResult): string => {
   return encodeMessage({
     type: 'tool.result',
     id,
+    ran: false,
     result: toolError('tool.result_too_large', 'the tool result is too large to return'),
   });
 };
@@ -171,17 +173,19 @@ export const runWorker = (argv: readonly string[]): void => {
     running.set(id, controller);
     const tool = tools.get(name);
     let result: ToolResult;
+    let ran = false;
     if (tool === undefined) {
       result = toolError('tool.unknown', `the sandbox does not run ${name}`);
     } else {
       try {
         result = await tool.execute(input, { cwd, signal: controller.signal, callId: id });
+        ran = true;
       } catch (error) {
         result = thrownToolError(name, error);
       }
     }
     running.delete(id);
-    if (!stopping) out.write(resultMessage(id, result));
+    if (!stopping) out.write(resultMessage(id, result, ran));
   };
 
   // The file a call would replace, for the operator's review on the host. A text too long for the

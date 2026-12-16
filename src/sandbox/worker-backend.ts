@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
-import { BackendLostError, type ToolBackend } from '../agent/tool-broker.ts';
+import { BackendLostError, type ToolBackend, ToolNotRunError } from '../agent/tool-broker.ts';
 import { BoundedCapture } from '../context/bounded-capture.ts';
 import { errorMessage } from '../errors.ts';
 import { terminalText } from '../sanitize/display.ts';
@@ -428,8 +428,10 @@ export class WorkerBackend implements ToolBackend {
   execute(tool: Tool, input: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
     if (this.lost !== null) return Promise.reject(new BackendLostError(this.lost));
     if (!this.offered.has(tool.name)) {
-      return Promise.resolve(
-        toolError('sandbox.unsupported', `${tool.name} does not run in the sandbox`),
+      return Promise.reject(
+        new ToolNotRunError(
+          toolError('sandbox.unsupported', `${tool.name} does not run in the sandbox`),
+        ),
       );
     }
     this.sequence += 1;
@@ -443,8 +445,10 @@ export class WorkerBackend implements ToolBackend {
       cwd: context.cwd,
     });
     if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
-      return Promise.resolve(
-        toolError('input.too_large', `the arguments of ${tool.name} are too large to send`),
+      return Promise.reject(
+        new ToolNotRunError(
+          toolError('input.too_large', `the arguments of ${tool.name} are too large to send`),
+        ),
       );
     }
     return new Promise((resolve, reject) => {
@@ -701,7 +705,8 @@ export class WorkerBackend implements ToolBackend {
     }
     this.pending.delete(message.id);
     call.cleanup();
-    call.resolve(message.result);
+    if (message.ran === false) call.reject(new ToolNotRunError(message.result));
+    else call.resolve(message.result);
   }
 
   private lose(cause: string): void {

@@ -141,8 +141,8 @@ type HostToWorker =
   | { type: 'worker.environment'; variables: Record<string, string> };
 
 type WorkerToHost =
-  | { type: 'worker.ready'; protocol: 4; tools: string[] }
-  | { type: 'tool.result'; id: string; result: ToolResult }
+  | { type: 'worker.ready'; protocol: 5; tools: string[] }
+  | { type: 'tool.result'; id: string; result: ToolResult; ran?: false }
   | { type: 'tool.previewed'; id: string; replaced: ReplacedFile | null }
   | { type: 'worker.error'; message: string }
   | { type: 'job.started'; jobId: string; callId: string }
@@ -152,7 +152,10 @@ type WorkerToHost =
 ```
 
 - **Correlation.** The host generates the ids, unique per session. Each `tool.execute` gets exactly
-  one `tool.result`.
+  one `tool.result`. `ran: false` marks a result that is not the tool's: the tool threw, the worker
+  does not run it, or its result was too large to send. The host takes such a call for one that did
+  not run, as it does a tool that throws on the host, so that an investigation does not record its
+  error as an observation.
 - **Previews.** In `ask` mode, before the operator is asked about a `write_file` call, the host
   sends `tool.preview`, and the worker answers `tool.previewed` with the file the call would
   replace, as the sandbox sees it: its text, up to 1 MiB, its absence, or one of five reasons it

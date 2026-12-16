@@ -1,4 +1,4 @@
-import { BackendLostError, type ToolBackend } from '../agent/tool-broker.ts';
+import { BackendLostError, type ToolBackend, ToolNotRunError } from '../agent/tool-broker.ts';
 import { errorMessage } from '../errors.ts';
 import type { BackgroundJobs, JobEvent } from '../tools/jobs.ts';
 import {
@@ -136,9 +136,11 @@ export class SandboxSession implements ToolBackend {
       await untilAborted(this.paused, context.signal);
     }
     if (context.signal.aborted) {
-      return toolError(
-        'tool.cancelled',
-        `${tool.name} was not executed: it was interrupted while the sandbox restarted`,
+      throw new ToolNotRunError(
+        toolError(
+          'tool.cancelled',
+          `${tool.name} was not executed: it was interrupted while the sandbox restarted`,
+        ),
       );
     }
     const lost = this.failure();
@@ -150,10 +152,12 @@ export class SandboxSession implements ToolBackend {
       return await current.backend.execute(tool, input, context);
     } catch (error) {
       if (!(error instanceof BackendLostError) || !this.stopping.has(current.backend)) throw error;
-      return toolError(
-        'sandbox.restarted',
-        `${tool.name} did not complete: the sandbox stopped when the user applied or discarded its changes`,
-        'A new sandbox runs on the project as it is now; repeat the call if it is still needed.',
+      throw new ToolNotRunError(
+        toolError(
+          'sandbox.restarted',
+          `${tool.name} did not complete: the sandbox stopped when the user applied or discarded its changes`,
+          'A new sandbox runs on the project as it is now; repeat the call if it is still needed.',
+        ),
       );
     }
   }

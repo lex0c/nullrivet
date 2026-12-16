@@ -13,7 +13,7 @@ export const PROXY_ARGUMENT = '--nullrivet-network-proxy';
 // Likewise for the helper that makes the proxy's listening socket in the sandbox's network.
 export const ENDPOINT_ARGUMENT = '--nullrivet-proxy-endpoint';
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 // One JSON object per line in each direction. A longer line is a protocol violation.
 export const MAX_LINE_BYTES = 8 * 1024 * 1024;
@@ -90,7 +90,9 @@ export const environmentProblem = (variables: Record<string, unknown>): string |
 // the model by a tool.
 export type WorkerToHost =
   | { type: 'worker.ready'; protocol: number; tools: string[] }
-  | { type: 'tool.result'; id: string; result: ToolResult }
+  // `ran` is false when the result is not the tool's: the tool threw, the worker does not run it, or
+  // its result was too large to send.
+  | { type: 'tool.result'; id: string; result: ToolResult; ran?: false }
   // The file a tool.preview reads; null when the tool reads none, or reading it failed.
   | { type: 'tool.previewed'; id: string; replaced: ReplacedFile | null }
   | { type: 'worker.error'; message: string }
@@ -502,12 +504,24 @@ export const parseWorkerMessage = (line: string): Parsed<WorkerToHost> => {
       return { ok: true, message: { type: 'worker.ready', protocol, tools: tools as string[] } };
     }
     case 'tool.result': {
-      if (!hasExactKeys(value, ['type', 'id', 'result']) || typeof value.id !== 'string') {
+      if (
+        !hasExactKeys(value, ['type', 'id', 'result'], ['ran']) ||
+        typeof value.id !== 'string' ||
+        ('ran' in value && value.ran !== false)
+      ) {
         return { ok: false, reason: 'a malformed tool.result message' };
       }
       const result = readResult(value.result);
       if (typeof result === 'string') return { ok: false, reason: result };
-      return { ok: true, message: { type: 'tool.result', id: value.id, result } };
+      return {
+        ok: true,
+        message: {
+          type: 'tool.result',
+          id: value.id,
+          result,
+          ...(value.ran === false ? { ran: false as const } : {}),
+        },
+      };
     }
     case 'tool.previewed': {
       if (!hasExactKeys(value, ['type', 'id', 'replaced']) || typeof value.id !== 'string') {

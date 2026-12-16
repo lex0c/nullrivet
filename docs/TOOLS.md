@@ -469,7 +469,8 @@ The result of each such call begins with a line `[evidence E<n>]`, and its `meta
 holds the id, the kind and the source (`stdin`, `file`, `command`, `mcp` or `agent`). A call whose
 tool ran and reported an error is evidence too, such as a file that does not exist. A call that did
 not run is not: refused by the policy, its arguments, the last step or an approval, or one whose
-tool crashed or whose sandbox was lost observed nothing, and its result has no id. The results of
+tool threw, on the host or in the sandbox, that the sandbox did not run, or whose sandbox was lost
+observed nothing, and its result has no id. The results of
 the investigation's
 tools, of `report_finding` and of the tools that write are not evidence, so that the task cannot
 cite its own records.

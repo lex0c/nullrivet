@@ -3,7 +3,12 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BackendLostError, executeToolCall } from '../../src/agent/tool-broker.ts';
+import {
+  BackendLostError,
+  dispatchToolCall,
+  executeToolCall,
+  ToolNotRunError,
+} from '../../src/agent/tool-broker.ts';
 import { parseHostMessage, parseWorkerMessage } from '../../src/sandbox/protocol.ts';
 import { WorkerBackend, type WorkerBackendOptions } from '../../src/sandbox/worker-backend.ts';
 import { workerCommand } from '../../src/sandbox/worker-command.ts';
@@ -70,6 +75,21 @@ const waitFor = async (check: () => boolean, ms = 5_000): Promise<void> => {
   const deadline = Date.now() + ms;
   while (!check() && Date.now() < deadline) await Bun.sleep(10);
 };
+
+describe("the worker's results", () => {
+  test("mark a result that is not the tool's own with ran false, and take no other value", () => {
+    const result = { content: 'error [input.invalid]: x', isError: true };
+    const line = (extra: Record<string, unknown>) =>
+      parseWorkerMessage(JSON.stringify({ type: 'tool.result', id: 'c1', result, ...extra }));
+    expect(line({})).toEqual({ ok: true, message: { type: 'tool.result', id: 'c1', result } });
+    expect(line({ ran: false })).toEqual({
+      ok: true,
+      message: { type: 'tool.result', id: 'c1', result, ran: false },
+    });
+    expect(line({ ran: true }).ok).toBe(false);
+    expect(line({ ran: 'false' }).ok).toBe(false);
+  });
+});
 
 describe('WorkerBackend previews', () => {
   test('takes from the worker only a replaced file of a known shape, within the limit', () => {
@@ -273,9 +293,52 @@ describe.if(linux)('WorkerBackend with the real worker', () => {
 
   test('a call to a tool the worker does not run is refused without losing the backend', async () => {
     const backend = track(await WorkerBackend.start(realWorker(['read_file'])));
-    const result = await backend.execute(tool('bash'), { command: 'true' }, context());
-    expect(result.meta?.errorCode).toBe('sandbox.unsupported');
+    const refused = backend.execute(tool('bash'), { command: 'true' }, context());
+    await expect(refused).rejects.toThrow(ToolNotRunError);
+    const outcome = await dispatchToolCall(
+      { id: 'c', name: 'bash', input: { command: 'true' } },
+      {
+        tools: new Map([['bash', tool('bash')]]),
+        mode: 'auto',
+        cwd: '/',
+        signal: new AbortController().signal,
+        backend,
+      },
+    );
+    expect(outcome.ran).toBe(false);
+    expect(outcome.result.meta?.errorCode).toBe('sandbox.unsupported');
     expect(backend.failure()).toBeNull();
+  });
+
+  test('a call whose tool threw in the worker did not run, and one the tool answered did', async () => {
+    const backend = track(await WorkerBackend.start(realWorker(['read_file'])));
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'nullrivet-worker-')));
+    try {
+      await writeFile(join(dir, 'app.log'), 'worker idle\n');
+      const read = (input: Record<string, unknown>) =>
+        dispatchToolCall(
+          { id: 'c', name: 'read_file', input },
+          {
+            tools: new Map([['read_file', tool('read_file')]]),
+            mode: 'auto',
+            cwd: dir,
+            signal: new AbortController().signal,
+            backend,
+          },
+        );
+      const threw = await read({ path: 'app.log', limit: 0 });
+      expect(threw.ran).toBe(false);
+      expect(threw.result.meta?.errorCode).toBe('input.invalid');
+      const missing = await read({ path: 'absent.log' });
+      expect(missing.ran).toBe(true);
+      expect(missing.result.isError).toBe(true);
+      const answered = await read({ path: 'app.log' });
+      expect(answered.ran).toBe(true);
+      expect(answered.result.content).toContain('worker idle');
+      expect(backend.failure()).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test('a result over the protocol bounds is held to them instead of losing the backend', async () => {

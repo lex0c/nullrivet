@@ -55,6 +55,16 @@ export class BackendLostError extends Error {
   override name = 'BackendLostError';
 }
 
+// Thrown by a backend with the result of a call whose tool did not return one of its own: the tool
+// threw in another process, the backend does not run it, or the call never reached it. The broker
+// returns that result as for a tool that threw here, so that the call is not taken for one that ran.
+export class ToolNotRunError extends Error {
+  override name = 'ToolNotRunError';
+  constructor(readonly result: ToolResult) {
+    super(result.content);
+  }
+}
+
 // Runs the tool in the nullrivet process, with the user's access to files and network. Async, so
 // a tool that throws before returning its promise still yields a rejected promise.
 export const IN_PROCESS_BACKEND: ToolBackend = {
@@ -412,8 +422,9 @@ export const executeToolCall = async (
 ): Promise<ToolResult> => (await dispatchToolCall(call, context)).result;
 
 // A call's result, and whether the tool ran and returned it. False for a call refused before it
-// ran, by the policy, its arguments, the last step or an approval, and for one whose tool threw or
-// whose backend was lost: such a result says nothing of what the call would have found.
+// ran, by the policy, its arguments, the last step or an approval, for one whose tool threw, here
+// or in a backend, and for one its backend did not run or lost: such a result says nothing of what
+// the call would have found.
 export interface CallOutcome {
   result: ToolResult;
   ran: boolean;
@@ -577,7 +588,9 @@ const brokerCall = async (
     const result =
       error instanceof BackendLostError
         ? lostBackend(call.name, error.message, true)
-        : thrownToolError(call.name, error);
+        : error instanceof ToolNotRunError
+          ? { ...error.result, content: stripAnsi(error.result.content) }
+          : thrownToolError(call.name, error);
     return started ? finish(result) : refuse(result);
   }
 
