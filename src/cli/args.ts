@@ -481,7 +481,14 @@ const refuseWithDoctor = (
   values: Record<string, string | boolean | undefined>,
   positionals: readonly string[],
 ): void => {
-  const actions = ['update', 'update-to', 'verify-evidence', 'list-models', 'list-mcp-tools'];
+  const actions = [
+    'version',
+    'update',
+    'update-to',
+    'verify-evidence',
+    'list-models',
+    'list-mcp-tools',
+  ];
   for (const action of actions) {
     if (values[action] !== undefined) {
       throw new UsageError(`--doctor and --${action} cannot be given together`);

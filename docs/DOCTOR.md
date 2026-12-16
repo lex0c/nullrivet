@@ -35,8 +35,8 @@ The options and variables are read as a run reads them, and checked together as 
 them: `--vm` without `--sandbox security` is refused, and so is a `--sandbox` other than the
 preset's with `--unattended`. A run alone needs the task and what only a task reads: `--doctor`
 refuses a prompt, `--engagement`, `--engagement-sha256`, `--mcp`, `--mcp-sha256`,
-`--max-mcp-calls`, `--session` and `--apply`, and is refused with `--update`, `--update-to`,
-`--verify-evidence`, `--list-models` and `--list-mcp-tools`. With `--doctor`, `--check-update` is
+`--max-mcp-calls`, `--session` and `--apply`, and is refused with `--version`, `--update`,
+`--update-to`, `--verify-evidence`, `--list-models` and `--list-mcp-tools`. With `--doctor`, `--check-update` is
 one of its checks, `update.latest`, and its exit codes are the doctor's. A `--sandbox security`
 needs no engagement file, and an `--unattended` preset no task.
 

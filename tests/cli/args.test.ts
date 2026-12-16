@@ -100,6 +100,8 @@ describe('--doctor', () => {
   test('refuses another action, a task, and what only a task reads', () => {
     for (const [argv, message] of [
       [['--doctor', 'go'], '--doctor runs no task, and takes no prompt'],
+      [['--doctor', '--version'], '--doctor and --version cannot be given together'],
+      [['--doctor', '-v'], '--doctor and --version cannot be given together'],
       [['--doctor', '--update'], '--doctor and --update cannot be given together'],
       [['--doctor', '--update-to', '1.9.0'], '--doctor and --update-to cannot be given together'],
       [
