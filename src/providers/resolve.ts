@@ -41,7 +41,22 @@ export type ResolveResult =
   | { ok: true; provider: Provider; source: ModelSource; warnings: string[] }
   | { ok: false; error: string };
 
-const supportedFamilies = (): string => Object.keys(FAMILY_ADAPTERS).sort().join(', ');
+export const supportedFamilies = (): string => Object.keys(FAMILY_ADAPTERS).sort().join(', ');
+
+// A model id as <family>/<model>, split at the first slash only: OpenRouter model names contain
+// slashes themselves. A refused id is answered with the cause alone, which a report that must not
+// repeat the id can tell.
+export const splitModelId = (
+  id: string,
+):
+  | { ok: true; family: ProviderFamily; model: string }
+  | { ok: false; problem: 'shape' | 'family' } => {
+  const slash = id.indexOf('/');
+  if (slash <= 0 || slash === id.length - 1) return { ok: false, problem: 'shape' };
+  const family = id.slice(0, slash);
+  if (!isProviderFamily(family)) return { ok: false, problem: 'family' };
+  return { ok: true, family, model: id.slice(slash + 1) };
+};
 
 const isPositiveInt = (v: number): boolean => Number.isSafeInteger(v) && v > 0;
 
@@ -137,33 +152,34 @@ const resolveCapabilities = async (
   };
 };
 
-// Capabilities come from the compiled catalog first, then from the family's discovery endpoint,
-// then from DEFAULT_CAPABILITIES; overrides apply last over any source. Nothing is read from or
-// written to disk. An abort of `options.signal` during discovery throws AbortError.
-export const resolveModel = async (
+export interface ModelEndpoint {
+  model: string;
+  adapter: FamilyAdapter;
+  entry: ModelEntry | undefined;
+  baseURL: string;
+  apiKey: string | undefined;
+  // What the operator is told of the endpoint, such as a key sent unencrypted.
+  warnings: string[];
+}
+
+// What resolving `id` takes from the environment alone, or why it cannot be resolved. Makes no
+// request.
+export const modelEndpoint = (
   id: string,
-  options: ResolveOptions = {},
-): Promise<ResolveResult> => {
-  const env = options.env ?? process.env;
-  const overrides = options.overrides ?? {};
-
-  // Split at the first slash only: OpenRouter model names contain slashes themselves.
-  const slash = id.indexOf('/');
-  if (slash <= 0 || slash === id.length - 1) {
+  env: Env,
+  overrides: ModelOverrides = {},
+): { ok: true; value: ModelEndpoint } | { ok: false; error: string } => {
+  const split = splitModelId(id);
+  if (!split.ok) {
     return {
       ok: false,
-      error: `invalid model id "${id}": expected <family>/<model>, for example openrouter/deepseek/deepseek-v4-flash`,
+      error:
+        split.problem === 'shape'
+          ? `invalid model id "${id}": expected <family>/<model>, for example openrouter/deepseek/deepseek-v4-flash`
+          : `unknown provider family "${id.slice(0, id.indexOf('/'))}" in model id "${id}"; supported families: ${supportedFamilies()}`,
     };
   }
-  const familyName = id.slice(0, slash);
-  const model = id.slice(slash + 1);
-
-  if (!isProviderFamily(familyName)) {
-    return {
-      ok: false,
-      error: `unknown provider family "${familyName}" in model id "${id}"; supported families: ${supportedFamilies()}`,
-    };
-  }
+  const { family: familyName, model } = split;
   const adapter = FAMILY_ADAPTERS[familyName];
 
   const overrideError = validateOverrides(overrides);
@@ -187,6 +203,31 @@ export const resolveModel = async (
     }
   }
 
+  const warnings: string[] = [];
+  // A compatible server on the local network is often reached over plain HTTP, so this is not
+  // refused; the operator is told that the key travels unencrypted.
+  const endpoint = new URL(baseURL);
+  if (apiKey !== undefined && endpoint.protocol === 'http:' && !isLoopback(endpoint.hostname)) {
+    warnings.push(
+      `${adapter.apiKeyEnv} is sent unencrypted to ${endpoint.origin}, which ${adapter.baseUrlEnv} names over http; use https unless the network to it is trusted`,
+    );
+  }
+  return { ok: true, value: { model, adapter, entry, baseURL, apiKey, warnings } };
+};
+
+// Capabilities come from the compiled catalog first, then from the family's discovery endpoint,
+// then from DEFAULT_CAPABILITIES; overrides apply last over any source. Nothing is read from or
+// written to disk. An abort of `options.signal` during discovery throws AbortError.
+export const resolveModel = async (
+  id: string,
+  options: ResolveOptions = {},
+): Promise<ResolveResult> => {
+  const env = options.env ?? process.env;
+  const overrides = options.overrides ?? {};
+  const found = modelEndpoint(id, env, overrides);
+  if (!found.ok) return found;
+  const { model, adapter, entry, baseURL, apiKey } = found.value;
+
   const resolved = await resolveCapabilities(
     id,
     model,
@@ -197,15 +238,7 @@ export const resolveModel = async (
   );
   if (!resolved.ok) return resolved;
 
-  const warnings = [...resolved.warnings];
-  // A compatible server on the local network is often reached over plain HTTP, so this is not
-  // refused; the operator is told that the key travels unencrypted.
-  const endpoint = new URL(baseURL);
-  if (apiKey !== undefined && endpoint.protocol === 'http:' && !isLoopback(endpoint.hostname)) {
-    warnings.push(
-      `${adapter.apiKeyEnv} is sent unencrypted to ${endpoint.origin}, which ${adapter.baseUrlEnv} names over http; use https unless the network to it is trusted`,
-    );
-  }
+  const warnings = [...resolved.warnings, ...found.value.warnings];
   const factoryOptions: ProviderFactoryOptions = {
     baseURL,
     capabilities: applyOverrides(resolved.capabilities, overrides),

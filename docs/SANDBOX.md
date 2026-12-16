@@ -1361,7 +1361,9 @@ given up within its thirty seconds undoes what it made, and says what it could n
   of `workspace` and `security`; unprivileged user namespaces enabled; and for `security`, nftables,
   passt, `mount` and `mkdir` in a system directory, a kernel with `meta time`, and the user's
   service manager. Some distributions restrict unprivileged user namespaces through AppArmor; the
-  check at start says which requirement is missing.
+  check at start says which requirement is missing. `nullrivet --doctor --sandbox <profile>` makes
+  the same checks before a run, and starts an inspect sandbox to prove the namespaces
+  ([DOCTOR.md](DOCTOR.md)).
 - Bubblewrap sets the boundary up with the user's access, so it is never looked up on `PATH`, where
   an entry can be a directory the project controls, such as its `node_modules/.bin`. It is taken
   from `/usr/bin`, `/usr/local/bin`, `/bin` or NixOS's `/run/current-system/sw/bin`, only when the

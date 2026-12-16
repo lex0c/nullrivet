@@ -66,6 +66,203 @@ describe('--update, --update-to and --check-update', () => {
   });
 });
 
+describe('--doctor', () => {
+  test('checks a configuration without a prompt, and what only a task reads', () => {
+    const config = parseCli(['--doctor', '--sandbox', 'security', '--vm'], {}, '/');
+    expect(config).toMatchObject({ doctor: true, sandbox: 'security', vm: true, prompt: '' });
+    expect(parseCli([], {}, '/').doctor).toBe(false);
+    // A run of the preset needs a task, and one of the security profile an engagement file.
+    expect(parseCli(['--doctor', '--unattended', 'offensive'], {}, '/')).toMatchObject({
+      sandbox: 'security',
+      mode: 'auto',
+    });
+  });
+
+  test('takes --check-update as one of its checks, not as a command of its own', () => {
+    const config = parseCli(['--doctor', '--check-update'], {}, '/');
+    expect(config).toMatchObject({ doctor: true, doctorChecksUpdate: true, update: undefined });
+    expect(parseCli(['--doctor'], {}, '/').doctorChecksUpdate).toBe(false);
+    expect(parseCli(['--check-update'], {}, '/')).toMatchObject({
+      doctor: false,
+      doctorChecksUpdate: false,
+      update: { kind: 'check' },
+    });
+    // The configuration is still checked as a run checks it.
+    expect(() =>
+      parseCli(
+        ['--doctor', '--check-update', '--unattended', 'monitor', '--sandbox', 'security'],
+        {},
+        '/',
+      ),
+    ).toThrow('--unattended monitor runs with the sandbox');
+  });
+
+  test('refuses another action, a task, and what only a task reads', () => {
+    for (const [argv, message] of [
+      [['--doctor', 'go'], '--doctor runs no task, and takes no prompt'],
+      [['--doctor', '--version'], '--doctor and --version cannot be given together'],
+      [['--doctor', '-v'], '--doctor and --version cannot be given together'],
+      [['--doctor', '--update'], '--doctor and --update cannot be given together'],
+      [['--doctor', '--update-to', '1.9.0'], '--doctor and --update-to cannot be given together'],
+      [
+        ['--doctor', '--check-update', '--allow-unverified'],
+        '--allow-unverified needs --update or --update-to',
+      ],
+      [['--doctor', '--list-models'], '--doctor and --list-models cannot be given together'],
+      [['--doctor', '--verify-evidence', 'e'], '--doctor and --verify-evidence cannot be given'],
+      [
+        ['--doctor', '--sandbox', 'security', '--engagement', 'e.json'],
+        '--doctor runs no task, and takes no --engagement',
+      ],
+      [['--doctor', '--mcp', 'm.json'], '--doctor runs no task, and takes no --mcp'],
+      [['--doctor', '--session', 's.json'], '--doctor runs no task, and takes no --session'],
+      [
+        ['--doctor', '--sandbox', 'workspace', '--apply'],
+        '--doctor runs no task, and takes no --apply',
+      ],
+    ] as const) {
+      expect(() => parseCli(argv, {}, '/')).toThrow(message);
+    }
+  });
+
+  test('refuses what a run refuses of the options and the environment together', () => {
+    expect(() => parseCli(['--doctor', '--vm'], {}, '/')).toThrow('--vm needs --sandbox security');
+    expect(() =>
+      parseCli(['--doctor', '--unattended', 'monitor', '--sandbox', 'workspace'], {}, '/'),
+    ).toThrow('--sandbox workspace is refused');
+    expect(() =>
+      parseCli(['--doctor', '--unattended', 'monitor'], { NULLRIVET_SANDBOX: 'workspace' }, '/'),
+    ).toThrow('NULLRIVET_SANDBOX=workspace is refused');
+  });
+
+  test('reports each setting a run would refuse, where a run stops at the first', () => {
+    const env = {
+      NULLRIVET_EFFORT: 'bogus',
+      NULLRIVET_TIMEOUT: '10d',
+      NULLRIVET_SANDBOX: 'inspect',
+    };
+    expect(() => parseCli(['go'], env, '/')).toThrow('NULLRIVET_EFFORT must be one of');
+    const config = parseCli(['--doctor'], env, '/');
+    expect(config.settingProblems.map((problem) => problem.variable)).toEqual([
+      'NULLRIVET_EFFORT',
+      'NULLRIVET_TIMEOUT',
+    ]);
+    expect(config.settingProblems[1]?.message).toBe(
+      'NULLRIVET_TIMEOUT must be a duration such as 90s, 30m or 2h',
+    );
+    // The others are read as a run reads them.
+    expect(config.sandbox).toBe('inspect');
+    expect(config.effort).toBeUndefined();
+    expect(parseCli(['--doctor'], {}, '/').settingProblems).toEqual([]);
+  });
+
+  test('tells a setting that a given option replaces, unless a preset reads it all the same', () => {
+    const effort = parseCli(['--doctor', '--effort', 'high'], { NULLRIVET_EFFORT: 'x' }, '/');
+    expect(effort.settingProblems[0]?.overridden).toBe(true);
+    expect(effort.effort).toBe('high');
+    const sandbox = parseCli(['--doctor', '--sandbox', 'inspect'], { NULLRIVET_SANDBOX: 'x' }, '/');
+    expect(sandbox.settingProblems[0]?.overridden).toBe(true);
+    // A run of a preset reads NULLRIVET_SANDBOX to refuse another profile than its own.
+    const preset = parseCli(
+      ['--doctor', '--unattended', 'monitor', '--sandbox', 'inspect'],
+      { NULLRIVET_SANDBOX: 'x' },
+      '/',
+    );
+    expect(preset.settingProblems[0]?.overridden).toBe(false);
+    expect(() =>
+      parseCli(
+        ['go', '--unattended', 'monitor', '--sandbox', 'inspect'],
+        { NULLRIVET_SANDBOX: 'x' },
+        '/',
+      ),
+    ).toThrow('NULLRIVET_SANDBOX must be');
+    expect(() =>
+      parseCli(['go', '--effort', 'high'], { NULLRIVET_EFFORT: 'x' }, '/'),
+    ).not.toThrow();
+  });
+
+  test('does not repeat the value of an option it refuses, where a run does', () => {
+    const value = 'https://user:option-secret@example.invalid/token';
+    // Each option, what it must be, and what a run needs besides, which --doctor refuses.
+    const cases: [readonly string[], string, readonly string[]][] = [
+      [['--timeout', value], '--timeout must be a duration such as 90s, 30m or 2h', []],
+      [['--effort', value], '--effort must be one of low, medium, high, xhigh, max', []],
+      [['--permission', value], '--permission must be auto, readonly or ask', []],
+      [['--max-steps', value], '--max-steps must be a positive integer', []],
+      [['--max-tokens', value], '--max-tokens must be a positive integer', []],
+      [['--sandbox', value], '--sandbox must be inspect, workspace or security', []],
+      [['--unattended', value], '--unattended must be monitor, defensive or offensive', []],
+      [['--context-window', value], '--context-window must be a positive integer', []],
+      [['--max-output', value], '--max-output must be a positive integer', []],
+      [
+        ['--sandbox', 'security', '--vm', '--vm-qemu-fixed', value],
+        '--vm-qemu-fixed must be CVE identifiers, such as CVE-2026-93834',
+        ['--engagement', 'e.json'],
+      ],
+    ];
+    for (const [argv, message, run] of cases) {
+      let refused: unknown;
+      try {
+        parseCli(['--doctor', ...argv], {}, '/');
+      } catch (error) {
+        refused = error;
+      }
+      expect(refused).toBeInstanceOf(UsageError);
+      expect((refused as Error).message).toBe(message);
+      expect(() => parseCli(['go', ...run, ...argv], {}, '/')).toThrow(
+        `${message}, got '${value}'`,
+      );
+    }
+  });
+
+  test('does not repeat the value of a setting it refuses', () => {
+    // A variable set by mistake can hold a credential, as an endpoint with its user and password.
+    const value = 'https://user:setting-secret@example.invalid/v1';
+    const env = Object.fromEntries(
+      [
+        'NULLRIVET_SANDBOX',
+        'NULLRIVET_PERMISSION',
+        'NULLRIVET_EFFORT',
+        'NULLRIVET_MAX_STEPS',
+        'NULLRIVET_MAX_TOKENS',
+        'NULLRIVET_TIMEOUT',
+      ].map((variable) => [variable, value]),
+    );
+    const config = parseCli(['--doctor'], env, '/');
+    expect(config.settingProblems.map((problem) => problem.message)).toEqual([
+      'NULLRIVET_SANDBOX must be inspect, workspace or security',
+      'NULLRIVET_PERMISSION must be auto, readonly or ask',
+      'NULLRIVET_EFFORT must be one of low, medium, high, xhigh, max',
+      'NULLRIVET_MAX_STEPS must be a positive integer',
+      'NULLRIVET_MAX_TOKENS must be a positive integer',
+      'NULLRIVET_TIMEOUT must be a duration such as 90s, 30m or 2h',
+    ]);
+    expect(
+      parseCli(['--doctor'], { NULLRIVET_TIMEOUT: '600h' }, '/').settingProblems[0]?.message,
+    ).toBe('NULLRIVET_TIMEOUT must be at most 596h');
+    // A run, which stops at the first, still names what it was given.
+    expect(() => parseCli(['go'], { NULLRIVET_TIMEOUT: 'x' }, '/')).toThrow(
+      "NULLRIVET_TIMEOUT must be a duration such as 90s, 30m or 2h, got 'x'",
+    );
+  });
+
+  test('does not take an option given empty for one that replaces its variable', () => {
+    // A run reads an empty value as unset, and takes the variable, which it refuses.
+    for (const [option, variable, value] of [
+      ['--timeout', 'NULLRIVET_TIMEOUT', '10d'],
+      ['--effort', 'NULLRIVET_EFFORT', 'x'],
+      ['--max-steps', 'NULLRIVET_MAX_STEPS', '-1'],
+      ['--max-tokens', 'NULLRIVET_MAX_TOKENS', '0'],
+    ] as const) {
+      expect(() => parseCli(['go', option, ''], { [variable]: value }, '/')).toThrow(variable);
+      const config = parseCli(['--doctor', option, ''], { [variable]: value }, '/');
+      expect(config.settingProblems).toEqual([
+        expect.objectContaining({ variable, overridden: false }),
+      ]);
+    }
+  });
+});
+
 describe('--timeout', () => {
   test('the flag takes precedence over the environment', () => {
     expect(
@@ -207,7 +404,7 @@ describe('--vm', () => {
         .vmQemuFixed,
     ).toEqual(['CVE-2026-93834', 'CVE-2026-48004']);
     expect(() => parseCli([...base, '--vm-qemu-fixed', 'all', 'go'], {}, '/tmp')).toThrow(
-      '--vm-qemu-fixed takes CVE identifiers, as CVE-2026-93834, not all',
+      "--vm-qemu-fixed must be CVE identifiers, such as CVE-2026-93834, got 'all'",
     );
     expect(() =>
       parseCli(

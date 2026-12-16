@@ -28,6 +28,7 @@ import {
 import type { Network } from '../network/ruleset.ts';
 import { SANDBOX_WORKER_DIR, sandboxedWorker } from '../worker-command.ts';
 import {
+  ADVISORIES,
   advisoryProblem,
   operatorFixes,
   qemuVersion,
@@ -172,6 +173,24 @@ export const processorWarnings = (processor: HostProcessor, cores: string | null
   }
   return warnings;
 };
+
+// What a start tells of the guest's host, whatever the scope: the fixes the operator says the
+// builds hold, which their releases do not show, the firmware not identified, and the processor's
+// flaws open between the threads of a core. `cores` is as for processorWarnings.
+export const guestHostWarnings = (host: GuestHost, cores: string | null): string[] => [
+  ...host.fixedByOperator.map((id) => {
+    const program = ADVISORIES.find((advisory) => advisory.id === id)?.program ?? 'QEMU';
+    const release =
+      program === 'QEMU'
+        ? `QEMU ${host.qemuVersion}`
+        : host.slirpVersion === null
+          ? 'the libslirp QEMU runs, whose release cannot be read,'
+          : `libslirp ${host.slirpVersion}`;
+    return `the operator says ${release} holds the fix of ${id}, which its release does not show`;
+  }),
+  ...firmwareWarnings(host.firmware),
+  ...processorWarnings(host.processor, cores),
+];
 
 // A file's SHA-256, of one the start read whole.
 const identified = (path: string): Identified => ({

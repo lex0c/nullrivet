@@ -62,12 +62,36 @@ export interface CliConfig {
   verifyEvidence: string | undefined;
   expectedHash: string | undefined;
   update: UpdateRequest | undefined;
+  // Check the host and the environment for this configuration instead of running.
+  doctor: boolean;
+  // With --doctor: --check-update, one of its checks rather than a command of its own.
+  doctorChecksUpdate: boolean;
+  // With --doctor: the settings of the environment that a run would refuse, read as unset.
+  settingProblems: SettingProblem[];
+}
+
+export interface SettingProblem {
+  variable: string;
+  message: string;
+  // A flag of this invocation takes the variable's place, so a run with it does not read it.
+  overridden: boolean;
 }
 
 export class UsageError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'UsageError';
+  }
+}
+
+// A value refused, with what was expected kept apart from what was given: a report that must not
+// repeat a value, since one given by mistake can hold a credential, still says what it needed.
+class InvalidValue extends UsageError {
+  readonly withoutValue: string;
+
+  constructor(setting: string, expected: string, value: string) {
+    super(`${setting} must be ${expected}, got '${value}'`);
+    this.withoutValue = `${setting} must be ${expected}`;
   }
 }
 
@@ -106,6 +130,7 @@ const OPTIONS = {
   'update-to': { type: 'string' },
   'check-update': { type: 'boolean' },
   'allow-unverified': { type: 'boolean' },
+  doctor: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
 } as const satisfies ParseArgsOptionsConfig;
@@ -264,10 +289,17 @@ Options:
                               checksum, its provenance (verified with gh) and its version
                               are checked
       --update-to <version>   The same with a given release, an earlier one included
-      --check-update          Say whether a later release exists: exit 0 when none, 4 when one
+      --check-update          Say whether a later release exists: exit 0 when none, 4 when one.
+                              With --doctor, one of its checks, with the doctor's exit codes
       --allow-unverified      With --update or --update-to: where gh cannot verify the
                               provenance, install on the checksum alone; a provenance gh
                               refuses is never installed
+      --doctor                Check the host and the environment, without a request to the
+                              network: for the configuration the other options and variables
+                              give, such as --sandbox, --vm, --model or --unattended, or for
+                              each feature without them. Exit 0 when the configuration can
+                              start, 1 when something it needs is missing. With
+                              --check-update, it also asks GitHub for the latest release
   -h, --help                  Show this help
   -v, --version               Show the version
 
@@ -295,10 +327,10 @@ export const parseDuration = (value: string | undefined, name: string): number |
   const amount = match === null ? Number.NaN : Number(match[1]);
   const ms = amount * (DURATION_UNITS[match?.[2] || 's'] ?? Number.NaN);
   if (!Number.isSafeInteger(ms) || ms <= 0) {
-    throw new UsageError(`${name} must be a duration such as 90s, 30m or 2h, got '${value}'`);
+    throw new InvalidValue(name, 'a duration such as 90s, 30m or 2h', value);
   }
   if (ms > MAX_TIME_LIMIT_MS) {
-    throw new UsageError(`${name} must be at most 596h, got '${value}'`);
+    throw new InvalidValue(name, 'at most 596h', value);
   }
   return ms;
 };
@@ -307,7 +339,7 @@ const positiveInteger = (value: string | undefined, name: string): number | unde
   if (value === undefined || value === '') return undefined;
   const n = Number(value);
   if (!Number.isSafeInteger(n) || n <= 0) {
-    throw new UsageError(`${name} must be a positive integer, got '${value}'`);
+    throw new InvalidValue(name, 'a positive integer', value);
   }
   return n;
 };
@@ -315,7 +347,7 @@ const positiveInteger = (value: string | undefined, name: string): number | unde
 const parseEffort = (value: string | undefined, name: string): ProviderEffort | undefined => {
   if (value === undefined || value === '') return undefined;
   if (!(EFFORT_LEVELS as readonly string[]).includes(value)) {
-    throw new UsageError(`${name} must be one of ${EFFORT_LEVELS.join(', ')}, got '${value}'`);
+    throw new InvalidValue(name, `one of ${EFFORT_LEVELS.join(', ')}`, value);
   }
   return value as ProviderEffort;
 };
@@ -331,7 +363,7 @@ const parseSandbox = (value: string | undefined, name: string): SandboxProfile |
   refuseEmptyFlag(value, name);
   if (value === undefined || value === '') return undefined;
   if (!isSandboxProfile(value)) {
-    throw new UsageError(`${name} must be ${SANDBOX_PROFILE_NAMES}, got '${value}'`);
+    throw new InvalidValue(name, SANDBOX_PROFILE_NAMES, value);
   }
   return value;
 };
@@ -339,15 +371,14 @@ const parseSandbox = (value: string | undefined, name: string): SandboxProfile |
 const parseMode = (value: string | undefined, name: string): ExecutionMode | undefined => {
   refuseEmptyFlag(value, name);
   if (value === undefined || value === '') return undefined;
-  if (!isExecutionMode(value))
-    throw new UsageError(`${name} must be ${EXECUTION_MODE_NAMES}, got '${value}'`);
+  if (!isExecutionMode(value)) throw new InvalidValue(name, EXECUTION_MODE_NAMES, value);
   return value;
 };
 
 const parseUnattended = (value: string | undefined): UnattendedPreset | undefined => {
   if (value === undefined) return undefined;
   if (!isUnattendedPreset(value)) {
-    throw new UsageError(`--unattended must be monitor, defensive or offensive, got '${value}'`);
+    throw new InvalidValue('--unattended', 'monitor, defensive or offensive', value);
   }
   return value;
 };
@@ -371,10 +402,134 @@ const fixedByPreset = <T extends string>(
   return fixed;
 };
 
-// Precedence: command-line flag, then environment variable, then built-in default.
+// The settings the environment gives, each with the option that takes its place.
+const ENV_SETTINGS: readonly {
+  variable: string;
+  option: string;
+  // An unattended preset fixes the setting: a run reads the variable even when the option is
+  // given, to refuse a value other than the preset's.
+  presetReads?: true;
+  parse: (value: string) => unknown;
+}[] = [
+  {
+    variable: 'NULLRIVET_SANDBOX',
+    option: 'sandbox',
+    presetReads: true,
+    parse: (value) => parseSandbox(value, 'NULLRIVET_SANDBOX'),
+  },
+  {
+    variable: 'NULLRIVET_PERMISSION',
+    option: 'permission',
+    presetReads: true,
+    parse: (value) => parseMode(value, 'NULLRIVET_PERMISSION'),
+  },
+  {
+    variable: 'NULLRIVET_EFFORT',
+    option: 'effort',
+    parse: (value) => parseEffort(value, 'NULLRIVET_EFFORT'),
+  },
+  {
+    variable: 'NULLRIVET_MAX_STEPS',
+    option: 'max-steps',
+    parse: (value) => positiveInteger(value, 'NULLRIVET_MAX_STEPS'),
+  },
+  {
+    variable: 'NULLRIVET_MAX_TOKENS',
+    option: 'max-tokens',
+    parse: (value) => positiveInteger(value, 'NULLRIVET_MAX_TOKENS'),
+  },
+  {
+    variable: 'NULLRIVET_TIMEOUT',
+    option: 'timeout',
+    parse: (value) => parseDuration(value, 'NULLRIVET_TIMEOUT'),
+  },
+];
+
+// Every setting of the environment a run would refuse, where a run stops at the first. Its value is
+// not repeated.
+const settingProblems = (
+  env: Record<string, string | undefined>,
+  given: (option: string) => boolean,
+  unattended: boolean,
+): SettingProblem[] => {
+  const problems: SettingProblem[] = [];
+  for (const setting of ENV_SETTINGS) {
+    const value = env[setting.variable];
+    if (value === undefined || value === '') continue;
+    try {
+      setting.parse(value);
+    } catch (error) {
+      if (!(error instanceof UsageError)) throw error;
+      problems.push({
+        variable: setting.variable,
+        message:
+          error instanceof InvalidValue ? error.withoutValue : `${setting.variable} is refused`,
+        overridden: given(setting.option) && !(setting.presetReads === true && unattended),
+      });
+    }
+  }
+  return problems;
+};
+
+// --doctor checks the configuration a run would start with, and runs nothing: another action, a
+// task, and what only a task reads are refused rather than ignored. --check-update is taken as one
+// of its checks.
+const refuseWithDoctor = (
+  values: Record<string, string | boolean | undefined>,
+  positionals: readonly string[],
+): void => {
+  const actions = [
+    'version',
+    'update',
+    'update-to',
+    'verify-evidence',
+    'list-models',
+    'list-mcp-tools',
+  ];
+  for (const action of actions) {
+    if (values[action] !== undefined) {
+      throw new UsageError(`--doctor and --${action} cannot be given together`);
+    }
+  }
+  if (positionals.length > 0) throw new UsageError('--doctor runs no task, and takes no prompt');
+  const taskOnly = [
+    'apply',
+    'session',
+    'engagement',
+    'engagement-sha256',
+    'mcp',
+    'mcp-sha256',
+    'max-mcp-calls',
+  ];
+  for (const option of taskOnly) {
+    if (values[option] !== undefined) {
+      throw new UsageError(`--doctor runs no task, and takes no --${option}`);
+    }
+  }
+};
+
+// --doctor's output repeats no value it refuses, an option's as a variable's, since one given by
+// mistake can hold a credential: its usage error says what was expected. A --doctor that is another
+// option's value, or follows --, only leaves the value out of a run's message.
 export const parseCli = (
   argv: readonly string[],
-  env: Record<string, string | undefined>,
+  givenEnv: Record<string, string | undefined>,
+  defaultCwd: string,
+): CliConfig => {
+  try {
+    return readCli(argv, givenEnv, defaultCwd);
+  } catch (error) {
+    if (error instanceof InvalidValue && argv.includes('--doctor')) {
+      throw new UsageError(error.withoutValue);
+    }
+    throw error;
+  }
+};
+
+// Precedence: command-line flag, then environment variable, then built-in default.
+const readCli = (
+  argv: readonly string[],
+  givenEnv: Record<string, string | undefined>,
   defaultCwd: string,
 ): CliConfig => {
   let parsed: ReturnType<typeof parseArgs>;
@@ -394,20 +549,46 @@ export const parseCli = (
     return typeof value === 'string' ? value : undefined;
   };
 
+  const doctor = values.doctor === true;
+  if (doctor) refuseWithDoctor(values, parsed.positionals);
   const unattended = parseUnattended(str('unattended'));
+  // --doctor reports each setting a run would refuse, and reads the others as though those were
+  // unset. An option given empty does not replace its variable: a run reads it as unset, and takes
+  // the variable.
+  const problems = doctor
+    ? settingProblems(
+        givenEnv,
+        (option) => values[option] !== undefined && values[option] !== '',
+        unattended !== undefined,
+      )
+    : [];
+  const env =
+    problems.length === 0
+      ? givenEnv
+      : Object.fromEntries(
+          Object.entries(givenEnv).filter(([name]) =>
+            problems.every((problem) => problem.variable !== name),
+          ),
+        );
   const verifyEvidence = str('verify-evidence');
-  const update = parseUpdate(values, str('update-to'), parsed.positionals);
-  // A run of a task: not one that only prints help, the version or the models, or checks an
-  // evidence log. NULLRIVET_SANDBOX can name the profile for every run, and the engagement file
-  // comes with each, so their checks apply to a run only, as the preset's do.
+  const requested = parseUpdate(values, str('update-to'), parsed.positionals);
+  // --doctor refuses --update and --update-to: with it, --check-update is one of its checks.
+  const update = doctor ? undefined : requested;
+  // The configuration of a task, which a run starts and --doctor checks: not an invocation that
+  // only prints help, the version or the models, checks an evidence log, or updates.
+  // NULLRIVET_SANDBOX can name the profile for every run, and the engagement file comes with each,
+  // so their checks apply to a configuration only, as the preset's do.
   const listMcpTools = values['list-mcp-tools'] === true;
-  const runs =
+  const configures =
     values.help !== true &&
     values.version !== true &&
     values['list-models'] !== true &&
     !listMcpTools &&
     verifyEvidence === undefined &&
     update === undefined;
+  // What --doctor checks the host for, a run needs as well; a run alone needs the task and what
+  // only a task reads, such as the engagement file.
+  const runs = configures && !doctor;
   const sandbox =
     unattended === undefined
       ? (parseSandbox(str('sandbox'), '--sandbox') ??
@@ -416,7 +597,7 @@ export const parseCli = (
           unattended,
           'sandbox',
           UNATTENDED_PRESETS[unattended].sandbox,
-          runs
+          configures
             ? [
                 { label: '--sandbox ', value: parseSandbox(str('sandbox'), '--sandbox') },
                 {
@@ -435,7 +616,7 @@ export const parseCli = (
           unattended,
           'permission',
           UNATTENDED_PRESETS[unattended].mode,
-          runs
+          configures
             ? [
                 { label: '--permission ', value: parseMode(str('permission'), '--permission') },
                 {
@@ -543,7 +724,7 @@ export const parseCli = (
   }
   for (const id of vmQemuFixed) {
     if (!ADVISORY_ID.test(id)) {
-      throw new UsageError(`--vm-qemu-fixed takes CVE identifiers, as CVE-2026-93834, not ${id}`);
+      throw new InvalidValue('--vm-qemu-fixed', 'CVE identifiers, such as CVE-2026-93834', id);
     }
   }
 
@@ -588,5 +769,8 @@ export const parseCli = (
     verifyEvidence,
     expectedHash,
     update,
+    doctor,
+    doctorChecksUpdate: doctor && requested?.kind === 'check',
+    settingProblems: problems,
   };
 };

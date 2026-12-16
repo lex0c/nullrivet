@@ -23,6 +23,7 @@ import { replaceableBy } from '../../src/update/provenance.ts';
 import { assetName, RELEASES_URL, SIGNER_WORKFLOW } from '../../src/update/release.ts';
 import {
   managedInstall,
+  releaseNews,
   runUpdate,
   type UpdateIO,
   type UpdateRequest,
@@ -640,6 +641,13 @@ describe('a check for a later release', () => {
       const run = await at.update({ kind: 'check' });
       expect(run).toMatchObject({ outcome, stdout: `${said}\n`, installed: at.before });
       expect(readdirSync(at.bin)).toEqual(['nullrivet']);
+      // The same answer, for a report that keeps the versions apart from the sentence.
+      expect(await releaseNews(at.io.executable, at.io)).toEqual({
+        installed,
+        latest,
+        available: outcome === 'available',
+        message: said,
+      });
     }
   });
 });

@@ -214,6 +214,54 @@ project cannot configure it or run code in it. Started as `bun src/main.ts` inst
 from the current directory, and a `bunfig.toml` can run code. Credentials come from the
 environment.
 
+### Check the host
+
+`--doctor` checks what nullrivet needs on this host and in this environment, without running a
+task and without a request to the network:
+
+```bash
+nullrivet --doctor                              # each feature, and what it finds
+nullrivet --doctor --sandbox workspace          # whether a run with this profile can start
+nullrivet --doctor --sandbox security --vm      # the security profile and the virtual machine
+nullrivet --doctor -m anthropic/claude-sonnet-5-5
+nullrivet --doctor --unattended monitor --json  # NDJSON, for a provisioning script
+nullrivet --doctor --check-update               # and asks GitHub for the latest release
+```
+
+Without options, it tells what each feature finds. A feature the host lacks is `unavailable`, and
+the exit code is 0 unless something every run needs is missing: `bash` or `git` on `PATH`, the
+working directory, or a `NULLRIVET_*` setting a run would refuse. The options and variables a run
+reads name what it needs: `--sandbox`, `NULLRIVET_SANDBOX` or the preset of `--unattended` a
+profile, `--vm` the virtual machine, `--model` or `NULLRIVET_MODEL` a model, and `--unattended` a
+model too, which an unattended task cannot take from a session file. What they name and is missing
+is `failed`, and the exit code is 1. The options are checked together as a run checks them; a
+prompt, `--engagement`, `--mcp`, `--session` and `--apply` are refused.
+
+| Status | Meaning |
+|---|---|
+| `ok` | Found, or started. |
+| `warning` | It works with a limitation the message tells, such as a swap the sandbox's limits do not hold. |
+| `unavailable` | A feature the configuration checked does not need is missing. |
+| `failed` | Something the configuration checked needs is missing. |
+| `skipped` | Not checked, because what it depends on is missing; one the configuration needs counts as failed. |
+
+Each check also says how far it went. `functional` starts what it checks: an inspect sandbox, started
+and stopped, proves that the kernel lets the user create its namespaces. `prerequisites` finds what a
+start needs without starting it, as for the `workspace` and `security` profiles and the virtual
+machine; `configuration` reads the settings, as for the models; `presence` finds a program or a
+directory. A model's provider can still refuse its key, and a profile checked only for its
+prerequisites can still fail to start.
+
+The messages name paths and the variables at fault. An endpoint is told by its origin alone,
+since its path or its user can hold a credential, and a key by whether it is set. A value it
+refuses, of an option or a variable, is not repeated, only what it must be: one set by mistake
+can hold a credential. With `ask` mode, it warns when it was started as a run of that mode would be
+refused, outside a terminal or with `--json`, and the exit code stays 0. A `security` sandbox's
+engagement file, an MCP file and a daemon's configuration are not read: `nullrivet --daemon <file>
+--check` checks the last. With `--check-update`, it asks GitHub for the latest release, its one
+request: a later release, or no answer, is a warning, and the exit code stays 0.
+[docs/DOCTOR.md](docs/DOCTOR.md) lists each check, what it calls and when it is required.
+
 ## Quick start
 
 ```bash
@@ -285,8 +333,9 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--expected-hash <sha256>` | With `--verify-evidence`: the final hash kept apart from the log, which the log's must be. |
 | `--update` | Replace this executable with the latest release, once its checksum, its provenance and its version are checked. See [Update](#update). |
 | `--update-to <version>` | The same with a given release from 1.7.0 on, an earlier one than the installed included. |
-| `--check-update` | Say whether a later release exists and exit: 0 when none, 4 when one does, 1 when the check fails. |
+| `--check-update` | Say whether a later release exists and exit: 0 when none, 4 when one does, 1 when the check fails. With `--doctor`, one of its checks, with the doctor's exit codes. |
 | `--allow-unverified` | With `--update` or `--update-to`: where `gh` cannot be asked, install on the checksum alone. A provenance `gh` refuses is never installed. |
+| `--doctor` | Check the host and the environment, without a request to the network, for the configuration the other options and variables give, or for each feature without them, and exit: 0 when nothing the configuration needs is missing, 1 when something is. With `--check-update`, it also asks GitHub for the latest release. See [Check the host](#check-the-host). |
 | `-h, --help` | Show help. |
 | `-v, --version` | Show the version. |
 
@@ -340,8 +389,8 @@ the Bun runtime reads when nullrivet starts:
 
 | Code | Meaning |
 |---|---|
-| `0` | The task finished. |
-| `1` | The task failed, or could not start (provider error, unrecoverable stream error, a sandbox or an MCP server that did not start, stdin that could not be read), or its output could not be written to stdout. |
+| `0` | The task finished. With `--doctor`: nothing the configuration checked needs is missing. |
+| `1` | The task failed, or could not start (provider error, unrecoverable stream error, a sandbox or an MCP server that did not start, stdin that could not be read), or its output could not be written to stdout. With `--doctor`: something the configuration checked needs is missing. |
 | `2` | Invalid usage or configuration (bad flag, unknown model, missing credentials, `ask` mode outside the interactive session). |
 | `3` | A limit was reached: step limit, time limit, token limit, output limit, or the conversation no longer fits the context window. |
 | `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied (a conflict with a change made on the host during the task, a refusal, or changes that could not be read); the project holds those reported as applied. With `--check-update`: a later release exists. |
@@ -884,6 +933,8 @@ documentation and commits of a contribution: [CONTRIBUTING.md](CONTRIBUTING.md).
 - [docs/DAEMON.md](docs/DAEMON.md): the daemon: its threat model, configuration, input on stdin and
   on a socket, periodic rules, batches, budget, sessions, records, notifications and running it as
   a unit.
+- [docs/DOCTOR.md](docs/DOCTOR.md): `--doctor`: each check, what a configuration requires, the trial
+  start of a sandbox, and the output.
 - [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the
   stdio and Streamable HTTP transports, results and their errors, credentials, the `inspect` and
   `workspace` sandboxes, unattended tasks and the daemon, and the servers verified.
