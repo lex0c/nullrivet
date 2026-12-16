@@ -186,6 +186,29 @@ describe('the requests of a turn, as model events', () => {
     ).not.toContain('MARKER');
   });
 
+  test('a response whose stream ends before its stop is an error, and its repeat the next attempt', async () => {
+    // Cut before any output: the turn sends it again.
+    const empty = harness([[{ kind: 'start', message_id: 'm' }], textTurn('recovered')]);
+    await runTurn('go', empty.deps);
+    const [, retried] = starts(empty.events);
+    expect(retried).toMatchObject({ attempt: 2, backoffMs: expect.any(Number) });
+    expect(ends(empty.events).map((end) => [end.outcome, end.error])).toEqual([
+      ['error', 'stream'],
+      ['success', undefined],
+    ]);
+    // Cut after part of the answer, which the turn does not send again: an error all the same.
+    const partial = harness([
+      [
+        { kind: 'start', message_id: 'm' },
+        { kind: 'text_delta', text: 'half an answer' },
+      ],
+    ]);
+    await runTurn('go', partial.deps);
+    expect(ends(partial.events).map((end) => [end.outcome, end.error])).toEqual([
+      ['error', 'stream'],
+    ]);
+  });
+
   test('a request cut part-way under a token limit has its two usage events under one id', async () => {
     const h = harness([
       [

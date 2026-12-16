@@ -54,6 +54,7 @@ describe('ModelCalls', () => {
     call.saw({ kind: 'thinking_delta', text: 'MARKER' });
     advance(60);
     call.saw({ kind: 'text_delta', text: 'MARKER' });
+    call.saw({ kind: 'stop', reason: 'end_turn' });
     call.completed();
     call.stopped();
     expect(events).toEqual([
@@ -67,17 +68,24 @@ describe('ModelCalls', () => {
     const { events, calls } = followed();
     const malformed = calls.start(undefined);
     malformed.saw({ kind: 'error', code: INVALID_TOOL_CALL, message: 'MARKER', retryable: false });
+    malformed.saw({ kind: 'stop', reason: 'tool_use' });
     malformed.completed();
     const overflow = calls.start(undefined);
     overflow.saw({ kind: 'error', code: CONTEXT_OVERFLOW, message: 'MARKER', retryable: false });
     overflow.saw({ kind: 'error', code: 'x.stream_error', message: 'MARKER', retryable: true });
     overflow.completed();
+    // A response whose stream ended before its stop event, as a connection closed part-way, was
+    // cut short: the turn sends it again.
+    const cut = calls.start(undefined);
+    cut.saw({ kind: 'text_delta', text: 'MARKER' });
+    cut.completed();
     const ended = events.filter((event) => event.type === 'model:end');
     expect(
       ended.map((event) => event.type === 'model:end' && [event.outcome, event.error]),
     ).toEqual([
       ['success', undefined],
       ['error', 'context_overflow'],
+      ['error', 'stream'],
     ]);
     expect(JSON.stringify(events)).not.toContain('MARKER');
   });
@@ -132,7 +140,14 @@ describe('generateWithRetry with model events', () => {
     const { events, calls } = followed();
     const out: StreamEvent[] = [];
     const stream = generateWithRetry(
-      provider([withStatus(429), withStatus(502), [{ kind: 'text_delta', text: 'ok' }]]),
+      provider([
+        withStatus(429),
+        withStatus(502),
+        [
+          { kind: 'text_delta', text: 'ok' },
+          { kind: 'stop', reason: 'end_turn' },
+        ],
+      ]),
       { model: 'm', messages: [], max_tokens: 10 },
       undefined,
       { maxAttempts: 3, baseDelayMs: 1, sleep: async () => undefined },
@@ -140,7 +155,7 @@ describe('generateWithRetry with model events', () => {
       { attempt: 4, backoffMs: 7 },
     );
     for await (const event of stream) out.push(event);
-    expect(out).toHaveLength(1);
+    expect(out).toHaveLength(2);
     expect(
       events.map((event) =>
         event.type === 'model:start'

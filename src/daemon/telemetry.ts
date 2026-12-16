@@ -108,7 +108,10 @@ const MODEL_ATTEMPT = 'nullrivet.model.attempt';
 const MODEL_FIRST_TOKEN = 'nullrivet.model.time_to_first_token';
 // Of the GenAI semantic conventions of OpenTelemetry, release v0.1.0 of semantic-conventions-genai,
 // the span of a request to a model: its name, `chat` and the model, its CLIENT kind, and these
-// attributes. The tokens are the provider's report alone, the input with its cached tokens.
+// attributes. The tokens are the provider's report alone, the input with its cached tokens. The
+// package @opentelemetry/semantic-conventions still declares the tokens written to the cache as
+// `gen_ai.usage.cache_creation.input_tokens`, deprecated there since the conventions moved to their
+// own repository; v0.1.0 names them `cache_write`.
 const GENAI_PROVIDER = 'gen_ai.provider.name';
 const GENAI_REQUEST_MODEL = 'gen_ai.request.model';
 const GENAI_USAGE = {

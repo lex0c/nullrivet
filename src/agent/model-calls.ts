@@ -46,6 +46,7 @@ let issued = 0;
 export class ModelCall {
   private firstTokenAt: number | undefined;
   private streamError: ModelErrorType | undefined;
+  private stopSeen = false;
   private ended = false;
   private readonly onAbort: () => void;
 
@@ -75,12 +76,15 @@ export class ModelCall {
     if (event.kind === 'error' && event.code !== INVALID_TOOL_CALL) {
       this.streamError ??= event.code === CONTEXT_OVERFLOW ? 'context_overflow' : 'stream';
     }
+    if (event.kind === 'stop') this.stopSeen = true;
   }
 
-  // The provider ended the response.
+  // The provider's stream ended. One that ended before its stop event, as a connection closed
+  // part-way, is a response cut short, which the turn retries: an error, not a success.
   completed(): void {
-    if (this.streamError === undefined) this.end('success');
-    else this.end('error', this.streamError);
+    if (this.streamError !== undefined) this.end('error', this.streamError);
+    else if (!this.stopSeen) this.end('error', 'stream');
+    else this.end('success');
   }
 
   failed(error: unknown): void {
