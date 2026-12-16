@@ -153,6 +153,9 @@ export const runCli = async (io: CliIO): Promise<number> => {
         },
         sandbox: config.sandbox,
         unattended: config.unattended,
+        mode: config.mode,
+        // As a run decides it: the doctor itself takes no prompt.
+        interactive: io.terminal !== null && !config.json,
         vm: config.vm,
         // Relative to where nullrivet was started, like any other path given on the command line.
         vmKernel: config.vmKernel === undefined ? undefined : resolve(io.cwd, config.vmKernel),

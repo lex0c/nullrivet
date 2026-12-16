@@ -13,7 +13,7 @@ import type { LimitedStart } from '../sandbox/limits.ts';
 import type { NetworkTools } from '../sandbox/network/namespace.ts';
 import { helperMemoryBytes } from '../sandbox/security.ts';
 import { type GuestHost, guestHostWarnings } from '../sandbox/vm/launch.ts';
-import type { SandboxProfile, UnattendedPreset } from '../tools/policy.ts';
+import type { ExecutionMode, SandboxProfile, UnattendedPreset } from '../tools/policy.ts';
 
 export type CheckStatus = 'ok' | 'warning' | 'unavailable' | 'failed' | 'skipped';
 
@@ -48,6 +48,10 @@ export interface DoctorIntent {
   overrides: ModelOverrides;
   sandbox: SandboxProfile | undefined;
   unattended: UnattendedPreset | undefined;
+  mode: ExecutionMode;
+  // Whether a run started as the doctor was, without a task, opens the interactive session: stdin
+  // and stdout are terminals, and --json is not given.
+  interactive: boolean;
   vm: boolean;
   vmKernel: string | undefined;
   vmQemuFixed: readonly string[];
@@ -209,6 +213,25 @@ export const runChecks = async (
       ? {}
       : { hint: 'correct or unset each variable named' }),
   });
+
+  // Nobody answers the requests of ask mode outside the interactive session, and a run refuses it
+  // there rather than run in another mode.
+  if (intent.mode === 'ask') {
+    add({
+      id: 'environment.permission',
+      status: intent.interactive ? 'ok' : 'warning',
+      verification: 'configuration',
+      required: true,
+      message: intent.interactive
+        ? 'ask, which the interactive session takes; a task given as a prompt, on stdin or with --json is refused in it'
+        : 'ask needs the interactive session, where the operator approves each change and command: a run outside a terminal, with a prompt, piped input or --json is refused',
+      ...(intent.interactive
+        ? {}
+        : {
+            hint: 'start nullrivet in a terminal without a prompt, piped input or --json, or choose auto or readonly for a task that runs on its own',
+          }),
+    });
+  }
 
   // Models.
   for (const [family, adapter] of Object.entries(FAMILY_ADAPTERS)) {

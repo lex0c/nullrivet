@@ -32,6 +32,8 @@ const intent = (overrides: Partial<DoctorIntent> = {}): DoctorIntent => ({
   overrides: {},
   sandbox: undefined,
   unattended: undefined,
+  mode: 'auto',
+  interactive: false,
   vm: false,
   vmKernel: undefined,
   vmQemuFixed: [],

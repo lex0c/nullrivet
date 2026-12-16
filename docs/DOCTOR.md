@@ -70,6 +70,7 @@ The ids are stable: a script acts on the id and the status, not on the message.
 | `runtime.bash`, `runtime.git` | presence | The program on `PATH`. | Yes |
 | `runtime.not-dumpable` | functional | Linux: the process is not dumpable, so the commands it runs cannot read its environment, which holds the keys. A warning otherwise. | No |
 | `environment.settings` | configuration | Each `NULLRIVET_*` setting a run would refuse. | When one is refused |
+| `environment.permission` | configuration | Present with `ask` mode only, which nobody answers outside the interactive session: a run outside a terminal, with a prompt, piped input or `--json` is refused. A warning when the doctor itself was started so, as with `--json`; the exit code stays 0. | With `--permission ask` or `NULLRIVET_PERMISSION=ask` |
 | `models.<family>` | configuration | For each provider family: whether its key is set, and the origin of its endpoint; a warning for a `NULLRIVET_<FAMILY>_BASE_URL` that is not a URL. | No |
 | `models.selected` | configuration | The selected model resolves without a request: its family, its endpoint, its key, and the overrides of `--context-window` and `--max-output`. A key sent over plain HTTP to another machine is a warning. | With a model, or `--unattended` |
 | `sandbox.bubblewrap` | prerequisites | Bubblewrap in a system directory owned by root, version 0.8.0 or later, on a supported architecture. | With a profile |

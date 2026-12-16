@@ -201,7 +201,9 @@ nullrivet --doctor --unattended monitor
 
 What those options need and is missing is `failed`, with a hint where the fix is known, and the
 command exits with 1; otherwise it exits with 0. It reads `NULLRIVET_MODEL`, `NULLRIVET_SANDBOX`
-and the other variables as a run does, and names every one a run would refuse. To check the host
+and the other variables as a run does, and names every one a run would refuse. With
+`--permission ask`, it warns when it was started where ask mode cannot ask you, outside a terminal
+or with `--json`, since a run started so is refused. To check the host
 from a script, such as a provisioning step, add `--json`: one line per check, then a summary with
 the exit code.
 

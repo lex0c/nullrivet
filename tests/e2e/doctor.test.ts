@@ -124,6 +124,13 @@ describe('--doctor', () => {
     }
   }, 30_000);
 
+  test('warns that ask needs the interactive session, which --json does not open', async () => {
+    const { code, stdout } = await doctor(['--json', '--permission', 'ask']);
+    const permission = lines(stdout).find((event) => event.id === 'environment.permission');
+    expect(permission).toMatchObject({ status: 'warning', required: true });
+    expect(code).toBe(0);
+  }, 30_000);
+
   test('writes NDJSON that ends with the counts and the exit code', async () => {
     const { code, stdout } = await doctor(['--json']);
     const events = lines(stdout);

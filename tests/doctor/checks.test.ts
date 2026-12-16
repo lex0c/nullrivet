@@ -69,6 +69,8 @@ const intent = (overrides: Partial<DoctorIntent> = {}): DoctorIntent => ({
   overrides: {},
   sandbox: undefined,
   unattended: undefined,
+  mode: 'auto',
+  interactive: false,
   vm: false,
   vmKernel: undefined,
   vmQemuFixed: [],
@@ -246,6 +248,34 @@ describe('the settings of the environment', () => {
       required: false,
     });
     expect(configurationFails(overridden)).toBe(false);
+  });
+});
+
+describe('the permission mode', () => {
+  test('ask is told only where a run would open the interactive session', async () => {
+    const session = await run({ mode: 'ask', interactive: true });
+    expect(find(session, 'environment.permission')).toMatchObject({
+      status: 'ok',
+      verification: 'configuration',
+      required: true,
+    });
+    expect(find(session, 'environment.permission').hint).toBeUndefined();
+
+    // As with --json, or outside a terminal: a run would be refused, the doctor still exits with 0.
+    const outside = await run({ mode: 'ask', interactive: false });
+    expect(find(outside, 'environment.permission')).toMatchObject({
+      status: 'warning',
+      message: expect.stringContaining('ask needs the interactive session'),
+      hint: expect.stringContaining('choose auto or readonly'),
+    });
+    expect(configurationFails(outside)).toBe(false);
+  });
+
+  test('auto and readonly need nothing to be checked', async () => {
+    for (const mode of ['auto', 'readonly'] as const) {
+      const results = await run({ mode, interactive: false });
+      expect(results.some((result) => result.id === 'environment.permission')).toBe(false);
+    }
   });
 });
 
