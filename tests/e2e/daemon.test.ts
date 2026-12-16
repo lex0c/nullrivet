@@ -1018,9 +1018,16 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
           ? { toolCalls: [{ name: 'report_finding', args: finding }] }
           : { text: 'MARKER-report of the model.' },
       );
+      const siem = receiver();
       const { config, home } = setUp(
         {},
-        { telemetry: { ...telemetry, protocol: 'http/json', traces: {} } },
+        {
+          telemetry: { ...telemetry, protocol: 'http/json', traces: {} },
+          notifications: {
+            channels: [{ id: 'siem', type: 'webhook', url: siem.url, secretEnv: 'SIEM_HMAC' }],
+            routes: [{ events: ['finding'], channels: ['siem'] }],
+          },
+        },
       );
       const { code, records } = await startDaemon(
         [config],
@@ -1029,7 +1036,7 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
           { source: 'sshd', data: 'MARKER-event Failed password for root from 10.9.9.9' },
           { source: 'sshd', data: 'MARKER-event again' },
         ]),
-        { OTLP_ENDPOINT: collector.url, OTLP_TOKEN: TOKEN },
+        { OTLP_ENDPOINT: collector.url, OTLP_TOKEN: TOKEN, SIEM_HMAC: CHANNEL_ENV.SIEM_HMAC },
       ).finished;
       expect(code).toBe(0);
       const session = records.find((record) => record.type === 'session');
@@ -1054,6 +1061,8 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
         'invoke_agent ssh',
         'nullrivet.batch.window',
         ...(verified ? ['nullrivet.evidence.verify'] : []),
+        // The finding's notification, delivered to the channel after the session's end.
+        'nullrivet.notification.send',
         'nullrivet.queue.wait',
         'nullrivet.session',
         'nullrivet.session.check',
@@ -1067,6 +1076,11 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
       for (const kept of ['MARKER', '10.9.9.9', TOKEN, String(session?.id)]) {
         expect(sent).not.toContain(kept);
       }
+      // The channel was given the finding's title; the trace, none of it.
+      expect(siem.received.map((request) => JSON.parse(request.body).title)).toEqual([
+        'MARKER-title',
+      ]);
+      expect(sent).not.toContain(CHANNEL_ENV.SIEM_HMAC);
       const metrics = collector.received.find((request) => request.path === '/v1/metrics');
       expect(metrics?.body).toContain('nullrivet.daemon.tool.calls');
       expect(metrics?.body).toContain('nullrivet.daemon.model.duration');

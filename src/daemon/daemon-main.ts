@@ -246,11 +246,14 @@ const run = async (args: readonly string[]): Promise<number> => {
           // A failed notification goes to the records only, never to a channel.
           write: (record) => output.write(record),
           secrets,
-          delivered: (channel, notification, receivedAt) =>
-            telemetry?.delivered(channel, notification, receivedAt),
+          watch: {
+            made: (notification, batch) => telemetry?.made(notification, batch),
+            taken: (channel, notification, held) => telemetry?.taken(channel, notification, held),
+          },
         });
   const record = (written: OutputRecord, batch?: Batch): void => {
     output.write(written);
+    // Before the telemetry ends the session's trace: its notifications are spans of the trace.
     notifier?.observe(written, batch);
     if (written.type === 'session') {
       telemetry?.sessionEnded(written as unknown as SessionRecord, batch);

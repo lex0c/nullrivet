@@ -177,6 +177,7 @@ trace are found from each other.
 | `chat <model>` | `invoke_agent <rule>` | An attempt of a request to the model, a summary request of a compaction included; `<model>` is the rule's model without its provider. Of kind CLIENT, the other spans being INTERNAL. In error when the attempt failed, with `error.type` as its description. |
 | `nullrivet.model.backoff` | `invoke_agent <rule>` | The wait before a retry, ending as the retry starts. |
 | `nullrivet.evidence.verify` | `nullrivet.session` | The daemon's verifier of the evidence log, when the task kept one. |
+| `nullrivet.notification.send` | `nullrivet.session`, or none | A notification's delivery to a channel, from when the channel took it to its end; see [Notifications](#notifications). In error when it failed or was dropped, with the outcome as its description. |
 
 The root and `invoke_agent` end in error when the session failed, as `sessionFailed` counts it, with
 the failure's name as their description (`deadline`, `protocol`, `spawn`, `unsafe`, `no end`,
@@ -205,6 +206,9 @@ span's description.
 | `nullrivet.model.time_to_first_token` | `chat <model>` | In seconds, as for the metric of that name. |
 | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens` | `chat <model>` | The tokens the provider reported for the attempt, the input with its cached tokens, as the conventions count it; the cache's when not 0. |
 | `nullrivet.tokens.estimated` | `chat <model>` | The tokens the agent estimated for the attempt, when not 0. |
+| `nullrivet.channel`, `nullrivet.notification.type`, `nullrivet.rule` | `nullrivet.notification.send` | The channel and the notification's type, as for `nullrivet.daemon.notifications`; the rule, when the notification has one. |
+| `nullrivet.notification.attempts` | `nullrivet.notification.send` | The attempts made to send it; 0 for one dropped before its first. |
+| `nullrivet.outcome` | `nullrivet.notification.send` | `sent`, `failed` (given up after its attempts, or at the daemon's stop) or `dropped` (from the channel's full queue), as in the `stats` record. |
 
 The spans are built by the daemon, with ids it draws from the system's random source: nothing it
 receives, as a `traceparent` in an event, is continued, and no other code of the process can make
@@ -273,6 +277,27 @@ next request starts or the task ends: the distribution of `nullrivet.daemon.mode
 attempts, not of events, and its sums by type are the session record's tokens. A `usage` without an
 `id`, of a request the events did not announce, counts in the record and in
 `nullrivet.daemon.tokens`, not here.
+
+## Notifications
+
+With `traces`, each delivery of a notification to a channel is a span, from when the channel took
+the notification to its end: its queue, its attempts and the waits between them. A notification
+sent to two channels is two spans.
+
+- **A session's notification**, as a finding, is a span of the session's trace, under its root. It
+  ends once the channel is done with it, often after the root: a backend places it by its parent.
+  A session that was not drawn has no trace, and its notifications no span.
+- **The daemon's own notification**, as `input.closed` or `daemon.started`, is a trace of its own,
+  of one span.
+- **The summary of what a minute held back** past a channel's limit is a trace of its own, linked
+  to the traces of the sessions it holds back: of the first 32 sessions held back, one link to each
+  that was drawn.
+
+A notification held back as a repeat, or past the channel's limit, is not sent and has no span; the
+`stats` record counts it. A span never holds the notification's title, id or session, nor what the
+channel answered. The notifications of the daemon and the summaries are not drawn: their number is
+bounded by the channels' limits. A session's notification counts toward the 512 spans of its
+trace; one past them, after the root ended, is counted as `limited` in the `stats` record only.
 
 ## Transport
 

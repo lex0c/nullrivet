@@ -21,6 +21,8 @@ export const MAX_QUEUED = 100;
 const MAX_FINGERPRINTS = 10_000;
 // After the drain's time, how long the attempts it ended are given to return.
 const STOP_WAIT_MS = 1_000;
+// The sessions a summary of what a minute held back names to the watch, one notification of each.
+export const MAX_HELD_SESSIONS = 32;
 
 export interface NotifierTiming {
   // How long an attempt waits for its answer.
@@ -60,6 +62,30 @@ export type NotifierConfig = Pick<DaemonConfig, 'rules' | 'output'> & {
   notifications: NonNullable<DaemonConfig['notifications']>;
 };
 
+// What became of a notification a channel took to send: delivered, given up after its attempts or
+// at the daemon's stop, or dropped from the channel's full queue.
+export type DeliveryOutcome = 'sent' | 'failed' | 'dropped';
+
+// A notification a channel took, told once what became of it.
+export interface Delivery {
+  ended(outcome: DeliveryOutcome, attempts: number): void;
+}
+
+// Follows the notifications, for the telemetry. It must not throw: it runs on the notifications'
+// path.
+export interface DeliveryWatch {
+  // A notification made of a record, with the batch of the session it tells of.
+  made(notification: Notification, batch: Batch | undefined): void;
+  // A channel took a notification to send. A notification held back as a repeat, or past the
+  // channel's limit, is not taken; the summary of a minute's is, with `held`, a notification of
+  // each of the first MAX_HELD_SESSIONS sessions it held back.
+  taken(
+    channel: string,
+    notification: Notification,
+    held: readonly Notification[],
+  ): Delivery | undefined;
+}
+
 export interface NotifierDeps {
   config: NotifierConfig;
   // Where a failed notification is told: the daemon's records, never a channel.
@@ -69,9 +95,7 @@ export interface NotifierDeps {
   now?: () => number;
   fetch?: typeof fetch;
   timing?: NotifierTiming;
-  // A notification a channel delivered, with when the first event of its session's batch was
-  // taken, by the daemon's monotonic clock, for one of a batch of events.
-  delivered?: (channel: string, notification: Notification, receivedAt: number | undefined) => void;
+  watch?: DeliveryWatch;
 }
 
 // Where a notification says the full record is.
@@ -85,7 +109,7 @@ interface SenderDeps {
   write: (record: OutputRecord) => void;
   now: () => number;
   maxHolds: number;
-  delivered: (notification: Notification) => void;
+  taken: (notification: Notification, held: readonly Notification[]) => Delivery | undefined;
 }
 
 // What a channel was given of one fingerprint: the highest severity it delivered and until when
@@ -105,15 +129,8 @@ interface Queued {
   attempts: number;
   error: string;
   wait: number | null;
+  delivery: Delivery | undefined;
 }
-
-const queued = (notification: Notification, fingerprint: string | null): Queued => ({
-  notification,
-  fingerprint,
-  attempts: 0,
-  error: '',
-  wait: null,
-});
 
 class ChannelSender {
   readonly stats: ChannelStats = { sent: 0, failed: 0, dropped: 0, limited: 0, suppressed: 0 };
@@ -126,6 +143,8 @@ class ChannelSender {
   private sentInWindow = 0;
   // What this minute held back, per rule, '' for the daemon's own notifications.
   private readonly limited = new Map<string, { count: number; severity: FindingSeverity }>();
+  // A notification of each of the first sessions this minute held back.
+  private readonly held: Notification[] = [];
   private sending = false;
   // Set while the notification under way waits for its next attempt: told the severity of each
   // notification that comes to wait.
@@ -141,6 +160,25 @@ class ChannelSender {
     readonly channel: DaemonChannel,
     private readonly deps: SenderDeps,
   ) {}
+
+  private queued(
+    notification: Notification,
+    fingerprint: string | null,
+    held: readonly Notification[] = [],
+  ): Queued {
+    return {
+      notification,
+      fingerprint,
+      attempts: 0,
+      error: '',
+      wait: null,
+      delivery: this.deps.taken(notification, held),
+    };
+  }
+
+  private ended(item: Queued, outcome: DeliveryOutcome): void {
+    item.delivery?.ended(outcome, item.attempts);
+  }
 
   // A delivery that still holds repeats back; one more than REPEAT_MS ahead was made before the
   // clock was set back, and has ended.
@@ -175,10 +213,18 @@ class ChannelSender {
         : this.channel.perMinute - criticalReserve(this.channel.perMinute);
     if (this.sentInWindow < room) {
       this.sentInWindow += 1;
-      this.enqueue(queued(notification, fingerprint));
+      this.enqueue(this.queued(notification, fingerprint));
       return;
     }
     this.stats.limited += 1;
+    const { session } = notification;
+    if (
+      session !== undefined &&
+      this.held.length < MAX_HELD_SESSIONS &&
+      !this.held.some((other) => other.session === session)
+    ) {
+      this.held.push(notification);
+    }
     const key = notification.rule ?? '';
     const held = this.limited.get(key);
     this.limited.set(key, {
@@ -223,7 +269,7 @@ class ChannelSender {
           : `+${total} notifications: ${held.map(([rule, { count }]) => `${count} from ${from(rule)}`).join(', ')}`,
       at: new Date(now).toISOString(),
     };
-    this.enqueue(queued(summary, null));
+    this.enqueue(this.queued(summary, null, this.held.splice(0)));
     this.limited.clear();
   }
 
@@ -300,9 +346,15 @@ class ChannelSender {
         if (this.rankAt(index) < this.rankAt(lowest)) lowest = index;
       }
       this.stats.dropped += 1;
-      if (severityRank(item.notification.routeSeverity) <= this.rankAt(lowest)) return;
+      if (severityRank(item.notification.routeSeverity) <= this.rankAt(lowest)) {
+        this.ended(item, 'dropped');
+        return;
+      }
       const [evicted] = this.queue.splice(lowest, 1);
-      if (evicted !== undefined) this.release(evicted);
+      if (evicted !== undefined) {
+        this.release(evicted);
+        this.ended(evicted, 'dropped');
+      }
     }
     this.queue.push(item);
     this.pending(item);
@@ -341,6 +393,7 @@ class ChannelSender {
   private fail(item: Queued): void {
     const { notification, attempts, error } = item;
     this.release(item);
+    this.ended(item, 'failed');
     this.stats.failed += 1;
     const stopped = this.stopped.signal.aborted;
     // One the stop kept from being sent says nothing of the channel.
@@ -399,7 +452,7 @@ class ChannelSender {
         this.stats.sent += 1;
         this.failing = false;
         this.delivered(item);
-        this.deps.delivered(notification);
+        this.ended(item, 'sent');
         return;
       }
       // An attempt the stop cut short is not one.
@@ -461,9 +514,6 @@ export class Notifier {
   private readonly senders = new Map<string, ChannelSender>();
   private closed = false;
   private readonly now: () => number;
-  // When the first event of the batch a notification came of was taken, kept beside it: the
-  // notification itself is what a webhook receives.
-  private readonly receivedAt = new WeakMap<Notification, number>();
 
   constructor(private readonly deps: NotifierDeps) {
     this.now = deps.now ?? Date.now;
@@ -483,8 +533,7 @@ export class Notifier {
           write: deps.write,
           now: this.now,
           maxHolds: Math.max(1, Math.floor(MAX_FINGERPRINTS / channels.length)),
-          delivered: (notification) =>
-            deps.delivered?.(channel.id, notification, this.receivedAt.get(notification)),
+          taken: (notification, held) => deps.watch?.taken(channel.id, notification, held),
         }),
       );
     }
@@ -520,7 +569,7 @@ export class Notifier {
       this.deps.secrets,
       now,
     )) {
-      if (batch?.receivedAt !== undefined) this.receivedAt.set(notification, batch.receivedAt);
+      this.deps.watch?.made(notification, batch);
       // Each channel tells repeats by what it was given: one that failed to deliver a notification
       // is given its repeat.
       for (const sender of this.sendersOf(notification))

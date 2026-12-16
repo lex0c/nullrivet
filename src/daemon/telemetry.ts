@@ -11,6 +11,7 @@ import type {
   OpenSpan,
   SpanCounts,
   SpanKindSpec,
+  SpanRef,
   TelemetryFault,
   TracesExport,
   TracesOptions,
@@ -20,7 +21,7 @@ import type { DaemonConfig, DaemonRule, DaemonTelemetry } from './config.ts';
 import type { Batch } from './events.ts';
 import type { HeartbeatStats } from './heartbeat.ts';
 import { type Notification, plainText } from './notifications.ts';
-import type { ChannelStats } from './notifier.ts';
+import type { ChannelStats, Delivery, DeliveryOutcome, DeliveryWatch } from './notifier.ts';
 import { DROP_REASONS, type DropReason, type Operation, SessionOperations } from './operations.ts';
 import { type SessionRecord, type SessionSteps, sessionFailed } from './session.ts';
 import type { OutputRecord, SupervisorCounts, SupervisorHealth } from './supervisor.ts';
@@ -74,6 +75,7 @@ const REASON = 'nullrivet.reason';
 const SEVERITY = 'nullrivet.severity';
 const CHANNEL = 'nullrivet.channel';
 const NOTIFICATION_TYPE = 'nullrivet.notification.type';
+const NOTIFICATION_ATTEMPTS = 'nullrivet.notification.attempts';
 const TOKEN_TYPE = 'nullrivet.token.type';
 const VERDICT = 'nullrivet.verdict';
 const RESOURCE = 'nullrivet.budget.resource';
@@ -427,8 +429,9 @@ export interface TelemetryStats {
 }
 
 // The spans of a session's trace, by kind: the session, its root; the agent, from the task's start
-// to its end; the steps the daemon times; the verification of the evidence log; and the agent's
-// tool calls, compactions, requests to the model and waits before their retries.
+// to its end; the steps the daemon times; the verification of the evidence log; the agent's tool
+// calls, compactions, requests to the model and waits before their retries; and the delivery of a
+// notification to a channel, of a session's or, in a trace of its own, of the daemon's.
 export const SPANS: readonly SpanKindSpec[] = [
   {
     kind: 'session',
@@ -467,6 +470,10 @@ export const SPANS: readonly SpanKindSpec[] = [
     ],
   },
   { kind: 'backoff', attributes: [MODEL_ATTEMPT] },
+  {
+    kind: 'notification',
+    attributes: [CHANNEL, NOTIFICATION_TYPE, RULE, NOTIFICATION_ATTEMPTS, OUTCOME],
+  },
 ];
 
 // A session's trace while the session runs: its root, its agent's span once the task started, the
@@ -483,6 +490,13 @@ interface SessionTrace {
   taskEndedAt?: number;
   tools: number;
   toolsFailed: number;
+}
+
+// Of the session a notification tells of: when the first event of its batch was taken, for one of
+// a batch of events, and its trace, when it was drawn.
+interface NotificationOrigin {
+  receivedAt?: number;
+  trace?: SessionTrace;
 }
 
 const NO_SPANS: SpanCounts = {
@@ -532,7 +546,7 @@ const signalState = (): SignalState => ({
 
 const seconds = (ms: number): number => Math.max(0, ms) / 1000;
 
-export class Telemetry {
+export class Telemetry implements DeliveryWatch {
   private metrics: MetricsExport | null = null;
   private traces: TracesExport | null = null;
   private readonly signals: Partial<Record<TelemetrySignal, SignalState>> = {};
@@ -552,6 +566,8 @@ export class Telemetry {
   // Keyed by the batch a session runs, which nothing keeps once the session ended or was lost: the
   // trace of a session that has no record is let go with it, never exported.
   private readonly sessionTraces = new WeakMap<Batch, SessionTrace>();
+  // Kept beside the notification, which is what a webhook receives, and let go with it.
+  private readonly origins = new WeakMap<Notification, NotificationOrigin>();
 
   private constructor(private readonly deps: TelemetryDeps) {
     this.monotonic = deps.monotonic ?? (() => performance.now());
@@ -1168,17 +1184,86 @@ export class Telemetry {
     }
   }
 
-  // A notification a channel delivered; `receivedAt` is set for one of a batch of events.
-  delivered(channel: string, notification: Notification, receivedAt: number | undefined): void {
-    if (receivedAt === undefined) return;
-    this.record(
-      'nullrivet.daemon.alert.delivery.duration',
-      seconds(this.monotonic() - receivedAt),
-      {
+  // A notification made of a session's record, which the notifier sees before the session's trace
+  // ends.
+  made(notification: Notification, batch: Batch | undefined): void {
+    if (batch === undefined) return;
+    const trace = this.sessionTraces.get(batch);
+    if (trace === undefined && batch.receivedAt === undefined) return;
+    this.origins.set(notification, {
+      ...(batch.receivedAt === undefined ? {} : { receivedAt: batch.receivedAt }),
+      ...(trace === undefined ? {} : { trace }),
+    });
+  }
+
+  taken(channel: string, notification: Notification, held: readonly Notification[]): Delivery {
+    const takenAt = this.monotonic();
+    return {
+      ended: (outcome, attempts) => {
+        // An error in what the telemetry does of a notification is the telemetry's, never the
+        // notification's.
+        try {
+          this.deliveryEnded(channel, notification, held, takenAt, outcome, attempts);
+        } catch {
+          this.faulted(this.traces === null ? 'metrics' : 'traces', 'internal');
+        }
+      },
+    };
+  }
+
+  // A notification's delivery to a channel, from when the channel took it to its end: an alert is
+  // timed from its batch's first event when delivered; a session's notification is a span of its
+  // trace, or of none when the session was not drawn; the daemon's own, and the summary of what a
+  // minute held back, are traces of their own, the summary's linked to the sessions it held back.
+  private deliveryEnded(
+    channel: string,
+    notification: Notification,
+    held: readonly Notification[],
+    takenAt: number,
+    outcome: DeliveryOutcome,
+    attempts: number,
+  ): void {
+    const endedAt = this.monotonic();
+    const origin = this.origins.get(notification);
+    if (outcome === 'sent' && origin?.receivedAt !== undefined) {
+      this.record(
+        'nullrivet.daemon.alert.delivery.duration',
+        seconds(endedAt - origin.receivedAt),
+        { [CHANNEL]: channel, [NOTIFICATION_TYPE]: notification.type },
+      );
+    }
+    const traces = this.traces;
+    if (traces === null) return;
+    const span = {
+      kind: 'notification',
+      name: 'nullrivet.notification.send',
+      attributes: {
         [CHANNEL]: channel,
         [NOTIFICATION_TYPE]: notification.type,
+        ...(notification.rule === undefined ? {} : { [RULE]: notification.rule }),
       },
-    );
+    };
+    const end = {
+      ...(outcome === 'sent' ? {} : { status: 'error' as const, description: outcome }),
+      attributes: { [NOTIFICATION_ATTEMPTS]: attempts, [OUTCOME]: outcome },
+    };
+    if (notification.session !== undefined) {
+      const trace = origin?.trace;
+      if (trace === undefined) return;
+      trace.root
+        .child({ ...span, startMs: trace.epoch(takenAt) })
+        .end({ ...end, endMs: trace.epoch(endedAt) });
+      return;
+    }
+    const anchor = (this.deps.now ?? Date.now)() - endedAt;
+    const links = new Map<string, SpanRef>();
+    for (const other of held) {
+      const ref = this.origins.get(other)?.trace?.root.ref;
+      if (ref !== undefined) links.set(ref.traceId, ref);
+    }
+    traces
+      .trace({ ...span, startMs: anchor + takenAt, links: [...links.values()] })
+      .end({ ...end, endMs: anchor + endedAt });
   }
 
   private exported(signal: TelemetrySignal, outcome: ExportOutcome): void {

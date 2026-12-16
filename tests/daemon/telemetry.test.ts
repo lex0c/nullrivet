@@ -409,11 +409,18 @@ describe('Telemetry', () => {
 
   test('times an alert from the first event of its batch to its delivery', async () => {
     const { telemetry, recorded, advance } = await started();
+    const notification = { type: 'finding', session: 'session-id-1' } as Notification;
+    telemetry.made(notification, batch({ receivedAt: 500 }));
+    const delivery = telemetry.taken('phone', notification, []);
     advance(2_500);
-    const notification = { type: 'finding' } as Notification;
-    telemetry.delivered('phone', notification, 500);
-    // A notification of no batch of events, as a daemon's own, is not timed.
-    telemetry.delivered('phone', notification, undefined);
+    delivery.ended('sent', 1);
+    // A notification of no batch of events, as a daemon's own, is not timed, nor one not delivered.
+    const own = { type: 'input.closed' } as Notification;
+    telemetry.made(own, undefined);
+    telemetry.taken('phone', own, []).ended('sent', 1);
+    const lost = { type: 'finding', session: 'session-id-1' } as Notification;
+    telemetry.made(lost, batch({ receivedAt: 500 }));
+    telemetry.taken('phone', lost, []).ended('failed', 4);
     expect(recorded).toEqual([
       {
         name: 'nullrivet.daemon.alert.delivery.duration',
@@ -666,7 +673,9 @@ describe('Telemetry', () => {
       },
     ]);
     telemetry.sessionEnded(session(), batch());
-    telemetry.delivered('phone', { type: 'finding' } as Notification, 1);
+    const notification = { type: 'finding', session: 'session-id-1' } as Notification;
+    telemetry.made(notification, batch());
+    telemetry.taken('phone', notification, []).ended('sent', 1);
     await telemetry.shutdown(100);
     // A module that cannot be loaded fails each signal configured.
     const both = await started(
@@ -1215,6 +1224,7 @@ describe('Telemetry', () => {
       'compaction',
       'chat',
       'backoff',
+      'notification',
     ]);
     for (const spec of SPANS) expect(new Set(spec.attributes).size).toBe(spec.attributes.length);
   });
@@ -1229,6 +1239,158 @@ describe('Telemetry', () => {
         expect(key).toMatch(/^(nullrivet\.[a-z_.]+|error\.type)$/);
       }
     }
+  });
+});
+
+describe('Telemetry of the notifications', () => {
+  // A notification as the notifier makes it, with text of the model in its title.
+  const notification = (extra: Partial<Notification> = {}): Notification => ({
+    id: 'MARKER-id',
+    type: 'finding',
+    severity: 'high',
+    routeSeverity: 'high',
+    rule: 'ssh',
+    session: 'session-id-1',
+    title: 'MARKER-title from 10.9.9.9',
+    titleFromModel: true,
+    at: '2026-12-16T10:00:00.000Z',
+    ...extra,
+  });
+
+  test("traces a session's notification under its session, to each channel, from when the channel took it", async () => {
+    const { telemetry, made, advance } = await started({}, BOTH);
+    const running = batch();
+    telemetry.sessionStarted(running);
+    advance(1_000);
+    const finding = notification();
+    // The notifier sees the record before the session's trace ends, and the channels send after.
+    telemetry.made(finding, running);
+    telemetry.sessionEnded(session(), running);
+    const phone = telemetry.taken('phone', finding, []);
+    const siem = telemetry.taken('siem', finding, []);
+    advance(300);
+    phone.ended('sent', 1);
+    advance(200);
+    siem.ended('failed', 4);
+    const sent = made.filter((span) => span.kind === 'notification');
+    expect(sent.map(shape)).toEqual([
+      { name: 'nullrivet.notification.send', parent: 'nullrivet.session', from: 2_000, to: 2_300 },
+      { name: 'nullrivet.notification.send', parent: 'nullrivet.session', from: 2_000, to: 2_500 },
+    ]);
+    expect(sent.map((span) => [span.attributes, span.ended])).toEqual([
+      [
+        {
+          'nullrivet.channel': 'phone',
+          'nullrivet.notification.type': 'finding',
+          'nullrivet.rule': 'ssh',
+        },
+        {
+          endMs: WALL + 2_300,
+          attributes: { 'nullrivet.notification.attempts': 1, 'nullrivet.outcome': 'sent' },
+        },
+      ],
+      [
+        {
+          'nullrivet.channel': 'siem',
+          'nullrivet.notification.type': 'finding',
+          'nullrivet.rule': 'ssh',
+        },
+        {
+          endMs: WALL + 2_500,
+          status: 'error',
+          description: 'failed',
+          attributes: { 'nullrivet.notification.attempts': 4, 'nullrivet.outcome': 'failed' },
+        },
+      ],
+    ]);
+    expect(JSON.stringify(made)).not.toContain('MARKER');
+    expect(JSON.stringify(made)).not.toContain('session-id-1');
+  });
+
+  test('makes no span of the notification of a session not drawn, and still times its delivery', async () => {
+    const { telemetry, made, recorded } = await started(
+      { random: () => 0.9 },
+      { ...BOTH, traces: { sampleRate: 0.5 } },
+    );
+    const running = batch();
+    telemetry.sessionStarted(running);
+    const finding = notification();
+    telemetry.made(finding, running);
+    telemetry.sessionEnded(session(), running);
+    telemetry.taken('phone', finding, []).ended('sent', 1);
+    expect(made).toEqual([]);
+    expect(
+      recorded.filter(
+        (observation) => observation.name === 'nullrivet.daemon.alert.delivery.duration',
+      ),
+    ).toHaveLength(1);
+  });
+
+  test("traces the daemon's own notifications and a minute's summary apart, the summary linked to the sessions drawn", async () => {
+    const draws = [0.1, 0.1, 0.9];
+    const { telemetry, made, advance } = await started(
+      { random: () => draws.shift() ?? 0 },
+      { ...BOTH, traces: { sampleRate: 0.5 } },
+    );
+    const held = ['first', 'second', 'not drawn'].map((id) => {
+      const running = batch();
+      telemetry.sessionStarted(running);
+      const finding = notification({ session: id });
+      telemetry.made(finding, running);
+      telemetry.sessionEnded(session({ id }), running);
+      return finding;
+    });
+    const roots = made.filter((span) => span.parent === null);
+    expect(roots).toHaveLength(2);
+    const summary = notification({
+      type: 'notifications.limited',
+      title: '+4 notifications from the rule ssh',
+    });
+    delete summary.session;
+    delete summary.titleFromModel;
+    telemetry.made(summary, undefined);
+    // A session held back twice is linked once.
+    const delivery = telemetry.taken('phone', summary, [...held, held[0] as Notification]);
+    const own = notification({ type: 'daemon.started', title: 'MARKER-started' });
+    delete own.session;
+    delete own.rule;
+    telemetry.made(own, undefined);
+    const dropped = telemetry.taken('siem', own, []);
+    advance(50);
+    delivery.ended('sent', 2);
+    dropped.ended('dropped', 0);
+    const sent = made.filter((span) => span.kind === 'notification');
+    expect(sent.map((span) => [span.parent, span.links, span.attributes])).toEqual([
+      [
+        null,
+        roots.map((root) => root.ref),
+        {
+          'nullrivet.channel': 'phone',
+          'nullrivet.notification.type': 'notifications.limited',
+          'nullrivet.rule': 'ssh',
+        },
+      ],
+      [null, [], { 'nullrivet.channel': 'siem', 'nullrivet.notification.type': 'daemon.started' }],
+    ]);
+    expect(sent.map(shape)).toEqual([
+      { name: 'nullrivet.notification.send', parent: null, from: 1_000, to: 1_050 },
+      { name: 'nullrivet.notification.send', parent: null, from: 1_000, to: 1_050 },
+    ]);
+    expect(sent[1]?.ended).toMatchObject({ status: 'error', description: 'dropped' });
+    expect(JSON.stringify(sent)).not.toContain('MARKER');
+  });
+
+  test("keeps an error of a notification's telemetry from the notification, and counts it", async () => {
+    const { telemetry, written } = await started({}, BOTH);
+    const own = notification({ type: 'daemon.started' });
+    delete own.session;
+    telemetry.made(own, undefined);
+    const delivery = telemetry.taken('phone', own, null as unknown as readonly Notification[]);
+    expect(() => delivery.ended('sent', 1)).not.toThrow();
+    expect(telemetry.stats.faults.internal).toBe(1);
+    expect(written).toEqual([
+      expect.objectContaining({ type: 'telemetry.fault', signal: 'traces', fault: 'internal' }),
+    ]);
   });
 });
 
@@ -1286,8 +1448,10 @@ describe('Telemetry with the export of the SDK', () => {
       1_951,
     );
     steps?.taskEnded(2_000);
+    const notification = { type: 'finding', session: 'session-id-1' } as Notification;
+    telemetry.made(notification, running);
     telemetry.sessionEnded(session(), running);
-    telemetry.delivered('phone', { type: 'finding' } as Notification, 1);
+    telemetry.taken('phone', notification, []).ended('sent', 1);
     await telemetry.shutdown(5_000);
     expect(written).toEqual([]);
     // The metrics, and the session's trace.

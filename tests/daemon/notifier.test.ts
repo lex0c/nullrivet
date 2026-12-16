@@ -4,7 +4,14 @@ import { sendNotification } from '../../src/daemon/channels.ts';
 import type { DaemonChannel, DaemonRoute, DaemonRule } from '../../src/daemon/config.ts';
 import type { Batch } from '../../src/daemon/events.ts';
 import type { Notification } from '../../src/daemon/notifications.ts';
-import { MAX_QUEUED, Notifier, testChannels } from '../../src/daemon/notifier.ts';
+import {
+  type DeliveryOutcome,
+  type DeliveryWatch,
+  MAX_HELD_SESSIONS,
+  MAX_QUEUED,
+  Notifier,
+  testChannels,
+} from '../../src/daemon/notifier.ts';
 import type { OutputRecord } from '../../src/daemon/supervisor.ts';
 
 interface Received {
@@ -247,10 +254,38 @@ const titleOf = (request: Received | undefined): string =>
 
 const TIMING = { attemptMs: 1_000, backoffMs: [10, 10, 10], maxRetryAfterMs: 50 };
 
+// A watch that keeps what it is told: each delivery with the ends it was given, so that a second
+// end shows.
+const watching = () => {
+  const made: [string, Batch | undefined][] = [];
+  const taken: {
+    channel: string;
+    type: string;
+    title: string;
+    held: string[];
+    ends: [DeliveryOutcome, number][];
+  }[] = [];
+  const watch: DeliveryWatch = {
+    made: (notification, batch) => made.push([notification.title, batch]),
+    taken: (channel, notification, held) => {
+      const delivery = {
+        channel,
+        type: notification.type,
+        title: notification.title,
+        held: held.map((other) => other.session ?? ''),
+        ends: [] as [DeliveryOutcome, number][],
+      };
+      taken.push(delivery);
+      return { ended: (outcome, attempts) => delivery.ends.push([outcome, attempts]) };
+    },
+  };
+  return { watch, made, taken };
+};
+
 const notifierOf = (
   channels: DaemonChannel[],
   routes: DaemonRoute[],
-  extra: { now?: () => number; rules?: DaemonRule[] } = {},
+  extra: { now?: () => number; rules?: DaemonRule[]; watch?: DeliveryWatch } = {},
 ) => {
   const failed: OutputRecord[] = [];
   const notifier = new Notifier({
@@ -259,6 +294,7 @@ const notifierOf = (
     secrets: [{ value: TOKEN, what: 'credential of the channel tg' }],
     timing: TIMING,
     ...(extra.now === undefined ? {} : { now: extra.now }),
+    ...(extra.watch === undefined ? {} : { watch: extra.watch }),
   });
   return { notifier, failed };
 };
@@ -289,32 +325,81 @@ describe('Notifier', () => {
     });
   });
 
-  test("tells each delivery with the time of its batch's first event, which the body does not carry", async () => {
+  test('tells the watch of each notification made, with its batch, and of each delivery to its end', async () => {
     const up = receiver();
     const down = closedUrl();
-    const delivered: [string, string, number | undefined][] = [];
-    const notifier = new Notifier({
-      config: {
-        rules: [rule()],
-        notifications: {
-          channels: [webhook(up.url, { id: 'up' }), webhook(down, { id: 'down' })],
-          routes: [{ events: ['finding', 'input.closed'], channels: ['up', 'down'] }],
-        },
-      },
-      write: () => {},
-      secrets: [],
-      timing: TIMING,
-      delivered: (channel, given, receivedAt) => delivered.push([channel, given.type, receivedAt]),
-    });
-    notifier.observe(findingRecord('high'), { ...keyed('k'), receivedAt: 123_456.5 });
-    notifier.observe({ type: 'input.closed' });
+    const { watch, made, taken } = watching();
+    const { notifier } = notifierOf(
+      [webhook(up.url, { id: 'up' }), webhook(down, { id: 'down' })],
+      [{ events: ['finding', 'input.closed'], channels: ['up', 'down'] }],
+      { watch },
+    );
+    const batch = { ...keyed('k'), receivedAt: 123_456.5 };
+    notifier.observe(findingRecord('high'), batch);
+    notifier.observe({ type: 'input.closed', input: 'stdin' });
+    // A repeat a channel holds back, of one delivered or still to be sent, is not taken.
+    notifier.observe(findingRecord('high'), batch);
     await notifier.drain(5_000);
-    // A channel that is down delivers nothing to time.
-    expect(delivered).toEqual([
-      ['up', 'finding', 123_456.5],
-      ['up', 'input.closed', undefined],
+    expect(made).toEqual([
+      ['A finding', batch],
+      ["the daemon's input stdin closed", undefined],
+      ['A finding', batch],
     ]);
-    expect(up.received.map((request) => request.body).join('')).not.toContain('123456');
+    // Each delivery ends once: delivered, or given up after its attempts.
+    expect(taken.map(({ channel, type, ends }) => [channel, type, ends])).toEqual([
+      ['up', 'finding', [['sent', 1]]],
+      ['down', 'finding', [['failed', 4]]],
+      ['up', 'input.closed', [['sent', 1]]],
+      ['down', 'input.closed', [['failed', 4]]],
+    ]);
+    expect(notifier.stats().channels.up?.suppressed).toBe(1);
+    expect(notifier.stats().channels.down?.suppressed).toBe(1);
+  });
+
+  test('gives the watch, with the summary of a minute, a notification of each session it held back', async () => {
+    let now = 0;
+    const { url, received } = receiver();
+    const { watch, taken } = watching();
+    const { notifier } = notifierOf(
+      [webhook(url, { perMinute: 2 })],
+      [{ events: ['finding', 'input.closed'], channels: ['siem'] }],
+      { now: () => now, watch },
+    );
+    const of = (session: string) =>
+      ({ ...findingRecord('low'), id: session }) as unknown as OutputRecord;
+    notifier.observe(of('s-sent-1'));
+    notifier.observe(of('s-sent-2'));
+    // Past the limit: a session held back twice is named once, the daemon's own not at all.
+    notifier.observe(of('s0'));
+    notifier.observe(of('s0'));
+    notifier.observe({ type: 'input.closed', input: 'stdin' });
+    for (let index = 1; index <= MAX_HELD_SESSIONS + 5; index += 1)
+      notifier.observe(of(`s${index}`));
+    await until(() => received.length === 2);
+    now = 60_000;
+    notifier.tick();
+    await until(() => received.length === 3);
+    // The next minute's summary names only the sessions that minute held back.
+    notifier.observe(of('s-next-1'));
+    notifier.observe(of('s-next-2'));
+    await until(() => received.length === 4);
+    now = 120_000;
+    notifier.tick();
+    await until(() => received.length === 5);
+    await notifier.drain(5_000);
+    expect(taken.map(({ type }) => type)).toEqual([
+      'finding',
+      'finding',
+      'notifications.limited',
+      'finding',
+      'notifications.limited',
+    ]);
+    const summary = taken[2];
+    expect(summary?.held).toEqual(
+      Array.from({ length: MAX_HELD_SESSIONS }, (_, index) => `s${index}`),
+    );
+    expect(summary?.ends).toEqual([['sent', 1]]);
+    expect(taken[4]?.held).toEqual(['s-next-2']);
   });
 
   test('sends dropped events to a route of grave notifications when a grave one was dropped', async () => {
@@ -463,7 +548,10 @@ describe('Notifier', () => {
       await held;
       return new Response('ok');
     });
-    const { notifier } = notifierOf([webhook(url)], [{ events: ['finding'], channels: ['siem'] }]);
+    const { watch, taken } = watching();
+    const { notifier } = notifierOf([webhook(url)], [{ events: ['finding'], channels: ['siem'] }], {
+      watch,
+    });
     // The first is under way; the queue fills behind it.
     notifier.observe(findingRecord('critical', 'c', 'first'));
     await until(() => received.length === 1);
@@ -482,6 +570,16 @@ describe('Notifier', () => {
     expect(titles).toContain('medium');
     expect(titles).not.toContain('low 0');
     expect(titles).not.toContain('too late');
+    // The one a graver one took the place of, and the one no place was found for, ended dropped.
+    expect(
+      taken
+        .filter(({ ends }) => ends.some(([outcome]) => outcome === 'dropped'))
+        .map(({ title, ends }) => [title, ends]),
+    ).toEqual([
+      ['low 0', [['dropped', 0]]],
+      ['too late', [['dropped', 0]]],
+    ]);
+    expect(taken.every(({ ends }) => ends.length === 1)).toBe(true);
   }, 20_000);
 
   test('sends the gravest notification waiting first, and equal ones in the order they came', async () => {
@@ -643,7 +741,9 @@ describe('Notifier at its end', () => {
   test('tells a notification still being tried when the daemon stops, with its last error', async () => {
     const down = receiver(() => new Response('', { status: 502 }));
     const failed: OutputRecord[] = [];
+    const { watch, taken } = watching();
     const notifier = new Notifier({
+      watch,
       config: {
         rules: [rule()],
         notifications: {
@@ -668,6 +768,7 @@ describe('Notifier at its end', () => {
     ]);
     // A notification the stop kept from being sent says nothing of the channel.
     expect(notifier.failing()).toEqual([]);
+    expect(taken.map(({ ends }) => ends)).toEqual([[['failed', 1]]]);
   });
 });
 
