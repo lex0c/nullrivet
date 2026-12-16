@@ -322,26 +322,40 @@ const install = async (
 
 // --update, --update-to and --check-update. The checks of install.sh, in the same order, and its
 // replacement by a rename: a failure leaves the installed executable as it was.
+// The executable an update would replace, with the release asset that replaces it, or why there is
+// none: one that is not a release's, or that its package manager updates. With `replace`, also one
+// that `io.uid` cannot replace in place. Throws when the executable's path cannot be resolved.
+export const updateTarget = (
+  io: Pick<UpdateIO, 'executable' | 'compiled' | 'platform' | 'arch' | 'uid'>,
+  replace: boolean,
+): { real: string; asset: string } | { problem: string } => {
+  if (!io.compiled) {
+    return {
+      problem:
+        'nullrivet runs from source, and an update replaces the executable of a release: update the checkout instead',
+    };
+  }
+  const asset = assetName(io.platform, io.arch);
+  if (asset === null)
+    return { problem: `no release has an executable for ${io.platform}-${io.arch}` };
+  const real = realpathSync(io.executable);
+  const managed = managedInstall(real);
+  if (managed !== null)
+    return { problem: `${real} was installed by ${managed}: update it with that` };
+  const problem = replace ? replacementProblem(real, io.uid) : null;
+  return problem === null ? { real, asset } : { problem };
+};
+
 export const runUpdate = async (request: UpdateRequest, io: UpdateIO): Promise<UpdateOutcome> => {
   const failed = (message: string): UpdateOutcome => {
     io.stderr(`error: ${message}${request.kind === 'check' ? '' : '; nothing was installed'}\n`);
     return 'failed';
   };
-  if (!io.compiled) {
-    return failed(
-      'nullrivet runs from source, and an update replaces the executable of a release: update the checkout instead',
-    );
-  }
-  const asset = assetName(io.platform, io.arch);
-  if (asset === null) return failed(`no release has an executable for ${io.platform}-${io.arch}`);
   try {
-    const real = realpathSync(io.executable);
-    const managed = managedInstall(real);
-    if (managed !== null) return failed(`${real} was installed by ${managed}: update it with that`);
-    if (request.kind === 'check') return await check({ io, real, asset });
-    const problem = replacementProblem(real, io.uid);
-    if (problem !== null) return failed(problem);
-    return await install({ io, real, asset }, request);
+    const target = updateTarget(io, request.kind !== 'check');
+    if ('problem' in target) return failed(target.problem);
+    if (request.kind === 'check') return await check({ io, ...target });
+    return await install({ io, ...target }, request);
   } catch (error) {
     if (io.signal.aborted) {
       io.stderr(`interrupted${request.kind === 'check' ? '' : '; nothing was installed'}\n`);

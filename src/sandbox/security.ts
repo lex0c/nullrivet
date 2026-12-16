@@ -79,14 +79,7 @@ import type { Scope } from './network/ruleset.ts';
 import { describeHidden, type HiddenPaths, projectSecrets } from './project-secrets.ts';
 import type { JobMessage } from './protocol.ts';
 import { hostSecrets } from './redaction.ts';
-import { ADVISORIES } from './vm/advisories.ts';
-import {
-  firmwareWarnings,
-  type GuestLaunch,
-  guestHost,
-  guestLaunch,
-  processorWarnings,
-} from './vm/launch.ts';
+import { type GuestLaunch, guestHost, guestHostWarnings, guestLaunch } from './vm/launch.ts';
 import { type GuestNetwork, guestOverlap } from './vm/qemu.ts';
 import { type Launched, WorkerBackend } from './worker-backend.ts';
 import { sandboxedWorker } from './worker-command.ts';
@@ -107,6 +100,11 @@ import {
 // refuses commands, even if the clock goes back.
 
 const TICK_MS = 1_000;
+
+// The memory pasta takes out of the sandbox's, in a scope of its own, and the proxy's when the scope
+// names hosts reached through it: the session's budget stays three quarters of the host's.
+export const helperMemoryBytes = (proxied: boolean): number =>
+  PASTA_LIMITS.memoryBytes + (proxied ? PROXY_PROCESS_LIMITS.memoryBytes : 0);
 
 // The cause of a notice, for a consumer that acts on it without reading the text.
 export type SecurityNoticeCode = 'network.stopped' | 'window.ended' | 'evidence.failed';
@@ -447,15 +445,13 @@ export class SecuritySession implements EngagementWindow {
     const cores = coreSchedulingProblem();
     const secrets = await projectSecrets(options.launch.root, engagement.reveal ?? []);
     if ('error' in secrets) return secrets;
-    // pasta's memory, and the proxy's, come out of the sandbox's, whatever limits it: the
-    // session's budget stays three quarters.
     const limits = await prepareLimits(
       options.env,
       {
         ...defaultLimits(),
         ...(options.memoryBytes === undefined ? {} : { memoryBytes: options.memoryBytes }),
       },
-      PASTA_LIMITS.memoryBytes + (proxied ? PROXY_PROCESS_LIMITS.memoryBytes : 0),
+      helperMemoryBytes(proxied),
     );
     if (
       limits.how !== 'cgroup' ||
@@ -577,20 +573,7 @@ export class SecuritySession implements EngagementWindow {
       });
       if ('error' in made) return undo(`the virtual machine cannot start: ${made.error}`);
       guest = made;
-      for (const id of guestFor.fixedByOperator) {
-        const program = ADVISORIES.find((advisory) => advisory.id === id)?.program ?? 'QEMU';
-        const release =
-          program === 'QEMU'
-            ? `QEMU ${guestFor.qemuVersion}`
-            : guestFor.slirpVersion === null
-              ? 'the libslirp QEMU runs, whose release cannot be read,'
-              : `libslirp ${guestFor.slirpVersion}`;
-        guestWarnings.push(
-          `the operator says ${release} holds the fix of ${id}, which its release does not show`,
-        );
-      }
-      guestWarnings.push(...firmwareWarnings(guestFor.firmware));
-      guestWarnings.push(...processorWarnings(guestFor.processor, cores));
+      guestWarnings.push(...guestHostWarnings(guestFor, cores));
       for (const network of made.shadowed) {
         guestWarnings.push(
           `the scope's ${network.address}/${network.prefix} holds the virtual machine's own network, ${network.family === 4 ? made.network.network : made.network.network6}, whose addresses the guest cannot reach`,

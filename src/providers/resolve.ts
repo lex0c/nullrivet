@@ -137,16 +137,23 @@ const resolveCapabilities = async (
   };
 };
 
-// Capabilities come from the compiled catalog first, then from the family's discovery endpoint,
-// then from DEFAULT_CAPABILITIES; overrides apply last over any source. Nothing is read from or
-// written to disk. An abort of `options.signal` during discovery throws AbortError.
-export const resolveModel = async (
-  id: string,
-  options: ResolveOptions = {},
-): Promise<ResolveResult> => {
-  const env = options.env ?? process.env;
-  const overrides = options.overrides ?? {};
+export interface ModelEndpoint {
+  model: string;
+  adapter: FamilyAdapter;
+  entry: ModelEntry | undefined;
+  baseURL: string;
+  apiKey: string | undefined;
+  // What the operator is told of the endpoint, such as a key sent unencrypted.
+  warnings: string[];
+}
 
+// What resolving `id` takes from the environment alone, or why it cannot be resolved. Makes no
+// request.
+export const modelEndpoint = (
+  id: string,
+  env: Env,
+  overrides: ModelOverrides = {},
+): { ok: true; value: ModelEndpoint } | { ok: false; error: string } => {
   // Split at the first slash only: OpenRouter model names contain slashes themselves.
   const slash = id.indexOf('/');
   if (slash <= 0 || slash === id.length - 1) {
@@ -187,6 +194,31 @@ export const resolveModel = async (
     }
   }
 
+  const warnings: string[] = [];
+  // A compatible server on the local network is often reached over plain HTTP, so this is not
+  // refused; the operator is told that the key travels unencrypted.
+  const endpoint = new URL(baseURL);
+  if (apiKey !== undefined && endpoint.protocol === 'http:' && !isLoopback(endpoint.hostname)) {
+    warnings.push(
+      `${adapter.apiKeyEnv} is sent unencrypted to ${endpoint.origin}, which ${adapter.baseUrlEnv} names over http; use https unless the network to it is trusted`,
+    );
+  }
+  return { ok: true, value: { model, adapter, entry, baseURL, apiKey, warnings } };
+};
+
+// Capabilities come from the compiled catalog first, then from the family's discovery endpoint,
+// then from DEFAULT_CAPABILITIES; overrides apply last over any source. Nothing is read from or
+// written to disk. An abort of `options.signal` during discovery throws AbortError.
+export const resolveModel = async (
+  id: string,
+  options: ResolveOptions = {},
+): Promise<ResolveResult> => {
+  const env = options.env ?? process.env;
+  const overrides = options.overrides ?? {};
+  const found = modelEndpoint(id, env, overrides);
+  if (!found.ok) return found;
+  const { model, adapter, entry, baseURL, apiKey } = found.value;
+
   const resolved = await resolveCapabilities(
     id,
     model,
@@ -197,15 +229,7 @@ export const resolveModel = async (
   );
   if (!resolved.ok) return resolved;
 
-  const warnings = [...resolved.warnings];
-  // A compatible server on the local network is often reached over plain HTTP, so this is not
-  // refused; the operator is told that the key travels unencrypted.
-  const endpoint = new URL(baseURL);
-  if (apiKey !== undefined && endpoint.protocol === 'http:' && !isLoopback(endpoint.hostname)) {
-    warnings.push(
-      `${adapter.apiKeyEnv} is sent unencrypted to ${endpoint.origin}, which ${adapter.baseUrlEnv} names over http; use https unless the network to it is trusted`,
-    );
-  }
+  const warnings = [...resolved.warnings, ...found.value.warnings];
   const factoryOptions: ProviderFactoryOptions = {
     baseURL,
     capabilities: applyOverrides(resolved.capabilities, overrides),
