@@ -8,6 +8,7 @@ import {
   type DaemonSnapshot,
   type ExportModule,
   INSTRUMENTS,
+  SPANS,
   Telemetry,
   type TelemetryDeps,
 } from '../../src/daemon/telemetry.ts';
@@ -15,7 +16,10 @@ import type {
   ExportOutcome,
   MetricsOptions,
   Observation,
+  OpenSpan,
   SpanCounts,
+  SpanEnd,
+  SpanStart,
   TelemetryFault,
   TracesOptions,
 } from '../../src/telemetry/otlp.ts';
@@ -113,6 +117,16 @@ const NO_SPANS: SpanCounts = {
   limited: 0,
 };
 
+// A span the fake export made: what it was started and ended with, and its parent.
+interface MadeSpan extends SpanStart {
+  parent: MadeSpan | null;
+  ref: { traceId: string; spanId: string };
+  ended?: SpanEnd;
+}
+
+// The date the fake clocks start at; the monotonic clock starts at 1000.
+const WALL = Date.UTC(2026, 11, 16, 10, 0, 0) - 1_000;
+
 // Starts the telemetry with exports that keep what they are given, in place of the SDK's.
 const started = async (
   extra: Partial<TelemetryDeps> = {},
@@ -124,7 +138,27 @@ const started = async (
   let options: MetricsOptions | undefined;
   let tracesOptions: TracesOptions | undefined;
   const spans: SpanCounts = { ...NO_SPANS };
+  const made: MadeSpan[] = [];
+  const open = (start: SpanStart, parent: MadeSpan | null): OpenSpan => {
+    const span: MadeSpan = {
+      ...start,
+      parent,
+      ref: {
+        traceId: parent?.ref.traceId ?? `trace-${made.length}`,
+        spanId: `span-${made.length}`,
+      },
+    };
+    made.push(span);
+    return {
+      ref: span.ref,
+      child: (child) => open(child, span),
+      end: (end) => {
+        span.ended ??= end;
+      },
+    };
+  };
   let clock = 1_000;
+  let wall = WALL;
   const stop = () => new Promise<boolean>((resolve) => setTimeout(() => resolve(true), shutdownMs));
   const load = async (): Promise<ExportModule> => ({
     startMetrics: (given) => {
@@ -138,7 +172,7 @@ const started = async (
     startTraces: (given) => {
       tracesOptions = given;
       return {
-        trace: () => ({ child: () => ({}) as never, end: () => undefined }),
+        trace: (start) => open(start, null),
         counts: spans,
         shutdown: stop,
       };
@@ -155,6 +189,7 @@ const started = async (
     write: (record) => written.push(record),
     secrets: [{ value: 'otlp-token-secret', what: 'header Authorization of the telemetry' }],
     monotonic: () => clock,
+    now: () => wall + clock,
     load,
     ...extra,
   });
@@ -163,6 +198,7 @@ const started = async (
     written,
     recorded,
     spans,
+    made,
     options: () => {
       if (options === undefined) throw new Error('the export was not started');
       return options;
@@ -174,8 +210,20 @@ const started = async (
     advance: (ms: number) => {
       clock += ms;
     },
+    // The date moves, as an operator or NTP setting it would; the monotonic clock does not.
+    setDate: (ms: number) => {
+      wall += ms;
+    },
   };
 };
+
+// A span's times and place, without what is the same for every span.
+const shape = (span: MadeSpan) => ({
+  name: span.name,
+  parent: span.parent?.name ?? null,
+  from: span.startMs - WALL,
+  to: (span.ended?.endMs ?? Number.NaN) - WALL,
+});
 
 const declaredIn = (observation: Observation, options: MetricsOptions): boolean => {
   const spec = options.instruments.find((instrument) => instrument.name === observation.name);
@@ -505,13 +553,13 @@ describe('Telemetry', () => {
         type: 'telemetry.fault',
         signal: 'metrics',
         fault: 'internal',
-        error: 'the OpenTelemetry SDK reported an error',
+        error: 'the OpenTelemetry SDK reported or raised an error',
       },
       {
         type: 'telemetry.fault',
         signal: 'traces',
         fault: 'internal',
-        error: 'the OpenTelemetry SDK reported an error',
+        error: 'the OpenTelemetry SDK reported or raised an error',
       },
     ]);
     // The spans a receiver refused are counted by the export, not as data points.
@@ -638,6 +686,252 @@ describe('Telemetry', () => {
     expect(recorded).toEqual([]);
   });
 
+  test('traces a session from its first event: its window, wait, checks, agent and verification', async () => {
+    const { telemetry, made, advance, setDate } = await started({}, TRACES_ONLY);
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    // Set back an hour while the session runs: its spans keep the times it started with.
+    setDate(-3_600_000);
+    steps?.checked(1_000, 1_010, false);
+    steps?.taskStarted(1_020);
+    steps?.agentStarted(1_500);
+    steps?.agentStarted(1_600);
+    steps?.taskEnded(5_000);
+    steps?.verified(5_000, 5_200, 'complete');
+    advance(4_300);
+    telemetry.sessionEnded(session(), running);
+    const [root] = made;
+    expect(steps?.traceId).toBe(root?.ref.traceId ?? '');
+    expect(made.map(shape)).toEqual([
+      { name: 'nullrivet.session', parent: null, from: 100, to: 5_300 },
+      { name: 'nullrivet.batch.window', parent: 'nullrivet.session', from: 100, to: 400 },
+      { name: 'nullrivet.queue.wait', parent: 'nullrivet.session', from: 400, to: 900 },
+      { name: 'nullrivet.session.check', parent: 'nullrivet.session', from: 1_000, to: 1_010 },
+      { name: 'invoke_agent ssh', parent: 'nullrivet.session', from: 1_020, to: 5_000 },
+      { name: 'nullrivet.task.start', parent: 'invoke_agent ssh', from: 1_020, to: 1_500 },
+      { name: 'nullrivet.evidence.verify', parent: 'nullrivet.session', from: 5_000, to: 5_200 },
+    ]);
+    expect(root?.attributes).toEqual({
+      'nullrivet.rule': 'ssh',
+      'nullrivet.preset': 'monitor',
+      'nullrivet.model': 'ollama/qwen2.5-coder:7b',
+      'nullrivet.events.count': 1,
+    });
+    expect(root?.ended).toEqual({
+      endMs: WALL + 5_300,
+      attributes: {
+        'nullrivet.outcome': 'done',
+        'nullrivet.findings.count': 2,
+        'nullrivet.tokens.input': 1_000,
+        'nullrivet.tokens.output': 200,
+        'nullrivet.tokens.cache_read': 50,
+        'nullrivet.tokens.cache_write': 0,
+        'nullrivet.tokens.estimated': 300,
+        'nullrivet.accounting': 'complete',
+        'nullrivet.verdict': 'complete',
+      },
+    });
+    const agent = made.find((span) => span.kind === 'agent');
+    expect(agent?.attributes).toEqual({
+      'gen_ai.operation.name': 'invoke_agent',
+      'gen_ai.agent.name': 'ssh',
+    });
+    expect(made.find((span) => span.kind === 'verify')?.attributes).toEqual({
+      'nullrivet.verdict': 'complete',
+    });
+    // Every attribute is one its kind declares, and none holds what a task or an event wrote.
+    for (const span of made) {
+      const declared = SPANS.find((spec) => spec.kind === span.kind)?.attributes ?? [];
+      const keys = Object.keys({ ...span.attributes, ...span.ended?.attributes });
+      expect(keys.filter((key) => !declared.includes(key))).toEqual([]);
+      expect(span.ended).toBeDefined();
+    }
+    const text = JSON.stringify(made);
+    for (const kept of ['MARKER', 'session-id-1', '10.9.9.9']) expect(text).not.toContain(kept);
+  });
+
+  test("starts a periodic rule's trace as it was queued, and one with no queue as it started", async () => {
+    const { telemetry, made } = await started({}, TRACES_ONLY);
+    const { receivedAt: _received, ...periodic } = batch({ events: [] });
+    telemetry.sessionStarted(periodic);
+    telemetry.sessionEnded(session(), periodic);
+    const { queuedAt: _queued, ...direct } = { ...periodic, startedAt: 700 };
+    telemetry.sessionStarted(direct);
+    telemetry.sessionEnded(session(), direct);
+    expect(made.map(shape)).toEqual([
+      { name: 'nullrivet.session', parent: null, from: 400, to: 1_000 },
+      { name: 'nullrivet.queue.wait', parent: 'nullrivet.session', from: 400, to: 900 },
+      { name: 'nullrivet.session', parent: null, from: 700, to: 1_000 },
+    ]);
+  });
+
+  test("ends a failed session's spans in error, by the failure's name; a cancelled one in none", async () => {
+    const { telemetry, made } = await started({}, TRACES_ONLY);
+    const run = (record: SessionRecord, refused = false, spawned = true) => {
+      const running = batch();
+      const steps = telemetry.sessionStarted(running);
+      steps?.checked(1_000, 1_001, refused);
+      if (spawned) steps?.taskStarted(1_002);
+      telemetry.sessionEnded(record, running);
+    };
+    const { reason: _reason, ...unended } = session();
+    run({ ...unended, failure: 'deadline' });
+    run({ ...unended, failure: 'unsafe', evidence: null }, true, false);
+    run(session({ reason: 'aborted', failure: 'cancelled' }));
+    run(session({ reason: 'error' }));
+    const ends = made
+      .filter((span) => span.kind !== 'step' || span.name === 'nullrivet.session.check')
+      .map((span) => [span.name, span.ended?.status ?? null, span.ended?.description ?? null]);
+    expect(ends).toEqual([
+      ['nullrivet.session', 'error', 'deadline'],
+      ['nullrivet.session.check', null, null],
+      ['invoke_agent ssh', 'error', 'deadline'],
+      ['nullrivet.session', 'error', 'unsafe'],
+      ['nullrivet.session.check', 'error', 'unsafe'],
+      ['nullrivet.session', null, null],
+      ['nullrivet.session.check', null, null],
+      ['invoke_agent ssh', null, null],
+      ['nullrivet.session', 'error', 'error'],
+      ['nullrivet.session.check', null, null],
+      ['invoke_agent ssh', 'error', 'error'],
+    ]);
+    const unsafe = made.filter((span) => span.parent === null)[1];
+    expect(unsafe?.ended?.attributes).toMatchObject({ 'nullrivet.outcome': 'unsafe' });
+    expect(unsafe?.ended?.attributes).not.toHaveProperty('nullrivet.verdict');
+  });
+
+  test('draws the sessions it traces at the rate, and records the metrics of every one', async () => {
+    const draws = [0.05, 0.5, 0.0999, 0.1];
+    const left = [...draws];
+    const { telemetry, made, recorded } = await started(
+      { random: () => left.shift() ?? 0 },
+      { ...BOTH, traces: { sampleRate: 0.1 } },
+    );
+    const traced = draws.map(() => {
+      const running = batch();
+      const steps = telemetry.sessionStarted(running);
+      telemetry.sessionEnded(session(), running);
+      return steps !== null;
+    });
+    expect(traced).toEqual([true, false, true, false]);
+    expect(made.filter((span) => span.parent === null)).toHaveLength(2);
+    expect(
+      recorded.filter((observation) => observation.name === 'nullrivet.daemon.session.duration'),
+    ).toHaveLength(4);
+  });
+
+  test('traces no session without the traces, nor once it was shut down', async () => {
+    const metricsOnly = await started();
+    expect(metricsOnly.telemetry.sessionStarted(batch())).toBeNull();
+    const { telemetry, made } = await started({}, TRACES_ONLY);
+    await telemetry.shutdown(0);
+    expect(telemetry.sessionStarted(batch())).toBeNull();
+    expect(made).toEqual([]);
+  });
+
+  test('keeps apart the traces of sessions of one rule that run at once', async () => {
+    const { telemetry, made } = await started({}, TRACES_ONLY);
+    // One rule, as the daemon's batches of a rule share it.
+    const shared = rule();
+    const first = batch({ rule: shared });
+    const second = batch({ rule: shared });
+    const one = telemetry.sessionStarted(first);
+    const two = telemetry.sessionStarted(second);
+    two?.taskStarted(1_100);
+    one?.taskStarted(1_200);
+    telemetry.sessionEnded(session({ findings: [] }), second);
+    one?.verified(1_300, 1_400, null);
+    telemetry.sessionEnded(session(), first);
+    expect(one?.traceId).not.toBe(two?.traceId);
+    for (const span of made) {
+      let root = span;
+      while (root.parent !== null) root = root.parent;
+      expect(span.ref.traceId).toBe(root.ref.traceId);
+    }
+    const traceOf = (span: MadeSpan) => span.parent?.ref.traceId;
+    expect(made.filter((span) => span.kind === 'agent').map(traceOf)).toEqual([
+      two?.traceId,
+      one?.traceId,
+    ]);
+    expect(traceOf(made.find((span) => span.kind === 'verify') as MadeSpan)).toBe(one?.traceId);
+    const findings = Object.fromEntries(
+      made
+        .filter((span) => span.parent === null)
+        .map((span) => [span.ref.traceId, span.ended?.attributes?.['nullrivet.findings.count']]),
+    );
+    expect(findings).toEqual({ [one?.traceId ?? '']: 2, [two?.traceId ?? '']: 0 });
+    expect(made.every((span) => span.ended !== undefined)).toBe(true);
+  });
+
+  test("counts an error while a session's trace is made as a fault of the traces, never the session's", async () => {
+    const failing = await started(
+      {
+        load: async () => ({
+          startMetrics: () => ({ record: () => undefined, shutdown: async () => true }),
+          startTraces: () => ({
+            trace: () => {
+              throw new Error('the SDK failed');
+            },
+            counts: NO_SPANS,
+            shutdown: async () => true,
+          }),
+        }),
+      },
+      TRACES_ONLY,
+    );
+    expect(failing.telemetry.sessionStarted(batch())).toBeNull();
+    expect(failing.telemetry.stats.faults.internal).toBe(1);
+    expect(failing.written).toEqual([
+      {
+        type: 'telemetry.fault',
+        signal: 'traces',
+        fault: 'internal',
+        error: 'the OpenTelemetry SDK reported or raised an error',
+      },
+    ]);
+    // A step that fails is counted, and the session is told nothing of it.
+    const throwing: OpenSpan = {
+      ref: { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16) },
+      child: () => {
+        throw new Error('the SDK failed');
+      },
+      end: () => {
+        throw new Error('the SDK failed');
+      },
+    };
+    const partly = await started(
+      {
+        load: async () => ({
+          startMetrics: () => ({ record: () => undefined, shutdown: async () => true }),
+          startTraces: () => ({
+            trace: () => throwing,
+            counts: NO_SPANS,
+            shutdown: async () => true,
+          }),
+        }),
+      },
+      TRACES_ONLY,
+    );
+    const running = batch();
+    const steps = partly.telemetry.sessionStarted(running);
+    expect(steps).toBeNull();
+    const { receivedAt: _r, queuedAt: _q, ...unqueued } = batch();
+    const later = partly.telemetry.sessionStarted(unqueued);
+    expect(later?.traceId).toBe('a'.repeat(32));
+    expect(() => {
+      later?.checked(1, 2, false);
+      later?.taskStarted(3);
+      later?.verified(4, 5, 'complete');
+      partly.telemetry.sessionEnded(session(), unqueued);
+    }).not.toThrow();
+    expect(partly.telemetry.stats.faults.internal).toBe(5);
+  });
+
+  test('declares the kinds of span it makes, each with its attribute keys', () => {
+    expect(SPANS.map((spec) => spec.kind)).toEqual(['session', 'agent', 'step', 'verify']);
+    for (const spec of SPANS) expect(new Set(spec.attributes).size).toBe(spec.attributes.length);
+  });
+
   test('declares each instrument once, with its attribute keys', () => {
     const names = INSTRUMENTS.map((instrument) => instrument.name);
     expect(new Set(names).size).toBe(names.length);
@@ -701,6 +995,57 @@ describe('Telemetry with the export of the SDK', () => {
     expect(body).not.toContain('10.9.9.9');
     expect(body).not.toContain('otlp-token-secret');
     expect(headers[0]?.authorization).toBe('Bearer otlp-token-secret');
+  });
+
+  test("exports a session's trace with the SDK: one trace, its hierarchy, and none of what the task or the events wrote", async () => {
+    bodies.length = 0;
+    const written: OutputRecord[] = [];
+    const telemetry = await startedWith(written);
+    const running = batch({
+      receivedAt: performance.now() - 3_000,
+      queuedAt: performance.now() - 2_000,
+      startedAt: performance.now() - 1_000,
+    });
+    const steps = telemetry.sessionStarted(running);
+    const at = performance.now();
+    steps?.checked(at - 1_000, at - 990, false);
+    steps?.taskStarted(at - 980);
+    steps?.agentStarted(at - 900);
+    steps?.taskEnded(at - 100);
+    steps?.verified(at - 100, at - 50, 'complete');
+    telemetry.sessionEnded(session(), running);
+    await telemetry.shutdown(5_000);
+    expect(written).toEqual([]);
+    const traced = bodies.find((body) => body.includes('resourceSpans')) ?? '';
+    const spans = (
+      JSON.parse(traced) as {
+        resourceSpans: {
+          scopeSpans: {
+            spans: { traceId: string; spanId: string; parentSpanId?: string; name: string }[];
+          }[];
+        }[];
+      }
+    ).resourceSpans.flatMap((resource) => resource.scopeSpans.flatMap((scope) => scope.spans));
+    const byName = new Map(spans.map((span) => [span.name, span]));
+    const root = byName.get('nullrivet.session');
+    expect(root?.traceId).toBe(steps?.traceId ?? '');
+    expect([...byName.keys()].sort()).toEqual([
+      'invoke_agent ssh',
+      'nullrivet.batch.window',
+      'nullrivet.evidence.verify',
+      'nullrivet.queue.wait',
+      'nullrivet.session',
+      'nullrivet.session.check',
+      'nullrivet.task.start',
+    ]);
+    for (const span of spans) expect(span.traceId).toBe(root?.traceId ?? '');
+    expect(byName.get('nullrivet.task.start')?.parentSpanId).toBe(
+      byName.get('invoke_agent ssh')?.spanId ?? '',
+    );
+    expect(byName.get('invoke_agent ssh')?.parentSpanId).toBe(root?.spanId ?? '');
+    for (const kept of ['MARKER', 'session-id-1', '10.9.9.9', 'otlp-token-secret']) {
+      expect(traced).not.toContain(kept);
+    }
   });
 
   test("writes no text of a receiver's answer that quotes a header, however short", async () => {

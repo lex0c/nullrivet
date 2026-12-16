@@ -699,6 +699,27 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
     expect(without.ok && without.value.telemetry).toBeUndefined();
   });
 
+  test('exports the metrics, the traces or both, all the sessions traced by default', async () => {
+    const traced = async (telemetry: unknown) => {
+      const loaded = await load(telemetry);
+      if (!loaded.ok) throw new Error(loaded.error);
+      return loaded.value.telemetry;
+    };
+    const only = await traced({ endpointEnv: 'OTLP_ENDPOINT', traces: {} });
+    expect(only?.traces).toEqual({ sampleRate: 1 });
+    expect(only?.metrics).toBeUndefined();
+    // The interval is not checked against the timeout without the metrics it paces.
+    expect(
+      await traced({
+        endpointEnv: 'OTLP_ENDPOINT',
+        timeoutSeconds: 60,
+        traces: { sampleRate: 0.1 },
+      }),
+    ).toMatchObject({ traces: { sampleRate: 0.1 }, timeoutMs: 60_000 });
+    const both = await traced(minimal({ traces: { sampleRate: 0.25 } }));
+    expect(both).toMatchObject({ metrics: { intervalMs: 60_000 }, traces: { sampleRate: 0.25 } });
+  });
+
   test('refuses a telemetry it cannot export safely, naming the item and never a credential', async () => {
     const at = (url: string) => ({ ...env, OTLP_ENDPOINT: url });
     const cases: [unknown, Record<string, string>, string][] = [
@@ -730,6 +751,21 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
         { ...env, ANTHROPIC_API_KEY: env.OTLP_ENDPOINT },
         'telemetry.endpointEnv: names ANTHROPIC_API_KEY, which the daemon gives its tasks',
       ],
+      // The traces alone hold their credentials as the metrics do.
+      [
+        { endpointEnv: 'ANTHROPIC_API_KEY', traces: {} },
+        { ...env, ANTHROPIC_API_KEY: env.OTLP_ENDPOINT },
+        'telemetry.endpointEnv: names ANTHROPIC_API_KEY, which the daemon gives its tasks',
+      ],
+      [
+        {
+          endpointEnv: 'OTLP_ENDPOINT',
+          traces: {},
+          headers: { Authorization: { valueEnv: 'OPENAI_API_KEY' } },
+        },
+        { ...env, OPENAI_API_KEY: TOKEN },
+        'names OPENAI_API_KEY, which the daemon gives its tasks',
+      ],
       [
         minimal({ protocol: 'grpc' }),
         env,
@@ -740,7 +776,11 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
         env,
         'telemetry.timeoutSeconds: must be an integer from 1 to 60',
       ],
-      [{ endpointEnv: 'OTLP_ENDPOINT' }, env, 'telemetry.metrics: is required'],
+      [
+        { endpointEnv: 'OTLP_ENDPOINT' },
+        env,
+        'telemetry: must name what the daemon exports: metrics, traces or both',
+      ],
       [
         minimal({ metrics: { intervalSeconds: 5 } }),
         env,
@@ -756,9 +796,18 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
         env,
         'telemetry.metrics: unknown field "temporality"',
       ],
-      // Not taken while the daemon makes no span of its sessions.
-      [minimal({ traces: {} }), env, 'telemetry: unknown field "traces"'],
-      [{ endpointEnv: 'OTLP_ENDPOINT', traces: {} }, env, 'telemetry: unknown field "traces"'],
+      ...[0, -0.5, 1.5, '0.5', null].map(
+        (sampleRate): [unknown, Record<string, string>, string] => [
+          minimal({ traces: { sampleRate } }),
+          env,
+          'telemetry.traces.sampleRate: must be a number above 0 and at most 1',
+        ],
+      ),
+      [
+        minimal({ traces: { sampleRate: 1, sampler: 'parent' } }),
+        env,
+        'telemetry.traces: unknown field "sampler"',
+      ],
       [minimal({ endpoint: env.OTLP_ENDPOINT }), env, 'telemetry: unknown field "endpoint"'],
       [minimal({ headers: [] }), env, 'telemetry.headers: must be an object'],
       [

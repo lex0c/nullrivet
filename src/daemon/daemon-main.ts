@@ -312,8 +312,9 @@ const run = async (args: readonly string[]): Promise<number> => {
   const supervisor = new Supervisor({
     config,
     ...(kept === null ? {} : { budget: kept.budget, persist: kept.persist }),
-    start: (batch) =>
-      startSession(batch, {
+    start: (batch) => {
+      const steps = telemetry?.sessionStarted(batch) ?? null;
+      return startSession(batch, {
         command: nullrivetCommand,
         env: process.env,
         // The executable is looked at last: the task is started from it next, with nothing
@@ -326,7 +327,9 @@ const run = async (args: readonly string[]): Promise<number> => {
           null,
         stalled,
         verify: verifiedWhileUsable(executable, evidenceVerifier(nullrivetCommand, process.env)),
-      }),
+        ...(steps === null ? {} : { steps }),
+      });
+    },
     write: record,
     fault,
     stalledChecks: () => stalled.rules(),

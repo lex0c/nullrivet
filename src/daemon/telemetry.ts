@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { getRandomValues, randomUUID } from 'node:crypto';
 import { errorMessage } from '../errors.ts';
+import type { VerdictStatus } from '../sandbox/evidence-verify.ts';
 import type { Secret } from '../sandbox/redaction.ts';
 import type {
   ExportOutcome,
@@ -7,6 +8,7 @@ import type {
   MetricsExport,
   MetricsOptions,
   Observation,
+  OpenSpan,
   SpanCounts,
   SpanKindSpec,
   TelemetryFault,
@@ -19,7 +21,7 @@ import type { Batch } from './events.ts';
 import type { HeartbeatStats } from './heartbeat.ts';
 import { type Notification, plainText } from './notifications.ts';
 import type { ChannelStats } from './notifier.ts';
-import type { SessionRecord } from './session.ts';
+import { type SessionRecord, type SessionSteps, sessionFailed } from './session.ts';
 import type { OutputRecord, SupervisorCounts, SupervisorHealth } from './supervisor.ts';
 
 // The daemon's metrics and traces, exported over OTLP/HTTP to the endpoint the configuration names.
@@ -75,6 +77,20 @@ const TOKEN_TYPE = 'nullrivet.token.type';
 const VERDICT = 'nullrivet.verdict';
 const RESOURCE = 'nullrivet.budget.resource';
 const SIGNAL = 'nullrivet.signal';
+const EVENTS_COUNT = 'nullrivet.events.count';
+const FINDINGS_COUNT = 'nullrivet.findings.count';
+const ACCOUNTING = 'nullrivet.accounting';
+const TOKENS = {
+  input: 'nullrivet.tokens.input',
+  output: 'nullrivet.tokens.output',
+  cacheRead: 'nullrivet.tokens.cache_read',
+  cacheWrite: 'nullrivet.tokens.cache_write',
+  estimated: 'nullrivet.tokens.estimated',
+} as const;
+// Of the GenAI semantic conventions of OpenTelemetry, the agent's span: its name, `invoke_agent`
+// and the agent's, and these two attributes.
+const GENAI_OPERATION = 'gen_ai.operation.name';
+const GENAI_AGENT = 'gen_ai.agent.name';
 
 // Seconds, for durations from a second to an hour.
 const SESSION_BUCKETS = [1, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600];
@@ -266,7 +282,7 @@ const FAULT_TEXT: Record<TelemetryFault, string> = {
   collection: "the daemon's counts could not be read for a collection",
   attributes: 'an observation or a span carried an attribute it does not declare',
   serialization: 'the export could not be serialized',
-  internal: 'the OpenTelemetry SDK reported an error',
+  internal: 'the OpenTelemetry SDK reported or raised an error',
 };
 
 // The exports of a signal, by outcome. `invalid`: answered with what is not an OTLP response.
@@ -283,8 +299,40 @@ export interface TelemetryStats {
   faults: Record<TelemetryFault, number>;
 }
 
-// The spans of the sessions are added with the sessions' traces.
-export const SPANS: readonly SpanKindSpec[] = [];
+// The spans of a session's trace, by kind: the session, its root; the agent, from the task's start
+// to its end; the steps the daemon times; and the verification of the evidence log.
+export const SPANS: readonly SpanKindSpec[] = [
+  {
+    kind: 'session',
+    attributes: [
+      RULE,
+      PRESET,
+      MODEL,
+      EVENTS_COUNT,
+      OUTCOME,
+      FINDINGS_COUNT,
+      ...Object.values(TOKENS),
+      VERDICT,
+      ACCOUNTING,
+    ],
+  },
+  { kind: 'agent', attributes: [GENAI_OPERATION, GENAI_AGENT] },
+  { kind: 'step', attributes: [] },
+  { kind: 'verify', attributes: [VERDICT] },
+];
+
+// A session's trace while the session runs: its root, its agent's span once the task started, and
+// the times the agent's span ends at, by the monotonic clock.
+interface SessionTrace {
+  root: OpenSpan;
+  // From the monotonic clock to the epoch, as it was when the session started: a change of the
+  // date while it runs moves none of its spans against the others.
+  epoch: (at: number) => number;
+  agent: OpenSpan | null;
+  taskStartedAt?: number;
+  agentStarted?: true;
+  taskEndedAt?: number;
+}
 
 const NO_SPANS: SpanCounts = {
   created: 0,
@@ -307,10 +355,15 @@ export interface TelemetryDeps {
   // answers is written: their text could quote a header the daemon sent.
   secrets: readonly Secret[];
   monotonic?: () => number;
+  now?: () => number;
+  // A number from 0 up to 1, for the draw of the sessions traced.
+  random?: () => number;
   fetch?: typeof fetch;
   // The export's module, in place of the one the executable embeds.
   load?: () => Promise<ExportModule>;
 }
+
+const randomFraction = (): number => (getRandomValues(new Uint32Array(1))[0] ?? 0) / 2 ** 32;
 
 interface SignalState {
   exports: ExportCounts;
@@ -342,6 +395,9 @@ export class Telemetry {
   };
   private readonly faultsTold = new Set<string>();
   private readonly monotonic: () => number;
+  // Keyed by the batch a session runs, which nothing keeps once the session ended or was lost: the
+  // trace of a session that has no record is let go with it, never exported.
+  private readonly sessionTraces = new WeakMap<Batch, SessionTrace>();
 
   private constructor(private readonly deps: TelemetryDeps) {
     this.monotonic = deps.monotonic ?? (() => performance.now());
@@ -530,8 +586,128 @@ export class Telemetry {
     return observations;
   }
 
+  // Opens the trace of a session as it starts, when the traces are exported and the session is
+  // drawn for them; null otherwise. The draw is the session's alone: the metrics count every one.
+  sessionStarted(batch: Batch): SessionSteps | null {
+    const traces = this.traces;
+    const rate = this.deps.config.telemetry.traces?.sampleRate;
+    if (traces === null || rate === undefined) return null;
+    if (rate < 1 && (this.deps.random ?? randomFraction)() >= rate) return null;
+    return this.traced(() => {
+      const monotonic = this.monotonic();
+      const anchor = (this.deps.now ?? Date.now)() - monotonic;
+      const epoch = (at: number): number => anchor + at;
+      const { rule, receivedAt, queuedAt } = batch;
+      const startedAt = batch.startedAt ?? monotonic;
+      const root = traces.trace({
+        kind: 'session',
+        name: 'nullrivet.session',
+        startMs: epoch(receivedAt ?? queuedAt ?? startedAt),
+        attributes: {
+          [RULE]: rule.id,
+          [PRESET]: rule.preset,
+          [MODEL]: rule.model,
+          [EVENTS_COUNT]: batch.events.length,
+        },
+      });
+      const ref = root.ref;
+      if (ref === undefined) return null;
+      const step = (name: string, from: number, to: number, failed = false): void =>
+        root
+          .child({ kind: 'step', name, startMs: epoch(from) })
+          .end({ endMs: epoch(to), ...(failed ? { status: 'error', description: 'unsafe' } : {}) });
+      if (receivedAt !== undefined && queuedAt !== undefined) {
+        step('nullrivet.batch.window', receivedAt, queuedAt);
+      }
+      if (queuedAt !== undefined) step('nullrivet.queue.wait', queuedAt, startedAt);
+      const trace: SessionTrace = { root, epoch, agent: null };
+      this.sessionTraces.set(batch, trace);
+      return {
+        traceId: ref.traceId,
+        checked: (start, end, refused) =>
+          this.traced(() => step('nullrivet.session.check', start, end, refused)),
+        taskStarted: (at) =>
+          this.traced(() => {
+            trace.taskStartedAt = at;
+            trace.agent = root.child({
+              kind: 'agent',
+              name: `invoke_agent ${rule.id}`,
+              startMs: epoch(at),
+              attributes: { [GENAI_OPERATION]: 'invoke_agent', [GENAI_AGENT]: rule.id },
+            });
+          }),
+        agentStarted: (at) =>
+          this.traced(() => {
+            const from = trace.taskStartedAt;
+            if (trace.agent === null || from === undefined || trace.agentStarted) return;
+            trace.agentStarted = true;
+            trace.agent
+              .child({ kind: 'step', name: 'nullrivet.task.start', startMs: epoch(from) })
+              .end({ endMs: epoch(at) });
+          }),
+        taskEnded: (at) => {
+          trace.taskEndedAt = at;
+        },
+        verified: (start, end, verdict) =>
+          this.traced(() =>
+            root
+              .child({
+                kind: 'verify',
+                name: 'nullrivet.evidence.verify',
+                startMs: epoch(start),
+                attributes: { [VERDICT]: verdictOf(verdict) },
+              })
+              .end({ endMs: epoch(end) }),
+          ),
+      };
+    });
+  }
+
+  // Ends a session's trace with its record: the agent's span at the task's end, the root now.
+  private endTrace(trace: SessionTrace, record: SessionRecord): void {
+    const failed = sessionFailed(record);
+    const status = failed
+      ? ({ status: 'error', description: record.failure ?? record.reason ?? 'error' } as const)
+      : {};
+    trace.agent?.end({
+      endMs: trace.epoch(trace.taskEndedAt ?? this.monotonic()),
+      ...status,
+    });
+    const { tokens } = record;
+    trace.root.end({
+      endMs: trace.epoch(this.monotonic()),
+      ...status,
+      attributes: {
+        [OUTCOME]: record.failure ?? record.reason ?? 'unknown',
+        [FINDINGS_COUNT]: record.findings.length,
+        [TOKENS.input]: tokens.input,
+        [TOKENS.output]: tokens.output,
+        [TOKENS.cacheRead]: tokens.cacheRead,
+        [TOKENS.cacheWrite]: tokens.cacheWrite,
+        [TOKENS.estimated]: tokens.estimated,
+        [ACCOUNTING]: record.accounting,
+        ...(record.evidence === null ? {} : { [VERDICT]: verdictOf(record.evidence.verified) }),
+      },
+    });
+  }
+
+  // Runs a part of a session's trace: an error in it is a fault of the traces, never the session's.
+  private traced<T>(part: () => T): T | null {
+    try {
+      return part();
+    } catch {
+      this.faulted('traces', 'internal');
+      return null;
+    }
+  }
+
   // A session's record, with the batch it ran.
   sessionEnded(record: SessionRecord, batch: Batch | undefined): void {
+    const trace = batch === undefined ? undefined : this.sessionTraces.get(batch);
+    if (trace !== undefined && batch !== undefined) {
+      this.sessionTraces.delete(batch);
+      this.traced(() => this.endTrace(trace, record));
+    }
     const rule = { [RULE]: record.rule };
     const outcome = record.failure ?? record.reason ?? 'unknown';
     if (batch?.startedAt !== undefined) {
@@ -580,7 +756,7 @@ export class Telemetry {
     if (record.evidence !== null) {
       this.record('nullrivet.daemon.evidence.verifications', 1, {
         ...rule,
-        [VERDICT]: record.evidence.verified ?? 'unverified',
+        [VERDICT]: verdictOf(record.evidence.verified),
       });
     }
   }
@@ -659,6 +835,8 @@ export class Telemetry {
     await Promise.all([metrics?.shutdown(ms), traces?.shutdown(ms)]);
   }
 }
+
+const verdictOf = (verdict: VerdictStatus | null): string => verdict ?? 'unverified';
 
 const budgetObservations = (
   name: string,

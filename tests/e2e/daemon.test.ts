@@ -900,6 +900,24 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
     expect(code).toBe(0);
     expect(stdout).toContain('metrics exported every 10 s over http/protobuf');
     expect(stdout).not.toContain(TOKEN);
+    const variables = { OTLP_ENDPOINT: 'https://otel.example', OTLP_TOKEN: TOKEN };
+    const { metrics: _metrics, ...traced } = telemetry;
+    for (const [given, said] of [
+      [
+        { ...traced, traces: { sampleRate: 0.1 } },
+        'traces of 10% of the sessions over http/protobuf',
+      ],
+      [
+        { ...telemetry, traces: {} },
+        'metrics exported every 10 s and traces of 100% of the sessions over http/protobuf',
+      ],
+    ] as const) {
+      const other = setUp({}, { telemetry: given });
+      const checked = await startDaemon([other.config, '--check'], other.home, '', variables)
+        .finished;
+      expect(checked.code).toBe(0);
+      expect(checked.stdout).toContain(said);
+    }
   }, 30_000);
 
   // An OTLP receiver: each request kept, and answered as the test sets, a full success by default.
@@ -985,6 +1003,69 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
     expect(`${stderr}${JSON.stringify(records)}`).not.toContain(TOKEN);
   }, 30_000);
 
+  test.if(sandboxTestsRun)(
+    "exports each session's trace, whose id its record holds, and nothing the events or the model wrote",
+    async () => {
+      const collector = otlpReceiver(() => Response.json({}));
+      server.handle(() => ({ text: 'MARKER-report of the model.' }));
+      const { config, home } = setUp(
+        {},
+        { telemetry: { ...telemetry, protocol: 'http/json', traces: {} } },
+      );
+      const { code, records } = await startDaemon(
+        [config],
+        home,
+        events([
+          { source: 'sshd', data: 'MARKER-event Failed password for root from 10.9.9.9' },
+          { source: 'sshd', data: 'MARKER-event again' },
+        ]),
+        { OTLP_ENDPOINT: collector.url, OTLP_TOKEN: TOKEN },
+      ).finished;
+      expect(code).toBe(0);
+      const session = records.find((record) => record.type === 'session');
+      expect(session).toMatchObject({ reason: 'done' });
+      const traced = collector.received.filter((request) => request.path === '/v1/traces');
+      const spans = traced.flatMap((request) =>
+        (
+          JSON.parse(request.body) as {
+            resourceSpans: {
+              scopeSpans: { spans: { traceId: string; name: string; status?: unknown }[] }[];
+            }[];
+          }
+        ).resourceSpans.flatMap((resource) => resource.scopeSpans.flatMap((scope) => scope.spans)),
+      );
+      // The verification of the evidence log has a span when the task kept a log.
+      const verified = session?.evidence !== null && session?.evidence !== undefined;
+      const names = [
+        'invoke_agent ssh',
+        'nullrivet.batch.window',
+        ...(verified ? ['nullrivet.evidence.verify'] : []),
+        'nullrivet.queue.wait',
+        'nullrivet.session',
+        'nullrivet.session.check',
+        'nullrivet.task.start',
+      ];
+      expect(spans.map((span) => span.name).sort()).toEqual(names);
+      const traceId = String(session?.traceId);
+      expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+      for (const span of spans) expect(span.traceId).toBe(traceId);
+      const sent = traced.map((request) => request.body).join('\n');
+      for (const kept of ['MARKER', '10.9.9.9', TOKEN, String(session?.id)]) {
+        expect(sent).not.toContain(kept);
+      }
+      expect(records.find((record) => record.type === 'stats')).toMatchObject({
+        telemetry: {
+          metrics: { exported: 1, failed: 0 },
+          traces: {
+            failed: 0,
+            spans: { created: names.length, exported: names.length, dropped: 0 },
+          },
+        },
+      });
+    },
+    60_000,
+  );
+
   test('a receiver that does not answer holds back neither the heartbeat nor the stop past its time', async () => {
     const silent = Bun.listen({
       hostname: '127.0.0.1',
@@ -996,7 +1077,10 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
     try {
       const { config, home } = setUp(
         { source: undefined, batch: undefined, every: '24h' },
-        { telemetry, heartbeat: { urlEnv: 'HEARTBEAT_URL', intervalSeconds: 30 } },
+        {
+          telemetry: { ...telemetry, traces: {} },
+          heartbeat: { urlEnv: 'HEARTBEAT_URL', intervalSeconds: 30 },
+        },
       );
       const { child, finished } = startDaemon([config], home, null, {
         OTLP_ENDPOINT: `http://${endpoint}`,
@@ -1012,8 +1096,12 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
       expect(records.filter((record) => record.type.startsWith('telemetry.'))).toEqual([
         { v: 1, type: 'telemetry.failed', signal: 'metrics', error: 'no answer in time' },
       ]);
+      // No session ran: the traces had nothing to send.
       expect(records.find((record) => record.type === 'stats')).toMatchObject({
-        telemetry: { metrics: { exported: 0, failed: 1 } },
+        telemetry: {
+          metrics: { exported: 0, failed: 1 },
+          traces: { exported: 0, failed: 0, spans: { created: 0 } },
+        },
       });
       expect(JSON.stringify(records)).not.toContain(endpoint);
     } finally {

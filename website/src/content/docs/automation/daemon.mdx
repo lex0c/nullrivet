@@ -225,15 +225,15 @@ Each record is one NDJSON line with `v: 1`, on stdout and, with `output`, append
 |---|---|
 | `daemon.started`, `daemon.stopping` | The daemon starts, or begins to stop, with the reason. |
 | `daemon.restart_required` | The executable the daemon starts its tasks from was replaced, as by `--update`: once for each replacement, with the running and the installed versions. |
-| `session` | A session ended: its rule, preset, events, exit code and end, tokens, findings, the model's last report, MCP calls and the evidence log, verified. |
+| `session` | A session ended: its rule, preset, events, exit code and end, tokens, findings, the model's last report, MCP calls and the evidence log, verified; with traces, the id of its trace. |
 | `budget.exceeded`, `scope.expired` | The budget held a session back, or an `offensive` rule's window ended. |
 | `input.closed` | An input ended. |
 | `events.dropped` | Once a minute, the events dropped, why, and the highest severity among them. |
 | `notification.failed` | A notification that was not sent. |
 | `heartbeat.withheld`, `heartbeat.failed`, `heartbeat.restored` | The daemon began to withhold its beats, with why; the check did not take one; the check takes them again. |
 | `canary.refused`, `canary.failed`, `canary.restored` | A canary renewed nothing, with why; its check did not take a post; the check takes them again. |
-| `telemetry.failed`, `telemetry.restored`, `telemetry.partial`, `telemetry.fault` | An export of the [metrics](#metrics) failed; one succeeded again; the receiver rejected part of one; an error inside the telemetry. |
-| `stats` | Every 15 minutes and at the end: events, sessions, findings, budget, notifications, beats, canaries and exports of the metrics. |
+| `telemetry.failed`, `telemetry.restored`, `telemetry.partial`, `telemetry.fault` | An export of the [metrics or the traces](#metrics-and-traces) failed; one succeeded again; the receiver rejected part of one; an error inside the telemetry. Each names its `signal`. |
+| `stats` | Every 15 minutes and at the end: events, sessions, findings, budget, notifications, beats, canaries, and the exports of the metrics and the traces. |
 
 After `nullrivet --update`, restart the daemon. Until then it keeps running its own version, and
 starts its tasks from the new executable as long as it has the same major version and is not older;
@@ -363,29 +363,35 @@ Give it an empty working directory. With `maxSeverity` `info`, a finding the mod
 stays off your routes whose `minSeverity` is higher. A session that ends shows that the provider,
 the key and the sandbox work and that the model answers, not how well it investigates.
 
-## Metrics
+## Metrics and traces
 
-With `telemetry`, the daemon exports metrics of its work over OTLP/HTTP to a receiver you run, such
-as an OpenTelemetry Collector, which forwards them to Prometheus, Grafana or another backend. Without
-the block nothing is exported, and nothing is ever sent to the maintainers.
+With `telemetry`, the daemon exports metrics of its work, and traces of its sessions, over OTLP/HTTP
+to a receiver you run, such as an OpenTelemetry Collector, which forwards them to Prometheus,
+Grafana, Tempo or another backend. Without the block nothing is exported, and nothing is ever sent
+to the maintainers.
 
 ```json title="daemon.json (excerpt)"
 "telemetry": {
   "endpointEnv": "NULLRIVET_OTLP_ENDPOINT",
   "headers": { "Authorization": { "scheme": "Bearer", "valueEnv": "NULLRIVET_OTLP_TOKEN" } },
   "metrics": { "intervalSeconds": 60 },
+  "traces": { "sampleRate": 1 },
   "resource": { "deployment.environment.name": "production", "host.name": "vm-prod-01" }
 }
 ```
 
 - `endpointEnv` names the variable that holds the receiver's base URL, as
-  `http://127.0.0.1:4318`; the metrics go to `/v1/metrics` under it. It must be `https://`, or
+  `http://127.0.0.1:4318`; the metrics go to `/v1/metrics` under it, and the traces to
+  `/v1/traces`. It must be `https://`, or
   `http://` on the same host. Put it, and the headers' values, in `daemon.env`: they are held as
   credentials, and never reach a task, a record or an error.
 - `headers` are sent with every request, each read from the variable its `valueEnv` names, after
   its `scheme` when it has one.
+- `metrics`, `traces` or both say what is exported. `metrics.intervalSeconds` is 10 to 3600, 60 by
+  default. `traces.sampleRate`, above 0 and up to 1, 1 by default, is the share of the sessions
+  traced; the metrics count every session whatever it is.
 - `protocol` is `http/protobuf`, the default, or `http/json`; `timeoutSeconds` is 1 to 60, 10 by
-  default; `metrics.intervalSeconds` is 10 to 3600, 60 by default.
+  default.
 - `resource` may declare `service.namespace`, `deployment.environment.name` and `host.name`. The
   daemon adds its name, its version and an id of each start, and reads nothing of the host itself.
 
@@ -393,10 +399,22 @@ The metrics count events, sessions, findings, tokens, the budget, notifications,
 canaries, and time the queue, the sessions and the delivery of alerts from the first event. Their
 attributes are your rules', channels' and models' names and fixed values such as severities:
 no text of a task, a model or an event is exported. `OTEL_*` variables are not read, so the
-environment cannot send the metrics anywhere the configuration does not say.
+environment cannot send the metrics or the traces anywhere the configuration does not say.
+
+Each traced session is one trace. Its root, `nullrivet.session`, runs from the batch's first event
+to the session's record, and holds the time the batch took to fill, the wait in the queue, the
+checks before the task, the agent's work (`invoke_agent <rule>`, with the start of its sandbox) and
+the verification of the evidence log. The root carries the rule, the outcome, the findings and the
+tokens, and ends in error when the session failed. `sampleRate` draws the sessions traced, and the
+session record of one holds `traceId`, the id to look it up by in your backend.
+
+The traces are held in memory, in a queue of bounded size that keeps room for each session's root
+span, and a trace holds at most 512 spans; what does not fit is dropped and counted in the `stats`
+record, never waited for.
 
 A receiver that is down or slow never holds the daemon back: events, sessions, notifications and
-the heartbeat do not wait for it. Each export is tried within its timeout, a `telemetry.failed`
+the heartbeat do not wait for it, and the metrics and the traces are exported apart, so that one
+failing does not hold back the other. Each export is tried within its timeout, a `telemetry.failed`
 record tells the first that fails, and `telemetry.restored` the next that succeeds. A `200` that is
 not an OTLP answer, as the login page of a proxy, counts as a failure, not an export. No text of the
 receiver's answers is written: it could quote the credential the daemon sent. The counters are
@@ -416,8 +434,8 @@ leaves it unverified in its record. Sessions still running then are killed, and 
 second signal kills every session at once. A signal sent while the daemon starts is taken the
 same way: it finishes starting and stops at once, with its last records. An internal error of the daemon stops it as the first
 signal does, with the reason `internal error` and its details on stderr, and it exits with 1; the
-next signal kills every session at once. With `telemetry`, the metrics are exported a last time, for
-2 seconds at most, before the daemon exits.
+next signal kills every session at once. With `telemetry`, the metrics and the traces are exported a
+last time, for 2 seconds at most together, before the daemon exits.
 
 ## As a systemd unit
 

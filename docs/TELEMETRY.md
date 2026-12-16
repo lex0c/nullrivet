@@ -1,14 +1,15 @@
 # Telemetry
 
-With `telemetry`, the [daemon](DAEMON.md) exports metrics of its own work over OTLP/HTTP to a
-receiver the operator runs, such as an OpenTelemetry Collector. Without the block nothing is
-exported, and nothing is ever sent to the maintainers. The daemon is the only exporter: its tasks,
-the interactive session and `--unattended` run alone export nothing, and the daemon builds its
-metrics from its own counts and from the session records it already reads.
+With `telemetry`, the [daemon](DAEMON.md) exports metrics of its own work, and traces of its
+sessions, over OTLP/HTTP to a receiver the operator runs, such as an OpenTelemetry Collector.
+Without the block nothing is exported, and nothing is ever sent to the maintainers. The daemon is
+the only exporter: its tasks, the interactive session and `--unattended` run alone export nothing,
+and the daemon builds its metrics and its traces from its own counts and from the session records
+it already reads.
 
-The metrics hold counts, durations and names from the configuration. Nothing a task, a model or an
-event wrote is exported: not a finding's text, not the model's report, not an event's line, a
-tool's arguments, a command, a path or an error message of a task.
+The metrics and the traces hold counts, durations and names from the configuration. Nothing a
+task, a model or an event wrote is exported: not a finding's text, not the model's report, not an
+event's line, a tool's arguments, a command, a path or an error message of a task.
 
 ## Configuration
 
@@ -21,6 +22,7 @@ tool's arguments, a command, a path or an error message of a task.
     "Authorization": { "scheme": "Bearer", "valueEnv": "NULLRIVET_OTLP_TOKEN" }
   },
   "metrics": { "intervalSeconds": 60 },
+  "traces": { "sampleRate": 1 },
   "resource": {
     "service.namespace": "secops",
     "deployment.environment.name": "production",
@@ -31,11 +33,12 @@ tool's arguments, a command, a path or an error message of a task.
 
 | Field | Rule |
 |---|---|
-| `endpointEnv` | Required. The variable that holds the receiver's base URL, as `https://otel.example:4318`; the daemon sends to `<URL>/v1/metrics`. It follows the rules of a channel's URL: `https://`, or `http://` of this host and not taken by a proxy, without a user, a password, a query or a fragment, even an empty one (a `?` or a `#` at the end). It is held as a credential, since some receivers take one in the path: a variable the tasks get is refused, an error never holds it, and its value is taken out of every text the daemon writes. |
+| `endpointEnv` | Required. The variable that holds the receiver's base URL, as `https://otel.example:4318`; the daemon sends to `<URL>/v1/metrics` and `<URL>/v1/traces`. It follows the rules of a channel's URL: `https://`, or `http://` of this host and not taken by a proxy, without a user, a password, a query or a fragment, even an empty one (a `?` or a `#` at the end). It is held as a credential, since some receivers take one in the path: a variable the tasks get is refused, an error never holds it, and its value is taken out of every text the daemon writes. |
 | `protocol` | `http/protobuf` (default) or `http/json`. |
 | `timeoutSeconds` | 1 to 60, 10 by default: the time of one export, its attempts included. |
 | `headers` | Up to 8 headers sent with every request. Each is `valueEnv`, required, the variable that holds its value, and `scheme`, optional, written before it with a space, as `Bearer`. The value must be printable, without spaces, and a variable the tasks get, or a rule's MCP file names, is refused. The headers the transport sets (`Host`, `Content-Type`, `Content-Length`, `Content-Encoding`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer`, `Expect`, `Proxy-Authorization`, `Proxy-Connection`) are refused, and so is a name given twice in different cases. |
-| `metrics` | Required. `intervalSeconds`, 10 to 3,600, 60 by default and at least `timeoutSeconds`: how often the metrics are exported. |
+| `metrics` | `intervalSeconds`, 10 to 3,600, 60 by default and at least `timeoutSeconds`: how often the metrics are exported. One of `metrics` and `traces` is required, and both may be given. |
+| `traces` | `sampleRate`, a number above 0 and at most 1, 1 by default: the share of the sessions traced, drawn at each session's start. The metrics count every session, whatever the rate. To trace none, leave the block out. |
 | `resource` | Optional attributes of the resource: `service.namespace`, `deployment.environment.name` and `host.name`, each printable text of at most 255 characters. Any other key is refused. |
 
 The daemon sets `service.name` to `nullrivet`, `service.version` to its version, and
@@ -43,13 +46,16 @@ The daemon sets `service.name` to `nullrivet`, `service.version` to its version,
 one. It reads nothing of the host: no host name, address or process attribute is added unless the
 operator declares it in `resource`.
 
-`--check` says when the configuration exports metrics, and how often.
+`--check` says what the configuration exports: how often the metrics, and the share of the sessions
+traced.
 
 **The `OTEL_*` variables are not read.** The endpoint, the headers, the protocol, the timeout, the
-interval, the temporality and the resource come from the configuration alone:
-`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_RESOURCE_ATTRIBUTES`,
-`OTEL_SDK_DISABLED` and the rest change nothing. A variable of the environment would otherwise send
-the metrics, or add headers to them, where the configuration does not say. The daemon gives its
+interval, the temporality, the sampling, the limits of the spans and the resource come from the
+configuration and the daemon alone: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`,
+`OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER`, `OTEL_BSP_MAX_QUEUE_SIZE`,
+`OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`, `OTEL_SDK_DISABLED` and the rest change nothing. A variable
+of the environment would otherwise send the metrics or the traces, or add headers to them, where
+the configuration does not say. The daemon gives its
 tasks none of these variables, nor those the block names.
 
 ## Metrics
@@ -88,7 +94,8 @@ seconds.
 | `nullrivet.daemon.evidence.verifications` | Counter | `nullrivet.rule`, `nullrivet.verdict` | What the daemon's verifier found of the sessions' evidence logs. |
 | `nullrivet.telemetry.exports` | Counter | `nullrivet.signal`, `nullrivet.outcome` | Exports `exported`, `failed`, and `invalid`: answered with what is not an OTLP response. |
 | `nullrivet.telemetry.export.duration` | Histogram | `nullrivet.signal`, `nullrivet.outcome` | How long an export took, its attempts included. |
-| `nullrivet.telemetry.rejected` | Counter | | Data points the receiver refused in answers that took the others. |
+| `nullrivet.telemetry.rejected` | Counter | | Data points of the metrics the receiver refused in answers that took the others. |
+| `nullrivet.telemetry.spans` | Counter | `nullrivet.outcome` | With `traces`: the spans ended (`created`), and what became of them: `exported`, `rejected` by the receiver, `lost` in an export that failed, `dropped` from a full queue or at the stop, `dropped_root` for the roots, and `limited`, never kept because their trace held as many as it may; see [Traces](#traces). |
 | `nullrivet.telemetry.faults` | Counter | `nullrivet.reason` | Errors inside the telemetry: `collection`, `attributes`, `serialization`, `internal`; see [Failures](#failures). |
 
 The durations are measured by the daemon's monotonic clock: a change of the system's date moves
@@ -115,7 +122,7 @@ fixed vocabularies:
 | `nullrivet.token.type` | `input`, `output`, `cache_read`, `cache_write`. |
 | `nullrivet.verdict` | `complete`, `incomplete`, `corrupted`, or `unverified` when the verifier could not be run. |
 | `nullrivet.budget.resource` | `sessions`, `tokens`, `mcp_calls`. |
-| `nullrivet.signal` | `metrics`: what the export carried. |
+| `nullrivet.signal` | `metrics`, `traces`. |
 
 The number of series is bounded by the configuration: its rules, channels and models.
 
@@ -123,15 +130,76 @@ Never exported: a session's id, an event's line, source or key, a finding's titl
 summary, evidence or action, the model's report, a task's message, codes, stderr or evidence path,
 a tool's arguments or result, a command, a file path, a prompt or the rule's objective, an address
 or URL an event names, the endpoint, the headers, a credential, and the keys of the canaries'
-checks. The GenAI semantic conventions of OpenTelemetry (`gen_ai.*`) are not used: they are not
-stable, and their names may change.
+checks, in a metric or a span. The metrics use none of the GenAI semantic conventions of
+OpenTelemetry (`gen_ai.*`), which are not stable and whose names may change; the agent's span alone
+takes its name and two attributes from them, so that a backend that knows them shows it as an
+agent's.
+
+## Traces
+
+With `traces`, each session the daemon draws is a trace. The draw is made once, as the session
+starts, at the rate `sampleRate` gives; the metrics count every session, drawn or not. The
+session's record holds `traceId`, the id of its trace, when it was drawn: the record and the
+trace are found from each other.
+
+| Span | Parent | From, to |
+|---|---|---|
+| `nullrivet.session` | | The first event of the batch, or for a periodic rule its entry in the queue, to the session's record. |
+| `nullrivet.batch.window` | `nullrivet.session` | The first event of the batch to its entry in the queue: the time the batch took to fill. |
+| `nullrivet.queue.wait` | `nullrivet.session` | The entry in the queue to the session's start: the wait for a slot or the hourly budget. |
+| `nullrivet.session.check` | `nullrivet.session` | The checks before the task starts. In error, as `unsafe`, when they kept it from starting. |
+| `invoke_agent <rule>` | `nullrivet.session` | The task's process, from its start to its end: the agent's work alone. |
+| `nullrivet.task.start` | `invoke_agent <rule>` | The task's process start to its agent's start: the sandbox's or the VM's start. |
+| `nullrivet.evidence.verify` | `nullrivet.session` | The daemon's verifier of the evidence log, when the task kept one. |
+
+The root and `invoke_agent` end in error when the session failed, as `sessionFailed` counts it, with
+the failure's name as their description (`deadline`, `protocol`, `spawn`, `unsafe`, `no end`,
+`inconsistent`, or `error` for a task that ended with an error); a cancelled session's are not in
+error. No other text is a span's description.
+
+| Attribute | Span | Value |
+|---|---|---|
+| `nullrivet.rule`, `nullrivet.preset`, `nullrivet.model` | `nullrivet.session` | The rule's, as the configuration writes them. |
+| `nullrivet.events.count` | `nullrivet.session` | The events of the batch; 0 for a periodic rule. |
+| `nullrivet.outcome` | `nullrivet.session` | As for `nullrivet.daemon.session.duration`. |
+| `nullrivet.findings.count` | `nullrivet.session` | The findings the session recorded. |
+| `nullrivet.tokens.input`, `.output`, `.cache_read`, `.cache_write`, `.estimated` | `nullrivet.session` | The session's tokens, as its record holds them. |
+| `nullrivet.accounting` | `nullrivet.session` | `complete` or `incomplete`, as in the record. |
+| `nullrivet.verdict` | `nullrivet.session`, `nullrivet.evidence.verify` | The verifier's verdict, or `unverified`; on the root, when the task kept a log. |
+| `nullrivet.spans.limited` | `nullrivet.session` | The spans the trace could not hold; see below. |
+| `gen_ai.operation.name`, `gen_ai.agent.name` | `invoke_agent <rule>` | `invoke_agent` and the rule's id, as the GenAI semantic conventions of OpenTelemetry name an agent's span. |
+
+The spans are built by the daemon, with ids it draws from the system's random source: nothing it
+receives, as a `traceparent` in an event, is continued, and no other code of the process can make
+a span of its tracer. A session's spans are made as its steps end, and its root once its record is
+written; a session the daemon loses without its record, an internal fault, leaves no trace.
+
+- **A bounded queue.** The spans ended wait in memory for their export, up to 2,048 spans and
+  4 MiB, as estimated from their names and attributes. They are sent every 5 seconds, 256 at a
+  time, and as soon as 256 wait while the receiver takes the exports; a receiver whose last export
+  failed gets the next one at the next 5 seconds. A span past the queue's bounds is dropped and
+  counted.
+- **Room for the roots.** A trace's root ends after its spans and describes its session: 256 spans
+  and 512 KiB of the queue are kept for roots. A root that finds the queue full takes the place of
+  the oldest span that is not a root; a root dropped is counted apart.
+- **Bounded traces.** A trace holds at most 512 spans, its root included. The spans past that are
+  not kept: they are counted as `limited`, and the root holds their number in the attribute
+  `nullrivet.spans.limited`.
+- **Bounded spans.** At most 32 attributes, each value cut to 255 characters, and 32 links; no
+  events. Each kind of span declares its attribute keys, and an attribute with another key is
+  dropped and counted as an `attributes` fault.
+- **Times.** The times are the daemon's monotonic clock, in milliseconds, set against the date once
+  at each session's start: a change of the date while a session runs moves none of its spans
+  against the others, and a span never ends before it starts.
 
 ## Transport
 
 The daemon makes the requests itself, on the runtime's `fetch`; the OpenTelemetry SDK keeps the
-instruments, aggregates and serializes. No `OTEL_*` variable is read by either.
+instruments and the spans, aggregates and serializes. No `OTEL_*` variable is read by either. The
+metrics and the traces are exported apart: a receiver that fails one holds back neither the other
+nor the daemon.
 
-- **One at a time.** An export does not start while another runs. Its attempts are made within
+- **One at a time.** An export of a signal does not start while another of it runs. Its attempts are made within
   `timeoutSeconds`: at most three, 1 second apart and then 2, with a jitter of 20%, or as long as
   the receiver's `Retry-After` asks when that is 30 seconds or less. A longer wait is not made: the
   counters are cumulative, and the next export carries what this one held.
@@ -145,13 +213,13 @@ instruments, aggregates and serializes. No `OTEL_*` variable is read by either.
 - **No persistence.** The metrics are kept in memory, aggregated: nothing is written to disk, and
   an export that failed is not queued. The counters and histograms are cumulative, so the next
   export that succeeds carries what the failed ones held; the gauges' values of those exports are
-  lost.
+  lost. The spans of an export that failed are lost, and counted.
 - **No compression.**
 
 | Answer | What the export comes to |
 |---|---|
-| `200` with an OTLP response | Exported. A partial success counts the data points rejected and is not sent again: the receiver took the others. A warning without a rejection is told the same way. |
-| `200` with an empty body and no `Content-Type` | Exported, in either format. The native OTLP receiver of Prometheus (`/api/v1/otlp`) answers a success so, against the protocol; it is accepted so that the daemon can send to it without a Collector. An intermediary that answers 200 with nothing and no type is taken for a receiver: its exports are counted, and none reaches a backend. |
+| `200` with an OTLP response | Exported. A partial success counts the data points or the spans rejected and is not sent again: the receiver took the others. A warning without a rejection is told the same way. |
+| `200` with an empty body and no `Content-Type` | For the metrics, exported, in either format. The native OTLP receiver of Prometheus (`/api/v1/otlp`) answers a success so, against the protocol; it is accepted so that the daemon can send the metrics to it without a Collector. An intermediary that answers 200 with nothing and no type is taken for a receiver: its exports are counted, and none reaches a backend. For the traces, invalid, as in the next row. |
 | `200` with what is not an OTLP response, or another `2xx` | Invalid: not tried again, not counted as an export, and no recovery told. An OTLP response is in the request's format, with its `Content-Type`: `application/x-protobuf`, where an empty body is the empty message, or `application/json` holding an object, which is never empty. A proxy's or a portal's page that answers 200, empty or not, is not one. |
 | `429`, `502`, `503`, `504` | Tried again within the export's time, then failed. |
 | `400` and the other statuses | Failed, not tried again: the same request would get the same answer. |
@@ -172,13 +240,22 @@ channel is told of them, and they are not exported.
 
 | `type` | When | Fields |
 |---|---|---|
-| `telemetry.failed` | An export failed, or was answered with what is not an OTLP response, after exports that succeeded; or the export could not be started | `signal`: `metrics`; `error`, in the transport's words: an HTTP status, `no answer in time`, a system error code, or what made the answer invalid, as `an answer that is not application/x-protobuf` |
+| `telemetry.failed` | An export failed, or was answered with what is not an OTLP response, after exports of its signal that succeeded; or the export of a signal could not be started | `signal`: `metrics` or `traces`; `error`, in the transport's words: an HTTP status, `no answer in time`, a system error code, or what made the answer invalid, as `an answer that is not application/x-protobuf` |
 | `telemetry.restored` | An export succeeded after one that failed or was invalid | `signal` |
 | `telemetry.partial` | The receiver rejected part of an export, or warned, after an export taken whole | `signal`, `rejected`, and `warning`: whether the receiver gave a message, whose text is not written |
-| `telemetry.fault` | The first error of a kind inside the telemetry | `signal`, `fault`, `error` |
+| `telemetry.fault` | The first error of a kind inside the export of a signal | `signal`, `fault`, `error` |
 
-The `stats` record holds `telemetry`: in `metrics`, the exports `exported`, `failed` and `invalid`
-and the data points `rejected`; and the `faults` of each kind.
+Each signal is told on its own: a failure of the traces and a recovery of the metrics are two
+episodes. An error the SDK reports names no signal: it is counted once, with the signal started
+first that still runs.
+
+The `stats` record holds `telemetry`, with an object for each signal configured, and the `faults`
+of each kind:
+
+| Field | What it counts |
+|---|---|
+| `metrics` | The exports `exported`, `failed` and `invalid`, and the data points `rejected`. |
+| `traces` | The exports `exported`, `failed` and `invalid`, and `spans`: `created`, `exported`, `rejected`, `lost`, `dropped`, `droppedRoots` and `limited`, as `nullrivet.telemetry.spans` counts them. A span created is exported, rejected, lost or dropped once, or still waits in the queue. |
 
 ## Failures
 
@@ -188,14 +265,18 @@ never wait for an export, and an export that fails changes no beat and sends no 
 - **At the start.** The SDK lives in an entry point of its own, loaded once the daemon has started
   and only when `telemetry` is set. A configuration that is not valid is refused before the daemon
   starts. A start that fails afterwards, as an SDK that throws, writes `telemetry.failed` with
-  `the export could not be started`, and the daemon runs on without exporting.
-- **While it runs.** An error while the daemon's counts are read (`collection`), an observation
-  with an undeclared attribute (`attributes`), metrics that cannot be serialized
-  (`serialization`), and an error the SDK reports (`internal`) are counted, told once each in
-  `telemetry.fault`, and the daemon runs on. Metrics that cannot be serialized are not sent.
-- **At the end.** Once the sessions drained and the notifications were sent, the metrics are
-  exported a last time, so that they count those; the export is given 2 seconds, and one not
-  ended then is ended and told as failed. The last `stats` record comes after it.
+  `the export could not be started` for each signal it stopped, and the daemon runs on without
+  exporting it; the other signal is exported.
+- **While it runs.** An error while the daemon's counts are read (`collection`), an observation or
+  a span with an undeclared attribute (`attributes`), metrics or spans that cannot be serialized
+  (`serialization`), and an error the SDK reports or raises, as while a session's span is made
+  (`internal`), are counted, told once each for a signal in `telemetry.fault`, and the daemon runs
+  on: a session's trace that fails is the telemetry's fault, never the session's. What cannot be
+  serialized is not sent; the spans of it are counted as `lost`.
+- **At the end.** Once the sessions drained and the notifications were sent, the metrics and the
+  traces are exported a last time, together, so that they count those; both are given 2 seconds,
+  and an export not ended then is ended and told as failed. The spans still in the queue then are
+  dropped and counted. The last `stats` record comes after it.
 
 ## Receiver
 

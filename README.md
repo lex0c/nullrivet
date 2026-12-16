@@ -724,9 +724,9 @@ the file it keeps its hourly budget in across restarts cannot be written.
 With `canaries`, each canary, an event a generator made through a
 collector's real path, renews a check of its own when it arrives in time, so that a collector that
 stops delivering, or delivers late, makes its check alert. With `telemetry`, it exports metrics of
-its work over OTLP/HTTP to a receiver of the operator's, such as an OpenTelemetry Collector: counts,
-durations and the configuration's names, never text of a task, a model or an event; it is off
-without the block, and reads no `OTEL_*` variable. `--check` validates the configuration, and `--test-notifications` sends a
+its work, and traces of its sessions, over OTLP/HTTP to a receiver of the operator's, such as an
+OpenTelemetry Collector: counts, durations and the configuration's names, never text of a task, a
+model or an event; it is off without the block, and reads no `OTEL_*` variable. `--check` validates the configuration, and `--test-notifications` sends a
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
 timer of the system's that tells a second check, every 5 minutes, that its unit is still active.
@@ -936,8 +936,9 @@ documentation and commits of a contribution: [CONTRIBUTING.md](CONTRIBUTING.md).
 - [docs/DAEMON.md](docs/DAEMON.md): the daemon: its threat model, configuration, input on stdin and
   on a socket, periodic rules, batches, budget, sessions, records, notifications and running it as
   a unit.
-- [docs/TELEMETRY.md](docs/TELEMETRY.md): the daemon's metrics over OTLP/HTTP: the configuration,
-  each metric and attribute, what is never exported, the transport, its records and its failures.
+- [docs/TELEMETRY.md](docs/TELEMETRY.md): the daemon's metrics and traces over OTLP/HTTP: the
+  configuration, each metric and attribute, the spans of a session, the bounds of the traces, what
+  is never exported, the transport, its records and its failures.
 - [docs/DOCTOR.md](docs/DOCTOR.md): `--doctor`: each check, what a configuration requires, the trial
   start of a sandbox, and the output.
 - [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the

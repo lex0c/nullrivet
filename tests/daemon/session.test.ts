@@ -7,6 +7,7 @@ import { parseEnvelope } from '../../src/daemon/events.ts';
 import {
   DEFAULT_TIMING,
   type SessionDeps,
+  type SessionSteps,
   type SessionTiming,
   StalledChecks,
   sessionArgs,
@@ -187,6 +188,71 @@ describe('the arguments and the environment of a task', () => {
       ANTHROPIC_API_KEY: 'a',
       NULLRIVET_ANTHROPIC_BASE_URL: 'http://proxy',
     });
+  });
+});
+
+describe('the steps of a traced session', () => {
+  // Steps told as the session takes them, each with the times of the clock given.
+  const told = () => {
+    const steps: (string | number | boolean | null)[][] = [];
+    let clock = 0;
+    const tracing: SessionSteps = {
+      traceId: 'f'.repeat(32),
+      checked: (start, end, refused) => steps.push(['checked', start, end, refused]),
+      taskStarted: (at) => steps.push(['taskStarted', at]),
+      agentStarted: (at) => steps.push(['agentStarted', at]),
+      taskEnded: (at) => steps.push(['taskEnded', at]),
+      verified: (start, end, verdict) => steps.push(['verified', start, end, verdict]),
+    };
+    return { steps, tracing, monotonic: () => ++clock };
+  };
+
+  test('are told in their order by the monotonic clock, and the record holds the trace', async () => {
+    const { steps, tracing, monotonic } = told();
+    const { session } = run('complete', rule(), undefined, {
+      check: async () => null,
+      steps: tracing,
+      monotonic,
+    });
+    const record = await session.record;
+    expect(record.traceId).toBe('f'.repeat(32));
+    expect(steps.map(([name]) => name)).toEqual([
+      'checked',
+      'taskStarted',
+      'agentStarted',
+      'taskEnded',
+      'verified',
+    ]);
+    expect(steps[0]?.[3]).toBe(false);
+    expect(steps.at(-1)?.[3]).toBe('complete');
+    // Each step's times come after the last's.
+    const times = steps.flatMap((step) => step.filter((value) => typeof value === 'number'));
+    expect(times).toEqual([...times].sort((a, b) => (a as number) - (b as number)));
+  });
+
+  test('stop at the checks that keep the task from starting, and the record of an untraced one holds none', async () => {
+    const { steps, tracing, monotonic } = told();
+    const { session } = run('complete', rule(), undefined, {
+      check: async () => 'the directory its sandbox exposes holds the records file',
+      steps: tracing,
+      monotonic,
+    });
+    expect((await session.record).failure).toBe('unsafe');
+    expect(steps.map(([name, , , refused]) => [name, refused])).toEqual([['checked', true]]);
+    const untraced = await run('complete').session.record;
+    expect(untraced).not.toHaveProperty('traceId');
+  });
+
+  test('tell no task started for a command that cannot be spawned, and no check without checks', async () => {
+    const { steps, tracing, monotonic } = told();
+    const session = startSession(
+      { rule: rule(), events: [event({ data: 'one' })] },
+      { command: () => ['/nonexistent/nullrivet'], env: {}, steps: tracing, monotonic },
+    );
+    const record = await session.record;
+    expect(record.failure).toBe('spawn');
+    // An executable that is not there fails after the process was asked for, by its error.
+    expect(steps.map(([name]) => name)).toEqual(['taskStarted', 'taskEnded']);
   });
 });
 

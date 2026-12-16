@@ -161,8 +161,7 @@ export interface DaemonTelemetry {
   headers: Record<string, TelemetryHeader>;
   // At least one of the two.
   metrics?: { intervalMs: number };
-  // The share of the sessions traced, above 0 and up to 1. No configuration sets it while the daemon
-  // makes no span of its sessions: a block that traced nothing would otherwise be accepted.
+  // The share of the sessions traced, above 0 and up to 1.
   traces?: { sampleRate: number };
   resource: Partial<Record<TelemetryResourceKey, string>>;
 }
@@ -1078,8 +1077,12 @@ const telemetryOf = (
     'timeoutSeconds',
     'headers',
     'metrics',
+    'traces',
     'resource',
   ]);
+  if (given.metrics === undefined && given.traces === undefined) {
+    fail('telemetry', 'must name what the daemon exports: metrics, traces or both');
+  }
   if (given.endpointEnv === undefined) {
     fail('telemetry.endpointEnv', 'is required: it names the variable that holds the endpoint');
   }
@@ -1111,10 +1114,25 @@ const telemetryOf = (
     60,
     10,
   );
-  if (given.metrics === undefined) {
-    fail('telemetry.metrics', 'is required: the metrics are what the daemon exports');
-  }
-  const metrics = object(given.metrics, 'telemetry.metrics', ['intervalSeconds']);
+  const metrics =
+    given.metrics === undefined ? undefined : telemetryMetrics(given.metrics, timeoutSeconds);
+  const traces = given.traces === undefined ? undefined : telemetryTraces(given.traces);
+  const path = endpoint.pathname.endsWith('/') ? endpoint.pathname : `${endpoint.pathname}/`;
+  return {
+    endpoint: configured,
+    metricsUrl: `${endpoint.origin}${path}v1/metrics`,
+    tracesUrl: `${endpoint.origin}${path}v1/traces`,
+    protocol,
+    timeoutMs: timeoutSeconds * 1000,
+    headers: telemetryHeaders(given.headers, env, taskVariables),
+    ...(metrics === undefined ? {} : { metrics }),
+    ...(traces === undefined ? {} : { traces }),
+    resource: telemetryResource(given.resource),
+  };
+};
+
+const telemetryMetrics = (value: unknown, timeoutSeconds: number): { intervalMs: number } => {
+  const metrics = object(value, 'telemetry.metrics', ['intervalSeconds']);
   const intervalSeconds = optionalInteger(
     metrics.intervalSeconds,
     'telemetry.metrics.intervalSeconds',
@@ -1129,17 +1147,17 @@ const telemetryOf = (
       `must be at least telemetry.timeoutSeconds (${timeoutSeconds})`,
     );
   }
-  const path = endpoint.pathname.endsWith('/') ? endpoint.pathname : `${endpoint.pathname}/`;
-  return {
-    endpoint: configured,
-    metricsUrl: `${endpoint.origin}${path}v1/metrics`,
-    tracesUrl: `${endpoint.origin}${path}v1/traces`,
-    protocol,
-    timeoutMs: timeoutSeconds * 1000,
-    headers: telemetryHeaders(given.headers, env, taskVariables),
-    metrics: { intervalMs: intervalSeconds * 1000 },
-    resource: telemetryResource(given.resource),
-  };
+  return { intervalMs: intervalSeconds * 1000 };
+};
+
+const telemetryTraces = (value: unknown): { sampleRate: number } => {
+  const traces = object(value, 'telemetry.traces', ['sampleRate']);
+  const { sampleRate = 1 } = traces;
+  // A rate of 0 would trace nothing: the block is left out for that.
+  if (typeof sampleRate !== 'number' || !(sampleRate > 0 && sampleRate <= 1)) {
+    fail('telemetry.traces.sampleRate', 'must be a number above 0 and at most 1');
+  }
+  return { sampleRate: sampleRate as number };
 };
 
 const distinctChecks = (
