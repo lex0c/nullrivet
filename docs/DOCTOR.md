@@ -12,7 +12,11 @@ each feature finds on the host.
   `systemd-run` for the limits, `qemu --version`, `qemu -L help` and `ldd` on QEMU, and
   `gh --version` and `gh attestation verify --help`.
 - **No credential in the output.** A key is told by whether it is set. An endpoint is told by its
-  origin: the path and the user of a URL can hold a credential, and are not shown.
+  origin: the path and the user of a URL can hold a credential, and are not shown. A value the
+  doctor refuses is not repeated either, since a variable set by mistake can hold one, such as an
+  endpoint with its user and password set as the model: a `NULLRIVET_*` setting is told by its
+  name and what it must be, and a model id by what is wrong with it. The id of a model that
+  resolves is shown.
 - **Nothing left behind.** The trial start of a sandbox binds the project read-only, as an inspect
   sandbox does, and writes only the directory of saved output, which the process removes at its
   exit, however it exits, and which a later run removes when a kill left it. The sandbox's process

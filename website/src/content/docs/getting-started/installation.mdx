@@ -186,8 +186,9 @@ nullrivet --doctor
 
 It runs no task and sends nothing over the network. It lists each feature with its status: `ok`,
 `warning` when it works with a limitation, `unavailable` when your host lacks it, and `skipped`
-when something it depends on is missing. Your keys are shown only as set or not set, and each
-provider's endpoint by its address without a path, so you can paste the output in an issue.
+when something it depends on is missing. Your keys are shown only as set or not set, each
+provider's endpoint by its address without a path, and a value it refuses, such as an endpoint set
+in the wrong variable, is not repeated, so you can paste the output in an issue.
 
 Give it the options of the run you plan, and it tells whether that run can start:
 

@@ -82,6 +82,18 @@ export class UsageError extends Error {
   }
 }
 
+// A value refused, with what was expected kept apart from what was given: a report that must not
+// repeat a value, since a variable set by mistake can hold a credential, still says what it needed.
+class InvalidValue extends UsageError {
+  constructor(
+    name: string,
+    readonly expected: string,
+    value: string,
+  ) {
+    super(`${name} must be ${expected}, got '${value}'`);
+  }
+}
+
 // Printed after a usage error instead of the whole help, which would push the error off screen.
 export const USAGE_HINT = "Run 'nullrivet --help' for the options.";
 
@@ -312,10 +324,10 @@ export const parseDuration = (value: string | undefined, name: string): number |
   const amount = match === null ? Number.NaN : Number(match[1]);
   const ms = amount * (DURATION_UNITS[match?.[2] || 's'] ?? Number.NaN);
   if (!Number.isSafeInteger(ms) || ms <= 0) {
-    throw new UsageError(`${name} must be a duration such as 90s, 30m or 2h, got '${value}'`);
+    throw new InvalidValue(name, 'a duration such as 90s, 30m or 2h', value);
   }
   if (ms > MAX_TIME_LIMIT_MS) {
-    throw new UsageError(`${name} must be at most 596h, got '${value}'`);
+    throw new InvalidValue(name, 'at most 596h', value);
   }
   return ms;
 };
@@ -324,7 +336,7 @@ const positiveInteger = (value: string | undefined, name: string): number | unde
   if (value === undefined || value === '') return undefined;
   const n = Number(value);
   if (!Number.isSafeInteger(n) || n <= 0) {
-    throw new UsageError(`${name} must be a positive integer, got '${value}'`);
+    throw new InvalidValue(name, 'a positive integer', value);
   }
   return n;
 };
@@ -332,7 +344,7 @@ const positiveInteger = (value: string | undefined, name: string): number | unde
 const parseEffort = (value: string | undefined, name: string): ProviderEffort | undefined => {
   if (value === undefined || value === '') return undefined;
   if (!(EFFORT_LEVELS as readonly string[]).includes(value)) {
-    throw new UsageError(`${name} must be one of ${EFFORT_LEVELS.join(', ')}, got '${value}'`);
+    throw new InvalidValue(name, `one of ${EFFORT_LEVELS.join(', ')}`, value);
   }
   return value as ProviderEffort;
 };
@@ -348,7 +360,7 @@ const parseSandbox = (value: string | undefined, name: string): SandboxProfile |
   refuseEmptyFlag(value, name);
   if (value === undefined || value === '') return undefined;
   if (!isSandboxProfile(value)) {
-    throw new UsageError(`${name} must be ${SANDBOX_PROFILE_NAMES}, got '${value}'`);
+    throw new InvalidValue(name, SANDBOX_PROFILE_NAMES, value);
   }
   return value;
 };
@@ -356,8 +368,7 @@ const parseSandbox = (value: string | undefined, name: string): SandboxProfile |
 const parseMode = (value: string | undefined, name: string): ExecutionMode | undefined => {
   refuseEmptyFlag(value, name);
   if (value === undefined || value === '') return undefined;
-  if (!isExecutionMode(value))
-    throw new UsageError(`${name} must be ${EXECUTION_MODE_NAMES}, got '${value}'`);
+  if (!isExecutionMode(value)) throw new InvalidValue(name, EXECUTION_MODE_NAMES, value);
   return value;
 };
 
@@ -431,7 +442,8 @@ const ENV_SETTINGS: readonly {
   },
 ];
 
-// Every setting of the environment a run would refuse, where a run stops at the first.
+// Every setting of the environment a run would refuse, where a run stops at the first. Its value is
+// not repeated.
 const settingProblems = (
   env: Record<string, string | undefined>,
   given: (option: string) => boolean,
@@ -447,7 +459,10 @@ const settingProblems = (
       if (!(error instanceof UsageError)) throw error;
       problems.push({
         variable: setting.variable,
-        message: error.message,
+        message:
+          error instanceof InvalidValue
+            ? `${setting.variable} must be ${error.expected}`
+            : `${setting.variable} is refused`,
         overridden: given(setting.option) && !(setting.presetReads === true && unattended),
       });
     }

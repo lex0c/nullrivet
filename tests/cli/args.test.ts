@@ -123,7 +123,7 @@ describe('--doctor', () => {
       'NULLRIVET_TIMEOUT',
     ]);
     expect(config.settingProblems[1]?.message).toBe(
-      "NULLRIVET_TIMEOUT must be a duration such as 90s, 30m or 2h, got '10d'",
+      'NULLRIVET_TIMEOUT must be a duration such as 90s, 30m or 2h',
     );
     // The others are read as a run reads them.
     expect(config.sandbox).toBe('inspect');
@@ -154,6 +154,37 @@ describe('--doctor', () => {
     expect(() =>
       parseCli(['go', '--effort', 'high'], { NULLRIVET_EFFORT: 'x' }, '/'),
     ).not.toThrow();
+  });
+
+  test('does not repeat the value of a setting it refuses', () => {
+    // A variable set by mistake can hold a credential, as an endpoint with its user and password.
+    const value = 'https://user:setting-secret@example.invalid/v1';
+    const env = Object.fromEntries(
+      [
+        'NULLRIVET_SANDBOX',
+        'NULLRIVET_PERMISSION',
+        'NULLRIVET_EFFORT',
+        'NULLRIVET_MAX_STEPS',
+        'NULLRIVET_MAX_TOKENS',
+        'NULLRIVET_TIMEOUT',
+      ].map((variable) => [variable, value]),
+    );
+    const config = parseCli(['--doctor'], env, '/');
+    expect(config.settingProblems.map((problem) => problem.message)).toEqual([
+      'NULLRIVET_SANDBOX must be inspect, workspace or security',
+      'NULLRIVET_PERMISSION must be auto, readonly or ask',
+      'NULLRIVET_EFFORT must be one of low, medium, high, xhigh, max',
+      'NULLRIVET_MAX_STEPS must be a positive integer',
+      'NULLRIVET_MAX_TOKENS must be a positive integer',
+      'NULLRIVET_TIMEOUT must be a duration such as 90s, 30m or 2h',
+    ]);
+    expect(
+      parseCli(['--doctor'], { NULLRIVET_TIMEOUT: '600h' }, '/').settingProblems[0]?.message,
+    ).toBe('NULLRIVET_TIMEOUT must be at most 596h');
+    // A run, which stops at the first, still names what it was given.
+    expect(() => parseCli(['go'], { NULLRIVET_TIMEOUT: 'x' }, '/')).toThrow(
+      "NULLRIVET_TIMEOUT must be a duration such as 90s, 30m or 2h, got 'x'",
+    );
   });
 
   test('does not take an option given empty for one that replaces its variable', () => {

@@ -1,7 +1,13 @@
 import type { SettingProblem } from '../cli/args.ts';
 import { FAMILY_ADAPTERS } from '../providers/catalog.ts';
 import type { Env } from '../providers/env.ts';
-import { type ModelOverrides, modelBaseUrl, modelEndpoint } from '../providers/resolve.ts';
+import {
+  type ModelOverrides,
+  modelBaseUrl,
+  modelEndpoint,
+  splitModelId,
+  supportedFamilies,
+} from '../providers/resolve.ts';
 import { atLeast, OVERLAY_BWRAP_VERSION, type SandboxHost } from '../sandbox/bwrap.ts';
 import type { LimitedStart } from '../sandbox/limits.ts';
 import type { NetworkTools } from '../sandbox/network/namespace.ts';
@@ -247,7 +253,18 @@ export const runChecks = async (
       hint: 'pass --model <family>/<model> or set NULLRIVET_MODEL',
     });
   } else {
-    const found = modelEndpoint(intent.model, intent.env, intent.overrides);
+    const split = splitModelId(intent.model);
+    // A refused id is not repeated: what was set as the model by mistake, such as an endpoint with
+    // its user and password, can hold a credential.
+    const found = split.ok
+      ? modelEndpoint(intent.model, intent.env, intent.overrides)
+      : {
+          ok: false as const,
+          error:
+            split.problem === 'shape'
+              ? 'the model id is not of the form <family>/<model>, such as openrouter/deepseek/deepseek-v4-flash'
+              : `the family of the model id, before its first slash, is none of ${supportedFamilies()}`,
+        };
     if (!found.ok) {
       add({
         id: 'models.selected',

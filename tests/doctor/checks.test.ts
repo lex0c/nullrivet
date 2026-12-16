@@ -283,11 +283,26 @@ describe('the models', () => {
     expect(find(missingKey, 'models.selected').message).toContain('ANTHROPIC_API_KEY is not set');
 
     const invalid = await run({ model: 'claude' });
-    expect(find(invalid, 'models.selected').message).toContain('invalid model id');
+    expect(find(invalid, 'models.selected')).toMatchObject({
+      status: 'failed',
+      message: expect.stringContaining('the model id is not of the form <family>/<model>'),
+    });
 
     const outside = await run({ model: 'ollama/some-local-model' });
     expect(find(outside, 'models.selected')).toMatchObject({ status: 'ok' });
     expect(find(outside, 'models.selected').message).toContain('not in the catalog');
+  });
+
+  test('do not repeat a model id they refuse, which can be an endpoint set by mistake', async () => {
+    for (const model of ['https://user:id-secret@example.invalid/x', 'id-secret', 'id-secret/']) {
+      const results = await run({ model });
+      expect(find(results, 'models.selected')).toMatchObject({ status: 'failed', required: true });
+      expect(JSON.stringify(results)).not.toContain('id-secret');
+    }
+    const family = await run({ model: 'https://user:id-secret@example.invalid/x' });
+    expect(find(family, 'models.selected').message).toBe(
+      'the family of the model id, before its first slash, is none of anthropic, google, ollama, openai, openrouter, xai',
+    );
   });
 
   test('warn of a key sent over plain HTTP to another machine', async () => {

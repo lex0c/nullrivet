@@ -111,6 +111,19 @@ describe('--doctor', () => {
     expect(requests).toBe(1);
   }, 30_000);
 
+  test('does not repeat a value it refuses, as an endpoint set in the wrong variable', async () => {
+    for (const json of [true, false]) {
+      const { code, stdout, stderr } = await doctor(json ? ['--json'] : [], {
+        NULLRIVET_MODEL: 'https://user:misplaced-pass@example.invalid/x',
+        NULLRIVET_TIMEOUT: 'https://user:misplaced-pass@example.invalid/x',
+      });
+      expect(code).toBe(1);
+      expect(stdout).toContain('NULLRIVET_TIMEOUT must be a duration');
+      expect(stdout).not.toContain('misplaced-pass');
+      expect(stderr).not.toContain('misplaced-pass');
+    }
+  }, 30_000);
+
   test('writes NDJSON that ends with the counts and the exit code', async () => {
     const { code, stdout } = await doctor(['--json']);
     const events = lines(stdout);
