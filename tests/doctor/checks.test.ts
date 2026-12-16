@@ -62,6 +62,8 @@ const probes = (overrides: Partial<DoctorProbes> = {}): DoctorProbes => ({
   updateTarget: () => ({ real: '/home/user/.local/bin/nullrivet' }),
   gh: async () => ({ gh: '/usr/bin/gh', version: '2.62' }),
   latestRelease: async () => ({
+    installed: '1.9.0',
+    latest: '1.9.0',
     available: false,
     message: 'nullrivet 1.9.0 is the latest release',
   }),
@@ -627,7 +629,12 @@ describe('the update', () => {
     let asked = 0;
     const latestRelease = async () => {
       asked += 1;
-      return { available: false, message: 'nullrivet 1.9.0 is the latest release' };
+      return {
+        installed: '1.9.0',
+        latest: '1.9.0',
+        available: false,
+        message: 'nullrivet 1.9.0 is the latest release',
+      };
     };
     const offline = await run({}, { latestRelease });
     expect(offline.some((result) => result.id === 'update.latest')).toBe(false);
@@ -641,11 +648,14 @@ describe('the update', () => {
       verification: 'functional',
       required: false,
       message: 'nullrivet 1.9.0 is the latest release',
+      release: { installed: '1.9.0', latest: '1.9.0', available: false },
     });
   });
 
   test('tells of a later release, or of no answer, without failing', async () => {
     const later = async () => ({
+      installed: '1.9.0',
+      latest: '1.10.0',
       available: true,
       message: 'nullrivet 1.9.0 is installed; 1.10.0 is the latest release',
     });
@@ -653,6 +663,7 @@ describe('the update', () => {
     expect(find(available, 'update.latest')).toMatchObject({
       status: 'warning',
       hint: 'nullrivet --update installs it',
+      release: { installed: '1.9.0', latest: '1.10.0', available: true },
     });
     expect(configurationFails(available)).toBe(false);
 
@@ -681,6 +692,8 @@ describe('the update', () => {
       message:
         'the latest release cannot be read: the search for the latest release did not finish within 60 s',
     });
+    // No answer carries no versions: what tells it from a later release.
+    expect(find(unreachable, 'update.latest').release).toBeUndefined();
     expect(configurationFails(unreachable)).toBe(false);
   });
 

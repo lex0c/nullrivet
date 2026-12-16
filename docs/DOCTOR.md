@@ -86,7 +86,7 @@ The ids are stable: a script acts on the id and the status, not on the message.
 | `vm.host` | prerequisites | KVM, QEMU and libslirp, with the releases of their advisories and `--vm-qemu-fixed`, the guest's kernel and modules, with `--vm-kernel`, and room for the guest in the sandbox's memory once pasta's is taken out of it; a warning when the proxy's would leave too little. A warning too for what a start warns of: the fixes the operator vouches for, firmware not identified, and the processor's flaws open between the threads of a core. | With `--vm` |
 | `update.executable` | configuration | Whether `--update` can replace this executable: a release's, not one of a package manager, that its user can replace. | No |
 | `update.gh` | prerequisites | A `gh` on `PATH` that only root and the user can replace, 2.49 or later, with `--source-ref`. Whether it is signed in is asked of github.com, by `--update`. | No |
-| `update.latest` | functional | Present with `--check-update` only. The installed version against the latest release, asked of GitHub as `--check-update` asks it: a later release is a warning, with a hint to `--update` where `update.executable` is ok, and so is no answer from GitHub. Skipped for an executable that is not a release's, as one run from source. | No |
+| `update.latest` | functional | Present with `--check-update` only. The installed version against the latest release, asked of GitHub as `--check-update` asks it: a later release is a warning, with a hint to `--update` where `update.executable` is ok, and so is no answer from GitHub, which `release` tells apart. Skipped for an executable that is not a release's, as one run from source. | No |
 
 On macOS, the sandbox checks after `sandbox.bubblewrap` are skipped, and `vm.host` is unavailable.
 
@@ -131,6 +131,7 @@ the `v` schema version of the other events:
 | `required` | Whether the configuration checked needs it. |
 | `message` | What it found. |
 | `hint` | What to do about it, where that is known; absent otherwise. |
+| `release` | `update.latest` only, once GitHub answered: `installed` and `latest`, each a version such as `1.9.0`, and `available`, true when the latest release is later. Absent when no answer came, which is the other warning of that check. |
 
 The summary counts the checks by status, and gives the exit code: 0 when nothing the configuration
 needs is missing, 1 when something is. A usage error exits with 2, as for a run.

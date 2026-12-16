@@ -176,12 +176,14 @@ interface Context {
 export const releaseNews = async (
   real: string,
   io: Pick<UpdateIO, 'fetch' | 'signal'>,
-): Promise<{ available: boolean; message: string }> => {
+): Promise<{ installed: string; latest: string; available: boolean; message: string }> => {
   const installed = await installedVersion(real, io.signal);
   if (installed === null) throw new Error(`${real} does not report its version`);
   const latest = parseVersion(await latestVersion(io.fetch, io.signal)) as Version;
   const order = compareVersions(latest, installed);
   return {
+    installed: text(installed),
+    latest: text(latest),
     available: order > 0,
     message:
       order > 0

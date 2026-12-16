@@ -25,6 +25,8 @@ const probes = (overrides: Partial<DoctorProbes> = {}): DoctorProbes => ({
   updateTarget: () => ({ problem: 'nullrivet runs from source' }),
   gh: async () => ({ reason: 'the GitHub CLI (gh) is not installed' }),
   latestRelease: async () => ({
+    installed: '1.9.0',
+    latest: '1.9.0',
     available: false,
     message: 'nullrivet 1.9.0 is the latest release',
   }),

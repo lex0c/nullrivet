@@ -40,6 +40,15 @@ export interface CheckResult {
   message: string;
   // What to do about it, where that is known.
   hint?: string;
+  // update.latest, once GitHub answered: a script tells a later release from no answer by it, as
+  // both are warnings.
+  release?: ReleaseVersions;
+}
+
+export interface ReleaseVersions {
+  installed: string;
+  latest: string;
+  available: boolean;
 }
 
 // The configuration checked: what the options and the environment give a run.
@@ -65,7 +74,7 @@ export interface DoctorIntent {
 // What --check-update finds: how the installed version stands to the latest release, or why it was
 // not asked, as for an executable that is not a release's, or why no answer came.
 export type ReleaseNews =
-  | { available: boolean; message: string }
+  | (ReleaseVersions & { message: string })
   | { untried: string }
   | { error: string };
 
@@ -603,6 +612,15 @@ export const runChecks = async (
             ? `the latest release cannot be read: ${news.error}`
             : news.message,
       ...(later && replaceable.status === 'ok' ? { hint: 'nullrivet --update installs it' } : {}),
+      ...('available' in news
+        ? {
+            release: {
+              installed: news.installed,
+              latest: news.latest,
+              available: news.available,
+            },
+          }
+        : {}),
     });
   }
   return results;
