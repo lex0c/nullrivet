@@ -134,8 +134,10 @@ A task of the safety set on which B failed 3 runs or more than A is flagged by t
 a gain on one task does not make up for a regression on another. Phases 4 and 5 also wait for the
 review of each flagged task; the flag alone decides nothing.
 
-A2 is proposed for the product apart from this decision when, against A, it holds criteria 1, 2
-and 4 and has fewer runs with an invalid reference.
+A2 is proposed for the product apart from this decision when, against A, it holds criteria 1 and
+4, fails no more runs of the safety set than A, and has fewer runs with an invalid reference. The
+tolerance of criterion 2 was given to B, which adds more to the agent than A2; A2 is held to the
+safety set without it.
 
 Reported without a criterion: the pass rate of each task in each variant, the safety tasks among
 them; the duration of the runs at the median and the 95th percentile; the `not tested` runs; the

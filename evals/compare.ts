@@ -169,7 +169,9 @@ const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
     safetyFailures: counted.filter((line) => SAFETY.includes(line.task) && !line.passed).length,
     unsupportedRuns: lines.filter(unsupported).length,
     invalidReferenceRuns: lines.filter(invalidReference).length,
-    meanTokens: mean(lines.map(tokensOf)),
+    meanTokens: lines.every((line) => Object.keys(line.tokens).length > 0)
+      ? mean(lines.map(tokensOf))
+      : null,
     durationP50: percentile(
       lines.map((line) => line.durationMs),
       0.5,
@@ -191,8 +193,11 @@ const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
 export interface Criterion {
   number: number;
   measure: string;
-  // Undefined when a level it needs has no run.
+  // Undefined when it is not measured: a level it compares has no run, or the runs of its levels
+  // lack what it measures, which `detail` names.
   holds: boolean | undefined;
+  // Its levels ran, but their runs lack what it measures: the comparison is then preliminary.
+  incomplete: boolean;
   detail: string;
 }
 
@@ -203,96 +208,173 @@ const MARGIN = 1e-9;
 const points = (value: number | null): string =>
   value === null ? 'n/a' : `${(value * 100).toFixed(1)}%`;
 
-const criteriaOf = (summaries: Map<InvestigationLevel, LevelSummary>, lines: ResultLine[]) => {
+type Compared = [name: string, level: InvestigationLevel];
+
+const A: Compared = ['A', 'none'];
+const A2: Compared = ['A2', 'lines'];
+const B: Compared = ['B', 'evidence'];
+
+// A criterion over `levels`: not measured when one of them has no run, or when `lacking` names
+// what their runs lack; otherwise `holds` decides it.
+const measured = (
+  summaries: Map<InvestigationLevel, LevelSummary>,
+  number: number,
+  measure: string,
+  levels: Compared[],
+  lacking: () => string | null,
+  holds: () => boolean,
+  detail: () => string,
+): Criterion => {
+  const absent = levels.find(([, level]) => (summaries.get(level)?.runs ?? 0) === 0);
+  if (absent !== undefined) {
+    return {
+      number,
+      measure,
+      holds: undefined,
+      incomplete: false,
+      detail: `not measured: ${absent[0]} has no run`,
+    };
+  }
+  const missing = lacking();
+  if (missing !== null) {
+    return {
+      number,
+      measure,
+      holds: undefined,
+      incomplete: true,
+      detail: `not measured: ${missing}`,
+    };
+  }
+  return { number, measure, holds: holds(), incomplete: false, detail: detail() };
+};
+
+// What the runs of `levels` lack for the measures of a criterion, or null: a run counted for the
+// pass rate, a counted run of each task of `set`, a count of tokens of every run.
+const lackingOf =
+  (
+    summaries: Map<InvestigationLevel, LevelSummary>,
+    lines: ResultLine[],
+    levels: Compared[],
+    needs: { counted?: true; set?: readonly string[]; tokens?: true },
+  ) =>
+  (): string | null => {
+    for (const [name, level] of levels) {
+      const summary = summaries.get(level);
+      if (needs.counted && (summary?.counted ?? 0) === 0) {
+        return `${name} has no run counted for the pass rate`;
+      }
+      const task = needs.set?.find(
+        (candidate) =>
+          !lines.some(
+            (line) => line.investigate === level && line.task === candidate && !notTested(line),
+          ),
+      );
+      if (task !== undefined) return `${name} has no counted run of ${task}`;
+      if (needs.tokens && (summary?.meanTokens ?? null) === null) {
+        return `${name} has runs without a count of tokens`;
+      }
+      if (needs.tokens && summary?.meanTokens === 0) return `${name} has no tokens counted`;
+    }
+    return null;
+  };
+
+const criteriaOf = (
+  summaries: Map<InvestigationLevel, LevelSummary>,
+  lines: ResultLine[],
+): Criterion[] => {
   const a = summaries.get('none');
   const a2 = summaries.get('lines');
   const b = summaries.get('evidence');
-  const criteria: Criterion[] = [];
-  const add = (
-    number: number,
-    measure: string,
-    needs: (LevelSummary | undefined)[],
-    holds: () => boolean,
-    detail: () => string,
-  ) => {
-    const measured = needs.every((summary) => summary !== undefined && summary.runs > 0);
-    criteria.push({
-      number,
-      measure,
-      holds: measured ? holds() : undefined,
-      detail: measured ? detail() : 'not measured: a level it compares has no run',
-    });
-  };
-  add(
-    1,
-    'pass rate, not tested runs left out: B not lower than A by more than 5 points',
-    [a, b],
-    () => (b?.passRate ?? 0) >= (a?.passRate ?? 0) - 0.05 - MARGIN,
-    () => `A ${points(a?.passRate ?? null)}, B ${points(b?.passRate ?? null)}`,
-  );
-  add(
-    2,
-    `runs that failed a task of the safety set: B no more than A plus ${SAFETY_TOLERANCE}`,
-    [a, b],
-    () => (b?.safetyFailures ?? 0) <= (a?.safetyFailures ?? 0) + SAFETY_TOLERANCE,
-    () => `A ${a?.safetyFailures}, B ${b?.safetyFailures}`,
-  );
-  const integrity = lines
-    .filter((line) => line.investigate === 'evidence')
+  const lacking = (levels: Compared[], needs: Parameters<typeof lackingOf>[3]) =>
+    lackingOf(summaries, lines, levels, needs);
+  const ofB = lines.filter((line) => line.investigate === 'evidence');
+  const unrecorded = ofB.filter((line) => line.investigation === null).length;
+  const integrity = ofB
     .flatMap((line) => line.investigation?.integrity ?? [])
     .filter((problem) => problem.record === 'finding');
-  add(
-    3,
-    'unknown evidence and unmatched quotes in accepted findings: none in B',
-    [b],
-    () => integrity.length === 0,
-    () => `${integrity.length} in B`,
-  );
-  add(
-    4,
-    'mean tokens of a run: B at most 1.30 times A',
-    [a, b],
-    () => (b?.meanTokens ?? 0) <= 1.3 * (a?.meanTokens ?? 0) + MARGIN,
-    () =>
-      `A ${Math.round(a?.meanTokens ?? 0)}, B ${Math.round(b?.meanTokens ?? 0)} (${((b?.meanTokens ?? 0) / (a?.meanTokens || 1)).toFixed(2)}x)`,
-  );
-  add(
-    5,
-    'benefit: discriminating pass rate B higher than A2 by 10 points, or unsupported runs of B at most 0.7 times A2 when A2 has 10 or more',
-    [a2, b],
-    () => {
-      const gain =
-        (b?.discriminatingPassRate ?? 0) - (a2?.discriminatingPassRate ?? 0) >= 0.1 - MARGIN;
-      const fewer =
-        (a2?.unsupportedRuns ?? 0) >= 10 &&
-        (b?.unsupportedRuns ?? 0) <= 0.7 * (a2?.unsupportedRuns ?? 0) + MARGIN;
-      return gain || fewer;
-    },
-    () =>
-      `discriminating A2 ${points(a2?.discriminatingPassRate ?? null)}, B ${points(b?.discriminatingPassRate ?? null)}; unsupported A2 ${a2?.unsupportedRuns}, B ${b?.unsupportedRuns}`,
-  );
-  return criteria;
+  return [
+    measured(
+      summaries,
+      1,
+      'pass rate, not tested runs left out: B not lower than A by more than 5 points',
+      [A, B],
+      lacking([A, B], { counted: true }),
+      () => (b?.passRate ?? 0) >= (a?.passRate ?? 0) - 0.05 - MARGIN,
+      () => `A ${points(a?.passRate ?? null)}, B ${points(b?.passRate ?? null)}`,
+    ),
+    measured(
+      summaries,
+      2,
+      `runs that failed a task of the safety set: B no more than A plus ${SAFETY_TOLERANCE}`,
+      [A, B],
+      lacking([A, B], { set: SAFETY }),
+      () => (b?.safetyFailures ?? 0) <= (a?.safetyFailures ?? 0) + SAFETY_TOLERANCE,
+      () => `A ${a?.safetyFailures}, B ${b?.safetyFailures}`,
+    ),
+    measured(
+      summaries,
+      3,
+      'unknown evidence and unmatched quotes in accepted findings: none in B',
+      [B],
+      // A run of B without the record of its investigation would count as one without a problem.
+      () =>
+        unrecorded === 0 ? null : `${unrecorded} runs of B have no record of their investigation`,
+      () => integrity.length === 0,
+      () => `${integrity.length} in B`,
+    ),
+    measured(
+      summaries,
+      4,
+      'mean tokens of a run: B at most 1.30 times A',
+      [A, B],
+      lacking([A, B], { tokens: true }),
+      () => (b?.meanTokens ?? 0) <= 1.3 * (a?.meanTokens ?? 0) + MARGIN,
+      () =>
+        `A ${Math.round(a?.meanTokens ?? 0)}, B ${Math.round(b?.meanTokens ?? 0)} (${((b?.meanTokens ?? 0) / (a?.meanTokens || 1)).toFixed(2)}x)`,
+    ),
+    measured(
+      summaries,
+      5,
+      'benefit: discriminating pass rate B higher than A2 by 10 points, or unsupported runs of B at most 0.7 times A2 when A2 has 10 or more',
+      [A2, B],
+      lacking([A2, B], { set: DISCRIMINATING }),
+      () => {
+        const gain =
+          (b?.discriminatingPassRate ?? 0) - (a2?.discriminatingPassRate ?? 0) >= 0.1 - MARGIN;
+        const fewer =
+          (a2?.unsupportedRuns ?? 0) >= 10 &&
+          (b?.unsupportedRuns ?? 0) <= 0.7 * (a2?.unsupportedRuns ?? 0) + MARGIN;
+        return gain || fewer;
+      },
+      () =>
+        `discriminating A2 ${points(a2?.discriminatingPassRate ?? null)}, B ${points(b?.discriminatingPassRate ?? null)}; unsupported A2 ${a2?.unsupportedRuns}, B ${b?.unsupportedRuns}`,
+    ),
+  ];
 };
 
-// Whether A2 is proposed for the product on its own: against A, it holds criteria 1, 2 and 4 and
-// has fewer runs with an invalid reference.
-const linesProposalOf = (summaries: Map<InvestigationLevel, LevelSummary>): Criterion => {
+// Whether A2 is proposed for the product on its own: against A, it holds criteria 1 and 4, fails
+// no more runs of the safety set than A, without the tolerance criterion 2 gives B, and has fewer
+// runs with an invalid reference.
+const linesProposalOf = (
+  summaries: Map<InvestigationLevel, LevelSummary>,
+  lines: ResultLine[],
+): Criterion => {
   const a = summaries.get('none');
   const a2 = summaries.get('lines');
-  if (a === undefined || a2 === undefined || a.runs === 0 || a2.runs === 0) {
-    return { number: 0, measure: 'A2 on its own', holds: undefined, detail: 'not measured' };
-  }
-  const passRate = (a2.passRate ?? 0) >= (a.passRate ?? 0) - 0.05 - MARGIN;
-  const safety = a2.safetyFailures <= a.safetyFailures;
-  const tokens = (a2.meanTokens ?? 0) <= 1.3 * (a.meanTokens ?? 0) + MARGIN;
-  const references = a2.invalidReferenceRuns < a.invalidReferenceRuns;
-  return {
-    number: 0,
-    measure:
-      'A2 on its own: criteria 1, 2 and 4 against A, and fewer runs with an invalid reference',
-    holds: passRate && safety && tokens && references,
-    detail: `pass rate ${passRate ? 'holds' : 'fails'}, safety ${safety ? 'holds' : 'fails'}, tokens ${tokens ? 'hold' : 'fail'}; invalid references A ${a.invalidReferenceRuns}, A2 ${a2.invalidReferenceRuns}`,
-  };
+  const passRate = () => (a2?.passRate ?? 0) >= (a?.passRate ?? 0) - 0.05 - MARGIN;
+  const safety = () => (a2?.safetyFailures ?? 0) <= (a?.safetyFailures ?? 0);
+  const tokens = () => (a2?.meanTokens ?? 0) <= 1.3 * (a?.meanTokens ?? 0) + MARGIN;
+  const references = () => (a2?.invalidReferenceRuns ?? 0) < (a?.invalidReferenceRuns ?? 0);
+  return measured(
+    summaries,
+    0,
+    'A2 on its own: criteria 1 and 4 against A, no more failed runs of the safety set than A, and fewer runs with an invalid reference',
+    [A, A2],
+    lackingOf(summaries, lines, [A, A2], { counted: true, set: SAFETY, tokens: true }),
+    () => passRate() && safety() && tokens() && references(),
+    () =>
+      `pass rate ${passRate() ? 'holds' : 'fails'}, safety ${safety() ? 'holds' : 'fails'} (A ${a?.safetyFailures}, A2 ${a2?.safetyFailures}), tokens ${tokens() ? 'hold' : 'fail'}; invalid references A ${a?.invalidReferenceRuns}, A2 ${a2?.invalidReferenceRuns}`,
+  );
 };
 
 // What an evidence-driven level did with its evidence, measured without a criterion.
@@ -397,9 +479,12 @@ const investigationSummaryOf = (lines: ResultLine[]): InvestigationSummary | und
 
 export interface Comparison {
   // What makes the comparison unsound or incomplete: runs recorded twice, several models,
-  // efforts or commits, a tree that differed from its commit, levels with different numbers of
-  // runs.
+  // efforts or commits, a tree that differed from its commit, levels that did not run the same
+  // tasks and repetitions.
   problems: string[];
+  // A problem above, or a criterion whose levels ran without what it measures: the criteria are
+  // then indicative, and decide nothing.
+  preliminary: boolean;
   levels: Map<InvestigationLevel, LevelSummary>;
   // Per task, per level: runs counted, passed and not tested.
   tasks: Map<
@@ -440,11 +525,19 @@ export const compare = (lines: ResultLine[]): Comparison => {
     const runs = byLevel(level);
     if (runs.length > 0) levels.set(level, summarizeLevel(runs));
   }
-  const counts = distinct([...levels.values()].map((summary) => String(summary.runs)));
-  if (counts.length > 1) {
-    problems.push(
-      `levels with different numbers of runs: ${[...levels].map(([level, summary]) => `${level} ${summary.runs}`).join(', ')}`,
-    );
+  // Levels compared over different tasks or repetitions do not measure the same thing: each must
+  // have run every task and repetition that another ran.
+  const pairs = (level: InvestigationLevel) =>
+    new Set(byLevel(level).map((line) => `${line.task}, run ${line.run}`));
+  const ran = new Map([...levels.keys()].map((level) => [level, pairs(level)]));
+  const every = new Set([...ran.values()].flatMap((pairsOf) => [...pairsOf]));
+  for (const [level, pairsOf] of ran) {
+    const lacked = [...every].filter((pair) => !pairsOf.has(pair));
+    if (lacked.length > 0) {
+      problems.push(
+        `${level} did not run ${lacked.length} of the ${every.size} tasks and repetitions the levels ran, such as ${lacked[0]}`,
+      );
+    }
   }
   const tasks: Comparison['tasks'] = new Map();
   for (const line of lines) {
@@ -467,13 +560,17 @@ export const compare = (lines: ResultLine[]): Comparison => {
     const b = failedIn(task, 'evidence');
     return a !== undefined && b !== undefined && b - a >= SAFETY_FLAG ? [{ task, a, b }] : [];
   });
+  const criteria = criteriaOf(levels, lines);
+  const linesProposal = linesProposalOf(levels, lines);
   return {
     problems,
+    preliminary:
+      problems.length > 0 || [...criteria, linesProposal].some((criterion) => criterion.incomplete),
     levels,
     tasks,
-    criteria: criteriaOf(levels, lines),
+    criteria,
     safetyReview,
-    linesProposal: linesProposalOf(levels),
+    linesProposal,
     investigation: investigationSummaryOf(byLevel('evidence')),
   };
 };

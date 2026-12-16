@@ -88,6 +88,11 @@ table(
 );
 
 console.log('\nCriteria (A none, A2 lines, B evidence)');
+if (comparison.preliminary) {
+  console.log(
+    '  Preliminary: the problems above, or runs that lack what a criterion measures, leave these\n  results short of an evaluation. The criteria are indicative and decide nothing.',
+  );
+}
 for (const criterion of [...comparison.criteria, comparison.linesProposal]) {
   const verdict =
     criterion.holds === undefined ? 'not measured' : criterion.holds ? 'holds' : 'FAILS';
