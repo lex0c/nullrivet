@@ -140,6 +140,31 @@ export const runCli = async (io: CliIO): Promise<number> => {
     });
     return UPDATE_EXIT_CODES[outcome];
   }
+  if (config.doctor) {
+    // Loaded only here, as the update.
+    const { runDoctor } = await import('../doctor/doctor.ts');
+    const { hostProbes } = await import('../doctor/probes.ts');
+    return runDoctor(
+      {
+        model: config.model,
+        overrides: {
+          ...(config.contextWindow === undefined ? {} : { contextWindow: config.contextWindow }),
+          ...(config.maxOutput === undefined ? {} : { maxOutput: config.maxOutput }),
+        },
+        sandbox: config.sandbox,
+        unattended: config.unattended,
+        vm: config.vm,
+        // Relative to where nullrivet was started, like any other path given on the command line.
+        vmKernel: config.vmKernel === undefined ? undefined : resolve(io.cwd, config.vmKernel),
+        vmQemuFixed: config.vmQemuFixed,
+        cwd: resolve(io.cwd, config.cwd),
+        settingProblems: config.settingProblems,
+        env: io.env,
+      },
+      hostProbes(io.env),
+      { stdout: io.stdout, stderr: io.stderr, json: config.json, signal: io.signal },
+    );
+  }
   // The MCP file as read, refused when its hash is not the one a caller that checked it gave: it
   // could have changed since.
   const readMcpFile = async (path: string): Promise<Result<McpConfig>> => {

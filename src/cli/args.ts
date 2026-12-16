@@ -62,6 +62,17 @@ export interface CliConfig {
   verifyEvidence: string | undefined;
   expectedHash: string | undefined;
   update: UpdateRequest | undefined;
+  // Check the host and the environment for this configuration instead of running.
+  doctor: boolean;
+  // With --doctor: the settings of the environment that a run would refuse, read as unset.
+  settingProblems: SettingProblem[];
+}
+
+export interface SettingProblem {
+  variable: string;
+  message: string;
+  // A flag of this invocation takes the variable's place, so a run with it does not read it.
+  overridden: boolean;
 }
 
 export class UsageError extends Error {
@@ -106,6 +117,7 @@ const OPTIONS = {
   'update-to': { type: 'string' },
   'check-update': { type: 'boolean' },
   'allow-unverified': { type: 'boolean' },
+  doctor: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
 } as const satisfies ParseArgsOptionsConfig;
@@ -268,6 +280,11 @@ Options:
       --allow-unverified      With --update or --update-to: where gh cannot verify the
                               provenance, install on the checksum alone; a provenance gh
                               refuses is never installed
+      --doctor                Check the host and the environment, without a request to the
+                              network: for the configuration the other options and variables
+                              give, such as --sandbox, --vm, --model or --unattended, or for
+                              each feature without them. Exit 0 when the configuration can
+                              start, 1 when something it needs is missing
   -h, --help                  Show this help
   -v, --version               Show the version
 
@@ -371,10 +388,113 @@ const fixedByPreset = <T extends string>(
   return fixed;
 };
 
+// The settings the environment gives, each with the option that takes its place.
+const ENV_SETTINGS: readonly {
+  variable: string;
+  option: string;
+  // An unattended preset fixes the setting: a run reads the variable even when the option is
+  // given, to refuse a value other than the preset's.
+  presetReads?: true;
+  parse: (value: string) => unknown;
+}[] = [
+  {
+    variable: 'NULLRIVET_SANDBOX',
+    option: 'sandbox',
+    presetReads: true,
+    parse: (value) => parseSandbox(value, 'NULLRIVET_SANDBOX'),
+  },
+  {
+    variable: 'NULLRIVET_PERMISSION',
+    option: 'permission',
+    presetReads: true,
+    parse: (value) => parseMode(value, 'NULLRIVET_PERMISSION'),
+  },
+  {
+    variable: 'NULLRIVET_EFFORT',
+    option: 'effort',
+    parse: (value) => parseEffort(value, 'NULLRIVET_EFFORT'),
+  },
+  {
+    variable: 'NULLRIVET_MAX_STEPS',
+    option: 'max-steps',
+    parse: (value) => positiveInteger(value, 'NULLRIVET_MAX_STEPS'),
+  },
+  {
+    variable: 'NULLRIVET_MAX_TOKENS',
+    option: 'max-tokens',
+    parse: (value) => positiveInteger(value, 'NULLRIVET_MAX_TOKENS'),
+  },
+  {
+    variable: 'NULLRIVET_TIMEOUT',
+    option: 'timeout',
+    parse: (value) => parseDuration(value, 'NULLRIVET_TIMEOUT'),
+  },
+];
+
+// Every setting of the environment a run would refuse, where a run stops at the first.
+const settingProblems = (
+  env: Record<string, string | undefined>,
+  given: (option: string) => boolean,
+  unattended: boolean,
+): SettingProblem[] => {
+  const problems: SettingProblem[] = [];
+  for (const setting of ENV_SETTINGS) {
+    const value = env[setting.variable];
+    if (value === undefined || value === '') continue;
+    try {
+      setting.parse(value);
+    } catch (error) {
+      if (!(error instanceof UsageError)) throw error;
+      problems.push({
+        variable: setting.variable,
+        message: error.message,
+        overridden: given(setting.option) && !(setting.presetReads === true && unattended),
+      });
+    }
+  }
+  return problems;
+};
+
+// --doctor checks the configuration a run would start with, and runs nothing: another action, a
+// task, and what only a task reads are refused rather than ignored.
+const refuseWithDoctor = (
+  values: Record<string, string | boolean | undefined>,
+  positionals: readonly string[],
+): void => {
+  const actions = [
+    'update',
+    'update-to',
+    'check-update',
+    'verify-evidence',
+    'list-models',
+    'list-mcp-tools',
+  ];
+  for (const action of actions) {
+    if (values[action] !== undefined) {
+      throw new UsageError(`--doctor and --${action} cannot be given together`);
+    }
+  }
+  if (positionals.length > 0) throw new UsageError('--doctor runs no task, and takes no prompt');
+  const taskOnly = [
+    'apply',
+    'session',
+    'engagement',
+    'engagement-sha256',
+    'mcp',
+    'mcp-sha256',
+    'max-mcp-calls',
+  ];
+  for (const option of taskOnly) {
+    if (values[option] !== undefined) {
+      throw new UsageError(`--doctor runs no task, and takes no --${option}`);
+    }
+  }
+};
+
 // Precedence: command-line flag, then environment variable, then built-in default.
 export const parseCli = (
   argv: readonly string[],
-  env: Record<string, string | undefined>,
+  givenEnv: Record<string, string | undefined>,
   defaultCwd: string,
 ): CliConfig => {
   let parsed: ReturnType<typeof parseArgs>;
@@ -394,20 +514,44 @@ export const parseCli = (
     return typeof value === 'string' ? value : undefined;
   };
 
+  const doctor = values.doctor === true;
+  if (doctor) refuseWithDoctor(values, parsed.positionals);
   const unattended = parseUnattended(str('unattended'));
+  // --doctor reports each setting a run would refuse, and reads the others as though those were
+  // unset. An option given empty does not replace its variable: a run reads it as unset, and takes
+  // the variable.
+  const problems = doctor
+    ? settingProblems(
+        givenEnv,
+        (option) => values[option] !== undefined && values[option] !== '',
+        unattended !== undefined,
+      )
+    : [];
+  const env =
+    problems.length === 0
+      ? givenEnv
+      : Object.fromEntries(
+          Object.entries(givenEnv).filter(([name]) =>
+            problems.every((problem) => problem.variable !== name),
+          ),
+        );
   const verifyEvidence = str('verify-evidence');
   const update = parseUpdate(values, str('update-to'), parsed.positionals);
-  // A run of a task: not one that only prints help, the version or the models, or checks an
-  // evidence log. NULLRIVET_SANDBOX can name the profile for every run, and the engagement file
-  // comes with each, so their checks apply to a run only, as the preset's do.
+  // The configuration of a task, which a run starts and --doctor checks: not an invocation that
+  // only prints help, the version or the models, checks an evidence log, or updates.
+  // NULLRIVET_SANDBOX can name the profile for every run, and the engagement file comes with each,
+  // so their checks apply to a configuration only, as the preset's do.
   const listMcpTools = values['list-mcp-tools'] === true;
-  const runs =
+  const configures =
     values.help !== true &&
     values.version !== true &&
     values['list-models'] !== true &&
     !listMcpTools &&
     verifyEvidence === undefined &&
     update === undefined;
+  // What --doctor checks the host for, a run needs as well; a run alone needs the task and what
+  // only a task reads, such as the engagement file.
+  const runs = configures && !doctor;
   const sandbox =
     unattended === undefined
       ? (parseSandbox(str('sandbox'), '--sandbox') ??
@@ -416,7 +560,7 @@ export const parseCli = (
           unattended,
           'sandbox',
           UNATTENDED_PRESETS[unattended].sandbox,
-          runs
+          configures
             ? [
                 { label: '--sandbox ', value: parseSandbox(str('sandbox'), '--sandbox') },
                 {
@@ -435,7 +579,7 @@ export const parseCli = (
           unattended,
           'permission',
           UNATTENDED_PRESETS[unattended].mode,
-          runs
+          configures
             ? [
                 { label: '--permission ', value: parseMode(str('permission'), '--permission') },
                 {
@@ -588,5 +732,7 @@ export const parseCli = (
     verifyEvidence,
     expectedHash,
     update,
+    doctor,
+    settingProblems: problems,
   };
 };
