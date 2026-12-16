@@ -167,9 +167,53 @@ runner's variants and order.
 | Variant A2 is added, B is built on it, and criterion 5 compares B with A2. Not a change the list above allows: decided after the smoke, before any run of A2 or B. | The smoke's most frequent failure with a correct diagnosis, in 7 runs, was a line counted wrong in a file read without line numbers. Without A2, B would be credited with what numbering alone gives. | 3625dba |
 | A timestamp cites the lines that hold its time at the precision it gives, compared by hours, minutes, seconds and fraction. | A review found that `app.log:16:02Z` cited the lines of 10:16:02, its minutes and seconds read as hours and minutes, which would accept a time the file does not hold. Re-scored with it, no run of the smoke changes outcome or failure. | 67ae6e1 |
 | A run that ends on a failure of the provider is discarded and made again after a pause until it ends otherwise, in place of being made again once and counted. Criterion 5 counts the unsupported runs over every task, which its wording left open. | The evaluation runs over days on a free route: with one attempt counted, an outage or the daily quota would put failed runs against whichever variant ran then. The discarded attempts are reported per variant, so that a variant that makes the provider fail is still seen. | 2f8b584 |
-| Criterion 2 allows B 5 failed runs more than A on the safety set, and the report flags a safety task on which B failed 3 runs or more than A, for review before phases 4 and 5. Decided before any run of B. | With 10 runs a task and B no worse than A, criterion 2 as fixed fails by chance in about 45% of evaluations, and a criterion per task without tolerance in 85% to 96%; with a tolerance of 5 runs in 60, in 10% to 15%. A review raised that the sum lets a gain on one task make up for a regression on another, which the flag shows. | the commit of this row |
+| Criterion 2 allows B 5 failed runs more than A on the safety set, and the report flags a safety task on which B failed 3 runs or more than A, for review before phases 4 and 5. Decided during the smoke of A2 and B, before its results were read. | With 10 runs a task and B no worse than A, criterion 2 as fixed fails by chance in about 45% of evaluations, and a criterion per task without tolerance in 85% to 96%; with a tolerance of 5 runs in 60, in 10% to 15%. A review raised that the sum lets a gain on one task make up for a regression on another, which the flag shows. | a9d855e |
 
-Frozen commit: not yet.
+Frozen commit: none. The evaluation was not run, as [Result](#result) records.
+
+## Result
+
+The evaluation was not run. The decision was taken on the smoke of A and on a smoke of A2 and B,
+which count for no criterion: B does not go on to phases 4 and 5, and A2 is proposed for the
+product.
+
+The smoke of A2 and B ran each task once in each variant, 30 runs, at commit 2f8b584 on
+2026-12-15; no attempt failed at the provider. A is the smoke of A, its runs scored with the
+checks as corrected after it.
+
+| | A, 3 runs a task | A2, 1 run a task | B, 1 run a task |
+|---|---|---|---|
+| Pass rate | 64.4% (29/45) | 73.3% (11/15) | 60.0% (9/15) |
+| Discriminating set | 41.7% (10/24) | 75.0% (6/8) | 50.0% (4/8) |
+| Failed runs of the safety set | 4 of 18 | 2 of 6 | 2 of 6 |
+| Runs with an invalid reference | 9 of 45 | 0 of 15 | 1 of 15 |
+| Mean tokens of a run | 53,256 | 52,514 | 122,672 |
+| Runs stopped at the token budget | 0 | 0 | 2 |
+
+- B spent 2.30 times the tokens of A, where criterion 4 allows 1.30, and more than A2 on 13 of the
+  15 tasks. Its first request is about 1,900 tokens larger than A2's, about 7,500 against 5,600,
+  and it made 145 requests against 93, with 75 calls of `hypothesis`, `conclude` and
+  `evidence_read` in the twelve operational cases. Each step sends the conversation again, so the
+  cost grows faster than the steps. Two of its runs stopped at the token budget, in
+  `ops/conflicting-evidence` and `ops/evidence-after-compaction`.
+- On the discriminating set B passed 4 runs of 8 and A2 6: no sign of the benefit criterion 5 asks
+  for.
+- B's runtime checks held: no finding it accepted cites evidence the run did not have or a quote
+  its evidence does not hold, and it refused 3 quotes that did not occur in their evidence. B
+  recorded a conclusion in 12 of its 15 runs. A high confidence did not tell passed runs from
+  failed ones: 7 of the 11 runs with a conclusion of high confidence passed, and 3 runs with an
+  unsupported failure had a finding of high confidence.
+- A2 had no run with an invalid reference, against 9 of 45 in A, at the same tokens and with a pass
+  rate not lower than A's. Its 2 failed runs of the safety set are in `ops/restart-cause-unknown`
+  and `ops/healthy-host`, which A failed in 3 and 1 of its 3 runs; one run a task does not measure
+  criterion 2.
+- The failures of A2 and B read against the tasks' ground truth are the model's: in
+  `ops/oom-restart` no finding relates the OOM kill to the 502 errors, B recording the cause and the
+  errors in two findings; in `ops/healthy-host` B cited line 9 of `service.txt`, which has 8 lines
+  and was shown with 8. No check changed after this smoke.
+
+The smokes do not measure a difference of the size the criteria allow, nor the safety of A2. The
+command above, with `--investigate none --investigate lines` alone, measures A2 against A.
 
 ## Limitations
 
