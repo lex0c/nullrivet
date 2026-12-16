@@ -518,6 +518,7 @@ describe('Telemetry', () => {
     expect(() => only.options()).toThrow('the export was not started');
     expect(only.telemetry.stats).toEqual({
       traces: { exported: 0, failed: 0, invalid: 0, spans: NO_SPANS },
+      events: { id: 0, name: 0, unmatched: 0, duplicate: 0, open_limit: 0 },
       faults: { collection: 0, attributes: 0, serialization: 0, internal: 0 },
     });
   });
@@ -722,6 +723,8 @@ describe('Telemetry', () => {
       attributes: {
         'nullrivet.outcome': 'done',
         'nullrivet.findings.count': 2,
+        'nullrivet.tools.count': 0,
+        'nullrivet.tools.failed': 0,
         'nullrivet.tokens.input': 1_000,
         'nullrivet.tokens.output': 200,
         'nullrivet.tokens.cache_read': 50,
@@ -811,7 +814,7 @@ describe('Telemetry', () => {
       const running = batch();
       const steps = telemetry.sessionStarted(running);
       telemetry.sessionEnded(session(), running);
-      return steps !== null;
+      return steps?.traceId !== undefined;
     });
     expect(traced).toEqual([true, false, true, false]);
     expect(made.filter((span) => span.parent === null)).toHaveLength(2);
@@ -822,7 +825,9 @@ describe('Telemetry', () => {
 
   test('traces no session without the traces, nor once it was shut down', async () => {
     const metricsOnly = await started();
-    expect(metricsOnly.telemetry.sessionStarted(batch())).toBeNull();
+    const steps = metricsOnly.telemetry.sessionStarted(batch());
+    expect(steps).not.toBeNull();
+    expect(steps).not.toHaveProperty('traceId');
     const { telemetry, made } = await started({}, TRACES_ONLY);
     await telemetry.shutdown(0);
     expect(telemetry.sessionStarted(batch())).toBeNull();
@@ -879,7 +884,7 @@ describe('Telemetry', () => {
       },
       TRACES_ONLY,
     );
-    expect(failing.telemetry.sessionStarted(batch())).toBeNull();
+    expect(failing.telemetry.sessionStarted(batch())?.traceId).toBeUndefined();
     expect(failing.telemetry.stats.faults.internal).toBe(1);
     expect(failing.written).toEqual([
       {
@@ -914,7 +919,7 @@ describe('Telemetry', () => {
     );
     const running = batch();
     const steps = partly.telemetry.sessionStarted(running);
-    expect(steps).toBeNull();
+    expect(steps?.traceId).toBeUndefined();
     const { receivedAt: _r, queuedAt: _q, ...unqueued } = batch();
     const later = partly.telemetry.sessionStarted(unqueued);
     expect(later?.traceId).toBe('a'.repeat(32));
@@ -927,8 +932,154 @@ describe('Telemetry', () => {
     expect(partly.telemetry.stats.faults.internal).toBe(5);
   });
 
+  test("counts every session's tool calls, compactions and start, and traces them under the agent", async () => {
+    const { telemetry, made, recorded } = await started({}, BOTH);
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    steps?.taskStarted(1_000);
+    steps?.agentStarted(3_500);
+    steps?.event({ type: 'tool:start', id: 'a', name: 'read_file', args: { p: 'MARKER' } }, 4_000);
+    steps?.event({ type: 'tool:end', id: 'a', isError: false, content: 'MARKER' }, 4_250);
+    steps?.event({ type: 'tool:start', id: 'b', name: 'mcp__intel__whois' }, 4_300);
+    steps?.event(
+      { type: 'tool:end', id: 'b', isError: true, meta: { errorCode: 'mcp.timeout' } },
+      5_300,
+    );
+    steps?.event({ type: 'context:compact:start', reason: 'auto' }, 6_000);
+    steps?.event({ type: 'context:compact', reason: 'auto', strategy: 'llm' }, 7_000);
+    steps?.event({ type: 'tool:start', id: 'c', name: 'bash' }, 8_000);
+    steps?.taskEnded(9_000);
+    telemetry.sessionEnded(session(), running);
+    const of = (name: string) =>
+      recorded
+        .filter((observation) => observation.name === name)
+        .map(({ value, attributes }) => ({ value, attributes }));
+    expect(of('nullrivet.daemon.task.startup')).toEqual([
+      { value: 2.5, attributes: { 'nullrivet.rule': 'ssh' } },
+    ]);
+    expect(of('nullrivet.daemon.tool.calls').map(({ attributes }) => attributes)).toEqual([
+      { 'nullrivet.rule': 'ssh', 'nullrivet.tool': 'read_file', 'nullrivet.outcome': 'ok' },
+      {
+        'nullrivet.rule': 'ssh',
+        'nullrivet.tool': 'mcp',
+        'nullrivet.outcome': 'error',
+        'error.type': 'mcp',
+      },
+      { 'nullrivet.rule': 'ssh', 'nullrivet.tool': 'bash', 'nullrivet.outcome': 'cancelled' },
+    ]);
+    expect(of('nullrivet.daemon.tool.duration').map(({ value }) => value)).toEqual([0.25, 1, 1]);
+    expect(of('nullrivet.daemon.context.compactions')).toEqual([
+      {
+        value: 1,
+        attributes: {
+          'nullrivet.rule': 'ssh',
+          'nullrivet.compaction.reason': 'auto',
+          'nullrivet.outcome': 'ok',
+          'nullrivet.compaction.strategy': 'llm',
+        },
+      },
+    ]);
+    const agent = made.find((span) => span.kind === 'agent');
+    const under = made.filter((span) => span.parent === agent).map(shape);
+    expect(under).toEqual([
+      { name: 'nullrivet.task.start', parent: 'invoke_agent ssh', from: 1_000, to: 3_500 },
+      { name: 'execute_tool read_file', parent: 'invoke_agent ssh', from: 4_000, to: 4_250 },
+      { name: 'execute_tool mcp', parent: 'invoke_agent ssh', from: 4_300, to: 5_300 },
+      { name: 'nullrivet.context.compact', parent: 'invoke_agent ssh', from: 6_000, to: 7_000 },
+      { name: 'execute_tool bash', parent: 'invoke_agent ssh', from: 8_000, to: 9_000 },
+    ]);
+    const failed = made.find((span) => span.name === 'execute_tool mcp');
+    expect(failed?.attributes).toEqual({
+      'gen_ai.operation.name': 'execute_tool',
+      'gen_ai.tool.name': 'mcp',
+      'nullrivet.outcome': 'error',
+      'error.type': 'mcp',
+    });
+    expect(failed?.ended).toMatchObject({ status: 'error', description: 'mcp' });
+    expect(made[0]?.ended?.attributes).toMatchObject({
+      'nullrivet.tools.count': 3,
+      'nullrivet.tools.failed': 1,
+    });
+    expect(JSON.stringify({ made, recorded })).not.toContain('MARKER');
+  });
+
+  test('counts the tools of a session it does not trace, and of one with the metrics alone', async () => {
+    for (const settings of [SETTINGS, { ...BOTH, traces: { sampleRate: 0.5 } }]) {
+      const { telemetry, made, recorded } = await started({ random: () => 0.9 }, settings);
+      const running = batch();
+      const steps = telemetry.sessionStarted(running);
+      expect(steps?.traceId).toBeUndefined();
+      steps?.event({ type: 'tool:start', id: 'a', name: 'grep' }, 1);
+      steps?.event({ type: 'tool:end', id: 'a', isError: false }, 2);
+      telemetry.sessionEnded(session(), running);
+      expect(made).toEqual([]);
+      expect(
+        recorded.filter((observation) => observation.name === 'nullrivet.daemon.tool.calls'),
+      ).toHaveLength(1);
+    }
+    // With the traces alone, a session not drawn has nothing exported.
+    const tracesOnly = await started(
+      { random: () => 0.9 },
+      {
+        ...TRACES_ONLY,
+        traces: { sampleRate: 0.5 },
+      },
+    );
+    expect(tracesOnly.telemetry.sessionStarted(batch())).toBeNull();
+  });
+
+  test('drops the events it cannot use, counted by why, in the stats and the metrics', async () => {
+    const { telemetry, options } = await started();
+    const steps = telemetry.sessionStarted(batch());
+    steps?.event({ type: 'tool:start', id: 'x'.repeat(10_000), name: 'bash' }, 1);
+    steps?.event({ type: 'tool:start', id: 'a', name: 7 }, 1);
+    steps?.event({ type: 'tool:end', id: 'never' }, 2);
+    expect(telemetry.stats.events).toEqual({
+      id: 1,
+      name: 1,
+      unmatched: 1,
+      duplicate: 0,
+      open_limit: 0,
+    });
+    const dropped = options()
+      .observe()
+      .filter((observation) => observation.name === 'nullrivet.telemetry.events.dropped');
+    expect(
+      dropped.find((observation) => observation.attributes?.['nullrivet.reason'] === 'id'),
+    ).toMatchObject({ value: 1 });
+  });
+
+  test('records any number of tools it does not know under one name', async () => {
+    const { telemetry, recorded } = await started();
+    const steps = telemetry.sessionStarted(batch());
+    for (let index = 0; index < 100_000; index++) {
+      steps?.event({ type: 'tool:start', id: `id-${index}`, name: `MARKER-${index}` }, index);
+      steps?.event({ type: 'tool:end', id: `id-${index}`, isError: false }, index + 1);
+    }
+    const calls = recorded.filter(
+      (observation) => observation.name === 'nullrivet.daemon.tool.calls',
+    );
+    expect(calls).toHaveLength(100_000);
+    expect(new Set(calls.map((observation) => JSON.stringify(observation.attributes)))).toEqual(
+      new Set([
+        JSON.stringify({
+          'nullrivet.rule': 'ssh',
+          'nullrivet.tool': 'unknown',
+          'nullrivet.outcome': 'ok',
+        }),
+      ]),
+    );
+  });
+
   test('declares the kinds of span it makes, each with its attribute keys', () => {
-    expect(SPANS.map((spec) => spec.kind)).toEqual(['session', 'agent', 'step', 'verify']);
+    expect(SPANS.map((spec) => spec.kind)).toEqual([
+      'session',
+      'agent',
+      'step',
+      'verify',
+      'tool',
+      'compaction',
+    ]);
     for (const spec of SPANS) expect(new Set(spec.attributes).size).toBe(spec.attributes.length);
   });
 
@@ -937,7 +1088,10 @@ describe('Telemetry', () => {
     expect(new Set(names).size).toBe(names.length);
     for (const instrument of INSTRUMENTS) {
       expect(instrument.name).toMatch(/^nullrivet\.(daemon|telemetry)\.[a-z_.]+$/);
-      for (const key of instrument.attributes) expect(key).toMatch(/^nullrivet\.[a-z_.]+$/);
+      // `error.type` is the stable attribute of OpenTelemetry for the class of an error.
+      for (const key of instrument.attributes) {
+        expect(key).toMatch(/^(nullrivet\.[a-z_.]+|error\.type)$/);
+      }
     }
   });
 });
@@ -978,22 +1132,38 @@ describe('Telemetry with the export of the SDK', () => {
   test("exports counts and the configuration's names, nothing a task, a model or an event wrote", async () => {
     const written: OutputRecord[] = [];
     const telemetry = await startedWith(written);
-    telemetry.sessionEnded(session(), batch());
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    steps?.taskStarted(1_000);
+    steps?.agentStarted(1_500);
+    steps?.event(
+      { type: 'tool:start', id: 't1', name: 'MARKER-tool', args: { a: 'MARKER' } },
+      1_600,
+    );
+    steps?.event({ type: 'tool:end', id: 't1', isError: true, content: 'MARKER' }, 1_700);
+    steps?.event({ type: 'context:compact:start', reason: 'auto' }, 1_800);
+    steps?.event({ type: 'context:compact', reason: 'auto', strategy: 'llm' }, 1_900);
+    steps?.taskEnded(2_000);
+    telemetry.sessionEnded(session(), running);
     telemetry.delivered('phone', { type: 'finding' } as Notification, 1);
     await telemetry.shutdown(5_000);
     expect(written).toEqual([]);
-    expect(bodies).toHaveLength(1);
-    const [body = ''] = bodies;
+    // The metrics, and the session's trace.
+    expect(bodies).toHaveLength(2);
+    const body = bodies.find((sent) => sent.includes('resourceMetrics')) ?? '';
     // The duration of an export is recorded once one ended: the first export cannot hold its own.
     for (const { name } of INSTRUMENTS) {
       if (name !== 'nullrivet.telemetry.export.duration') expect(body).toContain(`"${name}"`);
     }
     expect(body).toContain('"ssh"');
     expect(body).toContain('ollama/qwen2.5-coder:7b');
-    expect(body).not.toContain('MARKER');
-    expect(body).not.toContain('session-id-1');
-    expect(body).not.toContain('10.9.9.9');
-    expect(body).not.toContain('otlp-token-secret');
+    // A tool not of the runtime is counted as unknown, by no name of its own.
+    expect(body).toContain('"unknown"');
+    for (const sent of bodies) {
+      for (const kept of ['MARKER', 'session-id-1', '10.9.9.9', 'otlp-token-secret']) {
+        expect(sent).not.toContain(kept);
+      }
+    }
     expect(headers[0]?.authorization).toBe('Bearer otlp-token-secret');
   });
 

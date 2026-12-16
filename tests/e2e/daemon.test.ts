@@ -1007,7 +1007,17 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
     "exports each session's trace, whose id its record holds, and nothing the events or the model wrote",
     async () => {
       const collector = otlpReceiver(() => Response.json({}));
-      server.handle(() => ({ text: 'MARKER-report of the model.' }));
+      const finding = {
+        title: 'MARKER-title',
+        severity: 'medium',
+        category: 'authentication',
+        summary: 'MARKER-finding of the model.',
+      };
+      server.handle((request: ChatRequest) =>
+        toolMessages(request).length === 0
+          ? { toolCalls: [{ name: 'report_finding', args: finding }] }
+          : { text: 'MARKER-report of the model.' },
+      );
       const { config, home } = setUp(
         {},
         { telemetry: { ...telemetry, protocol: 'http/json', traces: {} } },
@@ -1023,7 +1033,7 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
       ).finished;
       expect(code).toBe(0);
       const session = records.find((record) => record.type === 'session');
-      expect(session).toMatchObject({ reason: 'done' });
+      expect(session).toMatchObject({ reason: 'done', findings: [{ severity: 'medium' }] });
       const traced = collector.received.filter((request) => request.path === '/v1/traces');
       const spans = traced.flatMap((request) =>
         (
@@ -1037,6 +1047,7 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
       // The verification of the evidence log has a span when the task kept a log.
       const verified = session?.evidence !== null && session?.evidence !== undefined;
       const names = [
+        'execute_tool report_finding',
         'invoke_agent ssh',
         'nullrivet.batch.window',
         ...(verified ? ['nullrivet.evidence.verify'] : []),
@@ -1053,6 +1064,10 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
       for (const kept of ['MARKER', '10.9.9.9', TOKEN, String(session?.id)]) {
         expect(sent).not.toContain(kept);
       }
+      const metrics = collector.received.find((request) => request.path === '/v1/metrics');
+      expect(metrics?.body).toContain('nullrivet.daemon.tool.calls');
+      expect(metrics?.body).toContain('nullrivet.daemon.task.startup');
+      expect(metrics?.body).not.toContain('MARKER');
       expect(records.find((record) => record.type === 'stats')).toMatchObject({
         telemetry: {
           metrics: { exported: 1, failed: 0 },

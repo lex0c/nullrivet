@@ -16,11 +16,12 @@ import type {
   TracesOptions,
 } from '../telemetry/otlp.ts';
 import type { CanaryStats } from './canary.ts';
-import type { DaemonConfig, DaemonTelemetry } from './config.ts';
+import type { DaemonConfig, DaemonRule, DaemonTelemetry } from './config.ts';
 import type { Batch } from './events.ts';
 import type { HeartbeatStats } from './heartbeat.ts';
 import { type Notification, plainText } from './notifications.ts';
 import type { ChannelStats } from './notifier.ts';
+import { DROP_REASONS, type DropReason, type Operation, SessionOperations } from './operations.ts';
 import { type SessionRecord, type SessionSteps, sessionFailed } from './session.ts';
 import type { OutputRecord, SupervisorCounts, SupervisorHealth } from './supervisor.ts';
 
@@ -91,11 +92,21 @@ const TOKENS = {
 // and the agent's, and these two attributes.
 const GENAI_OPERATION = 'gen_ai.operation.name';
 const GENAI_AGENT = 'gen_ai.agent.name';
+const GENAI_TOOL = 'gen_ai.tool.name';
+const TOOL = 'nullrivet.tool';
+const TOOLS_COUNT = 'nullrivet.tools.count';
+const TOOLS_FAILED = 'nullrivet.tools.failed';
+// The stable attribute of OpenTelemetry for the class of an error.
+const ERROR_TYPE = 'error.type';
+const COMPACT_REASON = 'nullrivet.compaction.reason';
+const COMPACT_STRATEGY = 'nullrivet.compaction.strategy';
 
 // Seconds, for durations from a second to an hour.
 const SESSION_BUCKETS = [1, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600];
 const WAIT_BUCKETS = [0.1, 0.5, 1, 5, 10, 30, 60, 300, 900, 1800, 3600];
 const EXPORT_BUCKETS = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60];
+const TOOL_BUCKETS = [0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300, 900];
+const STARTUP_BUCKETS = [0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60];
 
 const counter = (
   name: string,
@@ -247,6 +258,40 @@ export const INSTRUMENTS: readonly InstrumentSpec[] = [
     integer: true,
     attributes: [RULE, VERDICT],
   },
+  {
+    name: 'nullrivet.daemon.tool.calls',
+    kind: 'counter',
+    unit: '{call}',
+    description: "The sessions' tool calls, by tool, outcome and the family of an error's code.",
+    integer: true,
+    attributes: [RULE, TOOL, OUTCOME, ERROR_TYPE],
+  },
+  {
+    name: 'nullrivet.daemon.tool.duration',
+    kind: 'histogram',
+    unit: 's',
+    description: "How long the sessions' tool calls took, from their start to their end.",
+    integer: false,
+    attributes: [TOOL, OUTCOME],
+    buckets: TOOL_BUCKETS,
+  },
+  {
+    name: 'nullrivet.daemon.context.compactions',
+    kind: 'counter',
+    unit: '{compaction}',
+    description: "The compactions of the sessions' contexts, by reason and strategy.",
+    integer: true,
+    attributes: [RULE, COMPACT_REASON, COMPACT_STRATEGY, OUTCOME],
+  },
+  {
+    name: 'nullrivet.daemon.task.startup',
+    kind: 'histogram',
+    unit: 's',
+    description: "From a task's start to its agent's: the start of its sandbox or VM.",
+    integer: false,
+    attributes: [RULE],
+    buckets: STARTUP_BUCKETS,
+  },
   counter(
     'nullrivet.telemetry.exports',
     '{export}',
@@ -273,6 +318,12 @@ export const INSTRUMENTS: readonly InstrumentSpec[] = [
     'Spans ended, and what became of them: exported, rejected, lost, dropped, dropped_root, or limited, never kept.',
     [OUTCOME],
   ),
+  counter(
+    'nullrivet.telemetry.events.dropped',
+    '{event}',
+    "Events of the sessions' tasks the telemetry could not use, by why.",
+    [REASON],
+  ),
   counter('nullrivet.telemetry.faults', '{fault}', 'Errors inside the telemetry, by kind.', [
     REASON,
   ]),
@@ -296,11 +347,14 @@ export interface TelemetryStats {
   // Present for a signal the configuration exports. `rejected`: data points refused.
   metrics?: ExportCounts & { rejected: number };
   traces?: ExportCounts & { spans: SpanCounts };
+  // Events of the tasks the telemetry dropped, by why.
+  events: Record<DropReason, number>;
   faults: Record<TelemetryFault, number>;
 }
 
 // The spans of a session's trace, by kind: the session, its root; the agent, from the task's start
-// to its end; the steps the daemon times; and the verification of the evidence log.
+// to its end; the steps the daemon times; the verification of the evidence log; and the agent's
+// tool calls and compactions.
 export const SPANS: readonly SpanKindSpec[] = [
   {
     kind: 'session',
@@ -311,6 +365,8 @@ export const SPANS: readonly SpanKindSpec[] = [
       EVENTS_COUNT,
       OUTCOME,
       FINDINGS_COUNT,
+      TOOLS_COUNT,
+      TOOLS_FAILED,
       ...Object.values(TOKENS),
       VERDICT,
       ACCOUNTING,
@@ -319,19 +375,24 @@ export const SPANS: readonly SpanKindSpec[] = [
   { kind: 'agent', attributes: [GENAI_OPERATION, GENAI_AGENT] },
   { kind: 'step', attributes: [] },
   { kind: 'verify', attributes: [VERDICT] },
+  { kind: 'tool', attributes: [GENAI_OPERATION, GENAI_TOOL, OUTCOME, ERROR_TYPE] },
+  { kind: 'compaction', attributes: [COMPACT_REASON, COMPACT_STRATEGY, OUTCOME] },
 ];
 
-// A session's trace while the session runs: its root, its agent's span once the task started, and
-// the times the agent's span ends at, by the monotonic clock.
+// A session's trace while the session runs: its root, its agent's span once the task started, the
+// time the agent's span ends at, by the monotonic clock, and the tool calls counted on the root.
 interface SessionTrace {
+  traceId: string;
   root: OpenSpan;
   // From the monotonic clock to the epoch, as it was when the session started: a change of the
   // date while it runs moves none of its spans against the others.
   epoch: (at: number) => number;
+  // A step of the daemon's under the root, ended at once.
+  step(name: string, from: number, to: number, failed?: boolean): void;
   agent: OpenSpan | null;
-  taskStartedAt?: number;
-  agentStarted?: true;
   taskEndedAt?: number;
+  tools: number;
+  toolsFailed: number;
 }
 
 const NO_SPANS: SpanCounts = {
@@ -394,6 +455,9 @@ export class Telemetry {
     internal: 0,
   };
   private readonly faultsTold = new Set<string>();
+  private readonly eventsDropped = Object.fromEntries(
+    DROP_REASONS.map((reason) => [reason, 0]),
+  ) as Record<DropReason, number>;
   private readonly monotonic: () => number;
   // Keyed by the batch a session runs, which nothing keeps once the session ended or was lost: the
   // trace of a session that has no record is let go with it, never exported.
@@ -414,6 +478,7 @@ export class Telemetry {
         ? {}
         : { metrics: { ...metrics.exports, rejected: this.rejected } }),
       ...(traces === undefined ? {} : { traces: { ...traces.exports, spans: { ...this.spans } } }),
+      events: { ...this.eventsDropped },
       faults: { ...this.faults },
     };
   }
@@ -577,6 +642,11 @@ export class Telemetry {
             value,
             attributes: { [OUTCOME]: outcome },
           }))),
+      ...Object.entries(this.eventsDropped).map(([reason, value]) => ({
+        name: 'nullrivet.telemetry.events.dropped',
+        value,
+        attributes: { [REASON]: reason },
+      })),
       ...Object.entries(this.faults).map(([reason, value]) => ({
         name: 'nullrivet.telemetry.faults',
         value,
@@ -586,9 +656,82 @@ export class Telemetry {
     return observations;
   }
 
-  // Opens the trace of a session as it starts, when the traces are exported and the session is
-  // drawn for them; null otherwise. The draw is the session's alone: the metrics count every one.
+  // The steps of a session as it starts, or null when nothing of it is exported. Every session's
+  // start, tool calls and compactions are counted in the metrics; its spans are made when the
+  // traces are exported and the session is drawn for them.
   sessionStarted(batch: Batch): SessionSteps | null {
+    const trace = this.openTrace(batch);
+    if (trace === null && this.metrics === null) return null;
+    const { rule } = batch;
+    let taskStartedAt: number | undefined;
+    let agentStarted = false;
+    // An error in what the telemetry does of a session is the telemetry's, never the session's.
+    const guarded = (part: () => void): void => {
+      try {
+        part();
+      } catch {
+        this.faulted(trace === null ? 'metrics' : 'traces', 'internal');
+      }
+    };
+    const operations = new SessionOperations({
+      ended: (operation) => guarded(() => this.operationEnded(rule, trace, operation)),
+      dropped: (reason) => {
+        this.eventsDropped[reason] += 1;
+      },
+    });
+    return {
+      ...(trace === null ? {} : { traceId: trace.traceId }),
+      checked: (start, end, refused) =>
+        guarded(() => trace?.step('nullrivet.session.check', start, end, refused)),
+      taskStarted: (at) =>
+        guarded(() => {
+          taskStartedAt = at;
+          if (trace === null) return;
+          trace.agent = trace.root.child({
+            kind: 'agent',
+            name: `invoke_agent ${rule.id}`,
+            startMs: trace.epoch(at),
+            attributes: { [GENAI_OPERATION]: 'invoke_agent', [GENAI_AGENT]: rule.id },
+          });
+        }),
+      agentStarted: (at) =>
+        guarded(() => {
+          if (agentStarted || taskStartedAt === undefined) return;
+          agentStarted = true;
+          this.record('nullrivet.daemon.task.startup', seconds(at - taskStartedAt), {
+            [RULE]: rule.id,
+          });
+          trace?.agent
+            ?.child({
+              kind: 'step',
+              name: 'nullrivet.task.start',
+              startMs: trace.epoch(taskStartedAt),
+            })
+            .end({ endMs: trace.epoch(at) });
+        }),
+      event: (event, at) => guarded(() => operations.take(event, at)),
+      taskEnded: (at) =>
+        guarded(() => {
+          operations.close(at);
+          if (trace !== null) trace.taskEndedAt = at;
+        }),
+      verified: (start, end, verdict) =>
+        guarded(() =>
+          trace?.root
+            .child({
+              kind: 'verify',
+              name: 'nullrivet.evidence.verify',
+              startMs: trace.epoch(start),
+              attributes: { [VERDICT]: verdictOf(verdict) },
+            })
+            .end({ endMs: trace.epoch(end) }),
+        ),
+    };
+  }
+
+  // Opens a session's trace, when the traces are exported and the session is drawn for them: the
+  // draw is the session's alone.
+  private openTrace(batch: Batch): SessionTrace | null {
     const traces = this.traces;
     const rate = this.deps.config.telemetry.traces?.sampleRate;
     if (traces === null || rate === undefined) return null;
@@ -612,55 +755,93 @@ export class Telemetry {
       });
       const ref = root.ref;
       if (ref === undefined) return null;
-      const step = (name: string, from: number, to: number, failed = false): void =>
-        root
-          .child({ kind: 'step', name, startMs: epoch(from) })
-          .end({ endMs: epoch(to), ...(failed ? { status: 'error', description: 'unsafe' } : {}) });
-      if (receivedAt !== undefined && queuedAt !== undefined) {
-        step('nullrivet.batch.window', receivedAt, queuedAt);
-      }
-      if (queuedAt !== undefined) step('nullrivet.queue.wait', queuedAt, startedAt);
-      const trace: SessionTrace = { root, epoch, agent: null };
-      this.sessionTraces.set(batch, trace);
-      return {
+      const trace: SessionTrace = {
         traceId: ref.traceId,
-        checked: (start, end, refused) =>
-          this.traced(() => step('nullrivet.session.check', start, end, refused)),
-        taskStarted: (at) =>
-          this.traced(() => {
-            trace.taskStartedAt = at;
-            trace.agent = root.child({
-              kind: 'agent',
-              name: `invoke_agent ${rule.id}`,
-              startMs: epoch(at),
-              attributes: { [GENAI_OPERATION]: 'invoke_agent', [GENAI_AGENT]: rule.id },
-            });
+        root,
+        epoch,
+        step: (name, from, to, failed = false) =>
+          root.child({ kind: 'step', name, startMs: epoch(from) }).end({
+            endMs: epoch(to),
+            ...(failed ? { status: 'error', description: 'unsafe' } : {}),
           }),
-        agentStarted: (at) =>
-          this.traced(() => {
-            const from = trace.taskStartedAt;
-            if (trace.agent === null || from === undefined || trace.agentStarted) return;
-            trace.agentStarted = true;
-            trace.agent
-              .child({ kind: 'step', name: 'nullrivet.task.start', startMs: epoch(from) })
-              .end({ endMs: epoch(at) });
-          }),
-        taskEnded: (at) => {
-          trace.taskEndedAt = at;
-        },
-        verified: (start, end, verdict) =>
-          this.traced(() =>
-            root
-              .child({
-                kind: 'verify',
-                name: 'nullrivet.evidence.verify',
-                startMs: epoch(start),
-                attributes: { [VERDICT]: verdictOf(verdict) },
-              })
-              .end({ endMs: epoch(end) }),
-          ),
+        agent: null,
+        tools: 0,
+        toolsFailed: 0,
       };
+      if (receivedAt !== undefined && queuedAt !== undefined) {
+        trace.step('nullrivet.batch.window', receivedAt, queuedAt);
+      }
+      if (queuedAt !== undefined) trace.step('nullrivet.queue.wait', queuedAt, startedAt);
+      this.sessionTraces.set(batch, trace);
+      return trace;
     });
+  }
+
+  // A tool call or a compaction of a session ended: counted, and a span of its trace.
+  private operationEnded(rule: DaemonRule, trace: SessionTrace | null, operation: Operation): void {
+    const error =
+      operation.kind === 'tool' && operation.errorType !== undefined
+        ? { [ERROR_TYPE]: operation.errorType }
+        : {};
+    if (operation.kind === 'tool') {
+      this.record('nullrivet.daemon.tool.calls', 1, {
+        [RULE]: rule.id,
+        [TOOL]: operation.tool,
+        [OUTCOME]: operation.outcome,
+        ...error,
+      });
+      this.record(
+        'nullrivet.daemon.tool.duration',
+        seconds(operation.endedAt - operation.startedAt),
+        { [TOOL]: operation.tool, [OUTCOME]: operation.outcome },
+      );
+    } else {
+      this.record('nullrivet.daemon.context.compactions', 1, {
+        [RULE]: rule.id,
+        [COMPACT_REASON]: operation.reason,
+        [OUTCOME]: operation.outcome,
+        ...(operation.strategy === undefined ? {} : { [COMPACT_STRATEGY]: operation.strategy }),
+      });
+    }
+    if (trace === null) return;
+    const parent = trace.agent ?? trace.root;
+    const startMs = trace.epoch(operation.startedAt);
+    const endMs = trace.epoch(operation.endedAt);
+    if (operation.kind === 'tool') {
+      trace.tools += 1;
+      if (operation.outcome === 'error') trace.toolsFailed += 1;
+      parent
+        .child({
+          kind: 'tool',
+          name: `execute_tool ${operation.tool}`,
+          startMs,
+          attributes: {
+            [GENAI_OPERATION]: 'execute_tool',
+            [GENAI_TOOL]: operation.tool,
+            [OUTCOME]: operation.outcome,
+            ...error,
+          },
+        })
+        .end({
+          endMs,
+          ...(operation.outcome === 'error'
+            ? { status: 'error', description: operation.errorType ?? 'other' }
+            : {}),
+        });
+      return;
+    }
+    parent
+      .child({
+        kind: 'compaction',
+        name: 'nullrivet.context.compact',
+        startMs,
+        attributes: {
+          [COMPACT_REASON]: operation.reason,
+          [OUTCOME]: operation.outcome,
+          ...(operation.strategy === undefined ? {} : { [COMPACT_STRATEGY]: operation.strategy }),
+        },
+      })
+      .end({ endMs });
   }
 
   // Ends a session's trace with its record: the agent's span at the task's end, the root now.
@@ -680,6 +861,8 @@ export class Telemetry {
       attributes: {
         [OUTCOME]: record.failure ?? record.reason ?? 'unknown',
         [FINDINGS_COUNT]: record.findings.length,
+        [TOOLS_COUNT]: trace.tools,
+        [TOOLS_FAILED]: trace.toolsFailed,
         [TOKENS.input]: tokens.input,
         [TOKENS.output]: tokens.output,
         [TOKENS.cacheRead]: tokens.cacheRead,

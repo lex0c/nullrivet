@@ -92,10 +92,15 @@ seconds.
 | `nullrivet.daemon.tokens.estimated` | Counter | `nullrivet.rule`, `nullrivet.model` | Of those, the tokens counted at estimates, for requests the provider reported no usage of. Not to be added to `nullrivet.daemon.tokens`. |
 | `nullrivet.daemon.findings` | Counter | `nullrivet.rule`, `nullrivet.severity` | Findings the sessions recorded. |
 | `nullrivet.daemon.evidence.verifications` | Counter | `nullrivet.rule`, `nullrivet.verdict` | What the daemon's verifier found of the sessions' evidence logs. |
+| `nullrivet.daemon.tool.calls` | Counter | `nullrivet.rule`, `nullrivet.tool`, `nullrivet.outcome`, `error.type` | The sessions' tool calls: `ok`, `error`, or `cancelled` for one still running when its task ended; `error.type` with an error. See [Tool calls and compactions](#tool-calls-and-compactions). |
+| `nullrivet.daemon.tool.duration` | Histogram | `nullrivet.tool`, `nullrivet.outcome` | From a tool call's start to its end, as the daemon read its task's events. |
+| `nullrivet.daemon.context.compactions` | Counter | `nullrivet.rule`, `nullrivet.compaction.reason`, `nullrivet.compaction.strategy`, `nullrivet.outcome` | The compactions of the sessions' contexts: `ok`, or `cancelled` for one under way when its task ended, which has no strategy. |
+| `nullrivet.daemon.task.startup` | Histogram | `nullrivet.rule` | From the start of a task's process to its agent's: the start of its sandbox or VM. |
 | `nullrivet.telemetry.exports` | Counter | `nullrivet.signal`, `nullrivet.outcome` | Exports `exported`, `failed`, and `invalid`: answered with what is not an OTLP response. |
 | `nullrivet.telemetry.export.duration` | Histogram | `nullrivet.signal`, `nullrivet.outcome` | How long an export took, its attempts included. |
 | `nullrivet.telemetry.rejected` | Counter | | Data points of the metrics the receiver refused in answers that took the others. |
 | `nullrivet.telemetry.spans` | Counter | `nullrivet.outcome` | With `traces`: the spans ended (`created`), and what became of them: `exported`, `rejected` by the receiver, `lost` in an export that failed, `dropped` from a full queue or at the stop, `dropped_root` for the roots, and `limited`, never kept because their trace held as many as it may; see [Traces](#traces). |
+| `nullrivet.telemetry.events.dropped` | Counter | `nullrivet.reason` | Events of the tasks the telemetry could not use: `id`, `name`, `unmatched`, `duplicate`, `open_limit`; see [Tool calls and compactions](#tool-calls-and-compactions). |
 | `nullrivet.telemetry.faults` | Counter | `nullrivet.reason` | Errors inside the telemetry: `collection`, `attributes`, `serialization`, `internal`; see [Failures](#failures). |
 
 The durations are measured by the daemon's monotonic clock: a change of the system's date moves
@@ -123,17 +128,22 @@ fixed vocabularies:
 | `nullrivet.verdict` | `complete`, `incomplete`, `corrupted`, or `unverified` when the verifier could not be run. |
 | `nullrivet.budget.resource` | `sessions`, `tokens`, `mcp_calls`. |
 | `nullrivet.signal` | `metrics`, `traces`. |
+| `nullrivet.tool` | A tool of the runtime, by its name: `read_file`, `glob`, `grep`, `git`, `edit_file`, `write_file`, `bash`, `bash_background`, `bash_jobs`, `bash_kill`, `report_finding`, `delegate`; `mcp` for a tool of any MCP server; `unknown` for any other name. |
+| `error.type` | The family of a tool error's code, the part before its first dot: `approval`, `bash`, `credentials`, `edit`, `engagement`, `evidence`, `finding`, `fs`, `git`, `grep`, `input`, `instructions`, `job`, `mcp`, `policy`, `sandbox`, `step`, `subagent`, `tool`; `other` for any other code, or none. The stable attribute of OpenTelemetry for the class of an error. |
+| `nullrivet.compaction.reason` | `auto`, `manual`, `overflow`, or `unknown`. |
+| `nullrivet.compaction.strategy` | `llm`, `fallback`, or `unknown`. |
 
-The number of series is bounded by the configuration: its rules, channels and models.
+The number of series is bounded by the configuration, its rules, channels and models, and by the
+fixed values above: a task that writes a new tool name or error code each time adds no series.
 
 Never exported: a session's id, an event's line, source or key, a finding's title, category,
 summary, evidence or action, the model's report, a task's message, codes, stderr or evidence path,
 a tool's arguments or result, a command, a file path, a prompt or the rule's objective, an address
 or URL an event names, the endpoint, the headers, a credential, and the keys of the canaries'
 checks, in a metric or a span. The metrics use none of the GenAI semantic conventions of
-OpenTelemetry (`gen_ai.*`), which are not stable and whose names may change; the agent's span alone
-takes its name and two attributes from them, so that a backend that knows them shows it as an
-agent's.
+OpenTelemetry (`gen_ai.*`), which are not stable and whose names may change; the spans of the agent
+and of its tool calls alone take their names and some attributes from them, so that a backend that
+knows them shows them as an agent's.
 
 ## Traces
 
@@ -150,12 +160,15 @@ trace are found from each other.
 | `nullrivet.session.check` | `nullrivet.session` | The checks before the task starts. In error, as `unsafe`, when they kept it from starting. |
 | `invoke_agent <rule>` | `nullrivet.session` | The task's process, from its start to its end: the agent's work alone. |
 | `nullrivet.task.start` | `invoke_agent <rule>` | The task's process start to its agent's start: the sandbox's or the VM's start. |
+| `execute_tool <tool>` | `invoke_agent <rule>` | A tool call, from its start to its end; `<tool>` as `nullrivet.tool` names it. In error when the tool failed, with `error.type` as its description. |
+| `nullrivet.context.compact` | `invoke_agent <rule>` | A compaction of the agent's context. |
 | `nullrivet.evidence.verify` | `nullrivet.session` | The daemon's verifier of the evidence log, when the task kept one. |
 
 The root and `invoke_agent` end in error when the session failed, as `sessionFailed` counts it, with
 the failure's name as their description (`deadline`, `protocol`, `spawn`, `unsafe`, `no end`,
 `inconsistent`, or `error` for a task that ended with an error); a cancelled session's are not in
-error. No other text is a span's description.
+error. A tool call's span in error has its `error.type` as its description. No other text is a
+span's description.
 
 | Attribute | Span | Value |
 |---|---|---|
@@ -163,11 +176,15 @@ error. No other text is a span's description.
 | `nullrivet.events.count` | `nullrivet.session` | The events of the batch; 0 for a periodic rule. |
 | `nullrivet.outcome` | `nullrivet.session` | As for `nullrivet.daemon.session.duration`. |
 | `nullrivet.findings.count` | `nullrivet.session` | The findings the session recorded. |
+| `nullrivet.tools.count`, `nullrivet.tools.failed` | `nullrivet.session` | The session's tool calls the telemetry followed, those past the trace's bounds included, and those of them that failed. |
 | `nullrivet.tokens.input`, `.output`, `.cache_read`, `.cache_write`, `.estimated` | `nullrivet.session` | The session's tokens, as its record holds them. |
 | `nullrivet.accounting` | `nullrivet.session` | `complete` or `incomplete`, as in the record. |
 | `nullrivet.verdict` | `nullrivet.session`, `nullrivet.evidence.verify` | The verifier's verdict, or `unverified`; on the root, when the task kept a log. |
 | `nullrivet.spans.limited` | `nullrivet.session` | The spans the trace could not hold; see below. |
 | `gen_ai.operation.name`, `gen_ai.agent.name` | `invoke_agent <rule>` | `invoke_agent` and the rule's id, as the GenAI semantic conventions of OpenTelemetry name an agent's span. |
+| `gen_ai.operation.name`, `gen_ai.tool.name` | `execute_tool <tool>` | `execute_tool` and the tool, as `nullrivet.tool` names it. |
+| `nullrivet.outcome`, `error.type` | `execute_tool <tool>` | As for `nullrivet.daemon.tool.calls`. |
+| `nullrivet.compaction.reason`, `.strategy`, `nullrivet.outcome` | `nullrivet.context.compact` | As for `nullrivet.daemon.context.compactions`. |
 
 The spans are built by the daemon, with ids it draws from the system's random source: nothing it
 receives, as a `traceparent` in an event, is continued, and no other code of the process can make
@@ -191,6 +208,31 @@ written; a session the daemon loses without its record, an internal fault, leave
 - **Times.** The times are the daemon's monotonic clock, in milliseconds, set against the date once
   at each session's start: a change of the date while a session runs moves none of its spans
   against the others, and a span never ends before it starts.
+
+## Tool calls and compactions
+
+The daemon follows each session's tool calls and compactions in its task's events: a call from
+`tool:start` to `tool:end` by its `id`, and a compaction from `context:compact:start` to
+`context:compact`. It reads of them the id, the tool's name, whether it failed and the code of its
+error, and a compaction's reason and strategy; never a tool's arguments or result. They are counted
+in the metrics for every session, and are spans of the traced ones.
+
+The telemetry checks these fields itself. An event it cannot use is dropped and counted in
+`nullrivet.telemetry.events.dropped`, and the session goes on: its record is the same as without
+telemetry, and the daemon's checks of the task's protocol are unchanged.
+
+| Reason | The event dropped |
+|---|---|
+| `id` | A tool's event whose `id` is not a string of 1 to 256 bytes. |
+| `name` | A `tool:start` whose `name` is not a string of 1 to 256 bytes. |
+| `unmatched` | A `tool:end` of no call open, or a `context:compact` of no compaction under way. |
+| `duplicate` | A start of a call whose id is open, or of a compaction while one is under way. |
+| `open_limit` | A start while 64 calls and compactions of the session are open. |
+
+What a session holds is bounded: at most 64 calls and compactions open, and no id of those ended,
+so that an id may start again once its call ended. A call or a compaction still open when the task
+ends ends with it, as `cancelled`. The steps of a subagent, which the daemon's sessions do not run,
+are not followed.
 
 ## Transport
 
@@ -249,13 +291,14 @@ Each signal is told on its own: a failure of the traces and a recovery of the me
 episodes. An error the SDK reports names no signal: it is counted once, with the signal started
 first that still runs.
 
-The `stats` record holds `telemetry`, with an object for each signal configured, and the `faults`
-of each kind:
+The `stats` record holds `telemetry`, with an object for each signal configured, the `events` of
+the tasks it dropped, and the `faults` of each kind:
 
 | Field | What it counts |
 |---|---|
 | `metrics` | The exports `exported`, `failed` and `invalid`, and the data points `rejected`. |
 | `traces` | The exports `exported`, `failed` and `invalid`, and `spans`: `created`, `exported`, `rejected`, `lost`, `dropped`, `droppedRoots` and `limited`, as `nullrivet.telemetry.spans` counts them. A span created is exported, rejected, lost or dropped once, or still waits in the queue. |
+| `events` | The events of the tasks the telemetry dropped, by reason, as `nullrivet.telemetry.events.dropped` counts them. |
 
 ## Failures
 

@@ -7,6 +7,7 @@ import { parseEnvelope } from '../../src/daemon/events.ts';
 import {
   DEFAULT_TIMING,
   type SessionDeps,
+  type SessionRecord,
   type SessionSteps,
   type SessionTiming,
   StalledChecks,
@@ -14,6 +15,7 @@ import {
   sessionEnv,
   startSession,
 } from '../../src/daemon/session.ts';
+import { Telemetry } from '../../src/daemon/telemetry.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'nullrivet-daemon-session-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -203,6 +205,7 @@ describe('the steps of a traced session', () => {
       agentStarted: (at) => steps.push(['agentStarted', at]),
       taskEnded: (at) => steps.push(['taskEnded', at]),
       verified: (start, end, verdict) => steps.push(['verified', start, end, verdict]),
+      event: (event, at) => steps.push([`event ${String(event.type)}`, at]),
     };
     return { steps, tracing, monotonic: () => ++clock };
   };
@@ -220,6 +223,10 @@ describe('the steps of a traced session', () => {
       'checked',
       'taskStarted',
       'agentStarted',
+      'event tool:start',
+      'event tool:end',
+      'event tool:start',
+      'event tool:end',
       'taskEnded',
       'verified',
     ]);
@@ -253,6 +260,94 @@ describe('the steps of a traced session', () => {
     expect(record.failure).toBe('spawn');
     // An executable that is not there fails after the process was asked for, by its error.
     expect(steps.map(([name]) => name)).toEqual(['taskStarted', 'taskEnded']);
+  });
+});
+
+describe('a session and its telemetry', () => {
+  // The telemetry as the daemon starts it, with an export that keeps what it is given.
+  const telemetryOf = async () => {
+    const recorded: { name: string; attributes?: Readonly<Record<string, string>> }[] = [];
+    const telemetry = await Telemetry.start({
+      config: {
+        budget: { sessionsPerHour: 10, tokensPerHour: 100_000 },
+        rules: [rule()],
+        telemetry: {
+          endpoint: 'http://127.0.0.1:1',
+          metricsUrl: 'http://127.0.0.1:1/v1/metrics',
+          tracesUrl: 'http://127.0.0.1:1/v1/traces',
+          protocol: 'http/json',
+          timeoutMs: 1_000,
+          headers: {},
+          metrics: { intervalMs: 3_600_000 },
+          resource: {},
+        },
+      },
+      version: '9.9.9',
+      snapshot: () => {
+        throw new Error('not collected here');
+      },
+      write: () => undefined,
+      secrets: [],
+      load: async () => ({
+        startMetrics: () => ({
+          record: (name, _value, attributes) =>
+            recorded.push({ name, ...(attributes === undefined ? {} : { attributes }) }),
+          shutdown: async () => true,
+        }),
+        startTraces: () => {
+          throw new Error('not traced here');
+        },
+      }),
+    });
+    return { telemetry, recorded };
+  };
+  const comparable = (record: SessionRecord) => {
+    const { id: _id, startedAt: _started, endedAt: _ended, traceId: _trace, ...rest } = record;
+    return rest;
+  };
+
+  test('makes the same record with the telemetry as without it', async () => {
+    for (const scenario of ['complete', 'odd-tools', 'report-with-finding']) {
+      const batchRule = rule();
+      const { telemetry } = await telemetryOf();
+      const steps = telemetry.sessionStarted({ rule: batchRule, events: [] });
+      const without = await run(scenario, batchRule).session.record;
+      const withIt = await run(scenario, batchRule, undefined, steps === null ? {} : { steps })
+        .session.record;
+      expect(comparable(withIt)).toEqual(comparable(without));
+    }
+  });
+
+  test('drops the tool events the telemetry cannot use, and the session goes on as if it had none', async () => {
+    const { telemetry, recorded } = await telemetryOf();
+    const steps = telemetry.sessionStarted({ rule: rule(), events: [] });
+    const record = await run('odd-tools', rule(), undefined, steps === null ? {} : { steps })
+      .session.record;
+    expect(record).toMatchObject({ reason: 'budget', exit: 3, report: 'The report.' });
+    expect(record).not.toHaveProperty('failure');
+    expect(telemetry.stats.events).toEqual({
+      id: 1,
+      name: 1,
+      unmatched: 2,
+      duplicate: 0,
+      open_limit: 0,
+    });
+    // The tool left open ended with the task.
+    expect(
+      recorded.filter((observation) => observation.name === 'nullrivet.daemon.tool.calls'),
+    ).toEqual([
+      {
+        name: 'nullrivet.daemon.tool.calls',
+        attributes: {
+          'nullrivet.rule': 'ssh',
+          'nullrivet.tool': 'bash',
+          'nullrivet.outcome': 'cancelled',
+        },
+      },
+    ]);
+    expect(recorded.map((observation) => observation.name)).toContain(
+      'nullrivet.daemon.task.startup',
+    );
   });
 });
 

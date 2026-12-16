@@ -318,10 +318,11 @@ export class StalledChecks {
   }
 }
 
-// The steps of a traced session, told to the telemetry by the monotonic clock as they end. None of
-// them throws, and none waits for an export.
+// The steps of a session, told to the telemetry by the monotonic clock as they end. None of them
+// throws, and none waits for an export.
 export interface SessionSteps {
-  traceId: string;
+  // Set when the session is traced.
+  traceId?: string;
   // The checks before the task; `refused` when they kept it from starting.
   checked(start: number, end: number, refused: boolean): void;
   // The task's process was started.
@@ -331,6 +332,9 @@ export interface SessionSteps {
   // The task's process ended.
   taskEnded(at: number): void;
   verified(start: number, end: number, verdict: VerdictStatus | null): void;
+  // An event of the task's tools or compactions, as the task wrote it: the telemetry checks what
+  // it reads of it.
+  event(event: Record<string, unknown>, at: number): void;
 }
 
 export interface SessionDeps {
@@ -350,7 +354,7 @@ export interface SessionDeps {
   now?: () => number;
   // The monotonic clock of overdueAt and of the steps.
   monotonic?: () => number;
-  // Set when the session is traced.
+  // Set when the daemon exports telemetry.
   steps?: SessionSteps;
 }
 
@@ -366,7 +370,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     v: 1,
     type: 'session',
     id,
-    ...(steps === undefined ? {} : { traceId: steps.traceId }),
+    ...(steps?.traceId === undefined ? {} : { traceId: steps.traceId }),
     rule: rule.id,
     preset: rule.preset,
     startedAt,
@@ -482,7 +486,13 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
         reportBytes += bytes;
         return;
       }
+      case 'tool:start':
+      case 'context:compact:start':
+      case 'context:compact':
+        steps?.event(event, monotonic());
+        return;
       case 'tool:end': {
+        steps?.event(event, monotonic());
         afterTools = true;
         const meta = event.meta as Record<string, unknown> | undefined;
         if (meta?.mcp !== undefined) countMcpCall(meta, event.isError);

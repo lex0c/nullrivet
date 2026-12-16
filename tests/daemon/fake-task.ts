@@ -77,6 +77,18 @@ switch (scenario) {
     });
     process.exit(3);
     break;
+  case 'odd-tools':
+    // Tool and compaction events the telemetry cannot use, which the session does not check.
+    emit({ type: 'agent:start' });
+    emit({ type: 'tool:start', id: 7, name: 'bash', args: {}, step: 1 });
+    emit({ type: 'tool:start', id: 'n', name: 'x'.repeat(300), args: {}, step: 1 });
+    emit({ type: 'tool:end', id: 'never', name: 'bash', content: '', isError: false });
+    emit({ type: 'context:compact', reason: 'auto', strategy: 'llm', before: 9, after: 1 });
+    emit({ type: 'tool:start', id: 'left', name: 'bash', args: {}, step: 2 });
+    emit({ type: 'text:delta', text: 'The report.' });
+    emit({ type: 'agent:end', reason: 'budget', limit: 'steps', message: 'stopped' });
+    process.exit(3);
+    break;
   case 'report-with-finding':
     // The last step: the report and a finding in one response, the text first.
     emit({ type: 'tool:start', id: 't1', name: 'read_file', args: {}, step: 1 });
