@@ -146,7 +146,8 @@ Never exported: a session's id, an event's line, source or key, a finding's titl
 summary, evidence or action, the model's report, a task's message, codes, stderr or evidence path,
 a tool's arguments or result, a command, a file path, a prompt or the rule's objective, an address
 or URL an event names, the endpoint, the headers, a credential, and the keys of the canaries'
-checks, in a metric or a span.
+checks, in a metric or a span. The rules' ids, the channels' names and the models are exported as
+the configuration writes them: they should name nothing the receiver may not see.
 
 **Compatibility.** The metrics are named in nullrivet's own namespace, kept stable for the
 dashboards and alerts built on them. They use none of the GenAI semantic conventions of
@@ -213,7 +214,9 @@ span's description.
 The spans are built by the daemon, with ids it draws from the system's random source: nothing it
 receives, as a `traceparent` in an event, is continued, and no other code of the process can make
 a span of its tracer. A session's spans are made as its steps end, and its root once its record is
-written; a session the daemon loses without its record, an internal fault, leaves no trace.
+written. Each span is queued for export as it ends, not held until its root: of a session the
+daemon loses without its record, an internal fault, the spans of the steps that had ended may be
+exported, a trace without its root.
 
 - **A bounded queue.** The spans ended wait in memory for their export, up to 2,048 spans and
   4 MiB, as estimated from their names and attributes. They are sent every 5 seconds, 256 at a

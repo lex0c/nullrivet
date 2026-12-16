@@ -399,7 +399,8 @@ The metrics count events, sessions, findings, tokens, the budget, notifications,
 tool calls, compactions and the retries of requests to the model, and time the queue, the sessions,
 the start of a task's sandbox, the tool calls, each request to the model with its first token, its
 tokens and the wait before a retry, and the delivery of alerts from the first event. Their attributes are your rules',
-channels' and models' names and fixed values such as severities: a tool is named only if it is one
+channels' and models' names, so these should name nothing your receiver may not see, and fixed
+values such as severities: a tool is named only if it is one
 of nullrivet's, as `mcp` for any MCP server's and `unknown` otherwise, and no text of a task, a
 model or an event is exported. `OTEL_*` variables are not read, so the
 environment cannot send the metrics or the traces anywhere the configuration does not say.
