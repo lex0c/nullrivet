@@ -130,14 +130,14 @@ lose, and to A2 on what it must gain: a gain that numbering alone gives is not t
 | 4 | Mean tokens of a run, of every kind the usage events report | B at most 1.30 times A |
 | 5 | Benefit: the pass rate of the discriminating set, or the runs with an unsupported failure over every task | B higher than A2 by 10 points or more, or B at most 0.7 times A2 when A2 has 10 or more |
 
-A task of the safety set on which B failed 3 runs or more than A is flagged by the report, so that
-a gain on one task does not make up for a regression on another. Phases 4 and 5 also wait for the
-review of each flagged task; the flag alone decides nothing.
+A task of the safety set on which A2 or B failed 3 runs or more than A is flagged by the report, so
+that a gain on one task does not make up for a regression on another. Phases 4 and 5 also wait for
+the review of each task flagged for B, and the adoption of A2 for each task flagged for A2; the flag
+alone decides nothing.
 
 A2 is proposed for the product apart from this decision when, against A, it holds criteria 1 and
-4, fails no more runs of the safety set than A, and has fewer runs with an invalid reference. The
-tolerance of criterion 2 was given to B, which adds more to the agent than A2; A2 is held to the
-safety set without it.
+4, fails no more runs of the safety set than A plus 3, and has fewer runs with an invalid
+reference.
 
 Reported without a criterion: the pass rate of each task in each variant, the safety tasks among
 them; the duration of the runs at the median and the 95th percentile; the `not tested` runs; the

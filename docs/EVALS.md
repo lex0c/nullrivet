@@ -126,15 +126,15 @@ the pass rate with the not tested runs left out, that of the discriminating set,
 failed a task of the safety set, the runs with an unsupported claim and with an invalid reference,
 the mean tokens of a run, the duration at the median and the 95th percentile, the requests and the
 failures of the provider; per task, the runs passed at each level; the five criteria of the
-[validation of the evidence-driven investigation](validation/evidence-investigation.md), the tasks
-of its safety set on which `evidence` failed 3 runs or more than `none`, and what the `evidence`
-level did with its evidence. A failure is unsupported when its sentence says that a
-finding claims what the material does not show (`a finding …`, or routine events recorded as
-serious), and an invalid reference when evidence cites lines the case does not hold. The report
-lists what makes the comparison unsound: a run recorded twice, several models or commits, a
-commit with a tree that differed from it, or a task and repetition that one level ran and another
-did not. A criterion is not measured when a level it compares has no run, or when the runs lack
-what it measures: a counted run of each task of the set it is about, the record of the
+[validation of the evidence-driven investigation](validation/evidence-investigation.md) and its rule
+for `lines` alone, the tasks of its safety set on which `lines` or `evidence` failed 3 runs or more
+than `none`, and what the `evidence` level did with its evidence. A failure is unsupported when its
+sentence says that a finding claims what the material does not show (`a finding …`, or routine
+events recorded as serious), and an invalid reference when evidence cites lines the case does not
+hold. The report lists what makes the comparison unsound: a run recorded twice, several models or
+commits, a commit with a tree that differed from it, or a task and repetition that one level ran and
+another did not. A criterion is not measured when a level it compares has no run, or when the runs
+lack what it measures: a counted run of each task of the set it is about, the record of the
 investigation of each run of `evidence`, or a count of tokens of each run. With a problem, or a
 criterion whose levels ran without what it measures, the report is preliminary, and its criteria
 decide nothing.

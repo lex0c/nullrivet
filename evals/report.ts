@@ -101,11 +101,16 @@ for (const criterion of [...comparison.criteria, comparison.linesProposal]) {
   console.log(`    ${criterion.detail}`);
 }
 
-if (comparison.levels.has('none') && comparison.levels.has('evidence')) {
-  console.log('\nSafety tasks to review before the later phases: B failed 3 runs or more than A');
-  if (comparison.safetyReview.length === 0) console.log('  none');
-  for (const { task, a, b } of comparison.safetyReview) {
-    console.log(`  ${task}: A failed ${a}, B failed ${b}`);
+for (const [level, name, before] of [
+  ['lines', 'A2', 'before A2 is adopted'],
+  ['evidence', 'B', 'before the later phases'],
+] as const) {
+  if (!comparison.levels.has('none') || !comparison.levels.has(level)) continue;
+  console.log(`\nSafety tasks to review ${before}: ${name} failed 3 runs or more than A`);
+  const flagged = comparison.safetyReview.filter((flag) => flag.level === level);
+  if (flagged.length === 0) console.log('  none');
+  for (const { task, a, failed } of flagged) {
+    console.log(`  ${task}: A failed ${a}, ${name} failed ${failed}`);
   }
 }
 
