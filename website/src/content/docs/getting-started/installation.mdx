@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install nullrivet with its script or by hand, check what you downloaded, update it, or run it from source.
+description: Install nullrivet with its script or by hand, check what you downloaded and what your host provides, update it, or run it from source.
 ---
 
 import { Aside, TabItem, Tabs } from '@astrojs/starlight/components';
@@ -176,6 +176,40 @@ nullrivet --version   # prints the version
   project cannot configure nullrivet or run code in it. Credentials come from the environment.
 </Aside>
 
+## Check the host
+
+Once installed, ask nullrivet what it finds on your machine:
+
+```bash
+nullrivet --doctor
+```
+
+It runs no task and sends nothing over the network. It lists each feature with its status: `ok`,
+`warning` when it works with a limitation, `unavailable` when your host lacks it, and `skipped`
+when something it depends on is missing. Your keys are shown only as set or not set, and each
+provider's endpoint by its address without a path, so you can paste the output in an issue.
+
+Give it the options of the run you plan, and it tells whether that run can start:
+
+```bash
+nullrivet --doctor --sandbox workspace
+nullrivet --doctor --sandbox security --vm
+nullrivet --doctor --model anthropic/claude-sonnet-5-5
+nullrivet --doctor --unattended monitor
+```
+
+What those options need and is missing is `failed`, with a hint where the fix is known, and the
+command exits with 1; otherwise it exits with 0. It reads `NULLRIVET_MODEL`, `NULLRIVET_SANDBOX`
+and the other variables as a run does, and names every one a run would refuse. To check the host
+from a script, such as a provisioning step, add `--json`: one line per check, then a summary with
+the exit code.
+
+To check a sandbox, it starts an `inspect` sandbox and stops it, which proves that your kernel lets
+you create the namespaces every profile needs. The `workspace` and `security` profiles and the
+virtual machine are checked for what they need, without starting them. It does not check that a
+provider accepts your key, an engagement file, an MCP file, or a daemon's configuration, which
+`nullrivet --daemon <file> --check` checks.
+
 ## Update
 
 An executable installed from a release updates itself:
@@ -247,5 +281,7 @@ Bubblewrap is taken only from a system directory owned by root (`/usr/bin`, `/us
 `/bin`, or `/run/current-system/sw/bin` on NixOS), never looked up on `PATH`. Some distributions
 restrict unprivileged user namespaces through AppArmor. The login session sets `$XDG_RUNTIME_DIR`
 (systemd uses `/run/user/<uid>`); without it, as under cron, the `workspace` and `security`
-sandboxes do not start. When a requirement is missing, the check at start names it. The complete list is in
+sandboxes do not start. When a requirement is missing, the check at start names it, and
+`nullrivet --doctor --sandbox <profile>` names it before you run a task; see
+[Check the host](#check-the-host). The complete list is in
 [SANDBOX.md](https://github.com/lex0c/nullrivet/blob/main/docs/SANDBOX.md#platforms).

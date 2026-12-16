@@ -50,6 +50,10 @@ src/
     workspace-changes.ts   a workspace task's changes at its end: read, shown, applied or discarded
     workspace-session.ts   the interactive session's changes: preview, apply, discard, notes
     list-models.ts         the model catalog as a table, for --list-models
+  doctor/
+    checks.ts              --doctor: the checks, each over a probe of the host
+    probes.ts              the host's answers, from the functions a run calls
+    doctor.ts              runs the checks, writes them as text or NDJSON, the exit code
   agent/
     agent.ts               createAgent(): the public API of the core
     loop.ts                runTurn(): the request / tool execution loop
