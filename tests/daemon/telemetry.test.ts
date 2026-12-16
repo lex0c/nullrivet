@@ -35,6 +35,7 @@ const rule = (extra: Partial<DaemonRule> = {}): DaemonRule => ({
 });
 
 const SETTINGS: DaemonTelemetry = {
+  endpoint: 'http://127.0.0.1:1',
   metricsUrl: 'http://127.0.0.1:1/v1/metrics',
   protocol: 'http/json',
   timeoutMs: 5_000,

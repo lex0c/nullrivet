@@ -148,8 +148,10 @@ export interface TelemetryHeader {
 // Where the daemon exports its metrics, over OTLP/HTTP. Nothing of a task's material is sent: the
 // metrics hold counts, durations and the configuration's own names.
 export interface DaemonTelemetry {
-  // The value of the variable `endpointEnv` names, with `v1/metrics` appended as OTLP/HTTP appends
-  // it to a base endpoint. It is held as a credential: an endpoint can carry one in its path.
+  // The value of the variable `endpointEnv` names, as given, and with `v1/metrics` appended as
+  // OTLP/HTTP appends it to a base endpoint. Both are held as credentials: an endpoint can carry
+  // one in its path.
+  endpoint: string;
   metricsUrl: string;
   protocol: 'http/protobuf' | 'http/json';
   timeoutMs: number;
@@ -660,7 +662,15 @@ export const daemonSecrets = (
   ...(config.telemetry === undefined
     ? []
     : [
-        { value: config.telemetry.metricsUrl, what: 'endpoint of the telemetry' },
+        // A text may hold the endpoint as the variable gives it, as a URL writes it, or as the
+        // daemon sends to it.
+        ...[
+          ...new Set([
+            config.telemetry.endpoint,
+            new URL(config.telemetry.endpoint).href,
+            config.telemetry.metricsUrl,
+          ]),
+        ].map((value) => ({ value, what: 'endpoint of the telemetry' })),
         ...Object.entries(config.telemetry.headers).map(([name, header]) => ({
           value: header.value,
           what: `header ${name} of the telemetry`,
@@ -1067,8 +1077,9 @@ const telemetryOf = (
   if (given.endpointEnv === undefined) {
     fail('telemetry.endpointEnv', 'is required: it names the variable that holds the endpoint');
   }
+  const configured = credential(given.endpointEnv, 'telemetry.endpointEnv', env, taskVariables);
   const endpoint = channelUrl(
-    credential(given.endpointEnv, 'telemetry.endpointEnv', env, taskVariables),
+    configured,
     `telemetry.endpointEnv (${given.endpointEnv})`,
     env,
     'a credential goes in telemetry.headers',
@@ -1108,6 +1119,7 @@ const telemetryOf = (
   }
   const base = endpoint.href.endsWith('/') ? endpoint.href : `${endpoint.href}/`;
   return {
+    endpoint: configured,
     metricsUrl: `${base}v1/metrics`,
     protocol,
     timeoutMs: timeoutSeconds * 1000,

@@ -669,6 +669,7 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
       }),
     );
     expect(loaded.ok ? loaded.value.telemetry : loaded.error).toEqual({
+      endpoint: env.OTLP_ENDPOINT,
       metricsUrl: `https://otel.example:4318/ingest/${PATH_TOKEN}/v1/metrics`,
       protocol: 'http/protobuf',
       timeoutMs: 10_000,
@@ -684,6 +685,7 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
       { OTLP_ENDPOINT: 'http://127.0.0.1:4318/' },
     );
     expect(json.ok ? json.value.telemetry : json.error).toEqual({
+      endpoint: 'http://127.0.0.1:4318/',
       metricsUrl: 'http://127.0.0.1:4318/v1/metrics',
       protocol: 'http/json',
       timeoutMs: 5_000,
@@ -890,6 +892,22 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
     });
     expect(secrets).toContainEqual({ value: TOKEN, what: 'header Authorization of the telemetry' });
     expect(inertText(`the receiver said ${TOKEN} is not valid`, secrets)).not.toContain(TOKEN);
+  });
+
+  test('takes the endpoint out of a text that holds it as given or as a URL writes it', async () => {
+    // As given: no path appended. As a URL writes it: the host in lower case, the default port
+    // left out.
+    const given = `HTTPS://OTEL.example:443/ingest/${PATH_TOKEN}`;
+    const loaded = await load(minimal(), { ...env, OTLP_ENDPOINT: given });
+    if (!loaded.ok) throw new Error(loaded.error);
+    const secrets = daemonSecrets(loaded.value, env);
+    for (const text of [
+      `the collector at ${given} refused the export`,
+      `fetch https://otel.example/ingest/${PATH_TOKEN} failed`,
+      `POST https://otel.example/ingest/${PATH_TOKEN}/v1/metrics: 503`,
+    ]) {
+      expect(inertText(text, secrets)).not.toContain(PATH_TOKEN);
+    }
   });
 });
 
