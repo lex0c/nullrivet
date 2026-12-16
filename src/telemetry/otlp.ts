@@ -202,7 +202,10 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
 
   // A 200 is an export only with an OTLP response in the request's format: a proxy or a portal
   // that answers 200 with a page of its own took nothing. An empty body is the empty message in
-  // protobuf; in JSON it is `{}`.
+  // protobuf; in JSON it is `{}`. An empty body without a Content-Type is taken as an export in
+  // either format, because the native OTLP receiver of Prometheus answers so, against the
+  // protocol: a receiver of the daemon's metrics that needs no Collector in front of it. An
+  // intermediary that answers 200 with nothing and no type is taken for it.
   const answerOf = async (response: Response): Promise<Attempt> => {
     let body: Uint8Array | null;
     try {
@@ -213,13 +216,16 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
     if (body === null) {
       return { kind: 'invalid', error: `an answer longer than ${MAX_ANSWER_BYTES / 1024} KiB` };
     }
+    const type = mediaType(response.headers.get('content-type'));
+    if (body.byteLength === 0 && type === '')
+      return { kind: 'accepted', rejected: 0, warning: false };
+    if (type !== contentType) {
+      return { kind: 'invalid', error: `an answer that is not ${contentType}` };
+    }
     if (body.byteLength === 0) {
       return options.protocol === 'http/protobuf'
         ? { kind: 'accepted', rejected: 0, warning: false }
         : { kind: 'invalid', error: 'an empty answer, where an OTLP receiver answers in JSON' };
-    }
-    if (mediaType(response.headers.get('content-type')) !== contentType) {
-      return { kind: 'invalid', error: `an answer that is not ${contentType}` };
     }
     let answer: unknown;
     try {

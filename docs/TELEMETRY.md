@@ -150,7 +150,8 @@ instruments, aggregates and serializes. No `OTEL_*` variable is read by either.
 | Answer | What the export comes to |
 |---|---|
 | `200` with an OTLP response | Exported. A partial success counts the data points rejected and is not sent again: the receiver took the others. A warning without a rejection is told the same way. |
-| `200` with what is not an OTLP response, or another `2xx` | Invalid: not tried again, not counted as an export, and no recovery told. An OTLP response is in the request's format: `application/x-protobuf`, where an empty body is the empty message, or `application/json` holding an object, which is never empty. A proxy's or a portal's page that answers 200 is not one. |
+| `200` with an empty body and no `Content-Type` | Exported, in either format. The native OTLP receiver of Prometheus (`/api/v1/otlp`) answers a success so, against the protocol; it is accepted so that the daemon can send to it without a Collector. An intermediary that answers 200 with nothing and no type is taken for a receiver: its exports are counted, and none reaches a backend. |
+| `200` with what is not an OTLP response, or another `2xx` | Invalid: not tried again, not counted as an export, and no recovery told. An OTLP response is in the request's format, with its `Content-Type`: `application/x-protobuf`, where an empty body is the empty message, or `application/json` holding an object, which is never empty. A proxy's or a portal's page that answers 200, empty or not, is not one. |
 | `429`, `502`, `503`, `504` | Tried again within the export's time, then failed. |
 | `400` and the other statuses | Failed, not tried again: the same request would get the same answer. |
 | A redirect | Failed. |
@@ -224,3 +225,8 @@ exporter makes `service.name` the `job` label and `service.instance.id` the `ins
 changes at each restart of the daemon; `resource_to_telemetry_conversion` makes the other attributes
 of the resource labels, so that `deployment.environment.name`, `host.name` or `service.namespace`
 follow one daemon across restarts.
+
+Prometheus 3 also takes the metrics without a Collector, started with `--web.enable-otlp-receiver`:
+`NULLRIVET_OTLP_ENDPOINT=http://127.0.0.1:9090/api/v1/otlp`. Its receiver answers a success with an
+empty body and no `Content-Type`, which the daemon accepts for the metrics only; see
+[Transport](#transport).

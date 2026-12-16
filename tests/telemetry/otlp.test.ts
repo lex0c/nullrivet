@@ -256,11 +256,46 @@ describe('startMetrics', () => {
     const cases: [string, Answer, Partial<ExportOutcome>, number, MetricsOptions['protocol']?][] = [
       ['a full success in JSON', otlpAnswer, { outcome: 'exported', rejected: 0 }, 1],
       [
-        'a full success in protobuf, an empty message',
-        () => new Response(new Uint8Array()),
+        'a full success in protobuf, the empty message',
+        () =>
+          new Response(new Uint8Array(), { headers: { 'content-type': 'application/x-protobuf' } }),
         { outcome: 'exported', rejected: 0, warning: false },
         1,
         'http/protobuf',
+      ],
+      [
+        // As the native OTLP receiver of Prometheus answers a success, against the protocol.
+        'an empty answer without a type to protobuf',
+        () => new Response(null),
+        { outcome: 'exported', rejected: 0, warning: false },
+        1,
+        'http/protobuf',
+      ],
+      [
+        'an empty answer without a type to JSON',
+        () => new Response(null),
+        { outcome: 'exported', rejected: 0, warning: false },
+        1,
+      ],
+      [
+        'an empty page that answers 200 to protobuf',
+        () => new Response(null, { headers: { 'content-type': 'text/html' } }),
+        { outcome: 'invalid', error: 'an answer that is not application/x-protobuf' },
+        1,
+        'http/protobuf',
+      ],
+      [
+        'an empty answer in JSON to protobuf',
+        () => new Response(null, { headers: { 'content-type': 'application/json' } }),
+        { outcome: 'invalid', error: 'an answer that is not application/x-protobuf' },
+        1,
+        'http/protobuf',
+      ],
+      [
+        'an empty answer in protobuf to JSON',
+        () => new Response(null, { headers: { 'content-type': 'application/x-protobuf' } }),
+        { outcome: 'invalid', error: 'an answer that is not application/json' },
+        1,
       ],
       [
         // Never sent again: the receiver took the other data points.
@@ -318,8 +353,8 @@ describe('startMetrics', () => {
         1,
       ],
       [
-        'an empty answer to JSON',
-        () => new Response(''),
+        'an empty answer in JSON',
+        () => new Response(null, { headers: { 'content-type': 'application/json' } }),
         { outcome: 'invalid', error: 'an empty answer, where an OTLP receiver answers in JSON' },
         1,
       ],
