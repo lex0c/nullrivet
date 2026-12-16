@@ -78,11 +78,34 @@ describe('--doctor', () => {
     });
   });
 
+  test('takes --check-update as one of its checks, not as a command of its own', () => {
+    const config = parseCli(['--doctor', '--check-update'], {}, '/');
+    expect(config).toMatchObject({ doctor: true, doctorChecksUpdate: true, update: undefined });
+    expect(parseCli(['--doctor'], {}, '/').doctorChecksUpdate).toBe(false);
+    expect(parseCli(['--check-update'], {}, '/')).toMatchObject({
+      doctor: false,
+      doctorChecksUpdate: false,
+      update: { kind: 'check' },
+    });
+    // The configuration is still checked as a run checks it.
+    expect(() =>
+      parseCli(
+        ['--doctor', '--check-update', '--unattended', 'monitor', '--sandbox', 'security'],
+        {},
+        '/',
+      ),
+    ).toThrow('--unattended monitor runs with the sandbox');
+  });
+
   test('refuses another action, a task, and what only a task reads', () => {
     for (const [argv, message] of [
       [['--doctor', 'go'], '--doctor runs no task, and takes no prompt'],
       [['--doctor', '--update'], '--doctor and --update cannot be given together'],
-      [['--doctor', '--check-update'], '--doctor and --check-update cannot be given together'],
+      [['--doctor', '--update-to', '1.9.0'], '--doctor and --update-to cannot be given together'],
+      [
+        ['--doctor', '--check-update', '--allow-unverified'],
+        '--allow-unverified needs --update or --update-to',
+      ],
       [['--doctor', '--list-models'], '--doctor and --list-models cannot be given together'],
       [['--doctor', '--verify-evidence', 'e'], '--doctor and --verify-evidence cannot be given'],
       [

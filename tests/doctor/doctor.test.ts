@@ -24,6 +24,10 @@ const probes = (overrides: Partial<DoctorProbes> = {}): DoctorProbes => ({
   guestResources: () => ({ memoryMiB: 4096, cpus: 4 }),
   updateTarget: () => ({ problem: 'nullrivet runs from source' }),
   gh: async () => ({ reason: 'the GitHub CLI (gh) is not installed' }),
+  latestRelease: async () => ({
+    available: false,
+    message: 'nullrivet 1.9.0 is the latest release',
+  }),
   ...overrides,
 });
 
@@ -37,6 +41,7 @@ const intent = (overrides: Partial<DoctorIntent> = {}): DoctorIntent => ({
   vm: false,
   vmKernel: undefined,
   vmQemuFixed: [],
+  checkUpdate: false,
   cwd: '/work/project',
   settingProblems: [],
   env: {},

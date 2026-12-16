@@ -6,11 +6,13 @@ each feature finds on the host.
 
 ## Guarantees
 
-- **No request to the network.** The model is resolved from the catalog and the environment, as a
-  run resolves it before its discovery; a model outside the catalog is not discovered. Nothing is
-  asked of GitHub. The programs run are local: `bwrap` through the start of a sandbox,
-  `systemd-run` for the limits, `qemu --version`, `qemu -L help` and `ldd` on QEMU, and
-  `gh --version` and `gh attestation verify --help`.
+- **No request to the network, unless asked.** The model is resolved from the catalog and the
+  environment, as a run resolves it before its discovery; a model outside the catalog is not
+  discovered. GitHub is asked for the latest release with `--check-update` only, its one request.
+  The programs run are local: `bwrap` through the start of a sandbox, `systemd-run` for the limits,
+  `qemu --version`, `qemu -L help` and `ldd` on QEMU, `gh --version` and
+  `gh attestation verify --help`, and, with `--check-update`, the installed executable's
+  `--version`.
 - **No credential in the output.** A key is told by whether it is set. An endpoint is told by its
   origin: the path and the user of a URL can hold a credential, and are not shown. A value the
   doctor refuses is not repeated either, since a variable set by mistake can hold one, such as an
@@ -34,8 +36,9 @@ them: `--vm` without `--sandbox security` is refused, and so is a `--sandbox` ot
 preset's with `--unattended`. A run alone needs the task and what only a task reads: `--doctor`
 refuses a prompt, `--engagement`, `--engagement-sha256`, `--mcp`, `--mcp-sha256`,
 `--max-mcp-calls`, `--session` and `--apply`, and is refused with `--update`, `--update-to`,
-`--check-update`, `--verify-evidence`, `--list-models` and `--list-mcp-tools`. A
-`--sandbox security` needs no engagement file, and an `--unattended` preset no task.
+`--verify-evidence`, `--list-models` and `--list-mcp-tools`. With `--doctor`, `--check-update` is
+one of its checks, `update.latest`, and its exit codes are the doctor's. A `--sandbox security`
+needs no engagement file, and an `--unattended` preset no task.
 
 A run stops at the first `NULLRIVET_*` setting it refuses. The doctor reads every one, reports each
 it refuses in `environment.settings`, and checks the rest as though those were unset. A setting
@@ -83,6 +86,7 @@ The ids are stable: a script acts on the id and the status, not on the message.
 | `vm.host` | prerequisites | KVM, QEMU and libslirp, with the releases of their advisories and `--vm-qemu-fixed`, the guest's kernel and modules, with `--vm-kernel`, and room for the guest in the sandbox's memory once pasta's is taken out of it; a warning when the proxy's would leave too little. A warning too for what a start warns of: the fixes the operator vouches for, firmware not identified, and the processor's flaws open between the threads of a core. | With `--vm` |
 | `update.executable` | configuration | Whether `--update` can replace this executable: a release's, not one of a package manager, that its user can replace. | No |
 | `update.gh` | prerequisites | A `gh` on `PATH` that only root and the user can replace, 2.49 or later, with `--source-ref`. Whether it is signed in is asked of github.com, by `--update`. | No |
+| `update.latest` | functional | Present with `--check-update` only. The installed version against the latest release, asked of GitHub as `--check-update` asks it: a later release is a warning, with a hint to `--update` where `update.executable` is ok, and so is no answer from GitHub. Skipped for an executable that is not a release's, as one run from source. | No |
 
 On macOS, the sandbox checks after `sandbox.bubblewrap` are skipped, and `vm.host` is unavailable.
 
@@ -135,6 +139,7 @@ needs is missing, 1 when something is. A usage error exits with 2, as for a run.
 
 - Whether a key is valid with its provider, whether a model outside the catalog exists, and its
   capabilities: a run asks the provider.
-- Whether `gh` is signed in to github.com, and whether a later release exists: `--check-update`.
+- Whether `gh` is signed in to github.com: `--update` asks it.
+- Whether a later release exists, without `--check-update`.
 - An engagement file, an MCP file and its servers: `--list-mcp-tools` lists the servers' tools.
 - A daemon's configuration: `nullrivet --daemon <file> --check`.

@@ -131,6 +131,21 @@ describe('--doctor', () => {
     expect(code).toBe(0);
   }, 30_000);
 
+  // Run from source, there is no release to compare: the check is skipped, and nothing is asked.
+  test.if(process.env.NULLRIVET_EXECUTABLE === undefined)(
+    'takes --check-update as a check, which a source checkout skips',
+    async () => {
+      const before = requests;
+      const { code, stdout } = await doctor(['--check-update', '--json']);
+      const latest = lines(stdout).find((event) => event.id === 'update.latest');
+      expect(latest).toMatchObject({ status: 'skipped', required: false });
+      expect(lines(stdout).at(-1)?.type).toBe('doctor:summary');
+      expect(code).toBe(0);
+      expect(requests).toBe(before);
+    },
+    30_000,
+  );
+
   test('writes NDJSON that ends with the counts and the exit code', async () => {
     const { code, stdout } = await doctor(['--json']);
     const events = lines(stdout);

@@ -225,6 +225,7 @@ nullrivet --doctor --sandbox workspace          # whether a run with this profil
 nullrivet --doctor --sandbox security --vm      # the security profile and the virtual machine
 nullrivet --doctor -m anthropic/claude-sonnet-5-5
 nullrivet --doctor --unattended monitor --json  # NDJSON, for a provisioning script
+nullrivet --doctor --check-update               # and asks GitHub for the latest release
 ```
 
 Without options, it tells what each feature finds. A feature the host lacks is `unavailable`, and
@@ -257,7 +258,8 @@ refuses is not repeated, only what it must be: a variable set by mistake can hol
 With `ask` mode, it warns when it was started as a run of that mode would be refused, outside a
 terminal or with `--json`, and the exit code stays 0. A `security` sandbox's engagement file, an
 MCP file and a daemon's configuration are not read: `nullrivet --daemon <file> --check` checks the
-last. Whether a later release exists is `--check-update`'s.
+last. With `--check-update`, it asks GitHub for the latest release, its one request: a later
+release, or no answer, is a warning, and the exit code stays 0.
 [docs/DOCTOR.md](docs/DOCTOR.md) lists each check, what it calls and when it is required.
 
 ## Quick start
@@ -331,9 +333,9 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--expected-hash <sha256>` | With `--verify-evidence`: the final hash kept apart from the log, which the log's must be. |
 | `--update` | Replace this executable with the latest release, once its checksum, its provenance and its version are checked. See [Update](#update). |
 | `--update-to <version>` | The same with a given release from 1.7.0 on, an earlier one than the installed included. |
-| `--check-update` | Say whether a later release exists and exit: 0 when none, 4 when one does, 1 when the check fails. |
+| `--check-update` | Say whether a later release exists and exit: 0 when none, 4 when one does, 1 when the check fails. With `--doctor`, one of its checks, with the doctor's exit codes. |
 | `--allow-unverified` | With `--update` or `--update-to`: where `gh` cannot be asked, install on the checksum alone. A provenance `gh` refuses is never installed. |
-| `--doctor` | Check the host and the environment, without a request to the network, for the configuration the other options and variables give, or for each feature without them, and exit: 0 when nothing the configuration needs is missing, 1 when something is. See [Check the host](#check-the-host). |
+| `--doctor` | Check the host and the environment, without a request to the network, for the configuration the other options and variables give, or for each feature without them, and exit: 0 when nothing the configuration needs is missing, 1 when something is. With `--check-update`, it also asks GitHub for the latest release. See [Check the host](#check-the-host). |
 | `-h, --help` | Show help. |
 | `-v, --version` | Show the version. |
 

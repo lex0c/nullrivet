@@ -64,6 +64,8 @@ export interface CliConfig {
   update: UpdateRequest | undefined;
   // Check the host and the environment for this configuration instead of running.
   doctor: boolean;
+  // With --doctor: --check-update, one of its checks rather than a command of its own.
+  doctorChecksUpdate: boolean;
   // With --doctor: the settings of the environment that a run would refuse, read as unset.
   settingProblems: SettingProblem[];
 }
@@ -288,7 +290,8 @@ Options:
                               checksum, its provenance (verified with gh) and its version
                               are checked
       --update-to <version>   The same with a given release, an earlier one included
-      --check-update          Say whether a later release exists: exit 0 when none, 4 when one
+      --check-update          Say whether a later release exists: exit 0 when none, 4 when one.
+                              With --doctor, one of its checks, with the doctor's exit codes
       --allow-unverified      With --update or --update-to: where gh cannot verify the
                               provenance, install on the checksum alone; a provenance gh
                               refuses is never installed
@@ -296,7 +299,8 @@ Options:
                               network: for the configuration the other options and variables
                               give, such as --sandbox, --vm, --model or --unattended, or for
                               each feature without them. Exit 0 when the configuration can
-                              start, 1 when something it needs is missing
+                              start, 1 when something it needs is missing. With
+                              --check-update, it also asks GitHub for the latest release
   -h, --help                  Show this help
   -v, --version               Show the version
 
@@ -471,19 +475,13 @@ const settingProblems = (
 };
 
 // --doctor checks the configuration a run would start with, and runs nothing: another action, a
-// task, and what only a task reads are refused rather than ignored.
+// task, and what only a task reads are refused rather than ignored. --check-update is taken as one
+// of its checks.
 const refuseWithDoctor = (
   values: Record<string, string | boolean | undefined>,
   positionals: readonly string[],
 ): void => {
-  const actions = [
-    'update',
-    'update-to',
-    'check-update',
-    'verify-evidence',
-    'list-models',
-    'list-mcp-tools',
-  ];
+  const actions = ['update', 'update-to', 'verify-evidence', 'list-models', 'list-mcp-tools'];
   for (const action of actions) {
     if (values[action] !== undefined) {
       throw new UsageError(`--doctor and --${action} cannot be given together`);
@@ -551,7 +549,9 @@ export const parseCli = (
           ),
         );
   const verifyEvidence = str('verify-evidence');
-  const update = parseUpdate(values, str('update-to'), parsed.positionals);
+  const requested = parseUpdate(values, str('update-to'), parsed.positionals);
+  // --doctor refuses --update and --update-to: with it, --check-update is one of its checks.
+  const update = doctor ? undefined : requested;
   // The configuration of a task, which a run starts and --doctor checks: not an invocation that
   // only prints help, the version or the models, checks an evidence log, or updates.
   // NULLRIVET_SANDBOX can name the profile for every run, and the engagement file comes with each,
@@ -748,6 +748,7 @@ export const parseCli = (
     expectedHash,
     update,
     doctor,
+    doctorChecksUpdate: doctor && requested?.kind === 'check',
     settingProblems: problems,
   };
 };

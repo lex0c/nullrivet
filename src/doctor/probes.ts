@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises';
 import packageJson from '../../package.json' with { type: 'json' };
 import { errorMessage } from '../errors.ts';
 import { makeNotDumpable } from '../not-dumpable.ts';
+import type { FetchLike } from '../providers/discovery.ts';
 import type { Env } from '../providers/env.ts';
 import { sandboxHost, sandboxProject } from '../sandbox/bwrap.ts';
 import { coreSchedulingProblem } from '../sandbox/core-scheduling.ts';
@@ -13,8 +14,8 @@ import { COMPILED } from '../sandbox/worker-command.ts';
 import { projectFilesystemError, runtimeDirectory } from '../sandbox/workspace.ts';
 import { outputFiles } from '../tools/output-files.ts';
 import { usableGh } from '../update/provenance.ts';
-import { updateTarget } from '../update/update.ts';
-import type { DoctorProbes, TrialStart } from './checks.ts';
+import { releaseNews, updateTarget } from '../update/update.ts';
+import type { DoctorProbes, ReleaseNews, TrialStart } from './checks.ts';
 
 // A probe that throws, as a program that cannot be run does, answers with why instead.
 const answer = <T>(probe: () => T, failed: (why: string) => T): T => {
@@ -87,8 +88,15 @@ const trialStart = async (
 };
 
 // The host's answers, from the functions a run calls.
-export const hostProbes = (env: Env): DoctorProbes => {
+export const hostProbes = (env: Env, fetch: FetchLike): DoctorProbes => {
   const uid = process.getuid?.() ?? -1;
+  const running = {
+    executable: process.execPath,
+    compiled: COMPILED,
+    platform: process.platform,
+    arch: process.arch,
+    uid,
+  };
   return {
     version: packageJson.version,
     platform: process.platform,
@@ -147,23 +155,24 @@ export const hostProbes = (env: Env): DoctorProbes => {
     guestResources: (memoryBytes) => guestResources(memoryBytes),
     updateTarget: () =>
       answer(
-        () =>
-          updateTarget(
-            {
-              executable: process.execPath,
-              compiled: COMPILED,
-              platform: process.platform,
-              arch: process.arch,
-              uid,
-            },
-            true,
-          ),
+        () => updateTarget(running, true),
         (why) => ({ problem: why }),
       ),
     gh: (signal) =>
       answerLater(
         () => usableGh(env, uid, signal),
         (why) => ({ reason: `gh cannot be run: ${why}` }),
+      ),
+    // As --check-update asks it: of an executable it could not replace too.
+    latestRelease: (signal) =>
+      answerLater<ReleaseNews>(
+        async () => {
+          const target = updateTarget(running, false);
+          return 'problem' in target
+            ? { untried: target.problem }
+            : await releaseNews(target.real, { fetch, signal });
+        },
+        (why) => ({ error: why }),
       ),
   };
 };

@@ -184,9 +184,9 @@ Once installed, ask nullrivet what it finds on your machine:
 nullrivet --doctor
 ```
 
-It runs no task and sends nothing over the network. It lists each feature with its status: `ok`,
-`warning` when it works with a limitation, `unavailable` when your host lacks it, and `skipped`
-when something it depends on is missing. Your keys are shown only as set or not set, each
+It runs no task and, unless you add `--check-update`, sends nothing over the network. It lists
+each feature with its status: `ok`, `warning` when it works with a limitation, `unavailable` when
+your host lacks it, and `skipped` when something it depends on is missing. Your keys are shown only as set or not set, each
 provider's endpoint by its address without a path, and a value it refuses, such as an endpoint set
 in the wrong variable, is not repeated, so you can paste the output in an issue.
 
@@ -212,6 +212,13 @@ you create the namespaces every profile needs. The `workspace` and `security` pr
 virtual machine are checked for what they need, without starting them. It does not check that a
 provider accepts your key, an engagement file, an MCP file, or a daemon's configuration, which
 `nullrivet --daemon <file> --check` checks.
+
+Add `--check-update` to also ask GitHub whether a later release exists, the one request it then
+makes. A later release, or no answer from GitHub, is a warning, and the exit code stays the same:
+
+```bash
+nullrivet --doctor --check-update
+```
 
 ## Update
 

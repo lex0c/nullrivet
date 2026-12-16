@@ -160,11 +160,12 @@ export const runCli = async (io: CliIO): Promise<number> => {
         // Relative to where nullrivet was started, like any other path given on the command line.
         vmKernel: config.vmKernel === undefined ? undefined : resolve(io.cwd, config.vmKernel),
         vmQemuFixed: config.vmQemuFixed,
+        checkUpdate: config.doctorChecksUpdate,
         cwd: resolve(io.cwd, config.cwd),
         settingProblems: config.settingProblems,
         env: io.env,
       },
-      hostProbes(io.env),
+      hostProbes(io.env, io.fetch ?? fetch),
       { stdout: io.stdout, stderr: io.stderr, json: config.json, signal: io.signal },
     );
   }

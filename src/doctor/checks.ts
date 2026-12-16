@@ -55,10 +55,19 @@ export interface DoctorIntent {
   vm: boolean;
   vmKernel: string | undefined;
   vmQemuFixed: readonly string[];
+  // --check-update: the latest release is asked of GitHub, the doctor's one request.
+  checkUpdate: boolean;
   cwd: string;
   settingProblems: readonly SettingProblem[];
   env: Env;
 }
+
+// What --check-update finds: how the installed version stands to the latest release, or why it was
+// not asked, as for an executable that is not a release's, or why no answer came.
+export type ReleaseNews =
+  | { available: boolean; message: string }
+  | { untried: string }
+  | { error: string };
 
 // What a trial start of a sandbox came to: null when it started and stopped.
 export type TrialStart = null | { error: string } | { untried: string };
@@ -91,6 +100,7 @@ export interface DoctorProbes {
   guestResources(memoryBytes: number): { memoryMiB: number; cpus: number } | { error: string };
   updateTarget(): { real: string } | { problem: string };
   gh(signal: AbortSignal): Promise<{ gh: string; version: string } | { reason: string }>;
+  latestRelease(signal: AbortSignal): Promise<ReleaseNews>;
 }
 
 // What a user without privileges is refused when the kernel does not let one create a user
@@ -575,6 +585,25 @@ export const runChecks = async (
             message: `gh ${gh.version} at ${gh.gh}; whether it is signed in to github.com is asked when an update runs`,
           },
     );
+  }
+  // A later release, or no answer, leaves a run as it is: never required.
+  if (intent.checkUpdate) {
+    const news = await probes.latestRelease(signal);
+    if (signal.aborted) return results;
+    const later = 'available' in news && news.available;
+    add({
+      id: 'update.latest',
+      status: 'untried' in news ? 'skipped' : 'error' in news || later ? 'warning' : 'ok',
+      verification: 'functional',
+      required: false,
+      message:
+        'untried' in news
+          ? news.untried
+          : 'error' in news
+            ? `the latest release cannot be read: ${news.error}`
+            : news.message,
+      ...(later && replaceable.status === 'ok' ? { hint: 'nullrivet --update installs it' } : {}),
+    });
   }
   return results;
 };

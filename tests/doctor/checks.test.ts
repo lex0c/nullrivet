@@ -61,6 +61,10 @@ const probes = (overrides: Partial<DoctorProbes> = {}): DoctorProbes => ({
   guestResources: () => ({ memoryMiB: 4096, cpus: 4 }),
   updateTarget: () => ({ real: '/home/user/.local/bin/nullrivet' }),
   gh: async () => ({ gh: '/usr/bin/gh', version: '2.62' }),
+  latestRelease: async () => ({
+    available: false,
+    message: 'nullrivet 1.9.0 is the latest release',
+  }),
   ...overrides,
 });
 
@@ -74,6 +78,7 @@ const intent = (overrides: Partial<DoctorIntent> = {}): DoctorIntent => ({
   vm: false,
   vmKernel: undefined,
   vmQemuFixed: [],
+  checkUpdate: false,
   cwd: '/work/project',
   settingProblems: [],
   env: {},
@@ -618,6 +623,80 @@ describe('the virtual machine', () => {
 });
 
 describe('the update', () => {
+  test('asks for the latest release only with --check-update', async () => {
+    let asked = 0;
+    const latestRelease = async () => {
+      asked += 1;
+      return { available: false, message: 'nullrivet 1.9.0 is the latest release' };
+    };
+    const offline = await run({}, { latestRelease });
+    expect(offline.some((result) => result.id === 'update.latest')).toBe(false);
+    expect(asked).toBe(0);
+
+    const results = await run({ checkUpdate: true }, { latestRelease });
+    expect(asked).toBe(1);
+    expect(results.at(-1)).toEqual({
+      id: 'update.latest',
+      status: 'ok',
+      verification: 'functional',
+      required: false,
+      message: 'nullrivet 1.9.0 is the latest release',
+    });
+  });
+
+  test('tells of a later release, or of no answer, without failing', async () => {
+    const later = async () => ({
+      available: true,
+      message: 'nullrivet 1.9.0 is installed; 1.10.0 is the latest release',
+    });
+    const available = await run({ checkUpdate: true }, { latestRelease: later });
+    expect(find(available, 'update.latest')).toMatchObject({
+      status: 'warning',
+      hint: 'nullrivet --update installs it',
+    });
+    expect(configurationFails(available)).toBe(false);
+
+    // Where --update cannot replace the executable, update.executable says why; the hint would fail.
+    const unreplaceable = await run(
+      { checkUpdate: true },
+      {
+        latestRelease: later,
+        updateTarget: () => ({ problem: 'the directory of the executable is writable by others' }),
+      },
+    );
+    expect(find(unreplaceable, 'update.latest').status).toBe('warning');
+    expect(find(unreplaceable, 'update.latest').hint).toBeUndefined();
+
+    const unreachable = await run(
+      { checkUpdate: true },
+      {
+        latestRelease: async () => ({
+          error: 'the search for the latest release did not finish within 60 s',
+        }),
+      },
+    );
+    expect(find(unreachable, 'update.latest')).toMatchObject({
+      status: 'warning',
+      required: false,
+      message:
+        'the latest release cannot be read: the search for the latest release did not finish within 60 s',
+    });
+    expect(configurationFails(unreachable)).toBe(false);
+  });
+
+  test('skips the latest release of an executable that is not a release', async () => {
+    const results = await run(
+      { checkUpdate: true },
+      { latestRelease: async () => ({ untried: 'nullrivet runs from source' }) },
+    );
+    expect(find(results, 'update.latest')).toMatchObject({
+      status: 'skipped',
+      required: false,
+      message: 'nullrivet runs from source',
+    });
+    expect(configurationFails(results)).toBe(false);
+  });
+
   test('is unavailable from source, and its gh then unchecked', async () => {
     let asked = false;
     const results = await run(
@@ -666,5 +745,21 @@ describe('an interrupt', () => {
       controller.signal,
     );
     expect(results.at(-1)?.id).toBe('sandbox.project');
+  });
+
+  test('while the latest release is asked ends the checks there', async () => {
+    const controller = new AbortController();
+    const results = await runChecks(
+      intent({ checkUpdate: true }),
+      probes({
+        latestRelease: async () => {
+          controller.abort();
+          return { error: 'interrupted' };
+        },
+      }),
+      () => undefined,
+      controller.signal,
+    );
+    expect(results.at(-1)?.id).toBe('update.gh');
   });
 });

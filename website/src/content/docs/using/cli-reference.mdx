@@ -83,14 +83,14 @@ the requirements.
 |---|---|
 | `--update` | Replace this executable with the latest release, once its checksum, its provenance and its version are checked. See [Update](/getting-started/installation/#update). |
 | `--update-to <version>` | The same with a given release from 1.7.0 on, earlier than the installed one included. |
-| `--check-update` | Say whether a later release exists, and exit: 0 when none, 4 when one does, 1 when the check fails. |
+| `--check-update` | Say whether a later release exists, and exit: 0 when none, 4 when one does, 1 when the check fails. With `--doctor`, one of its checks, with the doctor's exit codes. |
 | `--allow-unverified` | With `--update` or `--update-to`: where `gh` cannot be asked, install on the checksum alone. A provenance `gh` refuses is never installed. |
 
 ## Doctor
 
 | Option | Description |
 |---|---|
-| `--doctor` | Check the host and the environment, without a request to the network, and exit. With the options of a run, such as `--sandbox`, `--vm`, `--model` or `--unattended`, it tells whether that run can start: 0 when nothing it needs is missing, 1 when something is. Without them, it lists what each feature finds. Refused with a prompt, `--engagement`, `--mcp`, `--session` and `--apply`. See [Check the host](/getting-started/installation/#check-the-host). |
+| `--doctor` | Check the host and the environment, without a request to the network, and exit. With the options of a run, such as `--sandbox`, `--vm`, `--model` or `--unattended`, it tells whether that run can start: 0 when nothing it needs is missing, 1 when something is. Without them, it lists what each feature finds. With `--check-update`, it also asks GitHub for the latest release, its only request. Refused with a prompt, `--engagement`, `--mcp`, `--session` and `--apply`. See [Check the host](/getting-started/installation/#check-the-host). |
 
 ## Environment
 
