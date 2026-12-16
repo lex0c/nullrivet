@@ -30,6 +30,8 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A task reaching the daemon | A command reads the daemon's environment, configuration or records, or writes events to its socket | The sandbox shows none of them, checked when the configuration is read and before each session; the socket's directory is the user's alone |
 | A flood of events | A source sends thousands of events a second, or holds every connection of the socket | Deduplication, batches, a bounded queue and bytes held, the hourly budget, a limit of connections and a time to end a line |
 | A channel that misbehaves | A webhook that never answers, or answers with a redirect | A queue per channel, a time for each attempt, no redirect followed |
+| Data out through the telemetry | A metric carries a finding's title, an event's address or a credential to the operator's receiver | Each instrument declares its attribute keys, and their values come from the configuration and the daemon's fixed vocabularies only; the endpoint and the headers are held as credentials; see [Telemetry](TELEMETRY.md) |
+| A telemetry receiver that misbehaves | A Collector that never answers, answers with a redirect, or sends an endless body | One export at a time within its timeout, no redirect followed, answers read up to 64 KiB; the events, sessions, notifications and heartbeat never wait for it |
 | A daemon that keeps failing | Each restart begins the hourly budget again | `budget.file` keeps the budget across restarts, and the daemon refuses to run under systemd without it; the unit starts the daemon again at longer and longer delays |
 | A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back, a session runs past every limit it holds, a rule's checks are held by its filesystem, or the budget file cannot be written |
 | A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
@@ -191,7 +193,13 @@ the file's directory.
   "heartbeat": { "urlEnv": "NULLRIVET_HEARTBEAT_URL", "secretEnv": "HEARTBEAT_HMAC" },
   "canaries": [
     { "source": "canary.tetragon", "key": "vm-prod-01", "urlEnv": "NULLRIVET_CANARY_TETRAGON_URL" }
-  ]
+  ],
+  "telemetry": {
+    "endpointEnv": "NULLRIVET_OTLP_ENDPOINT",
+    "headers": { "Authorization": { "scheme": "Bearer", "valueEnv": "NULLRIVET_OTLP_TOKEN" } },
+    "metrics": { "intervalSeconds": 60 },
+    "resource": { "deployment.environment.name": "production" }
+  }
 }
 ```
 
@@ -223,6 +231,7 @@ the file's directory.
 | `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
 | `heartbeat` | `urlEnv`, required, `secretEnv`, and `intervalSeconds`, 30 to 3,600 (default 60); see [Heartbeat](#heartbeat). |
 | `canaries` | 1 to 256 checks: `source`, `key` and `urlEnv`, required, `secretEnv`, and `maxAgeSeconds`, 60 to 86,400 (default 600); see [Canaries](#canaries). |
+| `telemetry` | The export of the daemon's metrics over OTLP/HTTP: `endpointEnv` and `metrics`, required, `protocol`, `timeoutSeconds`, `headers` and `resource`; see [Telemetry](TELEMETRY.md). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
 unattended offensive task belongs in laboratories and disposable environments. The scope, the rate
@@ -451,7 +460,8 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `canary.refused` | A canary renewed nothing, after one in time or one refused for another cause | `source`, `key`, `reason` |
 | `canary.failed` | A canary's check did not take a post, after a post it took | `source`, `key`, `error` |
 | `canary.restored` | A canary's check took a post after a refusal or a failure was told, while its canaries come in time | `source`, `key` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
+| `telemetry.failed`, `telemetry.restored`, `telemetry.partial`, `telemetry.fault` | An export of the metrics failed, or could not be started; an export succeeded after one failed; the receiver rejected part of one; an error inside the telemetry, once for each kind | `signal`, and `error`, `rejected` and `message`, or `fault`; see [Telemetry](TELEMETRY.md#records) |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks`, and with telemetry `telemetry`: the exports `exported` and `failed`, the data points `rejected`, and the `faults` of each kind |
 
 **An update while the daemon runs.** The daemon starts each task from its executable's path, which
 `--update` can replace while the daemon runs its own version. It compares the file at that path
@@ -834,8 +844,9 @@ read, stops its records, and the daemon drains as when a write fails.
 
 Before it exits, after a drain or once the input ended and every session ran, the daemon gives the
 notifications still waiting, and the canaries' posts under way, 10 seconds; a notification not sent
-by then is told as `notification.failed`. Those of a daemon ended by a second signal or by SIGKILL
-are lost.
+by then is told as `notification.failed`. With `telemetry`, it then exports its metrics a last time,
+within 1.5 seconds, and writes its last `stats` record. Those of a daemon ended by a second signal or
+by SIGKILL are lost.
 
 ## Operation
 

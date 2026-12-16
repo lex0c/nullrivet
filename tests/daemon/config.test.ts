@@ -641,6 +641,258 @@ describe.if(process.platform === 'linux')('loadConfig heartbeat', () => {
   });
 });
 
+describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
+  // A token in the endpoint's path, as some receivers take one: no error may show it.
+  const PATH_TOKEN = 'b7c6d5e4-path-token';
+  const TOKEN = 'otlp-token-0123456789';
+  const env = {
+    OTLP_ENDPOINT: `https://otel.example:4318/ingest/${PATH_TOKEN}`,
+    OTLP_TOKEN: TOKEN,
+    OTLP_TENANT: 'tenant-7',
+  };
+  const load = (telemetry: unknown, given: Record<string, string> = env) =>
+    loadConfig(setUp(valid([rule()], { telemetry })).path, given);
+  const minimal = (extra: Record<string, unknown> = {}) => ({
+    endpointEnv: 'OTLP_ENDPOINT',
+    metrics: {},
+    ...extra,
+  });
+
+  test('reads the endpoint and the headers from their variables, with protobuf every minute by default', async () => {
+    const loaded = await load(
+      minimal({
+        headers: {
+          Authorization: { scheme: 'Bearer', valueEnv: 'OTLP_TOKEN' },
+          'X-Scope-OrgID': { valueEnv: 'OTLP_TENANT' },
+        },
+        resource: { 'deployment.environment.name': 'production', 'host.name': 'vm-prod-01' },
+      }),
+    );
+    expect(loaded.ok ? loaded.value.telemetry : loaded.error).toEqual({
+      metricsUrl: `https://otel.example:4318/ingest/${PATH_TOKEN}/v1/metrics`,
+      protocol: 'http/protobuf',
+      timeoutMs: 10_000,
+      headers: {
+        Authorization: { scheme: 'Bearer', value: TOKEN },
+        'X-Scope-OrgID': { value: 'tenant-7' },
+      },
+      metrics: { intervalMs: 60_000 },
+      resource: { 'deployment.environment.name': 'production', 'host.name': 'vm-prod-01' },
+    });
+    const json = await load(
+      minimal({ protocol: 'http/json', timeoutSeconds: 5, metrics: { intervalSeconds: 15 } }),
+      { OTLP_ENDPOINT: 'http://127.0.0.1:4318/' },
+    );
+    expect(json.ok ? json.value.telemetry : json.error).toEqual({
+      metricsUrl: 'http://127.0.0.1:4318/v1/metrics',
+      protocol: 'http/json',
+      timeoutMs: 5_000,
+      headers: {},
+      metrics: { intervalMs: 15_000 },
+      resource: {},
+    });
+    const without = await loadConfig(setUp(valid()).path, env);
+    expect(without.ok && without.value.telemetry).toBeUndefined();
+  });
+
+  test('refuses a telemetry it cannot export safely, naming the item and never a credential', async () => {
+    const at = (url: string) => ({ ...env, OTLP_ENDPOINT: url });
+    const cases: [unknown, Record<string, string>, string][] = [
+      [{ metrics: {} }, env, 'telemetry.endpointEnv: is required'],
+      [minimal({ endpointEnv: 'UNSET_VARIABLE' }), env, 'the variable UNSET_VARIABLE is not set'],
+      [
+        minimal(),
+        at(`http://otel.example/${PATH_TOKEN}`),
+        'telemetry.endpointEnv (OTLP_ENDPOINT): must be an https:// URL, or an http:// one of this host',
+      ],
+      [
+        minimal(),
+        at(`https://user:${PATH_TOKEN}@otel.example/`),
+        'must not hold a user or a password: a credential goes in telemetry.headers',
+      ],
+      [minimal(), at(`https://otel.example/?key=${PATH_TOKEN}`), 'must not hold a query'],
+      [minimal(), at(`https://otel.example/${PATH_TOKEN}#x`), 'must not hold a fragment'],
+      [minimal(), at(PATH_TOKEN), 'telemetry.endpointEnv (OTLP_ENDPOINT): must be a URL'],
+      [
+        minimal(),
+        { ...env, OTLP_ENDPOINT: 'http://127.0.0.1:4318', HTTP_PROXY: 'http://proxy.example:3128' },
+        'goes through the proxy of HTTP_PROXY in clear; add 127.0.0.1 to NO_PROXY',
+      ],
+      [
+        minimal({ endpointEnv: 'ANTHROPIC_API_KEY' }),
+        { ...env, ANTHROPIC_API_KEY: env.OTLP_ENDPOINT },
+        'telemetry.endpointEnv: names ANTHROPIC_API_KEY, which the daemon gives its tasks',
+      ],
+      [
+        minimal({ protocol: 'grpc' }),
+        env,
+        'telemetry.protocol: must be http/protobuf or http/json',
+      ],
+      [
+        minimal({ timeoutSeconds: 0 }),
+        env,
+        'telemetry.timeoutSeconds: must be an integer from 1 to 60',
+      ],
+      [{ endpointEnv: 'OTLP_ENDPOINT' }, env, 'telemetry.metrics: is required'],
+      [
+        minimal({ metrics: { intervalSeconds: 5 } }),
+        env,
+        'telemetry.metrics.intervalSeconds: must be an integer from 10 to 3600',
+      ],
+      [
+        minimal({ timeoutSeconds: 30, metrics: { intervalSeconds: 20 } }),
+        env,
+        'telemetry.metrics.intervalSeconds: must be at least telemetry.timeoutSeconds (30)',
+      ],
+      [
+        minimal({ metrics: { intervalSeconds: 60, temporality: 'delta' } }),
+        env,
+        'telemetry.metrics: unknown field "temporality"',
+      ],
+      [minimal({ traces: {} }), env, 'telemetry: unknown field "traces"'],
+      [minimal({ endpoint: env.OTLP_ENDPOINT }), env, 'telemetry: unknown field "endpoint"'],
+      [minimal({ headers: [] }), env, 'telemetry.headers: must be an object'],
+      [
+        minimal({ headers: { 'Bad Header': { valueEnv: 'OTLP_TOKEN' } } }),
+        env,
+        'telemetry.headers.Bad Header: must be named as an HTTP header',
+      ],
+      [
+        minimal({ headers: { 'Content-Type': { valueEnv: 'OTLP_TOKEN' } } }),
+        env,
+        'telemetry.headers.Content-Type: is a header the transport sets',
+      ],
+      [
+        minimal({ headers: { Host: { valueEnv: 'OTLP_TOKEN' } } }),
+        env,
+        'telemetry.headers.Host: is a header the transport sets',
+      ],
+      [
+        minimal({
+          headers: { 'X-Key': { valueEnv: 'OTLP_TOKEN' }, 'x-key': { valueEnv: 'OTLP_TENANT' } },
+        }),
+        env,
+        'telemetry.headers.x-key: repeats a header in another case',
+      ],
+      [
+        minimal({
+          headers: Object.fromEntries(
+            Array.from({ length: 9 }, (_, index) => [`X-H${index}`, { valueEnv: 'OTLP_TOKEN' }]),
+          ),
+        }),
+        env,
+        'telemetry.headers: must name at most 8 headers',
+      ],
+      [
+        minimal({ headers: { Authorization: { scheme: 'Bearer' } } }),
+        env,
+        'telemetry.headers.Authorization.valueEnv: is required',
+      ],
+      [
+        minimal({ headers: { Authorization: { value: TOKEN } } }),
+        env,
+        'telemetry.headers.Authorization: unknown field "value"',
+      ],
+      [
+        minimal({ headers: { Authorization: { scheme: 'Bearer x', valueEnv: 'OTLP_TOKEN' } } }),
+        env,
+        'telemetry.headers.Authorization.scheme: must be a scheme such as Bearer',
+      ],
+      // A value with a space would be a scheme and a credential in one variable; the scheme is
+      // given apart.
+      [
+        minimal({ headers: { Authorization: { valueEnv: 'OTLP_TOKEN' } } }),
+        { ...env, OTLP_TOKEN: `Bearer ${TOKEN}` },
+        'the variable OTLP_TOKEN must hold printable characters only, without spaces',
+      ],
+      [
+        minimal({ headers: { Authorization: { valueEnv: 'OPENAI_API_KEY' } } }),
+        { ...env, OPENAI_API_KEY: TOKEN },
+        'telemetry.headers.Authorization.valueEnv: names OPENAI_API_KEY, which the daemon gives its tasks',
+      ],
+      [
+        minimal({ resource: { 'host.ip': '10.0.0.1' } }),
+        env,
+        'telemetry.resource: unknown field "host.ip"',
+      ],
+      [
+        minimal({ resource: { 'service.name': 'other' } }),
+        env,
+        'telemetry.resource: unknown field "service.name"',
+      ],
+      [
+        minimal({ resource: { 'host.name': ' vm-prod-01' } }),
+        env,
+        'telemetry.resource.host.name: must be printable text of at most 255 characters',
+      ],
+      [
+        minimal({ resource: { 'host.name': 'vm\nprod' } }),
+        env,
+        'telemetry.resource.host.name: must be printable text of at most 255 characters',
+      ],
+    ];
+    for (const [telemetry, given, expected] of cases) {
+      const loaded = await load(telemetry, given);
+      const problem = loaded.ok ? 'accepted' : loaded.error;
+      expect(problem).toContain(expected);
+      expect(problem).not.toContain(PATH_TOKEN);
+      expect(problem).not.toContain(TOKEN);
+    }
+  });
+
+  test('cannot route its records to a channel', async () => {
+    const loaded = await loadConfig(
+      setUp(
+        valid([rule()], {
+          telemetry: minimal(),
+          notifications: {
+            channels: [
+              {
+                id: 'siem',
+                type: 'webhook',
+                url: 'https://siem.example/in',
+                secretEnv: 'WEBHOOK_KEY',
+              },
+            ],
+            routes: [{ events: ['telemetry.failed'], channels: ['siem'] }],
+          },
+        }),
+      ).path,
+      { ...env, WEBHOOK_KEY: 'w'.repeat(32) },
+    );
+    expect(loaded.ok ? 'accepted' : loaded.error).toContain(
+      'notifications.routes[0].events[0]: must be one of',
+    );
+  });
+
+  test('takes an endpoint of this host in clear when each exemption list names it', async () => {
+    const proxied = {
+      ...env,
+      OTLP_ENDPOINT: 'http://127.0.0.1:4318',
+      http_proxy: 'http://proxy.example:3128',
+    };
+    expect((await load(minimal(), proxied)).ok).toBe(false);
+    expect((await load(minimal(), { ...proxied, no_proxy: '127.0.0.1' })).ok).toBe(true);
+    // An https:// endpoint reaches a proxy through a tunnel, its headers inside it.
+    const tunnelled = await load(minimal(), { ...env, HTTPS_PROXY: 'http://proxy.example:3128' });
+    expect(tunnelled.ok).toBe(true);
+  });
+
+  test("counts the endpoint and the headers' values among the secrets kept out of what the daemon tells", async () => {
+    const loaded = await load(
+      minimal({ headers: { Authorization: { scheme: 'Bearer', valueEnv: 'OTLP_TOKEN' } } }),
+    );
+    if (!loaded.ok) throw new Error(loaded.error);
+    const secrets = daemonSecrets(loaded.value, env);
+    expect(secrets).toContainEqual({
+      value: `https://otel.example:4318/ingest/${PATH_TOKEN}/v1/metrics`,
+      what: 'endpoint of the telemetry',
+    });
+    expect(secrets).toContainEqual({ value: TOKEN, what: 'header Authorization of the telemetry' });
+    expect(inertText(`the receiver said ${TOKEN} is not valid`, secrets)).not.toContain(TOKEN);
+  });
+});
+
 describe.if(process.platform === 'linux')('loadConfig canaries', () => {
   // Ping URLs: their paths are the checks' credentials, and no error may show them.
   const CHECK = '5a4b3c2d-id-of-the-check';
@@ -973,6 +1225,25 @@ describe.if(process.platform === 'linux')('loadConfig MCP', () => {
     });
     expect(await refused(made)).toBe(
       'heartbeat.urlEnv: names RECORDS_TOKEN, which the MCP file of a rule gives its tasks; name a variable of its own',
+    );
+  });
+
+  test('refuses a telemetry header whose variable a rule gives its tasks', async () => {
+    const made = setUp(
+      valid([rule({ mcp: { file: './mcp.json' } })], {
+        telemetry: {
+          endpointEnv: 'OTLP_ENDPOINT',
+          headers: { Authorization: { scheme: 'Bearer', valueEnv: 'RECORDS_TOKEN' } },
+          metrics: {},
+        },
+      }),
+    );
+    writeFileSync(join(made.dir, 'mcp.json'), JSON.stringify({ servers: { records } }), {
+      mode: 0o600,
+    });
+    const loaded = await loadConfig(made.path, { ...env, OTLP_ENDPOINT: 'https://otel.example' });
+    expect(loaded.ok ? 'accepted' : loaded.error).toContain(
+      'telemetry.headers.Authorization.valueEnv: names RECORDS_TOKEN, which the MCP file of a rule gives its tasks; name a variable of its own',
     );
   });
 

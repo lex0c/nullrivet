@@ -219,6 +219,51 @@ describe('Supervisor', () => {
     expect(h.started[0]?.batch.events).toHaveLength(2);
   });
 
+  test('times each batch by the monotonic clock: its first event, its queueing and its start', async () => {
+    const h = harness(config([rule({ batch: { events: 2, seconds: 30, bytes: 65_536 } })]));
+    h.advance(1_000);
+    h.supervisor.event(line({ data: 1 }));
+    h.advance(500);
+    h.supervisor.event(line({ data: 2 }));
+    expect(h.started[0]?.batch).toMatchObject({
+      receivedAt: 1_000,
+      queuedAt: 1_500,
+      startedAt: 1_500,
+    });
+    h.advance(1_000);
+    h.supervisor.event(line({ data: 3 }));
+    // A change of the date moves none of the times.
+    h.shiftDate(-3_600_000);
+    h.advance(2_000);
+    h.supervisor.event(line({ data: 4 }));
+    h.advance(4_000);
+    h.started[0]?.end(10);
+    await h.settle();
+    expect(h.started[1]?.batch).toMatchObject({
+      receivedAt: 2_500,
+      queuedAt: 4_500,
+      startedAt: 8_500,
+    });
+  });
+
+  test("gives its counts apart from the stats record, and the telemetry's stats in it", () => {
+    const h = harness(config([rule()]));
+    h.supervisor.event(line({ source: 'nobody' }));
+    const { type, ...counted } = h.supervisor.stats();
+    expect(type).toBe('stats');
+    expect(counted).toEqual({ ...h.supervisor.counts() });
+    const withTelemetry = new Supervisor({
+      config: config([rule()]),
+      start: () => {
+        throw new Error('no session expected');
+      },
+      write: () => {},
+      fault: unexpected,
+      telemetryStats: () => ({ exported: 3 }),
+    });
+    expect(withTelemetry.stats()).toMatchObject({ telemetry: { exported: 3 } });
+  });
+
   test('holds a session the hourly budget cannot reserve, tells it once, and runs it when it can', async () => {
     const h = harness(
       config([rule({ maxTokens: 600 })], {

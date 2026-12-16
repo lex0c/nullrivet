@@ -69,6 +69,9 @@ export interface NotifierDeps {
   now?: () => number;
   fetch?: typeof fetch;
   timing?: NotifierTiming;
+  // A notification a channel delivered, with when the first event of its session's batch was
+  // taken, by the daemon's monotonic clock, for one of a batch of events.
+  delivered?: (channel: string, notification: Notification, receivedAt: number | undefined) => void;
 }
 
 // Where a notification says the full record is.
@@ -82,6 +85,7 @@ interface SenderDeps {
   write: (record: OutputRecord) => void;
   now: () => number;
   maxHolds: number;
+  delivered: (notification: Notification) => void;
 }
 
 // What a channel was given of one fingerprint: the highest severity it delivered and until when
@@ -395,6 +399,7 @@ class ChannelSender {
         this.stats.sent += 1;
         this.failing = false;
         this.delivered(item);
+        this.deps.delivered(notification);
         return;
       }
       // An attempt the stop cut short is not one.
@@ -456,6 +461,9 @@ export class Notifier {
   private readonly senders = new Map<string, ChannelSender>();
   private closed = false;
   private readonly now: () => number;
+  // When the first event of the batch a notification came of was taken, kept beside it: the
+  // notification itself is what a webhook receives.
+  private readonly receivedAt = new WeakMap<Notification, number>();
 
   constructor(private readonly deps: NotifierDeps) {
     this.now = deps.now ?? Date.now;
@@ -475,6 +483,8 @@ export class Notifier {
           write: deps.write,
           now: this.now,
           maxHolds: Math.max(1, Math.floor(MAX_FINGERPRINTS / channels.length)),
+          delivered: (notification) =>
+            deps.delivered?.(channel.id, notification, this.receivedAt.get(notification)),
         }),
       );
     }
@@ -510,6 +520,7 @@ export class Notifier {
       this.deps.secrets,
       now,
     )) {
+      if (batch?.receivedAt !== undefined) this.receivedAt.set(notification, batch.receivedAt);
       // Each channel tells repeats by what it was given: one that failed to deliver a notification
       // is given its repeat.
       for (const sender of this.sendersOf(notification))

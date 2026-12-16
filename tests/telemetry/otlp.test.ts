@@ -1,0 +1,521 @@
+import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { join } from 'node:path';
+import { globalErrorHandler } from '@opentelemetry/core';
+import { JsonMetricsSerializer } from '@opentelemetry/otlp-transformer';
+import { MeterProvider } from '@opentelemetry/sdk-metrics';
+import {
+  type ExportOutcome,
+  type InstrumentSpec,
+  type MetricsOptions,
+  startMetrics,
+  type TelemetryFault,
+} from '../../src/telemetry/otlp.ts';
+
+interface Received {
+  path: string;
+  headers: Record<string, string>;
+  body: Uint8Array;
+}
+
+type Answer = (request: Request) => Response | Promise<Response>;
+
+// A stand-in OTLP receiver: it keeps each request, and answers as the test sets.
+const receiver = (answer: Answer = () => new Response('')) => {
+  const received: Received[] = [];
+  let current = answer;
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch: async (request) => {
+      received.push({
+        path: new URL(request.url).pathname,
+        headers: Object.fromEntries(request.headers),
+        body: new Uint8Array(await request.arrayBuffer()),
+      });
+      return current(request);
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${server.port}/v1/metrics`,
+    received,
+    answer: (next: Answer) => {
+      current = next;
+    },
+    stop: () => server.stop(true),
+  };
+};
+
+// A server that takes connections and never answers.
+const blackhole = () => {
+  const server = Bun.listen({
+    hostname: '127.0.0.1',
+    port: 0,
+    socket: { data: () => undefined },
+  });
+  return { url: `http://127.0.0.1:${server.port}/v1/metrics`, stop: () => server.stop(true) };
+};
+
+const stops: (() => void)[] = [];
+afterAll(() => {
+  for (const stop of stops) stop();
+});
+const restores: (() => void)[] = [];
+afterEach(() => {
+  for (const restore of restores.splice(0)) restore();
+});
+
+const RECEIVER = receiver();
+stops.push(RECEIVER.stop);
+afterEach(() => {
+  RECEIVER.received.length = 0;
+  RECEIVER.answer(() => new Response(''));
+});
+
+const INSTRUMENTS: InstrumentSpec[] = [
+  {
+    name: 'test.events',
+    kind: 'observableCounter',
+    unit: '{event}',
+    description: 'Events.',
+    integer: true,
+    attributes: ['reason'],
+  },
+  {
+    name: 'test.depth',
+    kind: 'observableGauge',
+    unit: '{batch}',
+    description: 'Batches waiting.',
+    integer: true,
+    attributes: [],
+  },
+  {
+    name: 'test.duration',
+    kind: 'histogram',
+    unit: 's',
+    description: 'Durations.',
+    integer: false,
+    attributes: ['rule'],
+    buckets: [1, 5, 10],
+  },
+  {
+    name: 'test.tokens',
+    kind: 'counter',
+    unit: '{token}',
+    description: 'Tokens.',
+    integer: true,
+    attributes: ['rule'],
+  },
+];
+
+// Starts an export to `url` whose only export is the last one, at shutdown, unless the test sets
+// a shorter interval.
+const start = (url: string, extra: Partial<MetricsOptions> = {}) => {
+  const outcomes: ExportOutcome[] = [];
+  const faults: TelemetryFault[] = [];
+  const metrics = startMetrics({
+    url,
+    protocol: 'http/json',
+    headers: { Authorization: 'Bearer otlp-token' },
+    timeoutMs: 5_000,
+    intervalMs: 3_600_000,
+    resource: { 'service.name': 'nullrivet', 'service.instance.id': 'instance-1' },
+    instruments: INSTRUMENTS,
+    observe: () => [
+      { name: 'test.events', value: 7, attributes: { reason: 'queue' } },
+      { name: 'test.depth', value: 2 },
+    ],
+    exported: (outcome) => outcomes.push(outcome),
+    faulted: (fault) => faults.push(fault),
+    ...extra,
+  });
+  return { metrics, outcomes, faults };
+};
+
+interface JsonMetric {
+  name: string;
+  unit?: string;
+  sum?: {
+    dataPoints: { asInt?: string | number; attributes?: unknown[] }[];
+    aggregationTemporality: number;
+    isMonotonic: boolean;
+  };
+  gauge?: { dataPoints: { asInt?: string | number }[] };
+  histogram?: {
+    dataPoints: { count: string | number; explicitBounds: number[]; attributes?: unknown[] }[];
+    aggregationTemporality: number;
+  };
+}
+
+interface JsonRequest {
+  resourceMetrics: {
+    resource: { attributes: { key: string; value: { stringValue?: string } }[] };
+    scopeMetrics: { metrics: JsonMetric[] }[];
+  }[];
+}
+
+const decoded = (request: Received | undefined): JsonRequest =>
+  JSON.parse(new TextDecoder().decode(request?.body)) as JsonRequest;
+
+const metricsOf = (request: Received | undefined): Map<string, JsonMetric> =>
+  new Map(
+    decoded(request)
+      .resourceMetrics.flatMap((resource) => resource.scopeMetrics)
+      .flatMap((scope) => scope.metrics)
+      .map((metric) => [metric.name, metric]),
+  );
+
+// An ExportMetricsServiceResponse in protobuf, with a partial success.
+const protobufPartial = (rejected: number, message: string): Uint8Array => {
+  const text = new TextEncoder().encode(message);
+  const partial = [0x08, rejected, 0x12, text.length, ...text];
+  return new Uint8Array([0x0a, partial.length, ...partial]);
+};
+
+describe('startMetrics', () => {
+  test('exports in JSON what was observed and recorded, with the resource given and nothing else', async () => {
+    const { metrics, outcomes, faults } = start(RECEIVER.url);
+    metrics.record('test.duration', 3.5, { rule: 'ssh' });
+    metrics.record('test.tokens', 120, { rule: 'ssh' });
+    expect(await metrics.shutdown(5_000)).toBe(true);
+    expect(faults).toEqual([]);
+    expect(outcomes).toMatchObject([{ ok: true, rejected: 0 }]);
+    const [request] = RECEIVER.received;
+    expect(RECEIVER.received).toHaveLength(1);
+    expect(request?.path).toBe('/v1/metrics');
+    expect(request?.headers['content-type']).toBe('application/json');
+    expect(request?.headers.authorization).toBe('Bearer otlp-token');
+    expect(request?.headers['content-encoding']).toBeUndefined();
+    expect(decoded(request).resourceMetrics[0]?.resource.attributes).toEqual([
+      { key: 'service.name', value: { stringValue: 'nullrivet' } },
+      { key: 'service.instance.id', value: { stringValue: 'instance-1' } },
+    ]);
+    const exported = metricsOf(request);
+    const events = exported.get('test.events');
+    // Counts go as integers, cumulative from the start.
+    expect(Number(events?.sum?.dataPoints[0]?.asInt)).toBe(7);
+    expect(events?.sum).toMatchObject({ aggregationTemporality: 2, isMonotonic: true });
+    expect(Number(exported.get('test.depth')?.gauge?.dataPoints[0]?.asInt)).toBe(2);
+    expect(Number(exported.get('test.tokens')?.sum?.dataPoints[0]?.asInt)).toBe(120);
+    const duration = exported.get('test.duration');
+    expect(duration?.unit).toBe('s');
+    expect(duration?.histogram?.dataPoints[0]?.explicitBounds).toEqual([1, 5, 10]);
+    expect(Number(duration?.histogram?.dataPoints[0]?.count)).toBe(1);
+  });
+
+  test('exports in protobuf, and reads a partial success from a protobuf answer', async () => {
+    RECEIVER.answer(() => new Response(protobufPartial(3, 'unknown unit')));
+    const { metrics, outcomes } = start(RECEIVER.url, { protocol: 'http/protobuf' });
+    await metrics.shutdown(5_000);
+    const [request] = RECEIVER.received;
+    expect(request?.headers['content-type']).toBe('application/x-protobuf');
+    expect(Buffer.from(request?.body ?? []).includes('test.events')).toBe(true);
+    expect(outcomes).toMatchObject([{ ok: true, rejected: 3, message: 'unknown unit' }]);
+  });
+
+  describe('answers', () => {
+    const json = (body: unknown, init: ResponseInit = {}) =>
+      new Response(JSON.stringify(body), init);
+    const cases: [string, Answer, Partial<ExportOutcome>, number][] = [
+      ['a full success', () => new Response(''), { ok: true, rejected: 0 }, 1],
+      [
+        // Never sent again: the receiver took the other data points.
+        'a partial success',
+        () => json({ partialSuccess: { rejectedDataPoints: '3', errorMessage: 'bad attribute' } }),
+        { ok: true, rejected: 3, message: 'bad attribute' },
+        1,
+      ],
+      [
+        'a warning without a rejection',
+        () => json({ partialSuccess: { errorMessage: 'deprecated field' } }),
+        { ok: true, rejected: 0, message: 'deprecated field' },
+        1,
+      ],
+      ['an answer it cannot read', () => new Response('not json'), { ok: true, rejected: 0 }, 1],
+      [
+        'an answer too long to read',
+        () => new Response('x'.repeat(1024 * 1024)),
+        { ok: true, rejected: 0 },
+        1,
+      ],
+      ['a 400', () => new Response('bad', { status: 400 }), { ok: false, error: 'HTTP 400' }, 1],
+      ['a 500', () => new Response('', { status: 500 }), { ok: false, error: 'HTTP 500' }, 1],
+      [
+        'a 503 that asks to retry at once',
+        () => new Response('', { status: 503, headers: { 'retry-after': '0' } }),
+        { ok: false, error: 'HTTP 503' },
+        3,
+      ],
+      [
+        'a 429 that asks for longer than an export may wait',
+        () => new Response('', { status: 429, headers: { 'retry-after': '3600' } }),
+        { ok: false, error: 'HTTP 429' },
+        1,
+      ],
+    ];
+    for (const [what, answer, expected, requests] of cases) {
+      test(`tells ${what}, after ${requests} request(s)`, async () => {
+        RECEIVER.answer(answer);
+        const { metrics, outcomes } = start(RECEIVER.url);
+        await metrics.shutdown(10_000);
+        expect(outcomes).toMatchObject([expected]);
+        expect(RECEIVER.received).toHaveLength(requests);
+      });
+    }
+
+    test('waits longer before each new attempt, within the time of the export', async () => {
+      RECEIVER.answer(() => new Response('', { status: 503 }));
+      const { metrics, outcomes } = start(RECEIVER.url, { timeoutMs: 1_500 });
+      await metrics.shutdown(5_000);
+      // A first wait of about a second fits; the next, of about two, does not.
+      expect(RECEIVER.received).toHaveLength(2);
+      expect(outcomes).toMatchObject([{ ok: false, error: 'HTTP 503' }]);
+      expect(outcomes[0]?.durationMs).toBeGreaterThan(750);
+      expect(outcomes[0]?.durationMs).toBeLessThan(1_600);
+    });
+
+    test('follows no redirect', async () => {
+      const target = receiver();
+      stops.push(target.stop);
+      RECEIVER.answer(() => Response.redirect(target.url, 307));
+      const { metrics, outcomes } = start(RECEIVER.url);
+      await metrics.shutdown(5_000);
+      expect(outcomes).toMatchObject([{ ok: false }]);
+      expect(outcomes[0]?.error).toContain('a redirect, which is not followed');
+      expect(target.received).toHaveLength(0);
+    });
+
+    test('ends a request that gets no answer in time', async () => {
+      const silent = blackhole();
+      stops.push(silent.stop);
+      const { metrics, outcomes } = start(silent.url, { timeoutMs: 1_000 });
+      const started = performance.now();
+      await metrics.shutdown(5_000);
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(outcomes).toMatchObject([{ ok: false, error: 'no answer in time' }]);
+    });
+
+    test('tells a refused connection without its address', async () => {
+      const closed = receiver();
+      closed.stop();
+      const { metrics, outcomes } = start(closed.url, { timeoutMs: 1_000 });
+      await metrics.shutdown(5_000);
+      expect(outcomes).toMatchObject([{ ok: false }]);
+      expect(outcomes[0]?.error).not.toContain('127.0.0.1');
+      expect(outcomes[0]?.error).toMatch(/^[A-Za-z_ ]+$/);
+    });
+  });
+
+  describe('failures inside the telemetry', () => {
+    test('counts counts it could not read, and still exports what was recorded', async () => {
+      const { metrics, outcomes, faults } = start(RECEIVER.url, {
+        observe: () => {
+          throw new Error('the supervisor is gone');
+        },
+      });
+      metrics.record('test.tokens', 5, { rule: 'ssh' });
+      await metrics.shutdown(5_000);
+      expect(faults).toEqual(['collection']);
+      expect(outcomes).toMatchObject([{ ok: true }]);
+      expect(metricsOf(RECEIVER.received[0]).has('test.tokens')).toBe(true);
+    });
+
+    test('drops an observation with an attribute its instrument does not declare', async () => {
+      const { metrics, faults } = start(RECEIVER.url, {
+        observe: () => [
+          { name: 'test.events', value: 1, attributes: { reason: 'queue', title: 'from a model' } },
+          { name: 'test.unknown', value: 1 },
+          { name: 'test.depth', value: 4 },
+        ],
+      });
+      metrics.record('test.tokens', 5, { rule: 'ssh', prompt: 'from a model' });
+      metrics.record('test.events', 1);
+      await metrics.shutdown(5_000);
+      expect(faults).toEqual(['attributes', 'attributes', 'attributes', 'attributes']);
+      const exported = metricsOf(RECEIVER.received[0]);
+      expect([...exported.keys()]).toEqual(['test.depth']);
+      expect(new TextDecoder().decode(RECEIVER.received[0]?.body)).not.toContain('from a model');
+    });
+
+    test('sends nothing for metrics it could not serialize', async () => {
+      const spy = spyOn(JsonMetricsSerializer, 'serializeRequest').mockImplementation(() => {
+        throw new Error('cannot serialize');
+      });
+      restores.push(() => spy.mockRestore());
+      const { metrics, outcomes, faults } = start(RECEIVER.url);
+      expect(await metrics.shutdown(5_000)).toBe(true);
+      expect(faults).toEqual(['serialization']);
+      expect(outcomes).toEqual([]);
+      expect(RECEIVER.received).toHaveLength(0);
+    });
+
+    test("counts the SDK's own errors", async () => {
+      const { metrics, faults } = start(RECEIVER.url);
+      globalErrorHandler(new Error('an error of the SDK'));
+      await metrics.shutdown(5_000);
+      expect(faults).toEqual(['internal']);
+    });
+
+    test('goes on when the callbacks it is given throw', async () => {
+      const { metrics } = start(RECEIVER.url, {
+        exported: () => {
+          throw new Error('the output is gone');
+        },
+        faulted: () => {
+          throw new Error('the output is gone');
+        },
+      });
+      metrics.record('test.tokens', 5, { undeclared: 'x' });
+      expect(await metrics.shutdown(5_000)).toBe(true);
+      expect(RECEIVER.received).toHaveLength(1);
+    });
+
+    test('counts a shutdown of the SDK that fails, and still ends', async () => {
+      const spy = spyOn(MeterProvider.prototype, 'shutdown').mockRejectedValue(new Error('x'));
+      restores.push(() => spy.mockRestore());
+      const { metrics, faults } = start(RECEIVER.url);
+      expect(await metrics.shutdown(5_000)).toBe(true);
+      expect(faults).toEqual(['internal']);
+    });
+
+    test('stops exporting when its start fails part of the way', async () => {
+      const broken = {
+        get name(): string {
+          throw new Error('an instrument it cannot make');
+        },
+      } as unknown as InstrumentSpec;
+      expect(() =>
+        start(RECEIVER.url, {
+          instruments: [...INSTRUMENTS, broken],
+          intervalMs: 50,
+          timeoutMs: 50,
+        }),
+      ).toThrow('an instrument it cannot make');
+      await Bun.sleep(300);
+      expect(RECEIVER.received).toHaveLength(0);
+    });
+  });
+
+  test('ends a last export that gets no answer within the time given, and tells it first', async () => {
+    const silent = blackhole();
+    stops.push(silent.stop);
+    const { metrics, outcomes } = start(silent.url, { timeoutMs: 10_000 });
+    const started = performance.now();
+    expect(await metrics.shutdown(500)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(outcomes).toMatchObject([{ ok: false, error: 'no answer in time' }]);
+  });
+});
+
+describe('startMetrics in its own process', () => {
+  const PROBE = join(import.meta.dir, '..', 'helpers', 'otlp-probe.ts');
+  const TOKEN = 'otlp-probe-token';
+
+  const probe = async (
+    url: string,
+    env: Record<string, string>,
+    protocol = 'http/json',
+  ): Promise<{ stdout: string; stderr: string; result: Record<string, unknown> }> => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        '--no-env-file',
+        PROBE,
+        url,
+        JSON.stringify({ Authorization: `Bearer ${TOKEN}` }),
+        protocol,
+      ],
+      { env: { PATH: process.env.PATH ?? '', ...env }, stdout: 'pipe', stderr: 'pipe' },
+    );
+    const [stdout, stderr] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    const last = stdout.trim().split('\n').at(-1) ?? '{}';
+    return { stdout, stderr, result: JSON.parse(last) as Record<string, unknown> };
+  };
+
+  test('reads none of the OTEL_ variables of its environment', async () => {
+    const decoy = receiver();
+    stops.push(decoy.stop);
+    const base = decoy.url.replace('/v1/metrics', '');
+    const hostile = {
+      OTEL_SDK_DISABLED: 'true',
+      OTEL_SERVICE_NAME: 'LEAK-service',
+      OTEL_RESOURCE_ATTRIBUTES: 'leak=LEAK-resource,host.name=LEAK-host',
+      OTEL_EXPORTER_OTLP_ENDPOINT: base,
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: decoy.url,
+      OTEL_EXPORTER_OTLP_HEADERS: 'x-leak=LEAK-header',
+      OTEL_EXPORTER_OTLP_METRICS_HEADERS: 'x-leak-metrics=LEAK-header',
+      OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc',
+      OTEL_EXPORTER_OTLP_COMPRESSION: 'gzip',
+      OTEL_EXPORTER_OTLP_TIMEOUT: '1',
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: 'delta',
+      OTEL_EXPORTER_OTLP_CERTIFICATE: '/nonexistent/ca.pem',
+      OTEL_EXPORTER_OTLP_CLIENT_KEY: '/nonexistent/key.pem',
+      OTEL_METRIC_EXPORT_INTERVAL: '1',
+      OTEL_METRICS_EXEMPLAR_FILTER: 'always_on',
+      OTEL_LOG_LEVEL: 'all',
+    };
+    for (const protocol of ['http/json', 'http/protobuf']) {
+      RECEIVER.received.length = 0;
+      const { stdout, stderr, result } = await probe(RECEIVER.url, hostile, protocol);
+      expect(result).toMatchObject({ inTime: true, outcomes: [{ ok: true }], faults: [] });
+      // Nothing of the SDK's own logging reaches the daemon's outputs.
+      expect(stdout.trim().split('\n')).toHaveLength(1);
+      expect(stderr).toBe('');
+      expect(RECEIVER.received).toHaveLength(1);
+      const [request] = RECEIVER.received;
+      const everything = `${JSON.stringify(request?.headers)}${Buffer.from(request?.body ?? []).toString('latin1')}`;
+      expect(everything).not.toContain('LEAK');
+      expect(request?.headers['content-encoding']).toBeUndefined();
+      if (protocol === 'http/json') {
+        expect(metricsOf(request).get('probe.count')?.sum?.aggregationTemporality).toBe(2);
+      }
+    }
+    expect(decoy.received).toHaveLength(0);
+  }, 30_000);
+
+  test('sends an endpoint of this host direct when the exemption lists name it', async () => {
+    const proxy = receiver();
+    stops.push(proxy.stop);
+    const via = proxy.url.replace('/v1/metrics', '');
+    const cases: Record<string, string>[] = [
+      { HTTP_PROXY: via, NO_PROXY: '127.0.0.1' },
+      { http_proxy: via, no_proxy: '127.0.0.1' },
+      { ALL_PROXY: via, NO_PROXY: '127.0.0.1' },
+      { all_proxy: via, no_proxy: '127.0.0.1' },
+      { HTTPS_PROXY: via },
+      { https_proxy: via },
+    ];
+    for (const env of cases) {
+      RECEIVER.received.length = 0;
+      const { result } = await probe(RECEIVER.url, env);
+      expect(`${JSON.stringify(env)}: ${JSON.stringify(result.outcomes)}`).toContain('"ok":true');
+      expect(RECEIVER.received).toHaveLength(1);
+    }
+    expect(proxy.received).toHaveLength(0);
+  }, 60_000);
+
+  test('gives a proxy of an https:// endpoint a tunnel only, never the headers', async () => {
+    const seen: string[] = [];
+    const proxy = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        data: (socket, data) => {
+          seen.push(data.toString('latin1'));
+          socket.end();
+        },
+      },
+    });
+    stops.push(() => proxy.stop(true));
+    const via = `http://127.0.0.1:${proxy.port}`;
+    for (const env of [{ HTTPS_PROXY: via }, { https_proxy: via }, { ALL_PROXY: via }]) {
+      const { result } = await probe('https://otel.example:4318/v1/metrics', env);
+      expect(result).toMatchObject({ outcomes: [{ ok: false }] });
+    }
+    expect(seen.join('')).toContain('CONNECT otel.example:4318');
+    expect(seen.join('')).not.toContain(TOKEN);
+  }, 60_000);
+});

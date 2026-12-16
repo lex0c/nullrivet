@@ -176,6 +176,11 @@ describe('the arguments and the environment of a task', () => {
         NULLRIVET_SANDBOX: 'workspace',
         NULLRIVET_ANTHROPIC_BASE_URL: 'http://proxy',
         NULLRIVET_OPENAI_BASE_URL: 'http://other',
+        // The telemetry's endpoint and headers, and the SDK's own variables.
+        NULLRIVET_OTLP_ENDPOINT: 'https://otel.example',
+        NULLRIVET_OTLP_TOKEN: 'otlp-token',
+        OTEL_EXPORTER_OTLP_HEADERS: 'authorization=Bearer otlp-token',
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.example',
       }),
     ).toEqual({
       PATH: '/usr/bin',

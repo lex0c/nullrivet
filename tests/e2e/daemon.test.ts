@@ -881,6 +881,90 @@ describe.if(process.platform === 'linux')('--daemon heartbeat', () => {
   }, 30_000);
 });
 
+describe.if(process.platform === 'linux')('--daemon telemetry', () => {
+  const TOKEN = 'otlp-e2e-token-0123';
+  const telemetry = {
+    endpointEnv: 'OTLP_ENDPOINT',
+    timeoutSeconds: 2,
+    headers: { Authorization: { scheme: 'Bearer', valueEnv: 'OTLP_TOKEN' } },
+    metrics: { intervalSeconds: 10 },
+    resource: { 'deployment.environment.name': 'e2e-environment' },
+  };
+
+  test('says in --check that it exports its metrics', async () => {
+    const { config, home } = setUp({}, { telemetry });
+    const { code, stdout } = await startDaemon([config, '--check'], home, '', {
+      OTLP_ENDPOINT: 'https://otel.example',
+      OTLP_TOKEN: TOKEN,
+    }).finished;
+    expect(code).toBe(0);
+    expect(stdout).toContain('metrics exported every 10 s over http/protobuf');
+    expect(stdout).not.toContain(TOKEN);
+  }, 30_000);
+
+  test('exports its metrics at its end, with its headers, and counts the export in its last stats', async () => {
+    const collector = receiver();
+    const { config, home } = setUp({}, { telemetry });
+    const { code, records, stderr } = await startDaemon(
+      [config],
+      home,
+      events([{ source: 'other', data: 1 }]),
+      { OTLP_ENDPOINT: collector.url, OTLP_TOKEN: TOKEN },
+    ).finished;
+    expect(code).toBe(0);
+    expect(collector.received).toHaveLength(1);
+    const [request] = collector.received;
+    expect(request?.path).toBe('/v1/metrics');
+    expect(request?.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+    expect(request?.headers.get('content-type')).toBe('application/x-protobuf');
+    // The strings of a protobuf body are its bytes as they are.
+    expect(request?.body).toContain('nullrivet.daemon.events.received');
+    expect(request?.body).toContain(packageJson.version);
+    expect(request?.body).toContain('e2e-environment');
+    expect(records.filter((record) => record.type.startsWith('telemetry.'))).toEqual([]);
+    expect(records.find((record) => record.type === 'stats')).toMatchObject({
+      telemetry: { exported: 1, failed: 0, rejected: 0 },
+    });
+    expect(`${stderr}${JSON.stringify(records)}`).not.toContain(TOKEN);
+  }, 30_000);
+
+  test('a receiver that does not answer holds back neither the heartbeat nor the stop past its time', async () => {
+    const silent = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: { data: () => undefined },
+    });
+    const check = receiver();
+    const endpoint = `127.0.0.1:${silent.port}`;
+    try {
+      const { config, home } = setUp(
+        { source: undefined, batch: undefined, every: '24h' },
+        { telemetry, heartbeat: { urlEnv: 'HEARTBEAT_URL', intervalSeconds: 30 } },
+      );
+      const { child, finished } = startDaemon([config], home, null, {
+        OTLP_ENDPOINT: `http://${endpoint}`,
+        OTLP_TOKEN: TOKEN,
+        HEARTBEAT_URL: check.url,
+      });
+      await waitFor(() => check.received.length === 1);
+      const stoppedAt = performance.now();
+      child.kill('SIGTERM');
+      const { code, records } = await finished;
+      expect(code).toBe(0);
+      expect(performance.now() - stoppedAt).toBeLessThan(5_000);
+      expect(records.filter((record) => record.type.startsWith('telemetry.'))).toEqual([
+        { v: 1, type: 'telemetry.failed', signal: 'metrics', error: 'no answer in time' },
+      ]);
+      expect(records.find((record) => record.type === 'stats')).toMatchObject({
+        telemetry: { exported: 0, failed: 1 },
+      });
+      expect(JSON.stringify(records)).not.toContain(endpoint);
+    } finally {
+      silent.stop(true);
+    }
+  }, 30_000);
+});
+
 describe.if(process.platform === 'linux')('--daemon canaries', () => {
   const KEY = 'canary-hmac-key-of-the-test';
 

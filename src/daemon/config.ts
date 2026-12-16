@@ -130,6 +130,36 @@ export interface DaemonCanary {
   maxAgeMs: number;
 }
 
+// The attributes of the resource an operator may declare. The daemon adds service.name,
+// service.version and a service.instance.id of each start; nothing of the host is read.
+export const TELEMETRY_RESOURCE_KEYS = [
+  'host.name',
+  'deployment.environment.name',
+  'service.namespace',
+] as const;
+
+export type TelemetryResourceKey = (typeof TELEMETRY_RESOURCE_KEYS)[number];
+
+export interface TelemetryHeader {
+  scheme?: string;
+  value: string;
+}
+
+// Where the daemon exports its metrics, over OTLP/HTTP. Nothing of a task's material is sent: the
+// metrics hold counts, durations and the configuration's own names.
+export interface DaemonTelemetry {
+  // The value of the variable `endpointEnv` names, with `v1/metrics` appended as OTLP/HTTP appends
+  // it to a base endpoint. It is held as a credential: an endpoint can carry one in its path.
+  metricsUrl: string;
+  protocol: 'http/protobuf' | 'http/json';
+  timeoutMs: number;
+  // Sent with every request, as the scheme, a space and the value, or the value alone. The values,
+  // read from the variables named, are credentials.
+  headers: Record<string, TelemetryHeader>;
+  metrics: { intervalMs: number };
+  resource: Partial<Record<TelemetryResourceKey, string>>;
+}
+
 export interface DaemonRoute {
   events: NotificationType[];
   minSeverity?: FindingSeverity;
@@ -157,6 +187,7 @@ export interface DaemonConfig {
   notifications?: { channels: DaemonChannel[]; routes: DaemonRoute[] };
   heartbeat?: DaemonHeartbeat;
   canaries?: DaemonCanary[];
+  telemetry?: DaemonTelemetry;
 }
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -184,6 +215,29 @@ const MAX_OBJECTIVE_CHARS = 16 * 1024;
 const MAX_SOCKET_PATH_BYTES = 107;
 const MAX_SOCKET_DIRECTORY_BYTES = MAX_SOCKET_PATH_BYTES - 13;
 const MIN_EVERY_MS = 60_000;
+const MAX_TELEMETRY_HEADERS = 8;
+// A header's name, as HTTP defines a token.
+const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
+// Headers the transport sets, or that change how a request is framed or where it goes.
+const RESERVED_HEADERS = new Set([
+  'host',
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'upgrade',
+  'te',
+  'trailer',
+  'expect',
+  'proxy-authorization',
+  'proxy-connection',
+]);
+// What goes before a header's credential, as the Bearer of `Authorization: Bearer <token>`.
+const HEADER_SCHEME = /^[A-Za-z][A-Za-z0-9._-]{0,31}$/;
+// Printable, without line breaks, and without spaces at either end.
+const RESOURCE_VALUE = /^[\x21-\x7e](?:[\x20-\x7e]{0,253}[\x21-\x7e])?$/;
 const ID = /^[a-z0-9-]{1,64}$/;
 export const SOURCE = /^[a-z0-9._-]{1,64}$/;
 export const MAX_KEY_CHARS = 256;
@@ -580,7 +634,7 @@ const ruleMcp = async (
 // providers' keys, the proxy's password, the channels' credentials, the heartbeat's URL and key,
 // and the credentials the rules' MCP files name, which a task can come across and put in a finding.
 export const daemonSecrets = (
-  config: Pick<DaemonConfig, 'rules' | 'notifications' | 'heartbeat' | 'canaries'>,
+  config: Pick<DaemonConfig, 'rules' | 'notifications' | 'heartbeat' | 'canaries' | 'telemetry'>,
   env: Readonly<Record<string, string | undefined>>,
 ): Secret[] => [
   ...hostSecrets(env),
@@ -603,6 +657,15 @@ export const daemonSecrets = (
       ? []
       : [{ value: canary.secret, what: `key of the check of ${canary.source} ${canary.key}` }]),
   ]),
+  ...(config.telemetry === undefined
+    ? []
+    : [
+        { value: config.telemetry.metricsUrl, what: 'endpoint of the telemetry' },
+        ...Object.entries(config.telemetry.headers).map(([name, header]) => ({
+          value: header.value,
+          what: `header ${name} of the telemetry`,
+        })),
+      ]),
   ...config.rules.flatMap((rule) =>
     (rule.mcp?.variables ?? []).flatMap((variable) => {
       const value = env[variable];
@@ -934,6 +997,126 @@ const canariesOf = (
 // a path that broke would go unseen. Through a channel's URL, every notification would renew it.
 // Only the same URL is told: two URLs the check's service takes as one, as with a slash at the end,
 // the daemon cannot know of.
+const telemetryHeaders = (
+  value: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+  taskVariables: ReadonlySet<string>,
+): Record<string, TelemetryHeader> => {
+  if (value === undefined) return {};
+  if (!isObject(value)) return fail('telemetry.headers', 'must be an object');
+  const names = Object.keys(value);
+  if (names.length > MAX_TELEMETRY_HEADERS) {
+    fail('telemetry.headers', `must name at most ${MAX_TELEMETRY_HEADERS} headers`);
+  }
+  const headers: Record<string, TelemetryHeader> = {};
+  const seen = new Set<string>();
+  for (const name of names) {
+    const at = `telemetry.headers.${name}`;
+    if (!HEADER_NAME.test(name)) fail(at, 'must be named as an HTTP header');
+    const lower = name.toLowerCase();
+    if (RESERVED_HEADERS.has(lower)) fail(at, 'is a header the transport sets');
+    if (seen.has(lower)) fail(at, 'repeats a header in another case');
+    seen.add(lower);
+    const header = object(value[name], at, ['scheme', 'valueEnv']);
+    if (header.valueEnv === undefined) {
+      fail(`${at}.valueEnv`, "is required: it names the variable that holds the header's value");
+    }
+    const scheme =
+      header.scheme === undefined
+        ? undefined
+        : matching(header.scheme, `${at}.scheme`, HEADER_SCHEME, 'a scheme such as Bearer');
+    headers[name] = {
+      ...(scheme === undefined ? {} : { scheme }),
+      value: credential(header.valueEnv, `${at}.valueEnv`, env, taskVariables),
+    };
+  }
+  return headers;
+};
+
+const telemetryResource = (value: unknown): DaemonTelemetry['resource'] => {
+  if (value === undefined) return {};
+  const given = object(value, 'telemetry.resource', TELEMETRY_RESOURCE_KEYS);
+  const resource: DaemonTelemetry['resource'] = {};
+  for (const key of TELEMETRY_RESOURCE_KEYS) {
+    if (given[key] === undefined) continue;
+    resource[key] = matching(
+      given[key],
+      `telemetry.resource.${key}`,
+      RESOURCE_VALUE,
+      'printable text of at most 255 characters, without spaces at either end',
+    );
+  }
+  return resource;
+};
+
+// The OTLP/HTTP export of the daemon's metrics. The endpoint and the headers' values are read as a
+// channel's credentials are: from variables no task is given, never written in the configuration.
+const telemetryOf = (
+  value: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+  taskVariables: ReadonlySet<string>,
+): DaemonTelemetry => {
+  const given = object(value, 'telemetry', [
+    'endpointEnv',
+    'protocol',
+    'timeoutSeconds',
+    'headers',
+    'metrics',
+    'resource',
+  ]);
+  if (given.endpointEnv === undefined) {
+    fail('telemetry.endpointEnv', 'is required: it names the variable that holds the endpoint');
+  }
+  const endpoint = channelUrl(
+    credential(given.endpointEnv, 'telemetry.endpointEnv', env, taskVariables),
+    `telemetry.endpointEnv (${given.endpointEnv})`,
+    env,
+    'a credential goes in telemetry.headers',
+  );
+  if (endpoint.search !== '')
+    fail(`telemetry.endpointEnv (${given.endpointEnv})`, 'must not hold a query');
+  const protocol =
+    given.protocol === undefined
+      ? 'http/protobuf'
+      : given.protocol === 'http/protobuf' || given.protocol === 'http/json'
+        ? given.protocol
+        : fail('telemetry.protocol', 'must be http/protobuf or http/json');
+  const timeoutSeconds = optionalInteger(
+    given.timeoutSeconds,
+    'telemetry.timeoutSeconds',
+    1,
+    60,
+    10,
+  );
+  if (given.metrics === undefined) {
+    fail('telemetry.metrics', 'is required: the metrics are what the daemon exports');
+  }
+  const metrics = object(given.metrics, 'telemetry.metrics', ['intervalSeconds']);
+  const intervalSeconds = optionalInteger(
+    metrics.intervalSeconds,
+    'telemetry.metrics.intervalSeconds',
+    10,
+    3600,
+    60,
+  );
+  // An export is not given longer than the interval: the next would start before it ended.
+  if (intervalSeconds < timeoutSeconds) {
+    fail(
+      'telemetry.metrics.intervalSeconds',
+      `must be at least telemetry.timeoutSeconds (${timeoutSeconds})`,
+    );
+  }
+  const base = endpoint.href.endsWith('/') ? endpoint.href : `${endpoint.href}/`;
+  return {
+    metricsUrl: `${base}v1/metrics`,
+    protocol,
+    timeoutMs: timeoutSeconds * 1000,
+    headers: telemetryHeaders(given.headers, env, taskVariables),
+    metrics: { intervalMs: intervalSeconds * 1000 },
+    resource: telemetryResource(given.resource),
+  };
+};
+
 const distinctChecks = (
   config: Pick<DaemonConfig, 'heartbeat' | 'canaries' | 'notifications'>,
 ): void => {
@@ -1107,6 +1290,7 @@ export const loadConfig = async (
       'notifications',
       'heartbeat',
       'canaries',
+      'telemetry',
     ]);
     const budget = object(root.budget ?? fail('budget', 'is required'), 'budget', [
       'sessionsPerHour',
@@ -1160,6 +1344,9 @@ export const loadConfig = async (
       ...(root.canaries === undefined
         ? {}
         : { canaries: canariesOf(root.canaries, env, taskVariables) }),
+      ...(root.telemetry === undefined
+        ? {}
+        : { telemetry: telemetryOf(root.telemetry, env, taskVariables) }),
     };
     distinctChecks(config);
     // A rule whose sessions the hourly budget could never hold would wait without end.

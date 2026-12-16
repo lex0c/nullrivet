@@ -232,7 +232,8 @@ Each record is one NDJSON line with `v: 1`, on stdout and, with `output`, append
 | `notification.failed` | A notification that was not sent. |
 | `heartbeat.withheld`, `heartbeat.failed`, `heartbeat.restored` | The daemon began to withhold its beats, with why; the check did not take one; the check takes them again. |
 | `canary.refused`, `canary.failed`, `canary.restored` | A canary renewed nothing, with why; its check did not take a post; the check takes them again. |
-| `stats` | Every 15 minutes and at the end: events, sessions, findings, budget, notifications, beats and canaries. |
+| `telemetry.failed`, `telemetry.restored`, `telemetry.partial`, `telemetry.fault` | An export of the [metrics](#metrics) failed; one succeeded again; the receiver rejected part of one; an error inside the telemetry. |
+| `stats` | Every 15 minutes and at the end: events, sessions, findings, budget, notifications, beats, canaries and exports of the metrics. |
 
 After `nullrivet --update`, restart the daemon. Until then it keeps running its own version, and
 starts its tasks from the new executable as long as it has the same major version and is not older;
@@ -362,6 +363,48 @@ Give it an empty working directory. With `maxSeverity` `info`, a finding the mod
 stays off your routes whose `minSeverity` is higher. A session that ends shows that the provider,
 the key and the sandbox work and that the model answers, not how well it investigates.
 
+## Metrics
+
+With `telemetry`, the daemon exports metrics of its work over OTLP/HTTP to a receiver you run, such
+as an OpenTelemetry Collector, which forwards them to Prometheus, Grafana or another backend. Without
+the block nothing is exported, and nothing is ever sent to the maintainers.
+
+```json title="daemon.json (excerpt)"
+"telemetry": {
+  "endpointEnv": "NULLRIVET_OTLP_ENDPOINT",
+  "headers": { "Authorization": { "scheme": "Bearer", "valueEnv": "NULLRIVET_OTLP_TOKEN" } },
+  "metrics": { "intervalSeconds": 60 },
+  "resource": { "deployment.environment.name": "production", "host.name": "vm-prod-01" }
+}
+```
+
+- `endpointEnv` names the variable that holds the receiver's base URL, as
+  `http://127.0.0.1:4318`; the metrics go to `/v1/metrics` under it. It must be `https://`, or
+  `http://` on the same host. Put it, and the headers' values, in `daemon.env`: they are held as
+  credentials, and never reach a task, a record or an error.
+- `headers` are sent with every request, each read from the variable its `valueEnv` names, after
+  its `scheme` when it has one.
+- `protocol` is `http/protobuf`, the default, or `http/json`; `timeoutSeconds` is 1 to 60, 10 by
+  default; `metrics.intervalSeconds` is 10 to 3600, 60 by default.
+- `resource` may declare `service.namespace`, `deployment.environment.name` and `host.name`. The
+  daemon adds its name, its version and an id of each start, and reads nothing of the host itself.
+
+The metrics count events, sessions, findings, tokens, the budget, notifications, beats and
+canaries, and time the queue, the sessions and the delivery of alerts from the first event. Their
+attributes are your rules', channels' and models' names and fixed values such as severities:
+no text of a task, a model or an event is exported. `OTEL_*` variables are not read, so the
+environment cannot send the metrics anywhere the configuration does not say.
+
+A receiver that is down or slow never holds the daemon back: events, sessions, notifications and
+the heartbeat do not wait for it. Each export is tried within its timeout, a `telemetry.failed`
+record tells the first that fails, and `telemetry.restored` the next that succeeds. The counters are
+cumulative, so the next export that succeeds carries what the failed ones held.
+
+<Aside type="tip">
+Run the Collector on the same host, listening on `127.0.0.1:4318`, and let it forward to your
+backend: the daemon then needs no credential for the network.
+</Aside>
+
 ## Stopping
 
 The first `SIGINT` or `SIGTERM` drains: the daemon stops reading events, drops and counts
@@ -371,7 +414,8 @@ leaves it unverified in its record. Sessions still running then are killed, and 
 second signal kills every session at once. A signal sent while the daemon starts is taken the
 same way: it finishes starting and stops at once, with its last records. An internal error of the daemon stops it as the first
 signal does, with the reason `internal error` and its details on stderr, and it exits with 1; the
-next signal kills every session at once.
+next signal kills every session at once. With `telemetry`, the metrics are exported a last time, for
+1.5 seconds at most, before the daemon exits.
 
 ## As a systemd unit
 
@@ -433,6 +477,8 @@ daemon's [heartbeat](#heartbeat), sent to a second check, tells what the timer c
 ## Where to read more
 
 [DAEMON.md](https://github.com/lex0c/nullrivet/blob/main/docs/DAEMON.md) holds the threat model,
-every field and record, and the rules of deduplication, queue and budget. The
+every field and record, and the rules of deduplication, queue and budget;
+[TELEMETRY.md](https://github.com/lex0c/nullrivet/blob/main/docs/TELEMETRY.md) lists every metric,
+attribute and answer of the receiver. The
 [use cases](/use-cases/alert-triage/) show the daemon in alert triage and host
 monitoring.

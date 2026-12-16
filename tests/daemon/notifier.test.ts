@@ -289,6 +289,34 @@ describe('Notifier', () => {
     });
   });
 
+  test("tells each delivery with the time of its batch's first event, which the body does not carry", async () => {
+    const up = receiver();
+    const down = closedUrl();
+    const delivered: [string, string, number | undefined][] = [];
+    const notifier = new Notifier({
+      config: {
+        rules: [rule()],
+        notifications: {
+          channels: [webhook(up.url, { id: 'up' }), webhook(down, { id: 'down' })],
+          routes: [{ events: ['finding', 'input.closed'], channels: ['up', 'down'] }],
+        },
+      },
+      write: () => {},
+      secrets: [],
+      timing: TIMING,
+      delivered: (channel, given, receivedAt) => delivered.push([channel, given.type, receivedAt]),
+    });
+    notifier.observe(findingRecord('high'), { ...keyed('k'), receivedAt: 123_456.5 });
+    notifier.observe({ type: 'input.closed' });
+    await notifier.drain(5_000);
+    // A channel that is down delivers nothing to time.
+    expect(delivered).toEqual([
+      ['up', 'finding', 123_456.5],
+      ['up', 'input.closed', undefined],
+    ]);
+    expect(up.received.map((request) => request.body).join('')).not.toContain('123456');
+  });
+
   test('sends dropped events to a route of grave notifications when a grave one was dropped', async () => {
     const { url, received } = receiver();
     const { notifier } = notifierOf(

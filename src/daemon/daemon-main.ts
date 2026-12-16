@@ -20,9 +20,16 @@ import { ExecutableWatch, verifiedWhileUsable } from './executable.ts';
 import { BEAT_ATTEMPT_MS, Heartbeat, heartbeatStatus, sendSignal } from './heartbeat.ts';
 import { Notifier, testChannels } from './notifier.ts';
 import { RecordOutput } from './output.ts';
-import { DEFAULT_TIMING, evidenceVerifier, StalledChecks, startSession } from './session.ts';
+import {
+  DEFAULT_TIMING,
+  evidenceVerifier,
+  type SessionRecord,
+  StalledChecks,
+  startSession,
+} from './session.ts';
 import { EventSocket } from './socket.ts';
 import { type OutputRecord, Supervisor } from './supervisor.ts';
+import { Telemetry } from './telemetry.ts';
 import { DAEMON_USAGE } from './usage.ts';
 
 // `nullrivet --daemon <config.json> [--check | --test-notifications]`: runs a session for the
@@ -44,6 +51,9 @@ const KILL_WAIT_MS = 10_000;
 const NOTIFY_DRAIN_MS = 10_000;
 // How long the budget file's last writes are given at the end: as long as one write is.
 const BUDGET_CLOSE_MS = WRITE_MS;
+// How long the last export of the metrics is given at the end, once the notifications are sent: a
+// receiver that does not answer holds the stop back no longer.
+const TELEMETRY_CLOSE_MS = 1_500;
 
 const USAGE = `usage: ${DAEMON_USAGE}`;
 
@@ -134,8 +144,12 @@ const run = async (args: readonly string[]): Promise<number> => {
     return EXIT.usage;
   }
   if (options.includes('--check')) {
+    const telemetry =
+      config.telemetry === undefined
+        ? ''
+        : `, metrics exported every ${config.telemetry.metrics.intervalMs / 1000} s over ${config.telemetry.protocol}`;
     process.stdout.write(
-      `the configuration ${config.path} is valid: ${config.rules.length} rule(s), ${config.notifications?.channels.length ?? 0} notification channel(s)\n`,
+      `the configuration ${config.path} is valid: ${config.rules.length} rule(s), ${config.notifications?.channels.length ?? 0} notification channel(s)${telemetry}\n`,
     );
     return EXIT.drained;
   }
@@ -211,6 +225,8 @@ const run = async (args: readonly string[]): Promise<number> => {
   process.on('SIGHUP', () => output.reopen());
 
   const secrets = daemonSecrets(config, process.env);
+  // Started once the daemon has started; null without telemetry.
+  let telemetry: Telemetry | null = null;
   const notifications = config.notifications;
   const notifier =
     notifications === undefined
@@ -220,10 +236,15 @@ const run = async (args: readonly string[]): Promise<number> => {
           // A failed notification goes to the records only, never to a channel.
           write: (record) => output.write(record),
           secrets,
+          delivered: (channel, notification, receivedAt) =>
+            telemetry?.delivered(channel, notification, receivedAt),
         });
   const record = (written: OutputRecord, batch?: Batch): void => {
     output.write(written);
     notifier?.observe(written, batch);
+    if (written.type === 'session') {
+      telemetry?.sessionEnded(written as unknown as SessionRecord, batch);
+    }
   };
   // From source, the tasks run the sources, which an update does not replace.
   const executable = COMPILED
@@ -310,6 +331,12 @@ const run = async (args: readonly string[]): Promise<number> => {
           canary: (event, data) => canaries.receive(event, data),
           canaryStats: () => ({ ...canaries.stats() }),
         }),
+    ...(config.telemetry === undefined
+      ? {}
+      : {
+          telemetryStats: () =>
+            telemetry === null ? {} : { ...telemetry.stats, faults: { ...telemetry.stats.faults } },
+        }),
   });
   endSessions = () => supervisor.kill();
 
@@ -360,6 +387,23 @@ const run = async (args: readonly string[]): Promise<number> => {
     rules: config.rules.map((rule) => rule.id),
     inputs: [...inputs],
   });
+  if (config.telemetry !== undefined) {
+    telemetry = await Telemetry.start({
+      config: { ...config, telemetry: config.telemetry },
+      version: packageJson.version,
+      snapshot: () => ({
+        counts: supervisor.counts(),
+        health: supervisor.health(),
+        ...(notifier === null ? {} : { notifications: notifier.stats().channels }),
+        ...(heartbeat === null ? {} : { heartbeat: { ...heartbeat.stats } }),
+        ...(canaries === null ? {} : { canaries: canaries.stats() }),
+        ...(socket === null ? {} : { socket: socket.stats() }),
+      }),
+      // The telemetry's failures go to the records only: never to a channel, nor to the telemetry.
+      write: (written) => output.write(written),
+      secrets,
+    });
+  }
   if (inputs.size === 0) supervisor.closeInput();
   let ticks = 0;
   const ticker = setInterval(() => {
@@ -430,6 +474,9 @@ const run = async (args: readonly string[]): Promise<number> => {
     canariesDrained,
     kept?.close(BUDGET_CLOSE_MS),
   ]);
+  // After the notifications, so that the last export counts them, and before the statistics, so
+  // that they count it.
+  await telemetry?.shutdown(TELEMETRY_CLOSE_MS);
   output.write(supervisor.stats());
   output.close();
   return outputFailed === null && socketFailed === null && drainedInTime && !faulted
