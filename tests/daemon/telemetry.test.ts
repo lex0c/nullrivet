@@ -518,7 +518,7 @@ describe('Telemetry', () => {
     expect(() => only.options()).toThrow('the export was not started');
     expect(only.telemetry.stats).toEqual({
       traces: { exported: 0, failed: 0, invalid: 0, spans: NO_SPANS },
-      events: { id: 0, name: 0, unmatched: 0, duplicate: 0, open_limit: 0 },
+      events: { id: 0, name: 0, field: 0, unmatched: 0, duplicate: 0, open_limit: 0 },
       faults: { collection: 0, attributes: 0, serialization: 0, internal: 0 },
     });
   });
@@ -932,6 +932,139 @@ describe('Telemetry', () => {
     expect(partly.telemetry.stats.faults.internal).toBe(5);
   });
 
+  test('counts each attempt of a request to the model, its tokens and its wait, and traces it as a chat', async () => {
+    const { telemetry, made, recorded } = await started({}, BOTH);
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    steps?.taskStarted(1_000);
+    steps?.agentStarted(1_200);
+    // Refused, then retried after a wait: the second attempt is cut part-way, and its usage comes
+    // in two events, what the provider reported and an estimate of the rest.
+    steps?.event({ type: 'model:start', id: 'm1', attempt: 1 }, 1_300);
+    steps?.event({ type: 'model:end', id: 'm1', outcome: 'error', error: 'rate_limit' }, 1_400);
+    steps?.event({ type: 'model:start', id: 'm2', attempt: 2, backoffMs: 800 }, 2_200);
+    steps?.event(
+      { type: 'model:end', id: 'm2', outcome: 'error', error: 'stream', firstTokenMs: 250 },
+      3_200,
+    );
+    steps?.event(
+      { type: 'usage', id: 'm2', input: 900, output: 12, cacheRead: 300, cacheWrite: 0 },
+      3_201,
+    );
+    steps?.event(
+      {
+        type: 'usage',
+        id: 'm2',
+        input: 0,
+        output: 988,
+        cacheRead: 0,
+        cacheWrite: 0,
+        estimated: true,
+      },
+      3_201,
+    );
+    steps?.taskEnded(4_000);
+    telemetry.sessionEnded(session(), running);
+    const of = (name: string) =>
+      recorded
+        .filter((observation) => observation.name === name)
+        .map(({ value, attributes }) => ({ value, attributes }));
+    const model = { 'nullrivet.model': 'ollama/qwen2.5-coder:7b' };
+    expect(of('nullrivet.daemon.model.duration')).toEqual([
+      {
+        value: 0.1,
+        attributes: { ...model, 'nullrivet.outcome': 'error', 'error.type': 'rate_limit' },
+      },
+      { value: 1, attributes: { ...model, 'nullrivet.outcome': 'error', 'error.type': 'stream' } },
+    ]);
+    expect(of('nullrivet.daemon.model.time_to_first_token')).toEqual([
+      { value: 0.25, attributes: model },
+    ]);
+    expect(of('nullrivet.daemon.model.retries')).toEqual([{ value: 1, attributes: model }]);
+    expect(of('nullrivet.daemon.model.backoff.duration')).toEqual([
+      { value: 0.8, attributes: model },
+    ]);
+    // One observation for each type of token, each source apart; a type of none is not observed.
+    expect(of('nullrivet.daemon.model.tokens')).toEqual([
+      {
+        value: 900,
+        attributes: {
+          ...model,
+          'nullrivet.token.type': 'input',
+          'nullrivet.token.source': 'reported',
+        },
+      },
+      {
+        value: 12,
+        attributes: {
+          ...model,
+          'nullrivet.token.type': 'output',
+          'nullrivet.token.source': 'reported',
+        },
+      },
+      {
+        value: 300,
+        attributes: {
+          ...model,
+          'nullrivet.token.type': 'cache_read',
+          'nullrivet.token.source': 'reported',
+        },
+      },
+      {
+        value: 988,
+        attributes: {
+          ...model,
+          'nullrivet.token.type': 'output',
+          'nullrivet.token.source': 'estimated',
+        },
+      },
+    ]);
+    const agent = made.find((span) => span.kind === 'agent');
+    expect(made.filter((span) => span.parent === agent).map(shape)).toEqual([
+      { name: 'nullrivet.task.start', parent: 'invoke_agent ssh', from: 1_000, to: 1_200 },
+      { name: 'chat qwen2.5-coder:7b', parent: 'invoke_agent ssh', from: 1_300, to: 1_400 },
+      { name: 'nullrivet.model.backoff', parent: 'invoke_agent ssh', from: 1_400, to: 2_200 },
+      { name: 'chat qwen2.5-coder:7b', parent: 'invoke_agent ssh', from: 2_200, to: 3_200 },
+    ]);
+    const retried = made.filter((span) => span.kind === 'chat')[1];
+    expect(retried?.attributes).toEqual({
+      'gen_ai.operation.name': 'chat',
+      'gen_ai.provider.name': 'ollama',
+      'gen_ai.request.model': 'qwen2.5-coder:7b',
+      'nullrivet.outcome': 'error',
+      'error.type': 'stream',
+      'nullrivet.model.attempt': 2,
+      'nullrivet.model.time_to_first_token': 0.25,
+      'gen_ai.usage.input_tokens': 1_200,
+      'gen_ai.usage.output_tokens': 12,
+      'gen_ai.usage.cache_read.input_tokens': 300,
+      'nullrivet.tokens.estimated': 988,
+    });
+    expect(retried?.ended).toMatchObject({ status: 'error', description: 'stream' });
+    expect(made.find((span) => span.kind === 'backoff')?.attributes).toEqual({
+      'nullrivet.model.attempt': 2,
+    });
+  });
+
+  test("bounds what the task reports of a request's times by what the daemon saw", async () => {
+    const { telemetry, made, recorded } = await started({}, BOTH);
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    steps?.taskStarted(1_000);
+    steps?.event({ type: 'model:start', id: 'm1', attempt: 2, backoffMs: 3_600_000 }, 1_500);
+    steps?.event({ type: 'model:end', id: 'm1', outcome: 'success', firstTokenMs: 9_000 }, 1_600);
+    steps?.taskEnded(2_000);
+    telemetry.sessionEnded(session(), running);
+    const value = (name: string) =>
+      recorded.find((observation) => observation.name === name)?.value;
+    // The wait cannot begin before the task, nor the first token come after the end.
+    expect(value('nullrivet.daemon.model.backoff.duration')).toBe(0.5);
+    expect(value('nullrivet.daemon.model.time_to_first_token')).toBe(0.1);
+    expect(made.filter((span) => span.kind === 'backoff').map(shape)).toEqual([
+      { name: 'nullrivet.model.backoff', parent: 'invoke_agent ssh', from: 1_000, to: 1_500 },
+    ]);
+  });
+
   test("counts every session's tool calls, compactions and start, and traces them under the agent", async () => {
     const { telemetry, made, recorded } = await started({}, BOTH);
     const running = batch();
@@ -1037,6 +1170,7 @@ describe('Telemetry', () => {
     expect(telemetry.stats.events).toEqual({
       id: 1,
       name: 1,
+      field: 0,
       unmatched: 1,
       duplicate: 0,
       open_limit: 0,
@@ -1079,6 +1213,8 @@ describe('Telemetry', () => {
       'verify',
       'tool',
       'compaction',
+      'chat',
+      'backoff',
     ]);
     for (const spec of SPANS) expect(new Set(spec.attributes).size).toBe(spec.attributes.length);
   });
@@ -1143,6 +1279,12 @@ describe('Telemetry with the export of the SDK', () => {
     steps?.event({ type: 'tool:end', id: 't1', isError: true, content: 'MARKER' }, 1_700);
     steps?.event({ type: 'context:compact:start', reason: 'auto' }, 1_800);
     steps?.event({ type: 'context:compact', reason: 'auto', strategy: 'llm' }, 1_900);
+    steps?.event({ type: 'model:start', id: 'MARKER-1', attempt: 2, backoffMs: 50 }, 1_910);
+    steps?.event({ type: 'model:end', id: 'MARKER-1', outcome: 'success', firstTokenMs: 5 }, 1_950);
+    steps?.event(
+      { type: 'usage', id: 'MARKER-1', input: 7, output: 3, cacheRead: 0, cacheWrite: 0 },
+      1_951,
+    );
     steps?.taskEnded(2_000);
     telemetry.sessionEnded(session(), running);
     telemetry.delivered('phone', { type: 'finding' } as Notification, 1);
@@ -1181,6 +1323,8 @@ describe('Telemetry with the export of the SDK', () => {
     steps?.checked(at - 1_000, at - 990, false);
     steps?.taskStarted(at - 980);
     steps?.agentStarted(at - 900);
+    steps?.event({ type: 'model:start', id: 'MARKER-m', attempt: 1 }, at - 800);
+    steps?.event({ type: 'model:end', id: 'MARKER-m', outcome: 'success' }, at - 700);
     steps?.taskEnded(at - 100);
     steps?.verified(at - 100, at - 50, 'complete');
     telemetry.sessionEnded(session(), running);
@@ -1191,7 +1335,13 @@ describe('Telemetry with the export of the SDK', () => {
       JSON.parse(traced) as {
         resourceSpans: {
           scopeSpans: {
-            spans: { traceId: string; spanId: string; parentSpanId?: string; name: string }[];
+            spans: {
+              traceId: string;
+              spanId: string;
+              parentSpanId?: string;
+              name: string;
+              kind: number;
+            }[];
           }[];
         }[];
       }
@@ -1200,6 +1350,7 @@ describe('Telemetry with the export of the SDK', () => {
     const root = byName.get('nullrivet.session');
     expect(root?.traceId).toBe(steps?.traceId ?? '');
     expect([...byName.keys()].sort()).toEqual([
+      'chat qwen2.5-coder:7b',
       'invoke_agent ssh',
       'nullrivet.batch.window',
       'nullrivet.evidence.verify',
@@ -1213,6 +1364,12 @@ describe('Telemetry with the export of the SDK', () => {
       byName.get('invoke_agent ssh')?.spanId ?? '',
     );
     expect(byName.get('invoke_agent ssh')?.parentSpanId).toBe(root?.spanId ?? '');
+    // The request to the model is a CLIENT span (3) under the agent's; the others are INTERNAL (1).
+    expect(byName.get('chat qwen2.5-coder:7b')).toMatchObject({
+      kind: 3,
+      parentSpanId: byName.get('invoke_agent ssh')?.spanId ?? '',
+    });
+    expect(byName.get('invoke_agent ssh')?.kind).toBe(1);
     for (const kept of ['MARKER', 'session-id-1', '10.9.9.9', 'otlp-token-secret']) {
       expect(traced).not.toContain(kept);
     }

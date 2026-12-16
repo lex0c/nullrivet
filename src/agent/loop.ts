@@ -49,7 +49,8 @@ import {
   type PromptShape,
 } from './conversation.ts';
 import type { AgentEndReason, AgentEventListener, CompactReason, TurnLimit } from './events.ts';
-import { generateWithRetry } from './retry.ts';
+import { ModelCalls, type Retry } from './model-calls.ts';
+import { DEFAULT_RETRY, generateWithRetry } from './retry.ts';
 import { DISCOVERED_INSTRUCTIONS_HEADER } from './system-prompt.ts';
 import {
   type CredentialGuard,
@@ -273,6 +274,8 @@ const outputBudget = (promptTokens: number, provider: Provider, limit: number): 
 const runProviderStep = async (
   deps: TurnDependencies,
   request: GenerateRequest,
+  calls: ModelCalls,
+  retry: Retry | undefined,
 ): Promise<CollectedStep> => {
   const step = new AbortController();
   const forwardAbort = (): void => step.abort();
@@ -280,12 +283,20 @@ const runProviderStep = async (
   try {
     return await collectStep(
       abortableIterable(
-        stallWatchdog(generateWithRetry(deps.provider, request, step.signal), deps.limits.stallMs),
+        stallWatchdog(
+          generateWithRetry(deps.provider, request, step.signal, DEFAULT_RETRY, calls, retry),
+          deps.limits.stallMs,
+        ),
         deps.signal,
       ),
       forwardStreamEvent(deps.emit),
       request.max_tokens,
     );
+  } catch (error) {
+    // The request is aborted with the stall as its reason, so that its end names the stall.
+    const cause = error instanceof CollectStepError ? error.cause : error;
+    if (cause instanceof StepStallError) step.abort(cause);
+    throw error;
   } finally {
     deps.signal.removeEventListener('abort', forwardAbort);
     step.abort();
@@ -378,14 +389,18 @@ export const runTurn = async (
   input?: string,
 ): Promise<TurnResult> => {
   const { conversation, emit, signal, limits } = deps;
+  const calls = new ModelCalls(emit);
   let usage = emptyUsage();
   // The turn's spending against limits.maxTokens. Every usage event the turn emits, of its own
   // requests and of its summaries, reported or estimated, is counted here and only here, so what
   // the limit holds is what a reader of the events adds up.
   let spent = 0;
+  // A usage event follows the end of the request it counts, which is the last one started: a
+  // request is retried only before its response, so the attempt the turn read is the last.
   const account = (event: UsageEvent): void => {
     spent += event.input + event.output + event.cacheRead + event.cacheWrite;
-    emit(event);
+    const id = calls.last?.id;
+    emit(id === undefined ? event : { ...event, id });
   };
   const reportUsage = (reported: UsageInfo): void => {
     usage = addUsage(usage, reported);
@@ -419,6 +434,8 @@ export const runTurn = async (
   };
   let steps = 0;
   let streamRetries = 0;
+  // Set after a step that failed in its stream and is sent again: its next request is a retry.
+  let retry: Retry | undefined;
   const end = (
     endReason: AgentEndReason,
     endMessage?: string,
@@ -478,6 +495,7 @@ export const runTurn = async (
             }),
         ...(limit === undefined ? {} : { estimateUnreported: true }),
         emit: (event) => (event.type === 'usage' ? account(event) : emit(event)),
+        calls,
         signal,
       });
       if (outcome === null) return 'skipped';
@@ -684,8 +702,10 @@ export const runTurn = async (
     };
 
     let collected: CollectedStep;
+    const repeating = retry;
+    retry = undefined;
     try {
-      collected = await runProviderStep(deps, request);
+      collected = await runProviderStep(deps, request, calls, repeating);
     } catch (error) {
       const partial = error instanceof CollectStepError ? error.partial : undefined;
       const cause = error instanceof CollectStepError ? error.cause : error;
@@ -753,6 +773,8 @@ export const runTurn = async (
           type: 'warning',
           message: `${describeErrors(collected.errors)}; retrying (${streamRetries}/${MAX_STREAM_ERROR_RETRIES})`,
         });
+        const failed = calls.last;
+        const waitFrom = calls.now();
         try {
           await abortableSleep(
             (limits.streamRetryDelayMs ?? DEFAULT_STREAM_RETRY_DELAY_MS) * streamRetries,
@@ -760,6 +782,9 @@ export const runTurn = async (
           );
         } catch {
           return end('aborted');
+        }
+        if (failed !== undefined) {
+          retry = { attempt: failed.attempt + 1, backoffMs: calls.now() - waitFrom };
         }
         continue;
       }

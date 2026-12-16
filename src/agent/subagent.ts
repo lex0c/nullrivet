@@ -566,10 +566,13 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
       const isGitRepo = await runtime.isGitRepo(spec.cwd);
       const onEvent = (event: AgentEvent): void => {
         switch (event.type) {
-          case 'usage':
+          case 'usage': {
             stats.tokens += event.input + event.output + event.cacheRead + event.cacheWrite;
-            this.emit(task, { ...event, subagent: task.id });
+            // The subagent's requests are not announced to the parent: an id would name none.
+            const { id: _request, ...counted } = event;
+            this.emit(task, { ...counted, subagent: task.id });
             return;
+          }
           case 'tool:start':
             this.emit(task, {
               type: 'subagent:progress',

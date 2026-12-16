@@ -38,7 +38,9 @@ switch (scenario) {
   case 'complete':
     emit({ type: 'agent:start' });
     emit({ type: 'evidence', state: 'opened', path: '/evidence/log.jsonl' });
-    emit({ type: 'usage', input: 1000, output: 100, cacheRead: 500, cacheWrite: 0 });
+    emit({ type: 'model:start', id: 'm1', attempt: 1 });
+    emit({ type: 'model:end', id: 'm1', outcome: 'success', durationMs: 4, firstTokenMs: 1 });
+    emit({ type: 'usage', input: 1000, output: 100, cacheRead: 500, cacheWrite: 0, id: 'm1' });
     emit({ type: 'text:delta', text: 'narration before the tools' });
     emit({ type: 'tool:start', id: 't1', name: 'read_file', args: { path: '/secret' }, step: 1 });
     emit({
@@ -57,6 +59,8 @@ switch (scenario) {
       isError: false,
       meta: { finding },
     });
+    emit({ type: 'model:start', id: 'm2', attempt: 2, backoffMs: 3 });
+    emit({ type: 'model:end', id: 'm2', outcome: 'error', durationMs: 4, error: 'stream' });
     emit({
       type: 'usage',
       input: 2000,
@@ -64,6 +68,7 @@ switch (scenario) {
       cacheRead: 0,
       cacheWrite: 0,
       estimated: true,
+      id: 'm2',
     });
     emit({ type: 'warning', message: 'the window ended', code: 'window.ended' });
     emit({ type: 'text:delta', text: 'The report.' });

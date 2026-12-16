@@ -32,7 +32,9 @@ event types it does not know.
 | `thinking:delta` | `text`: part of the model's reasoning, when the provider streams it. |
 | `tool:start` | `id`, `name`, `args`, and `step`, the model request that made the call. |
 | `tool:end` | `id`, `name`, `content`, `isError` and `meta`. |
-| `usage` | `input`, `output`, `cacheRead`, `cacheWrite`: the tokens of one model request, as the provider reported them. |
+| `model:start` | A request to the model began: `id`, and `attempt`, 1 for a first attempt. A request sent again after a failure is its next attempt, with `backoffMs`, the time waited before it. |
+| `model:end` | The attempt ended: `id`, `outcome` (`success`, `error` or `cancelled`), `durationMs`, `firstTokenMs` until the model began to answer, and for an error its class in `error`, such as `rate_limit` or `server`. |
+| `usage` | `input`, `output`, `cacheRead`, `cacheWrite`: the tokens of one model request, as the provider reported them, and `id`, the request they belong to. |
 | `context:compact:start`, `context:compact` | A compaction began, and ended: `reason`, `strategy` (`llm` or `fallback`), and the estimated tokens `before` and `after`. |
 | `notice` | `text`: a runtime note added for the model, such as a background job that ended. |
 | `info` | `message`: a fact you are told, such as the scope of an engagement. |

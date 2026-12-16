@@ -332,8 +332,8 @@ export interface SessionSteps {
   // The task's process ended.
   taskEnded(at: number): void;
   verified(start: number, end: number, verdict: VerdictStatus | null): void;
-  // An event of the task's tools or compactions, as the task wrote it: the telemetry checks what
-  // it reads of it.
+  // An event of the task's tools, compactions, requests to the model or their usage, as the task
+  // wrote it: the telemetry checks what it reads of it.
   event(event: Record<string, unknown>, at: number): void;
 }
 
@@ -466,6 +466,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
         record.tokens.cacheRead += cacheRead as number;
         record.tokens.cacheWrite += cacheWrite as number;
         if (event.estimated === true) record.tokens.estimated += counted;
+        steps?.event(event, monotonic());
         return;
       }
       case 'text:delta': {
@@ -489,6 +490,8 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
       case 'tool:start':
       case 'context:compact:start':
       case 'context:compact':
+      case 'model:start':
+      case 'model:end':
         steps?.event(event, monotonic());
         return;
       case 'tool:end': {

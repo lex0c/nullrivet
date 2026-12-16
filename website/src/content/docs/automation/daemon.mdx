@@ -396,17 +396,23 @@ to the maintainers.
   daemon adds its name, its version and an id of each start, and reads nothing of the host itself.
 
 The metrics count events, sessions, findings, tokens, the budget, notifications, beats, canaries,
-tool calls and compactions, and time the queue, the sessions, the start of a task's sandbox, the
-tool calls and the delivery of alerts from the first event. Their attributes are your rules',
+tool calls, compactions and the retries of requests to the model, and time the queue, the sessions,
+the start of a task's sandbox, the tool calls, each request to the model with its first token, its
+tokens and the wait before a retry, and the delivery of alerts from the first event. Their attributes are your rules',
 channels' and models' names and fixed values such as severities: a tool is named only if it is one
 of nullrivet's, as `mcp` for any MCP server's and `unknown` otherwise, and no text of a task, a
 model or an event is exported. `OTEL_*` variables are not read, so the
 environment cannot send the metrics or the traces anywhere the configuration does not say.
 
+The metrics have names of nullrivet's own, which stay the same across releases, so your dashboards
+and alerts keep working. The spans follow the GenAI conventions of OpenTelemetry, release v0.1.0,
+so that a backend with a view of AI agents shows them as one.
+
 Each traced session is one trace. Its root, `nullrivet.session`, runs from the batch's first event
 to the session's record, and holds the time the batch took to fill, the wait in the queue, the
 checks before the task, the agent's work (`invoke_agent <rule>`, with the start of its sandbox, each
-tool call and each compaction of its context) and the verification of the evidence log. The root carries the rule, the outcome, the findings and the
+request to the model and the wait before a retry, each tool call and each compaction of its context)
+and the verification of the evidence log. The root carries the rule, the outcome, the findings and the
 tokens, and ends in error when the session failed. `sampleRate` draws the sessions traced, and the
 session record of one holds `traceId`, the id to look it up by in your backend.
 

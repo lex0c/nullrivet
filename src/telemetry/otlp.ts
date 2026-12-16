@@ -14,6 +14,7 @@
 import {
   type Attributes,
   ROOT_CONTEXT,
+  SpanKind,
   SpanStatusCode,
   TraceFlags,
   trace,
@@ -112,6 +113,9 @@ export interface MetricsExport {
 export interface SpanKindSpec {
   kind: string;
   attributes: readonly string[];
+  // A request the process makes to another service, as a call to a model: the span's kind is
+  // CLIENT; INTERNAL otherwise.
+  client?: true;
 }
 
 export type SpanAttributes = Readonly<Record<string, string | number | boolean>>;
@@ -663,6 +667,7 @@ export const startTraces = (options: TracesOptions): TracesExport => {
     limited: 0,
   };
   const kinds = new Map(options.spans.map((spec) => [spec.kind, new Set(spec.attributes)]));
+  const clients = new Set(options.spans.flatMap((spec) => (spec.client ? [spec.kind] : [])));
 
   const queue: Queued[] = [];
   let queuedBytes = 0;
@@ -824,6 +829,7 @@ export const startTraces = (options: TracesOptions): TracesExport => {
       span = tracer.startSpan(
         start.name,
         {
+          kind: clients.has(start.kind) ? SpanKind.CLIENT : SpanKind.INTERNAL,
           startTime: start.startMs,
           attributes: declaredOf(start.kind, start.attributes),
           links: linksOf(start.links),

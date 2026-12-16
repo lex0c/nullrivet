@@ -88,8 +88,9 @@ const TOKENS = {
   cacheWrite: 'nullrivet.tokens.cache_write',
   estimated: 'nullrivet.tokens.estimated',
 } as const;
-// Of the GenAI semantic conventions of OpenTelemetry, the agent's span: its name, `invoke_agent`
-// and the agent's, and these two attributes.
+// Of the GenAI semantic conventions of OpenTelemetry, the spans of the agent and of its tool calls:
+// their names, `invoke_agent` with the agent's and `execute_tool` with the tool's, and these
+// attributes.
 const GENAI_OPERATION = 'gen_ai.operation.name';
 const GENAI_AGENT = 'gen_ai.agent.name';
 const GENAI_TOOL = 'gen_ai.tool.name';
@@ -100,6 +101,29 @@ const TOOLS_FAILED = 'nullrivet.tools.failed';
 const ERROR_TYPE = 'error.type';
 const COMPACT_REASON = 'nullrivet.compaction.reason';
 const COMPACT_STRATEGY = 'nullrivet.compaction.strategy';
+const TOKEN_SOURCE = 'nullrivet.token.source';
+const MODEL_ATTEMPT = 'nullrivet.model.attempt';
+const MODEL_FIRST_TOKEN = 'nullrivet.model.time_to_first_token';
+// Of the GenAI semantic conventions of OpenTelemetry, release v0.1.0 of semantic-conventions-genai,
+// the span of a request to a model: its name, `chat` and the model, its CLIENT kind, and these
+// attributes. The tokens are the provider's report alone, the input with its cached tokens.
+const GENAI_PROVIDER = 'gen_ai.provider.name';
+const GENAI_REQUEST_MODEL = 'gen_ai.request.model';
+const GENAI_USAGE = {
+  input: 'gen_ai.usage.input_tokens',
+  output: 'gen_ai.usage.output_tokens',
+  cacheRead: 'gen_ai.usage.cache_read.input_tokens',
+  cacheWrite: 'gen_ai.usage.cache_write.input_tokens',
+} as const;
+// The conventions' name of each provider of the runtime; OpenRouter has none of its own there.
+const GENAI_PROVIDERS: Readonly<Record<string, string>> = {
+  anthropic: 'anthropic',
+  google: 'gcp.gemini',
+  ollama: 'ollama',
+  openai: 'openai',
+  openrouter: 'openrouter',
+  xai: 'x_ai',
+};
 
 // Seconds, for durations from a second to an hour.
 const SESSION_BUCKETS = [1, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600];
@@ -107,6 +131,10 @@ const WAIT_BUCKETS = [0.1, 0.5, 1, 5, 10, 30, 60, 300, 900, 1800, 3600];
 const EXPORT_BUCKETS = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60];
 const TOOL_BUCKETS = [0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300, 900];
 const STARTUP_BUCKETS = [0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60];
+const MODEL_BUCKETS = [0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600];
+const FIRST_TOKEN_BUCKETS = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120];
+const BACKOFF_BUCKETS = [0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60];
+const TOKEN_BUCKETS = [1, 4, 16, 64, 256, 1_024, 4_096, 16_384, 65_536, 262_144, 1_048_576];
 
 const counter = (
   name: string,
@@ -292,6 +320,52 @@ export const INSTRUMENTS: readonly InstrumentSpec[] = [
     attributes: [RULE],
     buckets: STARTUP_BUCKETS,
   },
+  {
+    name: 'nullrivet.daemon.model.duration',
+    kind: 'histogram',
+    unit: 's',
+    description: 'Each attempt of a request to the model, from its start to its end.',
+    integer: false,
+    attributes: [MODEL, OUTCOME, ERROR_TYPE],
+    buckets: MODEL_BUCKETS,
+  },
+  {
+    name: 'nullrivet.daemon.model.tokens',
+    kind: 'histogram',
+    unit: '{token}',
+    description:
+      'The tokens of each attempt of a request to the model, by type, those the provider reported apart from those estimated.',
+    integer: true,
+    attributes: [MODEL, TOKEN_TYPE, TOKEN_SOURCE],
+    buckets: TOKEN_BUCKETS,
+  },
+  {
+    name: 'nullrivet.daemon.model.time_to_first_token',
+    kind: 'histogram',
+    unit: 's',
+    description:
+      "From an attempt's start to the first text, reasoning or tool call of its response.",
+    integer: false,
+    attributes: [MODEL],
+    buckets: FIRST_TOKEN_BUCKETS,
+  },
+  {
+    name: 'nullrivet.daemon.model.retries',
+    kind: 'counter',
+    unit: '{retry}',
+    description: 'Attempts that sent a request to the model again after one that failed.',
+    integer: true,
+    attributes: [MODEL],
+  },
+  {
+    name: 'nullrivet.daemon.model.backoff.duration',
+    kind: 'histogram',
+    unit: 's',
+    description: 'The wait before a retry, after the attempt it repeats.',
+    integer: false,
+    attributes: [MODEL],
+    buckets: BACKOFF_BUCKETS,
+  },
   counter(
     'nullrivet.telemetry.exports',
     '{export}',
@@ -354,7 +428,7 @@ export interface TelemetryStats {
 
 // The spans of a session's trace, by kind: the session, its root; the agent, from the task's start
 // to its end; the steps the daemon times; the verification of the evidence log; and the agent's
-// tool calls and compactions.
+// tool calls, compactions, requests to the model and waits before their retries.
 export const SPANS: readonly SpanKindSpec[] = [
   {
     kind: 'session',
@@ -377,6 +451,22 @@ export const SPANS: readonly SpanKindSpec[] = [
   { kind: 'verify', attributes: [VERDICT] },
   { kind: 'tool', attributes: [GENAI_OPERATION, GENAI_TOOL, OUTCOME, ERROR_TYPE] },
   { kind: 'compaction', attributes: [COMPACT_REASON, COMPACT_STRATEGY, OUTCOME] },
+  {
+    kind: 'chat',
+    client: true,
+    attributes: [
+      GENAI_OPERATION,
+      GENAI_PROVIDER,
+      GENAI_REQUEST_MODEL,
+      OUTCOME,
+      ERROR_TYPE,
+      MODEL_ATTEMPT,
+      MODEL_FIRST_TOKEN,
+      ...Object.values(GENAI_USAGE),
+      TOKENS.estimated,
+    ],
+  },
+  { kind: 'backoff', attributes: [MODEL_ATTEMPT] },
 ];
 
 // A session's trace while the session runs: its root, its agent's span once the task started, the
@@ -674,7 +764,10 @@ export class Telemetry {
       }
     };
     const operations = new SessionOperations({
-      ended: (operation) => guarded(() => this.operationEnded(rule, trace, operation)),
+      ended: (operation) =>
+        guarded(() =>
+          this.operationEnded(rule, trace, operation, taskStartedAt ?? operation.startedAt),
+        ),
       dropped: (reason) => {
         this.eventsDropped[reason] += 1;
       },
@@ -777,71 +870,202 @@ export class Telemetry {
     });
   }
 
-  // A tool call or a compaction of a session ended: counted, and a span of its trace.
-  private operationEnded(rule: DaemonRule, trace: SessionTrace | null, operation: Operation): void {
-    const error =
-      operation.kind === 'tool' && operation.errorType !== undefined
-        ? { [ERROR_TYPE]: operation.errorType }
-        : {};
-    if (operation.kind === 'tool') {
-      this.record('nullrivet.daemon.tool.calls', 1, {
-        [RULE]: rule.id,
+  // A tool call, a compaction or a request to the model of a session ended: counted, and a span of
+  // its trace. `taskStartedAt` bounds the times the task reports, which the daemon cannot see.
+  private operationEnded(
+    rule: DaemonRule,
+    trace: SessionTrace | null,
+    operation: Operation,
+    taskStartedAt: number,
+  ): void {
+    switch (operation.kind) {
+      case 'tool':
+        this.toolEnded(rule, trace, operation);
+        break;
+      case 'compaction':
+        this.compactionEnded(rule, trace, operation);
+        break;
+      case 'model':
+        this.requestEnded(rule, trace, operation, taskStartedAt);
+        break;
+    }
+  }
+
+  private toolEnded(
+    rule: DaemonRule,
+    trace: SessionTrace | null,
+    operation: Extract<Operation, { kind: 'tool' }>,
+  ): void {
+    const error = operation.errorType === undefined ? {} : { [ERROR_TYPE]: operation.errorType };
+    this.record('nullrivet.daemon.tool.calls', 1, {
+      [RULE]: rule.id,
+      [TOOL]: operation.tool,
+      [OUTCOME]: operation.outcome,
+      ...error,
+    });
+    this.record(
+      'nullrivet.daemon.tool.duration',
+      seconds(operation.endedAt - operation.startedAt),
+      {
         [TOOL]: operation.tool,
         [OUTCOME]: operation.outcome,
-        ...error,
-      });
-      this.record(
-        'nullrivet.daemon.tool.duration',
-        seconds(operation.endedAt - operation.startedAt),
-        { [TOOL]: operation.tool, [OUTCOME]: operation.outcome },
-      );
-    } else {
-      this.record('nullrivet.daemon.context.compactions', 1, {
-        [RULE]: rule.id,
-        [COMPACT_REASON]: operation.reason,
-        [OUTCOME]: operation.outcome,
-        ...(operation.strategy === undefined ? {} : { [COMPACT_STRATEGY]: operation.strategy }),
-      });
-    }
+      },
+    );
     if (trace === null) return;
-    const parent = trace.agent ?? trace.root;
-    const startMs = trace.epoch(operation.startedAt);
-    const endMs = trace.epoch(operation.endedAt);
-    if (operation.kind === 'tool') {
-      trace.tools += 1;
-      if (operation.outcome === 'error') trace.toolsFailed += 1;
-      parent
-        .child({
-          kind: 'tool',
-          name: `execute_tool ${operation.tool}`,
-          startMs,
-          attributes: {
-            [GENAI_OPERATION]: 'execute_tool',
-            [GENAI_TOOL]: operation.tool,
-            [OUTCOME]: operation.outcome,
-            ...error,
-          },
-        })
-        .end({
-          endMs,
-          ...(operation.outcome === 'error'
-            ? { status: 'error', description: operation.errorType ?? 'other' }
-            : {}),
-        });
-      return;
-    }
-    parent
+    trace.tools += 1;
+    if (operation.outcome === 'error') trace.toolsFailed += 1;
+    (trace.agent ?? trace.root)
+      .child({
+        kind: 'tool',
+        name: `execute_tool ${operation.tool}`,
+        startMs: trace.epoch(operation.startedAt),
+        attributes: {
+          [GENAI_OPERATION]: 'execute_tool',
+          [GENAI_TOOL]: operation.tool,
+          [OUTCOME]: operation.outcome,
+          ...error,
+        },
+      })
+      .end({
+        endMs: trace.epoch(operation.endedAt),
+        ...(operation.outcome === 'error'
+          ? { status: 'error', description: operation.errorType ?? 'other' }
+          : {}),
+      });
+  }
+
+  private compactionEnded(
+    rule: DaemonRule,
+    trace: SessionTrace | null,
+    operation: Extract<Operation, { kind: 'compaction' }>,
+  ): void {
+    const strategy =
+      operation.strategy === undefined ? {} : { [COMPACT_STRATEGY]: operation.strategy };
+    this.record('nullrivet.daemon.context.compactions', 1, {
+      [RULE]: rule.id,
+      [COMPACT_REASON]: operation.reason,
+      [OUTCOME]: operation.outcome,
+      ...strategy,
+    });
+    if (trace === null) return;
+    (trace.agent ?? trace.root)
       .child({
         kind: 'compaction',
         name: 'nullrivet.context.compact',
-        startMs,
+        startMs: trace.epoch(operation.startedAt),
         attributes: {
           [COMPACT_REASON]: operation.reason,
           [OUTCOME]: operation.outcome,
-          ...(operation.strategy === undefined ? {} : { [COMPACT_STRATEGY]: operation.strategy }),
+          ...strategy,
         },
       })
-      .end({ endMs });
+      .end({ endMs: trace.epoch(operation.endedAt) });
+  }
+
+  // An attempt of a request to the model, with the usage of its response. Its start and end are the
+  // daemon's times; its first token and the wait before it are the agent's measures, bounded by
+  // the attempt and by the task's start.
+  private requestEnded(
+    rule: DaemonRule,
+    trace: SessionTrace | null,
+    operation: Extract<Operation, { kind: 'model' }>,
+    taskStartedAt: number,
+  ): void {
+    const model = { [MODEL]: rule.model };
+    const duration = operation.endedAt - operation.startedAt;
+    const error = operation.errorType === undefined ? {} : { [ERROR_TYPE]: operation.errorType };
+    this.record('nullrivet.daemon.model.duration', seconds(duration), {
+      ...model,
+      [OUTCOME]: operation.outcome,
+      ...error,
+    });
+    const firstToken =
+      operation.firstTokenMs === undefined ? undefined : Math.min(operation.firstTokenMs, duration);
+    if (firstToken !== undefined) {
+      this.record('nullrivet.daemon.model.time_to_first_token', seconds(firstToken), model);
+    }
+    const retried = (operation.attempt ?? 1) > 1;
+    const backoff =
+      retried && operation.backoffMs !== undefined
+        ? Math.min(operation.backoffMs, Math.max(0, operation.startedAt - taskStartedAt))
+        : undefined;
+    if (retried) this.record('nullrivet.daemon.model.retries', 1, model);
+    if (backoff !== undefined) {
+      this.record('nullrivet.daemon.model.backoff.duration', seconds(backoff), model);
+    }
+    const { reported, estimated } = operation.usage;
+    for (const [source, tokens] of [
+      ['reported', reported],
+      ['estimated', estimated],
+    ] as const) {
+      if (tokens === undefined) continue;
+      for (const [type, value] of [
+        ['input', tokens.input],
+        ['output', tokens.output],
+        ['cache_read', tokens.cacheRead],
+        ['cache_write', tokens.cacheWrite],
+      ] as const) {
+        if (value === 0) continue;
+        this.record('nullrivet.daemon.model.tokens', value, {
+          ...model,
+          [TOKEN_TYPE]: type,
+          [TOKEN_SOURCE]: source,
+        });
+      }
+    }
+    if (trace === null) return;
+    const parent = trace.agent ?? trace.root;
+    if (backoff !== undefined) {
+      parent
+        .child({
+          kind: 'backoff',
+          name: 'nullrivet.model.backoff',
+          startMs: trace.epoch(operation.startedAt - backoff),
+          attributes: { [MODEL_ATTEMPT]: operation.attempt ?? 1 },
+        })
+        .end({ endMs: trace.epoch(operation.startedAt) });
+    }
+    const slash = rule.model.indexOf('/');
+    const provider = slash < 0 ? rule.model : rule.model.slice(0, slash);
+    const requested = slash < 0 ? rule.model : rule.model.slice(slash + 1);
+    const estimatedTotal =
+      estimated === undefined
+        ? 0
+        : estimated.input + estimated.output + estimated.cacheRead + estimated.cacheWrite;
+    parent
+      .child({
+        kind: 'chat',
+        name: `chat ${requested}`,
+        startMs: trace.epoch(operation.startedAt),
+        attributes: {
+          [GENAI_OPERATION]: 'chat',
+          [GENAI_PROVIDER]: GENAI_PROVIDERS[provider] ?? provider,
+          [GENAI_REQUEST_MODEL]: requested,
+          [OUTCOME]: operation.outcome,
+          ...error,
+          ...(operation.attempt === undefined ? {} : { [MODEL_ATTEMPT]: operation.attempt }),
+          ...(firstToken === undefined ? {} : { [MODEL_FIRST_TOKEN]: seconds(firstToken) }),
+          ...(reported === undefined
+            ? {}
+            : {
+                [GENAI_USAGE.input]: reported.input + reported.cacheRead + reported.cacheWrite,
+                [GENAI_USAGE.output]: reported.output,
+                ...(reported.cacheRead === 0
+                  ? {}
+                  : { [GENAI_USAGE.cacheRead]: reported.cacheRead }),
+                ...(reported.cacheWrite === 0
+                  ? {}
+                  : { [GENAI_USAGE.cacheWrite]: reported.cacheWrite }),
+              }),
+          ...(estimatedTotal === 0 ? {} : { [TOKENS.estimated]: estimatedTotal }),
+        },
+      })
+      .end({
+        endMs: trace.epoch(operation.endedAt),
+        ...(operation.outcome === 'error'
+          ? { status: 'error', description: operation.errorType ?? 'other' }
+          : {}),
+      });
   }
 
   // Ends a session's trace with its record: the agent's span at the task's end, the root now.

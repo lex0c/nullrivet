@@ -223,10 +223,16 @@ describe('the steps of a traced session', () => {
       'checked',
       'taskStarted',
       'agentStarted',
+      'event model:start',
+      'event model:end',
+      'event usage',
       'event tool:start',
       'event tool:end',
       'event tool:start',
       'event tool:end',
+      'event model:start',
+      'event model:end',
+      'event usage',
       'taskEnded',
       'verified',
     ]);
@@ -266,7 +272,11 @@ describe('the steps of a traced session', () => {
 describe('a session and its telemetry', () => {
   // The telemetry as the daemon starts it, with an export that keeps what it is given.
   const telemetryOf = async () => {
-    const recorded: { name: string; attributes?: Readonly<Record<string, string>> }[] = [];
+    const recorded: {
+      name: string;
+      value: number;
+      attributes?: Readonly<Record<string, string>>;
+    }[] = [];
     const telemetry = await Telemetry.start({
       config: {
         budget: { sessionsPerHour: 10, tokensPerHour: 100_000 },
@@ -290,8 +300,8 @@ describe('a session and its telemetry', () => {
       secrets: [],
       load: async () => ({
         startMetrics: () => ({
-          record: (name, _value, attributes) =>
-            recorded.push({ name, ...(attributes === undefined ? {} : { attributes }) }),
+          record: (name, value, attributes) =>
+            recorded.push({ name, value, ...(attributes === undefined ? {} : { attributes }) }),
           shutdown: async () => true,
         }),
         startTraces: () => {
@@ -328,6 +338,7 @@ describe('a session and its telemetry', () => {
     expect(telemetry.stats.events).toEqual({
       id: 1,
       name: 1,
+      field: 0,
       unmatched: 2,
       duplicate: 0,
       open_limit: 0,
@@ -338,6 +349,7 @@ describe('a session and its telemetry', () => {
     ).toEqual([
       {
         name: 'nullrivet.daemon.tool.calls',
+        value: 1,
         attributes: {
           'nullrivet.rule': 'ssh',
           'nullrivet.tool': 'bash',
@@ -348,6 +360,49 @@ describe('a session and its telemetry', () => {
     expect(recorded.map((observation) => observation.name)).toContain(
       'nullrivet.daemon.task.startup',
     );
+  });
+
+  test("counts the tokens of its requests, which add up to the session record's", async () => {
+    const { telemetry, recorded } = await telemetryOf();
+    const steps = telemetry.sessionStarted({ rule: rule(), events: [] });
+    const record = await run('complete', rule(), undefined, steps === null ? {} : { steps }).session
+      .record;
+    const tokens = recorded.filter(
+      (observation) => observation.name === 'nullrivet.daemon.model.tokens',
+    );
+    const sum = (type: string, source?: string) =>
+      tokens
+        .filter(
+          (observation) =>
+            observation.attributes?.['nullrivet.token.type'] === type &&
+            (source === undefined || observation.attributes?.['nullrivet.token.source'] === source),
+        )
+        .reduce((total, observation) => total + observation.value, 0);
+    expect({
+      input: sum('input'),
+      output: sum('output'),
+      cacheRead: sum('cache_read'),
+      cacheWrite: sum('cache_write'),
+    }).toEqual({
+      input: record.tokens.input,
+      output: record.tokens.output,
+      cacheRead: record.tokens.cacheRead,
+      cacheWrite: record.tokens.cacheWrite,
+    });
+    const estimated = ['input', 'output', 'cache_read', 'cache_write'].reduce(
+      (total, type) => total + sum(type, 'estimated'),
+      0,
+    );
+    expect(estimated).toBe(record.tokens.estimated);
+    // Two requests, the second a retry that failed: their durations, and the one retry.
+    expect(
+      recorded
+        .filter((observation) => observation.name === 'nullrivet.daemon.model.duration')
+        .map((observation) => observation.attributes?.['nullrivet.outcome']),
+    ).toEqual(['ok', 'error']);
+    expect(
+      recorded.filter((observation) => observation.name === 'nullrivet.daemon.model.retries'),
+    ).toHaveLength(1);
   });
 });
 

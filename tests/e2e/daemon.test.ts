@@ -1047,6 +1047,9 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
       // The verification of the evidence log has a span when the task kept a log.
       const verified = session?.evidence !== null && session?.evidence !== undefined;
       const names = [
+        // The request that called the tool, and the one that wrote the report.
+        'chat qwen2.5-coder:7b',
+        'chat qwen2.5-coder:7b',
         'execute_tool report_finding',
         'invoke_agent ssh',
         'nullrivet.batch.window',
@@ -1066,6 +1069,8 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
       }
       const metrics = collector.received.find((request) => request.path === '/v1/metrics');
       expect(metrics?.body).toContain('nullrivet.daemon.tool.calls');
+      expect(metrics?.body).toContain('nullrivet.daemon.model.duration');
+      expect(metrics?.body).toContain('nullrivet.daemon.model.tokens');
       expect(metrics?.body).toContain('nullrivet.daemon.task.startup');
       expect(metrics?.body).not.toContain('MARKER');
       expect(records.find((record) => record.type === 'stats')).toMatchObject({
