@@ -31,7 +31,7 @@ tool's arguments, a command, a path or an error message of a task.
 
 | Field | Rule |
 |---|---|
-| `endpointEnv` | Required. The variable that holds the receiver's base URL, as `https://otel.example:4318`; the daemon sends to `<URL>/v1/metrics`. It follows the rules of a channel's URL: `https://`, or `http://` of this host and not taken by a proxy, without a user, a password, a query or a fragment. It is held as a credential, since some receivers take one in the path: a variable the tasks get is refused, an error never holds it, and its value is taken out of every text the daemon writes. |
+| `endpointEnv` | Required. The variable that holds the receiver's base URL, as `https://otel.example:4318`; the daemon sends to `<URL>/v1/metrics`. It follows the rules of a channel's URL: `https://`, or `http://` of this host and not taken by a proxy, without a user, a password, a query or a fragment, even an empty one (a `?` or a `#` at the end). It is held as a credential, since some receivers take one in the path: a variable the tasks get is refused, an error never holds it, and its value is taken out of every text the daemon writes. |
 | `protocol` | `http/protobuf` (default) or `http/json`. |
 | `timeoutSeconds` | 1 to 60, 10 by default: the time of one export, its attempts included. |
 | `headers` | Up to 8 headers sent with every request. Each is `valueEnv`, required, the variable that holds its value, and `scheme`, optional, written before it with a space, as `Bearer`. The value must be printable, without spaces, and a variable the tasks get, or a rule's MCP file names, is refused. The headers the transport sets (`Host`, `Content-Type`, `Content-Length`, `Content-Encoding`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer`, `Expect`, `Proxy-Authorization`, `Proxy-Connection`) are refused, and so is a name given twice in different cases. |
@@ -86,7 +86,7 @@ seconds.
 | `nullrivet.daemon.tokens.estimated` | Counter | `nullrivet.rule`, `nullrivet.model` | Of those, the tokens counted at estimates, for requests the provider reported no usage of. Not to be added to `nullrivet.daemon.tokens`. |
 | `nullrivet.daemon.findings` | Counter | `nullrivet.rule`, `nullrivet.severity` | Findings the sessions recorded. |
 | `nullrivet.daemon.evidence.verifications` | Counter | `nullrivet.rule`, `nullrivet.verdict` | What the daemon's verifier found of the sessions' evidence logs. |
-| `nullrivet.telemetry.exports` | Counter | `nullrivet.outcome` | Exports `exported` and `failed`. |
+| `nullrivet.telemetry.exports` | Counter | `nullrivet.outcome` | Exports `exported`, `failed`, and `invalid`: answered with what is not an OTLP response. |
 | `nullrivet.telemetry.export.duration` | Histogram | `nullrivet.outcome` | How long an export took, its attempts included. |
 | `nullrivet.telemetry.rejected` | Counter | | Data points the receiver refused in answers that took the others. |
 | `nullrivet.telemetry.faults` | Counter | `nullrivet.reason` | Errors inside the telemetry: `collection`, `attributes`, `serialization`, `internal`; see [Failures](#failures). |
@@ -135,7 +135,12 @@ instruments, aggregates and serializes. No `OTEL_*` variable is read by either.
   the receiver's `Retry-After` asks when that is 30 seconds or less. A longer wait is not made: the
   counters are cumulative, and the next export carries what this one held.
 - **No redirect followed.** A `3xx` is the export's answer, and the export fails.
-- **Bounded answers.** The body of an answer is read up to 64 KiB, the rest left unread.
+- **Bounded answers.** The body of an answer is read up to 64 KiB; a longer one is not an OTLP
+  response, and the rest is left unread.
+- **No text of an answer kept.** A receiver's message can quote what the request carried, its
+  headers included, and a credential shorter than what the daemon's redaction takes out would be
+  written as it is. Of an answer, the daemon keeps its status, its counts and whether it held a
+  message.
 - **No persistence.** The metrics are kept in memory, aggregated: nothing is written to disk, and
   an export that failed is not queued. The counters and histograms are cumulative, so the next
   export that succeeds carries what the failed ones held; the gauges' values of those exports are
@@ -144,12 +149,13 @@ instruments, aggregates and serializes. No `OTEL_*` variable is read by either.
 
 | Answer | What the export comes to |
 |---|---|
-| `2xx` | Exported. A partial success counts the data points rejected and is not sent again: the receiver took the others. A warning without a rejection is told the same way. A body that cannot be read changes nothing. |
+| `200` with an OTLP response | Exported. A partial success counts the data points rejected and is not sent again: the receiver took the others. A warning without a rejection is told the same way. |
+| `200` with what is not an OTLP response, or another `2xx` | Invalid: not tried again, not counted as an export, and no recovery told. An OTLP response is in the request's format: `application/x-protobuf`, where an empty body is the empty message, or `application/json` holding an object, which is never empty. A proxy's or a portal's page that answers 200 is not one. |
 | `429`, `502`, `503`, `504` | Tried again within the export's time, then failed. |
 | `400` and the other statuses | Failed, not tried again: the same request would get the same answer. |
 | A redirect | Failed. |
 | No answer within the time | The request is ended, and the export failed. |
-| A connection refused or reset | Tried again within the export's time, then failed. |
+| A connection refused or reset, or an answer cut before its end | Tried again within the export's time, then failed. |
 
 **Proxies.** The runtime sends a request through the proxy of `HTTPS_PROXY`, `HTTP_PROXY` or
 `ALL_PROXY` (or their lower-case forms) unless `NO_PROXY` names its host. An `https://` endpoint
@@ -164,13 +170,13 @@ channel is told of them, and they are not exported.
 
 | `type` | When | Fields |
 |---|---|---|
-| `telemetry.failed` | An export failed after exports that succeeded, or the export could not be started | `signal`: `metrics`; `error`, in the transport's words: an HTTP status, `no answer in time`, or a system error code |
-| `telemetry.restored` | An export succeeded after one failed | `signal` |
-| `telemetry.partial` | The receiver rejected part of an export, or warned, after an export taken whole | `signal`, `rejected`, and `message`, the receiver's text, on one line with the daemon's secrets taken out |
+| `telemetry.failed` | An export failed, or was answered with what is not an OTLP response, after exports that succeeded; or the export could not be started | `signal`: `metrics`; `error`, in the transport's words: an HTTP status, `no answer in time`, a system error code, or what made the answer invalid, as `an answer that is not application/x-protobuf` |
+| `telemetry.restored` | An export succeeded after one that failed or was invalid | `signal` |
+| `telemetry.partial` | The receiver rejected part of an export, or warned, after an export taken whole | `signal`, `rejected`, and `warning`: whether the receiver gave a message, whose text is not written |
 | `telemetry.fault` | The first error of a kind inside the telemetry | `signal`, `fault`, `error` |
 
-The `stats` record holds `telemetry`: the exports `exported` and `failed`, the data points
-`rejected`, and the `faults` of each kind.
+The `stats` record holds `telemetry`: the exports `exported`, `failed` and `invalid`, the data
+points `rejected`, and the `faults` of each kind.
 
 ## Failures
 

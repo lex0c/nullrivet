@@ -1084,8 +1084,14 @@ const telemetryOf = (
     env,
     'a credential goes in telemetry.headers',
   );
-  if (endpoint.search !== '')
+  // An empty query or fragment, as in `https://otel.example/base?`, is in neither URL.search nor
+  // URL.hash, but stays in the URL's text: the path appended to it would land after it.
+  if (configured.includes('?')) {
     fail(`telemetry.endpointEnv (${given.endpointEnv})`, 'must not hold a query');
+  }
+  if (configured.includes('#')) {
+    fail(`telemetry.endpointEnv (${given.endpointEnv})`, 'must not hold a fragment');
+  }
   const protocol =
     given.protocol === undefined
       ? 'http/protobuf'
@@ -1117,10 +1123,10 @@ const telemetryOf = (
       `must be at least telemetry.timeoutSeconds (${timeoutSeconds})`,
     );
   }
-  const base = endpoint.href.endsWith('/') ? endpoint.href : `${endpoint.href}/`;
+  const path = endpoint.pathname.endsWith('/') ? endpoint.pathname : `${endpoint.pathname}/`;
   return {
     endpoint: configured,
-    metricsUrl: `${base}v1/metrics`,
+    metricsUrl: `${endpoint.origin}${path}v1/metrics`,
     protocol,
     timeoutMs: timeoutSeconds * 1000,
     headers: telemetryHeaders(given.headers, env, taskVariables),

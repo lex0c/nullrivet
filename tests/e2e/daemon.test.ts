@@ -902,8 +902,34 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
     expect(stdout).not.toContain(TOKEN);
   }, 30_000);
 
+  // An OTLP receiver: each request kept, and answered as the test sets, a full success by default.
+  const collectors: { stop: (force?: boolean) => unknown }[] = [];
+  afterAll(() => {
+    for (const collector of collectors) collector.stop(true);
+  });
+  const otlpReceiver = (
+    answer: () => Response = () =>
+      new Response(new Uint8Array(), { headers: { 'content-type': 'application/x-protobuf' } }),
+  ) => {
+    const received: { path: string; headers: Headers; body: string }[] = [];
+    const listening = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: async (request) => {
+        received.push({
+          path: new URL(request.url).pathname,
+          headers: request.headers,
+          body: await request.text(),
+        });
+        return answer();
+      },
+    });
+    collectors.push(listening);
+    return { url: `http://127.0.0.1:${listening.port}/`, received };
+  };
+
   test('exports its metrics at its end, with its headers, and counts the export in its last stats', async () => {
-    const collector = receiver();
+    const collector = otlpReceiver();
     const { config, home } = setUp({}, { telemetry });
     const { code, records, stderr } = await startDaemon(
       [config],
@@ -923,7 +949,38 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
     expect(request?.body).toContain('e2e-environment');
     expect(records.filter((record) => record.type.startsWith('telemetry.'))).toEqual([]);
     expect(records.find((record) => record.type === 'stats')).toMatchObject({
-      telemetry: { exported: 1, failed: 0, rejected: 0 },
+      telemetry: { exported: 1, failed: 0, invalid: 0, rejected: 0 },
+    });
+    expect(`${stderr}${JSON.stringify(records)}`).not.toContain(TOKEN);
+  }, 30_000);
+
+  test('takes a page that answers 200 for no export, and writes no text of it', async () => {
+    // A portal in front of the receiver: its page echoes the credential it was sent.
+    const portal = otlpReceiver(
+      () =>
+        new Response(`<html>login, Bearer ${TOKEN}</html>`, {
+          headers: { 'content-type': 'text/html' },
+        }),
+    );
+    const { config, home } = setUp({}, { telemetry });
+    const { code, records, stderr } = await startDaemon(
+      [config],
+      home,
+      events([{ source: 'other', data: 1 }]),
+      { OTLP_ENDPOINT: portal.url, OTLP_TOKEN: TOKEN },
+    ).finished;
+    expect(code).toBe(0);
+    expect(portal.received).toHaveLength(1);
+    expect(records.filter((record) => record.type.startsWith('telemetry.'))).toEqual([
+      {
+        v: 1,
+        type: 'telemetry.failed',
+        signal: 'metrics',
+        error: 'an answer that is not application/x-protobuf',
+      },
+    ]);
+    expect(records.find((record) => record.type === 'stats')).toMatchObject({
+      telemetry: { exported: 0, failed: 0, invalid: 1 },
     });
     expect(`${stderr}${JSON.stringify(records)}`).not.toContain(TOKEN);
   }, 30_000);

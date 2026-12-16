@@ -713,6 +713,9 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
         'must not hold a user or a password: a credential goes in telemetry.headers',
       ],
       [minimal(), at(`https://otel.example/?key=${PATH_TOKEN}`), 'must not hold a query'],
+      // Empty, they are in neither URL.search nor URL.hash, but the path would land after them.
+      [minimal(), at(`https://otel.example/${PATH_TOKEN}?`), 'must not hold a query'],
+      [minimal(), at(`https://otel.example/${PATH_TOKEN}#`), 'must not hold a fragment'],
       [minimal(), at(`https://otel.example/${PATH_TOKEN}#x`), 'must not hold a fragment'],
       [minimal(), at(PATH_TOKEN), 'telemetry.endpointEnv (OTLP_ENDPOINT): must be a URL'],
       [
@@ -839,6 +842,22 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
       expect(problem).toContain(expected);
       expect(problem).not.toContain(PATH_TOKEN);
       expect(problem).not.toContain(TOKEN);
+    }
+  });
+
+  test("appends v1/metrics to the endpoint's path, whatever its form", async () => {
+    const cases: [string, string][] = [
+      ['https://otel.example/base', 'https://otel.example/base/v1/metrics'],
+      ['https://otel.example/base/', 'https://otel.example/base/v1/metrics'],
+      ['https://otel.example', 'https://otel.example/v1/metrics'],
+      ['HTTPS://OTEL.example:443', 'https://otel.example/v1/metrics'],
+      ['https://otel.example:4318/a/b', 'https://otel.example:4318/a/b/v1/metrics'],
+      ['http://[::1]:4318', 'http://[::1]:4318/v1/metrics'],
+    ];
+    for (const [given, expected] of cases) {
+      const loaded = await load(minimal(), { ...env, OTLP_ENDPOINT: given });
+      expect(loaded.ok ? loaded.value.telemetry?.metricsUrl : loaded.error).toBe(expected);
+      expect(new URL(expected).pathname.endsWith('/v1/metrics')).toBe(true);
     }
   });
 

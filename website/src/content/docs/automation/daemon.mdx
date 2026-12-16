@@ -397,7 +397,9 @@ environment cannot send the metrics anywhere the configuration does not say.
 
 A receiver that is down or slow never holds the daemon back: events, sessions, notifications and
 the heartbeat do not wait for it. Each export is tried within its timeout, a `telemetry.failed`
-record tells the first that fails, and `telemetry.restored` the next that succeeds. The counters are
+record tells the first that fails, and `telemetry.restored` the next that succeeds. A `200` that is
+not an OTLP answer, as the login page of a proxy, counts as a failure, not an export. No text of the
+receiver's answers is written: it could quote the credential the daemon sent. The counters are
 cumulative, so the next export that succeeds carries what the failed ones held.
 
 <Aside type="tip">

@@ -329,39 +329,75 @@ describe('Telemetry', () => {
     ]);
   });
 
+  const exporter = (options: () => MetricsOptions) => (outcome: Partial<ExportOutcome>) =>
+    options().exported({
+      outcome: 'exported',
+      durationMs: 12,
+      rejected: 0,
+      warning: false,
+      ...outcome,
+    });
+
   test("tells an export's failure once until one succeeds, and its recovery", async () => {
     const { written, options, telemetry } = await started();
-    const exported = (outcome: Partial<ExportOutcome>) =>
-      options().exported({ ok: true, durationMs: 12, rejected: 0, ...outcome });
-    exported({ ok: false, error: 'HTTP 503' });
-    exported({ ok: false, error: 'no answer in time' });
+    const exported = exporter(options);
+    exported({ outcome: 'failed', error: 'HTTP 503' });
+    exported({ outcome: 'failed', error: 'no answer in time' });
     exported({});
     exported({});
-    exported({ ok: false, error: 'HTTP 503' });
+    exported({ outcome: 'failed', error: 'HTTP 503' });
     expect(written).toEqual([
       { type: 'telemetry.failed', signal: 'metrics', error: 'HTTP 503' },
       { type: 'telemetry.restored', signal: 'metrics' },
       { type: 'telemetry.failed', signal: 'metrics', error: 'HTTP 503' },
     ]);
-    expect(telemetry.stats).toMatchObject({ exported: 2, failed: 3, rejected: 0 });
+    expect(telemetry.stats).toMatchObject({ exported: 2, failed: 3, invalid: 0, rejected: 0 });
   });
 
-  test('tells a partial success once, its message as one line without the secrets', async () => {
-    const { written, options, telemetry } = await started();
-    const exported = (outcome: Partial<ExportOutcome>) =>
-      options().exported({ ok: true, durationMs: 12, rejected: 0, ...outcome });
-    exported({ rejected: 3, message: 'token otlp-token-secret\nrefused‮' });
-    exported({ rejected: 2, message: 'again' });
+  test('takes an answer that is not OTLP for no export: no success and no recovery', async () => {
+    const { written, options, telemetry, recorded } = await started();
+    const exported = exporter(options);
+    exported({ outcome: 'failed', error: 'HTTP 503' });
+    exported({ outcome: 'invalid', error: 'an answer that is not application/x-protobuf' });
+    exported({ outcome: 'invalid', error: 'an answer that is not application/x-protobuf' });
+    expect(written).toEqual([{ type: 'telemetry.failed', signal: 'metrics', error: 'HTTP 503' }]);
     exported({});
-    exported({ message: 'deprecated field' });
-    expect(written).toEqual([
+    exported({ outcome: 'invalid', error: 'an answer that is not application/x-protobuf' });
+    expect(written.slice(1)).toEqual([
+      { type: 'telemetry.restored', signal: 'metrics' },
       {
-        type: 'telemetry.partial',
+        type: 'telemetry.failed',
         signal: 'metrics',
-        rejected: 3,
-        message: 'token [removed: header Authorization of the telemetry] refused',
+        error: 'an answer that is not application/x-protobuf',
       },
-      { type: 'telemetry.partial', signal: 'metrics', rejected: 0, message: 'deprecated field' },
+    ]);
+    expect(telemetry.stats).toMatchObject({ exported: 1, failed: 1, invalid: 3 });
+    expect(
+      recorded
+        .filter((observation) => observation.name === 'nullrivet.telemetry.export.duration')
+        .map((observation) => observation.attributes?.['nullrivet.outcome']),
+    ).toEqual(['failed', 'invalid', 'invalid', 'exported', 'invalid']);
+    expect(
+      options()
+        .observe()
+        .find(
+          (observation) =>
+            observation.name === 'nullrivet.telemetry.exports' &&
+            observation.attributes?.['nullrivet.outcome'] === 'invalid',
+        )?.value,
+    ).toBe(3);
+  });
+
+  test('tells a partial success once, by its counts and with no text of the receiver', async () => {
+    const { written, options, telemetry } = await started();
+    const exported = exporter(options);
+    exported({ rejected: 3, warning: true });
+    exported({ rejected: 2 });
+    exported({});
+    exported({ warning: true });
+    expect(written).toEqual([
+      { type: 'telemetry.partial', signal: 'metrics', rejected: 3, warning: true },
+      { type: 'telemetry.partial', signal: 'metrics', rejected: 0, warning: true },
     ]);
     expect(telemetry.stats.rejected).toBe(5);
   });
@@ -418,20 +454,19 @@ describe('Telemetry', () => {
 describe('Telemetry with the export of the SDK', () => {
   const bodies: string[] = [];
   const headers: Record<string, string>[] = [];
+  let answer: () => Response = () => Response.json({});
   const server = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
     fetch: async (request) => {
       bodies.push(await request.text());
       headers.push(Object.fromEntries(request.headers));
-      return new Response('');
+      return answer();
     },
   });
   afterAll(() => server.stop(true));
-
-  test("exports counts and the configuration's names, nothing a task, a model or an event wrote", async () => {
-    const written: OutputRecord[] = [];
-    const telemetry = await Telemetry.start({
+  const startedWith = async (written: OutputRecord[], secrets: TelemetryDeps['secrets'] = []) =>
+    Telemetry.start({
       config: {
         budget: { sessionsPerHour: 30, tokensPerHour: 2_000_000 },
         rules: [rule()],
@@ -440,9 +475,13 @@ describe('Telemetry with the export of the SDK', () => {
       version: '9.9.9',
       snapshot,
       write: (record) => written.push(record),
-      secrets: [],
+      secrets,
       load: async () => startMetrics,
     });
+
+  test("exports counts and the configuration's names, nothing a task, a model or an event wrote", async () => {
+    const written: OutputRecord[] = [];
+    const telemetry = await startedWith(written);
     telemetry.sessionEnded(session(), batch());
     telemetry.delivered('phone', { type: 'finding' } as Notification, 1);
     await telemetry.shutdown(5_000);
@@ -460,5 +499,46 @@ describe('Telemetry with the export of the SDK', () => {
     expect(body).not.toContain('10.9.9.9');
     expect(body).not.toContain('otlp-token-secret');
     expect(headers[0]?.authorization).toBe('Bearer otlp-token-secret');
+  });
+
+  test("writes no text of a receiver's answer that quotes a header, however short", async () => {
+    // Shorter than what the redaction of secrets takes out, as a receiver may echo a header.
+    const short = 'k3y9z1';
+    answer = () =>
+      Response.json({
+        partialSuccess: {
+          rejectedDataPoints: '1',
+          errorMessage: `invalid header Authorization: Bearer ${short}`,
+        },
+      });
+    const written: OutputRecord[] = [];
+    const telemetry = await startedWith(written, [
+      { value: short, what: 'header Authorization of the telemetry' },
+    ]);
+    await telemetry.shutdown(5_000);
+    answer = () => Response.json({});
+    expect(written).toEqual([
+      { type: 'telemetry.partial', signal: 'metrics', rejected: 1, warning: true },
+    ]);
+    expect(JSON.stringify(telemetry.stats)).not.toContain(short);
+  });
+
+  test('counts a page that answers 200 as no export, and writes nothing of it', async () => {
+    answer = () =>
+      new Response('<html>login: Bearer k3y9z1</html>', {
+        headers: { 'content-type': 'text/html' },
+      });
+    const written: OutputRecord[] = [];
+    const telemetry = await startedWith(written);
+    await telemetry.shutdown(5_000);
+    answer = () => Response.json({});
+    expect(written).toEqual([
+      {
+        type: 'telemetry.failed',
+        signal: 'metrics',
+        error: 'an answer that is not application/json',
+      },
+    ]);
+    expect(telemetry.stats).toMatchObject({ exported: 0, failed: 0, invalid: 1 });
   });
 });

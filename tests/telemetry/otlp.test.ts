@@ -19,8 +19,14 @@ interface Received {
 
 type Answer = (request: Request) => Response | Promise<Response>;
 
+// A full success, as an OTLP receiver answers it: the empty message, in the request's format.
+const otlpAnswer: Answer = (request) =>
+  request.headers.get('content-type') === 'application/x-protobuf'
+    ? new Response(new Uint8Array(), { headers: { 'content-type': 'application/x-protobuf' } })
+    : Response.json({});
+
 // A stand-in OTLP receiver: it keeps each request, and answers as the test sets.
-const receiver = (answer: Answer = () => new Response('')) => {
+const receiver = (answer: Answer = otlpAnswer) => {
   const received: Received[] = [];
   let current = answer;
   const server = Bun.serve({
@@ -68,7 +74,7 @@ const RECEIVER = receiver();
 stops.push(RECEIVER.stop);
 afterEach(() => {
   RECEIVER.received.length = 0;
-  RECEIVER.answer(() => new Response(''));
+  RECEIVER.answer(otlpAnswer);
 });
 
 const INSTRUMENTS: InstrumentSpec[] = [
@@ -178,7 +184,7 @@ describe('startMetrics', () => {
     metrics.record('test.tokens', 120, { rule: 'ssh' });
     expect(await metrics.shutdown(5_000)).toBe(true);
     expect(faults).toEqual([]);
-    expect(outcomes).toMatchObject([{ ok: true, rejected: 0 }]);
+    expect(outcomes).toMatchObject([{ outcome: 'exported', rejected: 0, warning: false }]);
     const [request] = RECEIVER.received;
     expect(RECEIVER.received).toHaveLength(1);
     expect(request?.path).toBe('/v1/metrics');
@@ -203,59 +209,167 @@ describe('startMetrics', () => {
   });
 
   test('exports in protobuf, and reads a partial success from a protobuf answer', async () => {
-    RECEIVER.answer(() => new Response(protobufPartial(3, 'unknown unit')));
+    RECEIVER.answer(
+      () =>
+        new Response(protobufPartial(3, 'unknown unit'), {
+          headers: { 'content-type': 'application/x-protobuf; charset=binary' },
+        }),
+    );
     const { metrics, outcomes } = start(RECEIVER.url, { protocol: 'http/protobuf' });
     await metrics.shutdown(5_000);
     const [request] = RECEIVER.received;
     expect(request?.headers['content-type']).toBe('application/x-protobuf');
     expect(Buffer.from(request?.body ?? []).includes('test.events')).toBe(true);
-    expect(outcomes).toMatchObject([{ ok: true, rejected: 3, message: 'unknown unit' }]);
+    expect(outcomes).toMatchObject([{ outcome: 'exported', rejected: 3, warning: true }]);
+  });
+
+  test("keeps no text of the receiver's answer, which can quote the headers it was sent", async () => {
+    // A credential too short for the daemon's redaction, and one longer than any cut of a text.
+    const short = 'k3y9z1';
+    const long = `t${'0123456789'.repeat(60)}`;
+    for (const protocol of ['http/json', 'http/protobuf'] as const) {
+      RECEIVER.answer(() =>
+        protocol === 'http/json'
+          ? Response.json({
+              partialSuccess: {
+                rejectedDataPoints: '2',
+                errorMessage: `header Authorization: Bearer ${short} ${long}`,
+              },
+            })
+          : new Response(protobufPartial(2, `Bearer ${short}`), {
+              headers: { 'content-type': 'application/x-protobuf' },
+            }),
+      );
+      const { metrics, outcomes } = start(RECEIVER.url, { protocol });
+      await metrics.shutdown(5_000);
+      expect(outcomes).toMatchObject([{ outcome: 'exported', rejected: 2, warning: true }]);
+      expect(JSON.stringify(outcomes)).not.toContain(short);
+      expect(JSON.stringify(outcomes)).not.toContain(long.slice(0, 20));
+    }
   });
 
   describe('answers', () => {
-    const json = (body: unknown, init: ResponseInit = {}) =>
-      new Response(JSON.stringify(body), init);
-    const cases: [string, Answer, Partial<ExportOutcome>, number][] = [
-      ['a full success', () => new Response(''), { ok: true, rejected: 0 }, 1],
+    const page = (type: string) =>
+      new Response('<html>login</html>', { headers: { 'content-type': type } });
+    const typed = (body: string) =>
+      new Response(body, { headers: { 'content-type': 'application/json' } });
+    const cases: [string, Answer, Partial<ExportOutcome>, number, MetricsOptions['protocol']?][] = [
+      ['a full success in JSON', otlpAnswer, { outcome: 'exported', rejected: 0 }, 1],
+      [
+        'a full success in protobuf, an empty message',
+        () => new Response(new Uint8Array()),
+        { outcome: 'exported', rejected: 0, warning: false },
+        1,
+        'http/protobuf',
+      ],
       [
         // Never sent again: the receiver took the other data points.
         'a partial success',
-        () => json({ partialSuccess: { rejectedDataPoints: '3', errorMessage: 'bad attribute' } }),
-        { ok: true, rejected: 3, message: 'bad attribute' },
+        () =>
+          Response.json({
+            partialSuccess: { rejectedDataPoints: '3', errorMessage: 'bad attribute' },
+          }),
+        { outcome: 'exported', rejected: 3, warning: true },
         1,
       ],
       [
         'a warning without a rejection',
-        () => json({ partialSuccess: { errorMessage: 'deprecated field' } }),
-        { ok: true, rejected: 0, message: 'deprecated field' },
+        () => Response.json({ partialSuccess: { errorMessage: 'deprecated field' } }),
+        { outcome: 'exported', rejected: 0, warning: true },
         1,
       ],
-      ['an answer it cannot read', () => new Response('not json'), { ok: true, rejected: 0 }, 1],
+      // A proxy, a portal or a server that is not an OTLP receiver answers 200 with a page.
+      [
+        'a page that answers 200 to JSON',
+        () => page('text/html'),
+        { outcome: 'invalid', error: 'an answer that is not application/json' },
+        1,
+      ],
+      [
+        'a page that answers 200 to protobuf',
+        () => page('text/html'),
+        { outcome: 'invalid', error: 'an answer that is not application/x-protobuf' },
+        1,
+        'http/protobuf',
+      ],
+      [
+        'a page that calls itself protobuf',
+        () => page('application/x-protobuf'),
+        { outcome: 'invalid', error: 'an answer that is not an OTLP response' },
+        1,
+        'http/protobuf',
+      ],
+      [
+        'JSON that does not parse',
+        () => typed('not json'),
+        { outcome: 'invalid', error: 'an answer that is not an OTLP response' },
+        1,
+      ],
+      [
+        'JSON that is not an object',
+        () => typed('null'),
+        { outcome: 'invalid', error: 'an answer that is not an OTLP response' },
+        1,
+      ],
+      [
+        'a partial success whose count is not one',
+        () => Response.json({ partialSuccess: { rejectedDataPoints: 'many' } }),
+        { outcome: 'invalid', error: 'an answer that is not an OTLP response' },
+        1,
+      ],
+      [
+        'an empty answer to JSON',
+        () => new Response(''),
+        { outcome: 'invalid', error: 'an empty answer, where an OTLP receiver answers in JSON' },
+        1,
+      ],
+      [
+        'a 204',
+        () => new Response(null, { status: 204 }),
+        { outcome: 'invalid', error: 'HTTP 204, where an OTLP receiver answers 200' },
+        1,
+      ],
+      [
+        'a 202 with an OTLP body',
+        () => Response.json({}, { status: 202 }),
+        { outcome: 'invalid', error: 'HTTP 202, where an OTLP receiver answers 200' },
+        1,
+      ],
       [
         'an answer too long to read',
-        () => new Response('x'.repeat(1024 * 1024)),
-        { ok: true, rejected: 0 },
+        () => typed('x'.repeat(1024 * 1024)),
+        { outcome: 'invalid', error: 'an answer longer than 64 KiB' },
         1,
       ],
-      ['a 400', () => new Response('bad', { status: 400 }), { ok: false, error: 'HTTP 400' }, 1],
-      ['a 500', () => new Response('', { status: 500 }), { ok: false, error: 'HTTP 500' }, 1],
+      [
+        'a 400',
+        () => new Response('bad', { status: 400 }),
+        { outcome: 'failed', error: 'HTTP 400' },
+        1,
+      ],
+      [
+        'a 500',
+        () => new Response('', { status: 500 }),
+        { outcome: 'failed', error: 'HTTP 500' },
+        1,
+      ],
       [
         'a 503 that asks to retry at once',
         () => new Response('', { status: 503, headers: { 'retry-after': '0' } }),
-        { ok: false, error: 'HTTP 503' },
+        { outcome: 'failed', error: 'HTTP 503' },
         3,
       ],
       [
         'a 429 that asks for longer than an export may wait',
         () => new Response('', { status: 429, headers: { 'retry-after': '3600' } }),
-        { ok: false, error: 'HTTP 429' },
+        { outcome: 'failed', error: 'HTTP 429' },
         1,
       ],
     ];
-    for (const [what, answer, expected, requests] of cases) {
+    for (const [what, answer, expected, requests, protocol = 'http/json'] of cases) {
       test(`tells ${what}, after ${requests} request(s)`, async () => {
         RECEIVER.answer(answer);
-        const { metrics, outcomes } = start(RECEIVER.url);
+        const { metrics, outcomes } = start(RECEIVER.url, { protocol });
         await metrics.shutdown(10_000);
         expect(outcomes).toMatchObject([expected]);
         expect(RECEIVER.received).toHaveLength(requests);
@@ -268,7 +382,7 @@ describe('startMetrics', () => {
       await metrics.shutdown(5_000);
       // A first wait of about a second fits; the next, of about two, does not.
       expect(RECEIVER.received).toHaveLength(2);
-      expect(outcomes).toMatchObject([{ ok: false, error: 'HTTP 503' }]);
+      expect(outcomes).toMatchObject([{ outcome: 'failed', error: 'HTTP 503' }]);
       expect(outcomes[0]?.durationMs).toBeGreaterThan(750);
       expect(outcomes[0]?.durationMs).toBeLessThan(1_600);
     });
@@ -279,7 +393,7 @@ describe('startMetrics', () => {
       RECEIVER.answer(() => Response.redirect(target.url, 307));
       const { metrics, outcomes } = start(RECEIVER.url);
       await metrics.shutdown(5_000);
-      expect(outcomes).toMatchObject([{ ok: false }]);
+      expect(outcomes).toMatchObject([{ outcome: 'failed' }]);
       expect(outcomes[0]?.error).toContain('a redirect, which is not followed');
       expect(target.received).toHaveLength(0);
     });
@@ -291,7 +405,7 @@ describe('startMetrics', () => {
       const started = performance.now();
       await metrics.shutdown(5_000);
       expect(performance.now() - started).toBeLessThan(2_000);
-      expect(outcomes).toMatchObject([{ ok: false, error: 'no answer in time' }]);
+      expect(outcomes).toMatchObject([{ outcome: 'failed', error: 'no answer in time' }]);
     });
 
     test('tells a refused connection without its address', async () => {
@@ -299,10 +413,34 @@ describe('startMetrics', () => {
       closed.stop();
       const { metrics, outcomes } = start(closed.url, { timeoutMs: 1_000 });
       await metrics.shutdown(5_000);
-      expect(outcomes).toMatchObject([{ ok: false }]);
+      expect(outcomes).toMatchObject([{ outcome: 'failed' }]);
       expect(outcomes[0]?.error).not.toContain('127.0.0.1');
       expect(outcomes[0]?.error).toMatch(/^[A-Za-z_ ]+$/);
     });
+
+    test('tries again a 200 whose answer is cut before its end, as a connection reset', async () => {
+      let requests = 0;
+      const cut = Bun.listen({
+        hostname: '127.0.0.1',
+        port: 0,
+        socket: {
+          data: (socket) => {
+            requests += 1;
+            socket.write(
+              'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{"part',
+            );
+            socket.end();
+          },
+        },
+      });
+      stops.push(() => cut.stop(true));
+      const { metrics, outcomes } = start(`http://127.0.0.1:${cut.port}/v1/metrics`, {
+        timeoutMs: 10_000,
+      });
+      await metrics.shutdown(15_000);
+      expect(outcomes).toMatchObject([{ outcome: 'failed', error: 'ECONNRESET' }]);
+      expect(requests).toBe(3);
+    }, 20_000);
   });
 
   describe('failures inside the telemetry', () => {
@@ -315,7 +453,7 @@ describe('startMetrics', () => {
       metrics.record('test.tokens', 5, { rule: 'ssh' });
       await metrics.shutdown(5_000);
       expect(faults).toEqual(['collection']);
-      expect(outcomes).toMatchObject([{ ok: true }]);
+      expect(outcomes).toMatchObject([{ outcome: 'exported' }]);
       expect(metricsOf(RECEIVER.received[0]).has('test.tokens')).toBe(true);
     });
 
@@ -402,7 +540,7 @@ describe('startMetrics', () => {
     const started = performance.now();
     expect(await metrics.shutdown(500)).toBe(false);
     expect(performance.now() - started).toBeLessThan(1_000);
-    expect(outcomes).toMatchObject([{ ok: false, error: 'no answer in time' }]);
+    expect(outcomes).toMatchObject([{ outcome: 'failed', error: 'no answer in time' }]);
   });
 });
 
@@ -460,7 +598,11 @@ describe('startMetrics in its own process', () => {
     for (const protocol of ['http/json', 'http/protobuf']) {
       RECEIVER.received.length = 0;
       const { stdout, stderr, result } = await probe(RECEIVER.url, hostile, protocol);
-      expect(result).toMatchObject({ inTime: true, outcomes: [{ ok: true }], faults: [] });
+      expect(result).toMatchObject({
+        inTime: true,
+        outcomes: [{ outcome: 'exported' }],
+        faults: [],
+      });
       // Nothing of the SDK's own logging reaches the daemon's outputs.
       expect(stdout.trim().split('\n')).toHaveLength(1);
       expect(stderr).toBe('');
@@ -491,7 +633,9 @@ describe('startMetrics in its own process', () => {
     for (const env of cases) {
       RECEIVER.received.length = 0;
       const { result } = await probe(RECEIVER.url, env);
-      expect(`${JSON.stringify(env)}: ${JSON.stringify(result.outcomes)}`).toContain('"ok":true');
+      expect(`${JSON.stringify(env)}: ${JSON.stringify(result.outcomes)}`).toContain(
+        '"outcome":"exported"',
+      );
       expect(RECEIVER.received).toHaveLength(1);
     }
     expect(proxy.received).toHaveLength(0);
@@ -513,7 +657,7 @@ describe('startMetrics in its own process', () => {
     const via = `http://127.0.0.1:${proxy.port}`;
     for (const env of [{ HTTPS_PROXY: via }, { https_proxy: via }, { ALL_PROXY: via }]) {
       const { result } = await probe('https://otel.example:4318/v1/metrics', env);
-      expect(result).toMatchObject({ outcomes: [{ ok: false }] });
+      expect(result).toMatchObject({ outcomes: [{ outcome: 'failed' }] });
     }
     expect(seen.join('')).toContain('CONNECT otel.example:4318');
     expect(seen.join('')).not.toContain(TOKEN);

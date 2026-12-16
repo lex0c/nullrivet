@@ -217,9 +217,12 @@ export const INSTRUMENTS: readonly InstrumentSpec[] = [
     integer: true,
     attributes: [RULE, VERDICT],
   },
-  counter('nullrivet.telemetry.exports', '{export}', 'Exports of the metrics, by outcome.', [
-    OUTCOME,
-  ]),
+  counter(
+    'nullrivet.telemetry.exports',
+    '{export}',
+    'Exports of the metrics, by outcome: exported, failed, or answered by what is not OTLP.',
+    [OUTCOME],
+  ),
   {
     name: 'nullrivet.telemetry.export.duration',
     kind: 'histogram',
@@ -249,6 +252,8 @@ const FAULT_TEXT: Record<TelemetryFault, string> = {
 export interface TelemetryStats {
   exported: number;
   failed: number;
+  // Answered with what is not an OTLP response.
+  invalid: number;
   rejected: number;
   faults: Record<TelemetryFault, number>;
 }
@@ -260,7 +265,8 @@ export interface TelemetryDeps {
   // Where the telemetry's failures are told: the daemon's records, never a channel and never the
   // telemetry itself, so that a failing receiver makes no work for itself.
   write: (record: OutputRecord) => void;
-  // Taken out of the receiver's messages before they are written.
+  // Taken out of the error of a start that failed before it is written. Nothing of the receiver's
+  // answers is written: their text could quote a header the daemon sent.
   secrets: readonly Secret[];
   monotonic?: () => number;
   fetch?: typeof fetch;
@@ -274,6 +280,7 @@ export class Telemetry {
   readonly stats: TelemetryStats = {
     exported: 0,
     failed: 0,
+    invalid: 0,
     rejected: 0,
     faults: { collection: 0, attributes: 0, serialization: 0, internal: 0 },
   };
@@ -402,6 +409,11 @@ export class Telemetry {
         value: this.stats.failed,
         attributes: { [OUTCOME]: 'failed' },
       },
+      {
+        name: 'nullrivet.telemetry.exports',
+        value: this.stats.invalid,
+        attributes: { [OUTCOME]: 'invalid' },
+      },
       { name: 'nullrivet.telemetry.rejected', value: this.stats.rejected },
       ...Object.entries(this.stats.faults).map(([reason, value]) => ({
         name: 'nullrivet.telemetry.faults',
@@ -482,10 +494,11 @@ export class Telemetry {
 
   private exported(outcome: ExportOutcome): void {
     this.record('nullrivet.telemetry.export.duration', seconds(outcome.durationMs), {
-      [OUTCOME]: outcome.ok ? 'exported' : 'failed',
+      [OUTCOME]: outcome.outcome,
     });
-    if (!outcome.ok) {
-      this.stats.failed += 1;
+    // An answer that is not OTLP is no export: it neither counts as one nor ends a failure.
+    if (outcome.outcome !== 'exported') {
+      this.stats[outcome.outcome] += 1;
       if (this.last !== 'failed') {
         this.deps.write({
           type: 'telemetry.failed',
@@ -499,7 +512,7 @@ export class Telemetry {
     this.stats.exported += 1;
     if (this.last === 'failed') this.deps.write({ type: 'telemetry.restored', signal: 'metrics' });
     this.last = 'exported';
-    if (outcome.rejected === 0 && outcome.message === undefined) {
+    if (outcome.rejected === 0 && !outcome.warning) {
       this.partial = false;
       return;
     }
@@ -510,9 +523,7 @@ export class Telemetry {
       type: 'telemetry.partial',
       signal: 'metrics',
       rejected: outcome.rejected,
-      ...(outcome.message === undefined
-        ? {}
-        : { message: plainText(outcome.message, this.deps.secrets) }),
+      warning: outcome.warning,
     });
   }
 

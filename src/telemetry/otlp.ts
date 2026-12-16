@@ -48,14 +48,17 @@ export interface Observation {
 export type TelemetryFault = 'collection' | 'attributes' | 'serialization' | 'internal';
 
 export interface ExportOutcome {
-  ok: boolean;
+  // `exported`: the receiver took the metrics, whole or in part. `failed`: no answer came, or one
+  // that refused them. `invalid`: the answer is not an OTLP response, as a proxy's login page.
+  outcome: 'exported' | 'failed' | 'invalid';
   durationMs: number;
   // Data points the receiver refused, in an answer that took the others.
   rejected: number;
-  // The receiver's message of a partial success, as it gave it: text from outside the host.
-  message?: string;
-  // Why the export failed, in the transport's words: never the endpoint, a header or the answer's
-  // body.
+  // The receiver's answer held a message. Its text is not kept: it comes from outside the host,
+  // and can quote what the request carried, its headers included.
+  warning: boolean;
+  // Why the export did not succeed, in the transport's words: never the endpoint, a header or
+  // text of the answer.
   error?: string;
 }
 
@@ -82,7 +85,6 @@ export interface MetricsExport {
 }
 
 const MAX_ANSWER_BYTES = 64 * 1024;
-const MAX_MESSAGE_CHARS = 512;
 const MAX_ATTEMPTS = 3;
 const FIRST_BACKOFF_MS = 1_000;
 // A receiver that asks for a longer wait is not retried within this export: the metrics are
@@ -93,9 +95,10 @@ const ABORTED_EXPORT_MS = 250;
 const ERROR_CODE = /^[A-Za-z_]{1,64}$/;
 
 type Attempt =
-  | { kind: 'accepted'; rejected: number; message?: string }
+  | { kind: 'accepted'; rejected: number; warning: boolean }
   | { kind: 'retry'; error: string; retryAfterMs?: number }
-  | { kind: 'refused'; error: string };
+  | { kind: 'refused'; error: string }
+  | { kind: 'invalid'; error: string };
 
 interface PartialSuccess {
   partialSuccess?: { rejectedDataPoints?: unknown; errorMessage?: unknown };
@@ -157,18 +160,25 @@ const sleep = (ms: number, signal: AbortSignal): Promise<void> =>
     signal.addEventListener('abort', done, { once: true });
   });
 
-const partialOf = (answer: unknown): { rejected: number; message?: string } => {
-  const partial = (answer as PartialSuccess | null)?.partialSuccess;
-  if (partial === undefined || partial === null) return { rejected: 0 };
-  const count = Number(partial.rejectedDataPoints ?? 0);
-  const message =
-    typeof partial.errorMessage === 'string' && partial.errorMessage !== ''
-      ? partial.errorMessage.slice(0, MAX_MESSAGE_CHARS)
-      : undefined;
-  return {
-    rejected: Number.isSafeInteger(count) && count > 0 ? count : 0,
-    ...(message === undefined ? {} : { message }),
-  };
+// The media type of a Content-Type header, without its parameters.
+const mediaType = (value: string | null): string =>
+  (value ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+
+// What an OTLP response's partial success says, or null for what is not an OTLP response. JSON
+// writes the count, an int64, as a string.
+const partialOf = (answer: unknown): { rejected: number; warning: boolean } | null => {
+  if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) return null;
+  const partial = (answer as PartialSuccess).partialSuccess;
+  if (partial === undefined || partial === null) return { rejected: 0, warning: false };
+  if (typeof partial !== 'object' || Array.isArray(partial)) return null;
+  const { rejectedDataPoints = 0, errorMessage = '' } = partial;
+  const rejected =
+    typeof rejectedDataPoints === 'string' && /^\d{1,15}$/.test(rejectedDataPoints)
+      ? Number(rejectedDataPoints)
+      : rejectedDataPoints;
+  if (typeof rejected !== 'number' || !Number.isSafeInteger(rejected) || rejected < 0) return null;
+  if (typeof errorMessage !== 'string') return null;
+  return { rejected, warning: errorMessage !== '' };
 };
 
 const declared = (spec: InstrumentSpec, attributes: Observation['attributes']): boolean =>
@@ -190,6 +200,43 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
   };
   const fault = (kind: TelemetryFault): void => safely(() => options.faulted(kind));
 
+  // A 200 is an export only with an OTLP response in the request's format: a proxy or a portal
+  // that answers 200 with a page of its own took nothing. An empty body is the empty message in
+  // protobuf; in JSON it is `{}`.
+  const answerOf = async (response: Response): Promise<Attempt> => {
+    let body: Uint8Array | null;
+    try {
+      body = await readBounded(response);
+    } catch (error) {
+      return { kind: 'retry', error: requestError(error) };
+    }
+    if (body === null) {
+      return { kind: 'invalid', error: `an answer longer than ${MAX_ANSWER_BYTES / 1024} KiB` };
+    }
+    if (body.byteLength === 0) {
+      return options.protocol === 'http/protobuf'
+        ? { kind: 'accepted', rejected: 0, warning: false }
+        : { kind: 'invalid', error: 'an empty answer, where an OTLP receiver answers in JSON' };
+    }
+    if (mediaType(response.headers.get('content-type')) !== contentType) {
+      return { kind: 'invalid', error: `an answer that is not ${contentType}` };
+    }
+    let answer: unknown;
+    try {
+      // The SDK's JSON parser takes what it cannot parse for an empty response.
+      answer =
+        options.protocol === 'http/json'
+          ? JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body))
+          : ProtobufMetricsSerializer.deserializeResponse(body);
+    } catch {
+      answer = undefined;
+    }
+    const partial = partialOf(answer);
+    if (partial === null)
+      return { kind: 'invalid', error: 'an answer that is not an OTLP response' };
+    return { kind: 'accepted', ...partial };
+  };
+
   const post = async (body: Uint8Array, remainingMs: number): Promise<Attempt> => {
     let response: Response;
     try {
@@ -204,22 +251,13 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
       return { kind: 'retry', error: requestError(error) };
     }
     const { status } = response;
-    if (status >= 200 && status < 300) {
-      let answer: Uint8Array | null;
-      try {
-        answer = await readBounded(response);
-      } catch {
-        answer = null;
-      }
-      // An answer that cannot be read does not undo an export the status accepted.
-      if (answer === null || answer.byteLength === 0) return { kind: 'accepted', rejected: 0 };
-      try {
-        return { kind: 'accepted', ...partialOf(serializer.deserializeResponse(answer)) };
-      } catch {
-        return { kind: 'accepted', rejected: 0 };
-      }
-    }
+    if (status === 200) return answerOf(response);
     await response.body?.cancel().catch(() => undefined);
+    // A receiver of OTLP answers 200; another success, as a proxy's 204, says nothing of the
+    // metrics.
+    if (status >= 200 && status < 300) {
+      return { kind: 'invalid', error: `HTTP ${status}, where an OTLP receiver answers 200` };
+    }
     if (status >= 300 && status < 400) {
       return { kind: 'refused', error: `HTTP ${status}, a redirect, which is not followed` };
     }
@@ -252,13 +290,19 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
     const durationMs = performance.now() - started;
     if (attempt.kind === 'accepted') {
       return {
-        ok: true,
+        outcome: 'exported',
         durationMs,
         rejected: attempt.rejected,
-        ...(attempt.message === undefined ? {} : { message: attempt.message }),
+        warning: attempt.warning,
       };
     }
-    return { ok: false, durationMs, rejected: 0, error: attempt.error };
+    return {
+      outcome: attempt.kind === 'invalid' ? 'invalid' : 'failed',
+      durationMs,
+      rejected: 0,
+      warning: false,
+      error: attempt.error,
+    };
   };
 
   const exporter: PushMetricExporter = {
