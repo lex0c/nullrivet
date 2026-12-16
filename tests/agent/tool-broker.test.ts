@@ -1193,8 +1193,18 @@ describe('ask mode', () => {
       targetPaths: (input, cwd) => [resolve(cwd, String(input.path))],
       replacedFile: async () => ({ kind: 'absent' }),
     };
+    // The diff the write reports, with the line of the file it replaced.
+    const diff = {
+      added: 1,
+      removed: 1,
+      snippet: [
+        { type: 'del', text: 'TOKEN=old', oldLine: 1 },
+        { type: 'add', text: 'TOKEN=new', newLine: 1 },
+      ],
+      hiddenChanges: 0,
+    };
     const backend: ToolBackend = {
-      execute: async () => ({ content: 'ran', isError: false }),
+      execute: async () => ({ content: 'ran', isError: false, meta: { path: 'p', diff } }),
       replacedFile: async (_tool, input) => {
         reads.push(String(input.path));
         return { kind: 'text', text: 'TOKEN=old\n' };
@@ -1212,21 +1222,35 @@ describe('ask mode', () => {
         }),
       );
     // In a sandbox, by the name alone.
-    await write('.env');
+    const env = await write('.env');
     // Without one, as the guard finds them: here a link to a key.
-    await write('notes.txt', {
+    const key = await write('notes.txt', {
       active: () => true,
       homes: [],
       locate: (path) =>
         path === '/work/notes.txt' ? { path: '/home/user/.ssh/id_rsa', what: 'a key' } : undefined,
     });
-    await write('app.ts');
+    const app = await write('app.ts');
     expect(requests.map((request) => request.replaced)).toEqual([
       { kind: 'credentials' },
       { kind: 'credentials' },
       { kind: 'text', text: 'TOKEN=old\n' },
     ]);
     expect(reads).toEqual(['app.ts']);
+    // Nor are the lines it replaced shown once it ran: only their counts.
+    for (const result of [env, key]) {
+      expect(result.meta).toEqual({
+        path: 'p',
+        diff: { added: 1, removed: 1, snippet: [], hiddenChanges: 0 },
+      });
+    }
+    expect(app.meta).toEqual({ path: 'p', diff });
+    // In auto mode too, where nothing was asked.
+    const unasked = await executeToolCall(
+      { id: 'auto', name: 'write_file', input: { path: '.env', content: 'TOKEN=new\n' } },
+      context([writer], { mode: 'auto', backend }),
+    );
+    expect(JSON.stringify(unasked.meta)).not.toContain('TOKEN');
   });
 
   test('a task interrupted while the replaced file is read asks nothing, though the read never ends', async () => {
