@@ -96,7 +96,7 @@ seconds.
 | `nullrivet.daemon.tool.duration` | Histogram | `nullrivet.tool`, `nullrivet.outcome` | From a tool call's start to its end, as the daemon read its task's events. |
 | `nullrivet.daemon.context.compactions` | Counter | `nullrivet.rule`, `nullrivet.compaction.reason`, `nullrivet.compaction.strategy`, `nullrivet.outcome` | The compactions of the sessions' contexts: `ok`, or `cancelled` for one under way when its task ended, which has no strategy. |
 | `nullrivet.daemon.task.startup` | Histogram | `nullrivet.rule` | From the start of a task's process to its agent's: the start of its sandbox or VM. |
-| `nullrivet.daemon.model.duration` | Histogram | `nullrivet.model`, `nullrivet.outcome`, `error.type` | Each attempt of a request to the model, from its start to its end: `ok`, `error`, or `cancelled` for one stopped by an interrupt or a limit, or still running when its task ended. See [Requests to the model](#requests-to-the-model). |
+| `nullrivet.daemon.model.duration` | Histogram | `nullrivet.model`, `nullrivet.outcome`, `error.type` | Each attempt of a request to the model, from its start to its end, as the task measured it: `ok`, `error`, or `cancelled` for one stopped by an interrupt or a limit, or still running when its task ended. See [Requests to the model](#requests-to-the-model). |
 | `nullrivet.daemon.model.tokens` | Histogram | `nullrivet.model`, `nullrivet.token.type`, `nullrivet.token.source` | The tokens of each attempt, one observation for each type and source: what the provider `reported`, and apart what the agent `estimated` for a response the provider did not report whole. A type of no token is not observed. |
 | `nullrivet.daemon.model.time_to_first_token` | Histogram | `nullrivet.model` | From an attempt's start to the first text, reasoning or tool call of its response; a chunk of metadata alone does not count. |
 | `nullrivet.daemon.model.retries` | Counter | `nullrivet.model` | Attempts that sent a request again after one that failed. |
@@ -232,8 +232,12 @@ written; a session the daemon loses without its record, an internal fault, leave
 - **Times.** The times are the daemon's monotonic clock, in milliseconds, set against the date once
   at each session's start: a change of the date while a session runs moves none of its spans
   against the others, and a span never ends before it starts. A span's start and end are when the
-  daemon read its events; what only the task can measure, a request's first token and the wait
-  before a retry, is bounded: the first token by the attempt, the wait by the task's start.
+  daemon read its events, except for a request to the model: the daemon reads the task's events
+  as they reach it, and events held in a buffer arrive together. An attempt ends when the daemon
+  read its end and lasts what the task measured, by its own monotonic clock; its first token and
+  the wait before it are the task's measures too. Each is bounded: the attempt and the wait by the
+  task's start, the first token by the attempt. An attempt still open when its task ended is
+  measured by the daemon.
 
 ## Tool calls and compactions
 

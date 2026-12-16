@@ -1074,6 +1074,44 @@ describe('Telemetry', () => {
     ]);
   });
 
+  test("measures an attempt by the task's clock, its events read together, within the task", async () => {
+    const { telemetry, made, recorded } = await started({}, BOTH);
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    steps?.taskStarted(1_000);
+    steps?.agentStarted(1_200);
+    // Both events of the first attempt read at once, as from a buffer.
+    steps?.event({ type: 'model:start', id: 'm1', attempt: 1 }, 2_500);
+    steps?.event(
+      {
+        type: 'model:end',
+        id: 'm1',
+        outcome: 'error',
+        error: 'server',
+        durationMs: 900,
+        firstTokenMs: 450,
+      },
+      2_501,
+    );
+    // A length past the task's own: the attempt and its wait begin no earlier than the task.
+    steps?.event({ type: 'model:start', id: 'm2', attempt: 2, backoffMs: 400 }, 3_000);
+    steps?.event({ type: 'model:end', id: 'm2', outcome: 'success', durationMs: 3_600_000 }, 3_100);
+    steps?.taskEnded(4_000);
+    telemetry.sessionEnded(session(), running);
+    const values = (name: string) =>
+      recorded.filter((observation) => observation.name === name).map(({ value }) => value);
+    expect(values('nullrivet.daemon.model.duration')).toEqual([0.9, 2.1]);
+    expect(values('nullrivet.daemon.model.time_to_first_token')).toEqual([0.45]);
+    expect(values('nullrivet.daemon.model.backoff.duration')).toEqual([0]);
+    expect(
+      made.filter((span) => span.kind === 'chat' || span.kind === 'backoff').map(shape),
+    ).toEqual([
+      { name: 'chat qwen2.5-coder:7b', parent: 'invoke_agent ssh', from: 1_601, to: 2_501 },
+      { name: 'nullrivet.model.backoff', parent: 'invoke_agent ssh', from: 1_000, to: 1_000 },
+      { name: 'chat qwen2.5-coder:7b', parent: 'invoke_agent ssh', from: 1_000, to: 3_100 },
+    ]);
+  });
+
   test("counts every session's tool calls, compactions and start, and traces them under the agent", async () => {
     const { telemetry, made, recorded } = await started({}, BOTH);
     const running = batch();

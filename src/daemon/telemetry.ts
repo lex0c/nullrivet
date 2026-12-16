@@ -981,9 +981,12 @@ export class Telemetry implements DeliveryWatch {
       .end({ endMs: trace.epoch(operation.endedAt) });
   }
 
-  // An attempt of a request to the model, with the usage of its response. Its start and end are the
-  // daemon's times; its first token and the wait before it are the agent's measures, bounded by
-  // the attempt and by the task's start.
+  // An attempt of a request to the model, with the usage of its response. It ends when the daemon
+  // read its end. Its length, first token and the wait before it are the agent's measures: the
+  // daemon reads the task's events as they reach it, and events held in a buffer arrive together,
+  // which would shorten the attempt to the time between their reading. Each measure is bounded:
+  // the attempt and the wait by the task's start, the first token by the attempt. An attempt whose
+  // length the task did not give, as one still open at the task's end, is the daemon's measure.
   private requestEnded(
     rule: DaemonRule,
     trace: SessionTrace | null,
@@ -991,7 +994,11 @@ export class Telemetry implements DeliveryWatch {
     taskStartedAt: number,
   ): void {
     const model = { [MODEL]: rule.model };
-    const duration = operation.endedAt - operation.startedAt;
+    const duration =
+      operation.durationMs === undefined
+        ? operation.endedAt - operation.startedAt
+        : Math.min(operation.durationMs, Math.max(0, operation.endedAt - taskStartedAt));
+    const startedAt = operation.endedAt - duration;
     const error = operation.errorType === undefined ? {} : { [ERROR_TYPE]: operation.errorType };
     this.record('nullrivet.daemon.model.duration', seconds(duration), {
       ...model,
@@ -1006,7 +1013,7 @@ export class Telemetry implements DeliveryWatch {
     const retried = (operation.attempt ?? 1) > 1;
     const backoff =
       retried && operation.backoffMs !== undefined
-        ? Math.min(operation.backoffMs, Math.max(0, operation.startedAt - taskStartedAt))
+        ? Math.min(operation.backoffMs, Math.max(0, startedAt - taskStartedAt))
         : undefined;
     if (retried) this.record('nullrivet.daemon.model.retries', 1, model);
     if (backoff !== undefined) {
@@ -1039,10 +1046,10 @@ export class Telemetry implements DeliveryWatch {
         .child({
           kind: 'backoff',
           name: 'nullrivet.model.backoff',
-          startMs: trace.epoch(operation.startedAt - backoff),
+          startMs: trace.epoch(startedAt - backoff),
           attributes: { [MODEL_ATTEMPT]: operation.attempt ?? 1 },
         })
-        .end({ endMs: trace.epoch(operation.startedAt) });
+        .end({ endMs: trace.epoch(startedAt) });
     }
     const slash = rule.model.indexOf('/');
     const provider = slash < 0 ? rule.model : rule.model.slice(0, slash);
@@ -1055,7 +1062,7 @@ export class Telemetry implements DeliveryWatch {
       .child({
         kind: 'chat',
         name: `chat ${requested}`,
-        startMs: trace.epoch(operation.startedAt),
+        startMs: trace.epoch(startedAt),
         attributes: {
           [GENAI_OPERATION]: 'chat',
           [GENAI_PROVIDER]: GENAI_PROVIDERS[provider] ?? provider,

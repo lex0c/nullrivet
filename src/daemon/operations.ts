@@ -115,6 +115,8 @@ interface ModelRequest {
   attempt?: number;
   // The wait after the attempt it repeats, by the agent's clock.
   backoffMs?: number;
+  // From its start to its end, by the agent's clock.
+  durationMs?: number;
   // From its start to the first text, reasoning or tool call of its response, by the agent's clock.
   firstTokenMs?: number;
   // A class of MODEL_ERRORS; set for an error.
@@ -300,7 +302,11 @@ export class SessionOperations {
     if (open?.kind !== 'model') return 'unmatched';
     this.open.delete(modelKey(event.id));
     const { request } = open;
-    const { firstTokenMs } = event;
+    const { durationMs, firstTokenMs } = event;
+    if (durationMs !== undefined) {
+      if (isDuration(durationMs)) request.durationMs = durationMs;
+      else this.sink.dropped('field');
+    }
     if (firstTokenMs !== undefined) {
       if (isDuration(firstTokenMs)) request.firstTokenMs = firstTokenMs;
       else this.sink.dropped('field');

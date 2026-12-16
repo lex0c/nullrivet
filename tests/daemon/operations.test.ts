@@ -246,7 +246,7 @@ describe('SessionOperations with the requests to the model', () => {
   test('ends a request with its usage, once the next request starts or the task ends', () => {
     const { operations, ended, dropped } = followed();
     operations.take(modelStart('m1'), 10);
-    operations.take(modelEnd('m1', 'success', { firstTokenMs: 3 }), 20);
+    operations.take(modelEnd('m1', 'success', { durationMs: 9, firstTokenMs: 3 }), 20);
     operations.take(usage('m1'), 21);
     // Held until its usage cannot follow any more.
     expect(ended).toEqual([]);
@@ -259,6 +259,7 @@ describe('SessionOperations with the requests to the model', () => {
       {
         kind: 'model',
         attempt: 1,
+        durationMs: 9,
         firstTokenMs: 3,
         usage: { reported: { input: 10, output: 5, cacheRead: 2, cacheWrite: 1 } },
         outcome: 'ok',
@@ -269,6 +270,7 @@ describe('SessionOperations with the requests to the model', () => {
         kind: 'model',
         attempt: 2,
         backoffMs: 200,
+        durationMs: 1,
         errorType: 'rate_limit',
         usage: {},
         outcome: 'error',
@@ -319,7 +321,10 @@ describe('SessionOperations with the requests to the model', () => {
     const { operations, ended, dropped } = followed();
     operations.take(modelStart('m1', { attempt: 0, backoffMs: -1 }), 0);
     operations.take(modelEnd('m1', 'MARKER'), 1);
-    operations.take(modelEnd('m1', 'error', { error: 'MARKER', firstTokenMs: 'soon' }), 2);
+    operations.take(
+      modelEnd('m1', 'error', { error: 'MARKER', durationMs: -5, firstTokenMs: 'soon' }),
+      2,
+    );
     operations.take(modelStart('m2', { attempt: 2.5 }), 3);
     operations.take(modelStart(7), 3);
     operations.take(usage('x'.repeat(300)), 3);
@@ -327,15 +332,30 @@ describe('SessionOperations with the requests to the model', () => {
     // A usage of a request the events did not announce is not the telemetry's to count.
     operations.take(usage(undefined), 3);
     operations.close(4);
-    expect(dropped).toEqual(['field', 'field', 'field', 'field', 'field', 'id', 'id', 'unmatched']);
+    expect(dropped).toEqual([
+      'field',
+      'field',
+      'field',
+      'field',
+      'field',
+      'field',
+      'id',
+      'id',
+      'unmatched',
+    ]);
     expect(
       ended.map(
         (operation) =>
-          operation.kind === 'model' && [operation.outcome, operation.errorType, operation.attempt],
+          operation.kind === 'model' && [
+            operation.outcome,
+            operation.errorType,
+            operation.attempt,
+            operation.durationMs,
+          ],
       ),
     ).toEqual([
-      ['error', 'other', undefined],
-      ['cancelled', undefined, undefined],
+      ['error', 'other', undefined, undefined],
+      ['cancelled', undefined, undefined, undefined],
     ]);
     expect(JSON.stringify(ended)).not.toContain('MARKER');
   });
