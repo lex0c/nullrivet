@@ -36,26 +36,39 @@ afterAll(() => {
 
 const SECRETS = ['sk-doctor-key', 'path-token', 'user-pass', 'query-token', 'proxy-pass'];
 
-const doctor = (args: readonly string[], extra: Record<string, string> = {}) => {
-  const run = Bun.spawnSync(cliCommand(['--doctor', ...args]), {
+const environment = (extra: Record<string, string>): Record<string, string> => ({
+  PATH: process.env.PATH ?? '',
+  HOME: process.env.HOME ?? '',
+  TMPDIR: temporary,
+  ...(process.env.XDG_RUNTIME_DIR === undefined
+    ? {}
+    : { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR }),
+  ...(process.env.DBUS_SESSION_BUS_ADDRESS === undefined
+    ? {}
+    : { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }),
+  ...extra,
+});
+
+// Spawned without blocking: the server that counts the requests answers on this process's event
+// loop, which a synchronous spawn holds until the child exits, so a request made meanwhile would be
+// counted only after the count was read.
+const spawned = async (command: string[], extra: Record<string, string> = {}) => {
+  const child = Bun.spawn(command, {
     cwd: project,
-    env: {
-      PATH: process.env.PATH ?? '',
-      HOME: process.env.HOME ?? '',
-      TMPDIR: temporary,
-      ...(process.env.XDG_RUNTIME_DIR === undefined
-        ? {}
-        : { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR }),
-      ...(process.env.DBUS_SESSION_BUS_ADDRESS === undefined
-        ? {}
-        : { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }),
-      ...extra,
-    },
+    env: environment(extra),
     stdout: 'pipe',
     stderr: 'pipe',
   });
-  return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { code, stdout, stderr };
 };
+
+const doctor = (args: readonly string[], extra: Record<string, string> = {}) =>
+  spawned(cliCommand(['--doctor', ...args]), extra);
 
 const lines = (stdout: string): Record<string, unknown>[] =>
   stdout
@@ -64,7 +77,16 @@ const lines = (stdout: string): Record<string, unknown>[] =>
     .map((line) => JSON.parse(line));
 
 describe('--doctor', () => {
-  test('makes no request, and tells no credential, whatever the endpoints hold', () => {
+  test('makes no request, and tells no credential, whatever the endpoints hold', async () => {
+    // The control: a request from a child process, made as the doctor would make one, is counted.
+    const control = await spawned([
+      process.execPath,
+      '-e',
+      `await fetch('http://127.0.0.1:${server.port}/control')`,
+    ]);
+    expect(control.code).toBe(0);
+    expect(requests).toBe(1);
+
     const endpoint = `http://user:user-pass@127.0.0.1:${server.port}/path-token/v1?key=query-token`;
     const env = {
       ANTHROPIC_API_KEY: 'sk-doctor-key',
@@ -76,7 +98,7 @@ describe('--doctor', () => {
     };
     // A model outside the catalog is discovered by a run; the doctor asks nothing.
     for (const json of [true, false]) {
-      const { stdout, stderr } = doctor(
+      const { stdout, stderr } = await doctor(
         ['-m', 'ollama/model-outside-the-catalog', ...(json ? ['--json'] : [])],
         env,
       );
@@ -86,11 +108,11 @@ describe('--doctor', () => {
       }
       expect(stdout).toContain(`http://127.0.0.1:${server.port}`);
     }
-    expect(requests).toBe(0);
-  });
+    expect(requests).toBe(1);
+  }, 30_000);
 
-  test('writes NDJSON that ends with the counts and the exit code', () => {
-    const { code, stdout } = doctor(['--json']);
+  test('writes NDJSON that ends with the counts and the exit code', async () => {
+    const { code, stdout } = await doctor(['--json']);
     const events = lines(stdout);
     const summary = events.at(-1);
     expect(summary?.type).toBe('doctor:summary');
@@ -98,10 +120,10 @@ describe('--doctor', () => {
     expect(events.slice(0, -1).every((event) => event.type === 'doctor:check')).toBe(true);
     const ids = events.slice(0, -1).map((event) => event.id);
     expect(new Set(ids).size).toBe(ids.length);
-  });
+  }, 30_000);
 
-  test('fails on a setting a run would refuse, and names each', () => {
-    const { code, stdout } = doctor(['--json'], {
+  test('fails on a setting a run would refuse, and names each', async () => {
+    const { code, stdout } = await doctor(['--json'], {
       NULLRIVET_EFFORT: 'bogus',
       NULLRIVET_MAX_STEPS: '-1',
     });
@@ -110,34 +132,38 @@ describe('--doctor', () => {
     expect(settings?.message).toContain('NULLRIVET_EFFORT');
     expect(settings?.message).toContain('NULLRIVET_MAX_STEPS');
     expect(code).toBe(1);
-  });
+  }, 30_000);
 
-  test('refuses a prompt, as an option a usage error', () => {
-    const { code, stderr } = doctor(['go']);
+  test('refuses a prompt, as an option a usage error', async () => {
+    const { code, stderr } = await doctor(['go']);
     expect(code).toBe(2);
     expect(stderr).toContain('--doctor runs no task, and takes no prompt');
-  });
+  }, 30_000);
 
-  test.if(sandboxTestsRun)('starts an inspect sandbox, and leaves nothing running', () => {
-    const { code, stdout } = doctor(['--sandbox', 'inspect', '--json'], {
-      NULLRIVET_MODEL: 'ollama/qwen2.5-coder:7b',
-    });
-    const inspect = lines(stdout).find((event) => event.id === 'sandbox.inspect');
-    expect(inspect).toMatchObject({ status: 'ok', verification: 'functional', required: true });
-    expect(code).toBe(0);
-    // The trial's project, in the temporary directory, is gone with every process started in it.
-    expect(readdirSync(temporary)).toEqual([]);
-    expect(Bun.spawnSync(['pgrep', '-f', temporary]).exitCode).toBe(1);
-  });
+  test.if(sandboxTestsRun)(
+    'starts an inspect sandbox, and leaves nothing running',
+    async () => {
+      const { code, stdout } = await doctor(['--sandbox', 'inspect', '--json'], {
+        NULLRIVET_MODEL: 'ollama/qwen2.5-coder:7b',
+      });
+      const inspect = lines(stdout).find((event) => event.id === 'sandbox.inspect');
+      expect(inspect).toMatchObject({ status: 'ok', verification: 'functional', required: true });
+      expect(code).toBe(0);
+      // The trial's project, in the temporary directory, is gone with every process started in it.
+      expect(readdirSync(temporary)).toEqual([]);
+      expect(Bun.spawnSync(['pgrep', '-f', temporary]).exitCode).toBe(1);
+    },
+    30_000,
+  );
 
   // A temporary directory a sandbox cannot expose, as one under /dev, stops neither a run from the
   // project nor the doctor's trial, which starts as that run does.
   test.if(sandboxTestsRun && existsSync('/dev/shm'))(
     'starts the trial as a run from the project does, wherever the temporary directory is',
-    () => {
+    async () => {
       const shm = mkdtempSync('/dev/shm/nullrivet-e2e-doctor-');
       try {
-        const { code, stdout } = doctor(['--sandbox', 'inspect', '--json'], {
+        const { code, stdout } = await doctor(['--sandbox', 'inspect', '--json'], {
           NULLRIVET_MODEL: 'ollama/qwen2.5-coder:7b',
           TMPDIR: shm,
         });
@@ -149,5 +175,6 @@ describe('--doctor', () => {
         rmSync(shm, { recursive: true, force: true });
       }
     },
+    30_000,
   );
 });
