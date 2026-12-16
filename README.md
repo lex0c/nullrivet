@@ -254,12 +254,12 @@ prerequisites can still fail to start.
 
 The messages name paths and the variables at fault. An endpoint is told by its origin alone,
 since its path or its user can hold a credential, and a key by whether it is set. A value it
-refuses is not repeated, only what it must be: a variable set by mistake can hold a credential.
-With `ask` mode, it warns when it was started as a run of that mode would be refused, outside a
-terminal or with `--json`, and the exit code stays 0. A `security` sandbox's engagement file, an
-MCP file and a daemon's configuration are not read: `nullrivet --daemon <file> --check` checks the
-last. With `--check-update`, it asks GitHub for the latest release, its one request: a later
-release, or no answer, is a warning, and the exit code stays 0.
+refuses, of an option or a variable, is not repeated, only what it must be: one set by mistake
+can hold a credential. With `ask` mode, it warns when it was started as a run of that mode would be
+refused, outside a terminal or with `--json`, and the exit code stays 0. A `security` sandbox's
+engagement file, an MCP file and a daemon's configuration are not read: `nullrivet --daemon <file>
+--check` checks the last. With `--check-update`, it asks GitHub for the latest release, its one
+request: a later release, or no answer, is a warning, and the exit code stays 0.
 [docs/DOCTOR.md](docs/DOCTOR.md) lists each check, what it calls and when it is required.
 
 ## Quick start

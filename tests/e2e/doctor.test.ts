@@ -122,6 +122,17 @@ describe('--doctor', () => {
       expect(stdout).not.toContain('misplaced-pass');
       expect(stderr).not.toContain('misplaced-pass');
     }
+    // An option refused is a usage error, written on stderr, and as an NDJSON event with --json.
+    for (const json of [true, false]) {
+      const { code, stdout, stderr } = await doctor([
+        ...(json ? ['--json'] : []),
+        '--timeout',
+        'https://user:misplaced-pass@example.invalid/x',
+      ]);
+      expect(code).toBe(2);
+      expect(stdout + stderr).toContain('--timeout must be a duration');
+      expect(stdout + stderr).not.toContain('misplaced-pass');
+    }
   }, 30_000);
 
   test('warns that ask needs the interactive session, which --json does not open', async () => {

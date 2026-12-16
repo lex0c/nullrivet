@@ -85,14 +85,13 @@ export class UsageError extends Error {
 }
 
 // A value refused, with what was expected kept apart from what was given: a report that must not
-// repeat a value, since a variable set by mistake can hold a credential, still says what it needed.
+// repeat a value, since one given by mistake can hold a credential, still says what it needed.
 class InvalidValue extends UsageError {
-  constructor(
-    name: string,
-    readonly expected: string,
-    value: string,
-  ) {
-    super(`${name} must be ${expected}, got '${value}'`);
+  readonly withoutValue: string;
+
+  constructor(setting: string, expected: string, value: string) {
+    super(`${setting} must be ${expected}, got '${value}'`);
+    this.withoutValue = `${setting} must be ${expected}`;
   }
 }
 
@@ -379,7 +378,7 @@ const parseMode = (value: string | undefined, name: string): ExecutionMode | und
 const parseUnattended = (value: string | undefined): UnattendedPreset | undefined => {
   if (value === undefined) return undefined;
   if (!isUnattendedPreset(value)) {
-    throw new UsageError(`--unattended must be monitor, defensive or offensive, got '${value}'`);
+    throw new InvalidValue('--unattended', 'monitor, defensive or offensive', value);
   }
   return value;
 };
@@ -464,9 +463,7 @@ const settingProblems = (
       problems.push({
         variable: setting.variable,
         message:
-          error instanceof InvalidValue
-            ? `${setting.variable} must be ${error.expected}`
-            : `${setting.variable} is refused`,
+          error instanceof InvalidValue ? error.withoutValue : `${setting.variable} is refused`,
         overridden: given(setting.option) && !(setting.presetReads === true && unattended),
       });
     }
@@ -511,8 +508,26 @@ const refuseWithDoctor = (
   }
 };
 
-// Precedence: command-line flag, then environment variable, then built-in default.
+// --doctor's output repeats no value it refuses, an option's as a variable's, since one given by
+// mistake can hold a credential: its usage error says what was expected. A --doctor that is another
+// option's value, or follows --, only leaves the value out of a run's message.
 export const parseCli = (
+  argv: readonly string[],
+  givenEnv: Record<string, string | undefined>,
+  defaultCwd: string,
+): CliConfig => {
+  try {
+    return readCli(argv, givenEnv, defaultCwd);
+  } catch (error) {
+    if (error instanceof InvalidValue && argv.includes('--doctor')) {
+      throw new UsageError(error.withoutValue);
+    }
+    throw error;
+  }
+};
+
+// Precedence: command-line flag, then environment variable, then built-in default.
+const readCli = (
   argv: readonly string[],
   givenEnv: Record<string, string | undefined>,
   defaultCwd: string,
@@ -709,7 +724,7 @@ export const parseCli = (
   }
   for (const id of vmQemuFixed) {
     if (!ADVISORY_ID.test(id)) {
-      throw new UsageError(`--vm-qemu-fixed takes CVE identifiers, as CVE-2026-93834, not ${id}`);
+      throw new InvalidValue('--vm-qemu-fixed', 'CVE identifiers, such as CVE-2026-93834', id);
     }
   }
 

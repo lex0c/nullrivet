@@ -181,6 +181,40 @@ describe('--doctor', () => {
     ).not.toThrow();
   });
 
+  test('does not repeat the value of an option it refuses, where a run does', () => {
+    const value = 'https://user:option-secret@example.invalid/token';
+    // Each option, what it must be, and what a run needs besides, which --doctor refuses.
+    const cases: [readonly string[], string, readonly string[]][] = [
+      [['--timeout', value], '--timeout must be a duration such as 90s, 30m or 2h', []],
+      [['--effort', value], '--effort must be one of low, medium, high, xhigh, max', []],
+      [['--permission', value], '--permission must be auto, readonly or ask', []],
+      [['--max-steps', value], '--max-steps must be a positive integer', []],
+      [['--max-tokens', value], '--max-tokens must be a positive integer', []],
+      [['--sandbox', value], '--sandbox must be inspect, workspace or security', []],
+      [['--unattended', value], '--unattended must be monitor, defensive or offensive', []],
+      [['--context-window', value], '--context-window must be a positive integer', []],
+      [['--max-output', value], '--max-output must be a positive integer', []],
+      [
+        ['--sandbox', 'security', '--vm', '--vm-qemu-fixed', value],
+        '--vm-qemu-fixed must be CVE identifiers, such as CVE-2026-93834',
+        ['--engagement', 'e.json'],
+      ],
+    ];
+    for (const [argv, message, run] of cases) {
+      let refused: unknown;
+      try {
+        parseCli(['--doctor', ...argv], {}, '/');
+      } catch (error) {
+        refused = error;
+      }
+      expect(refused).toBeInstanceOf(UsageError);
+      expect((refused as Error).message).toBe(message);
+      expect(() => parseCli(['go', ...run, ...argv], {}, '/')).toThrow(
+        `${message}, got '${value}'`,
+      );
+    }
+  });
+
   test('does not repeat the value of a setting it refuses', () => {
     // A variable set by mistake can hold a credential, as an endpoint with its user and password.
     const value = 'https://user:setting-secret@example.invalid/v1';
@@ -370,7 +404,7 @@ describe('--vm', () => {
         .vmQemuFixed,
     ).toEqual(['CVE-2026-93834', 'CVE-2026-48004']);
     expect(() => parseCli([...base, '--vm-qemu-fixed', 'all', 'go'], {}, '/tmp')).toThrow(
-      '--vm-qemu-fixed takes CVE identifiers, as CVE-2026-93834, not all',
+      "--vm-qemu-fixed must be CVE identifiers, such as CVE-2026-93834, got 'all'",
     );
     expect(() =>
       parseCli(
