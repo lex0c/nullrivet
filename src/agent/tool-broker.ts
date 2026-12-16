@@ -194,10 +194,10 @@ const writesOverCredentials = (
       : guard.locate(target) !== undefined,
   );
 
-// A write over a file of credentials shows its counts of lines, not its lines: those removed are
-// the file's, which the request to approve the write did not show either. A diff that cannot be
-// read is dropped.
-const withoutReplacedLines = (result: ToolResult): ToolResult => {
+// A write or an edit of a file of credentials shows its counts of lines, not its lines: the lines a
+// write removes, and those around an edit, are the file's, which the request to approve the call
+// did not show either. A diff that cannot be read is dropped.
+const withoutFileLines = (result: ToolResult): ToolResult => {
   if (result.meta?.diff === undefined) return result;
   const { diff: _, ...meta } = result.meta;
   const diff = readFileDiff(result.meta);
@@ -560,10 +560,9 @@ export const executeToolCall = async (
       ...(callId === undefined ? {} : { callId }),
       ...(guard === undefined || reads.length > 0 ? {} : { withhold: { homes: guard.homes } }),
     });
-    const result =
-      tool.replacedFile !== undefined && writesOverCredentials(targets, context.credentials)
-        ? withoutReplacedLines(executed)
-        : executed;
+    const result = writesOverCredentials(targets, context.credentials)
+      ? withoutFileLines(executed)
+      : executed;
     return finish({ ...result, content: stripAnsi(result.content) });
   } catch (error) {
     const result =

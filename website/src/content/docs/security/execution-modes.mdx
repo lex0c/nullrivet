@@ -47,7 +47,8 @@ sandbox sees it), or the content of a new file (the first 40 lines, and `v` show
 server and arguments of an MCP call. A file that is binary, not UTF-8 text, larger than 1 MiB or too
 different to compare is shown as the whole new content, and the request says why; so is a file of
 credentials, such as `.env`, whose secrets the request does not show, nor the change once it is
-written: only its counts of lines. Nothing is cut
+written: only its counts of lines. An edit of a file of credentials shows its replacements, and
+once made only its counts, without the lines around it. Nothing is cut
 short, and characters a terminal would hide or show as something else, such as bidirectional
 controls and zero-width spaces, appear as their code point, `<U+202E>`, so what you read is what
 runs. Each line of a command starts with `$` or `>`, so a long line that wraps never looks like a
