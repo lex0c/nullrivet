@@ -7,7 +7,11 @@ import type {
   MetricsExport,
   MetricsOptions,
   Observation,
+  SpanCounts,
+  SpanKindSpec,
   TelemetryFault,
+  TracesExport,
+  TracesOptions,
 } from '../telemetry/otlp.ts';
 import type { CanaryStats } from './canary.ts';
 import type { DaemonConfig, DaemonTelemetry } from './config.ts';
@@ -18,13 +22,22 @@ import type { ChannelStats } from './notifier.ts';
 import type { SessionRecord } from './session.ts';
 import type { OutputRecord, SupervisorCounts, SupervisorHealth } from './supervisor.ts';
 
-// The daemon's metrics, exported over OTLP/HTTP to the endpoint the configuration names. Each
-// attribute is one of the instrument's declared keys, and each value comes from the configuration
-// (rule, channel and model names) or from the daemon's own fixed vocabularies (reasons, outcomes,
-// severities): nothing a task, a model or an event wrote is exported. A failure of the export is
-// told in the records and never stops or holds back the daemon.
+// The daemon's metrics and traces, exported over OTLP/HTTP to the endpoint the configuration names.
+// Each attribute is one of the instrument's or the span's declared keys, and each value comes from
+// the configuration (rule, channel and model names) or from the daemon's own fixed vocabularies
+// (reasons, outcomes, severities): nothing a task, a model or an event wrote is exported. A failure
+// of an export is told in the records and never stops or holds back the daemon. Each signal is
+// exported on its own: one whose receiver fails does not hold back the other.
 
 export type StartMetrics = (options: MetricsOptions) => MetricsExport;
+export type StartTraces = (options: TracesOptions) => TracesExport;
+
+export interface ExportModule {
+  startMetrics: StartMetrics;
+  startTraces: StartTraces;
+}
+
+export type TelemetrySignal = 'metrics' | 'traces';
 
 // The export runs from a module the build embeds as an entry point of its own, by its path
 // relative to src/, and that is loaded only when the configuration enables telemetry. The URL is
@@ -37,8 +50,8 @@ const exportModuleUrl = (): string =>
     : new URL('../telemetry/otlp.ts', import.meta.url)
   ).href;
 
-const loadStartMetrics = async (): Promise<StartMetrics> =>
-  ((await import(exportModuleUrl())) as { startMetrics: StartMetrics }).startMetrics;
+const loadExportModule = async (): Promise<ExportModule> =>
+  (await import(exportModuleUrl())) as ExportModule;
 
 // What the daemon's parts count, read at each collection.
 export interface DaemonSnapshot {
@@ -61,6 +74,7 @@ const NOTIFICATION_TYPE = 'nullrivet.notification.type';
 const TOKEN_TYPE = 'nullrivet.token.type';
 const VERDICT = 'nullrivet.verdict';
 const RESOURCE = 'nullrivet.budget.resource';
+const SIGNAL = 'nullrivet.signal';
 
 // Seconds, for durations from a second to an hour.
 const SESSION_BUCKETS = [1, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600];
@@ -220,8 +234,8 @@ export const INSTRUMENTS: readonly InstrumentSpec[] = [
   counter(
     'nullrivet.telemetry.exports',
     '{export}',
-    'Exports of the metrics, by outcome: exported, failed, or answered by what is not OTLP.',
-    [OUTCOME],
+    'Exports by signal and outcome: exported, failed, or answered by what is not OTLP.',
+    [SIGNAL, OUTCOME],
   ),
   {
     name: 'nullrivet.telemetry.export.duration',
@@ -229,13 +243,19 @@ export const INSTRUMENTS: readonly InstrumentSpec[] = [
     unit: 's',
     description: 'How long an export took, its attempts included.',
     integer: false,
-    attributes: [OUTCOME],
+    attributes: [SIGNAL, OUTCOME],
     buckets: EXPORT_BUCKETS,
   },
   counter(
     'nullrivet.telemetry.rejected',
     '{data_point}',
-    'Data points the receiver refused in answers that took the others.',
+    'Data points of the metrics the receiver refused in answers that took the others.',
+  ),
+  counter(
+    'nullrivet.telemetry.spans',
+    '{span}',
+    'Spans ended, and what became of them: exported, rejected, lost, dropped, dropped_root, or limited, never kept.',
+    [OUTCOME],
   ),
   counter('nullrivet.telemetry.faults', '{fault}', 'Errors inside the telemetry, by kind.', [
     REASON,
@@ -244,19 +264,37 @@ export const INSTRUMENTS: readonly InstrumentSpec[] = [
 
 const FAULT_TEXT: Record<TelemetryFault, string> = {
   collection: "the daemon's counts could not be read for a collection",
-  attributes: 'an observation carried an attribute its instrument does not declare',
-  serialization: 'the metrics could not be serialized',
+  attributes: 'an observation or a span carried an attribute it does not declare',
+  serialization: 'the export could not be serialized',
   internal: 'the OpenTelemetry SDK reported an error',
 };
 
-export interface TelemetryStats {
+// The exports of a signal, by outcome. `invalid`: answered with what is not an OTLP response.
+interface ExportCounts {
   exported: number;
   failed: number;
-  // Answered with what is not an OTLP response.
   invalid: number;
-  rejected: number;
+}
+
+export interface TelemetryStats {
+  // Present for a signal the configuration exports. `rejected`: data points refused.
+  metrics?: ExportCounts & { rejected: number };
+  traces?: ExportCounts & { spans: SpanCounts };
   faults: Record<TelemetryFault, number>;
 }
+
+// The spans of the sessions are added with the sessions' traces.
+export const SPANS: readonly SpanKindSpec[] = [];
+
+const NO_SPANS: SpanCounts = {
+  created: 0,
+  exported: 0,
+  rejected: 0,
+  lost: 0,
+  dropped: 0,
+  droppedRoots: 0,
+  limited: 0,
+};
 
 export interface TelemetryDeps {
   config: Pick<DaemonConfig, 'budget' | 'rules'> & { telemetry: DaemonTelemetry };
@@ -271,69 +309,128 @@ export interface TelemetryDeps {
   monotonic?: () => number;
   fetch?: typeof fetch;
   // The export's module, in place of the one the executable embeds.
-  load?: () => Promise<StartMetrics>;
+  load?: () => Promise<ExportModule>;
 }
+
+interface SignalState {
+  exports: ExportCounts;
+  // What the last export came to: a record is written when that changes, not at every export.
+  last: 'none' | 'exported' | 'failed';
+  // A partial success is told once until an export is taken whole.
+  partial: boolean;
+}
+
+const signalState = (): SignalState => ({
+  exports: { exported: 0, failed: 0, invalid: 0 },
+  last: 'none',
+  partial: false,
+});
 
 const seconds = (ms: number): number => Math.max(0, ms) / 1000;
 
 export class Telemetry {
-  readonly stats: TelemetryStats = {
-    exported: 0,
-    failed: 0,
-    invalid: 0,
-    rejected: 0,
-    faults: { collection: 0, attributes: 0, serialization: 0, internal: 0 },
-  };
   private metrics: MetricsExport | null = null;
+  private traces: TracesExport | null = null;
+  private readonly signals: Partial<Record<TelemetrySignal, SignalState>> = {};
+  private rejected = 0;
+  private spans: Readonly<SpanCounts> = NO_SPANS;
+  private readonly faults: Record<TelemetryFault, number> = {
+    collection: 0,
+    attributes: 0,
+    serialization: 0,
+    internal: 0,
+  };
+  private readonly faultsTold = new Set<string>();
   private readonly monotonic: () => number;
-  // What the last export came to: a record is written when that changes, not at every export.
-  private last: 'none' | 'exported' | 'failed' = 'none';
-  // A partial success is told once until an export is taken whole.
-  private partial = false;
-  private readonly faultsTold = new Set<TelemetryFault>();
 
   private constructor(private readonly deps: TelemetryDeps) {
     this.monotonic = deps.monotonic ?? (() => performance.now());
+    const { telemetry: settings } = deps.config;
+    if (settings.metrics !== undefined) this.signals.metrics = signalState();
+    if (settings.traces !== undefined) this.signals.traces = signalState();
   }
 
-  // Starts the export. One that cannot be started is told in the records, and the daemon runs on
-  // without it: the configuration was valid, so the cause is the runtime's, not the operator's.
+  // What the exports came to, as the stats record holds it.
+  get stats(): TelemetryStats {
+    const { metrics, traces } = this.signals;
+    return {
+      ...(metrics === undefined
+        ? {}
+        : { metrics: { ...metrics.exports, rejected: this.rejected } }),
+      ...(traces === undefined ? {} : { traces: { ...traces.exports, spans: { ...this.spans } } }),
+      faults: { ...this.faults },
+    };
+  }
+
+  // Starts the export of each signal the configuration names. One that cannot be started is told
+  // in the records, and the daemon runs on without it: the configuration was valid, so the cause is
+  // the runtime's, not the operator's.
   static async start(deps: TelemetryDeps): Promise<Telemetry> {
     const telemetry = new Telemetry(deps);
     const { telemetry: settings } = deps.config;
-    try {
-      const start = await (deps.load ?? loadStartMetrics)();
-      telemetry.metrics = start({
-        url: settings.metricsUrl,
-        protocol: settings.protocol,
-        headers: Object.fromEntries(
-          Object.entries(settings.headers).map(([name, header]) => [
-            name,
-            header.scheme === undefined ? header.value : `${header.scheme} ${header.value}`,
-          ]),
-        ),
-        timeoutMs: settings.timeoutMs,
-        intervalMs: settings.metrics.intervalMs,
-        resource: {
-          'service.name': 'nullrivet',
-          'service.version': deps.version,
-          // Tells apart the daemons of one fleet, and two runs of one daemon, without naming the
-          // host: an operator who wants that declares host.name.
-          'service.instance.id': randomUUID(),
-          ...settings.resource,
-        },
-        instruments: INSTRUMENTS,
-        observe: () => telemetry.observations(),
-        exported: (outcome) => telemetry.exported(outcome),
-        faulted: (fault) => telemetry.faulted(fault),
-        ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
-      });
-    } catch (error) {
+    const failed = (signal: TelemetrySignal, error: unknown): void =>
       deps.write({
         type: 'telemetry.failed',
-        signal: 'metrics',
+        signal,
         error: plainText(`the export could not be started: ${errorMessage(error)}`, deps.secrets),
       });
+    let module: ExportModule;
+    try {
+      module = await (deps.load ?? loadExportModule)();
+    } catch (error) {
+      for (const signal of Object.keys(telemetry.signals) as TelemetrySignal[]) {
+        failed(signal, error);
+      }
+      return telemetry;
+    }
+    const common = {
+      protocol: settings.protocol,
+      headers: Object.fromEntries(
+        Object.entries(settings.headers).map(([name, header]) => [
+          name,
+          header.scheme === undefined ? header.value : `${header.scheme} ${header.value}`,
+        ]),
+      ),
+      timeoutMs: settings.timeoutMs,
+      resource: {
+        'service.name': 'nullrivet',
+        'service.version': deps.version,
+        // Tells apart the daemons of one fleet, and two runs of one daemon, without naming the
+        // host: an operator who wants that declares host.name.
+        'service.instance.id': randomUUID(),
+        ...settings.resource,
+      },
+      ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    };
+    if (settings.metrics !== undefined) {
+      try {
+        telemetry.metrics = module.startMetrics({
+          ...common,
+          url: settings.metricsUrl,
+          intervalMs: settings.metrics.intervalMs,
+          instruments: INSTRUMENTS,
+          observe: () => telemetry.observations(),
+          exported: (outcome) => telemetry.exported('metrics', outcome),
+          faulted: (fault) => telemetry.faulted('metrics', fault),
+        });
+      } catch (error) {
+        failed('metrics', error);
+      }
+    }
+    if (settings.traces !== undefined) {
+      try {
+        const traces = module.startTraces({
+          ...common,
+          url: settings.tracesUrl,
+          spans: SPANS,
+          exported: (outcome) => telemetry.exported('traces', outcome),
+          faulted: (fault) => telemetry.faulted('traces', fault),
+        });
+        telemetry.traces = traces;
+        telemetry.spans = traces.counts;
+      } catch (error) {
+        failed('traces', error);
+      }
     }
     return telemetry;
   }
@@ -399,23 +496,32 @@ export class Telemetry {
               attributes: { [REASON]: reason },
             })),
           ]),
-      {
-        name: 'nullrivet.telemetry.exports',
-        value: this.stats.exported,
-        attributes: { [OUTCOME]: 'exported' },
-      },
-      {
-        name: 'nullrivet.telemetry.exports',
-        value: this.stats.failed,
-        attributes: { [OUTCOME]: 'failed' },
-      },
-      {
-        name: 'nullrivet.telemetry.exports',
-        value: this.stats.invalid,
-        attributes: { [OUTCOME]: 'invalid' },
-      },
-      { name: 'nullrivet.telemetry.rejected', value: this.stats.rejected },
-      ...Object.entries(this.stats.faults).map(([reason, value]) => ({
+      ...Object.entries(this.signals).flatMap(([signal, state]) =>
+        Object.entries(state.exports).map(([outcome, value]) => ({
+          name: 'nullrivet.telemetry.exports',
+          value,
+          attributes: { [SIGNAL]: signal, [OUTCOME]: outcome },
+        })),
+      ),
+      { name: 'nullrivet.telemetry.rejected', value: this.rejected },
+      ...(this.signals.traces === undefined
+        ? []
+        : (
+            [
+              ['created', this.spans.created],
+              ['exported', this.spans.exported],
+              ['rejected', this.spans.rejected],
+              ['lost', this.spans.lost],
+              ['dropped', this.spans.dropped],
+              ['dropped_root', this.spans.droppedRoots],
+              ['limited', this.spans.limited],
+            ] as const
+          ).map(([outcome, value]) => ({
+            name: 'nullrivet.telemetry.spans',
+            value,
+            attributes: { [OUTCOME]: outcome },
+          }))),
+      ...Object.entries(this.faults).map(([reason, value]) => ({
         name: 'nullrivet.telemetry.faults',
         value,
         attributes: { [REASON]: reason },
@@ -492,60 +598,65 @@ export class Telemetry {
     );
   }
 
-  private exported(outcome: ExportOutcome): void {
+  private exported(signal: TelemetrySignal, outcome: ExportOutcome): void {
+    const state = this.signals[signal];
+    if (state === undefined) return;
     this.record('nullrivet.telemetry.export.duration', seconds(outcome.durationMs), {
+      [SIGNAL]: signal,
       [OUTCOME]: outcome.outcome,
     });
+    state.exports[outcome.outcome] += 1;
     // An answer that is not OTLP is no export: it neither counts as one nor ends a failure.
     if (outcome.outcome !== 'exported') {
-      this.stats[outcome.outcome] += 1;
-      if (this.last !== 'failed') {
+      if (state.last !== 'failed') {
         this.deps.write({
           type: 'telemetry.failed',
-          signal: 'metrics',
+          signal,
           error: outcome.error ?? 'the export failed',
         });
       }
-      this.last = 'failed';
+      state.last = 'failed';
       return;
     }
-    this.stats.exported += 1;
-    if (this.last === 'failed') this.deps.write({ type: 'telemetry.restored', signal: 'metrics' });
-    this.last = 'exported';
+    if (state.last === 'failed') this.deps.write({ type: 'telemetry.restored', signal });
+    state.last = 'exported';
     if (outcome.rejected === 0 && !outcome.warning) {
-      this.partial = false;
+      state.partial = false;
       return;
     }
-    this.stats.rejected += outcome.rejected;
-    if (this.partial) return;
-    this.partial = true;
+    // The spans' share is counted by the export, which knows how many each export held.
+    if (signal === 'metrics') this.rejected += outcome.rejected;
+    if (state.partial) return;
+    state.partial = true;
     this.deps.write({
       type: 'telemetry.partial',
-      signal: 'metrics',
+      signal,
       rejected: outcome.rejected,
       warning: outcome.warning,
     });
   }
 
-  // Each kind of fault is told once: a fault that repeats at every collection would otherwise
-  // write a record a minute.
-  private faulted(fault: TelemetryFault): void {
-    this.stats.faults[fault] += 1;
-    if (this.faultsTold.has(fault)) return;
-    this.faultsTold.add(fault);
+  // Each kind of fault is told once for a signal: a fault that repeats at every collection would
+  // otherwise write a record a minute.
+  private faulted(signal: TelemetrySignal, fault: TelemetryFault): void {
+    this.faults[fault] += 1;
+    const told = `${signal}:${fault}`;
+    if (this.faultsTold.has(told)) return;
+    this.faultsTold.add(told);
     this.deps.write({
       type: 'telemetry.fault',
-      signal: 'metrics',
+      signal,
       fault,
       error: FAULT_TEXT[fault],
     });
   }
 
-  // Exports what is left and stops, within `ms`.
+  // Exports what is left of each signal and stops, within `ms` for both.
   async shutdown(ms: number): Promise<void> {
-    const metrics = this.metrics;
+    const { metrics, traces } = this;
     this.metrics = null;
-    await metrics?.shutdown(ms);
+    this.traces = null;
+    await Promise.all([metrics?.shutdown(ms), traces?.shutdown(ms)]);
   }
 }
 

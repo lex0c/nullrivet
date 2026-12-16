@@ -1,4 +1,4 @@
-// The export of the daemon's metrics over OTLP/HTTP, on the OpenTelemetry SDK.
+// The export of the daemon's metrics and traces over OTLP/HTTP, on the OpenTelemetry SDK.
 //
 // This module is an entry point of its own in the executable, loaded only when the configuration
 // enables telemetry: in the main bundle, the SDK would lengthen every start of the CLI. It imports
@@ -7,12 +7,25 @@
 //
 // The SDK's OTLP exporter classes read OTEL_EXPORTER_OTLP_* variables and add the headers found
 // there to every request, whatever the code gives them; none of them is used. The SDK keeps the
-// instruments and serializes; the request is made here with fetch, told to follow no redirect, and
-// its answer is read within a bound.
+// instruments and the spans and serializes; the request is made here with fetch, told to follow no
+// redirect, and its answer is read within a bound. The SDK's span processors are not used either:
+// the batching one tells the spans it drops only in a log, and the daemon counts them.
 
-import { type Attributes, ValueType } from '@opentelemetry/api';
+import {
+  type Attributes,
+  ROOT_CONTEXT,
+  SpanStatusCode,
+  TraceFlags,
+  trace,
+  ValueType,
+} from '@opentelemetry/api';
 import { ExportResultCode, setGlobalErrorHandler } from '@opentelemetry/core';
-import { JsonMetricsSerializer, ProtobufMetricsSerializer } from '@opentelemetry/otlp-transformer';
+import {
+  JsonMetricsSerializer,
+  JsonTraceSerializer,
+  ProtobufMetricsSerializer,
+  ProtobufTraceSerializer,
+} from '@opentelemetry/otlp-transformer';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import {
   AggregationTemporality,
@@ -20,6 +33,14 @@ import {
   PeriodicExportingMetricReader,
   type PushMetricExporter,
 } from '@opentelemetry/sdk-metrics';
+import {
+  AlwaysOnSampler,
+  type IdGenerator,
+  type ReadableSpan,
+  type Span,
+  type SpanProcessor,
+  TracerProvider,
+} from '@opentelemetry/sdk-trace';
 
 export type InstrumentKind = 'counter' | 'histogram' | 'observableCounter' | 'observableGauge';
 
@@ -43,16 +64,16 @@ export interface Observation {
 }
 
 // What went wrong inside the telemetry, apart from an export: reading the daemon's counts threw,
-// an observation carried an attribute its instrument does not declare, the metrics could not be
-// serialized, or the SDK reported an error of its own.
+// an observation or a span carried an attribute it does not declare, the metrics or the spans could
+// not be serialized, or the SDK reported an error of its own.
 export type TelemetryFault = 'collection' | 'attributes' | 'serialization' | 'internal';
 
 export interface ExportOutcome {
-  // `exported`: the receiver took the metrics, whole or in part. `failed`: no answer came, or one
-  // that refused them. `invalid`: the answer is not an OTLP response, as a proxy's login page.
+  // `exported`: the receiver took the export, whole or in part. `failed`: no answer came, or one
+  // that refused it. `invalid`: the answer is not an OTLP response, as a proxy's login page.
   outcome: 'exported' | 'failed' | 'invalid';
   durationMs: number;
-  // Data points the receiver refused, in an answer that took the others.
+  // Data points or spans the receiver refused, in an answer that took the others.
   rejected: number;
   // The receiver's answer held a message. Its text is not kept: it comes from outside the host,
   // and can quote what the request carried, its headers included.
@@ -62,25 +83,94 @@ export interface ExportOutcome {
   error?: string;
 }
 
-export interface MetricsOptions {
+interface ExportOptions {
   url: string;
   protocol: 'http/protobuf' | 'http/json';
   headers: Readonly<Record<string, string>>;
   timeoutMs: number;
-  intervalMs: number;
   resource: Readonly<Record<string, string>>;
-  instruments: readonly InstrumentSpec[];
-  // Read at each collection, for the observable instruments.
-  observe: () => readonly Observation[];
   exported: (outcome: ExportOutcome) => void;
   faulted: (fault: TelemetryFault) => void;
   fetch?: typeof fetch;
+}
+
+export interface MetricsOptions extends ExportOptions {
+  intervalMs: number;
+  instruments: readonly InstrumentSpec[];
+  // Read at each collection, for the observable instruments.
+  observe: () => readonly Observation[];
 }
 
 export interface MetricsExport {
   record(name: string, value: number, attributes?: Readonly<Record<string, string>>): void;
   // Exports what is left and stops, within `ms`: an export still under way then is ended. Resolves
   // whether it ended in time.
+  shutdown(ms: number): Promise<boolean>;
+}
+
+// A kind of span, and the only attribute keys a span of it may carry.
+export interface SpanKindSpec {
+  kind: string;
+  attributes: readonly string[];
+}
+
+export type SpanAttributes = Readonly<Record<string, string | number | boolean>>;
+
+export interface SpanRef {
+  traceId: string;
+  spanId: string;
+}
+
+export interface SpanStart {
+  kind: string;
+  // Built by the daemon from the configuration's names and its own vocabularies, never from what a
+  // task or a model wrote.
+  name: string;
+  // Milliseconds since the epoch.
+  startMs: number;
+  attributes?: SpanAttributes;
+  links?: readonly SpanRef[];
+}
+
+export interface SpanEnd {
+  // Milliseconds since the epoch; one before the start ends the span at its start.
+  endMs: number;
+  status?: 'ok' | 'error';
+  // One of the daemon's fixed words, never an error's message.
+  description?: string;
+  attributes?: SpanAttributes;
+}
+
+// A span under way. A span the telemetry could not keep, past the limit of its trace or after the
+// export stopped, has no ids and does nothing.
+export interface OpenSpan {
+  readonly ref?: SpanRef;
+  child(start: SpanStart): OpenSpan;
+  end(end: SpanEnd): void;
+}
+
+// What became of the spans ended: exported, refused by the receiver, lost in an export that
+// failed, dropped from a full queue or at the stop (`droppedRoots` for the roots), or never kept
+// because their trace held as many as one may (`limited`).
+export interface SpanCounts {
+  created: number;
+  exported: number;
+  rejected: number;
+  lost: number;
+  dropped: number;
+  droppedRoots: number;
+  limited: number;
+}
+
+export interface TracesOptions extends ExportOptions {
+  spans: readonly SpanKindSpec[];
+}
+
+export interface TracesExport {
+  // Starts a trace with its root span.
+  trace(start: SpanStart): OpenSpan;
+  readonly counts: Readonly<SpanCounts>;
+  // Exports what is left and stops, within `ms`, as MetricsExport.shutdown does.
   shutdown(ms: number): Promise<boolean>;
 }
 
@@ -94,14 +184,37 @@ const RETRIED_STATUSES = new Set([429, 502, 503, 504]);
 const ABORTED_EXPORT_MS = 250;
 const ERROR_CODE = /^[A-Za-z_]{1,64}$/;
 
+// The traces are held in memory only, within these bounds, and the spans past them are dropped
+// and counted. A share of the queue is kept for the roots, which end last in their trace and
+// describe it: a trace whose root was dropped is a set of spans without their session.
+const MAX_QUEUED_SPANS = 2_048;
+const ROOT_SPANS_KEPT = 256;
+const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
+const ROOT_BYTES_KEPT = 512 * 1024;
+const MAX_BATCH_SPANS = 256;
+const TRACES_INTERVAL_MS = 5_000;
+// The root included: it is the first span of its trace.
+const MAX_TRACE_SPANS = 512;
+const MAX_LINKS = 32;
+const MAX_SPAN_ATTRIBUTES = 32;
+const MAX_ATTRIBUTE_CHARS = 255;
+// What a span holds besides its name and its attributes, for the estimate of the queue's size.
+const SPAN_BYTES = 256;
+const LINK_BYTES = 64;
+const TRACE_ID = /^[0-9a-f]{32}$/;
+const SPAN_ID = /^[0-9a-f]{16}$/;
+const LIMITED_SPANS = 'nullrivet.spans.limited';
+
 type Attempt =
   | { kind: 'accepted'; rejected: number; warning: boolean }
   | { kind: 'retry'; error: string; retryAfterMs?: number }
   | { kind: 'refused'; error: string }
   | { kind: 'invalid'; error: string };
 
+type RejectedKey = 'rejectedDataPoints' | 'rejectedSpans';
+
 interface PartialSuccess {
-  partialSuccess?: { rejectedDataPoints?: unknown; errorMessage?: unknown };
+  partialSuccess?: Partial<Record<RejectedKey, unknown>> & { errorMessage?: unknown };
 }
 
 const readBounded = async (response: Response): Promise<Uint8Array | null> => {
@@ -166,16 +279,16 @@ const mediaType = (value: string | null): string =>
 
 // What an OTLP response's partial success says, or null for what is not an OTLP response. JSON
 // writes the count, an int64, as a string.
-const partialOf = (answer: unknown): { rejected: number; warning: boolean } | null => {
+const partialOf = (
+  answer: unknown,
+  key: RejectedKey,
+): { rejected: number; warning: boolean } | null => {
   if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) return null;
   const partial = (answer as PartialSuccess).partialSuccess;
   if (partial === undefined || partial === null) return { rejected: 0, warning: false };
   if (typeof partial !== 'object' || Array.isArray(partial)) return null;
-  const { rejectedDataPoints = 0, errorMessage = '' } = partial;
-  const rejected =
-    typeof rejectedDataPoints === 'string' && /^\d{1,15}$/.test(rejectedDataPoints)
-      ? Number(rejectedDataPoints)
-      : rejectedDataPoints;
+  const { [key]: count = 0, errorMessage = '' } = partial;
+  const rejected = typeof count === 'string' && /^\d{1,15}$/.test(count) ? Number(count) : count;
   if (typeof rejected !== 'number' || !Number.isSafeInteger(rejected) || rejected < 0) return null;
   if (typeof errorMessage !== 'string') return null;
   return { rejected, warning: errorMessage !== '' };
@@ -184,28 +297,45 @@ const partialOf = (answer: unknown): { rejected: number; warning: boolean } | nu
 const declared = (spec: InstrumentSpec, attributes: Observation['attributes']): boolean =>
   attributes === undefined || Object.keys(attributes).every((key) => spec.attributes.includes(key));
 
-export const startMetrics = (options: MetricsOptions): MetricsExport => {
-  const doFetch = options.fetch ?? fetch;
-  const stopped = new AbortController();
-  const serializer =
-    options.protocol === 'http/json' ? JsonMetricsSerializer : ProtobufMetricsSerializer;
-  const contentType =
-    options.protocol === 'http/json' ? 'application/json' : 'application/x-protobuf';
-  const safely = (call: () => void): void => {
-    try {
-      call();
-    } catch {
-      // The daemon's callbacks write records; one that throws must not reach the SDK's loop.
-    }
+const safely = (call: () => void): void => {
+  try {
+    call();
+  } catch {
+    // The daemon's callbacks write records; one that throws must not reach the SDK's loops.
+  }
+};
+
+// The SDK's error handler is global, and an error it reports names no signal: it is counted once,
+// as a fault of the earliest export that still runs.
+const internalHandlers: (() => void)[] = [];
+const onInternalError = (handler: () => void): (() => void) => {
+  internalHandlers.push(handler);
+  // By default the SDK hands its errors to a logger that is never set.
+  setGlobalErrorHandler(() => internalHandlers[0]?.());
+  return () => {
+    const index = internalHandlers.indexOf(handler);
+    if (index !== -1) internalHandlers.splice(index, 1);
   };
-  const fault = (kind: TelemetryFault): void => safely(() => options.faulted(kind));
+};
+
+interface Transport extends ExportOptions {
+  stopped: AbortSignal;
+  // Reads a protobuf answer of the signal.
+  decode: (body: Uint8Array) => unknown;
+  rejectedKey: RejectedKey;
+  // Whether an empty answer without a Content-Type is an export.
+  untypedEmpty: boolean;
+}
+
+// Sends an export and tells what came of it, as an OTLP/HTTP client does. Never rejects.
+const sender = (transport: Transport): ((body: Uint8Array) => Promise<ExportOutcome>) => {
+  const doFetch = transport.fetch ?? fetch;
+  const contentType =
+    transport.protocol === 'http/json' ? 'application/json' : 'application/x-protobuf';
 
   // A 200 is an export only with an OTLP response in the request's format: a proxy or a portal
   // that answers 200 with a page of its own took nothing. An empty body is the empty message in
-  // protobuf; in JSON it is `{}`. An empty body without a Content-Type is taken as an export in
-  // either format, because the native OTLP receiver of Prometheus answers so, against the
-  // protocol: a receiver of the daemon's metrics that needs no Collector in front of it. An
-  // intermediary that answers 200 with nothing and no type is taken for it.
+  // protobuf; in JSON it is `{}`.
   const answerOf = async (response: Response): Promise<Attempt> => {
     let body: Uint8Array | null;
     try {
@@ -217,13 +347,14 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
       return { kind: 'invalid', error: `an answer longer than ${MAX_ANSWER_BYTES / 1024} KiB` };
     }
     const type = mediaType(response.headers.get('content-type'));
-    if (body.byteLength === 0 && type === '')
+    if (body.byteLength === 0 && type === '' && transport.untypedEmpty) {
       return { kind: 'accepted', rejected: 0, warning: false };
+    }
     if (type !== contentType) {
       return { kind: 'invalid', error: `an answer that is not ${contentType}` };
     }
     if (body.byteLength === 0) {
-      return options.protocol === 'http/protobuf'
+      return transport.protocol === 'http/protobuf'
         ? { kind: 'accepted', rejected: 0, warning: false }
         : { kind: 'invalid', error: 'an empty answer, where an OTLP receiver answers in JSON' };
     }
@@ -231,13 +362,13 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
     try {
       // The SDK's JSON parser takes what it cannot parse for an empty response.
       answer =
-        options.protocol === 'http/json'
+        transport.protocol === 'http/json'
           ? JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body))
-          : ProtobufMetricsSerializer.deserializeResponse(body);
+          : transport.decode(body);
     } catch {
       answer = undefined;
     }
-    const partial = partialOf(answer);
+    const partial = partialOf(answer, transport.rejectedKey);
     if (partial === null)
       return { kind: 'invalid', error: 'an answer that is not an OTLP response' };
     return { kind: 'accepted', ...partial };
@@ -246,12 +377,12 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
   const post = async (body: Uint8Array, remainingMs: number): Promise<Attempt> => {
     let response: Response;
     try {
-      response = await doFetch(options.url, {
+      response = await doFetch(transport.url, {
         method: 'POST',
-        headers: { ...options.headers, 'content-type': contentType },
+        headers: { ...transport.headers, 'content-type': contentType },
         body,
         redirect: 'manual',
-        signal: AbortSignal.any([AbortSignal.timeout(Math.max(1, remainingMs)), stopped.signal]),
+        signal: AbortSignal.any([AbortSignal.timeout(Math.max(1, remainingMs)), transport.stopped]),
       });
     } catch (error) {
       return { kind: 'retry', error: requestError(error) };
@@ -260,7 +391,7 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
     if (status === 200) return answerOf(response);
     await response.body?.cancel().catch(() => undefined);
     // A receiver of OTLP answers 200; another success, as a proxy's 204, says nothing of the
-    // metrics.
+    // export.
     if (status >= 200 && status < 300) {
       return { kind: 'invalid', error: `HTTP ${status}, where an OTLP receiver answers 200` };
     }
@@ -279,18 +410,18 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
   };
 
   // Tries an export up to MAX_ATTEMPTS times within its time, waiting between attempts as the
-  // receiver asks, or twice as long each time, with a jitter. Never rejects.
-  const send = async (body: Uint8Array): Promise<ExportOutcome> => {
+  // receiver asks, or twice as long each time, with a jitter.
+  return async (body) => {
     const started = performance.now();
-    const deadline = started + options.timeoutMs;
+    const deadline = started + transport.timeoutMs;
     let backoff = FIRST_BACKOFF_MS;
     let attempt: Attempt = { kind: 'refused', error: 'not sent' };
-    for (let tries = 1; tries <= MAX_ATTEMPTS && !stopped.signal.aborted; tries++) {
+    for (let tries = 1; tries <= MAX_ATTEMPTS && !transport.stopped.aborted; tries++) {
       attempt = await post(body, deadline - performance.now());
       if (attempt.kind !== 'retry' || tries === MAX_ATTEMPTS) break;
       const wait = attempt.retryAfterMs ?? backoff * (0.8 + Math.random() * 0.4);
       if (wait > MAX_RETRY_AFTER_MS || performance.now() + wait >= deadline) break;
-      await sleep(wait, stopped.signal);
+      await sleep(wait, transport.stopped);
       backoff *= 2;
     }
     const durationMs = performance.now() - started;
@@ -310,6 +441,24 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
       error: attempt.error,
     };
   };
+};
+
+export const startMetrics = (options: MetricsOptions): MetricsExport => {
+  const stopped = new AbortController();
+  const serializer =
+    options.protocol === 'http/json' ? JsonMetricsSerializer : ProtobufMetricsSerializer;
+  const fault = (kind: TelemetryFault): void => safely(() => options.faulted(kind));
+  const send = sender({
+    ...options,
+    stopped: stopped.signal,
+    decode: (body) => ProtobufMetricsSerializer.deserializeResponse(body),
+    rejectedKey: 'rejectedDataPoints',
+    // The native OTLP receiver of Prometheus answers a success with an empty body and no type,
+    // against the protocol. It is taken as an export, so that the metrics reach Prometheus without
+    // a Collector in front of it; an intermediary that answers 200 with nothing and no type is
+    // taken for it.
+    untypedEmpty: true,
+  });
 
   const exporter: PushMetricExporter = {
     export(metrics, done) {
@@ -337,8 +486,7 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
     selectAggregationTemporality: () => AggregationTemporality.CUMULATIVE,
   };
 
-  // The SDK reports its own errors here; by default it hands them to a logger that is never set.
-  setGlobalErrorHandler(() => fault('internal'));
+  const removeHandler = onInternalError(() => fault('internal'));
 
   type Synchronous =
     | { add(value: number, attributes?: Attributes): void }
@@ -419,6 +567,7 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
     );
   } catch (error) {
     stopped.abort();
+    removeHandler();
     void provider.shutdown().catch(() => undefined);
     throw error;
   }
@@ -447,6 +596,301 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
       // An export under way ends as soon as its request is aborted. It is waited for, briefly, so
       // that its outcome is told before the daemon writes its last records.
       if (!inTime) await settledWithin(ended, ABORTED_EXPORT_MS);
+      removeHandler();
+      return inTime;
+    },
+  };
+};
+
+// Trace and span ids from the system's random source: the SDK's default takes them from
+// Math.random.
+const randomHex = (bytes: number): string => {
+  const buffer = new Uint8Array(bytes);
+  do crypto.getRandomValues(buffer);
+  while (buffer.every((byte) => byte === 0));
+  return Buffer.from(buffer).toString('hex');
+};
+
+const ID_GENERATOR: IdGenerator = {
+  generateTraceId: () => randomHex(16),
+  generateSpanId: () => randomHex(8),
+};
+
+const NO_SPAN: OpenSpan = {
+  child: () => NO_SPAN,
+  end: () => undefined,
+};
+
+const sizeOf = (span: ReadableSpan): number => {
+  let bytes = SPAN_BYTES + span.name.length + span.links.length * LINK_BYTES;
+  for (const [key, value] of Object.entries(span.attributes)) {
+    bytes += key.length + String(value).length;
+  }
+  return bytes;
+};
+
+interface Queued {
+  span: ReadableSpan;
+  root: boolean;
+  bytes: number;
+}
+
+// The spans of a trace, counted against MAX_TRACE_SPANS.
+interface TraceState {
+  spans: number;
+  limited: number;
+}
+
+export const startTraces = (options: TracesOptions): TracesExport => {
+  const stopped = new AbortController();
+  const serializer =
+    options.protocol === 'http/json' ? JsonTraceSerializer : ProtobufTraceSerializer;
+  const fault = (kind: TelemetryFault): void => safely(() => options.faulted(kind));
+  const send = sender({
+    ...options,
+    stopped: stopped.signal,
+    decode: (body) => ProtobufTraceSerializer.deserializeResponse(body),
+    rejectedKey: 'rejectedSpans',
+    untypedEmpty: false,
+  });
+  const counts: SpanCounts = {
+    created: 0,
+    exported: 0,
+    rejected: 0,
+    lost: 0,
+    dropped: 0,
+    droppedRoots: 0,
+    limited: 0,
+  };
+  const kinds = new Map(options.spans.map((spec) => [spec.kind, new Set(spec.attributes)]));
+
+  const queue: Queued[] = [];
+  let queuedBytes = 0;
+  let children = 0;
+  let childBytes = 0;
+  let closed = false;
+  // Whether the last export was taken: a full batch is sent at once only then, so that a receiver
+  // that fails is not sent one export after another.
+  let taking = true;
+  let exporting: Promise<void> | null = null;
+
+  const dequeued = (entry: Queued): void => {
+    queuedBytes -= entry.bytes;
+    if (!entry.root) {
+      children -= 1;
+      childBytes -= entry.bytes;
+    }
+  };
+
+  const fits = (bytes: number): boolean =>
+    queue.length < MAX_QUEUED_SPANS && queuedBytes + bytes <= MAX_QUEUED_BYTES;
+
+  // A root takes the place of the oldest child when the queue is full; a child may not take the
+  // share kept for the roots.
+  const admit = (span: ReadableSpan): void => {
+    counts.created += 1;
+    const root = span.parentSpanContext === undefined;
+    if (closed) {
+      if (root) counts.droppedRoots += 1;
+      else counts.dropped += 1;
+      return;
+    }
+    const bytes = sizeOf(span);
+    if (root) {
+      while (!fits(bytes)) {
+        const index = queue.findIndex((entry) => !entry.root);
+        if (index === -1) break;
+        const [evicted] = queue.splice(index, 1);
+        if (evicted !== undefined) dequeued(evicted);
+        counts.dropped += 1;
+      }
+      if (!fits(bytes)) {
+        counts.droppedRoots += 1;
+        return;
+      }
+    } else if (
+      !fits(bytes) ||
+      children >= MAX_QUEUED_SPANS - ROOT_SPANS_KEPT ||
+      childBytes + bytes > MAX_QUEUED_BYTES - ROOT_BYTES_KEPT
+    ) {
+      counts.dropped += 1;
+      return;
+    }
+    queue.push({ span, root, bytes });
+    queuedBytes += bytes;
+    if (!root) {
+      children += 1;
+      childBytes += bytes;
+    }
+    if (queue.length >= MAX_BATCH_SPANS && taking) void flush();
+  };
+
+  const exportBatch = async (): Promise<void> => {
+    const batch = queue.splice(0, MAX_BATCH_SPANS);
+    for (const entry of batch) dequeued(entry);
+    let body: Uint8Array | undefined;
+    try {
+      body = serializer.serializeRequest(batch.map((entry) => entry.span));
+    } catch {
+      body = undefined;
+    }
+    if (body === undefined) {
+      counts.lost += batch.length;
+      fault('serialization');
+      return;
+    }
+    const outcome = await send(body);
+    if (outcome.outcome === 'exported') {
+      const rejected = Math.min(outcome.rejected, batch.length);
+      counts.rejected += rejected;
+      counts.exported += batch.length - rejected;
+    } else {
+      counts.lost += batch.length;
+    }
+    taking = outcome.outcome === 'exported';
+    safely(() => options.exported(outcome));
+  };
+
+  // One export at a time; resolves when the one under way, or the one started, has ended.
+  const flush = (): Promise<void> => {
+    if (exporting === null && queue.length > 0 && !stopped.signal.aborted) {
+      exporting = exportBatch().finally(() => {
+        exporting = null;
+      });
+    }
+    return exporting ?? Promise.resolve();
+  };
+
+  const processor: SpanProcessor = {
+    onStart: () => undefined,
+    onEnd: (span) => {
+      try {
+        admit(span);
+      } catch {
+        fault('internal');
+      }
+    },
+    forceFlush: () => Promise.resolve(),
+    shutdown: () => Promise.resolve(),
+  };
+
+  const removeHandler = onInternalError(() => fault('internal'));
+  // Nothing is registered globally: no other code of the process can make a span of this tracer.
+  const provider = new TracerProvider({
+    resource: resourceFromAttributes({ ...options.resource }),
+    idGenerator: ID_GENERATOR,
+    // The daemon chooses the traces it keeps, a session at a time, before it starts one.
+    sampler: new AlwaysOnSampler(),
+    spanLimits: {
+      attributeCountLimit: MAX_SPAN_ATTRIBUTES,
+      attributeValueLengthLimit: MAX_ATTRIBUTE_CHARS,
+      linkCountLimit: MAX_LINKS,
+      eventCountLimit: 0,
+    },
+    spanProcessors: [processor],
+  });
+  const tracer = provider.getTracer('nullrivet');
+  const timer = setInterval(() => void flush(), TRACES_INTERVAL_MS);
+  timer.unref();
+
+  // Keeps the attributes the span's kind declares; the others are dropped and counted.
+  const declaredOf = (kind: string, given: SpanAttributes | undefined): Attributes => {
+    const keys = kinds.get(kind);
+    const kept: Attributes = {};
+    for (const [key, value] of Object.entries(given ?? {})) {
+      if (keys?.has(key) === true) kept[key] = value;
+      else fault('attributes');
+    }
+    return kept;
+  };
+
+  const linksOf = (refs: readonly SpanRef[] | undefined) =>
+    (refs ?? []).slice(0, MAX_LINKS).flatMap((ref) => {
+      if (!TRACE_ID.test(ref.traceId) || !SPAN_ID.test(ref.spanId)) {
+        fault('attributes');
+        return [];
+      }
+      return [{ context: { ...ref, traceFlags: TraceFlags.SAMPLED } }];
+    });
+
+  const begin = (start: SpanStart, parent: Span | null, state: TraceState): OpenSpan => {
+    if (closed) return NO_SPAN;
+    if (!kinds.has(start.kind)) {
+      fault('attributes');
+      return NO_SPAN;
+    }
+    let span: Span;
+    try {
+      span = tracer.startSpan(
+        start.name,
+        {
+          startTime: start.startMs,
+          attributes: declaredOf(start.kind, start.attributes),
+          links: linksOf(start.links),
+          root: parent === null,
+        },
+        parent === null ? ROOT_CONTEXT : trace.setSpan(ROOT_CONTEXT, parent),
+      ) as Span;
+    } catch {
+      fault('internal');
+      return NO_SPAN;
+    }
+    state.spans += 1;
+    const { traceId, spanId } = span.spanContext();
+    let ended = false;
+    return {
+      ref: { traceId, spanId },
+      child(next) {
+        if (state.spans >= MAX_TRACE_SPANS) {
+          state.limited += 1;
+          counts.limited += 1;
+          return NO_SPAN;
+        }
+        return begin(next, span, state);
+      },
+      end(end) {
+        if (ended) return;
+        ended = true;
+        try {
+          const attributes = declaredOf(start.kind, end.attributes);
+          if (parent === null && state.limited > 0) attributes[LIMITED_SPANS] = state.limited;
+          span.setAttributes(attributes);
+          if (end.status !== undefined) {
+            span.setStatus({
+              code: end.status === 'error' ? SpanStatusCode.ERROR : SpanStatusCode.OK,
+              ...(end.description === undefined
+                ? {}
+                : { message: end.description.slice(0, MAX_ATTRIBUTE_CHARS) }),
+            });
+          }
+          span.end(Math.max(end.endMs, start.startMs));
+        } catch {
+          fault('internal');
+        }
+      },
+    };
+  };
+
+  return {
+    trace: (start) => begin(start, null, { spans: 0, limited: 0 }),
+    counts,
+    async shutdown(ms) {
+      closed = true;
+      clearInterval(timer);
+      const drained = (async () => {
+        while (queue.length > 0 && !stopped.signal.aborted) await flush();
+        await exporting;
+      })();
+      const inTime = await settledWithin(drained, ms);
+      stopped.abort();
+      if (!inTime) await settledWithin(drained, ABORTED_EXPORT_MS);
+      for (const entry of queue.splice(0)) {
+        dequeued(entry);
+        if (entry.root) counts.droppedRoots += 1;
+        else counts.dropped += 1;
+      }
+      removeHandler();
+      void provider.shutdown().catch(() => undefined);
       return inTime;
     },
   };

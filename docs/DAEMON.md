@@ -461,7 +461,7 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `canary.failed` | A canary's check did not take a post, after a post it took | `source`, `key`, `error` |
 | `canary.restored` | A canary's check took a post after a refusal or a failure was told, while its canaries come in time | `source`, `key` |
 | `telemetry.failed`, `telemetry.restored`, `telemetry.partial`, `telemetry.fault` | An export of the metrics failed, or could not be started; an export succeeded after one failed; the receiver rejected part of one; an error inside the telemetry, once for each kind | `signal`, and `error`, `rejected` and `warning`, or `fault`; see [Telemetry](TELEMETRY.md#records) |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks`, and with telemetry `telemetry`: the exports `exported`, `failed` and `invalid`, the data points `rejected`, and the `faults` of each kind |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks`, and with telemetry `telemetry`: in `metrics`, the exports `exported`, `failed` and `invalid` and the data points `rejected`, and the `faults` of each kind |
 
 **An update while the daemon runs.** The daemon starts each task from its executable's path, which
 `--update` can replace while the daemon runs its own version. It compares the file at that path
@@ -845,7 +845,7 @@ read, stops its records, and the daemon drains as when a write fails.
 Before it exits, after a drain or once the input ended and every session ran, the daemon gives the
 notifications still waiting, and the canaries' posts under way, 10 seconds; a notification not sent
 by then is told as `notification.failed`. With `telemetry`, it then exports its metrics a last time,
-within 1.5 seconds, and writes its last `stats` record. Those of a daemon ended by a second signal or
+within 2 seconds, and writes its last `stats` record. Those of a daemon ended by a second signal or
 by SIGKILL are lost.
 
 ## Operation

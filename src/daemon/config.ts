@@ -145,20 +145,25 @@ export interface TelemetryHeader {
   value: string;
 }
 
-// Where the daemon exports its metrics, over OTLP/HTTP. Nothing of a task's material is sent: the
-// metrics hold counts, durations and the configuration's own names.
+// Where the daemon exports its metrics and its traces, over OTLP/HTTP. Nothing of a task's material
+// is sent: they hold counts, durations and the configuration's own names.
 export interface DaemonTelemetry {
-  // The value of the variable `endpointEnv` names, as given, and with `v1/metrics` appended as
-  // OTLP/HTTP appends it to a base endpoint. Both are held as credentials: an endpoint can carry
-  // one in its path.
+  // The value of the variable `endpointEnv` names, as given, and with `v1/metrics` and `v1/traces`
+  // appended as OTLP/HTTP appends them to a base endpoint. All are held as credentials: an
+  // endpoint can carry one in its path.
   endpoint: string;
   metricsUrl: string;
+  tracesUrl: string;
   protocol: 'http/protobuf' | 'http/json';
   timeoutMs: number;
   // Sent with every request, as the scheme, a space and the value, or the value alone. The values,
   // read from the variables named, are credentials.
   headers: Record<string, TelemetryHeader>;
-  metrics: { intervalMs: number };
+  // At least one of the two.
+  metrics?: { intervalMs: number };
+  // The share of the sessions traced, above 0 and up to 1. No configuration sets it while the daemon
+  // makes no span of its sessions: a block that traced nothing would otherwise be accepted.
+  traces?: { sampleRate: number };
   resource: Partial<Record<TelemetryResourceKey, string>>;
 }
 
@@ -669,6 +674,7 @@ export const daemonSecrets = (
             config.telemetry.endpoint,
             new URL(config.telemetry.endpoint).href,
             config.telemetry.metricsUrl,
+            config.telemetry.tracesUrl,
           ]),
         ].map((value) => ({ value, what: 'endpoint of the telemetry' })),
         ...Object.entries(config.telemetry.headers).map(([name, header]) => ({
@@ -1127,6 +1133,7 @@ const telemetryOf = (
   return {
     endpoint: configured,
     metricsUrl: `${endpoint.origin}${path}v1/metrics`,
+    tracesUrl: `${endpoint.origin}${path}v1/traces`,
     protocol,
     timeoutMs: timeoutSeconds * 1000,
     headers: telemetryHeaders(given.headers, env, taskVariables),

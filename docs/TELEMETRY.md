@@ -86,8 +86,8 @@ seconds.
 | `nullrivet.daemon.tokens.estimated` | Counter | `nullrivet.rule`, `nullrivet.model` | Of those, the tokens counted at estimates, for requests the provider reported no usage of. Not to be added to `nullrivet.daemon.tokens`. |
 | `nullrivet.daemon.findings` | Counter | `nullrivet.rule`, `nullrivet.severity` | Findings the sessions recorded. |
 | `nullrivet.daemon.evidence.verifications` | Counter | `nullrivet.rule`, `nullrivet.verdict` | What the daemon's verifier found of the sessions' evidence logs. |
-| `nullrivet.telemetry.exports` | Counter | `nullrivet.outcome` | Exports `exported`, `failed`, and `invalid`: answered with what is not an OTLP response. |
-| `nullrivet.telemetry.export.duration` | Histogram | `nullrivet.outcome` | How long an export took, its attempts included. |
+| `nullrivet.telemetry.exports` | Counter | `nullrivet.signal`, `nullrivet.outcome` | Exports `exported`, `failed`, and `invalid`: answered with what is not an OTLP response. |
+| `nullrivet.telemetry.export.duration` | Histogram | `nullrivet.signal`, `nullrivet.outcome` | How long an export took, its attempts included. |
 | `nullrivet.telemetry.rejected` | Counter | | Data points the receiver refused in answers that took the others. |
 | `nullrivet.telemetry.faults` | Counter | `nullrivet.reason` | Errors inside the telemetry: `collection`, `attributes`, `serialization`, `internal`; see [Failures](#failures). |
 
@@ -115,6 +115,7 @@ fixed vocabularies:
 | `nullrivet.token.type` | `input`, `output`, `cache_read`, `cache_write`. |
 | `nullrivet.verdict` | `complete`, `incomplete`, `corrupted`, or `unverified` when the verifier could not be run. |
 | `nullrivet.budget.resource` | `sessions`, `tokens`, `mcp_calls`. |
+| `nullrivet.signal` | `metrics`: what the export carried. |
 
 The number of series is bounded by the configuration: its rules, channels and models.
 
@@ -176,8 +177,8 @@ channel is told of them, and they are not exported.
 | `telemetry.partial` | The receiver rejected part of an export, or warned, after an export taken whole | `signal`, `rejected`, and `warning`: whether the receiver gave a message, whose text is not written |
 | `telemetry.fault` | The first error of a kind inside the telemetry | `signal`, `fault`, `error` |
 
-The `stats` record holds `telemetry`: the exports `exported`, `failed` and `invalid`, the data
-points `rejected`, and the `faults` of each kind.
+The `stats` record holds `telemetry`: in `metrics`, the exports `exported`, `failed` and `invalid`
+and the data points `rejected`; and the `faults` of each kind.
 
 ## Failures
 
@@ -193,7 +194,7 @@ never wait for an export, and an export that fails changes no beat and sends no 
   (`serialization`), and an error the SDK reports (`internal`) are counted, told once each in
   `telemetry.fault`, and the daemon runs on. Metrics that cannot be serialized are not sent.
 - **At the end.** Once the sessions drained and the notifications were sent, the metrics are
-  exported a last time, so that they count those; the export is given 1.5 seconds, and one not
+  exported a last time, so that they count those; the export is given 2 seconds, and one not
   ended then is ended and told as failed. The last `stats` record comes after it.
 
 ## Receiver

@@ -671,6 +671,7 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
     expect(loaded.ok ? loaded.value.telemetry : loaded.error).toEqual({
       endpoint: env.OTLP_ENDPOINT,
       metricsUrl: `https://otel.example:4318/ingest/${PATH_TOKEN}/v1/metrics`,
+      tracesUrl: `https://otel.example:4318/ingest/${PATH_TOKEN}/v1/traces`,
       protocol: 'http/protobuf',
       timeoutMs: 10_000,
       headers: {
@@ -687,6 +688,7 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
     expect(json.ok ? json.value.telemetry : json.error).toEqual({
       endpoint: 'http://127.0.0.1:4318/',
       metricsUrl: 'http://127.0.0.1:4318/v1/metrics',
+      tracesUrl: 'http://127.0.0.1:4318/v1/traces',
       protocol: 'http/json',
       timeoutMs: 5_000,
       headers: {},
@@ -754,7 +756,9 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
         env,
         'telemetry.metrics: unknown field "temporality"',
       ],
+      // Not taken while the daemon makes no span of its sessions.
       [minimal({ traces: {} }), env, 'telemetry: unknown field "traces"'],
+      [{ endpointEnv: 'OTLP_ENDPOINT', traces: {} }, env, 'telemetry: unknown field "traces"'],
       [minimal({ endpoint: env.OTLP_ENDPOINT }), env, 'telemetry: unknown field "endpoint"'],
       [minimal({ headers: [] }), env, 'telemetry.headers: must be an object'],
       [
@@ -905,10 +909,12 @@ describe.if(process.platform === 'linux')('loadConfig telemetry', () => {
     );
     if (!loaded.ok) throw new Error(loaded.error);
     const secrets = daemonSecrets(loaded.value, env);
-    expect(secrets).toContainEqual({
-      value: `https://otel.example:4318/ingest/${PATH_TOKEN}/v1/metrics`,
-      what: 'endpoint of the telemetry',
-    });
+    for (const signal of ['metrics', 'traces']) {
+      expect(secrets).toContainEqual({
+        value: `https://otel.example:4318/ingest/${PATH_TOKEN}/v1/${signal}`,
+        what: 'endpoint of the telemetry',
+      });
+    }
     expect(secrets).toContainEqual({ value: TOKEN, what: 'header Authorization of the telemetry' });
     expect(inertText(`the receiver said ${TOKEN} is not valid`, secrets)).not.toContain(TOKEN);
   });

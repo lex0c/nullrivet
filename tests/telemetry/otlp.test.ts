@@ -7,8 +7,12 @@ import {
   type ExportOutcome,
   type InstrumentSpec,
   type MetricsOptions,
+  type OpenSpan,
+  type SpanKindSpec,
   startMetrics,
+  startTraces,
   type TelemetryFault,
+  type TracesOptions,
 } from '../../src/telemetry/otlp.ts';
 
 interface Received {
@@ -579,6 +583,327 @@ describe('startMetrics', () => {
   });
 });
 
+const SPAN_KINDS: SpanKindSpec[] = [
+  { kind: 'session', attributes: ['rule', 'outcome'] },
+  { kind: 'step', attributes: ['step', ...Array.from({ length: 30 }, (_, index) => `a${index}`)] },
+];
+
+const traced = (url: string, extra: Partial<TracesOptions> = {}) => {
+  const outcomes: ExportOutcome[] = [];
+  const faults: TelemetryFault[] = [];
+  const traces = startTraces({
+    url,
+    protocol: 'http/json',
+    headers: { Authorization: 'Bearer otlp-token' },
+    timeoutMs: 5_000,
+    resource: { 'service.name': 'nullrivet', 'service.instance.id': 'instance-1' },
+    spans: SPAN_KINDS,
+    exported: (outcome) => outcomes.push(outcome),
+    faulted: (fault) => faults.push(fault),
+    ...extra,
+  });
+  return { traces, outcomes, faults };
+};
+
+interface JsonSpan {
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  name: string;
+  startTimeUnixNano: string | number;
+  endTimeUnixNano: string | number;
+  attributes: { key: string; value: { stringValue?: string; intValue?: string | number } }[];
+  links?: { traceId: string; spanId: string }[];
+  status?: { code?: number; message?: string };
+}
+
+const spansOf = (requests: readonly Received[]): JsonSpan[] =>
+  requests.flatMap((request) =>
+    (
+      JSON.parse(new TextDecoder().decode(request.body)) as {
+        resourceSpans: { scopeSpans: { spans: JsonSpan[] }[] }[];
+      }
+    ).resourceSpans
+      .flatMap((resource) => resource.scopeSpans)
+      .flatMap((scope) => scope.spans),
+  );
+
+const attributeOf = (span: JsonSpan | undefined, key: string) =>
+  span?.attributes.find((attribute) => attribute.key === key)?.value;
+
+const T0 = Date.UTC(2026, 11, 16, 10, 0, 0);
+const TRACES_URL = RECEIVER.url.replace('/v1/metrics', '/v1/traces');
+
+describe('startTraces', () => {
+  test('exports a trace as the daemon builds it: random ids, parents, times, attributes and status', async () => {
+    // The SDK's own ids come from Math.random: with it fixed, two traces would share theirs.
+    const random = spyOn(Math, 'random').mockReturnValue(0.5);
+    restores.push(() => random.mockRestore());
+    const { traces, outcomes, faults } = traced(TRACES_URL);
+    const root = traces.trace({
+      kind: 'session',
+      name: 'nullrivet.session',
+      startMs: T0,
+      attributes: { rule: 'ssh', undeclared: 'MARKER-undeclared' },
+    });
+    // Ended before it started: it ends at its start, never with a negative duration.
+    root.child({ kind: 'step', name: 'nullrivet.queue.wait', startMs: T0 + 10 }).end({
+      endMs: T0 + 5,
+    });
+    root.end({
+      endMs: T0 + 2_000,
+      status: 'error',
+      description: 'deadline',
+      attributes: { outcome: 'deadline' },
+    });
+    const other = traces.trace({ kind: 'session', name: 'nullrivet.session', startMs: T0 });
+    other.end({ endMs: T0 + 1 });
+    expect(await traces.shutdown(5_000)).toBe(true);
+    expect(faults).toEqual(['attributes']);
+    expect(outcomes).toMatchObject([{ outcome: 'exported', rejected: 0 }]);
+    expect(traces.counts).toMatchObject({ created: 3, exported: 3, lost: 0, dropped: 0 });
+    const [request] = RECEIVER.received;
+    expect(request?.path).toBe('/v1/traces');
+    expect(request?.headers['content-type']).toBe('application/json');
+    expect(request?.headers.authorization).toBe('Bearer otlp-token');
+    const spans = spansOf(RECEIVER.received);
+    const [first, second] = spans.filter((span) => span.name === 'nullrivet.session');
+    const step = spans.find((span) => span.name === 'nullrivet.queue.wait');
+    expect(first?.traceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(first?.spanId).toMatch(/^[0-9a-f]{16}$/);
+    expect(first?.traceId).not.toBe(second?.traceId);
+    expect(root.ref).toEqual({ traceId: first?.traceId ?? '', spanId: first?.spanId ?? '' });
+    expect(first?.parentSpanId ?? '').toBe('');
+    expect(step?.traceId).toBe(first?.traceId);
+    expect(step?.parentSpanId).toBe(first?.spanId);
+    const nanos = (value: string | number | undefined) => BigInt(value ?? -1);
+    expect(nanos(first?.startTimeUnixNano)).toBe(BigInt(T0) * 1_000_000n);
+    expect(nanos(first?.endTimeUnixNano)).toBe(BigInt(T0 + 2_000) * 1_000_000n);
+    expect(nanos(step?.endTimeUnixNano)).toBe(nanos(step?.startTimeUnixNano));
+    expect(first?.status).toEqual({ code: 2, message: 'deadline' });
+    expect(first?.attributes.map((attribute) => attribute.key)).toEqual(['rule', 'outcome']);
+    expect(JSON.stringify(spans)).not.toContain('MARKER');
+  });
+
+  test('cuts long values, caps the links, and keeps a trace within its spans, the root included', async () => {
+    const { traces } = traced(TRACES_URL);
+    const root = traces.trace({
+      kind: 'session',
+      name: 'nullrivet.session',
+      startMs: T0,
+      attributes: { rule: 'r'.repeat(300) },
+    });
+    const ref = root.ref ?? { traceId: '', spanId: '' };
+    for (let index = 0; index < 600; index++) {
+      root
+        .child({
+          kind: 'step',
+          name: 'step',
+          startMs: T0,
+          ...(index === 0 ? { links: Array.from({ length: 40 }, () => ref) } : {}),
+        })
+        .end({ endMs: T0 + 1 });
+    }
+    // A span past the limit has no ids, and what is made of it is not kept either.
+    const past = root.child({ kind: 'step', name: 'step', startMs: T0 });
+    expect(past.ref).toBeUndefined();
+    past.child({ kind: 'step', name: 'step', startMs: T0 }).end({ endMs: T0 });
+    root.end({ endMs: T0 + 2 });
+    await traces.shutdown(5_000);
+    expect(traces.counts).toMatchObject({ created: 512, exported: 512, limited: 90 });
+    const spans = spansOf(RECEIVER.received);
+    expect(spans).toHaveLength(512);
+    const exportedRoot = spans.find((span) => span.name === 'nullrivet.session');
+    expect(attributeOf(exportedRoot, 'rule')?.stringValue).toHaveLength(255);
+    expect(Number(attributeOf(exportedRoot, 'nullrivet.spans.limited')?.intValue)).toBe(90);
+    expect(spans.find((span) => (span.links ?? []).length > 0)?.links).toHaveLength(32);
+  });
+
+  test('keeps room for the roots in a full queue, dropping the children first', async () => {
+    const silent = blackhole();
+    stops.push(silent.stop);
+    const { traces } = traced(silent.url, { timeoutMs: 30_000 });
+    const roots = Array.from({ length: 8 }, () =>
+      traces.trace({ kind: 'session', name: 'nullrivet.session', startMs: T0 }),
+    );
+    for (const root of roots) {
+      for (let index = 0; index < 400; index++) {
+        root.child({ kind: 'step', name: 'step', startMs: T0 }).end({ endMs: T0 });
+      }
+    }
+    // The first 256 are in an export that does not end; the children may take the queue but for
+    // the share kept for the roots.
+    expect(traces.counts).toMatchObject({ created: 3_200, dropped: 3_200 - 256 - 1_792 });
+    for (const root of roots) root.end({ endMs: T0 + 1 });
+    // Past the queue's room, each root takes the place of a child.
+    for (let index = 0; index < 300; index++) {
+      traces.trace({ kind: 'session', name: 'nullrivet.session', startMs: T0 }).end({ endMs: T0 });
+    }
+    expect(traces.counts).toMatchObject({
+      created: 3_508,
+      dropped: 3_200 - 256 - 1_792 + 52,
+      droppedRoots: 0,
+    });
+    const begun = performance.now();
+    expect(await traces.shutdown(500)).toBe(false);
+    expect(performance.now() - begun).toBeLessThan(1_000);
+    // What was ended is counted once: exported, refused, lost with an export, or dropped.
+    const { created, exported, rejected, lost, dropped, droppedRoots } = traces.counts;
+    expect(lost).toBe(256);
+    expect(exported + rejected + lost + dropped + droppedRoots).toBe(created);
+  });
+
+  test('drops children past the bytes the queue holds, before it is full of them', async () => {
+    const silent = blackhole();
+    stops.push(silent.stop);
+    const { traces } = traced(silent.url, { timeoutMs: 30_000 });
+    const wide = Object.fromEntries(
+      Array.from({ length: 30 }, (_, index) => [`a${index}`, 'v'.repeat(300)]),
+    );
+    const roots = Array.from({ length: 3 }, () =>
+      traces.trace({ kind: 'session', name: 'nullrivet.session', startMs: T0 }),
+    );
+    for (const root of roots) {
+      for (let index = 0; index < 400; index++) {
+        root
+          .child({ kind: 'step', name: 'step', startMs: T0, attributes: wide })
+          .end({ endMs: T0 });
+      }
+    }
+    const { dropped } = traces.counts;
+    expect(dropped).toBeGreaterThan(0);
+    expect(1_200 - 256 - dropped).toBeLessThan(1_792);
+    for (const root of roots) root.end({ endMs: T0 + 1 });
+    expect(traces.counts.droppedRoots).toBe(0);
+    await traces.shutdown(300);
+  });
+
+  describe('answers', () => {
+    const exportOne = async (answer: Answer, protocol: TracesOptions['protocol'] = 'http/json') => {
+      RECEIVER.answer(answer);
+      const { traces, outcomes } = traced(TRACES_URL, { protocol });
+      const root = traces.trace({ kind: 'session', name: 'nullrivet.session', startMs: T0 });
+      for (let index = 0; index < 2; index++) {
+        root.child({ kind: 'step', name: 'step', startMs: T0 }).end({ endMs: T0 });
+      }
+      root.end({ endMs: T0 + 1 });
+      await traces.shutdown(5_000);
+      return { outcomes, counts: traces.counts };
+    };
+
+    test('takes an empty answer without a type for no export: the exception is the metrics only', async () => {
+      for (const protocol of ['http/json', 'http/protobuf'] as const) {
+        const { outcomes, counts } = await exportOne(() => new Response(null), protocol);
+        expect(outcomes).toMatchObject([{ outcome: 'invalid' }]);
+        expect(counts).toMatchObject({ exported: 0, lost: 3 });
+      }
+    });
+
+    test('counts the spans a receiver refused in an answer that took the others', async () => {
+      const json = await exportOne(() =>
+        Response.json({ partialSuccess: { rejectedSpans: '2', errorMessage: 'bad span' } }),
+      );
+      expect(json.outcomes).toMatchObject([{ outcome: 'exported', rejected: 2, warning: true }]);
+      expect(json.counts).toMatchObject({ exported: 1, rejected: 2 });
+      const protobuf = await exportOne(
+        () =>
+          new Response(protobufPartial(1, 'bad span'), {
+            headers: { 'content-type': 'application/x-protobuf' },
+          }),
+        'http/protobuf',
+      );
+      expect(protobuf.outcomes).toMatchObject([{ outcome: 'exported', rejected: 1 }]);
+      expect(protobuf.counts).toMatchObject({ exported: 2, rejected: 1 });
+    });
+
+    test('sends a full batch at once only to a receiver whose last export was taken', async () => {
+      RECEIVER.answer(() => new Response('', { status: 400 }));
+      const { traces, outcomes } = traced(TRACES_URL);
+      // A trace a batch, each within the spans a trace may hold.
+      const roots = [0, 1].map(() =>
+        traces.trace({ kind: 'session', name: 'nullrivet.session', startMs: T0 }),
+      );
+      const batch = (root: OpenSpan | undefined) => {
+        for (let index = 0; index < 256; index++) {
+          root?.child({ kind: 'step', name: 'step', startMs: T0 }).end({ endMs: T0 });
+        }
+      };
+      batch(roots[0]);
+      for (let waited = 0; outcomes.length === 0 && waited < 2_000; waited += 20) {
+        await Bun.sleep(20);
+      }
+      batch(roots[1]);
+      await Bun.sleep(200);
+      expect(RECEIVER.received).toHaveLength(1);
+      for (const root of roots) root.end({ endMs: T0 + 1 });
+      await traces.shutdown(5_000);
+      // At its stop, what is left is sent: the 256 spans held back and the roots.
+      expect(RECEIVER.received).toHaveLength(3);
+      expect(outcomes.map((outcome) => outcome.error)).toEqual([
+        'HTTP 400',
+        'HTTP 400',
+        'HTTP 400',
+      ]);
+      expect(traces.counts).toMatchObject({ created: 514, lost: 514 });
+    });
+  });
+
+  test('exports each signal on its own: one whose receiver fails does not hold the other back', async () => {
+    let down = '/v1/traces';
+    const routed = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: (request) =>
+        new URL(request.url).pathname === down
+          ? new Response('', { status: 503 })
+          : request.headers.get('content-type') === 'application/json'
+            ? Response.json({})
+            : new Response(null),
+    });
+    stops.push(() => routed.stop(true));
+    const base = `http://127.0.0.1:${routed.port}`;
+    for (const path of ['/v1/traces', '/v1/metrics']) {
+      down = path;
+      const metrics = start(`${base}/v1/metrics`, { timeoutMs: 1_000 });
+      const spans = traced(`${base}/v1/traces`, { timeoutMs: 1_000 });
+      spans.traces.trace({ kind: 'session', name: 'nullrivet.session', startMs: T0 }).end({
+        endMs: T0,
+      });
+      await Promise.all([metrics.metrics.shutdown(5_000), spans.traces.shutdown(5_000)]);
+      expect(metrics.outcomes).toMatchObject([
+        { outcome: path === '/v1/metrics' ? 'failed' : 'exported' },
+      ]);
+      expect(spans.outcomes).toMatchObject([
+        { outcome: path === '/v1/traces' ? 'failed' : 'exported' },
+      ]);
+    }
+  });
+
+  test('counts an error of the SDK once, as a fault of the earliest export that still runs', async () => {
+    const metrics = start(RECEIVER.url);
+    const spans = traced(TRACES_URL);
+    globalErrorHandler(new Error('an error of the SDK'));
+    expect(metrics.faults).toEqual(['internal']);
+    expect(spans.faults).toEqual([]);
+    await metrics.metrics.shutdown(5_000);
+    globalErrorHandler(new Error('an error of the SDK'));
+    expect(spans.faults).toEqual(['internal']);
+    await spans.traces.shutdown(5_000);
+  });
+
+  test('makes no span of a kind it was not given, nor once it stopped', async () => {
+    const { traces, faults } = traced(TRACES_URL);
+    expect(traces.trace({ kind: 'unknown', name: 'x', startMs: T0 }).ref).toBeUndefined();
+    expect(faults).toEqual(['attributes']);
+    await traces.shutdown(5_000);
+    const late = traces.trace({ kind: 'session', name: 'nullrivet.session', startMs: T0 });
+    expect(late.ref).toBeUndefined();
+    late.end({ endMs: T0 });
+    expect(traces.counts.created).toBe(0);
+    expect(RECEIVER.received).toHaveLength(0);
+  });
+});
+
 describe('startMetrics in its own process', () => {
   const PROBE = join(import.meta.dir, '..', 'helpers', 'otlp-probe.ts');
   const TOKEN = 'otlp-probe-token';
@@ -587,6 +912,7 @@ describe('startMetrics in its own process', () => {
     url: string,
     env: Record<string, string>,
     protocol = 'http/json',
+    signal = 'metrics',
   ): Promise<{ stdout: string; stderr: string; result: Record<string, unknown> }> => {
     const child = Bun.spawn(
       [
@@ -596,6 +922,7 @@ describe('startMetrics in its own process', () => {
         url,
         JSON.stringify({ Authorization: `Bearer ${TOKEN}` }),
         protocol,
+        signal,
       ],
       { env: { PATH: process.env.PATH ?? '', ...env }, stdout: 'pipe', stderr: 'pipe' },
     );
@@ -648,6 +975,52 @@ describe('startMetrics in its own process', () => {
       expect(request?.headers['content-encoding']).toBeUndefined();
       if (protocol === 'http/json') {
         expect(metricsOf(request).get('probe.count')?.sum?.aggregationTemporality).toBe(2);
+      }
+    }
+    expect(decoy.received).toHaveLength(0);
+  }, 30_000);
+
+  test('reads none of the OTEL_ variables of the traces either', async () => {
+    const decoy = receiver();
+    stops.push(decoy.stop);
+    const hostile = {
+      OTEL_SDK_DISABLED: 'true',
+      OTEL_SERVICE_NAME: 'LEAK-service',
+      OTEL_RESOURCE_ATTRIBUTES: 'leak=LEAK-resource',
+      OTEL_EXPORTER_OTLP_ENDPOINT: decoy.url.replace('/v1/metrics', ''),
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: decoy.url,
+      OTEL_EXPORTER_OTLP_HEADERS: 'x-leak=LEAK-header',
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: 'x-leak-traces=LEAK-header',
+      OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: 'grpc',
+      OTEL_TRACES_EXPORTER: 'none',
+      OTEL_TRACES_SAMPLER: 'always_off',
+      OTEL_TRACES_SAMPLER_ARG: '0',
+      OTEL_BSP_MAX_QUEUE_SIZE: '1',
+      OTEL_BSP_SCHEDULE_DELAY: '1',
+      OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT: '1',
+      OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT: '0',
+      OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT: '1',
+      OTEL_PROPAGATORS: 'b3',
+      OTEL_LOG_LEVEL: 'all',
+    };
+    for (const protocol of ['http/json', 'http/protobuf']) {
+      RECEIVER.received.length = 0;
+      const { stdout, stderr, result } = await probe(TRACES_URL, hostile, protocol, 'traces');
+      expect(result).toMatchObject({
+        inTime: true,
+        outcomes: [{ outcome: 'exported' }],
+        faults: [],
+      });
+      expect(stdout.trim().split('\n')).toHaveLength(1);
+      expect(stderr).toBe('');
+      expect(RECEIVER.received).toHaveLength(1);
+      const [request] = RECEIVER.received;
+      expect(request?.path).toBe('/v1/traces');
+      const everything = `${JSON.stringify(request?.headers)}${Buffer.from(request?.body ?? []).toString('latin1')}`;
+      expect(everything).not.toContain('LEAK');
+      if (protocol === 'http/json') {
+        const [span] = spansOf(RECEIVER.received);
+        expect(attributeOf(span, 'probe.value')?.stringValue).toHaveLength(255);
       }
     }
     expect(decoy.received).toHaveLength(0);

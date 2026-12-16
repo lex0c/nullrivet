@@ -949,7 +949,7 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
     expect(request?.body).toContain('e2e-environment');
     expect(records.filter((record) => record.type.startsWith('telemetry.'))).toEqual([]);
     expect(records.find((record) => record.type === 'stats')).toMatchObject({
-      telemetry: { exported: 1, failed: 0, invalid: 0, rejected: 0 },
+      telemetry: { metrics: { exported: 1, failed: 0, invalid: 0, rejected: 0 } },
     });
     expect(`${stderr}${JSON.stringify(records)}`).not.toContain(TOKEN);
   }, 30_000);
@@ -980,7 +980,7 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
       },
     ]);
     expect(records.find((record) => record.type === 'stats')).toMatchObject({
-      telemetry: { exported: 0, failed: 0, invalid: 1 },
+      telemetry: { metrics: { exported: 0, failed: 0, invalid: 1 } },
     });
     expect(`${stderr}${JSON.stringify(records)}`).not.toContain(TOKEN);
   }, 30_000);
@@ -1013,7 +1013,7 @@ describe.if(process.platform === 'linux')('--daemon telemetry', () => {
         { v: 1, type: 'telemetry.failed', signal: 'metrics', error: 'no answer in time' },
       ]);
       expect(records.find((record) => record.type === 'stats')).toMatchObject({
-        telemetry: { exported: 0, failed: 1 },
+        telemetry: { metrics: { exported: 0, failed: 1 } },
       });
       expect(JSON.stringify(records)).not.toContain(endpoint);
     } finally {

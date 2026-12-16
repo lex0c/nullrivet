@@ -9,6 +9,7 @@ import { type KeptBudget, keptBudget, WRITE_MS } from './budget-file.ts';
 import { Canaries } from './canary.ts';
 import {
   type DaemonConfig,
+  type DaemonTelemetry,
   daemonSecrets,
   engagementChanged,
   exposureProblem,
@@ -51,11 +52,23 @@ const KILL_WAIT_MS = 10_000;
 const NOTIFY_DRAIN_MS = 10_000;
 // How long the budget file's last writes are given at the end: as long as one write is.
 const BUDGET_CLOSE_MS = WRITE_MS;
-// How long the last export of the metrics is given at the end, once the notifications are sent: a
-// receiver that does not answer holds the stop back no longer.
-const TELEMETRY_CLOSE_MS = 1_500;
+// How long the last exports of the metrics and the traces are given at the end, together, once the
+// notifications are sent: a receiver that does not answer holds the stop back no longer.
+const TELEMETRY_CLOSE_MS = 2_000;
 
 const USAGE = `usage: ${DAEMON_USAGE}`;
+
+const telemetryText = (telemetry: DaemonTelemetry): string => {
+  const signals = [
+    ...(telemetry.metrics === undefined
+      ? []
+      : [`metrics exported every ${telemetry.metrics.intervalMs / 1000} s`]),
+    ...(telemetry.traces === undefined
+      ? []
+      : [`traces of ${Math.round(telemetry.traces.sampleRate * 1000) / 10}% of the sessions`]),
+  ];
+  return `${signals.join(' and ')} over ${telemetry.protocol}`;
+};
 
 const outcomeOf = (error: string | null): string =>
   error === null ? 'delivered' : `not delivered: ${error}`;
@@ -144,10 +157,7 @@ const run = async (args: readonly string[]): Promise<number> => {
     return EXIT.usage;
   }
   if (options.includes('--check')) {
-    const telemetry =
-      config.telemetry === undefined
-        ? ''
-        : `, metrics exported every ${config.telemetry.metrics.intervalMs / 1000} s over ${config.telemetry.protocol}`;
+    const telemetry = config.telemetry === undefined ? '' : `, ${telemetryText(config.telemetry)}`;
     process.stdout.write(
       `the configuration ${config.path} is valid: ${config.rules.length} rule(s), ${config.notifications?.channels.length ?? 0} notification channel(s)${telemetry}\n`,
     );
@@ -334,8 +344,7 @@ const run = async (args: readonly string[]): Promise<number> => {
     ...(config.telemetry === undefined
       ? {}
       : {
-          telemetryStats: () =>
-            telemetry === null ? {} : { ...telemetry.stats, faults: { ...telemetry.stats.faults } },
+          telemetryStats: () => (telemetry === null ? {} : { ...telemetry.stats }),
         }),
   });
   endSessions = () => supervisor.kill();

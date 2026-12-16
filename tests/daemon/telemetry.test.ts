@@ -6,8 +6,8 @@ import type { SessionRecord } from '../../src/daemon/session.ts';
 import type { OutputRecord } from '../../src/daemon/supervisor.ts';
 import {
   type DaemonSnapshot,
+  type ExportModule,
   INSTRUMENTS,
-  type StartMetrics,
   Telemetry,
   type TelemetryDeps,
 } from '../../src/daemon/telemetry.ts';
@@ -15,9 +15,11 @@ import type {
   ExportOutcome,
   MetricsOptions,
   Observation,
+  SpanCounts,
   TelemetryFault,
+  TracesOptions,
 } from '../../src/telemetry/otlp.ts';
-import { startMetrics } from '../../src/telemetry/otlp.ts';
+import { startMetrics, startTraces } from '../../src/telemetry/otlp.ts';
 
 const rule = (extra: Partial<DaemonRule> = {}): DaemonRule => ({
   id: 'ssh',
@@ -37,12 +39,16 @@ const rule = (extra: Partial<DaemonRule> = {}): DaemonRule => ({
 const SETTINGS: DaemonTelemetry = {
   endpoint: 'http://127.0.0.1:1',
   metricsUrl: 'http://127.0.0.1:1/v1/metrics',
+  tracesUrl: 'http://127.0.0.1:1/v1/traces',
   protocol: 'http/json',
   timeoutMs: 5_000,
   headers: { Authorization: { scheme: 'Bearer', value: 'otlp-token-secret' } },
   metrics: { intervalMs: 3_600_000 },
   resource: { 'deployment.environment.name': 'production' },
 };
+
+const BOTH: DaemonTelemetry = { ...SETTINGS, traces: { sampleRate: 1 } };
+const { metrics: _metrics, ...TRACES_ONLY } = BOTH;
 
 const snapshot = (): DaemonSnapshot => ({
   counts: {
@@ -97,25 +103,52 @@ const snapshot = (): DaemonSnapshot => ({
   socket: { connections: 2, refused: 1, evicted: 0 },
 });
 
-// Starts the telemetry with an export that keeps what it is given, in place of the SDK's.
-const started = async (extra: Partial<TelemetryDeps> = {}) => {
+const NO_SPANS: SpanCounts = {
+  created: 0,
+  exported: 0,
+  rejected: 0,
+  lost: 0,
+  dropped: 0,
+  droppedRoots: 0,
+  limited: 0,
+};
+
+// Starts the telemetry with exports that keep what they are given, in place of the SDK's.
+const started = async (
+  extra: Partial<TelemetryDeps> = {},
+  settings: DaemonTelemetry = SETTINGS,
+  shutdownMs = 0,
+) => {
   const written: OutputRecord[] = [];
   const recorded: Observation[] = [];
   let options: MetricsOptions | undefined;
+  let tracesOptions: TracesOptions | undefined;
+  const spans: SpanCounts = { ...NO_SPANS };
   let clock = 1_000;
-  const load = async (): Promise<StartMetrics> => (given) => {
-    options = given;
-    return {
-      record: (name, value, attributes) =>
-        recorded.push({ name, value, ...(attributes === undefined ? {} : { attributes }) }),
-      shutdown: async () => true,
-    };
-  };
+  const stop = () => new Promise<boolean>((resolve) => setTimeout(() => resolve(true), shutdownMs));
+  const load = async (): Promise<ExportModule> => ({
+    startMetrics: (given) => {
+      options = given;
+      return {
+        record: (name, value, attributes) =>
+          recorded.push({ name, value, ...(attributes === undefined ? {} : { attributes }) }),
+        shutdown: stop,
+      };
+    },
+    startTraces: (given) => {
+      tracesOptions = given;
+      return {
+        trace: () => ({ child: () => ({}) as never, end: () => undefined }),
+        counts: spans,
+        shutdown: stop,
+      };
+    },
+  });
   const telemetry = await Telemetry.start({
     config: {
       budget: { sessionsPerHour: 30, tokensPerHour: 2_000_000, mcpCallsPerHour: 50 },
       rules: [rule()],
-      telemetry: SETTINGS,
+      telemetry: settings,
     },
     version: '9.9.9',
     snapshot,
@@ -129,9 +162,14 @@ const started = async (extra: Partial<TelemetryDeps> = {}) => {
     telemetry,
     written,
     recorded,
+    spans,
     options: () => {
       if (options === undefined) throw new Error('the export was not started');
       return options;
+    },
+    tracesOptions: () => {
+      if (tracesOptions === undefined) throw new Error('the traces were not started');
+      return tracesOptions;
     },
     advance: (ms: number) => {
       clock += ms;
@@ -257,7 +295,15 @@ describe('Telemetry', () => {
     expect(value('nullrivet.daemon.heartbeat.beats', { 'nullrivet.outcome': 'sent' })).toBe(10);
     expect(value('nullrivet.daemon.canaries', { 'nullrivet.outcome': 'limited' })).toBe(1);
     expect(value('nullrivet.daemon.socket.rejected', { 'nullrivet.reason': 'refused' })).toBe(1);
-    expect(value('nullrivet.telemetry.exports', { 'nullrivet.outcome': 'failed' })).toBe(0);
+    expect(
+      value('nullrivet.telemetry.exports', {
+        'nullrivet.signal': 'metrics',
+        'nullrivet.outcome': 'failed',
+      }),
+    ).toBe(0);
+    // No traces are configured: no series of them.
+    expect(JSON.stringify(observations)).not.toContain('traces');
+    expect(JSON.stringify(observations)).not.toContain('nullrivet.telemetry.spans');
     // The canaries' checks are counted together: a check's key is the operator's, but one series
     // per key would grow with them.
     expect(JSON.stringify(observations)).not.toContain('vm-prod-01');
@@ -351,7 +397,7 @@ describe('Telemetry', () => {
       { type: 'telemetry.restored', signal: 'metrics' },
       { type: 'telemetry.failed', signal: 'metrics', error: 'HTTP 503' },
     ]);
-    expect(telemetry.stats).toMatchObject({ exported: 2, failed: 3, invalid: 0, rejected: 0 });
+    expect(telemetry.stats.metrics).toEqual({ exported: 2, failed: 3, invalid: 0, rejected: 0 });
   });
 
   test('takes an answer that is not OTLP for no export: no success and no recovery', async () => {
@@ -371,7 +417,7 @@ describe('Telemetry', () => {
         error: 'an answer that is not application/x-protobuf',
       },
     ]);
-    expect(telemetry.stats).toMatchObject({ exported: 1, failed: 1, invalid: 3 });
+    expect(telemetry.stats.metrics).toMatchObject({ exported: 1, failed: 1, invalid: 3 });
     expect(
       recorded
         .filter((observation) => observation.name === 'nullrivet.telemetry.export.duration')
@@ -399,7 +445,7 @@ describe('Telemetry', () => {
       { type: 'telemetry.partial', signal: 'metrics', rejected: 3, warning: true },
       { type: 'telemetry.partial', signal: 'metrics', rejected: 0, warning: true },
     ]);
-    expect(telemetry.stats.rejected).toBe(5);
+    expect(telemetry.stats.metrics?.rejected).toBe(5);
   });
 
   test('tells each kind of fault once, and counts every one', async () => {
@@ -413,6 +459,147 @@ describe('Telemetry', () => {
       serialization: 0,
       internal: 1,
     });
+  });
+
+  test('starts the traces beside the metrics, to their own URL, as one instance of the daemon', async () => {
+    const { options, tracesOptions } = await started({}, BOTH);
+    expect(tracesOptions().url).toBe(SETTINGS.tracesUrl);
+    expect(tracesOptions().headers).toEqual({ Authorization: 'Bearer otlp-token-secret' });
+    expect(tracesOptions().resource).toEqual(options().resource);
+    const only = await started({}, TRACES_ONLY);
+    expect(() => only.options()).toThrow('the export was not started');
+    expect(only.telemetry.stats).toEqual({
+      traces: { exported: 0, failed: 0, invalid: 0, spans: NO_SPANS },
+      faults: { collection: 0, attributes: 0, serialization: 0, internal: 0 },
+    });
+  });
+
+  test("tells each signal's failures, recoveries and faults apart", async () => {
+    const { written, options, tracesOptions, telemetry } = await started({}, BOTH);
+    const outcome = (extra: Partial<ExportOutcome>): ExportOutcome => ({
+      outcome: 'exported',
+      durationMs: 12,
+      rejected: 0,
+      warning: false,
+      ...extra,
+    });
+    tracesOptions().exported(outcome({ outcome: 'failed', error: 'HTTP 503' }));
+    options().exported(outcome({}));
+    options().exported(
+      outcome({ outcome: 'invalid', error: 'HTTP 204, where an OTLP receiver answers 200' }),
+    );
+    tracesOptions().exported(outcome({ rejected: 4, warning: true }));
+    options().faulted('internal');
+    tracesOptions().faulted('internal');
+    tracesOptions().faulted('internal');
+    expect(written).toEqual([
+      { type: 'telemetry.failed', signal: 'traces', error: 'HTTP 503' },
+      {
+        type: 'telemetry.failed',
+        signal: 'metrics',
+        error: 'HTTP 204, where an OTLP receiver answers 200',
+      },
+      { type: 'telemetry.restored', signal: 'traces' },
+      { type: 'telemetry.partial', signal: 'traces', rejected: 4, warning: true },
+      {
+        type: 'telemetry.fault',
+        signal: 'metrics',
+        fault: 'internal',
+        error: 'the OpenTelemetry SDK reported an error',
+      },
+      {
+        type: 'telemetry.fault',
+        signal: 'traces',
+        fault: 'internal',
+        error: 'the OpenTelemetry SDK reported an error',
+      },
+    ]);
+    // The spans a receiver refused are counted by the export, not as data points.
+    expect(telemetry.stats).toMatchObject({
+      metrics: { exported: 1, failed: 0, invalid: 1, rejected: 0 },
+      traces: { exported: 1, failed: 1, invalid: 0 },
+      faults: { internal: 3 },
+    });
+  });
+
+  test("reads the spans' counts from the export, for the stats and the observations", async () => {
+    const { telemetry, spans, options } = await started({}, BOTH);
+    Object.assign(spans, { created: 9, exported: 5, rejected: 1, dropped: 2, droppedRoots: 1 });
+    expect(telemetry.stats.traces?.spans).toEqual({
+      ...NO_SPANS,
+      created: 9,
+      exported: 5,
+      rejected: 1,
+      dropped: 2,
+      droppedRoots: 1,
+    });
+    // A copy: the stats record does not change after it was written.
+    const stats = telemetry.stats;
+    spans.created = 10;
+    expect(stats.traces?.spans.created).toBe(9);
+    const observed = options()
+      .observe()
+      .filter((observation) => observation.name === 'nullrivet.telemetry.spans');
+    expect(
+      Object.fromEntries(
+        observed.map((observation) => [
+          observation.attributes?.['nullrivet.outcome'],
+          observation.value,
+        ]),
+      ),
+    ).toEqual({
+      created: 10,
+      exported: 5,
+      rejected: 1,
+      lost: 0,
+      dropped: 2,
+      dropped_root: 1,
+      limited: 0,
+    });
+    for (const observation of options().observe())
+      expect(declaredIn(observation, options())).toBe(true);
+  });
+
+  test('stops both signals within one time, not one after the other', async () => {
+    const { telemetry } = await started({}, BOTH, 300);
+    const begun = performance.now();
+    await telemetry.shutdown(1_000);
+    expect(performance.now() - begun).toBeLessThan(550);
+  });
+
+  test('tells a signal that could not be started, and exports the other', async () => {
+    const written: OutputRecord[] = [];
+    let metricsStarted = false;
+    const telemetry = await Telemetry.start({
+      config: {
+        budget: { sessionsPerHour: 1, tokensPerHour: 1 },
+        rules: [rule()],
+        telemetry: BOTH,
+      },
+      version: '9.9.9',
+      snapshot,
+      write: (record) => written.push(record),
+      secrets: [],
+      load: async () => ({
+        startMetrics: () => {
+          metricsStarted = true;
+          return { record: () => undefined, shutdown: async () => true };
+        },
+        startTraces: () => {
+          throw new Error('the tracer could not be made');
+        },
+      }),
+    });
+    expect(metricsStarted).toBe(true);
+    expect(written).toEqual([
+      {
+        type: 'telemetry.failed',
+        signal: 'traces',
+        error: 'the export could not be started: the tracer could not be made',
+      },
+    ]);
+    expect(telemetry.stats.traces?.spans).toEqual(NO_SPANS);
+    await telemetry.shutdown(100);
   });
 
   test('tells a start that failed, and runs on without an export', async () => {
@@ -432,6 +619,16 @@ describe('Telemetry', () => {
     telemetry.sessionEnded(session(), batch());
     telemetry.delivered('phone', { type: 'finding' } as Notification, 1);
     await telemetry.shutdown(100);
+    // A module that cannot be loaded fails each signal configured.
+    const both = await started(
+      {
+        load: async () => {
+          throw new Error('module not found');
+        },
+      },
+      BOTH,
+    );
+    expect(both.written.map((record) => record.signal)).toEqual(['metrics', 'traces']);
   });
 
   test('records nothing once it was shut down', async () => {
@@ -470,13 +667,18 @@ describe('Telemetry with the export of the SDK', () => {
       config: {
         budget: { sessionsPerHour: 30, tokensPerHour: 2_000_000 },
         rules: [rule()],
-        telemetry: { ...SETTINGS, metricsUrl: `http://127.0.0.1:${server.port}/v1/metrics` },
+        // With the traces, whose counts the metrics then hold; no session makes a span here.
+        telemetry: {
+          ...BOTH,
+          metricsUrl: `http://127.0.0.1:${server.port}/v1/metrics`,
+          tracesUrl: `http://127.0.0.1:${server.port}/v1/traces`,
+        },
       },
       version: '9.9.9',
       snapshot,
       write: (record) => written.push(record),
       secrets,
-      load: async () => startMetrics,
+      load: async () => ({ startMetrics, startTraces }),
     });
 
   test("exports counts and the configuration's names, nothing a task, a model or an event wrote", async () => {
@@ -539,6 +741,6 @@ describe('Telemetry with the export of the SDK', () => {
         error: 'an answer that is not application/json',
       },
     ]);
-    expect(telemetry.stats).toMatchObject({ exported: 0, failed: 0, invalid: 1 });
+    expect(telemetry.stats.metrics).toMatchObject({ exported: 0, failed: 0, invalid: 1 });
   });
 });

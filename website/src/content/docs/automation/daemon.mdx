@@ -417,7 +417,7 @@ second signal kills every session at once. A signal sent while the daemon starts
 same way: it finishes starting and stops at once, with its last records. An internal error of the daemon stops it as the first
 signal does, with the reason `internal error` and its details on stderr, and it exits with 1; the
 next signal kills every session at once. With `telemetry`, the metrics are exported a last time, for
-1.5 seconds at most, before the daemon exits.
+2 seconds at most, before the daemon exits.
 
 ## As a systemd unit
 
