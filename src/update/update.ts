@@ -171,21 +171,31 @@ interface Context {
   asset: string;
 }
 
-const check = async ({ io, real }: Context): Promise<UpdateOutcome> => {
+// How the version of the executable at `real` stands to the latest release, asked of GitHub.
+// Throws when either version cannot be read.
+export const releaseNews = async (
+  real: string,
+  io: Pick<UpdateIO, 'fetch' | 'signal'>,
+): Promise<{ available: boolean; message: string }> => {
   const installed = await installedVersion(real, io.signal);
   if (installed === null) throw new Error(`${real} does not report its version`);
   const latest = parseVersion(await latestVersion(io.fetch, io.signal)) as Version;
   const order = compareVersions(latest, installed);
-  if (order > 0) {
-    io.stdout(`nullrivet ${text(installed)} is installed; ${text(latest)} is the latest release\n`);
-    return 'available';
-  }
-  io.stdout(
-    order === 0
-      ? `nullrivet ${text(installed)} is the latest release\n`
-      : `nullrivet ${text(installed)} is newer than the latest release, ${text(latest)}\n`,
-  );
-  return 'current';
+  return {
+    available: order > 0,
+    message:
+      order > 0
+        ? `nullrivet ${text(installed)} is installed; ${text(latest)} is the latest release`
+        : order === 0
+          ? `nullrivet ${text(installed)} is the latest release`
+          : `nullrivet ${text(installed)} is newer than the latest release, ${text(latest)}`,
+  };
+};
+
+const check = async ({ io, real }: Context): Promise<UpdateOutcome> => {
+  const news = await releaseNews(real, io);
+  io.stdout(`${news.message}\n`);
+  return news.available ? 'available' : 'current';
 };
 
 const install = async (
