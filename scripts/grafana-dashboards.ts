@@ -1214,6 +1214,25 @@ const LINKS: Json[] = [
   },
 ];
 
+// The periods the time picker offers, none longer than seven days. A count needs each series' value
+// from before its period, which Prometheus keeps for 15 days: a period that begins before the oldest
+// data kept counts a series whole, as one that began within it. A longer period can still be typed.
+const TIMEPICKER: Json = {
+  quick_ranges: [
+    { display: 'Last 15 minutes', from: 'now-15m', to: 'now' },
+    { display: 'Last 30 minutes', from: 'now-30m', to: 'now' },
+    { display: 'Last 1 hour', from: 'now-1h', to: 'now' },
+    { display: 'Last 3 hours', from: 'now-3h', to: 'now' },
+    { display: 'Last 6 hours', from: 'now-6h', to: 'now' },
+    { display: 'Last 12 hours', from: 'now-12h', to: 'now' },
+    { display: 'Last 24 hours', from: 'now-24h', to: 'now' },
+    { display: 'Last 2 days', from: 'now-2d', to: 'now' },
+    { display: 'Last 7 days', from: 'now-7d', to: 'now' },
+    { display: 'Today so far', from: 'now/d', to: 'now' },
+    { display: 'Yesterday', from: 'now-1d/d', to: 'now-1d/d' },
+  ],
+};
+
 const dashboard = (spec: DashboardSpec): Json => {
   const q = queries(spec.filters);
   const panels: Json[] = [];
@@ -1290,6 +1309,7 @@ const dashboard = (spec: DashboardSpec): Json => {
     refresh: '1m',
     schemaVersion: 42,
     time: { from: 'now-6h', to: 'now' },
+    timepicker: TIMEPICKER,
     timezone: 'browser',
     links: LINKS,
     templating: { list: variables(spec.filters) },
@@ -1741,6 +1761,7 @@ const explorer = (): Json => {
     refresh: '',
     schemaVersion: 42,
     time: { from: 'now-6h', to: 'now' },
+    timepicker: TIMEPICKER,
     timezone: 'browser',
     links: LINKS,
     templating: {

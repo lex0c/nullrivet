@@ -148,6 +148,11 @@ Grafana loads four dashboards at its start, in its folder `nullrivet`, each link
   `increase()` or `rate()`: they leave out what a series counted before its first export, the whole
   count of a series that begins with it, as a rule's first critical finding, and they extrapolate
   counts into fractions.
+- **Periods.** A count needs each series' value from before its period, and Prometheus keeps 15
+  days, `--storage.tsdb.retention.time` in `compose.yaml`: a period that begins before the oldest
+  data kept counts a series whole, as one that began within it, and a graph's first interval shows
+  it as one bar. The time picker offers periods of 7 days at most; a longer one can still be typed,
+  and its counts are not exact.
 - **Zero and no data.** A counter has no series before its first count. A count without one is 0
   when a daemon of the filters exported in the period, and "No data" when none did. A share, as the
   success rate, has no data when nothing was counted to divide: no session concluded. The success

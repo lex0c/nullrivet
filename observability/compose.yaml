@@ -50,6 +50,9 @@ services:
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
+      # Prometheus's default, stated: a dashboard's count needs each series' value from before its
+      # period, so a period that begins before the oldest data kept counts a series whole.
+      - "--storage.tsdb.retention.time=15d"
       - "--web.enable-otlp-receiver"
       # Unless told otherwise, Prometheus lets a page of any origin read its answers. A pattern that
       # matches no origin a browser sends: its own pages need none.

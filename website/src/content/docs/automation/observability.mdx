@@ -148,7 +148,8 @@ the telemetry itself is exported.
 Filter them by environment, namespace, host, instance, rule or model. A count shows 0 when a daemon
 reported in the period and counted nothing, and *No data* when no daemon reported at all, so a
 silent daemon is not mistaken for a quiet one. A restarted daemon's counts add up across its
-restarts. The dashboards are read-only in Grafana.
+restarts. Counts are exact over a period that begins within the 15 days Prometheus keeps, and the
+time picker offers periods of up to 7 days. The dashboards are read-only in Grafana.
 
 **AI Performance** shows tokens by model, the requests to the model with their errors and retries,
 the tool calls and the compactions:
