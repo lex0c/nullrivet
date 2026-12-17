@@ -210,23 +210,24 @@ for those of the runs before it.
 | Compose refuses Grafana without its admin's password, or with it empty | `config` of both files, with no file of variables and the variable unset, then empty | Pass: refused both times, naming `GRAFANA_ADMIN_PASSWORD`. The collecting stack alone is taken without it. |
 | Signed in only | `/api/user` without credentials and as the admin; at the end, with a wrong password | Pass: 401, 200; 401. |
 | Grafana's settings | `/api/admin/settings`: anonymous use, sign-up, creation of organizations, Gravatar, the protection against repeated wrong sign-ins, reports of use, checks for updates of Grafana and of plugins, links for feedback, plugins installed at the start, the plugins' catalog, news, external snapshots, public dashboards | Pass: the protection on, each other off. |
-| Its data sources | The health of `prometheus` and `tempo`, through Grafana; 2 sessions, then their series in Prometheus and their traces in Tempo, by their records' `traceId`, read through Grafana's data sources | Pass: both healthy; the series and both traces read. |
+| Its data sources | The health of `prometheus` and `tempo`, through Grafana; 2 sessions of a daemon given a `service.namespace` of the run's own, its exports checked whole, then the run's counter of sessions in Prometheus and the sessions' traces in Tempo, by their records' `traceId`, read through Grafana's data sources. A series of an earlier run, which Prometheus's volume keeps, cannot pass for it. | Pass: both healthy; the run's counter read 2, and both traces read. |
 | The gateway by the loopback's names alone | A request to each published port for `127.0.0.1`, for `localhost`, and for another name, as a page that points its own name at 127.0.0.1 sends | Pass: the service answers the first two on each port; the gateway answers 421 to the other. |
+| The host and the services apart | The host's addresses; a request from the host to each service's own address on the network; the routes of Grafana and Prometheus, whose images can read them | Pass: the host has no address on `172.30.207.0/24`; no service answered at its own address; each of the two has the network's route alone. |
 | No connection out of the host from the stack | From Grafana and Prometheus, on the stack's network, and from the gateway: a request to an address, `1.1.1.1`, and to a name, `grafana.com`. Each first reaches Tempo, so that what ends a request is the network, and the host itself reaches the address and resolves the name. Only the end each one's network gives passes; any other, an HTTP error among them, counts as reached. | Pass. Grafana and Prometheus: no route to the address, and the name not resolved. The gateway: no answer from either, as it has a route but no outbound translation. |
-| No request from Grafana's pages outside it | A headless Chromium, outside the stack's networks as an operator's browser is, opens the login page, then signed in the home page, the dashboards, Explore, the data sources, the alert rules, the settings, the plugins and the profile. Through the DevTools protocol it records every request, answered or not, of the pages and of what they start: frames of other processes, workers, shared workers and service workers, each held at its start until it is watched; and the pages' links that make the browser connect ahead, as `preconnect`. A page of its own, which asks for an address from each of those and hints at one, is first shown to be seen whole. | Pass: 418 requests and WebSockets and 9 links, all to `127.0.0.1:3000`, but one `data:` URL; every target watched. The profile's page read the user signed in, and Grafana's live updates opened a WebSocket through the gateway. |
+| No request from Grafana's pages outside it | A headless Chromium, outside the stack's networks as an operator's browser is, opens the login page, then signed in the home page, the dashboards, Explore, the data sources, the alert rules, the settings, the plugins and the profile. Through the DevTools protocol it records every request, answered or not, of the pages and of what they start: frames of other processes, workers, shared workers and service workers, each held at its start until it is watched; and the pages' links that make the browser connect ahead, as `preconnect`. A page of its own, which asks for an address from each of those and hints at one, is first shown to be seen whole. Each page must have loaded as itself: no failed navigation, its document answered 200, where it was asked to be, its heading shown, and a password asked only on the sign-in's page. Opened without the session, the pages land on the sign-in, with their document answered 200, and fail it. | Pass: the 9 pages loaded; 418 requests and WebSockets and 9 links, all to `127.0.0.1:3000`, but one `data:` URL; every target watched. The profile's page read the user signed in, and Grafana's live updates opened a WebSocket through the gateway. |
 | Through a restart | `restart` of Grafana, then the admin signs in | Pass: a new start, and the admin signed in. |
 | With Prometheus or Tempo stopped | Grafana's health, the admin's sign-in, the data source's health, and the service's port on the gateway; then the service started again | Pass: Grafana answers and signs in, and tells the data source in error; the gateway answers 504, for each; each healthy again once started. |
 | Through a new container | Grafana made again with another password in the variable | Pass: a new container; the first password still signs in, the other is refused: Grafana took the password at its first start. The data sources are healthy. |
 
 `tests/observability/compose.test.ts` holds the files to the same: every image pinned by digest;
 ports published by the gateway alone and on 127.0.0.1; every service on the network with no route
-out, no network of that name in `compose.grafana.yaml`, which Compose would merge into it, and no
-service on the host's network; each service at a fixed address of the network, apart from the
-gateway's range; the gateway on a network without outbound translation, without root, capabilities
-or writes; each published port passed to its own service's address, for the loopback's names alone,
-any other answered 421, with no resolver and no passing of TCP; Grafana's password required and its
-switches off; the data sources' uids; Tempo's report of its use off; and `observability/.env`
-neither tracked nor left unignored. A change of any one fails it.
+out, of which the host holds no address, no network of that name in `compose.grafana.yaml`, which
+Compose would merge into it, and no service on the host's network; each service at a fixed address
+of the network, apart from the gateway's range; the gateway on a network without outbound
+translation, without root, capabilities or writes; each published port passed to its own service's
+address, for the loopback's names alone, any other answered 421, with no resolver and no passing of
+TCP; Grafana's password required and its switches off; the data sources' uids; Tempo's report of its
+use off; and `observability/.env` neither tracked nor left unignored. A change of any one fails it.
 
 ## Long runs
 
@@ -310,6 +311,15 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
   checked, and the recorder is first shown to see a page of its own whole. The recorder held a
   service worker that both the browser and its page attach, which then answered neither: the second
   attachment is let go.
+- **The host reached the services without the gateway.** An internal network keeps an address of
+  the host on its bridge: a process of the host reached Prometheus at its own address, for any
+  name, past the gateway's check, and the services could reach a service of the host's on that
+  address. The network's gateway mode is now `isolated`, which gives the host no address on it.
+- **The checks could pass on what an earlier run left, or on a page that did not load.** Any
+  series of the counter of sessions passed, one of an earlier run among them, and the pages were
+  judged by their requests alone, which a page that failed, or was sent to the sign-in, makes
+  none of outside. The run now has a namespace of its own and its counter must read its sessions,
+  and each page must load as itself.
 - **Repeated runs were refused sign-in.** Grafana's protection against wrong sign-ins refused the
   admin after a few runs of `grafana` close together, each of which made two wrong ones, early. They
   are now made last, and a run waits at its start for the protection to let the admin in.
