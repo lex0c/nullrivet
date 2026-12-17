@@ -183,6 +183,21 @@ Grafana loads four dashboards at its start, in its folder `nullrivet`, each link
 
   The data source is a variable, so they can be imported into another Grafana and pointed at its
   Prometheus, or its Tempo.
+- **Screenshots.** The site's images of Grafana are taken by `scripts/dashboard-screenshots.ts`. It
+  starts a stack of its own, the Compose project `nullrivet-screenshots`, with Grafana, empty
+  volumes and an admin's password made for the run; runs the synthetic load of
+  `scripts/dashboard-load.ts` on it, in four rounds, in the environment and the namespace `demo`;
+  and captures, in a headless Chromium, the four dashboards over the load's period, a session's
+  trace and the alert rules, at 1920 by 1080 in Grafana's dark theme, into WebP files in
+  `website/src/assets/observability/`. A panel whose query ended in error stops it. The stack and
+  its volumes are removed at the end. It takes this stack's ports and network: stop this one first,
+  with `down`, which keeps its volumes.
+
+  ```sh
+  bun run build
+  docker compose -f observability/compose.yaml -f observability/compose.grafana.yaml down
+  bun scripts/dashboard-screenshots.ts
+  ```
 
 ## Alerts
 
