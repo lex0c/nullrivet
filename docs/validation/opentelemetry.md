@@ -491,6 +491,30 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
   them without their fixed addresses: the gateway answered 502 for the Collector, Tempo and
   Grafana. The stack's README now says to start it again with `--force-recreate` after a change to
   its files, which also has each service read its configuration again.
+- **The queue's alert added a killed daemon's queue to the next.** `NullrivetQueueGrowing` summed
+  the queue of a daemon's instances, and Prometheus keeps the last value of an instance killed
+  before its last export for five minutes: a queue held at 3, then 1 after the restart, read 4 and
+  fired. It now takes the longest queue of the instances. A test of promtool's, a daemon killed at
+  22 minutes with its queue at 3 and its next instance at 1, fires with the sum and not with the
+  longest; a daemon that stops as its service does exports its queue, budget held and sessions
+  overdue at zero last.
+- **A count over a period longer than what Prometheus keeps was not exact.** Without a series' value
+  from before the period, a count takes the series as new and counts it whole. Prometheus keeps 15
+  days, now stated in `compose.yaml`, and the time picker offered "Last 30 days" and longer. It now
+  offers periods of 7 days at most, as a headless Chromium read in its list; a longer one can still
+  be typed, and the README and the site's page say so.
+- **The synthetic load could leave its daemons running.** A stop that timed out threw before the
+  daemon was signalled, and an error anywhere else left every daemon started: a periodic rule keeps
+  a daemon whose input ended running, exporting to the stack. Every daemon is now stopped and its
+  folder removed at the load's end, whatever ended it. A copy of each version made to time out at
+  its first stop: the one before left its first daemon running, and this one none.
+- **The screenshots' stack could stay up.** The browser's profile was removed while Chromium was
+  still exiting, and a failure there kept `down --volumes` from running. The profile is now removed
+  once the browser has exited, and a failure there no longer keeps the stack from being removed.
+- **The browser's recorder could release a target attached again.** A target that detached kept its
+  entry, so a second attachment of it, as a frame that moves to another process can make, was taken
+  for a service worker's second one and released, its requests not recorded. A target that detaches
+  is now forgotten. The `grafana` scenario passes with it.
 
 ## Limitations
 
@@ -502,9 +526,12 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
 - Tempo's search was exercised by the Explorer's searches, against one load.
 - A count reads a series' value before its window over the day before it, or the dashboard's period
   when that is longer: a series not exported for longer is counted again whole.
-- A gauge sums a daemon's instance before a restart for five minutes after its last export, as
-  Prometheus keeps it current: after a restart, `NullrivetQueueGrowing` can take the queue of the
-  instance before with the new one's, and fire for that time.
+- A daemon killed before its last export keeps its gauges' last values for five minutes, as
+  Prometheus keeps them current: the dashboards, which sum a period's instances, count its queue
+  and sessions running that long, and `NullrivetBudgetExhausted` and `NullrivetSessionsOverdue`
+  stay as they were.
+- A count over a period that begins before the oldest data Prometheus keeps, 15 days, counts a
+  series whole. The time picker offers 7 days at most.
 - CPU time is read in ticks of 10 ms in `overhead`; the costs are the medians of 5 runs of each kind.
 - An HTTP proxy between the daemon and the receiver was not tested.
 - The dashboards were checked by hand, once, against one load. Their evidence's verdicts, sessions
