@@ -370,6 +370,17 @@ to a receiver you run, such as an OpenTelemetry Collector, which forwards them t
 Grafana, Tempo or another backend. Without the block nothing is exported, and nothing is ever sent
 to the maintainers.
 
+To try it on one machine, the repository's `observability/compose.yaml` starts a Collector, Tempo
+and Prometheus with Docker, each listening on 127.0.0.1 only:
+
+```sh
+docker compose -f observability/compose.yaml up -d
+```
+
+Set the endpoint's variable to `http://127.0.0.1:4318`. Prometheus, on port 9090, names the metrics
+with underscores, as `nullrivet_daemon_sessions_started_total`, and Tempo, on port 3200, finds a
+session's trace by the `traceId` of its record.
+
 ```json title="daemon.json (excerpt)"
 "telemetry": {
   "endpointEnv": "NULLRIVET_OTLP_ENDPOINT",

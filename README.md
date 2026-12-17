@@ -726,7 +726,9 @@ collector's real path, renews a check of its own when it arrives in time, so tha
 stops delivering, or delivers late, makes its check alert. With `telemetry`, it exports metrics of
 its work, and traces of its sessions, over OTLP/HTTP to a receiver of the operator's, such as an
 OpenTelemetry Collector: counts, durations and the configuration's names, never text of a task, a
-model or an event; it is off without the block, and reads no `OTEL_*` variable. `--check` validates the configuration, and `--test-notifications` sends a
+model or an event; it is off without the block, and reads no `OTEL_*` variable.
+[observability/](observability/) starts a Collector, Tempo and Prometheus on this host to receive
+them. `--check` validates the configuration, and `--test-notifications` sends a
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
 timer of the system's that tells a second check, every 5 minutes, that its unit is still active.
@@ -941,6 +943,8 @@ documentation and commits of a contribution: [CONTRIBUTING.md](CONTRIBUTING.md).
 - [docs/TELEMETRY.md](docs/TELEMETRY.md): the daemon's metrics and traces over OTLP/HTTP: the
   configuration, each metric and attribute, the spans of a session, the bounds of the traces, what
   is never exported, the transport, its records and its failures.
+- [docs/validation/opentelemetry.md](docs/validation/opentelemetry.md): the validation of the
+  export against a real Collector, Tempo and Prometheus, with how to run it again.
 - [docs/DOCTOR.md](docs/DOCTOR.md): `--doctor`: each check, what a configuration requires, the trial
   start of a sandbox, and the output.
 - [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the

@@ -960,3 +960,8 @@ bookkeeping over hours or days:
 ```sh
 bun scripts/daemon-soak.ts --minutes 1440 --rate 0.5 --sample 60 > soak.csv
 ```
+
+With `--telemetry URL`, the daemon also exports its metrics every 10 seconds and the trace of every
+session to that OTLP receiver, and the last lines hold the telemetry's counts from its last `stats`;
+a fault of the telemetry fails the run. A receiver that is down, or one that never answers, shows
+what the telemetry holds in memory meanwhile.

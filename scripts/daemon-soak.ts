@@ -10,6 +10,11 @@
 // Sessions run in the preset's sandbox, so Bubblewrap is needed. Each line of the output is a
 // sample; the last lines sum up how memory and descriptors went from the first tenth of the run
 // to the last.
+//
+// With --telemetry URL, the daemon exports its metrics every 10 seconds and the trace of every
+// session to that OTLP receiver, over --protocol (http/protobuf by default); the last lines then
+// hold the telemetry's counts from the daemon's last stats. A receiver that is down, or one that
+// never answers, shows what the telemetry holds in memory meanwhile.
 
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
@@ -25,9 +30,11 @@ const minutes = Number(option('minutes', '10'));
 const rate = Number(option('rate', '1'));
 const sampleSeconds = Number(option('sample', '10'));
 const preset = option('preset', 'monitor');
+const telemetry = option('telemetry', '');
+const protocol = option('protocol', 'http/protobuf');
 if (![minutes, rate, sampleSeconds].every((value) => Number.isFinite(value) && value > 0)) {
   process.stderr.write(
-    'usage: bun scripts/daemon-soak.ts [--minutes N] [--rate N] [--sample N] [--preset P]\n',
+    'usage: bun scripts/daemon-soak.ts [--minutes N] [--rate N] [--sample N] [--preset P] [--telemetry URL] [--protocol P]\n',
   );
   process.exit(2);
 }
@@ -94,6 +101,16 @@ writeFileSync(
     budget: { sessionsPerHour: 100_000, tokensPerHour: 1_000_000_000 },
     output: records,
     socket,
+    ...(telemetry === ''
+      ? {}
+      : {
+          telemetry: {
+            endpointEnv: 'NULLRIVET_SOAK_OTLP_ENDPOINT',
+            protocol,
+            metrics: { intervalSeconds: 10 },
+            traces: { sampleRate: 1 },
+          },
+        }),
     rules: [
       {
         id: 'soak',
@@ -126,6 +143,7 @@ const daemon = Bun.spawn(
         ? {}
         : { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }),
       NULLRIVET_OLLAMA_BASE_URL: `http://127.0.0.1:${model.port}`,
+      ...(telemetry === '' ? {} : { NULLRIVET_SOAK_OTLP_ENDPOINT: telemetry }),
     },
     stdin: 'ignore',
     stdout: 'ignore',
@@ -340,6 +358,20 @@ const left = alive();
 if (left.length > 0) problems.push(`processes of the daemon left: ${left.join(', ')}`);
 if (readdirSync(socketDirectory).includes('daemon.sock')) problems.push('the socket was left');
 
+// The telemetry's counts in the daemon's last stats; a fault of it is a problem of the run.
+const exported = ((): Record<string, unknown> | undefined => {
+  if (telemetry === '') return undefined;
+  const stats = readFileSync(records, 'utf8')
+    .split('\n')
+    .filter((line) => line.includes('"type":"stats"'))
+    .at(-1);
+  const counted = stats === undefined ? undefined : JSON.parse(stats).telemetry;
+  const faults = Object.values((counted?.faults ?? {}) as Record<string, number>);
+  if (counted === undefined) problems.push('no stats of the telemetry');
+  else if (faults.some((count) => count > 0)) problems.push('faults of the telemetry');
+  return counted;
+})();
+
 const tenth = Math.max(1, Math.floor(samples.length / 10));
 const mean = (values: number[]): number =>
   Math.round(values.reduce((sum, value) => sum + value, 0) / Math.max(1, values.length));
@@ -354,6 +386,7 @@ process.stdout.write(
     ...[...failures].map(
       ([cause, { count, example }]) => `# failed: ${cause} x${count}: ${example.slice(0, 300)}`,
     ),
+    ...(exported === undefined ? [] : [`# telemetry: ${JSON.stringify(exported)}`]),
     `# end: ${problems.length === 0 ? 'clean' : problems.join('; ')}`,
     '',
   ].join('\n'),

@@ -395,8 +395,9 @@ never wait for an export, and an export that fails changes no beat and sends no 
 
 ## Receiver
 
-Any OTLP/HTTP receiver takes the metrics. A Collector on the same host, which forwards them to a
-backend of the operator's:
+Any OTLP/HTTP receiver takes the metrics, and one of traces takes the traces: a Collector that
+passes them to a backend such as Tempo, or a backend's own OTLP endpoint. A Collector on the same
+host, which forwards the metrics to a backend of the operator's:
 
 ```yaml
 receivers:
@@ -426,4 +427,28 @@ follow one daemon across restarts.
 Prometheus 3 also takes the metrics without a Collector, started with `--web.enable-otlp-receiver`:
 `NULLRIVET_OTLP_ENDPOINT=http://127.0.0.1:9090/api/v1/otlp`. Its receiver answers a success with an
 empty body and no `Content-Type`, which the daemon accepts for the metrics only; see
-[Transport](#transport).
+[Transport](#transport). It takes no traces.
+
+Prometheus names a metric with underscores and the suffix of its unit, and a counter with
+`_total`: `nullrivet_daemon_sessions_started_total`, `nullrivet_daemon_model_duration_seconds`,
+`nullrivet_daemon_budget_used`. An attribute is a label of the same name, with underscores, as
+`nullrivet_model`.
+
+`observability/compose.yaml`, in the repository, starts a Collector, Tempo and Prometheus on this
+host, each image pinned by version and digest and each port on 127.0.0.1: the Collector takes the
+daemon's OTLP on port 4318 and passes the traces to Tempo, on port 3200, and the metrics to
+Prometheus, on port 9090, which also scrapes the Collector's own metrics.
+
+```sh
+docker compose -f observability/compose.yaml up -d
+```
+
+`NULLRIVET_OTLP_ENDPOINT=http://127.0.0.1:4318` then sends both to it. A session's trace is found
+in Tempo by the `traceId` of its record.
+
+## Validation
+
+[validation/opentelemetry.md](validation/opentelemetry.md) holds the validation of the export: the
+criteria, how each was measured on the compiled executable against a real Collector, Tempo and
+Prometheus, and the results. `scripts/telemetry-validation.ts` runs it again, one scenario at a
+time, and `scripts/daemon-soak.ts --telemetry` runs the long ones.
