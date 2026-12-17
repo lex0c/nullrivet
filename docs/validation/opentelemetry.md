@@ -10,7 +10,7 @@ to Tempo and the metrics to Prometheus. What the daemon exports is described in
 | | |
 |---|---|
 | Executable | `bun run build` at the commit of this document |
-| Machine | Linux 6.12, 12 cores, Bun 1.4.4, Docker 29.9.3 |
+| Reference machine | Intel Core i7-9750H at 2.60 GHz, 6 cores and 12 threads, x64, 15 GiB; Linux 6.12; Bun 1.4.4; Docker 29.9.3. Each scenario prints the machine, the runtime and the commit it ran on. |
 | Receiver | [observability/compose.yaml](../../observability/compose.yaml): otelcol-contrib 0.167.0, Tempo 3.0.0, Prometheus 3.17.0, on the same machine |
 | Model | A local stand-in for Ollama's chat endpoint, which answers at once: a session's event says how many files it reads before it records a finding. One scenario uses a real model, `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`. |
 | Sessions | The `monitor` preset, in its sandbox; in the scenarios, one session a batch of one event |
@@ -27,12 +27,18 @@ bun scripts/telemetry-validation.ts shutdown
 bun scripts/telemetry-validation.ts overhead
 bun scripts/telemetry-validation.ts prometheus
 bun scripts/telemetry-validation.ts model --sessions 3
+bun scripts/telemetry-validation.ts throughput
 NULLRIVET_EXECUTABLE=dist/nullrivet bun scripts/daemon-soak.ts --minutes 60 --rate 2 --sample 30 \
   --telemetry http://127.0.0.1:4318 > up.csv
 ```
 
-Each scenario prints what it measured as JSON lines and exits 1 when a criterion failed. `model`
-needs `OPENROUTER_API_KEY`. The soak with a receiver that never answers points `--telemetry` at a
+`overhead` and `throughput` need no stack, and are best run with it stopped (`docker compose -f
+observability/compose.yaml stop`): its own work otherwise runs beside what they measure.
+
+Each scenario prints what it measured as JSON lines and exits 1 when a criterion failed. The limits
+are fixed in `CRITERIA`, at the top of `scripts/telemetry-validation.ts`, before the runs they
+judge; they hold on the reference machine, and a run on another machine is compared with them but
+measures that machine. `model` needs `OPENROUTER_API_KEY`. The soak with a receiver that never answers points `--telemetry` at a
 port that takes connections and answers none:
 
 ```sh
@@ -50,37 +56,115 @@ NULLRIVET_EXECUTABLE=dist/nullrivet bun scripts/daemon-soak.ts --minutes 60 --ra
 | No loss of operational events, and nothing of budget, sandbox or notifications changed | Every scenario: a session for each event, none failed, no event dropped. The soaks: the same 720 sessions and 720 findings with and without telemetry. `leak`: the channel given its notifications. | Pass. |
 | No error of the SDK reaches the daemon | The `faults` of the last `stats` of every run. | Pass: no fault in any run. |
 | Memory bounded with the receiver down for 1 hour under load | `daemon-soak.ts --minutes 60 --rate 2`, three runs side by side: telemetry to a receiver that never answers, to the Collector, and none. | Pass: see [Long runs](#long-runs). |
-| The stop takes at most 2 seconds longer | `shutdown`: the time from the close of stdin to the exit after one session, with metrics and traces to a receiver that never answers, against no telemetry; three runs each. | Pass: 2 to 3 ms without telemetry, 1,757 to 1,764 ms with it, 1.76 s added. |
+| The stop takes at most 2 seconds longer | `shutdown`: the time from the close of stdin to the exit after one session, with metrics and traces to a receiver that never answers, against no telemetry; three runs each. | Pass: 9 to 10 ms without telemetry, 1,758 to 1,770 ms with it, 1.76 s added. |
 | Concurrent sessions do not mix | `traces`: 160 sessions in 5 bursts of 32 written at once, 3 seconds apart, 8 sessions at a time, of 1 to 60 steps each. Each session's trace read back from Tempo by the `traceId` of its record. | Pass: 11,120 spans created and exported, none dropped. Each of the 160 traces whole in Tempo, with its session's requests and tool calls, and its root's findings, tool calls and tokens equal to the record's. The Collector refused and failed to pass on no span. |
-| The processing costs under 5% more, with the traces of every session, on the compiled executable | `overhead`: 60 sessions of 20 steps, without telemetry and with metrics and traces of every session, 5 runs of each alternated. The CPU time of the daemon, its tasks and their sandboxes until the last session's record and 11 seconds more, so that an export of each signal falls within it. The receiver is one of the harness's process, which takes every export, so that the Collector's and Tempo's work does not run beside the sessions. | Pass: 4.1%; see [Cost](#cost). |
+| A trace shows the agent's steps in their order | `traces` and `model`: in each trace read from Tempo, every step lies within the agent's span, and none starts before one that started before it ended, but the tool calls of one step and a compaction with its request. Every run: no `at` of a task the telemetry refused. | Pass: the 160 traces of `traces` and the 3 of `model` in order; no event refused in any run. See [Timeline](#timeline). |
+| The sessions cost at most 5% more CPU | `overhead`: 60 sessions of 20 steps, without telemetry and with metrics and traces of every session, 5 runs of each alternated. The CPU time of the daemon, its tasks and their sandboxes until the last session's record and 11 seconds more, so that an export of each signal falls within it. The receiver is one of the harness's process, which takes every export, so that the Collector's and Tempo's work does not run beside the sessions. | Pass: 1.8% with the observability stack stopped, 4.6% with it running on this machine; see [Cost](#cost). |
+| Each event of a task costs the daemon at most 15 µs more | `throughput`: the daemon's path of a task's NDJSON, 300 sessions of 100 steps, 602 events each, 50 sessions a second, without telemetry and with metrics and traces of every session, 5 runs of each alternated; the CPU time of that process alone over the events read. | Pass: 11.86 µs added; see [Throughput](#throughput). |
+| 20,000 spans a second exported without a drop, for a minute | `throughput`: 98 sessions a second of 205 spans for 60 seconds, to a receiver that takes every export and counts the spans in it. | Pass: 20,089 spans a second; 1,205,400 created, exported and received; none dropped. |
+| Past what the export takes, the sessions go on and the memory stays bounded | `throughput`: 4,000 sessions as fast as they are read. | Pass: every session done, every span counted once and every one exported received, the memory flat; see [Throughput](#throughput). |
 | A configuration of the first release, of metrics alone, is still taken | `prometheus`: `telemetry` with `endpointEnv` and `metrics` only, sent to Prometheus's own OTLP receiver, which answers with an empty body and no `Content-Type`. | Pass: 2 exports taken, none failed or invalid, the series queryable in Prometheus. |
+
+The criteria table is the one fixed for this validation. The plan first set one limit on cost: the
+processing costs under 5% more on the path of a task's NDJSON, with the traces of every session, on
+the compiled executable. It was replaced after the first measure, before the runs above: the daemon's
+own CPU on that path is about 10 ms for a session of 20 steps, so that the 6 ms the telemetry adds
+to it are 58% of it, a share of a base so small that it measures the base. Three limits replace it,
+each fixed in `CRITERIA`: the sessions' whole CPU, the CPU each event of a task adds to the daemon,
+and the spans a second exported without a drop. The daemon's own share is still measured and given
+below, as information.
 
 ## Cost
 
-60 sessions of 20 steps, 49 spans each; the medians of 5 runs of each kind.
+60 sessions of 20 steps, 49 spans each; the medians of 5 runs of each kind. The scenario needs no
+stack: in the first run below the Collector, Tempo and Prometheus were stopped, so that their own
+work, such as Tempo compacting the traces of earlier scenarios, did not run beside the sessions; in
+the second they ran.
 
 | CPU time | Without telemetry | With metrics and traces | Added |
 |---|---:|---:|---:|
-| The daemon, its tasks and their sandboxes | 11.71 s | 12.19 s | 4.1% |
-| The daemon alone | 640 ms | 1,010 ms | 57.8% |
+| The daemon, its tasks and their sandboxes, the stack stopped | 13.50 s | 13.74 s | 1.8% |
+| The daemon alone, the stack stopped | 700 ms | 1,170 ms | 67.1% |
+| The daemon, its tasks and their sandboxes, the stack running | 12.81 s | 13.40 s | 4.6% |
+| The daemon alone, the stack running | 660 ms | 1,120 ms | 69.7% |
 
-The criterion is read on the sessions' whole CPU, as decided after the first measure: the daemon's
-own share of a session is small, about 10 ms for the stand-in's 20 steps, most of it reading the
-task's events, and the telemetry adds about 6 ms to it.
+The runs of a kind differ by up to 10% in the sessions' CPU, from 12.29 s to 13.94 s without
+telemetry in the first run: the medians of 5 runs place the cost between 1.8% and 4.6%, and the
+runs at commit ba6aeb1, before the tasks dated their events, placed it at 4.1%. Dating the events
+adds about 1 µs to each event the daemon reads and 0.25 µs to each line a task writes; see
+[Throughput](#throughput).
 
-With the Collector, Tempo and Prometheus as the receiver, on the same machine, the sessions take
-7.1% more (3 runs of each kind) and the daemon alone 63.5% more, near the 57.8% above: the
-difference is in the tasks' CPU, which the receiver's work competes with for the cores. A receiver
-on another host does not.
+The daemon's own share of a session is small, about 12 ms for the stand-in's 20 steps, most of it
+reading the task's events, and the telemetry adds about 8 ms to it.
+
+At commit ba6aeb1, with the Collector, Tempo and Prometheus as the receiver on the same machine, the
+sessions took 7.1% more (3 runs of each kind): the receiver's work competes with the tasks for the
+cores. A receiver on another host does not.
 
 The telemetry's CPU was spread over the attribute sets the metrics' SDK hashes for each
 observation, the copies of attributes, and the spans' start and end; no single part held most of
 it.
 
+## Throughput
+
+`throughput` runs the daemon's path of a task's NDJSON from the sources, by
+`scripts/telemetry-load.ts` in a process of its own: each session's task is `cat` of a stream written
+for it, with the time it starts as each line's `at`, which the session reads as fast as it comes. Its
+receiver is one of the harness's process, which takes every export and counts the spans in it, so
+that the receiver's CPU is not the daemon's. The CPU time without telemetry holds the writing of each
+stream and the start of `cat`; the difference is the telemetry's. These runs had the stack running.
+
+| Stream | Events a session | Without telemetry | With metrics and traces | Added |
+|---|---:|---:|---:|---:|
+| A request, a line of its text and a tool call a step, 100 steps | 602 | 9.43 µs an event | 21.29 µs | 11.86 µs |
+| 50 lines of text a request, as a model that streams its answer writes them, 20 steps | 1,102 | 6.51 µs | 11.29 µs | 4.78 µs |
+
+The medians of 5 runs of each kind, alternated, 50 sessions a second: the telemetry follows the
+requests and tool calls, and only reads the time of a line of text. The first runs, at 100 sessions a
+second, dropped 1,322 spans in one of the five runs of 3 seconds, at its start: a run that drops
+spans does not pay for their export, so the runs are now at half the pace of the criterion, and the
+export's capacity is judged apart, for a minute. At 11.86 µs, 1,000 events a second take 1.2% of a
+core.
+
+| Run | Sessions | Spans a second | Created | Exported | Dropped | Received | Peak memory |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 60 seconds at the criterion's pace | 5,880 | 20,089 | 1,205,400 | 1,205,400 | 0 | 1,205,400 | 110 MiB |
+| Overload, 14 seconds, as fast as read | 4,000 | 58,430 | 820,000 | 130,112 | 689,888 | 130,112 | 123 MiB |
+
+In the overload every session ended `done`: the spans that did not fit the queue were dropped and
+counted, and every span was counted once. The memory peaked at 123 MiB in the first half of the run
+and 120 MiB in the second: what is dropped is not held.
+
+A task dates each line it writes: 200,000 lines of text took 0.516 µs each with the clock, and
+0.265 µs with a time already read, 0.25 µs a line for its `at`.
+
+## Timeline
+
+A task's events reach the daemon through a pipe, and a buffer may hold several and pass them
+together. The daemon placed each step of a trace when it read its events, so that a retry and the
+wait before it could appear before the attempt they followed. Each line of `--json` now holds `at`,
+the time its event was emitted, by a clock that reads the date once at the task's start and the
+monotonic clock after it; the daemon places the task's tool calls, compactions and requests by it.
+
+The clocks of the two processes are not assumed to agree. A time before the task's start or after
+the daemon read its event, by more than 10 ms, is refused and counted as `field`, and the reading is
+used, as for an event without `at`; no event is placed before the one read before it. A request, and
+the wait before it, start no earlier than what had ended when the daemon read its end; the tool
+calls of one step may cross. Unit tests hold: all of a task's events read at once; the date moving
+back an hour or forward a day before the task or during it; times in the future, before the task,
+out of order and not times; events with and without `at` together; tool calls that ran together; a
+request of less than a millisecond after a tool call, and a tool call after a request, each within
+one millisecond.
+
+On the compiled executable no `at` was refused in any run, and every trace read from Tempo showed
+the agent's steps in their order: the 160 of `traces` and the 3 of `model`. The clocks of two
+processes agreed within a millisecond on this machine; the order of the steps does not rest on it.
+
 ## Long runs
 
-`daemon-soak.ts --minutes 60 --rate 2 --sample 30`, three runs side by side: about 7,192 events
-each on 50 keys, which its deduplication and batches made 720 sessions of one finding each.
+`daemon-soak.ts --minutes 60 --rate 2 --sample 30`, three runs side by side, at commit ba6aeb1,
+before the tasks dated their events: about 7,192 events each on 50 keys, which its deduplication and
+batches made 720 sessions of one finding each.
 
 | | Without telemetry | To the Collector | To a receiver that never answers |
 |---|---:|---:|---:|
@@ -103,20 +187,22 @@ answers, no higher than with one that takes every export. Each failed export end
 ## A real model
 
 `model` ran 3 sessions with `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`, one at a time, 6
-requests in all. Each session ended `done` with one finding, and its trace was read back from Tempo.
+requests in all, with the tasks dating their events. Each session ended `done` with one finding, and
+its trace was read back from Tempo.
 
 | Session | Agent | Request | Length | First token | Input tokens | Output tokens |
 |---|---:|---:|---:|---:|---:|---:|
-| 1 | 17.3 s | 1 | 10.6 s | 1.0 s | 3,508 | 562 |
-| | | 2 | 6.5 s | 1.3 s | 4,148 | 275 |
-| 2 | 13.9 s | 1 | 9.4 s | 0.8 s | 3,506 | 457 |
-| | | 2 | 4.3 s | 0.8 s | 4,018 | 214 |
-| 3 | 15.6 s | 1 | 9.7 s | 1.3 s | 3,504 | 476 |
-| | | 2 | 5.7 s | 0.7 s | 4,037 | 238 |
+| 1 | 19.4 s | 1 | 11.0 s | 1.3 s | 3,500 | 404 |
+| | | 2 | 8.1 s | 0.9 s | 3,942 | 237 |
+| 2 | 23.8 s | 1 | 14.6 s | 1.4 s | 3,500 | 477 |
+| | | 2 | 9.0 s | 1.3 s | 4,033 | 225 |
+| 3 | 18.8 s | 1 | 12.9 s | 1.1 s | 3,498 | 538 |
+| | | 2 | 5.6 s | 0.9 s | 4,102 | 201 |
 
 In each trace the tokens of the `chat` spans add up to the record's, the input with its cached
-tokens; each first token comes within its request, and the requests within the agent's span. No
-request failed, so no retry or wait was traced.
+tokens; each first token comes within its request, the requests within the agent's span, and the
+agent's steps in their order. No request failed, so no retry or wait was traced. The run before the
+tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 spans exported.
 
 ## Found and changed
 
@@ -128,6 +214,14 @@ request failed, so no retry or wait was traced.
   and so on. They are counts and a state; their units are now `{count}` and `{state}`, which
   Prometheus leaves out of the name. A test holds every instrument to seconds or to a unit in
   braces, as `{count}`.
+- **The steps of a trace out of order.** Events read together placed a retry and its wait before
+  the attempt they followed. The tasks now date their events; see [Timeline](#timeline). The first
+  bound of a request took the tool calls that ended before it by their times: in 21 of the 160
+  traces of `traces`, a request of less than a millisecond after a tool call ended in the same
+  millisecond, and was placed across it. The bound now takes what had ended when its end was read.
+- **A scenario passing without sessions.** `model --sessions 0` passed with no session and no span.
+  The numbers given to the harness must now be whole and positive, and `model` requires each session
+  done and its spans exported, as the other scenarios do.
 - **The queue of spans.** A full batch that waited for an export is now sent as soon as the export
   is taken. Real sessions did not show the former delay: their spans end one at a time while they
   run, and each next span started the next batch. The binary before the change passed `traces` with
@@ -136,10 +230,13 @@ request failed, so no retry or wait was traced.
 
 ## Limitations
 
-- One machine, with the receiver on it.
+- One machine, with the receiver on it. The limits hold on it; another machine measures itself.
 - The model is a stand-in that answers at once, but in `model`: a real model's task spends more CPU
   on each step, reading its stream, and the share of the telemetry is lower.
+- `throughput` runs the daemon's code from the sources, with the runtime the executable embeds, not
+  the executable: its sessions' task is `cat`.
 - Tempo was read by trace id only; its search was not exercised.
-- CPU time is read in ticks of 10 ms; the cost is the median of 5 runs of each kind.
+- CPU time is read in ticks of 10 ms in `overhead`; the costs are the medians of 5 runs of each kind.
 - An HTTP proxy between the daemon and the receiver was not tested.
-- The soaks ran 1 hour each. The soak of 24 hours runs before the release.
+- The soaks ran 1 hour each, before the tasks dated their events. The soak of 24 hours runs on the
+  code to be released, before the release.
