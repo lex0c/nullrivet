@@ -112,7 +112,7 @@ const traceToShow = async (from: number, to: number): Promise<string | undefined
 
 interface Session {
   send: (method: string, params?: object) => Promise<Json>;
-  close: () => void;
+  close: () => Promise<void>;
 }
 
 // A page of a headless Chromium, driven through the DevTools protocol.
@@ -135,8 +135,10 @@ const browserPage = async (): Promise<Session> => {
     ],
     { stdout: 'ignore', stderr: 'ignore' },
   );
-  const close = (): void => {
+  // The profile is removed once the browser has exited: it writes there while it shuts down.
+  const close = async (): Promise<void> => {
     browser.kill();
+    await browser.exited;
     rmSync(profile, { recursive: true, force: true });
   };
   try {
@@ -181,11 +183,11 @@ const browserPage = async (): Promise<Session> => {
       send: (method, params = {}) => command(method, params, sessionId),
       close: () => {
         socket.close();
-        close();
+        return close();
       },
     };
   } catch (error) {
-    close();
+    await close();
     throw error;
   }
 };
@@ -446,7 +448,12 @@ try {
   for (const shot of shots) images.push(await capture(browser, shot));
   console.log(JSON.stringify({ namespace: NAMESPACE, from, to, trace, images }, null, 2));
 } finally {
-  browser?.close();
+  try {
+    await browser?.close();
+  } catch (error) {
+    process.stderr.write(`the browser's profile was not removed: ${(error as Error).message}\n`);
+    process.exitCode = 1;
+  }
   try {
     compose(['down', '--volumes']);
   } catch (error) {

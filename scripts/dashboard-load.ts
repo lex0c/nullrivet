@@ -169,6 +169,10 @@ const canary = receiver((nth) => (nth === 2 ? 500 : 200));
 
 const SECRET = 'load-channel-secret-0123';
 
+// Each daemon started, stopped and its folder removed when the load ends, whatever ended it: a
+// periodic rule keeps a daemon whose input ended running, exporting to the stack.
+const ends: (() => Promise<void>)[] = [];
+
 interface Instance {
   write: (event: Json | string) => void;
   // Sessions of events ended, periodic ones left out.
@@ -238,6 +242,11 @@ const start = (name: string, config: Json, hostName?: string): Instance => {
     stdin: 'pipe',
     stdout: 'ignore',
     stderr: 'pipe',
+  });
+  ends.push(async () => {
+    daemon.kill('SIGTERM');
+    await daemon.exited;
+    rmSync(base, { recursive: true, force: true });
   });
   const stderr = new Response(daemon.stderr).text();
   const records = (): Json[] => {
@@ -424,6 +433,7 @@ const round = async (): Promise<void> => {
 try {
   for (let index = 0; index < ROUNDS; index++) await round();
 } finally {
+  await Promise.all(ends.map((end) => end()));
   model.stop(true);
   for (const server of [siem, pager, chat, heartbeat, canary]) server.stop();
 }
