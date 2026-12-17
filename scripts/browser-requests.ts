@@ -15,6 +15,10 @@ export interface PageVisit {
   after: string[];
   // A cookie of a logged-in session, set for `base` between the two.
   cookie?: { name: string; value: string };
+  // The size of the view, for pages that load only what is in view.
+  viewport?: { width: number; height: number };
+  // An expression evaluated in each page once it settled, whose value the page's load keeps.
+  probe?: string;
 }
 
 // What a page opened showed, once given time to settle, so that a check can tell a page that loaded
@@ -31,6 +35,8 @@ export interface PageLoad {
   heading?: string;
   // Whether it asks for a password.
   signIn: boolean;
+  // The value of the visit's probe.
+  probe?: unknown;
 }
 
 export interface PageRequests {
@@ -229,6 +235,13 @@ export const pageRequests = async (
     const page = sessions.get(targetId);
     if (page === undefined) throw new Error('the page was not attached');
     await watching.get(page);
+    if (visit.viewport !== undefined) {
+      await send(
+        'Emulation.setDeviceMetricsOverride',
+        { ...visit.viewport, deviceScaleFactor: 1, mobile: false },
+        page,
+      );
+    }
 
     const opened = async (paths: string[]): Promise<void> => {
       for (const path of paths) {
@@ -247,6 +260,14 @@ export const pageRequests = async (
           hints?: string[];
         };
         result.hints.push(...(state.hints ?? []));
+        const probed =
+          visit.probe === undefined
+            ? undefined
+            : ((await send(
+                'Runtime.evaluate',
+                { expression: visit.probe, returnByValue: true },
+                page,
+              )) as { result?: { value?: unknown } });
         result.pages.push({
           path,
           ...(navigation.errorText ? { error: navigation.errorText } : {}),
@@ -254,6 +275,7 @@ export const pageRequests = async (
           url: state.url ?? '',
           ...(state.heading === undefined ? {} : { heading: state.heading }),
           signIn: state.signIn ?? false,
+          ...(probed === undefined ? {} : { probe: probed.result?.value }),
         });
       }
     };
