@@ -53,6 +53,7 @@ services:
       - "--web.enable-otlp-receiver"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus:/prometheus
     networks:
       observability:

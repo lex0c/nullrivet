@@ -35,6 +35,9 @@
 //               Grafana through a restart, a new container and Prometheus or Tempo stopped. It
 //               restarts Grafana, Prometheus and Tempo. The password is GRAFANA_ADMIN_PASSWORD, or
 //               the one observability/.env holds
+//   alerts      the alert rules: promtool checks them and runs their tests, in the stack's image of
+//               Prometheus, without a network; and the stack's Prometheus evaluates each without an
+//               error. No executable is needed
 //
 // Sessions run in the monitor preset's sandbox, so Bubblewrap is needed. No provider is reached
 // but in the model scenario. Each scenario first prints the machine, the runtime and the commit:
@@ -82,6 +85,7 @@ const SCENARIOS = [
   'model',
   'throughput',
   'grafana',
+  'alerts',
 ];
 
 // The acceptance criteria, fixed before the runs they judge, and the version of them and of how
@@ -103,7 +107,7 @@ const CRITERIA = {
   spansPerSecond: 20_000,
   sustainedSeconds: 60,
 };
-if (!SCENARIOS.includes(scenario) || !existsSync(executable)) {
+if (!SCENARIOS.includes(scenario) || (scenario !== 'alerts' && !existsSync(executable))) {
   process.stderr.write(
     `usage: bun scripts/telemetry-validation.ts <${SCENARIOS.join('|')}> [--executable PATH]\n`,
   );
@@ -1747,6 +1751,79 @@ const scenarios: Record<string, () => Promise<void>> = {
       model: name,
       sessions: sessionsOf(run).length,
       stats: countsOf(run, 'traces'),
+    });
+  },
+
+  // The alert rules: promtool checks them and runs their tests, in the stack's image of Prometheus,
+  // without a network; and the stack's Prometheus has loaded them, each evaluated without an error.
+  async alerts() {
+    const compose = Bun.YAML.parse(readFileSync(join(OBSERVABILITY, 'compose.yaml'), 'utf8')) as {
+      services: { prometheus: { image: string } };
+    };
+    // The folder is mounted read-only, and so is the container's own file system, but for /tmp,
+    // where promtool keeps the data of its tests.
+    const promtool = (...args: string[]): { code: number; out: string } => {
+      const result = Bun.spawnSync(
+        [
+          'docker',
+          'run',
+          '--rm',
+          '--network',
+          'none',
+          '--read-only',
+          '--tmpfs',
+          '/tmp',
+          '--cap-drop',
+          'ALL',
+          '--volume',
+          `${OBSERVABILITY}:/rules:ro`,
+          '--entrypoint',
+          'promtool',
+          compose.services.prometheus.image,
+          ...args,
+        ],
+        { stdout: 'pipe', stderr: 'pipe' },
+      );
+      return {
+        code: result.exitCode,
+        out: `${result.stdout.toString()}${result.stderr.toString()}`.trim(),
+      };
+    };
+    const checked = promtool('check', 'rules', '/rules/alerts.yml');
+    expect(checked.code === 0, `alerts: promtool refused the rules: ${checked.out}`);
+    const tested = promtool('test', 'rules', '/rules/alerts.test.yml');
+    expect(tested.code === 0, `alerts: the rules' tests failed: ${tested.out}`);
+
+    // The rules Prometheus holds, once it has evaluated each.
+    const { groups } = Bun.YAML.parse(readFileSync(join(OBSERVABILITY, 'alerts.yml'), 'utf8')) as {
+      groups: { rules: { alert: string }[] }[];
+    };
+    const expected = groups.flatMap((group) => group.rules.map((rule) => rule.alert));
+    type Loaded = { name: string; health: string; lastError?: string };
+    let loaded: Loaded[] = [];
+    await until(async () => {
+      const answer = (await fetch(`${PROMETHEUS}/api/v1/rules?type=alert`)
+        .then((response) => response.json())
+        .catch(() => ({}))) as { data?: { groups?: { rules: Loaded[] }[] } };
+      loaded = answer.data?.groups?.flatMap((group) => group.rules) ?? [];
+      return loaded.length > 0 && loaded.every((rule) => rule.health !== 'unknown');
+    }, 180_000);
+    const names = loaded.map((rule) => rule.name);
+    const failing = loaded.filter((rule) => rule.health !== 'ok');
+    expect(
+      JSON.stringify(names) === JSON.stringify(expected),
+      `alerts: Prometheus holds ${JSON.stringify(names)}, not ${JSON.stringify(expected)}`,
+    );
+    expect(
+      failing.length === 0,
+      `alerts: rules evaluated with an error: ${JSON.stringify(failing)}`,
+    );
+    report({
+      scenario: 'alerts',
+      checked: checked.code === 0,
+      tested: tested.code === 0,
+      loaded: names.length,
+      failing: failing.length,
     });
   },
 };

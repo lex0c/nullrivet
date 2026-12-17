@@ -1,0 +1,268 @@
+# Alerts on nullrivet's daemons, which Prometheus evaluates every minute. Prometheus shows them, and
+# Grafana with it; to have them sent, point Prometheus at an Alertmanager.
+#
+# Each alert is of a daemon as its resource names it: environment, namespace and host. A restart
+# begins a new instance, which takes the alert of the one before it. Daemons that declare none of
+# these share their alerts.
+#
+# A count is the exact increase of each series over the window: its last value in the window, less
+# its last value before it, or less nothing for a series that began in it. increase() and rate()
+# leave out what a series counted before its first export, the whole count of a series that begins
+# with it, as a first corrupted evidence log. An alert on a count stays active for its window after
+# the count.
+#
+# The tests of these rules are alerts.test.yml, which promtool runs:
+#
+#   bun scripts/telemetry-validation.ts alerts
+groups:
+  - name: nullrivet
+    interval: 1m
+    rules:
+      - alert: NullrivetDaemonDown
+        # A daemon that exported in the last day and not in the last five minutes, Prometheus's
+        # lookback: stopped, or its telemetry no longer arrives. It stays active a day after the
+        # daemon's last export.
+        expr: |
+          max by (deployment_environment_name, service_namespace, host_name) (
+            max_over_time(nullrivet_daemon_sessions_running[1d])
+          )
+          unless
+          max by (deployment_environment_name, service_namespace, host_name) (
+            nullrivet_daemon_sessions_running
+          )
+        labels:
+          severity: critical
+        annotations:
+          summary: 'nullrivet exports no metrics: host {{ or $labels.host_name "not declared" }}'
+          description: 'The daemon of environment {{ or $labels.deployment_environment_name "not declared" }}, namespace {{ or $labels.service_namespace "not declared" }}, host {{ or $labels.host_name "not declared" }} exported in the last day, and not in the last five minutes: it stopped, or its telemetry no longer reaches Prometheus.'
+
+      - alert: NullrivetHighFailureRate
+        # Of the sessions concluded in the last hour, those cancelled by a drain left out, more than
+        # 20% failed, with five at least. A session failed when its task ended with an error or the
+        # daemon failed it; not when it reached its budget or was aborted.
+        expr: |
+          (
+            sum by (deployment_environment_name, service_namespace, host_name) (
+              (
+                last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome=~"error|unsafe|spawn|protocol|deadline|no end|inconsistent"}[1h])
+                - last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome=~"error|unsafe|spawn|protocol|deadline|no end|inconsistent"}[1h] offset 1h)
+              )
+              or
+              (
+                last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome=~"error|unsafe|spawn|protocol|deadline|no end|inconsistent"}[1h])
+                unless last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome=~"error|unsafe|spawn|protocol|deadline|no end|inconsistent"}[1h] offset 1h)
+              )
+            )
+            /
+            sum by (deployment_environment_name, service_namespace, host_name) (
+              (
+                last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h])
+                - last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h] offset 1h)
+              )
+              or
+              (
+                last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h])
+                unless last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h] offset 1h)
+              )
+            )
+          ) > 0.2
+          and
+          sum by (deployment_environment_name, service_namespace, host_name) (
+            (
+              last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h])
+              - last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h] offset 1h)
+            )
+            or
+            (
+              last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h])
+              unless last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h] offset 1h)
+            )
+          ) >= 5
+        labels:
+          severity: warning
+        annotations:
+          summary: 'nullrivet sessions failing: {{ $value | humanizePercentage }}, host {{ or $labels.host_name "not declared" }}'
+          description: 'Of the sessions the daemon of environment {{ or $labels.deployment_environment_name "not declared" }}, namespace {{ or $labels.service_namespace "not declared" }}, host {{ or $labels.host_name "not declared" }} concluded in the last hour, {{ $value | humanizePercentage }} failed. The Operations Overview dashboard gives them by outcome, and the Investigation Explorer their traces.'
+
+      - alert: NullrivetBudgetExhausted
+        # The hourly budget has held back a batch that could start for five minutes.
+        expr: |
+          max by (deployment_environment_name, service_namespace, host_name) (
+            nullrivet_daemon_budget_held
+          ) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'nullrivet budget holds back sessions: host {{ or $labels.host_name "not declared" }}'
+          description: 'The hourly budget of the daemon of environment {{ or $labels.deployment_environment_name "not declared" }}, namespace {{ or $labels.service_namespace "not declared" }}, host {{ or $labels.host_name "not declared" }} has held back a batch that could start for five minutes: its events wait, and may be dropped from a full queue.'
+
+      - alert: NullrivetEvidenceCorrupted
+        # An evidence log found corrupted in the last hour.
+        expr: |
+          sum by (deployment_environment_name, service_namespace, host_name, nullrivet_rule) (
+            (
+              last_over_time(nullrivet_daemon_evidence_verifications_total{nullrivet_verdict="corrupted"}[1h])
+              - last_over_time(nullrivet_daemon_evidence_verifications_total{nullrivet_verdict="corrupted"}[1h] offset 1h)
+            )
+            or
+            (
+              last_over_time(nullrivet_daemon_evidence_verifications_total{nullrivet_verdict="corrupted"}[1h])
+              unless last_over_time(nullrivet_daemon_evidence_verifications_total{nullrivet_verdict="corrupted"}[1h] offset 1h)
+            )
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: 'nullrivet evidence log corrupted: rule {{ $labels.nullrivet_rule }}, host {{ or $labels.host_name "not declared" }}'
+          description: '{{ $value }} evidence log(s) of the rule {{ $labels.nullrivet_rule }}, of the daemon of environment {{ or $labels.deployment_environment_name "not declared" }}, namespace {{ or $labels.service_namespace "not declared" }}, host {{ or $labels.host_name "not declared" }}, were found corrupted in the last hour: their chain of records does not verify.'
+
+      - alert: NullrivetNotificationFailure
+        # Notifications of a channel that failed or were dropped in the last 15 minutes.
+        expr: |
+          sum by (deployment_environment_name, service_namespace, host_name, nullrivet_channel) (
+            (
+              last_over_time(nullrivet_daemon_notifications_total{nullrivet_outcome=~"failed|dropped"}[15m])
+              - last_over_time(nullrivet_daemon_notifications_total{nullrivet_outcome=~"failed|dropped"}[15m] offset 15m)
+            )
+            or
+            (
+              last_over_time(nullrivet_daemon_notifications_total{nullrivet_outcome=~"failed|dropped"}[15m])
+              unless last_over_time(nullrivet_daemon_notifications_total{nullrivet_outcome=~"failed|dropped"}[15m] offset 15m)
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'nullrivet notifications not delivered: channel {{ $labels.nullrivet_channel }}, host {{ or $labels.host_name "not declared" }}'
+          description: '{{ $value }} notification(s) of the daemon of environment {{ or $labels.deployment_environment_name "not declared" }}, namespace {{ or $labels.service_namespace "not declared" }}, host {{ or $labels.host_name "not declared" }} to the channel {{ $labels.nullrivet_channel }} failed or were dropped in the last 15 minutes.'
+
+      - alert: NullrivetQueueGrowing
+        # Batches have waited for a session for 15 minutes without the queue emptying, and more wait
+        # than 15 minutes ago.
+        expr: |
+          min_over_time(
+            (
+              sum by (deployment_environment_name, service_namespace, host_name) (
+                nullrivet_daemon_queue_depth
+              )
+            )[15m:1m]
+          ) > 0
+          and
+          sum by (deployment_environment_name, service_namespace, host_name) (
+            nullrivet_daemon_queue_depth
+          )
+          >
+          sum by (deployment_environment_name, service_namespace, host_name) (
+            nullrivet_daemon_queue_depth offset 15m
+          )
+        labels:
+          severity: warning
+        annotations:
+          summary: 'nullrivet queue grows: host {{ or $labels.host_name "not declared" }}'
+          description: 'Batches of the daemon of environment {{ or $labels.deployment_environment_name "not declared" }}, namespace {{ or $labels.service_namespace "not declared" }}, host {{ or $labels.host_name "not declared" }} have waited for a session for 15 minutes without the queue emptying, and more wait than 15 minutes ago: sessions start more slowly than events arrive.'
+
+      - alert: NullrivetTelemetryLoss
+        # Spans that did not reach the receiver, data points it refused, or errors inside the
+        # telemetry, in the last 15 minutes, by kind of loss.
+        expr: |
+          sum by (deployment_environment_name, service_namespace, host_name, loss) (
+            label_replace(
+              (
+                last_over_time(nullrivet_telemetry_spans_total{nullrivet_outcome=~"rejected|lost|dropped|dropped_root|limited"}[15m])
+                - last_over_time(nullrivet_telemetry_spans_total{nullrivet_outcome=~"rejected|lost|dropped|dropped_root|limited"}[15m] offset 15m)
+              )
+              or
+              (
+                last_over_time(nullrivet_telemetry_spans_total{nullrivet_outcome=~"rejected|lost|dropped|dropped_root|limited"}[15m])
+                unless last_over_time(nullrivet_telemetry_spans_total{nullrivet_outcome=~"rejected|lost|dropped|dropped_root|limited"}[15m] offset 15m)
+              ),
+              "loss", "spans not exported", "", ""
+            )
+            or
+            label_replace(
+              (
+                last_over_time(nullrivet_telemetry_rejected_total[15m])
+                - last_over_time(nullrivet_telemetry_rejected_total[15m] offset 15m)
+              )
+              or
+              (
+                last_over_time(nullrivet_telemetry_rejected_total[15m])
+                unless last_over_time(nullrivet_telemetry_rejected_total[15m] offset 15m)
+              ),
+              "loss", "data points refused", "", ""
+            )
+            or
+            label_replace(
+              (
+                last_over_time(nullrivet_telemetry_faults_total[15m])
+                - last_over_time(nullrivet_telemetry_faults_total[15m] offset 15m)
+              )
+              or
+              (
+                last_over_time(nullrivet_telemetry_faults_total[15m])
+                unless last_over_time(nullrivet_telemetry_faults_total[15m] offset 15m)
+              ),
+              "loss", "telemetry faults", "", ""
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'nullrivet telemetry loss: {{ $labels.loss }}, host {{ or $labels.host_name "not declared" }}'
+          description: 'The telemetry of the daemon of environment {{ or $labels.deployment_environment_name "not declared" }}, namespace {{ or $labels.service_namespace "not declared" }}, host {{ or $labels.host_name "not declared" }} counted {{ $value }} {{ $labels.loss }} in the last 15 minutes: the dashboards and traces miss what they held.'
+
+      - alert: NullrivetUnroutedEvents
+        # Events that no rule takes, in the last 15 minutes: a source the configuration does not
+        # route.
+        expr: |
+          sum by (deployment_environment_name, service_namespace, host_name) (
+            (
+              last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason="unrouted"}[15m])
+              - last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason="unrouted"}[15m] offset 15m)
+            )
+            or
+            (
+              last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason="unrouted"}[15m])
+              unless last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason="unrouted"}[15m] offset 15m)
+            )
+          ) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: 'nullrivet events unrouted: host {{ or $labels.host_name "not declared" }}'
+          description: 'The daemon of environment {{ or $labels.deployment_environment_name "not declared" }}, namespace {{ or $labels.service_namespace "not declared" }}, host {{ or $labels.host_name "not declared" }} dropped {{ $value }} event(s) in the last 15 minutes whose source no rule takes.'
+
+      - alert: NullrivetEventsLost
+        # Events dropped for want of room in the last 15 minutes: a full queue, the memory limit, or
+        # a session that could not be started or recorded. An alert dropped so never notifies.
+        expr: |
+          sum by (deployment_environment_name, service_namespace, host_name, nullrivet_reason) (
+            (
+              last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason=~"queue|memory|unrecorded"}[15m])
+              - last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason=~"queue|memory|unrecorded"}[15m] offset 15m)
+            )
+            or
+            (
+              last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason=~"queue|memory|unrecorded"}[15m])
+              unless last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason=~"queue|memory|unrecorded"}[15m] offset 15m)
+            )
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: 'nullrivet events lost: {{ $labels.nullrivet_reason }}, host {{ or $labels.host_name "not declared" }}'
+          description: 'The daemon of environment {{ or $labels.deployment_environment_name "not declared" }}, namespace {{ or $labels.service_namespace "not declared" }}, host {{ or $labels.host_name "not declared" }} dropped {{ $value }} event(s) in the last 15 minutes as {{ $labels.nullrivet_reason }}: they were not investigated. Its records give the highest severity dropped.'
+
+      - alert: NullrivetSessionsOverdue
+        # A session has run past every limit it holds for five minutes, and keeps its place.
+        expr: |
+          max by (deployment_environment_name, service_namespace, host_name) (
+            nullrivet_daemon_sessions_overdue
+          ) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'nullrivet session past its limits: host {{ or $labels.host_name "not declared" }}'
+          description: '{{ $value }} session(s) of the daemon of environment {{ or $labels.deployment_environment_name "not declared" }}, namespace {{ or $labels.service_namespace "not declared" }}, host {{ or $labels.host_name "not declared" }} have run past every limit they hold for five minutes, and keep their places.'

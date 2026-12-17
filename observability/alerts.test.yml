@@ -1,0 +1,334 @@
+# The tests of alerts.yml, which promtool runs against series written here:
+#
+#   bun scripts/telemetry-validation.ts alerts
+#
+# Each case holds a series that begins with its first count, which increase() would leave out, and
+# the cases of daemons apart: a restart, a daemon that declares no host, one below a threshold.
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+tests:
+  - name: a daemon down, restarted, and without a host
+    interval: 1m
+    input_series:
+      # Host a restarts at 12 minutes, and its second instance stops at 30.
+      - series: 'nullrivet_daemon_sessions_running{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one"}'
+        values: "0x10"
+      - series: 'nullrivet_daemon_sessions_running{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="two"}'
+        values: "_x12 0x18"
+      # Host b runs throughout.
+      - series: 'nullrivet_daemon_sessions_running{deployment_environment_name="production", service_namespace="soc", host_name="b", instance="three"}'
+        values: "0x1500"
+      # A daemon that declares no host stops at 20 minutes.
+      - series: 'nullrivet_daemon_sessions_running{deployment_environment_name="production", service_namespace="soc", instance="four"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: NullrivetDaemonDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: NullrivetDaemonDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              deployment_environment_name: production
+              service_namespace: soc
+            exp_annotations:
+              summary: "nullrivet exports no metrics: host not declared"
+              description: "The daemon of environment production, namespace soc, host not declared exported in the last day, and not in the last five minutes: it stopped, or its telemetry no longer reaches Prometheus."
+      - eval_time: 36m
+        alertname: NullrivetDaemonDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+            exp_annotations:
+              summary: "nullrivet exports no metrics: host a"
+              description: "The daemon of environment production, namespace soc, host a exported in the last day, and not in the last five minutes: it stopped, or its telemetry no longer reaches Prometheus."
+          - exp_labels:
+              severity: critical
+              deployment_environment_name: production
+              service_namespace: soc
+            exp_annotations:
+              summary: "nullrivet exports no metrics: host not declared"
+              description: "The daemon of environment production, namespace soc, host not declared exported in the last day, and not in the last five minutes: it stopped, or its telemetry no longer reaches Prometheus."
+      # A day after their last exports.
+      - eval_time: 1471m
+        alertname: NullrivetDaemonDown
+        exp_alerts: []
+
+  - name: sessions failing, counted from their first count, across a restart, with five at least
+    interval: 1m
+    input_series:
+      # Host a: one session done and one failed each minute.
+      - series: 'nullrivet_daemon_session_duration_seconds_count{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_outcome="done"}'
+        values: "0+1x90"
+      - series: 'nullrivet_daemon_session_duration_seconds_count{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_outcome="error"}'
+        values: "0+1x90"
+      # Host b: series that begin with their counts, 3 done and 2 failed.
+      - series: 'nullrivet_daemon_session_duration_seconds_count{deployment_environment_name="production", service_namespace="soc", host_name="b", instance="two", nullrivet_outcome="done"}'
+        values: "_x60 3x30"
+      - series: 'nullrivet_daemon_session_duration_seconds_count{deployment_environment_name="production", service_namespace="soc", host_name="b", instance="two", nullrivet_outcome="deadline"}'
+        values: "_x70 2x20"
+      # Host c: half failed, of four sessions only; and many cancelled, which do not count.
+      - series: 'nullrivet_daemon_session_duration_seconds_count{deployment_environment_name="production", service_namespace="soc", host_name="c", instance="three", nullrivet_outcome="budget"}'
+        values: "_x80 2x10"
+      - series: 'nullrivet_daemon_session_duration_seconds_count{deployment_environment_name="production", service_namespace="soc", host_name="c", instance="three", nullrivet_outcome="no end"}'
+        values: "_x80 2x10"
+      - series: 'nullrivet_daemon_session_duration_seconds_count{deployment_environment_name="production", service_namespace="soc", host_name="c", instance="three", nullrivet_outcome="cancelled"}'
+        values: "_x80 9x10"
+      # Host e restarts at 45 minutes: 10 done and 10 failed in the hour by its first instance,
+      # and 46 failed by its second.
+      - series: 'nullrivet_daemon_session_duration_seconds_count{deployment_environment_name="production", service_namespace="soc", host_name="e", instance="four", nullrivet_outcome="done"}'
+        values: "0+1x40"
+      - series: 'nullrivet_daemon_session_duration_seconds_count{deployment_environment_name="production", service_namespace="soc", host_name="e", instance="four", nullrivet_outcome="error"}'
+        values: "0+1x40"
+      - series: 'nullrivet_daemon_session_duration_seconds_count{deployment_environment_name="production", service_namespace="soc", host_name="e", instance="five", nullrivet_outcome="done"}'
+        values: "_x45 0x45"
+      - series: 'nullrivet_daemon_session_duration_seconds_count{deployment_environment_name="production", service_namespace="soc", host_name="e", instance="five", nullrivet_outcome="unsafe"}'
+        values: "_x45 1+1x45"
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: NullrivetHighFailureRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+            exp_annotations:
+              summary: "nullrivet sessions failing: 50%, host a"
+              description: "Of the sessions the daemon of environment production, namespace soc, host a concluded in the last hour, 50% failed. The Operations Overview dashboard gives them by outcome, and the Investigation Explorer their traces."
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: b
+            exp_annotations:
+              summary: "nullrivet sessions failing: 40%, host b"
+              description: "Of the sessions the daemon of environment production, namespace soc, host b concluded in the last hour, 40% failed. The Operations Overview dashboard gives them by outcome, and the Investigation Explorer their traces."
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: e
+            exp_annotations:
+              summary: "nullrivet sessions failing: 84.85%, host e"
+              description: "Of the sessions the daemon of environment production, namespace soc, host e concluded in the last hour, 84.85% failed. The Operations Overview dashboard gives them by outcome, and the Investigation Explorer their traces."
+
+  - name: the budget holding back sessions for five minutes
+    interval: 1m
+    input_series:
+      - series: 'nullrivet_daemon_budget_held{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one"}'
+        values: "0x4 1x10 0x5"
+      # Held three minutes only.
+      - series: 'nullrivet_daemon_budget_held{deployment_environment_name="production", service_namespace="soc", host_name="b", instance="two"}'
+        values: "0x4 1x2 0x13"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: NullrivetBudgetExhausted
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: NullrivetBudgetExhausted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+            exp_annotations:
+              summary: "nullrivet budget holds back sessions: host a"
+              description: "The hourly budget of the daemon of environment production, namespace soc, host a has held back a batch that could start for five minutes: its events wait, and may be dropped from a full queue."
+      - eval_time: 18m
+        alertname: NullrivetBudgetExhausted
+        exp_alerts: []
+
+  - name: an evidence log corrupted, the series beginning with it
+    interval: 1m
+    input_series:
+      - series: 'nullrivet_daemon_evidence_verifications_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_rule="ssh", nullrivet_verdict="corrupted"}'
+        values: "_x10 1x70"
+      - series: 'nullrivet_daemon_evidence_verifications_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_rule="web", nullrivet_verdict="verified"}'
+        values: "0+1x80"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: NullrivetEvidenceCorrupted
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+              nullrivet_rule: ssh
+            exp_annotations:
+              summary: "nullrivet evidence log corrupted: rule ssh, host a"
+              description: "1 evidence log(s) of the rule ssh, of the daemon of environment production, namespace soc, host a, were found corrupted in the last hour: their chain of records does not verify."
+      # An hour after it.
+      - eval_time: 75m
+        alertname: NullrivetEvidenceCorrupted
+        exp_alerts: []
+
+  - name: notifications not delivered, by channel
+    interval: 1m
+    input_series:
+      - series: 'nullrivet_daemon_notifications_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_channel="siem", nullrivet_outcome="failed"}'
+        values: "0x10 1x30"
+      - series: 'nullrivet_daemon_notifications_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_channel="chat", nullrivet_outcome="sent"}'
+        values: "0+1x40"
+      - series: 'nullrivet_daemon_notifications_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_channel="pager", nullrivet_outcome="dropped"}'
+        values: "_x20 2x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: NullrivetNotificationFailure
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+              nullrivet_channel: siem
+            exp_annotations:
+              summary: "nullrivet notifications not delivered: channel siem, host a"
+              description: "1 notification(s) of the daemon of environment production, namespace soc, host a to the channel siem failed or were dropped in the last 15 minutes."
+      - eval_time: 30m
+        alertname: NullrivetNotificationFailure
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+              nullrivet_channel: pager
+            exp_annotations:
+              summary: "nullrivet notifications not delivered: channel pager, host a"
+              description: "2 notification(s) of the daemon of environment production, namespace soc, host a to the channel pager failed or were dropped in the last 15 minutes."
+      - eval_time: 40m
+        alertname: NullrivetNotificationFailure
+        exp_alerts: []
+
+  - name: a queue that grows, and queues that empty or hold steady
+    interval: 1m
+    input_series:
+      - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one"}'
+        values: "0x5 1+1x30"
+      - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="b", instance="two"}'
+        values: "5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5"
+      - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="c", instance="three"}'
+        values: "3x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: NullrivetQueueGrowing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+            exp_annotations:
+              summary: "nullrivet queue grows: host a"
+              description: "Batches of the daemon of environment production, namespace soc, host a have waited for a session for 15 minutes without the queue emptying, and more wait than 15 minutes ago: sessions start more slowly than events arrive."
+
+  - name: telemetry lost, by kind
+    interval: 1m
+    input_series:
+      - series: 'nullrivet_telemetry_spans_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_outcome="dropped"}'
+        values: "0x10 3x20"
+      - series: 'nullrivet_telemetry_spans_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_outcome="exported"}'
+        values: "0+100x30"
+      - series: 'nullrivet_telemetry_rejected_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one"}'
+        values: "0x30"
+      - series: 'nullrivet_telemetry_faults_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_reason="serialization"}'
+        values: "_x12 1x18"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: NullrivetTelemetryLoss
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+              loss: spans not exported
+            exp_annotations:
+              summary: "nullrivet telemetry loss: spans not exported, host a"
+              description: "The telemetry of the daemon of environment production, namespace soc, host a counted 3 spans not exported in the last 15 minutes: the dashboards and traces miss what they held."
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+              loss: telemetry faults
+            exp_annotations:
+              summary: "nullrivet telemetry loss: telemetry faults, host a"
+              description: "The telemetry of the daemon of environment production, namespace soc, host a counted 1 telemetry faults in the last 15 minutes: the dashboards and traces miss what they held."
+
+  - name: events unrouted and events lost
+    interval: 1m
+    input_series:
+      - series: 'nullrivet_daemon_events_dropped_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_reason="unrouted"}'
+        values: "0x5 2x20"
+      - series: 'nullrivet_daemon_events_dropped_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_reason="queue"}'
+        values: "0x5 4x20"
+      - series: 'nullrivet_daemon_events_dropped_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_reason="stopped"}'
+        values: "0x5 9x20"
+      - series: 'nullrivet_daemon_events_dropped_total{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one", nullrivet_reason="unrecorded"}'
+        values: "_x7 1x18"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: NullrivetUnroutedEvents
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+            exp_annotations:
+              summary: "nullrivet events unrouted: host a"
+              description: "The daemon of environment production, namespace soc, host a dropped 2 event(s) in the last 15 minutes whose source no rule takes."
+      - eval_time: 10m
+        alertname: NullrivetEventsLost
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+              nullrivet_reason: queue
+            exp_annotations:
+              summary: "nullrivet events lost: queue, host a"
+              description: "The daemon of environment production, namespace soc, host a dropped 4 event(s) in the last 15 minutes as queue: they were not investigated. Its records give the highest severity dropped."
+          - exp_labels:
+              severity: critical
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+              nullrivet_reason: unrecorded
+            exp_annotations:
+              summary: "nullrivet events lost: unrecorded, host a"
+              description: "The daemon of environment production, namespace soc, host a dropped 1 event(s) in the last 15 minutes as unrecorded: they were not investigated. Its records give the highest severity dropped."
+
+  - name: a session past its limits for five minutes
+    interval: 1m
+    input_series:
+      - series: 'nullrivet_daemon_sessions_overdue{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one"}'
+        values: "0x2 1x10 0x5"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NullrivetSessionsOverdue
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: NullrivetSessionsOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+            exp_annotations:
+              summary: "nullrivet session past its limits: host a"
+              description: "1 session(s) of the daemon of environment production, namespace soc, host a have run past every limit they hold for five minutes, and keep their places."
+      - eval_time: 15m
+        alertname: NullrivetSessionsOverdue
+        exp_alerts: []
