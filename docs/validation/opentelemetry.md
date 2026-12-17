@@ -214,7 +214,8 @@ for those of the runs before it.
 | Grafana's settings | `/api/admin/settings`: anonymous use, sign-up, creation of organizations, Gravatar, the protection against repeated wrong sign-ins, reports of use, checks for updates of Grafana and of plugins, links for feedback, plugins installed at the start, the plugins' catalog, news, external snapshots, public dashboards | Pass: the protection on, each other off. |
 | Its data sources | The health of `prometheus` and `tempo`, through Grafana; 2 sessions of a daemon given a `service.namespace` of the run's own, its exports checked whole, then the run's counter of sessions in Prometheus and the sessions' traces in Tempo, by their records' `traceId`, read through Grafana's data sources. A series of an earlier run, which Prometheus's volume keeps, cannot pass for it. | Pass: both healthy; the run's counter read 2, and both traces read. |
 | The gateway by the loopback's names alone | A request to each published port for `127.0.0.1`, for `localhost`, and for another name, as a page that points its own name at 127.0.0.1 sends | Pass: the service answers the first two on each port; the gateway answers 421 to the other. |
-| The host and the services apart | The host's addresses; a request from the host to each service's own address on the network; the routes of Grafana and Prometheus, whose images can read them | Pass: the host has no address on `172.30.207.0/24`; no service answered at its own address; each of the two has the network's route alone. |
+| No page of another origin | A request to each published port without an origin, from the address it was sent to, from another site, from another port of the host and from an opaque origin, `null`; Prometheus's answer to a page's request | Pass: the service answers the first two on each port; the gateway answers 403 to the others. Prometheus's answer allows no origin. |
+| The host and the services apart | The host's addresses; whether the networks have IPv6; a request from the host to each service's own address on the network; the routes of Grafana and Prometheus, whose images can read them | Pass: the host has no address on `172.30.207.0/24`, and neither network has IPv6; no service answered at its own address; each of the two has the network's route alone. |
 | No connection out of the host from the stack | From Grafana and Prometheus, on the stack's network, and from the gateway: a request to an address, `1.1.1.1`, and to a name, `grafana.com`. Each first reaches Tempo, so that what ends a request is the network, and the host itself reaches the address and resolves the name. Only the end each one's network gives passes; any other, an HTTP error among them, counts as reached. | Pass. Grafana and Prometheus: no route to the address, and the name not resolved. The gateway: no answer from either, as it has a route but no outbound translation. |
 | No request from Grafana's pages outside it | A headless Chromium, outside the stack's networks as an operator's browser is, opens the login page, then signed in the home page, the dashboards, Explore, the data sources, the alert rules, the settings, the plugins and the profile. Through the DevTools protocol it records every request, answered or not, of the pages and of what they start: frames of other processes, workers, shared workers and service workers, each held at its start until it is watched; and the pages' links that make the browser connect ahead, as `preconnect`. A page of its own, which asks for an address from each of those and hints at one, is first shown to be seen whole. Each page must have loaded as itself: no failed navigation, its document answered 200, where it was asked to be, its heading shown, and a password asked only on the sign-in's page. Opened without the session, the pages land on the sign-in, with their document answered 200, and fail it. | Pass: the 9 pages loaded; 418 requests and WebSockets and 9 links, all to `127.0.0.1:3000`, but one `data:` URL; every target watched. The profile's page read the user signed in, and Grafana's live updates opened a WebSocket through the gateway. |
 | Through a restart | `restart` of Grafana, then the admin signs in | Pass: a new start, and the admin signed in. |
@@ -225,11 +226,13 @@ for those of the runs before it.
 ports published by the gateway alone and on 127.0.0.1; every service on the network with no route
 out, of which the host holds no address, no network of that name in `compose.grafana.yaml`, which
 Compose would merge into it, and no service on the host's network; each service at a fixed address
-of the network, apart from the gateway's range; the gateway on a network without outbound
-translation, without root, capabilities or writes; each published port passed to its own service's
-address, for the loopback's names alone, any other answered 421, with no resolver and no passing of
-TCP; Grafana's password required and its switches off; the data sources' uids; Tempo's report of its
-use off; and `observability/.env` neither tracked nor left unignored. A change of any one fails it.
+of the network, apart from the gateway's range; both networks without IPv6; the gateway on a network
+without outbound translation, without root, capabilities or writes; each published port passed to
+its own service's address, for the loopback's names alone, any other answered 421, with no resolver
+and no passing of TCP; a page of another origin answered 403 on every port, and Prometheus allowing
+none; Grafana's password required and its switches off; the data sources' uids; Tempo's report of
+its use off; and `observability/.env` neither tracked nor left unignored. A change of any one fails
+it.
 
 ## Dashboards
 
@@ -289,15 +292,18 @@ and 2 notifications not delivered, as the load before it.
 | Opened in a browser | The Explorer with each of these filters, then with a trace chosen and viewed alone, the three other dashboards, and Grafana's list of alert rules, in a headless Chromium; the requests recorded as in [Grafana](#grafana) | Pass: no panel in error or without data; each table's rows as through the data source; the trace whole, its 8 spans; the other dashboards' 31, 18 and 20 panels as before, each linking to the Explorer; Grafana listing the rules; 944 requests and WebSockets and 9 links, all to `127.0.0.1:3000`. |
 | A row's trace | A span's ID clicked in the table of sessions, and the link Grafana gave opened | Pass: the link kept the period and every filter, and named the row's trace; the trace shown alone held the span clicked, under its session's root. |
 | The rules | `promtool check rules` and `promtool test rules`, in the stack's image of Prometheus, without a network and with the folder read-only; Prometheus's own rules read back | Pass: 10 rules; each of the 10 tests; the 10 evaluated without an error. A copy of the rules with the failure rate by `increase()`, one grouped by instance, one without the series that begin with their count, and one that leaves out a daemon without a host, each failed its tests. |
+| Counts after exports stopped, or apart | promtool's tests of the alerts and of the dashboards' counts on series not exported for 20 minutes, as while the stack is stopped, exported every 20 minutes, not exported for longer than a window or a period, and over a period of two days; the same tests against the reads before the change | Pass: no count counted again, and each rise counted once. The reads before the change counted each series whole again: by interval, 3 after the stop and 2 and 3 at the exports 20 minutes apart; over an hour, 7 for the series not exported for longer; and `NullrivetEventsLost` and `NullrivetEvidenceCorrupted` fired for them. A read over the day alone, without the period's, counted 9 again over two days. Against the load, each of the dashboards' 78 queries answered as before the change, over the load's period and over one from an hour before it to half an hour after. |
 | Alerts on the load | `ALERTS` of the load's namespace in Prometheus, from its start to 12 minutes after | Pass: `NullrivetNotificationFailure` for the pager and `NullrivetUnroutedEvents` firing from the first evaluation; `NullrivetBudgetExhausted` pending for the daemon held back, which stopped before its 5 minutes; `NullrivetDaemonDown` firing for each daemon after its last export, the one without a host named "not declared", and not at the restart. |
 
 `tests/observability/alerts.test.ts` holds the rules to what they must be: the ten, each with a
 severity, a summary and a description; only series and labels the daemon exports, and no
-`increase()` or `rate()`; each grouped by the environment, the namespace and the host, never the
-instance; a session's failure as the dashboards take it; a test of promtool's that fires each; and
-Prometheus loading them from the file its compose file mounts read-only. The test of the dashboards
-holds the Explorer's filters to the metrics' names, each search to every filter and to attributes
-the daemon exports, and each table's link to the trace panel with the filters kept.
+`increase()` or `rate()`; a count before its window read over the day before it; each grouped by the
+environment, the namespace and the host, never the instance; a session's failure as the dashboards
+take it; a test of promtool's that fires each; and Prometheus loading them from the file its compose
+file mounts read-only. The test of the dashboards holds each read before a window to the window and
+the day before it, and promtool's tests of the counts to the generator's expressions; and the
+Explorer's filters to the metrics' names, each search to every filter and to attributes the daemon
+exports, and each table's link to the trace panel with the filters kept.
 
 ## Long runs
 
@@ -432,6 +438,24 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
 - **A trace panel without a trace.** Grafana's Tempo shows the panel loading, without end, when no
   trace is chosen. Its row is folded: it reads nothing until opened, or until a row's link views the
   panel alone.
+- **A count after exports stopped.** A count read a series' value before its window within
+  Prometheus's lookback on the graphs, and within the window on the other panels and the alerts: a
+  series not exported for longer, as while the stack was stopped, or exported less often, read as
+  new, and its whole count was counted again. A graph showed a daemon's every finding in one
+  interval, and `NullrivetEventsLost` could fire for events dropped weeks before. The value before
+  a window is now looked for over the day before it, or the period when that is longer.
+- **A page of another origin could read Prometheus.** Prometheus lets a page of any origin read its
+  answers unless told otherwise, and a page that sends to 127.0.0.1 itself carries the loopback's
+  name, which the gateway took. The gateway now answers 403 to a request from a page of another
+  origin, and Prometheus allows none.
+- **IPv6.** The networks left IPv6 to Docker's settings, and the gateway mode `isolated` is of IPv4:
+  a Docker that turns IPv6 on for every network would give the host an IPv6 address on the
+  services' network, a way to them past the gateway. Both networks now have none.
+- **Compose recreates a network without the fixed addresses.** Applying that change, Compose
+  recreated the networks, whose settings changed, and joined the containers it did not recreate to
+  them without their fixed addresses: the gateway answered 502 for the Collector, Tempo and
+  Grafana. The stack's README now says to start it again with `--force-recreate` after a change to
+  its files, which also has each service read its configuration again.
 
 ## Limitations
 
@@ -441,6 +465,8 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
 - `throughput` runs the daemon's code from the sources, with the runtime the executable embeds, not
   the executable: its sessions' task is `cat`.
 - Tempo's search was exercised by the Explorer's searches, against one load.
+- A count reads a series' value before its window over the day before it, or the dashboard's period
+  when that is longer: a series not exported for longer is counted again whole.
 - CPU time is read in ticks of 10 ms in `overhead`; the costs are the medians of 5 runs of each kind.
 - An HTTP proxy between the daemon and the receiver was not tested.
 - The dashboards were checked by hand, once, against one load. Their evidence's verdicts, sessions
