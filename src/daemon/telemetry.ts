@@ -25,6 +25,7 @@ import type { ChannelStats, Delivery, DeliveryOutcome, DeliveryWatch } from './n
 import { DROP_REASONS, type DropReason, type Operation, SessionOperations } from './operations.ts';
 import { type SessionRecord, type SessionSteps, sessionFailed } from './session.ts';
 import type { OutputRecord, SupervisorCounts, SupervisorHealth } from './supervisor.ts';
+import { TaskClock } from './task-clock.ts';
 
 // The daemon's metrics and traces, exported over OTLP/HTTP to the endpoint the configuration names.
 // Each attribute is one of the instrument's or the span's declared keys, and each value comes from
@@ -493,9 +494,22 @@ interface SessionTrace {
   step(name: string, from: number, to: number, failed?: boolean): void;
   agent: OpenSpan | null;
   taskEndedAt?: number;
+  // The latest end of the agent's start, a tool call, a compaction or a request placed so far.
+  settledAt?: number;
+  // What had ended when the daemon read the end of the request it holds: that request, and the
+  // wait before it, start no earlier, as the agent makes a request once what came before it ended.
+  // A request is placed once its usage has come, after the tool calls that follow it; the order of
+  // the events tells those apart, which their times, in whole milliseconds, may not. The task's
+  // requests come one after the other. Tool calls are not held to it: those of one step run
+  // together.
+  requestFloor?: number;
   tools: number;
   toolsFailed: number;
 }
+
+const settle = (trace: SessionTrace, endedAt: number): void => {
+  trace.settledAt = Math.max(trace.settledAt ?? endedAt, endedAt);
+};
 
 // Of the session a notification tells of: when the first event of its batch was taken, for one of
 // a batch of events, and its trace, when it was drawn.
@@ -775,6 +789,7 @@ export class Telemetry implements DeliveryWatch {
     if (trace === null && this.metrics === null) return null;
     const { rule } = batch;
     let taskStartedAt: number | undefined;
+    let clock: TaskClock | undefined;
     let agentStarted = false;
     // An error in what the telemetry does of a session is the telemetry's, never the session's.
     const guarded = (part: () => void): void => {
@@ -783,6 +798,13 @@ export class Telemetry implements DeliveryWatch {
       } catch {
         this.faulted(trace === null ? 'metrics' : 'traces', 'internal');
       }
+    };
+    // An event's time, from the `at` the task gave it, or the time it was read.
+    const placed = (time: unknown, readAt: number): number => {
+      if (clock === undefined) return readAt;
+      const { at, refused } = clock.place(time, readAt);
+      if (refused) this.eventsDropped.field += 1;
+      return at;
     };
     const operations = new SessionOperations({
       ended: (operation) =>
@@ -800,6 +822,7 @@ export class Telemetry implements DeliveryWatch {
       taskStarted: (at) =>
         guarded(() => {
           taskStartedAt = at;
+          clock = new TaskClock(at, (this.deps.now ?? Date.now)() - this.monotonic());
           if (trace === null) return;
           trace.agent = trace.root.child({
             kind: 'agent',
@@ -808,10 +831,12 @@ export class Telemetry implements DeliveryWatch {
             attributes: { [GENAI_OPERATION]: 'invoke_agent', [GENAI_AGENT]: rule.id },
           });
         }),
-      agentStarted: (at) =>
+      agentStarted: (readAt, time) =>
         guarded(() => {
           if (agentStarted || taskStartedAt === undefined) return;
           agentStarted = true;
+          const at = placed(time, readAt);
+          if (trace !== null) settle(trace, at);
           this.record('nullrivet.daemon.task.startup', seconds(at - taskStartedAt), {
             [RULE]: rule.id,
           });
@@ -823,7 +848,13 @@ export class Telemetry implements DeliveryWatch {
             })
             .end({ endMs: trace.epoch(at) });
         }),
-      event: (event, at) => guarded(() => operations.take(event, at)),
+      event: (event, readAt) =>
+        guarded(() => {
+          operations.take(event, placed(event.at, readAt));
+          if (trace?.settledAt !== undefined && event.type === 'model:end') {
+            trace.requestFloor = trace.settledAt;
+          }
+        }),
       taskEnded: (at) =>
         guarded(() => {
           operations.close(at);
@@ -935,6 +966,7 @@ export class Telemetry implements DeliveryWatch {
     if (trace === null) return;
     trace.tools += 1;
     if (operation.outcome === 'error') trace.toolsFailed += 1;
+    settle(trace, operation.endedAt);
     (trace.agent ?? trace.root)
       .child({
         kind: 'tool',
@@ -969,6 +1001,7 @@ export class Telemetry implements DeliveryWatch {
       ...strategy,
     });
     if (trace === null) return;
+    settle(trace, operation.endedAt);
     (trace.agent ?? trace.root)
       .child({
         kind: 'compaction',
@@ -983,12 +1016,12 @@ export class Telemetry implements DeliveryWatch {
       .end({ endMs: trace.epoch(operation.endedAt) });
   }
 
-  // An attempt of a request to the model, with the usage of its response. It ends when the daemon
-  // read its end. Its length, first token and the wait before it are the agent's measures: the
-  // daemon reads the task's events as they reach it, and events held in a buffer arrive together,
-  // which would shorten the attempt to the time between their reading. Each measure is bounded:
-  // the attempt and the wait by the task's start, the first token by the attempt. An attempt whose
-  // length the task did not give, as one still open at the task's end, is the daemon's measure.
+  // An attempt of a request to the model, with the usage of its response. It ends at its end's
+  // time, the task's `at` or the daemon's reading. Its length, first token and the wait before it
+  // are the agent's measures: events held in a buffer arrive together, which would shorten the
+  // attempt to the time between their reading. Each measure is bounded: the attempt and the wait by
+  // the task's start, the first token by the attempt. An attempt whose length the task did not
+  // give, as one still open at the task's end, is the daemon's measure.
   private requestEnded(
     rule: DaemonRule,
     trace: SessionTrace | null,
@@ -1043,16 +1076,21 @@ export class Telemetry implements DeliveryWatch {
     }
     if (trace === null) return;
     const parent = trace.agent ?? trace.root;
+    // The attempt, and the wait before it, start no earlier than what ended before them: the times
+    // in whole milliseconds, or read without the task's `at`, would otherwise place them across it.
+    const settled = Math.max(taskStartedAt, trace.requestFloor ?? taskStartedAt);
+    const spanStartedAt = Math.max(startedAt, settled);
     if (backoff !== undefined) {
       parent
         .child({
           kind: 'backoff',
           name: 'nullrivet.model.backoff',
-          startMs: trace.epoch(startedAt - backoff),
+          startMs: trace.epoch(Math.max(spanStartedAt - backoff, settled)),
           attributes: { [MODEL_ATTEMPT]: operation.attempt ?? 1 },
         })
-        .end({ endMs: trace.epoch(startedAt) });
+        .end({ endMs: trace.epoch(spanStartedAt) });
     }
+    settle(trace, operation.endedAt);
     const slash = rule.model.indexOf('/');
     const provider = slash < 0 ? rule.model : rule.model.slice(0, slash);
     const requested = slash < 0 ? rule.model : rule.model.slice(slash + 1);
@@ -1064,7 +1102,7 @@ export class Telemetry implements DeliveryWatch {
       .child({
         kind: 'chat',
         name: `chat ${requested}`,
-        startMs: trace.epoch(startedAt),
+        startMs: trace.epoch(spanStartedAt),
         attributes: {
           [GENAI_OPERATION]: 'chat',
           [GENAI_PROVIDER]: GENAI_PROVIDERS[provider] ?? provider,

@@ -234,13 +234,24 @@ exported, a trace without its root.
   dropped and counted as an `attributes` fault.
 - **Times.** The times are the daemon's monotonic clock, in milliseconds, set against the date once
   at each session's start: a change of the date while a session runs moves none of its spans
-  against the others, and a span never ends before it starts. A span's start and end are when the
-  daemon read its events, except for a request to the model: the daemon reads the task's events
-  as they reach it, and events held in a buffer arrive together. An attempt ends when the daemon
-  read its end and lasts what the task measured, by its own monotonic clock; its first token and
-  the wait before it are the task's measures too. Each is bounded: the attempt and the wait by the
-  task's start, the first token by the attempt. An attempt still open when its task ended is
-  measured by the daemon.
+  against the others, and a span never ends before it starts.
+- **The task's times.** The tool calls, compactions and requests of a task are placed by the time
+  the task wrote in each of their events, `at`, set against the daemon's clock once at the task's
+  start: events held in a buffer reach the daemon together, and keep the times they happened at.
+  The two clocks are not assumed to agree. A time before the task's start, or after the daemon read
+  its event, by more than 10 milliseconds, is refused and counted as `field`, and the time the
+  daemon read the event is used, as for an event without `at`; a time within those 10
+  milliseconds is brought within the task. No event is placed before the one read before it. The
+  `at` serves the telemetry alone: the budget, the deadlines and the session's checks keep the
+  daemon's own clock.
+- **Requests.** An attempt ends at the time of its end and lasts what the task measured, by its
+  own monotonic clock; its first token and the wait before it are the task's measures too. Each is
+  bounded: the attempt and the wait by the task's start, the first token by the attempt. Their
+  spans start no earlier than the request before them, and the agent's start, the tool calls and
+  the compactions that ended before them, which the agent waits for: a request placed without
+  `at` keeps that order and may then be shown shorter than its measure, which the metrics keep.
+  The tool calls of one step run together, and their spans may cross. An attempt still open when
+  its task ended is measured by the daemon.
 
 ## Tool calls and compactions
 
@@ -260,7 +271,7 @@ telemetry, and the daemon's checks of the task's protocol are unchanged.
 |---|---|
 | `id` | A tool's, a request's or a usage's event whose `id` is not a string of 1 to 256 bytes. |
 | `name` | A `tool:start` whose `name` is not a string of 1 to 256 bytes. |
-| `field` | A request's field the telemetry cannot read: an `attempt` that is not a whole number from 1 to 1,000, a `backoffMs` or a `firstTokenMs` that is not a duration, which is ignored and the event used; or a `model:end` whose `outcome` is not one, which is dropped. |
+| `field` | A field the telemetry cannot read: an event's `at` that is not a time in ISO 8601 UTC with milliseconds, or falls outside the task (see [Traces](#traces)), a request's `attempt` that is not a whole number from 1 to 1,000, a `backoffMs` or a `firstTokenMs` that is not a duration, each ignored and the event used; or a `model:end` whose `outcome` is not one, which is dropped. |
 | `unmatched` | A `tool:end` of no call open, a `context:compact` of no compaction under way, a `model:end` of no attempt open, or a `usage` of no request open or ended last. |
 | `duplicate` | A start of a call or a request whose id is open, or of a compaction while one is under way. |
 | `open_limit` | A start while 64 calls, compactions and requests of the session are open. |

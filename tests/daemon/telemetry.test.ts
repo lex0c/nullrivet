@@ -704,8 +704,8 @@ describe('Telemetry', () => {
     setDate(-3_600_000);
     steps?.checked(1_000, 1_010, false);
     steps?.taskStarted(1_020);
-    steps?.agentStarted(1_500);
-    steps?.agentStarted(1_600);
+    steps?.agentStarted(1_500, undefined);
+    steps?.agentStarted(1_600, undefined);
     steps?.taskEnded(5_000);
     steps?.verified(5_000, 5_200, 'complete');
     advance(4_300);
@@ -946,7 +946,7 @@ describe('Telemetry', () => {
     const running = batch();
     const steps = telemetry.sessionStarted(running);
     steps?.taskStarted(1_000);
-    steps?.agentStarted(1_200);
+    steps?.agentStarted(1_200, undefined);
     // Refused, then retried after a wait: the second attempt is cut part-way, and its usage comes
     // in two events, what the provider reported and an estimate of the rest.
     steps?.event({ type: 'model:start', id: 'm1', attempt: 1 }, 1_300);
@@ -1079,7 +1079,7 @@ describe('Telemetry', () => {
     const running = batch();
     const steps = telemetry.sessionStarted(running);
     steps?.taskStarted(1_000);
-    steps?.agentStarted(1_200);
+    steps?.agentStarted(1_200, undefined);
     // Both events of the first attempt read at once, as from a buffer.
     steps?.event({ type: 'model:start', id: 'm1', attempt: 1 }, 2_500);
     steps?.event(
@@ -1093,7 +1093,8 @@ describe('Telemetry', () => {
       },
       2_501,
     );
-    // A length past the task's own: the attempt and its wait begin no earlier than the task.
+    // A length past the task's own: the attempt and its wait begin no earlier than the task, and
+    // their spans no earlier than the attempt before them ended.
     steps?.event({ type: 'model:start', id: 'm2', attempt: 2, backoffMs: 400 }, 3_000);
     steps?.event({ type: 'model:end', id: 'm2', outcome: 'success', durationMs: 3_600_000 }, 3_100);
     steps?.taskEnded(4_000);
@@ -1107,8 +1108,186 @@ describe('Telemetry', () => {
       made.filter((span) => span.kind === 'chat' || span.kind === 'backoff').map(shape),
     ).toEqual([
       { name: 'chat qwen2.5-coder:7b', parent: 'invoke_agent ssh', from: 1_601, to: 2_501 },
-      { name: 'nullrivet.model.backoff', parent: 'invoke_agent ssh', from: 1_000, to: 1_000 },
-      { name: 'chat qwen2.5-coder:7b', parent: 'invoke_agent ssh', from: 1_000, to: 3_100 },
+      { name: 'nullrivet.model.backoff', parent: 'invoke_agent ssh', from: 2_501, to: 2_501 },
+      { name: 'chat qwen2.5-coder:7b', parent: 'invoke_agent ssh', from: 2_501, to: 3_100 },
+    ]);
+  });
+
+  // A time the task wrote, for an event at `ms` of the daemon's monotonic clock.
+  const stamp = (ms: number, moved = 0) => new Date(WALL + moved + ms).toISOString();
+  // The spans under the agent, by their start: a request's is made once its usage has come.
+  const operationSpans = (made: MadeSpan[]) =>
+    made
+      .filter((span) => ['chat', 'backoff', 'tool', 'step'].includes(span.kind))
+      .map(shape)
+      .filter((span) => span.parent === 'invoke_agent ssh')
+      .sort((a, b) => a.from - b.from || a.to - b.to);
+
+  test('places the events read at once by the times the task wrote in them', async () => {
+    const { telemetry, made, recorded } = await started({}, BOTH);
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    steps?.taskStarted(1_000);
+    // The whole run read at once, at 5,000, as from a buffer.
+    steps?.agentStarted(5_000, stamp(1_100));
+    const read = (event: Record<string, unknown>, ms: number) =>
+      steps?.event({ ...event, at: stamp(ms) }, 5_000);
+    read({ type: 'model:start', id: 'm1', attempt: 1 }, 1_200);
+    read(
+      { type: 'model:end', id: 'm1', outcome: 'error', error: 'server', durationMs: 600 },
+      1_800,
+    );
+    read({ type: 'model:start', id: 'm2', attempt: 2, backoffMs: 300 }, 2_100);
+    read({ type: 'model:end', id: 'm2', outcome: 'success', durationMs: 900 }, 3_000);
+    read({ type: 'tool:start', id: 'a', name: 'read_file' }, 3_010);
+    read({ type: 'tool:end', id: 'a', isError: false }, 3_050);
+    steps?.taskEnded(5_100);
+    telemetry.sessionEnded(session(), running);
+    expect(operationSpans(made)).toEqual([
+      { name: 'nullrivet.task.start', parent: 'invoke_agent ssh', from: 1_000, to: 1_100 },
+      { name: 'chat qwen2.5-coder:7b', parent: 'invoke_agent ssh', from: 1_200, to: 1_800 },
+      { name: 'nullrivet.model.backoff', parent: 'invoke_agent ssh', from: 1_800, to: 2_100 },
+      { name: 'chat qwen2.5-coder:7b', parent: 'invoke_agent ssh', from: 2_100, to: 3_000 },
+      { name: 'execute_tool read_file', parent: 'invoke_agent ssh', from: 3_010, to: 3_050 },
+    ]);
+    const values = (name: string) =>
+      recorded.filter((observation) => observation.name === name).map(({ value }) => value);
+    expect(values('nullrivet.daemon.task.startup')).toEqual([0.1]);
+    expect(values('nullrivet.daemon.model.duration')).toEqual([0.6, 0.9]);
+    expect(values('nullrivet.daemon.model.backoff.duration')).toEqual([0.3]);
+    expect(values('nullrivet.daemon.tool.duration')).toEqual([0.04]);
+    expect(telemetry.stats.events?.field).toBe(0);
+  });
+
+  test("keeps the task's times when the date moves, before the task or during it", async () => {
+    for (const [before, during] of [
+      [3_600_000, 0],
+      [-3_600_000, 0],
+      [0, 86_400_000],
+      [0, -86_400_000],
+    ] as const) {
+      const { telemetry, made, setDate } = await started({}, BOTH);
+      const running = batch();
+      const steps = telemetry.sessionStarted(running);
+      // A date moved before the task's start moves the task's clock with it, as it reads the date
+      // at its start; one moved after it moves neither clock.
+      setDate(before);
+      steps?.taskStarted(1_000);
+      setDate(during);
+      steps?.event({ type: 'tool:start', id: 'a', name: 'grep', at: stamp(1_200, before) }, 3_000);
+      steps?.event({ type: 'tool:end', id: 'a', isError: false, at: stamp(1_700, before) }, 3_000);
+      steps?.taskEnded(3_100);
+      telemetry.sessionEnded(session(), running);
+      expect(operationSpans(made)).toEqual([
+        { name: 'execute_tool grep', parent: 'invoke_agent ssh', from: 1_200, to: 1_700 },
+      ]);
+      expect(telemetry.stats.events?.field).toBe(0);
+    }
+  });
+
+  test('refuses a time outside the task, and places no event before the one read before it', async () => {
+    const { telemetry, made } = await started({}, BOTH);
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    steps?.taskStarted(1_000);
+    const tool = (id: string, start: [unknown, number], end: [unknown, number]) => {
+      steps?.event({ type: 'tool:start', id, name: 'grep', at: start[0] }, start[1]);
+      steps?.event({ type: 'tool:end', id, isError: false, at: end[0] }, end[1]);
+    };
+    // A few milliseconds before the task's start: within the task.
+    tool('a', [stamp(995), 2_000], [stamp(1_500), 2_000]);
+    // Before the task's start: refused, the reading used.
+    tool('b', [stamp(900), 2_000], [stamp(2_400), 2_500]);
+    // After its reading: refused; a few milliseconds after it: at the reading.
+    tool('c', [stamp(9_000), 3_000], [stamp(3_105), 3_100]);
+    // Out of order: no earlier than the event before it.
+    tool('d', [stamp(3_500), 3_600], [stamp(3_200), 3_700]);
+    // Not a time: refused.
+    tool('e', [12_345, 4_000], ['2026-12-16T10:00:61.000Z', 4_100]);
+    steps?.taskEnded(5_000);
+    telemetry.sessionEnded(session(), running);
+    expect(operationSpans(made).map(({ from, to }) => [from, to])).toEqual([
+      [1_000, 1_500],
+      [2_000, 2_400],
+      [3_000, 3_100],
+      [3_500, 3_500],
+      [4_000, 4_100],
+    ]);
+    expect(telemetry.stats.events?.field).toBe(4);
+  });
+
+  test("places events without a time by their reading, among the others, in the task's order", async () => {
+    const { telemetry, made } = await started({}, BOTH);
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    steps?.taskStarted(1_000);
+    steps?.agentStarted(1_100, undefined);
+    steps?.event({ type: 'model:start', id: 'm1', attempt: 1 }, 2_000);
+    steps?.event(
+      { type: 'model:end', id: 'm1', outcome: 'success', durationMs: 500, at: stamp(2_400) },
+      2_600,
+    );
+    steps?.event({ type: 'tool:start', id: 'a', name: 'grep', at: stamp(2_450) }, 2_700);
+    steps?.event({ type: 'tool:end', id: 'a', isError: false }, 3_000);
+    steps?.event({ type: 'model:start', id: 'm2', attempt: 1, at: stamp(3_050) }, 3_100);
+    steps?.event({ type: 'model:end', id: 'm2', outcome: 'success', durationMs: 200 }, 3_400);
+    steps?.taskEnded(3_500);
+    telemetry.sessionEnded(session(), running);
+    expect(operationSpans(made).map(({ name, from, to }) => [name, from, to])).toEqual([
+      ['nullrivet.task.start', 1_000, 1_100],
+      ['chat qwen2.5-coder:7b', 1_900, 2_400],
+      ['execute_tool grep', 2_450, 3_000],
+      ['chat qwen2.5-coder:7b', 3_200, 3_400],
+    ]);
+    expect(telemetry.stats.events?.field).toBe(0);
+  });
+
+  test('tells what ended before a request from what ended after it by their order, within one millisecond', async () => {
+    const { telemetry, made } = await started({}, BOTH);
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    steps?.taskStarted(1_000);
+    const read = (event: Record<string, unknown>, ms: number) =>
+      steps?.event({ ...event, at: stamp(ms) }, 3_000);
+    // A tool call, then a request of less than a millisecond, its length rounded up to one.
+    read({ type: 'tool:start', id: 'a', name: 'grep' }, 1_380);
+    read({ type: 'tool:end', id: 'a', isError: false }, 1_383);
+    read({ type: 'model:start', id: 'm1', attempt: 1 }, 1_383);
+    read({ type: 'model:end', id: 'm1', outcome: 'success', durationMs: 1 }, 1_383);
+    // A request of 5 milliseconds, then a tool call that fails at once, in the same millisecond.
+    read({ type: 'model:start', id: 'm2', attempt: 1 }, 1_390);
+    read({ type: 'model:end', id: 'm2', outcome: 'success', durationMs: 5 }, 1_395);
+    read({ type: 'tool:start', id: 'b', name: 'grep' }, 1_395);
+    read({ type: 'tool:end', id: 'b', isError: true }, 1_395);
+    steps?.taskEnded(3_100);
+    telemetry.sessionEnded(session(), running);
+    expect(operationSpans(made).map(({ name, from, to }) => [name, from, to])).toEqual([
+      ['execute_tool grep', 1_380, 1_383],
+      ['chat qwen2.5-coder:7b', 1_383, 1_383],
+      ['chat qwen2.5-coder:7b', 1_390, 1_395],
+      ['execute_tool grep', 1_395, 1_395],
+    ]);
+  });
+
+  test('keeps the tool calls of one step that ran together over one another', async () => {
+    const { telemetry, made } = await started({}, BOTH);
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    steps?.taskStarted(1_000);
+    const read = (event: Record<string, unknown>, ms: number) =>
+      steps?.event({ ...event, at: stamp(ms) }, 3_000);
+    read({ type: 'tool:start', id: 'a', name: 'grep' }, 2_000);
+    read({ type: 'tool:start', id: 'b', name: 'read_file' }, 2_010);
+    read({ type: 'tool:end', id: 'b', isError: false }, 2_300);
+    read({ type: 'tool:end', id: 'a', isError: false }, 2_500);
+    read({ type: 'model:start', id: 'm1', attempt: 1 }, 2_510);
+    read({ type: 'model:end', id: 'm1', outcome: 'success', durationMs: 390 }, 2_900);
+    steps?.taskEnded(3_100);
+    telemetry.sessionEnded(session(), running);
+    expect(operationSpans(made).map(({ name, from, to }) => [name, from, to])).toEqual([
+      ['execute_tool grep', 2_000, 2_500],
+      ['execute_tool read_file', 2_010, 2_300],
+      ['chat qwen2.5-coder:7b', 2_510, 2_900],
     ]);
   });
 
@@ -1117,7 +1296,7 @@ describe('Telemetry', () => {
     const running = batch();
     const steps = telemetry.sessionStarted(running);
     steps?.taskStarted(1_000);
-    steps?.agentStarted(3_500);
+    steps?.agentStarted(3_500, undefined);
     steps?.event({ type: 'tool:start', id: 'a', name: 'read_file', args: { p: 'MARKER' } }, 4_000);
     steps?.event({ type: 'tool:end', id: 'a', isError: false, content: 'MARKER' }, 4_250);
     steps?.event({ type: 'tool:start', id: 'b', name: 'mcp__intel__whois' }, 4_300);
@@ -1474,7 +1653,7 @@ describe('Telemetry with the export of the SDK', () => {
     const running = batch();
     const steps = telemetry.sessionStarted(running);
     steps?.taskStarted(1_000);
-    steps?.agentStarted(1_500);
+    steps?.agentStarted(1_500, undefined);
     steps?.event(
       { type: 'tool:start', id: 't1', name: 'MARKER-tool', args: { a: 'MARKER' } },
       1_600,
@@ -1527,7 +1706,7 @@ describe('Telemetry with the export of the SDK', () => {
     const at = performance.now();
     steps?.checked(at - 1_000, at - 990, false);
     steps?.taskStarted(at - 980);
-    steps?.agentStarted(at - 900);
+    steps?.agentStarted(at - 900, undefined);
     steps?.event({ type: 'model:start', id: 'MARKER-m', attempt: 1 }, at - 800);
     steps?.event({ type: 'model:end', id: 'MARKER-m', outcome: 'success' }, at - 700);
     steps?.taskEnded(at - 100);

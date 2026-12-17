@@ -843,10 +843,19 @@ output does not stop them. With `--json` the summary of the changes is part of t
 it the summary goes to stderr, which is not waited for. A stdout lost once the application has
 started does not undo it.
 
-With `--json`, stdout carries only NDJSON, one event per line, each with a `v` schema version:
+With `--json`, stdout carries only NDJSON, one event per line, each with a `v` schema version and
+`at`, the time the event was emitted, in ISO 8601 UTC with milliseconds. The date is read once, at
+the start, and the times advance by the monotonic clock: a change of the date during the run moves
+no event against the others, and no event is dated before the one written before it.
 
 ```bash
 nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.type == "tool:start")'
+```
+
+```json
+{"v":1,"at":"2026-12-17T12:00:00.000Z","type":"model:start","id":"m1","attempt":1}
+{"v":1,"at":"2026-12-17T12:00:00.600Z","type":"model:end","id":"m1","outcome":"error","durationMs":600,"error":"server"}
+{"v":1,"at":"2026-12-17T12:00:00.900Z","type":"model:start","id":"m2","attempt":2,"backoffMs":300}
 ```
 
 | Event | Fields |

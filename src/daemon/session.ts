@@ -327,13 +327,13 @@ export interface SessionSteps {
   checked(start: number, end: number, refused: boolean): void;
   // The task's process was started.
   taskStarted(at: number): void;
-  // The task's agent started: its first agent:start.
-  agentStarted(at: number): void;
+  // The task's agent started: its first agent:start, read at `at`, with the `at` the task wrote.
+  agentStarted(at: number, time: unknown): void;
   // The task's process ended.
   taskEnded(at: number): void;
   verified(start: number, end: number, verdict: VerdictStatus | null): void;
   // An event of the task's tools, compactions, requests to the model or their usage, as the task
-  // wrote it: the telemetry checks what it reads of it.
+  // wrote it, read at `at`: the telemetry checks what it reads of it, its time among it.
   event(event: Record<string, unknown>, at: number): void;
 }
 
@@ -515,7 +515,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
       case 'agent:start':
         if (!agentStarted) {
           agentStarted = true;
-          steps?.agentStarted(monotonic());
+          steps?.agentStarted(monotonic(), event.at);
         }
         return;
       case 'agent:end': {

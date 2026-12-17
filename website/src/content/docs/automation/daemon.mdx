@@ -429,6 +429,12 @@ channel. The root carries the rule, the outcome, the findings and the tokens, an
 the session failed. `sampleRate` draws the sessions traced, and the session record of one holds
 `traceId`, the id to look it up by in your backend.
 
+The agent's steps are placed at the times the task gave its [events](/automation/events/),
+so a trace keeps their order even when the daemon reads several at once. A time outside the task is
+not trusted: the daemon then uses the time it read the event, and never places a step before the
+one read before it. These times serve the traces alone; the budget, the deadlines and the checks
+keep the daemon's own clock.
+
 The daemon's own notifications, and the summary of what a minute held back past a channel's limit,
 are traces of their own; a summary links to the traces of the sessions it held back. No span holds
 a notification's text.

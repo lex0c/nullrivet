@@ -202,7 +202,7 @@ describe('the steps of a traced session', () => {
       traceId: 'f'.repeat(32),
       checked: (start, end, refused) => steps.push(['checked', start, end, refused]),
       taskStarted: (at) => steps.push(['taskStarted', at]),
-      agentStarted: (at) => steps.push(['agentStarted', at]),
+      agentStarted: (at, time) => steps.push(['agentStarted', at, String(time)]),
       taskEnded: (at) => steps.push(['taskEnded', at]),
       verified: (start, end, verdict) => steps.push(['verified', start, end, verdict]),
       event: (event, at) => steps.push([`event ${String(event.type)}`, at]),
@@ -238,6 +238,8 @@ describe('the steps of a traced session', () => {
     ]);
     expect(steps[0]?.[3]).toBe(false);
     expect(steps.at(-1)?.[3]).toBe('complete');
+    // The agent's start comes with the time the task wrote in it.
+    expect(steps[2]?.[2]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     // Each step's times come after the last's.
     const times = steps.flatMap((step) => step.filter((value) => typeof value === 'number'));
     expect(times).toEqual([...times].sort((a, b) => (a as number) - (b as number)));

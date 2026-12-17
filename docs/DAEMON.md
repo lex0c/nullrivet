@@ -122,7 +122,9 @@ A process per session keeps them per session, and reuses the one-shot run as it 
   end's reason and limit among the known ones, each finding as `report_finding` checks it, at most
   20, the evidence log as an absolute path with a hash of 64 hexadecimal digits, the codes and the
   messages within bounds. A line that breaks any of it, that is not NDJSON of schema 1, or that is
-  longer than 32 MiB, ends the session as a protocol failure.
+  longer than 32 MiB, ends the session as a protocol failure. The `at` of the task's events serves
+  the [telemetry](TELEMETRY.md) alone, and one that is not a time fails nothing: the budget, the
+  deadlines and the checks keep the daemon's own clock.
 - **The exit code** must agree with the task's end: 0 for `done`, 1 for `error`, 3 for `budget`,
   130 for `aborted`. A session that ended otherwise failed (`inconsistent`).
 - **Its accounting** is complete only when the task ended with its end, an exit code that agrees,

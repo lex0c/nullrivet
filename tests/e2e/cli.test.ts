@@ -888,6 +888,7 @@ describe('sessions', () => {
     expect(cli.events).toEqual([
       {
         v: 1,
+        at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
         type: 'error',
         message: "--permission must be auto, readonly or ask, got 'sometimes'",
         code: 'usage',
