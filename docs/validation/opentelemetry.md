@@ -77,7 +77,7 @@ running. The soaks of one hour are of commit ba6aeb1.
 | Each event of a task costs the daemon at most 15 µs more | `throughput`: the daemon's path of a task's NDJSON, 300 sessions of 100 steps, 602 events each, 50 sessions a second, without telemetry and with metrics and traces of every session, 5 runs of each alternated; the CPU time of that process alone over the events read. | Pass: 13.56 µs added; see [Throughput](#throughput). |
 | 20,000 spans a second exported without a drop, for a minute | `throughput`: 98 sessions a second of 205 spans for 60 seconds, to a receiver that takes every export and counts the spans in it. | Pass: 20,087 spans a second; 1,205,400 created, exported and received; none dropped; both signals exported, none failed, no fault. |
 | Past what the export takes, the sessions go on and the memory stays bounded | `throughput`: 4,000 sessions as fast as they are read. | Pass: every session done, every span counted once and every one exported received, the memory bounded; see [Throughput](#throughput). |
-| A configuration of the first release, of metrics alone, is still taken | `prometheus`: `telemetry` with `endpointEnv` and `metrics` only, sent to Prometheus's own OTLP receiver, which answers with an empty body and no `Content-Type`. | Pass: 2 exports taken, none failed or invalid, the series queryable in Prometheus. |
+| A configuration of the first release, of metrics alone, is still taken | `prometheus`: `telemetry` with `endpointEnv`, `metrics` and a `resource` of a `service.namespace` of the run's own, sent to Prometheus's own OTLP receiver, which answers with an empty body and no `Content-Type`. A series of an earlier run, which Prometheus's volume keeps, cannot pass for the run's. | Pass: 2 exports taken, none failed or invalid; the run's counter read its 2 sessions in Prometheus. |
 
 ### Versions of the criteria
 
@@ -291,8 +291,9 @@ and 2 notifications not delivered, as the load before it.
 | Filters | The same with the host chosen, two rules, the three other rules, and sessions of a minute at least | Pass: the host left out the daemon that declares none, 22 sessions of 25 and 5 tool calls in error of 6, as its metrics; `web` and `ssh` 19 sessions and every error, the three others 6 sessions and none; a minute at least the one slow session, and the notifications, which it does not filter, kept. |
 | Opened in a browser | The Explorer with each of these filters, then with a trace chosen and viewed alone, the three other dashboards, and Grafana's list of alert rules, in a headless Chromium; the requests recorded as in [Grafana](#grafana) | Pass: no panel in error or without data; each table's rows as through the data source; the trace whole, its 8 spans; the other dashboards' 31, 18 and 20 panels as before, each linking to the Explorer; Grafana listing the rules; 944 requests and WebSockets and 9 links, all to `127.0.0.1:3000`. |
 | A row's trace | A span's ID clicked in the table of sessions, and the link Grafana gave opened | Pass: the link kept the period and every filter, and named the row's trace; the trace shown alone held the span clicked, under its session's root. |
+| The queue's alert without the queue's values | promtool's tests of `NullrivetQueueGrowing` with a daemon whose exports stopped for 14 minutes and whose queue was longer after, a restart with the queue empty since, and a restart with the queue growing still; the same tests against the rule before the change | Pass: no alert for the first two, the alert kept across the third. The rule before fired for the first, on two readings of the queue. |
 | The rules | `promtool check rules` and `promtool test rules`, in the stack's image of Prometheus, without a network and with the folder read-only; Prometheus's own rules read back | Pass: 10 rules; each of the 10 tests; the 10 evaluated without an error. A copy of the rules with the failure rate by `increase()`, one grouped by instance, one without the series that begin with their count, and one that leaves out a daemon without a host, each failed its tests. |
-| Counts after exports stopped, or apart | promtool's tests of the alerts and of the dashboards' counts on series not exported for 20 minutes, as while the stack is stopped, exported every 20 minutes, not exported for longer than a window or a period, and over a period of two days; the same tests against the reads before the change | Pass: no count counted again, and each rise counted once. The reads before the change counted each series whole again: by interval, 3 after the stop and 2 and 3 at the exports 20 minutes apart; over an hour, 7 for the series not exported for longer; and `NullrivetEventsLost` and `NullrivetEvidenceCorrupted` fired for them. A read over the day alone, without the period's, counted 9 again over two days. Against the load, each of the dashboards' 78 queries answered as before the change, over the load's period and over one from an hour before it to half an hour after. |
+| Counts after exports stopped, or apart | promtool's tests of the alerts and of the dashboards' counts on series not exported for 20 minutes, as while the stack is stopped, exported every 20 minutes, not exported for longer than a window or a period, and over a period of two days; the same tests against the reads before the change | Pass: no count counted again, and each rise counted once. The reads before the change counted each series whole again: by interval, 3 after the stop and 2 and 3 at the exports 20 minutes apart; over an hour, 7 for the series not exported for longer; and `NullrivetEventsLost` and `NullrivetEvidenceCorrupted` fired for them. A read over the day alone, without the period's, counted 9 again over two days. A graph's interval of 30 minutes counted the 3 of a daemon that stopped 10 minutes before its end, which a read at the interval's end lost. Against the load, each of the dashboards' 78 queries answered as before the change, over the load's period and over one from an hour before it to half an hour after: the same totals, and the same values in each interval but at a step whose window held no export, which has no value, where a quantile was NaN. |
 | Alerts on the load | `ALERTS` of the load's namespace in Prometheus, from its start to 12 minutes after | Pass: `NullrivetNotificationFailure` for the pager and `NullrivetUnroutedEvents` firing from the first evaluation; `NullrivetBudgetExhausted` pending for the daemon held back, which stopped before its 5 minutes; `NullrivetDaemonDown` firing for each daemon after its last export, the one without a host named "not declared", and not at the restart. |
 
 `tests/observability/alerts.test.ts` holds the rules to what they must be: the ten, each with a
@@ -451,6 +452,17 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
 - **IPv6.** The networks left IPv6 to Docker's settings, and the gateway mode `isolated` is of IPv4:
   a Docker that turns IPv6 on for every network would give the host an IPv6 address on the
   services' network, a way to them past the gateway. Both networks now have none.
+- **A graph lost the count of a daemon that stopped within an interval.** A graph read a series'
+  value at the end of each interval, within Prometheus's lookback: in an interval longer than five
+  minutes, as a long period's graphs have, the count of a daemon that stopped more than five minutes
+  before the interval's end was lost, while the period's total held it. A graph now reads each
+  series' last value within the interval, and a daemon as present when it exported within it.
+- **The queue's alert without the queue's values.** `NullrivetQueueGrowing` took the least of the
+  queue over 15 minutes from the minutes that had a value: with the exports missing for most of
+  them, two readings could make it fire. It now requires a value at each minute.
+- **The `prometheus` scenario took any series.** It read every series of the sessions' counter,
+  which Prometheus's volume keeps from earlier runs. Its run now has a namespace of its own, and its
+  counter must read its two sessions.
 - **Compose recreates a network without the fixed addresses.** Applying that change, Compose
   recreated the networks, whose settings changed, and joined the containers it did not recreate to
   them without their fixed addresses: the gateway answered 502 for the Collector, Tempo and
@@ -467,6 +479,9 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
 - Tempo's search was exercised by the Explorer's searches, against one load.
 - A count reads a series' value before its window over the day before it, or the dashboard's period
   when that is longer: a series not exported for longer is counted again whole.
+- A gauge sums a daemon's instance before a restart for five minutes after its last export, as
+  Prometheus keeps it current: after a restart, `NullrivetQueueGrowing` can take the queue of the
+  instance before with the new one's, and fire for that time.
 - CPU time is read in ticks of 10 ms in `overhead`; the costs are the medians of 5 runs of each kind.
 - An HTTP proxy between the daemon and the receiver was not tested.
 - The dashboards were checked by hand, once, against one load. Their evidence's verdicts, sessions

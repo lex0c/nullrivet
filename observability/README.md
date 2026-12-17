@@ -157,11 +157,11 @@ Grafana loads four dashboards at its start, in its folder `nullrivet`, each link
   or of each interval of a graph. A daemon that stopped is counted for five minutes after its last
   export: Prometheus keeps a series current that long, its lookback, and the OTLP receiver has no
   mark that a series ended.
-- **A longer interval.** A graph reads each series at the end of each interval within Prometheus's
-  lookback, five minutes: with `telemetry.metrics.intervalSeconds` above 300, an interval that ends
-  more than five minutes after an export has no value, gauges and counts alike, and a count shows
-  in the interval of the export that holds it. Start Prometheus with `--query.lookback-delta` at
-  least that long for graphs without gaps.
+- **A graph's intervals.** A graph counts in each interval from the exports within it: a daemon
+  that stopped before an interval's end is counted in it, and an interval that holds no export has
+  no value. A gauge is its value at the end of each interval, within Prometheus's lookback, five
+  minutes: with `telemetry.metrics.intervalSeconds` above 300, start Prometheus with
+  `--query.lookback-delta` at least that long, or a gauge has no value between two exports.
 - **The Investigation Explorer.** It searches the traces with TraceQL, by the same filters but the
   model, and by a session's least duration: the sessions and the spans within them, and the
   notifications by the resource and the rule. A table holds up to 100 traces, the most recent
@@ -197,7 +197,7 @@ source's.
 | `NullrivetBudgetExhausted` | warning | The hourly budget has held back a batch that could start for 5 minutes. |
 | `NullrivetEvidenceCorrupted` | critical | An evidence log was found corrupted in the last hour; by rule. |
 | `NullrivetNotificationFailure` | warning | Notifications failed or were dropped in the last 15 minutes; by channel. |
-| `NullrivetQueueGrowing` | warning | The queue has not emptied for 15 minutes, and holds more than 15 minutes before. |
+| `NullrivetQueueGrowing` | warning | The queue, read at each minute of the last 15, has not emptied, and holds more than 15 minutes before. Exports missing for more than 5 minutes hold it back. |
 | `NullrivetTelemetryLoss` | warning | Spans not exported, data points refused or faults of the telemetry in the last 15 minutes; by kind. |
 | `NullrivetUnroutedEvents` | info | Events whose source no rule takes, in the last 15 minutes. |
 | `NullrivetEventsLost` | critical | Events dropped in the last 15 minutes from a full queue, at the memory limit, or with a session that could not be started or recorded; by reason. An alert dropped so never notifies. |
@@ -222,10 +222,10 @@ source's.
   way out of the stack, and a choice of yours.
 - **Tests.** `alerts.test.yml` holds a test of each alert, on series written in it: a restart, a
   daemon without a host, a series that begins with its count, a volume below the threshold, an
-  alert's end, exports stopped for a while or 20 minutes apart. `counts.test.yml` holds tests of
-  the dashboards' counts, on such series. With the stack up, this runs both with promtool, in the
-  stack's image of Prometheus and without a network, and checks that Prometheus evaluates each rule
-  without an error:
+  alert's end, exports stopped for a while or 20 minutes apart, a queue across a restart.
+  `counts.test.yml` holds tests of the dashboards' counts, on such series. With the stack up, this
+  runs both with promtool, in the stack's image of Prometheus and without a network, and checks that
+  Prometheus evaluates each rule without an error:
 
   ```sh
   bun scripts/telemetry-validation.ts alerts
