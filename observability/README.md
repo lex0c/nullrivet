@@ -108,13 +108,14 @@ The traces, the metrics and Grafana's database are kept in the volumes `tempo`, 
 
 ## Dashboards
 
-Grafana loads three dashboards at its start, in its folder `nullrivet`, each linked to the others:
+Grafana loads four dashboards at its start, in its folder `nullrivet`, each linked to the others:
 
 | Dashboard | What it shows |
 |---|---|
 | Operations Overview | Sessions started, concluded, failed and cancelled, the success rate, the sessions' outcomes and duration, those running and overdue; lines received, events deduplicated and dropped by reason; the queue, the hourly budget, the periodic runs skipped; notifications by channel and outcome; the telemetry's exports, spans not exported, refusals and faults. |
 | AI Performance | Tokens by model and type, and the share estimated; attempts of requests to the model, their duration by model, the time to their first token, those in error by class, the retries and their backoff; tool calls by tool, those in error, their duration; compactions by reason and strategy; the start of the tasks. |
 | Security Operations | Findings by severity and by rule; sessions failed by kind; events unrouted; the time from a batch's first event to a channel's taking its notification, by channel; notifications not delivered, limited or suppressed; evidence logs corrupted, incomplete or unverified; the heartbeat's beats and the canaries by outcome. |
+| Investigation Explorer | The sessions' traces, in Tempo: the sessions, those failed and those with findings; the attempts of requests to the model and the tool calls in error within them; the notifications not delivered; the sessions' duration by rule, P50 and P95, with sessions marked on it, each linked to its trace in Grafana's Explore; and a trace whole. |
 
 - **Filters.** The environment, the namespace and the host, as the telemetry's `resource` declares
   them, and the instance, a new one at each start of a daemon; the rule, and on AI Performance the
@@ -140,6 +141,17 @@ Grafana loads three dashboards at its start, in its folder `nullrivet`, each lin
 - **A longer interval.** The counts by interval read each series at the start and the end of the
   interval, within Prometheus's lookback: with `telemetry.metrics.intervalSeconds` above 300, start
   Prometheus with `--query.lookback-delta` at least that long, or they count a series again whole.
+- **The Investigation Explorer.** It searches the traces with TraceQL, by the same filters but the
+  model, and by a session's least duration: the sessions and the spans within them, and the
+  notifications by the resource and the rule. A table holds up to 100 traces, the most recent
+  first. A row's span ID shows its trace alone, the filters kept; a trace ID, as a session's record
+  gives it, given in the Trace ID box, shows in the row Trace, folded until opened, as Grafana's
+  Tempo shows a trace panel without a trace as loading. It reads the sessions traced: with
+  `telemetry.traces.sampleRate` below 1, a share of them, where the other dashboards count every
+  session. A value with a backquote cannot be chosen in a filter: TraceQL refuses the query.
+- **Long periods.** Tempo answers a search or a TraceQL metric over any period, as far as the
+  traces it keeps, 14 days by default: `tempo.yaml` removes its limits of 7 days for a search and a
+  day for a metric.
 - **Not editable in Grafana.** `scripts/grafana-dashboards.ts` writes the files of
   `grafana/dashboards/`, which are committed, and a test fails when they differ from what it writes.
   Grafana refuses to save a change to them; change the script and write them again:
@@ -149,7 +161,48 @@ Grafana loads three dashboards at its start, in its folder `nullrivet`, each lin
   ```
 
   The data source is a variable, so they can be imported into another Grafana and pointed at its
-  Prometheus.
+  Prometheus, or its Tempo.
+
+## Alerts
+
+Prometheus evaluates the alerts of `alerts.yml` every minute, and shows them on its page
+`http://127.0.0.1:9090/alerts`; Grafana lists them among its alert rules, as its Prometheus data
+source's.
+
+| Alert | Severity | Active when |
+|---|---|---|
+| `NullrivetDaemonDown` | critical | A daemon that exported in the last day has exported nothing for 5 minutes: it stopped, or its telemetry no longer arrives. For a day after its last export. |
+| `NullrivetHighFailureRate` | warning | More than 20% of the sessions concluded in the last hour failed, with 5 concluded at least; the drain's cancellations left out, as for the success rate. |
+| `NullrivetBudgetExhausted` | warning | The hourly budget has held back a batch that could start for 5 minutes. |
+| `NullrivetEvidenceCorrupted` | critical | An evidence log was found corrupted in the last hour; by rule. |
+| `NullrivetNotificationFailure` | warning | Notifications failed or were dropped in the last 15 minutes; by channel. |
+| `NullrivetQueueGrowing` | warning | The queue has not emptied for 15 minutes, and holds more than 15 minutes before. |
+| `NullrivetTelemetryLoss` | warning | Spans not exported, data points refused or faults of the telemetry in the last 15 minutes; by kind. |
+| `NullrivetUnroutedEvents` | info | Events whose source no rule takes, in the last 15 minutes. |
+| `NullrivetEventsLost` | critical | Events dropped in the last 15 minutes from a full queue, at the memory limit, or with a session that could not be started or recorded; by reason. An alert dropped so never notifies. |
+| `NullrivetSessionsOverdue` | warning | A session has run past every limit it holds for 5 minutes. |
+
+- **Of a daemon.** An alert is of a daemon as its resource names it: environment, namespace and
+  host. A restart begins a new instance, which takes the alert of the one before. Daemons that
+  declare none of these share their alerts; declare `host.name` to tell them apart.
+- **Counts.** As on the dashboards, a count is each series' exact increase over the window, a
+  series that begins with its count counted whole. An alert on a count stays active for its window
+  after the count: 15 minutes, or an hour.
+- **A daemon stopped on purpose** keeps `NullrivetDaemonDown` active for a day. As for the
+  dashboards, a metrics interval above 300 seconds needs Prometheus's `--query.lookback-delta` at
+  least that long, or the alert fires between two exports.
+- **Sending them.** Nothing sends them: Prometheus sends its alerts to an Alertmanager its
+  configuration names, under `alerting` in `prometheus.yml`. The stack's network has no route out of
+  the host, so an Alertmanager on it reaches no one outside; one on a network with a route out is a
+  way out of the stack, and a choice of yours.
+- **Tests.** `alerts.test.yml` holds a test of each alert, on series written in it: a restart, a
+  daemon without a host, a series that begins with its count, a volume below the threshold, an
+  alert's end. With the stack up, this runs them with promtool, in the stack's image of Prometheus
+  and without a network, and checks that Prometheus evaluates each rule without an error:
+
+  ```sh
+  bun scripts/telemetry-validation.ts alerts
+  ```
 
 [docs/TELEMETRY.md](../docs/TELEMETRY.md) describes what the daemon exports, and
 [docs/validation/opentelemetry.md](../docs/validation/opentelemetry.md) the validation run against

@@ -401,7 +401,7 @@ docker compose -f observability/compose.yaml -f observability/compose.grafana.ya
 Grafana takes the password at its first start only. It sends nothing out of your machine: anonymous
 access, update checks, usage reports, plugin downloads and external snapshots are all off.
 
-Grafana opens with three dashboards in its `nullrivet` folder:
+Grafana opens with four dashboards in its `nullrivet` folder:
 
 - **Operations Overview**: sessions and their success rate, events received and dropped, the queue,
   the hourly budget, notifications by channel, and whether the telemetry itself is exported.
@@ -410,11 +410,22 @@ Grafana opens with three dashboards in its `nullrivet` folder:
 - **Security Operations**: findings by severity and rule, failed sessions, the time from an event to
   its notification, undelivered notifications, evidence logs found corrupted, the heartbeat and the
   canaries.
+- **Investigation Explorer**: the investigations themselves, from their traces: recent sessions,
+  the failed ones and those with findings, the model's and the tools' errors inside them,
+  undelivered notifications. Click a row's span ID to open its whole trace, or paste the `traceId`
+  of a session's record in the Trace ID box and open the Trace row.
 
 Filter them by environment, namespace, host, instance, rule or model. A count shows 0 when a daemon
 reported in the period and counted nothing, and *No data* when no daemon reported at all, so a
 silent daemon is not mistaken for a quiet one. A restarted daemon's counts add up across its
-restarts. The dashboards are read-only in Grafana.
+restarts. The dashboards are read-only in Grafana. The Investigation Explorer shows the sessions
+that were traced: with a `sampleRate` below 1, only that share of them.
+
+Prometheus also raises alerts on these metrics, per daemon: one that stopped reporting, a high share
+of failed sessions, the hourly budget holding sessions back, a corrupted evidence log, notifications
+that could not be delivered, a growing queue, lost telemetry, events no rule takes or that were
+dropped, and a session running past its limits. You see them on Prometheus's alerts page; to be
+notified, point Prometheus at an Alertmanager of your own.
 
 ```json title="daemon.json (excerpt)"
 "telemetry": {

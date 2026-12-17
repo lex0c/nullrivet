@@ -472,7 +472,13 @@ Grafana loads three dashboards of these metrics, not editable in it: Operations 
 Performance and Security Operations, filtered by the resource's attributes, the instance, the rule
 and the model. A count is each series' exact increase over the period, so the counts of a daemon
 restarted, a new instance, add up; it is 0 when a daemon exported without counting, and has no data
-when none exported. `observability/README.md` describes them.
+when none exported. A fourth, the Investigation Explorer, searches the traces with TraceQL: the
+sessions, those failed and those with findings, the requests to the model and the tool calls in
+error, the notifications not delivered, and a trace whole. Prometheus evaluates ten alerts on the
+metrics, of a daemon as its resource names it: a daemon that stopped exporting, sessions failing,
+the budget holding sessions back, an evidence log corrupted, notifications not delivered, the queue
+growing, telemetry lost, events unrouted or lost, a session past its limits. Nothing sends them
+until Prometheus is given an Alertmanager. `observability/README.md` describes them.
 
 ## Validation
 
