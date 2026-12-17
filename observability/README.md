@@ -230,6 +230,10 @@ source's.
   counted again, and a series not exported for more than a day is counted again whole, its alert
   firing again. With `telemetry.metrics.intervalSeconds` above 900, a window of 15 minutes may hold
   no export, and the alert ends until the next.
+- **A daemon killed**, or one whose last export failed, keeps its gauges' last values for five
+  minutes, Prometheus's lookback: the queue, the budget held and the sessions overdue, and their
+  alerts. A daemon that stops as its service does exports them at zero last. The queue's alert takes
+  the longest queue of a daemon's instances, so that a killed instance's is not added to the next.
 - **A daemon stopped on purpose** keeps `NullrivetDaemonDown` active for a day. As for the
   dashboards, a metrics interval above 300 seconds needs Prometheus's `--query.lookback-delta` at
   least that long, or the alert fires between two exports.
@@ -239,7 +243,8 @@ source's.
   way out of the stack, and a choice of yours.
 - **Tests.** `alerts.test.yml` holds a test of each alert, on series written in it: a restart, a
   daemon without a host, a series that begins with its count, a volume below the threshold, an
-  alert's end, exports stopped for a while or 20 minutes apart, a queue across a restart.
+  alert's end, exports stopped for a while or 20 minutes apart, a queue across a restart and across
+  a daemon killed.
   `counts.test.yml` holds tests of the dashboards' counts, on such series. With the stack up, this
   runs both with promtool, in the stack's image of Prometheus and without a network, and checks that
   Prometheus evaluates each rule without an error:

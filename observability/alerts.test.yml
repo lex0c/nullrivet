@@ -209,7 +209,7 @@ tests:
         alertname: NullrivetNotificationFailure
         exp_alerts: []
 
-  - name: a queue that grows, and queues that empty, hold steady, or go unexported
+  - name: a queue that grows, and queues that empty, hold steady, go unexported, or outlive a daemon killed
     interval: 1m
     input_series:
       - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one"}'
@@ -231,6 +231,11 @@ tests:
         values: "1x9 2x9"
       - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="f", instance="eight"}'
         values: "_x20 3+1x15"
+      # Host g is killed at 22 minutes, its queue held at 3, and its next instance holds 1.
+      - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="g", instance="nine"}'
+        values: "3x22"
+      - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="g", instance="ten"}'
+        values: "_x23 1x12"
     alert_rule_test:
       - eval_time: 25m
         alertname: NullrivetQueueGrowing
