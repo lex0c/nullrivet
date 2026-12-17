@@ -1386,12 +1386,50 @@ const scenarios: Record<string, () => Promise<void>> = {
       );
     }
 
+    // Nor from a page of another origin, which a browser names with a page's request: of another
+    // site, of another port of the host, or opaque. A request without an origin, or from the
+    // address it was sent to, passes. Prometheus allows no other origin to read its answers.
+    const byOrigin = async (port: number, origin?: string): Promise<number> =>
+      (
+        await fetch(`http://127.0.0.1:${port}/`, {
+          headers: origin === undefined ? {} : { origin },
+          redirect: 'manual',
+        }).catch(() => null)
+      )?.status ?? 0;
+    const origins: Record<string, Record<string, number>> = {};
+    for (const port of [4318, 3200, 9090, 3000]) {
+      const passed = {
+        none: await byOrigin(port),
+        same: await byOrigin(port, `http://127.0.0.1:${port}`),
+      };
+      const refused = {
+        site: await byOrigin(port, 'https://rebound.example'),
+        port: await byOrigin(port, 'http://127.0.0.1:1'),
+        opaque: await byOrigin(port, 'null'),
+      };
+      origins[port] = { ...passed, ...refused };
+      expect(
+        Object.values(passed).every((code) => code !== 0 && code !== 403) &&
+          Object.values(refused).every((code) => code === 403),
+        `grafana: the gateway's port ${port} by origin: ${JSON.stringify(origins[port])}`,
+      );
+    }
+    const allowed = (
+      await fetch(`${PROMETHEUS}/api/v1/query?query=1`, {
+        headers: { origin: 'http://127.0.0.1:9090' },
+      })
+    ).headers.get('access-control-allow-origin');
+    expect(allowed === null, `grafana: Prometheus allows the origin ${allowed}`);
+
     // The host has no address on the services' network, so that its processes reach them through
     // the gateway alone, and they reach none of the host's: a request from the host to a service's
     // own address is not answered, and a service's only route is its network's. Grafana and
     // Prometheus are the services whose images can read their routes.
     const resolved = JSON.parse(compose(WITH_GRAFANA, ['config', '--format', 'json']).out) as {
-      networks: { observability: { ipam: { config: { subnet: string }[] } } };
+      networks: {
+        observability: { name: string; ipam: { config: { subnet: string }[] } };
+        edge: { name: string };
+      };
       services: Record<string, { networks?: Record<string, { ipv4_address?: string } | null> }>;
     };
     const subnet = resolved.networks.observability.ipam.config[0]?.subnet ?? '';
@@ -1426,10 +1464,23 @@ const scenarios: Record<string, () => Promise<void>> = {
         .slice(1)
         .map(routeOf);
     }
-    const apart = { subnet, hostOnNetwork, direct, routes };
+    // Nor an IPv6 address on either network, which the host's Docker may give every network.
+    const ipv6 = Object.fromEntries(
+      Object.values(resolved.networks).map(({ name }) => [
+        name,
+        Bun.spawnSync(['docker', 'network', 'inspect', '-f', '{{.EnableIPv6}}', name], {
+          stdout: 'pipe',
+        })
+          .stdout.toString()
+          .trim(),
+      ]),
+    );
+    const apart = { subnet, hostOnNetwork, ipv6, direct, routes };
     expect(
       subnet !== '' &&
         hostOnNetwork.length === 0 &&
+        Object.values(ipv6).length === 2 &&
+        Object.values(ipv6).every((enabled) => enabled === 'false') &&
         Object.values(direct).every((code) => code === 0) &&
         Object.values(routes).every((list) => list.length === 1 && list[0] === subnet),
       `grafana: the host and the services: ${JSON.stringify(apart)}`,
@@ -1632,6 +1683,7 @@ const scenarios: Record<string, () => Promise<void>> = {
       series: { sessions: counted },
       traces: { read: traced, of: traceIds.length },
       names,
+      origins,
       apart,
       out,
       pages: {

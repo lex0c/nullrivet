@@ -51,6 +51,9 @@ services:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
       - "--web.enable-otlp-receiver"
+      # Unless told otherwise, Prometheus lets a page of any origin read its answers. A pattern that
+      # matches no origin a browser sends: its own pages need none.
+      - "--web.cors.origin="
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./alerts.yml:/etc/prometheus/alerts.yml:ro
@@ -69,6 +72,9 @@ networks:
   # here and in the gateway's configuration together.
   observability:
     internal: true
+    # Without IPv6, which the host's Docker may turn on for every network: the host would have an
+    # IPv6 address on it, the gateway mode above being of IPv4.
+    enable_ipv6: false
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
@@ -79,6 +85,8 @@ networks:
   # connection from it to an address outside the host is not answered, unless a rule of the host's
   # own translates it, as one set for a VPN or to share a connection may.
   edge:
+    # Without IPv6, as the services' network.
+    enable_ipv6: false
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
 volumes:

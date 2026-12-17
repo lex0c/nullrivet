@@ -3,14 +3,15 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 // What the observability stack must hold however it is changed: images pinned, the services on a
-// network with no route out of the host, the gateway the only way in and on 127.0.0.1 alone, and
-// Grafana signed in, with nothing of it sent out of the host.
+// network with no route out of the host, the gateway the only way in, on 127.0.0.1 alone and to no
+// page of another origin, and Grafana signed in, with nothing of it sent out of the host.
 
 const OBSERVABILITY = resolve(import.meta.dir, '../../observability');
 const read = (file: string): string => readFileSync(join(OBSERVABILITY, file), 'utf8');
 
 interface Service {
   image: string;
+  command?: string[];
   ports?: string[];
   networks?: string[] | Record<string, { ipv4_address?: string } | null>;
   network_mode?: string;
@@ -27,6 +28,7 @@ interface Compose {
     string,
     {
       internal?: boolean;
+      enable_ipv6?: boolean;
       driver_opts?: Record<string, string>;
       ipam?: { config?: { subnet?: string; ip_range?: string }[] };
     }
@@ -104,6 +106,11 @@ describe('the observability stack', () => {
         'com.docker.network.bridge.gateway_mode_ipv4'
       ],
     ).toBe('isolated');
+    // The host's Docker may turn IPv6 on for every network, and the gateway mode is of IPv4: the
+    // host would have an IPv6 address on the network.
+    for (const network of ['observability', 'edge']) {
+      expect(`${network} ${collecting.networks?.[network]?.enable_ipv6}`).toBe(`${network} false`);
+    }
     // A second file's network of the same name would be merged into this one.
     expect(grafana.networks).toBeUndefined();
     for (const [name, service] of Object.entries(services)) {
@@ -179,6 +186,23 @@ describe('the observability stack', () => {
         `${port} ${SERVICE_OF_PORT[port]} ${port}`,
       );
     }
+  });
+
+  test('refuses a page of another origin on every port, and Prometheus allows none', () => {
+    const conf = read('gateway.conf');
+    // A request without an origin, or whose origin is the address it was sent to, alone.
+    expect(
+      /map "\$http_origin \$http_host" \$foreign_origin \{([^}]*)\}/.exec(conf)?.[1]?.trim(),
+    ).toBe(['default 1;', '"~^ " 0;', '"~^http://(\\S+) \\1$" 0;'].join('\n    '));
+    const taken = serverBlocks(conf).filter((block) => !block.includes('default_server'));
+    expect(taken.length).toBe(published.length);
+    for (const block of taken) {
+      const port = /listen (\d+);/.exec(block)?.[1];
+      expect(`${port} ${/if \(\$foreign_origin\) \{\s*return 403;\s*\}/.test(block)}`).toBe(
+        `${port} true`,
+      );
+    }
+    expect(collecting.services.prometheus?.command).toContain('--web.cors.origin=');
   });
 
   test("requires Grafana's admin's password, and turns off anonymous use and what leaves the host", () => {
