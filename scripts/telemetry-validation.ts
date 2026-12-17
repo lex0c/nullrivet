@@ -72,7 +72,11 @@ const SCENARIOS = [
   'throughput',
 ];
 
-// The acceptance criteria, fixed before the runs they judge.
+// The acceptance criteria, fixed before the runs they judge, and the version of them and of how
+// each is measured. A change of a limit, of what is measured against it, of a scenario's load or of
+// its number of runs is a new version, committed before the first run it judges; each run prints
+// the version that judges it.
+const CRITERIA_VERSION = 3;
 const CRITERIA = {
   // What the telemetry may add to the stop, with a receiver that never answers.
   shutdownMs: 2_000,
@@ -1233,7 +1237,7 @@ const scenarios: Record<string, () => Promise<void>> = {
   },
 };
 
-report({ environment: environment(), criteria: CRITERIA });
+report({ environment: environment(), criteriaVersion: CRITERIA_VERSION, criteria: CRITERIA });
 try {
   await scenarios[scenario]?.();
 } finally {
