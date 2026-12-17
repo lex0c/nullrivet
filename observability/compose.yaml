@@ -1,19 +1,38 @@
 # A Collector, Tempo and Prometheus on this machine, for nullrivet's OTLP telemetry. Each image is
-# pinned by version and digest, and each port listens on 127.0.0.1 only.
+# pinned by version and digest. The services are on a network with no route out of the host, and
+# a gateway publishes their ports on 127.0.0.1 only.
 #
 #   docker compose -f observability/compose.yaml up -d
 #
 # The daemon's telemetry endpoint is then http://127.0.0.1:4318. Tempo answers on port 3200 and
-# Prometheus on port 9090.
+# Prometheus on port 9090. compose.grafana.yaml adds Grafana to them.
 name: nullrivet-observability
 services:
+  gateway:
+    image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    # The image's start scripts rewrite its default configuration, which gateway.conf replaces.
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    user: "101:101"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - ./gateway.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:3200:3200"
+      - "127.0.0.1:9090:9090"
+    networks: [observability, edge]
+    restart: unless-stopped
   collector:
     image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes:
       - ./collector.yaml:/etc/otelcol/config.yaml:ro
-    ports:
-      - "127.0.0.1:4318:4318"
+    networks:
+      observability:
+        ipv4_address: 172.30.207.10
     depends_on: [tempo, prometheus]
     restart: unless-stopped
   tempo:
@@ -22,8 +41,9 @@ services:
     volumes:
       - ./tempo.yaml:/etc/tempo.yaml:ro
       - tempo:/var/tempo
-    ports:
-      - "127.0.0.1:3200:3200"
+    networks:
+      observability:
+        ipv4_address: 172.30.207.11
     restart: unless-stopped
   prometheus:
     image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
@@ -34,9 +54,29 @@ services:
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus:/prometheus
-    ports:
-      - "127.0.0.1:9090:9090"
+    networks:
+      observability:
+        ipv4_address: 172.30.207.12
     restart: unless-stopped
+networks:
+  # No route out of the host: what runs on it reaches only the stack's services, whatever its own
+  # settings say. Each service has a fixed address, which the gateway passes requests to without
+  # asking a resolver: Docker's, for the gateway, which is also on a network with a route, passes a
+  # name it does not know, as a stopped service's, to the host's resolvers. The gateway's own
+  # address is taken from ip_range, apart from them. If the range is taken on this host, change it
+  # here and in the gateway's configuration together.
+  observability:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.207.0/24
+          ip_range: 172.30.207.128/25
+  # The gateway's, for the published ports alone. Without outbound address translation, a
+  # connection from it to an address outside the host is not answered, unless a rule of the host's
+  # own translates it, as one set for a VPN or to share a connection may.
+  edge:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
 volumes:
   tempo: {}
   prometheus: {}

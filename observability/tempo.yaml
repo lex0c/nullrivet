@@ -1,4 +1,7 @@
 # Tempo as a single process, with the traces in a local volume.
+# Tempo reports its use to Grafana Labs unless told not to.
+usage_report:
+  reporting_enabled: false
 server:
   http_listen_port: 3200
 distributor:
