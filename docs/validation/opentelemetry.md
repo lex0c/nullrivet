@@ -11,7 +11,7 @@ to Tempo and the metrics to Prometheus. What the daemon exports is described in
 |---|---|
 | Executable | `bun run build` at the commit of this document |
 | Reference machine | Intel Core i7-9750H at 2.60 GHz, 6 cores and 12 threads, x64, 15 GiB; Linux 6.12; Bun 1.4.4; Docker 29.9.3. Each scenario prints the machine, the runtime and the commit it ran on. |
-| Receiver | [observability/compose.yaml](../../observability/compose.yaml): otelcol-contrib 0.167.0, Tempo 3.0.0, Prometheus 3.17.0, on the same machine |
+| Receiver | [observability/compose.yaml](../../observability/compose.yaml): otelcol-contrib 0.167.0, Tempo 3.0.0, Prometheus 3.17.0, on the same machine, on a network with no route out of the host, behind a gateway of nginx 1.30.9 that publishes their ports on 127.0.0.1. With [compose.grafana.yaml](../../observability/compose.grafana.yaml), Grafana 13.3.3. |
 | Model | A local stand-in for Ollama's chat endpoint, which answers at once: a session's event says how many files it reads before it records a finding. One scenario uses a real model, `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`. |
 | Sessions | The `monitor` preset, in its sandbox; in the scenarios, one session a batch of one event |
 
@@ -32,8 +32,16 @@ NULLRIVET_EXECUTABLE=dist/nullrivet bun scripts/daemon-soak.ts --minutes 60 --ra
   --telemetry http://127.0.0.1:4318 > up.csv
 ```
 
-`overhead` and `throughput` need no stack, and are best run with it stopped (`docker compose -f
-observability/compose.yaml stop`): its own work otherwise runs beside what they measure.
+With Grafana, once `observability/.env` holds its admin's password, as
+[observability/README.md](../../observability/README.md) shows:
+
+```sh
+docker compose -f observability/compose.yaml -f observability/compose.grafana.yaml up -d
+bun scripts/telemetry-validation.ts grafana
+```
+
+`overhead` and `throughput` need no stack, and are best run with it stopped (`stop`, with the
+files it was started with): its own work otherwise runs beside what they measure.
 
 Each scenario prints what it measured as JSON lines and exits 1 when a criterion failed. The limits
 are fixed in `CRITERIA`, at the top of `scripts/telemetry-validation.ts`, before the runs they
@@ -187,6 +195,39 @@ On the compiled executable no `at` was refused in any run, and every trace read 
 the agent's steps in their order: the 160 of `traces` and the 3 of `model`. The clocks of two
 processes agreed within a millisecond on this machine; the order of the steps does not rest on it.
 
+## Grafana
+
+`grafana` checks the stack with `compose.grafana.yaml`, after the scenarios of the telemetry that
+use the stack passed through the gateway, `prometheus` and `traces --bursts 5 --sessions 32 --gap
+3`, with the same results as before it: 160 traces of 160 whole and in order, none refused. These checks are of the stack, not criteria of the telemetry: they have
+no version of their own. The scenario restarts Grafana, Prometheus and Tempo, and checks that each
+of these steps ran. It makes two wrong sign-ins of the admin, last; Grafana refuses a user's sign-in
+for 5 minutes once 5 wrong ones were made in them, so a run waits at its start, up to 6 minutes,
+for those of the runs before it.
+
+| Check | How it is made | Result |
+|---|---|---|
+| Compose refuses Grafana without its admin's password, or with it empty | `config` of both files, with no file of variables and the variable unset, then empty | Pass: refused both times, naming `GRAFANA_ADMIN_PASSWORD`. The collecting stack alone is taken without it. |
+| Signed in only | `/api/user` without credentials and as the admin; at the end, with a wrong password | Pass: 401, 200; 401. |
+| Grafana's settings | `/api/admin/settings`: anonymous use, sign-up, creation of organizations, Gravatar, the protection against repeated wrong sign-ins, reports of use, checks for updates of Grafana and of plugins, links for feedback, plugins installed at the start, the plugins' catalog, news, external snapshots, public dashboards | Pass: the protection on, each other off. |
+| Its data sources | The health of `prometheus` and `tempo`, through Grafana; 2 sessions, then their series in Prometheus and their traces in Tempo, by their records' `traceId`, read through Grafana's data sources | Pass: both healthy; the series and both traces read. |
+| The gateway by the loopback's names alone | A request to each published port for `127.0.0.1`, for `localhost`, and for another name, as a page that points its own name at 127.0.0.1 sends | Pass: the service answers the first two on each port; the gateway answers 421 to the other. |
+| No connection out of the host from the stack | From Grafana and Prometheus, on the stack's network, and from the gateway: a request to an address, `1.1.1.1`, and to a name, `grafana.com`. Each first reaches Tempo, so that what ends a request is the network, and the host itself reaches the address and resolves the name. Only the end each one's network gives passes; any other, an HTTP error among them, counts as reached. | Pass. Grafana and Prometheus: no route to the address, and the name not resolved. The gateway: no answer from either, as it has a route but no outbound translation. |
+| No request from Grafana's pages outside it | A headless Chromium, outside the stack's networks as an operator's browser is, opens the login page, then signed in the home page, the dashboards, Explore, the data sources, the alert rules, the settings, the plugins and the profile. Through the DevTools protocol it records every request, answered or not, of the pages and of what they start: frames of other processes, workers, shared workers and service workers, each held at its start until it is watched; and the pages' links that make the browser connect ahead, as `preconnect`. A page of its own, which asks for an address from each of those and hints at one, is first shown to be seen whole. | Pass: 418 requests and WebSockets and 9 links, all to `127.0.0.1:3000`, but one `data:` URL; every target watched. The profile's page read the user signed in, and Grafana's live updates opened a WebSocket through the gateway. |
+| Through a restart | `restart` of Grafana, then the admin signs in | Pass: a new start, and the admin signed in. |
+| With Prometheus or Tempo stopped | Grafana's health, the admin's sign-in, the data source's health, and the service's port on the gateway; then the service started again | Pass: Grafana answers and signs in, and tells the data source in error; the gateway answers 504, for each; each healthy again once started. |
+| Through a new container | Grafana made again with another password in the variable | Pass: a new container; the first password still signs in, the other is refused: Grafana took the password at its first start. The data sources are healthy. |
+
+`tests/observability/compose.test.ts` holds the files to the same: every image pinned by digest;
+ports published by the gateway alone and on 127.0.0.1; every service on the network with no route
+out, no network of that name in `compose.grafana.yaml`, which Compose would merge into it, and no
+service on the host's network; each service at a fixed address of the network, apart from the
+gateway's range; the gateway on a network without outbound translation, without root, capabilities
+or writes; each published port passed to its own service's address, for the loopback's names alone,
+any other answered 421, with no resolver and no passing of TCP; Grafana's password required and its
+switches off; the data sources' uids; Tempo's report of its use off; and `observability/.env`
+neither tracked nor left unignored. A change of any one fails it.
+
 ## Long runs
 
 `daemon-soak.ts --minutes 60 --rate 2 --sample 30`, three runs side by side, at commit ba6aeb1,
@@ -246,6 +287,32 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
   bound of a request took the tool calls that ended before it by their times: in 21 of the 160
   traces of `traces`, a request of less than a millisecond after a tool call ended in the same
   millisecond, and was placed across it. The bound now takes what had ended when its end was read.
+- **A network with no route out publishes no port.** On Docker 29.9.3 a service on an internal
+  network alone is not reached through the ports it publishes on 127.0.0.1, and a bridge without
+  outbound translation keeps its ports but holds the traffic only by having no route back. The
+  services are on the internal network, and a gateway on both networks publishes their ports.
+- **Tempo reported its use.** Tempo sends a report of its use to Grafana Labs unless its
+  configuration says not to; the stack's now does, and the network refuses it in any case.
+- **Any web page could read the stack.** Prometheus, Tempo and the Collector ask no one to sign in,
+  and their ports on 127.0.0.1 took any request: before the gateway, and through its first form,
+  which passed TCP. A page of any site the operator opened could point its own name at 127.0.0.1
+  (DNS rebinding), then read the metrics and the traces, or send spans to the Collector. The gateway
+  now passes HTTP, and only for `127.0.0.1` or `localhost`.
+- **The gateway asked the host's resolvers.** The gateway is also on a network with a route, so
+  Docker's resolver passes the names it does not know to the host's resolvers; nginx asked for a
+  service by its name as each connection came, and for a stopped one the name was unknown. A
+  resolver of the local network could have answered with another host, given the daemon's OTLP and
+  its token. The gateway now passes to the services' fixed addresses and asks no resolver.
+- **The checks took any failure for isolation.** The first check out of the host counted any failed
+  request as refused, an HTTP error or a failed handshake among them; the restart and the new
+  container were not checked to have happened; and the browser's recorder watched the page alone,
+  not its workers, its frames of other processes or its links that connect ahead. Each is now
+  checked, and the recorder is first shown to see a page of its own whole. The recorder held a
+  service worker that both the browser and its page attach, which then answered neither: the second
+  attachment is let go.
+- **Repeated runs were refused sign-in.** Grafana's protection against wrong sign-ins refused the
+  admin after a few runs of `grafana` close together, each of which made two wrong ones, early. They
+  are now made last, and a run waits at its start for the protection to let the admin in.
 - **The load's times before its task.** `scripts/telemetry-load.ts` dated each session's stream
   before it made the session. A pause of the process of more than 10 ms between the two, under load,
   placed the events before the task's start, and the telemetry refused their times: 501 a session,
