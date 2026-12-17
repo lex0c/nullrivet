@@ -6,11 +6,10 @@ import {
   DASHBOARDS,
   DASHBOARDS_DIR,
   EXPLORER,
+  gain,
   generated,
   RESOURCE_FILTERS,
-  rangeGain,
   seriesOf,
-  stepGain,
   TRACE_FILTERS,
 } from '../../scripts/grafana-dashboards.ts';
 import { TELEMETRY_RESOURCE_KEYS } from '../../src/daemon/config.ts';
@@ -211,9 +210,10 @@ describe('the dashboards', () => {
     );
     expect([...tested].sort()).toEqual(
       [
-        stepGain('events_total', '1m'),
-        rangeGain('events_total').replaceAll('$__range', '1h'),
-        rangeGain('events_total').replaceAll('$__range', '2d'),
+        gain('events_total', '1m'),
+        gain('events_total', '30m'),
+        gain('events_total', '1h'),
+        gain('events_total', '2d'),
       ].sort(),
     );
   });

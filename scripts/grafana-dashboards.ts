@@ -84,22 +84,17 @@ const PRESENCE = 'nullrivet.daemon.sessions.running';
 const before = (series: string, window: string): string =>
   `(last_over_time(${series}[${window}] offset ${window}) or last_over_time(${series}[1d] offset ${window}))`;
 
-// The increase of a counter's series over a window, exactly: its value less its value before the
-// window, or less nothing for a series that began within it. increase() and rate() start from a
-// series' first sample, so they leave out what a series counted before its first export, which is
-// every count of a series that begins with it, as a rule's first critical finding; and they
-// extrapolate to the window's edges, which turns counts into fractions. A daemon's counters begin
-// again only with a new instance, a new series, so a series never resets.
-export const stepGain = (series: string, window: string): string => {
+// The increase of a counter's series over a window, exactly: its last value in the window less its
+// value before the window, or less nothing for a series that began within it. increase() and rate()
+// start from a series' first sample, so they leave out what a series counted before its first
+// export, which is every count of a series that begins with it, as a rule's first critical finding;
+// and they extrapolate to the window's edges, which turns counts into fractions. A daemon's counters
+// begin again only with a new instance, a new series, so a series never resets. The last value is
+// the window's own, not the value at its end, which Prometheus reads within its lookback: a daemon
+// that stopped more than five minutes before the end of a graph's interval still counts in it.
+export const gain = (series: string, window: string): string => {
+  const last = `last_over_time(${series}[${window}])`;
   const prior = before(series, window);
-  return `((${series} - ${prior}) or (${series} unless ${prior}))`;
-};
-
-// The same over the dashboard's period, from the last sample within it, so that a daemon that
-// stopped during the period still counts.
-export const rangeGain = (series: string): string => {
-  const last = `last_over_time(${series}[$__range])`;
-  const prior = before(series, '$__range');
   return `((${last} - ${prior}) or (${last} unless ${prior}))`;
 };
 
@@ -136,7 +131,7 @@ const queries = (filters: readonly AttributeFilter[]) => {
     instrument(name).kind === 'histogram' ? '_count' : '';
   // A counter's count over the period, or a histogram's number of observations.
   const total = (name: string, matchers: Matchers = {}): string =>
-    `sum(${rangeGain(sel(name, matchers, suffixOf(name)))})`;
+    `sum(${gain(sel(name, matchers, suffixOf(name)), '$__range')})`;
   return {
     sel,
     // The share `part` is of `whole` over the period; no data when `whole` counted nothing.
@@ -150,24 +145,24 @@ const queries = (filters: readonly AttributeFilter[]) => {
     total,
     // The seconds a histogram observed over the period, all observations together.
     seconds: (name: string, matchers: Matchers = {}): Target => ({
-      expr: `sum(${rangeGain(sel(name, matchers, '_sum'))})`,
+      expr: `sum(${gain(sel(name, matchers, '_sum'), '$__range')})`,
       zero: {},
     }),
     // Counts over the period, by `keys`, largest first.
     ranking: (name: string, keys: readonly string[], matchers: Matchers = {}): Target => ({
-      expr: `sort_desc(sum by (${by(name, keys)}) (${rangeGain(sel(name, matchers, suffixOf(name)))}))`,
+      expr: `sort_desc(sum by (${by(name, keys)}) (${gain(sel(name, matchers, suffixOf(name)), '$__range')}))`,
       legend: keys.map((key) => `{{${labelOf(key)}}}`).join(' '),
       zero: { label: labelOf(keys[0] ?? '') },
     }),
     // Counts in each interval of the graph, by `keys`.
     perStep: (name: string, keys: readonly string[], matchers: Matchers = {}): Target => ({
-      expr: `sum by (${by(name, keys)}) (${stepGain(sel(name, matchers, suffixOf(name)), '$__interval')})`,
+      expr: `sum by (${by(name, keys)}) (${gain(sel(name, matchers, suffixOf(name)), '$__interval')})`,
       legend: keys.map((key) => `{{${labelOf(key)}}}`).join(' '),
       zero: { label: labelOf(keys[0] ?? '') },
     }),
     // A count in each interval of the graph, ungrouped.
     step: (name: string, legend: string, matchers: Matchers = {}): Target => ({
-      expr: `sum(${stepGain(sel(name, matchers, suffixOf(name)), '$__interval')})`,
+      expr: `sum(${gain(sel(name, matchers, suffixOf(name)), '$__interval')})`,
       legend,
       zero: {},
     }),
@@ -179,7 +174,7 @@ const queries = (filters: readonly AttributeFilter[]) => {
       matchers: Matchers = {},
     ): Target[] => {
       const grouping = ['le', ...(keys.length > 0 ? [by(name, keys)] : [])].join(', ');
-      const buckets = stepGain(sel(name, matchers, '_bucket'), '$__rate_interval');
+      const buckets = gain(sel(name, matchers, '_bucket'), '$__rate_interval');
       const prefix = keys.map((key) => `{{${labelOf(key)}}} `).join('');
       return levels.map((level) => ({
         expr: `histogram_quantile(${level}, sum by (${grouping}) (${buckets}))`,
@@ -188,16 +183,18 @@ const queries = (filters: readonly AttributeFilter[]) => {
     },
     // A histogram's observations in each interval of the graph, by bucket.
     heat: (name: string, matchers: Matchers = {}): Target => ({
-      expr: `sum by (le) (${stepGain(sel(name, matchers, '_bucket'), '$__interval')})`,
+      expr: `sum by (le) (${gain(sel(name, matchers, '_bucket'), '$__interval')})`,
       legend: '{{le}}',
     }),
     gauge: (name: string, legend?: string): Target => ({
       expr: `sum(${sel(name)})`,
       ...(legend === undefined ? {} : { legend }),
     }),
+    // A daemon of the filters exported within the period, or within a graph's interval, as a count
+    // reads it.
     presence: {
       range: `max(max_over_time(${sel(PRESENCE)}[$__range]))`,
-      step: `max(${sel(PRESENCE)})`,
+      step: `max(max_over_time(${sel(PRESENCE)}[$__interval]))`,
     },
   };
 };

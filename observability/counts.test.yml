@@ -1,5 +1,5 @@
-# The dashboards' counts, as their generator writes them for an interval of a minute and periods of
-# an hour and of two days, against series written here; a test holds these expressions to the
+# The dashboards' counts, as their generator writes them for intervals of a minute and of 30 minutes
+# and periods of an hour and of two days, against series written here; a test holds these expressions to the
 # generator's. promtool runs them with the alerts' tests:
 #
 #   bun scripts/telemetry-validation.ts alerts
@@ -25,7 +25,7 @@ tests:
       - series: 'events_total{instance="away"}'
         values: "7x30 _x159 7x10"
     promql_expr_test:
-      - expr: ((events_total - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (events_total unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
+      - expr: ((last_over_time(events_total[1m]) - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (last_over_time(events_total[1m]) unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
         eval_time: 40m
         exp_samples:
           - labels: 'events_total{instance="new"}'
@@ -34,9 +34,9 @@ tests:
             value: 1
           - labels: '{instance="steady"}'
             value: 0
-      # The first export after a stop, and one of a series exported less often than the
-      # lookback, count nothing again; a series not exported for the lookback has no value.
-      - expr: ((events_total - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (events_total unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
+      # The first export after a stop counts nothing again; a series not exported within the
+      # interval has no value.
+      - expr: ((last_over_time(events_total[1m]) - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (last_over_time(events_total[1m]) unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
         eval_time: 50m
         exp_samples:
           - labels: '{instance="gap"}'
@@ -45,7 +45,7 @@ tests:
             value: 0
           - labels: '{instance="steady"}'
             value: 0
-      - expr: ((events_total - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (events_total unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
+      - expr: ((last_over_time(events_total[1m]) - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (last_over_time(events_total[1m]) unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
         eval_time: 55m
         exp_samples:
           - labels: '{instance="gap"}'
@@ -54,7 +54,7 @@ tests:
             value: 0
           - labels: '{instance="steady"}'
             value: 0
-      - expr: ((events_total - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (events_total unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
+      - expr: ((last_over_time(events_total[1m]) - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (last_over_time(events_total[1m]) unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
         eval_time: 80m
         exp_samples:
           - labels: '{instance="gap"}'
@@ -101,3 +101,17 @@ tests:
         exp_samples:
           - labels: '{instance="away"}'
             value: 0
+
+  - name: a count by interval of 30 minutes, of a daemon that stopped within it
+    interval: 1m
+    input_series:
+      # Its count rises at 16 minutes, and its last export is at 20, ten minutes before the end of
+      # the interval: further than Prometheus's lookback.
+      - series: 'events_total{instance="ended"}'
+        values: "0x15 3x4"
+    promql_expr_test:
+      - expr: ((last_over_time(events_total[30m]) - (last_over_time(events_total[30m] offset 30m) or last_over_time(events_total[1d] offset 30m))) or (last_over_time(events_total[30m]) unless (last_over_time(events_total[30m] offset 30m) or last_over_time(events_total[1d] offset 30m))))
+        eval_time: 30m
+        exp_samples:
+          - labels: '{instance="ended"}'
+            value: 3
