@@ -1091,6 +1091,12 @@ export class Telemetry implements DeliveryWatch {
         .end({ endMs: trace.epoch(spanStartedAt) });
     }
     settle(trace, operation.endedAt);
+    // A span moved later, to start after what ended before it, may end before the first token the
+    // agent measured from the request's start: the span then leaves it out, and the metric keeps it.
+    const spanFirstToken =
+      firstToken !== undefined && firstToken <= operation.endedAt - spanStartedAt
+        ? firstToken
+        : undefined;
     const slash = rule.model.indexOf('/');
     const provider = slash < 0 ? rule.model : rule.model.slice(0, slash);
     const requested = slash < 0 ? rule.model : rule.model.slice(slash + 1);
@@ -1110,7 +1116,7 @@ export class Telemetry implements DeliveryWatch {
           [OUTCOME]: operation.outcome,
           ...error,
           ...(operation.attempt === undefined ? {} : { [MODEL_ATTEMPT]: operation.attempt }),
-          ...(firstToken === undefined ? {} : { [MODEL_FIRST_TOKEN]: seconds(firstToken) }),
+          ...(spanFirstToken === undefined ? {} : { [MODEL_FIRST_TOKEN]: seconds(spanFirstToken) }),
           ...(reported === undefined
             ? {}
             : {

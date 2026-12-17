@@ -1113,6 +1113,46 @@ describe('Telemetry', () => {
     ]);
   });
 
+  test("leaves out of a request's span a first token past its end, which the metric keeps", async () => {
+    const { telemetry, made, recorded } = await started({}, BOTH);
+    const running = batch();
+    const steps = telemetry.sessionStarted(running);
+    steps?.taskStarted(1_000);
+    steps?.agentStarted(1_200, undefined);
+    // Events without times, read at once: each request's span starts after what ended before it.
+    steps?.event({ type: 'tool:start', id: 't1', name: 'grep' }, 2_500);
+    steps?.event({ type: 'tool:end', id: 't1', isError: false }, 2_500);
+    steps?.event({ type: 'model:start', id: 'm1', attempt: 1 }, 2_500);
+    steps?.event(
+      { type: 'model:end', id: 'm1', outcome: 'success', durationMs: 900, firstTokenMs: 450 },
+      2_500,
+    );
+    steps?.event({ type: 'tool:start', id: 't2', name: 'grep' }, 2_700);
+    steps?.event({ type: 'tool:end', id: 't2', isError: false }, 2_700);
+    steps?.event({ type: 'model:start', id: 'm2', attempt: 1 }, 2_700);
+    steps?.event(
+      { type: 'model:end', id: 'm2', outcome: 'success', durationMs: 900, firstTokenMs: 250 },
+      3_000,
+    );
+    steps?.taskEnded(3_100);
+    telemetry.sessionEnded(session(), running);
+    const values = (name: string) =>
+      recorded.filter((observation) => observation.name === name).map(({ value }) => value);
+    expect(values('nullrivet.daemon.model.time_to_first_token')).toEqual([0.45, 0.25]);
+    expect(
+      made
+        .filter((span) => span.kind === 'chat')
+        .map((span) => [
+          shape(span).from,
+          shape(span).to,
+          span.attributes?.['nullrivet.model.time_to_first_token'],
+        ]),
+    ).toEqual([
+      [2_500, 2_500, undefined],
+      [2_700, 3_000, 0.25],
+    ]);
+  });
+
   // A time the task wrote, for an event at `ms` of the daemon's monotonic clock.
   const stamp = (ms: number, moved = 0) => new Date(WALL + moved + ms).toISOString();
   // The spans under the agent, by their start: a request's is made once its usage has come.

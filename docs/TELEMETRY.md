@@ -204,7 +204,7 @@ span's description.
 | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` | `chat <model>` | `chat`; the provider as the conventions name it (`anthropic`, `gcp.gemini`, `ollama`, `openai`, `x_ai`, and `openrouter`, which they do not name); the rule's model without its provider. |
 | `nullrivet.outcome`, `error.type` | `chat <model>` | As for `nullrivet.daemon.model.duration`. |
 | `nullrivet.model.attempt` | `chat <model>`, `nullrivet.model.backoff` | The attempt's number, or the number of the retry the wait comes before. |
-| `nullrivet.model.time_to_first_token` | `chat <model>` | In seconds, as for the metric of that name. |
+| `nullrivet.model.time_to_first_token` | `chat <model>` | In seconds, as for the metric of that name; left out when it falls past the end of a span shown shorter than its attempt. |
 | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens` | `chat <model>` | The tokens the provider reported for the attempt, the input with its cached tokens, as the conventions count it; the cache's when not 0. |
 | `nullrivet.tokens.estimated` | `chat <model>` | The tokens the agent estimated for the attempt, when not 0. |
 | `nullrivet.channel`, `nullrivet.notification.type`, `nullrivet.rule` | `nullrivet.notification.send` | The channel and the notification's type, as for `nullrivet.daemon.notifications`; the rule, when the notification has one. |
@@ -248,10 +248,11 @@ exported, a trace without its root.
   own monotonic clock; its first token and the wait before it are the task's measures too. Each is
   bounded: the attempt and the wait by the task's start, the first token by the attempt. Their
   spans start no earlier than the request before them, and the agent's start, the tool calls and
-  the compactions that ended before them, which the agent waits for: a request placed without
-  `at` keeps that order and may then be shown shorter than its measure, which the metrics keep.
-  The tool calls of one step run together, and their spans may cross. An attempt still open when
-  its task ended is measured by the daemon.
+  the compactions that had ended when the daemon read the request's end, which the agent waits
+  for: a request placed without `at` keeps that order and may then be shown shorter than its
+  measure, which the metrics keep. Its span then leaves out a first token that falls past its end;
+  the metric keeps it. The tool calls of one step run together, and their spans may cross. An
+  attempt still open when its task ended is measured by the daemon.
 
 ## Tool calls and compactions
 
