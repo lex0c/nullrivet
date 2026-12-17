@@ -1,0 +1,274 @@
+---
+title: Observability
+searchTitle: AI agent observability with OpenTelemetry
+description: "Metrics and traces of nullrivet's daemon over OpenTelemetry, with Grafana dashboards and Prometheus alerts on a stack you run on your own machine."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import ObservabilityDiagram from '../../../components/diagrams/ObservabilityDiagram.astro';
+import Screenshot from '../../../components/Screenshot.astro';
+import aiPerformance from '../../../assets/observability/ai-performance.webp';
+import alertRules from '../../../assets/observability/alert-rules.webp';
+import explorer from '../../../assets/observability/investigation-explorer.webp';
+import operations from '../../../assets/observability/operations-overview.webp';
+import security from '../../../assets/observability/security-operations.webp';
+import trace from '../../../assets/observability/session-trace.webp';
+
+<div class="not-content">
+  <p class="hero-tagline">See what your agents are doing.</p>
+  <p class="hero-subline">
+    Monitor sessions, investigate failures, track model performance and inspect individual traces
+    with OpenTelemetry.
+  </p>
+</div>
+
+<Screenshot
+  src={operations}
+  alt="Grafana's Operations Overview dashboard, filtered to the environment and the namespace demo: 100 sessions started, 96 concluded, a success rate of 91.7%, 8 failed, 4 cancelled, none running or overdue; the sessions concluded by outcome in each minute, and their duration at P50, P95 and P99; 140 lines received, 4 events deduplicated and 20 dropped, with the events dropped by reason in each minute."
+>
+  The Operations Overview, over twelve minutes of a demonstration.
+</Screenshot>
+
+The [daemon](/automation/daemon/) exports metrics of its work, and traces of its sessions, over
+OTLP/HTTP, OpenTelemetry's protocol, to a receiver you run. The repository's observability stack
+receives them on your machine, shows them on four Grafana dashboards and raises alerts on them in
+Prometheus.
+
+Telemetry is optional: without a `telemetry` block in the daemon's configuration nothing is
+exported, and nothing is ever sent to the maintainers.
+
+<Aside>
+The screenshots on this page show a demonstration: a synthetic load, with stand-ins for the model
+and the notification channels, in the environment and the namespace `demo`. They show no real host,
+model or alert.
+</Aside>
+
+## How it fits together
+
+<ObservabilityDiagram />
+
+The daemon sends its metrics and its traces to an OpenTelemetry Collector, which passes the metrics
+to Prometheus and the traces to Tempo. Grafana reads both. Prometheus also evaluates the alert
+rules; to be notified of an alert, point it at an Alertmanager of your own. Any part can be one you
+already run: the daemon exports to any receiver of OTLP/HTTP, and the dashboards can be imported
+into another Grafana and pointed at its Prometheus and its Tempo.
+
+### What leaves the host
+
+The telemetry holds counts, durations and names, and no text:
+
+- **Exported**: counts of events, sessions, findings, tokens, the budget, notifications, beats,
+  canaries, tool calls, compactions and the retries of requests to the model; the time of the
+  queue, the sessions, the start of a task's sandbox, the tool calls, each request to the model
+  with its first token, the wait before a retry, and the delivery of alerts from the first event;
+  the names of your rules, channels and models, and fixed values such as severities; and the
+  `resource` you declare, with the daemon's name, its version and an id of each start.
+- **Never exported**: any text of a task, a model or an event; a notification's text; the
+  credentials of the receiver; anything the daemon would read of the host itself, which it does
+  not.
+- **Kept on the host**: the daemon's records and the evidence logs, as without telemetry.
+
+A tool is named only if it is one of nullrivet's, as `mcp` for any MCP server's and `unknown`
+otherwise. Since the names of your rules, channels and models are exported as you write them, they
+should name nothing your receiver may not see.
+
+## Start the stack
+
+The repository's `observability/compose.yaml` starts a Collector, Tempo and Prometheus with Docker,
+listening on 127.0.0.1 only. None of them can reach an address outside your machine: they run on a
+network with no route out of it. Open them as `127.0.0.1` or `localhost`: a request for any other
+name is refused, and so is one a web page of another site sends, so that a page you open can
+neither read them nor send to them.
+
+```sh
+docker compose -f observability/compose.yaml up -d
+```
+
+After updating nullrivet, start the stack again as you started it, adding `--force-recreate`, so
+that each service reads its new configuration.
+
+Set the endpoint's variable to `http://127.0.0.1:4318`. Prometheus, on port 9090, names the metrics
+with underscores, as `nullrivet_daemon_sessions_started_total`, and Tempo, on port 3200, finds a
+session's trace by the `traceId` of its record.
+
+For Grafana as well, on `http://127.0.0.1:3000` with Prometheus and Tempo already set up as its data
+sources, first create `observability/.env` with the password of its `admin`, readable by you
+alone, then start the stack with `observability/compose.grafana.yaml` too:
+
+```sh
+(
+  umask 077
+  set -C
+  password=$(openssl rand -base64 24) || exit 1
+  printf 'GRAFANA_ADMIN_PASSWORD=%s\n' "$password" > observability/.env
+)
+docker compose -f observability/compose.yaml -f observability/compose.grafana.yaml up -d
+```
+
+Grafana takes the password at its first start only. It sends nothing out of your machine: anonymous
+access, update checks, usage reports, plugin downloads and external snapshots are all off.
+
+## Configure the daemon
+
+```json title="daemon.json (excerpt)"
+"telemetry": {
+  "endpointEnv": "NULLRIVET_OTLP_ENDPOINT",
+  "headers": { "Authorization": { "scheme": "Bearer", "valueEnv": "NULLRIVET_OTLP_TOKEN" } },
+  "metrics": { "intervalSeconds": 60 },
+  "traces": { "sampleRate": 1 },
+  "resource": { "deployment.environment.name": "production", "host.name": "vm-prod-01" }
+}
+```
+
+- `endpointEnv` names the variable that holds the receiver's base URL, as
+  `http://127.0.0.1:4318`; the metrics go to `/v1/metrics` under it, and the traces to
+  `/v1/traces`. It must be `https://`, or `http://` on the same host. Put it, and the headers'
+  values, in `daemon.env`: they are held as credentials, and never reach a task, a record or an
+  error.
+- `headers` are sent with every request, each read from the variable its `valueEnv` names, after
+  its `scheme` when it has one.
+- `metrics`, `traces` or both say what is exported. `metrics.intervalSeconds` is 10 to 3600, 60 by
+  default. `traces.sampleRate`, above 0 and up to 1, 1 by default, is the share of the sessions
+  traced; the metrics count every session whatever it is.
+- `protocol` is `http/protobuf`, the default, or `http/json`; `timeoutSeconds` is 1 to 60, 10 by
+  default.
+- `resource` may declare `service.namespace`, `deployment.environment.name` and `host.name`. The
+  daemon adds its name, its version and an id of each start, and reads nothing of the host itself.
+
+`OTEL_*` variables are not read, so the environment cannot send the metrics or the traces anywhere
+the configuration does not say.
+
+## Dashboards
+
+Grafana opens with four dashboards in its `nullrivet` folder, each linked to the others. The
+**Operations Overview**, at the top of this page, shows the sessions and their success rate, the
+events received and dropped, the queue, the hourly budget, notifications by channel, and whether
+the telemetry itself is exported.
+
+Filter them by environment, namespace, host, instance, rule or model. A count shows 0 when a daemon
+reported in the period and counted nothing, and *No data* when no daemon reported at all, so a
+silent daemon is not mistaken for a quiet one. A restarted daemon's counts add up across its
+restarts. The dashboards are read-only in Grafana.
+
+**AI Performance** shows tokens by model, the requests to the model with their errors and retries,
+the tool calls and the compactions:
+
+<Screenshot
+  src={aiPerformance}
+  alt="Grafana's AI Performance dashboard over the same period: 585 thousand tokens, 4.79% of them estimated, 352 attempts of requests to the model, 72 in error, 64 retries and 12.8 seconds of backoff; the tokens by model and by type in each minute, the attempts' duration by model at P50 and P95, and a heatmap of the time to the first token."
+>
+  AI Performance: tokens by model and type, and the requests to the model.
+</Screenshot>
+
+**Security Operations** shows findings by severity and rule, failed sessions, the time from an event
+to its notification, undelivered notifications, evidence logs found corrupted, the heartbeat and the
+canaries:
+
+<Screenshot
+  src={security}
+  alt="Grafana's Security Operations dashboard over the same period: 16 critical findings, 20 high, 76 in all, 8 sessions failed, 4 events unrouted and 2 notifications not delivered; the findings by severity in each minute and by rule, and the time from a batch's first event to each channel's notification at P50, P95 and P99, with its heatmap."
+>
+  Security Operations: findings, failures and the delivery of alerts.
+</Screenshot>
+
+The **Investigation Explorer** shows the investigations themselves, from their traces: recent
+sessions, the failed ones and those with findings, the model's and the tools' errors inside them,
+undelivered notifications. It shows the sessions that were traced: with a `sampleRate` below 1,
+only that share of them.
+
+<Screenshot
+  src={explorer}
+  alt="Grafana's Investigation Explorer over the same period: the latest sessions with their start time, span ID, rule, outcome, findings, tool calls, tool calls failed, model, host and duration; the sessions failed and the sessions with findings; and the sessions' duration by rule."
+>
+  The Investigation Explorer: each row's span ID opens the session's trace.
+</Screenshot>
+
+Click a row's span ID to open its whole trace, or paste the `traceId` of a session's record in the
+Trace ID box and open the Trace row:
+
+<Screenshot
+  src={trace}
+  alt="A session's trace in the Investigation Explorer, 23 spans over 10 seconds: the root nullrivet.session, the batch window, the wait in the queue and the session's check, then invoke_agent web with the start of the task, the requests to the model, chat llama3.1:8b, those in error each followed by a nullrivet.model.backoff of 200 ms, and the tool calls, execute_tool read_file, one of them in error."
+>
+  A session's trace: the wait in the queue, each request to the model, the backoff after a failed
+  one, and each tool call.
+</Screenshot>
+
+## Alerts
+
+Prometheus raises alerts on these metrics, per daemon, and Grafana lists them with their state:
+
+| Alert | Active when |
+|---|---|
+| `NullrivetDaemonDown` | A daemon stopped exporting: it stopped, or its telemetry no longer arrives. |
+| `NullrivetHighFailureRate` | More than 20% of the sessions concluded in the last hour failed. |
+| `NullrivetBudgetExhausted` | The hourly budget has held sessions back for 5 minutes. |
+| `NullrivetEvidenceCorrupted` | An evidence log was found corrupted. |
+| `NullrivetNotificationFailure` | Notifications could not be delivered, by channel. |
+| `NullrivetQueueGrowing` | The queue has not emptied for 15 minutes, and grows. |
+| `NullrivetTelemetryLoss` | Spans were not exported, data points were refused, or the telemetry failed. |
+| `NullrivetUnroutedEvents` | Events arrived that no rule takes. |
+| `NullrivetEventsLost` | Events were dropped: a full queue, the memory limit, or a session that could not start or be recorded. |
+| `NullrivetSessionsOverdue` | A session has run past its limits for 5 minutes. |
+
+<Screenshot
+  src={alertRules}
+  alt="Grafana's list of alert rules, filtered to the Prometheus data source: NullrivetDaemonDown, NullrivetHighFailureRate, NullrivetBudgetExhausted, NullrivetEvidenceCorrupted, NullrivetNotificationFailure, NullrivetQueueGrowing, NullrivetTelemetryLoss, NullrivetUnroutedEvents, NullrivetEventsLost and NullrivetSessionsOverdue, each with its summary; NullrivetNotificationFailure and NullrivetUnroutedEvents firing, the others normal."
+>
+  The alert rules in Grafana: two firing for the demonstration's notification channel that refused
+  its requests and for its events no rule takes.
+</Screenshot>
+
+You also see them on Prometheus's alerts page, `http://127.0.0.1:9090/alerts`. Nothing sends them
+anywhere: to be notified, point Prometheus at an Alertmanager of your own.
+
+## What the traces hold
+
+Each traced session is one trace. Its root, `nullrivet.session`, runs from the batch's first event
+to the session's record, and holds the time the batch took to fill, the wait in the queue, the
+checks before the task, the agent's work (`invoke_agent <rule>`, with the start of its sandbox, each
+request to the model and the wait before a retry, each tool call and each compaction of its context)
+and the verification of the evidence log, then the delivery of each of its notifications to each
+channel. The root carries the rule, the outcome, the findings and the tokens, and ends in error when
+the session failed. `sampleRate` draws the sessions traced, and the session record of one holds
+`traceId`, the id to look it up by in your backend.
+
+The agent's steps are placed at the times the task gave its [events](/automation/events/),
+so a trace keeps their order even when the daemon reads several at once. A time outside the task is
+not trusted: the daemon then uses the time it read the event, and never places a step before the
+one read before it. These times serve the traces alone; the budget, the deadlines and the checks
+keep the daemon's own clock.
+
+The daemon's own notifications, and the summary of what a minute held back past a channel's limit,
+are traces of their own; a summary links to the traces of the sessions it held back. No span holds
+a notification's text.
+
+The metrics have names of nullrivet's own, which stay the same across releases, so your dashboards
+and alerts keep working. The spans follow the GenAI conventions of OpenTelemetry, release v0.1.0,
+so that a backend with a view of AI agents shows them as one.
+
+## When the receiver is down
+
+A receiver that is down or slow never holds the daemon back: events, sessions, notifications and
+the heartbeat do not wait for it, and the metrics and the traces are exported apart, so that one
+failing does not hold back the other. Each export is tried within its timeout, a `telemetry.failed`
+record tells the first that fails, and `telemetry.restored` the next that succeeds. A `200` that is
+not an OTLP answer, as the login page of a proxy, counts as a failure, not an export. No text of the
+receiver's answers is written: it could quote the credential the daemon sent. The counters are
+cumulative, so the next export that succeeds carries what the failed ones held.
+
+The traces are held in memory, in a queue of bounded size that keeps room for each session's root
+span, and a trace holds at most 512 spans; what does not fit is dropped and counted in the `stats`
+record, never waited for.
+
+<Aside type="tip">
+Run the Collector on the same host, listening on `127.0.0.1:4318`, and let it forward to your
+backend: the daemon then needs no credential for the network.
+</Aside>
+
+## Where to read more
+
+[TELEMETRY.md](https://github.com/lex0c/nullrivet/blob/main/docs/TELEMETRY.md) lists every metric,
+attribute and answer of the receiver.
+[observability/README.md](https://github.com/lex0c/nullrivet/blob/main/observability/README.md)
+describes the stack, its isolation, each dashboard's panels and each alert's exact condition.

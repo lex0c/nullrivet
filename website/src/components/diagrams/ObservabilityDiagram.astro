@@ -1,0 +1,55 @@
+---
+import Diagram from '../Diagram.astro';
+
+const arrow = 'url(#observability-arrow)';
+---
+
+<Diagram
+  id="observability"
+  title="From the daemon to the dashboards and the alerts"
+  description="The daemon exports metrics and traces over OTLP/HTTP to an OpenTelemetry Collector: counts, durations and the configuration's names. Its records, its evidence logs and every text of a task, a model or an event stay on the host. The stack of observability/compose.yaml, listening on 127.0.0.1 only, runs the Collector, which sends the metrics to Prometheus and the traces to Tempo. Grafana, which is optional, reads both and shows four dashboards. Prometheus evaluates ten alert rules and shows their alerts on its alerts page; to be notified of them, point it at an Alertmanager of your own."
+  width={640}
+  height={570}
+>
+  <rect class="d-box" x="170" y="10" width="300" height="80" rx="6"></rect>
+  <text x="320" y="34" text-anchor="middle">nullrivet daemon</text>
+  <text class="d-small" x="320" y="56" text-anchor="middle">its records, evidence logs and every</text>
+  <text class="d-small" x="320" y="73" text-anchor="middle">text stay on the host</text>
+
+  <path class="d-line" d="M320 90 V178" marker-end={arrow}></path>
+  <text class="d-small" x="332" y="114">OTLP/HTTP: metrics and traces</text>
+  <text class="d-small" x="332" y="131">counts, durations, names</text>
+
+  <rect class="d-zone" x="10" y="142" width="620" height="328" rx="8"></rect>
+  <text class="d-label" x="24" y="164">observability/compose.yaml, on 127.0.0.1</text>
+
+  <rect class="d-box" x="170" y="180" width="300" height="50" rx="6"></rect>
+  <text x="320" y="210" text-anchor="middle">OpenTelemetry Collector</text>
+
+  <path class="d-line" d="M250 230 V260 H150 V288" marker-end={arrow}></path>
+  <path class="d-line" d="M390 230 V260 H490 V288" marker-end={arrow}></path>
+
+  <rect class="d-box" x="40" y="290" width="220" height="60" rx="6"></rect>
+  <text x="150" y="315" text-anchor="middle">Prometheus</text>
+  <text class="d-small" x="150" y="335" text-anchor="middle">metrics</text>
+
+  <rect class="d-box" x="380" y="290" width="220" height="60" rx="6"></rect>
+  <text x="490" y="315" text-anchor="middle">Tempo</text>
+  <text class="d-small" x="490" y="335" text-anchor="middle">traces</text>
+
+  <path class="d-line" d="M260 320 H300 V394" marker-end={arrow}></path>
+  <path class="d-line" d="M380 320 H340 V394" marker-end={arrow}></path>
+  <rect class="d-box" x="210" y="396" width="220" height="56" rx="6"></rect>
+  <text x="320" y="420" text-anchor="middle">Grafana</text>
+  <text class="d-small" x="320" y="440" text-anchor="middle">four dashboards, optional</text>
+
+  <path class="d-line" d="M115 350 V394" marker-end={arrow}></path>
+  <rect class="d-box" x="40" y="396" width="150" height="56" rx="6"></rect>
+  <text x="115" y="420" text-anchor="middle">Alert rules</text>
+  <text class="d-small" x="115" y="440" text-anchor="middle">ten, in alerts.yml</text>
+
+  <path class="d-optional" d="M115 452 V498" marker-end={arrow}></path>
+  <rect class="d-box" x="40" y="500" width="150" height="56" rx="6"></rect>
+  <text x="115" y="524" text-anchor="middle">Alertmanager</text>
+  <text class="d-small" x="115" y="544" text-anchor="middle">yours, optional</text>
+</Diagram>

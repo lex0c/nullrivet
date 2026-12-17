@@ -66,6 +66,7 @@ export default defineConfig({
             'automation/daemon',
             'automation/events',
             'automation/notifications',
+            'automation/observability',
             'automation/mcp-servers',
             'automation/integrations',
           ],
