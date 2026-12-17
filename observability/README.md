@@ -9,12 +9,13 @@ digest.
 ## Isolation
 
 The services are on a Docker network with no route out of the host: none of them can reach an
-address outside it, whatever its own settings say, and Docker's resolver passes none of their
-names out. The host has no address on that network, by its gateway mode `isolated`: a process of
-the host reaches the services through the gateway alone, and the services reach none of the
-host's. This was validated on Docker Engine 29.9.3; Docker Engine 27.0 did not have the mode
-`isolated`. Releases before 26.0.0, 25.0.4 and 23.0.11 passed the names asked by a container on
-such a network to the host's resolvers (CVE-2024-29018).
+address outside it, whatever its own settings say, and Docker's resolver passes none of their names
+out. The host has no address on that network, by its gateway mode `isolated`, and the networks have
+no IPv6, which the host's Docker may turn on for every network: a process of the host reaches the
+services through the gateway alone, and the services reach none of the host's. This was validated on
+Docker Engine 29.9.3; Docker Engine 27.0 did not have the mode `isolated`. Releases before 26.0.0,
+25.0.4 and 23.0.11 passed the names asked by a container on such a network to the host's resolvers
+(CVE-2024-29018).
 
 A gateway, an nginx, is the only way in. It publishes the stack's ports on 127.0.0.1 alone, and
 passes each request, unchanged, to its service. It runs without root, without capabilities and on a
@@ -25,6 +26,12 @@ read-only file system.
   Tempo and the Collector ask no one to sign in, and a page of any site you open could make its own
   name point at 127.0.0.1, then read them or send to the Collector as that site: its requests carry
   its name.
+- **No page of another origin.** A page of any site, or of another port of this host, that sends to
+  127.0.0.1 itself carries the loopback's name, and its browser lets it read an answer the service
+  allows any origin to read. The gateway answers 403 to a request whose origin, which a browser
+  sends with a page's request, is not the address the request was sent to; a request without one,
+  as the daemon's or a command's, passes. Prometheus, which allows any origin unless told
+  otherwise, allows none.
 - **Fixed addresses.** The gateway passes each request to its service's fixed address on the
   network, in `172.30.207.0/24`, and asks no resolver: Docker's, for the gateway, would pass the
   name of a stopped service to the host's resolvers, which could answer with another host. A
@@ -106,6 +113,15 @@ docker compose -f observability/compose.yaml -f observability/compose.grafana.ya
 The traces, the metrics and Grafana's database are kept in the volumes `tempo`, `prometheus` and
 `grafana`; `down -v` removes them.
 
+After a change to the stack's files, as with a new version of nullrivet, start it again with
+`--force-recreate`. A service reads its configuration only at its start; and Compose recreates a
+network whose settings changed, and joins the containers it does not recreate to it without their
+fixed addresses, which the gateway passes requests to: it answers 502.
+
+```sh
+docker compose -f observability/compose.yaml -f observability/compose.grafana.yaml up -d --force-recreate
+```
+
 ## Dashboards
 
 Grafana loads four dashboards at its start, in its folder `nullrivet`, each linked to the others:
@@ -125,7 +141,10 @@ Grafana loads four dashboards at its start, in its folder `nullrivet`, each link
 - **Counts.** A count over the period is exact: each series' last value in the period, less its
   value before the period, or less nothing for a series that began in it, which a daemon that
   stopped during the period keeps. A restart begins new series, of a new instance, so the counts
-  of a daemon restarted add up. The graphs count by their interval the same way. No query uses
+  of a daemon restarted add up. The graphs count by their interval the same way. The value before
+  is a series' last within the day before, or the period when that is longer: a daemon that
+  exports less often, or did not while the stack was stopped, is not counted again, and a series
+  not exported for longer is counted again whole. No query uses
   `increase()` or `rate()`: they leave out what a series counted before its first export, the whole
   count of a series that begins with it, as a rule's first critical finding, and they extrapolate
   counts into fractions.
@@ -138,9 +157,11 @@ Grafana loads four dashboards at its start, in its folder `nullrivet`, each link
   or of each interval of a graph. A daemon that stopped is counted for five minutes after its last
   export: Prometheus keeps a series current that long, its lookback, and the OTLP receiver has no
   mark that a series ended.
-- **A longer interval.** The counts by interval read each series at the start and the end of the
-  interval, within Prometheus's lookback: with `telemetry.metrics.intervalSeconds` above 300, start
-  Prometheus with `--query.lookback-delta` at least that long, or they count a series again whole.
+- **A longer interval.** A graph reads each series at the end of each interval within Prometheus's
+  lookback, five minutes: with `telemetry.metrics.intervalSeconds` above 300, an interval that ends
+  more than five minutes after an export has no value, gauges and counts alike, and a count shows
+  in the interval of the export that holds it. Start Prometheus with `--query.lookback-delta` at
+  least that long for graphs without gaps.
 - **The Investigation Explorer.** It searches the traces with TraceQL, by the same filters but the
   model, and by a session's least duration: the sessions and the spans within them, and the
   notifications by the resource and the rule. A table holds up to 100 traces, the most recent
@@ -187,7 +208,11 @@ source's.
   declare none of these share their alerts; declare `host.name` to tell them apart.
 - **Counts.** As on the dashboards, a count is each series' exact increase over the window, a
   series that begins with its count counted whole. An alert on a count stays active for its window
-  after the count: 15 minutes, or an hour.
+  after the count: 15 minutes, or an hour. The value before the window is a series' last within the
+  day before it: a daemon that exports less often, or did not while the stack was stopped, is not
+  counted again, and a series not exported for more than a day is counted again whole, its alert
+  firing again. With `telemetry.metrics.intervalSeconds` above 900, a window of 15 minutes may hold
+  no export, and the alert ends until the next.
 - **A daemon stopped on purpose** keeps `NullrivetDaemonDown` active for a day. As for the
   dashboards, a metrics interval above 300 seconds needs Prometheus's `--query.lookback-delta` at
   least that long, or the alert fires between two exports.
@@ -197,8 +222,10 @@ source's.
   way out of the stack, and a choice of yours.
 - **Tests.** `alerts.test.yml` holds a test of each alert, on series written in it: a restart, a
   daemon without a host, a series that begins with its count, a volume below the threshold, an
-  alert's end. With the stack up, this runs them with promtool, in the stack's image of Prometheus
-  and without a network, and checks that Prometheus evaluates each rule without an error:
+  alert's end, exports stopped for a while or 20 minutes apart. `counts.test.yml` holds tests of
+  the dashboards' counts, on such series. With the stack up, this runs both with promtool, in the
+  stack's image of Prometheus and without a network, and checks that Prometheus evaluates each rule
+  without an error:
 
   ```sh
   bun scripts/telemetry-validation.ts alerts

@@ -373,12 +373,15 @@ to the maintainers.
 To try it on one machine, the repository's `observability/compose.yaml` starts a Collector, Tempo
 and Prometheus with Docker, listening on 127.0.0.1 only. None of them can reach an address outside
 your machine: they run on a network with no route out of it. Open them as `127.0.0.1` or
-`localhost`: a request for any other name is refused, so that a web page cannot reach them by
-pointing its own name at your machine.
+`localhost`: a request for any other name is refused, and so is one a web page of another site
+sends, so that a page you open can neither read them nor send to them.
 
 ```sh
 docker compose -f observability/compose.yaml up -d
 ```
+
+After updating nullrivet, start the stack again as you started it, adding `--force-recreate`, so
+that each service reads its new configuration.
 
 Set the endpoint's variable to `http://127.0.0.1:4318`. Prometheus, on port 9090, names the metrics
 with underscores, as `nullrivet_daemon_sessions_started_total`, and Tempo, on port 3200, finds a
