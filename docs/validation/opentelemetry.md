@@ -315,15 +315,15 @@ exports, and each table's link to the trace panel with the filters kept.
 
 ## Screenshots
 
-`scripts/dashboard-screenshots.ts` took the site's six images of Grafana: the four dashboards, a
-session's trace and the alert rules. It ran on a stack of its own, a Compose project with empty
-volumes, so that Grafana's list of alert rules, which counts the instances of every namespace,
-holds the demonstration's alone; four rounds of the synthetic load ran on it, 626 seconds, in the
-environment and the namespace `demo`, with the host `demo-a`.
+`scripts/dashboard-screenshots.ts` took the site's eleven images of Grafana: the four dashboards, a
+session's trace, the alert rules, and five single panels for the use cases. It ran on a stack of its
+own, a Compose project with empty volumes, so that Grafana's list of alert rules, which counts the
+instances of every namespace, holds the demonstration's alone; four rounds of the synthetic load ran
+on it, 626 seconds, in the environment and the namespace `demo`, with the host `demo-a`.
 
 | Check | How it is made | Result |
 |---|---|---|
-| Each panel's query ended | Each page opened in a headless Chromium, 1920 by 1080, over the load's period, a minute either side; the state of each panel's data read from Grafana's scene until no panel queried was loading, twice in a row; a panel in error stops the run | Pass: 21, 12, 14 and 6 panels queried on the four dashboards, Grafana leaving those far below the view for later, and the trace's panel, none in error and none without data; the list of the 10 alert rules. |
+| Each panel's query ended | Each page opened in a headless Chromium, 1920 by 1080, or 960 by 540 at twice the density for a single panel, over the load's period, a minute either side; the state of each panel's data read from Grafana's scene until no panel queried was loading, twice in a row; a panel in error stops the run | Pass: 21, 12, 14 and 6 panels queried on the four dashboards, Grafana leaving those far below the view for later, the trace's panel and the five single panels, none in error and none without data; the list of the 10 alert rules. |
 | The load counted whole | The script waits until Prometheus counts the sessions the load's records counted | Pass: 100 sessions started, four times a round's 25, 8 failed and 4 cancelled. |
 | A trace with retries and tools | TraceQL through Tempo for the longest session of the namespace with two tool calls or more and a request to the model in error | Pass: a session of 23 spans, whose first rows show attempts in error, each followed by its backoff, and tool calls, one in error. |
 | Only the demonstration's data | The alert rules listed in Grafana; the stack's containers and volumes after the run | Pass: `NullrivetNotificationFailure` and `NullrivetUnroutedEvents` firing, an instance each, the other eight normal; the containers and volumes removed, the stack stopped for the run left as it was. |

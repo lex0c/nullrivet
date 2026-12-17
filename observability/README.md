@@ -188,10 +188,12 @@ Grafana loads four dashboards at its start, in its folder `nullrivet`, each link
   volumes and an admin's password made for the run; runs the synthetic load of
   `scripts/dashboard-load.ts` on it, in four rounds, in the environment and the namespace `demo`;
   and captures, in a headless Chromium, the four dashboards over the load's period, a session's
-  trace and the alert rules, at 1920 by 1080 in Grafana's dark theme, into WebP files in
-  `website/src/assets/observability/`. A panel whose query ended in error stops it. The stack and
-  its volumes are removed at the end. It takes this stack's ports and network: stop this one first,
-  with `down`, which keeps its volumes.
+  trace, the alert rules, and single panels for the site's use cases, in Grafana's dark theme, into
+  WebP files of 1920 by 1080 in `website/src/assets/observability/`: a page as a view of that size,
+  a single panel as a view of half of it at twice the density, so that its text stays legible at the
+  width of the site's text. A panel whose query ended in error stops it. The stack and its volumes
+  are removed at the end. It takes this stack's ports and network: stop this one first, with `down`,
+  which keeps its volumes.
 
   ```sh
   bun run build

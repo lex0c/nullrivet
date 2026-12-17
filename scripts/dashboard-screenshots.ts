@@ -3,9 +3,11 @@
 // load runs on it, in the environment and the namespace demo, and a headless Chromium captures
 // Grafana's pages over the load's period once each panel's query ended, refusing any that ended in
 // error: the three dashboards of the metrics, the Investigation Explorer, the trace of a session
-// whose model was asked again after a failure, and the alert rules. The stack and its volumes are
-// removed at the end, so that each run shows only its own data. Each image is a view of 1920 by
-// 1080, in Grafana's dark theme, in WebP; the times are in UTC.
+// whose model was asked again after a failure, the alert rules, and single panels for the site's use
+// cases. The stack and its volumes are removed at the end, so that each run shows only its own data.
+// Each image is 1920 by 1080, in Grafana's dark theme, in WebP; the times are in UTC. A page is a
+// view of that size; a single panel is a view of half of it at twice the density, so that its text
+// stays legible at the width of the site's text.
 //
 // The stack takes the ports and the network of observability/compose.yaml: a running observability
 // stack is stopped first. Grafana's admin's password is made for the run and not kept.
@@ -43,7 +45,16 @@ const GRAFANA = 'http://127.0.0.1:3000';
 const PROMETHEUS = 'http://127.0.0.1:9090';
 const TEMPO = 'http://127.0.0.1:3200';
 const COLLECTOR = 'http://127.0.0.1:4318';
-const VIEW = { width: 1920, height: 1080 };
+const PAGE_VIEW = { width: 1920, height: 1080, scale: 1 };
+const PANEL_VIEW = { width: 960, height: 540, scale: 2 };
+// The use cases' panels: a dashboard's file and a panel's title.
+const SINGLE_PANELS = [
+  ['ai-performance.json', 'Tokens by model'],
+  ['ai-performance.json', 'Retries by model'],
+  ['operations-overview.json', 'Events dropped by reason'],
+  ['security-operations.json', 'Notifications not delivered or held back'],
+  ['security-operations.json', 'Heartbeat beats by outcome'],
+] as const;
 const ENVIRONMENT = 'demo';
 const HOST = 'demo-a';
 // The stack holds no other data, so the names are the same at each run, and so are the images'
@@ -210,11 +221,32 @@ const PANELS = `(() => {
 interface Shot {
   file: string;
   path: string;
+  view: { width: number; height: number; scale: number };
   // Text the page must show before it is captured, for a page without panels.
   text?: string;
 }
 
+interface Panel {
+  id: number;
+  type: string;
+  title: string;
+  panels?: Panel[];
+}
+
+// A generated dashboard's panels, those of its rows included.
+const panelsOf = (file: string): Panel[] => {
+  const dashboard = JSON.parse(generated().get(file) ?? '{"panels":[]}') as { panels: Panel[] };
+  return dashboard.panels.flatMap((panel) => [panel, ...(panel.panels ?? [])]);
+};
+
 const capture = async (page: Session, shot: Shot): Promise<Json> => {
+  const { width, height, scale } = shot.view;
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height,
+    deviceScaleFactor: scale,
+    mobile: false,
+  });
   await page.send('Page.navigate', { url: `${GRAFANA}${shot.path}` });
   let panels: PanelState[] = [];
   let signIn = false;
@@ -350,31 +382,42 @@ try {
   // kiosk mode: without Grafana's menu and top bar, with the filters and the period.
   const period = `from=${from - 60_000}&to=${to + 60_000}&timezone=utc&theme=dark&kiosk`;
   const filters = `var-environment=${ENVIRONMENT}&var-namespace=${NAMESPACE}`;
-  const explorer = JSON.parse(generated().get(EXPLORER.file) ?? '{}') as {
-    panels: { type: string; id: number; panels?: { type: string; id: number }[] }[];
-  };
-  const tracePanel = explorer.panels
-    .flatMap((panel) => [panel, ...(panel.panels ?? [])])
-    .find((panel) => panel.type === 'traces');
+  const tracePanel = panelsOf(EXPLORER.file).find((panel) => panel.type === 'traces');
   if (tracePanel === undefined) throw new Error('the Investigation Explorer has no trace panel');
   const shots: Shot[] = [
     ...DASHBOARDS.map((spec) => ({
       file: spec.file.replace(/\.json$/, '.webp'),
       path: `/d/${spec.uid}?${period}&${filters}`,
+      view: PAGE_VIEW,
     })),
     {
       file: EXPLORER.file.replace(/\.json$/, '.webp'),
       path: `/d/${EXPLORER.uid}?${period}&${filters}`,
+      view: PAGE_VIEW,
     },
     {
       file: 'session-trace.webp',
       path: `/d/${EXPLORER.uid}?${period}&${filters}&var-trace=${trace}&viewPanel=panel-${tracePanel.id}`,
+      view: PAGE_VIEW,
     },
     {
       file: 'alert-rules.webp',
       path: '/alerting/list?view=list&search=datasource:Prometheus&theme=dark',
+      view: PAGE_VIEW,
       text: 'NullrivetDaemonDown',
     },
+    // A single panel, without the filters, the period and the links to the other dashboards.
+    ...SINGLE_PANELS.map(([file, title]) => {
+      const spec = DASHBOARDS.find((dashboard) => dashboard.file === file);
+      const panel = panelsOf(file).find((candidate) => candidate.title === title);
+      if (spec === undefined || panel === undefined)
+        throw new Error(`${file} has no panel ${title}`);
+      return {
+        file: `${title.toLowerCase().replaceAll(' ', '-')}.webp`,
+        path: `/d/${spec.uid}?${period}&${filters}&viewPanel=panel-${panel.id}&_dash.hideVariables&_dash.hideTimePicker&_dash.hideLinks`,
+        view: PANEL_VIEW,
+      };
+    }),
   ];
 
   const login = await fetch(`${GRAFANA}/login`, {
@@ -398,11 +441,6 @@ try {
   await browser.send('Emulation.setTimezoneOverride', { timezoneId: 'UTC' });
   await browser.send('Page.addScriptToEvaluateOnNewDocument', {
     source: "localStorage.setItem('grafana.navigation.docked', 'false');",
-  });
-  await browser.send('Emulation.setDeviceMetricsOverride', {
-    ...VIEW,
-    deviceScaleFactor: 1,
-    mobile: false,
   });
   const images: Json[] = [];
   for (const shot of shots) images.push(await capture(browser, shot));
