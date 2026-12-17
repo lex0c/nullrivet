@@ -142,7 +142,9 @@ groups:
 
       - alert: NullrivetQueueGrowing
         # Batches have waited for a session for 15 minutes without the queue emptying, and more wait
-        # than 15 minutes ago.
+        # than 15 minutes ago. The queue is read at each minute of the 15, within Prometheus's
+        # lookback: a minute without a value, after exports missing for longer, is no evidence that
+        # the queue held, and holds the alert back.
         expr: |
           min_over_time(
             (
@@ -151,6 +153,14 @@ groups:
               )
             )[15m:1m]
           ) > 0
+          and
+          count_over_time(
+            (
+              sum by (deployment_environment_name, service_namespace, host_name) (
+                nullrivet_daemon_queue_depth
+              )
+            )[15m:1m]
+          ) >= 15
           and
           sum by (deployment_environment_name, service_namespace, host_name) (
             nullrivet_daemon_queue_depth

@@ -209,7 +209,7 @@ tests:
         alertname: NullrivetNotificationFailure
         exp_alerts: []
 
-  - name: a queue that grows, and queues that empty or hold steady
+  - name: a queue that grows, and queues that empty, hold steady, or go unexported
     interval: 1m
     input_series:
       - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="a", instance="one"}'
@@ -218,6 +218,19 @@ tests:
         values: "5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5 0 5"
       - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="c", instance="three"}'
         values: "3x30"
+      # Host d exports nothing from 11 to 24 minutes, and its queue is longer after.
+      - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="d", instance="four"}'
+        values: "2x10 _x14 5x5"
+      # Host e restarts at 16 minutes, its queue empty since.
+      - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="e", instance="five"}'
+        values: "1+1x15"
+      - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="e", instance="six"}'
+        values: "_x16 0x14"
+      # Host f restarts at 20 minutes, its queue growing still.
+      - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="f", instance="seven"}'
+        values: "1x9 2x9"
+      - series: 'nullrivet_daemon_queue_depth{deployment_environment_name="production", service_namespace="soc", host_name="f", instance="eight"}'
+        values: "_x20 3+1x15"
     alert_rule_test:
       - eval_time: 25m
         alertname: NullrivetQueueGrowing
@@ -230,6 +243,33 @@ tests:
             exp_annotations:
               summary: "nullrivet queue grows: host a"
               description: "Batches of the daemon of environment production, namespace soc, host a have waited for a session for 15 minutes without the queue emptying, and more wait than 15 minutes ago: sessions start more slowly than events arrive."
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: f
+            exp_annotations:
+              summary: "nullrivet queue grows: host f"
+              description: "Batches of the daemon of environment production, namespace soc, host f have waited for a session for 15 minutes without the queue emptying, and more wait than 15 minutes ago: sessions start more slowly than events arrive."
+      - eval_time: 35m
+        alertname: NullrivetQueueGrowing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: a
+            exp_annotations:
+              summary: "nullrivet queue grows: host a"
+              description: "Batches of the daemon of environment production, namespace soc, host a have waited for a session for 15 minutes without the queue emptying, and more wait than 15 minutes ago: sessions start more slowly than events arrive."
+          - exp_labels:
+              severity: warning
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: f
+            exp_annotations:
+              summary: "nullrivet queue grows: host f"
+              description: "Batches of the daemon of environment production, namespace soc, host f have waited for a session for 15 minutes without the queue emptying, and more wait than 15 minutes ago: sessions start more slowly than events arrive."
 
   - name: telemetry lost, by kind
     interval: 1m
