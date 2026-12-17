@@ -2,11 +2,14 @@
 // export to the stack, with a local stand-in for the model and local receivers for the channels,
 // the heartbeat and the canaries, made to give the panels data. Three instances run: one restarted
 // once, and one beside it, without a host name, held back by its hourly budget and stopped with a
-// session running. Each run declares a namespace of its own, which the dashboards' filter selects.
-// It prints the namespace, the period and what the daemons' records counted, all instances
-// together: what the dashboards must show for that namespace and period.
+// session running. A round takes about three minutes; --rounds repeats it with new instances, so
+// that a graph's intervals hold more than one. Each run declares a namespace of its own, which the
+// dashboards' filter selects. It prints the namespace, the period and what the daemons' records
+// counted, all instances together: what the dashboards must show for that namespace and period.
 //
-//   bun scripts/dashboard-load.ts [--executable dist/nullrivet] [--collector http://127.0.0.1:4318]
+//   bun scripts/dashboard-load.ts [--rounds 1] [--namespace load-<uuid>]
+//     [--environment validation] [--host validation-a] [--executable dist/nullrivet]
+//     [--collector http://127.0.0.1:4318]
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -19,6 +22,13 @@ const option = (name: string, fallback: string): string => {
 };
 const executable = resolve(option('executable', 'dist/nullrivet'));
 const COLLECTOR = option('collector', 'http://127.0.0.1:4318');
+const ROUNDS = Number(option('rounds', '1'));
+const NAMESPACE = option('namespace', `load-${randomUUID()}`);
+const ENVIRONMENT = option('environment', 'validation');
+const HOST = option('host', 'validation-a');
+if (!Number.isInteger(ROUNDS) || ROUNDS < 1 || ROUNDS > 100) {
+  throw new Error('--rounds must be a whole number from 1 to 100');
+}
 
 type Json = Record<string, unknown>;
 
@@ -157,7 +167,6 @@ const chat = receiver(() => 200);
 const heartbeat = receiver((nth) => (nth === 2 ? 500 : 200));
 const canary = receiver((nth) => (nth === 2 ? 500 : 200));
 
-const NAMESPACE = `load-${randomUUID()}`;
 const SECRET = 'load-channel-secret-0123';
 
 interface Instance {
@@ -201,7 +210,7 @@ const start = (name: string, config: Json, hostName?: string): Instance => {
         metrics: { intervalSeconds: 10 },
         traces: { sampleRate: 1 },
         resource: {
-          'deployment.environment.name': 'validation',
+          'deployment.environment.name': ENVIRONMENT,
           'service.namespace': NAMESPACE,
           ...(hostName === undefined ? {} : { 'host.name': hostName }),
         },
@@ -341,9 +350,7 @@ const MAIN = {
     ],
   },
   heartbeat: { urlEnv: 'HEARTBEAT_URL', intervalSeconds: 30 },
-  canaries: [
-    { source: 'canary.load', key: 'validation-a', urlEnv: 'CANARY_URL', maxAgeSeconds: 120 },
-  ],
+  canaries: [{ source: 'canary.load', key: HOST, urlEnv: 'CANARY_URL', maxAgeSeconds: 120 }],
 };
 
 // The instance held back by its hourly budget: three sessions an hour.
@@ -364,7 +371,7 @@ const HELD = {
 
 const from = Date.now();
 const records: Json[] = [];
-try {
+const round = async (): Promise<void> => {
   const held = start('held', HELD);
   held.write(event('sshd', 'steps=1 severity=low', 'low'));
   held.write(event('sshd', 'steps=2 severity=medium'));
@@ -372,7 +379,7 @@ try {
   await until(() => held.sessions() >= 2, 60_000);
   for (let index = 0; index < 3; index++) held.write(event('sshd', 'steps=1'));
 
-  const first = start('main-1', MAIN, 'validation-a');
+  const first = start('main-1', MAIN, HOST);
   first.write(event('sshd', 'steps=2 severity=critical', 'high', 'load-repeat-key'));
   first.write(event('sshd', 'steps=1 severity=high throttle'));
   first.write(event('sshd', 'steps=3 severity=medium'));
@@ -384,35 +391,38 @@ try {
   first.write(event('app', 'steps=3 severity=medium big'));
   first.write(event('unclaimed', 'steps=1'));
   first.write('not an event');
-  first.write(canaryAt('validation-a', 0));
+  first.write(canaryAt(HOST, 0));
   await Bun.sleep(25_000);
   first.write(event('sshd', 'steps=2 severity=critical', 'high', 'load-repeat-key'));
   first.write(event('nginx', 'steps=1 refuse'));
   first.write(event('nginx', 'steps=1 severity=high title=repeat', 'medium', 'load-same-key'));
-  first.write(canaryAt('validation-a', 0));
-  first.write(canaryAt('validation-a', 600));
+  first.write(canaryAt(HOST, 0));
+  first.write(canaryAt(HOST, 600));
   first.write(canaryAt('validation-z', 0));
   await Bun.sleep(25_000);
   first.write(event('nginx', 'steps=1 severity=high title=repeat', 'medium', 'load-same-key'));
   first.write(event('sshd', 'steps=1 severity=critical delay=1500'));
   await Bun.sleep(20_000);
-  first.write(canaryAt('validation-a', 0));
+  first.write(canaryAt(HOST, 0));
   records.push(...(await held.stop()));
   await Bun.sleep(15_000);
   records.push(...(await first.stop(13)));
 
-  const second = start('main-2', MAIN, 'validation-a');
+  const second = start('main-2', MAIN, HOST);
   second.write(event('sshd', 'steps=1 severity=critical'));
   second.write(event('sshd', 'steps=2 severity=high throttle'));
   second.write(event('nginx', 'steps=3 severity=medium overload'));
   second.write(event('app', 'steps=3 severity=low big', 'low'));
   second.write(event('quota', 'steps=4 severity=medium'));
-  second.write(canaryAt('validation-a', 0));
+  second.write(canaryAt(HOST, 0));
   await Bun.sleep(30_000);
   second.write(event('nginx', 'steps=1 severity=critical delay=2500'));
   second.write(event('sshd', 'steps=1 severity=medium cut'));
   await Bun.sleep(40_000);
   records.push(...(await second.stop(7)));
+};
+try {
+  for (let index = 0; index < ROUNDS; index++) await round();
 } finally {
   model.stop(true);
   for (const server of [siem, pager, chat, heartbeat, canary]) server.stop();
