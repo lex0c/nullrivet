@@ -185,6 +185,8 @@ const FIRST_BACKOFF_MS = 1_000;
 // cumulative, and the next export carries what this one would have.
 const MAX_RETRY_AFTER_MS = 30_000;
 const RETRIED_STATUSES = new Set([429, 502, 503, 504]);
+// The share of a shutdown's time kept for an export it aborts to end, so that its outcome is told
+// before the daemon writes its last records, and the shutdown still ends within its time.
 const ABORTED_EXPORT_MS = 250;
 const ERROR_CODE = /^[A-Za-z_]{1,64}$/;
 
@@ -595,10 +597,9 @@ export const startMetrics = (options: MetricsOptions): MetricsExport => {
         () => undefined,
         () => fault('internal'),
       );
-      const inTime = await settledWithin(ended, ms);
+      const inTime = await settledWithin(ended, Math.max(0, ms - ABORTED_EXPORT_MS));
       stopped.abort();
-      // An export under way ends as soon as its request is aborted. It is waited for, briefly, so
-      // that its outcome is told before the daemon writes its last records.
+      // An export under way ends as soon as its request is aborted.
       if (!inTime) await settledWithin(ended, ABORTED_EXPORT_MS);
       removeHandler();
       return inTime;
@@ -891,7 +892,7 @@ export const startTraces = (options: TracesOptions): TracesExport => {
         while (queue.length > 0 && !stopped.signal.aborted) await flush();
         await exporting;
       })();
-      const inTime = await settledWithin(drained, ms);
+      const inTime = await settledWithin(drained, Math.max(0, ms - ABORTED_EXPORT_MS));
       stopped.abort();
       if (!inTime) await settledWithin(drained, ABORTED_EXPORT_MS);
       for (const entry of queue.splice(0)) {

@@ -577,7 +577,8 @@ describe('startMetrics', () => {
     stops.push(silent.stop);
     const { metrics, outcomes } = start(silent.url, { timeoutMs: 10_000 });
     const started = performance.now();
-    expect(await metrics.shutdown(500)).toBe(false);
+    expect(await metrics.shutdown(1_000)).toBe(false);
+    // The time given holds the end of the aborted export.
     expect(performance.now() - started).toBeLessThan(1_000);
     expect(outcomes).toMatchObject([{ outcome: 'failed', error: 'no answer in time' }]);
   });
@@ -745,7 +746,7 @@ describe('startTraces', () => {
       droppedRoots: 0,
     });
     const begun = performance.now();
-    expect(await traces.shutdown(500)).toBe(false);
+    expect(await traces.shutdown(1_000)).toBe(false);
     expect(performance.now() - begun).toBeLessThan(1_000);
     // What was ended is counted once: exported, refused, lost with an export, or dropped.
     const { created, exported, rejected, lost, dropped, droppedRoots } = traces.counts;

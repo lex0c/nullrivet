@@ -389,9 +389,9 @@ never wait for an export, and an export that fails changes no beat and sends no 
   on: a session's trace that fails is the telemetry's fault, never the session's. What cannot be
   serialized is not sent; the spans of it are counted as `lost`.
 - **At the end.** Once the sessions drained and the notifications were sent, the metrics and the
-  traces are exported a last time, together, so that they count those; both are given 2 seconds,
-  and an export not ended then is ended and told as failed. The spans still in the queue then are
-  dropped and counted. The last `stats` record comes after it.
+  traces are exported a last time, together, so that they count those; both end within 2 seconds:
+  an export not ended a quarter of a second before is ended and told as failed. The spans still in
+  the queue then are dropped and counted. The last `stats` record comes after it.
 
 ## Receiver
 
