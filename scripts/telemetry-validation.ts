@@ -28,6 +28,13 @@
 //               process that counts the spans it takes: the CPU time each event of a task adds,
 //               the spans a second taken for a minute without a drop, and an overload; and the time
 //               a task takes to date each line it writes
+//   grafana     the stack with compose.grafana.yaml: Compose refuses Grafana without its admin's
+//               password; logins, settings and data sources; the sessions' metrics and traces read
+//               through Grafana; no connection out of the host from the stack's networks, nor a
+//               request outside 127.0.0.1 from its pages in a headless Chromium (--chromium); and
+//               Grafana through a restart, a new container and Prometheus or Tempo stopped. It
+//               restarts Grafana, Prometheus and Tempo. The password is GRAFANA_ADMIN_PASSWORD, or
+//               the one observability/.env holds
 //
 // Sessions run in the monitor preset's sandbox, so Bubblewrap is needed. No provider is reached
 // but in the model scenario. Each scenario first prints the machine, the runtime and the commit:
@@ -35,6 +42,7 @@
 // on another machine is compared with them but measures that machine.
 
 import { execFileSync } from 'node:child_process';
+import { lookup } from 'node:dns/promises';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { cpus, type as osType, release, tmpdir, totalmem } from 'node:os';
@@ -42,6 +50,7 @@ import { join, resolve } from 'node:path';
 import { createJsonSink, eventClock } from '../src/cli/output.ts';
 import { type SessionRecord, sessionFailed } from '../src/daemon/session.ts';
 import type { TelemetryStats } from '../src/daemon/telemetry.ts';
+import { pageRequests, unseenByRecorder } from './browser-requests.ts';
 
 const option = (name: string, fallback: string): string => {
   const index = process.argv.indexOf(`--${name}`);
@@ -61,6 +70,7 @@ const executable = resolve(option('executable', 'dist/nullrivet'));
 const COLLECTOR = option('collector', 'http://127.0.0.1:4318');
 const TEMPO = option('tempo', 'http://127.0.0.1:3200');
 const PROMETHEUS = option('prometheus', 'http://127.0.0.1:9090');
+const GRAFANA = option('grafana', 'http://127.0.0.1:3000');
 const SCENARIOS = [
   'off',
   'leak',
@@ -70,6 +80,7 @@ const SCENARIOS = [
   'prometheus',
   'model',
   'throughput',
+  'grafana',
 ];
 
 // The acceptance criteria, fixed before the runs they judge, and the version of them and of how
@@ -684,6 +695,80 @@ const median = (values: number[]): number => {
 
 const MARKERS = ['MARKER', '198.51.100.23', TOKEN, 'channel-secret-0123'];
 
+const OBSERVABILITY = resolve(import.meta.dir, '../observability');
+const COLLECTING = ['-f', join(OBSERVABILITY, 'compose.yaml')];
+const WITH_GRAFANA = [...COLLECTING, '-f', join(OBSERVABILITY, 'compose.grafana.yaml')];
+
+const compose = (
+  files: string[],
+  args: string[],
+  env: Record<string, string | undefined> = process.env,
+): { code: number; out: string; err: string } => {
+  const result = Bun.spawnSync(['docker', 'compose', ...files, ...args], {
+    env,
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
+};
+
+// Grafana's admin's password: the variable, or the line observability/.env holds, which Compose
+// reads. It is never printed.
+const grafanaPassword = (): string => {
+  const given = process.env.GRAFANA_ADMIN_PASSWORD;
+  if (given !== undefined && given !== '') return given;
+  const file = join(OBSERVABILITY, '.env');
+  const line = existsSync(file)
+    ? readFileSync(file, 'utf8')
+        .split('\n')
+        .find((entry) => entry.startsWith('GRAFANA_ADMIN_PASSWORD='))
+    : undefined;
+  const password = line?.slice('GRAFANA_ADMIN_PASSWORD='.length) ?? '';
+  if (password === '') {
+    process.stderr.write(
+      'grafana needs GRAFANA_ADMIN_PASSWORD, or observability/.env holding it\n',
+    );
+    process.exit(2);
+  }
+  return password;
+};
+
+const until = async (
+  check: () => Promise<boolean>,
+  ms: number,
+  everyMs = 1_000,
+): Promise<boolean> => {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await check().catch(() => false)) return true;
+    await Bun.sleep(everyMs);
+  }
+  return false;
+};
+
+// How a request from inside a service's container ends: refused by the network, by no route, no
+// name or no answer, or answered. Any other end, an HTTP error or a failed handshake among them,
+// means a server was reached, and is given with its message.
+const outcome = (service: string, url: string): string => {
+  const { code, err } = compose(WITH_GRAFANA, [
+    'exec',
+    '-T',
+    service,
+    'wget',
+    '-q',
+    '-T',
+    '5',
+    '-O',
+    '/dev/null',
+    url,
+  ]);
+  if (code === 0) return 'answered';
+  if (/Network (is )?unreachable/.test(err)) return 'no route';
+  if (err.includes('bad address')) return 'no name';
+  if (err.includes('timed out')) return 'no answer';
+  return `answered: ${err.trim()}`;
+};
+
 const scenarios: Record<string, () => Promise<void>> = {
   async off() {
     const listener = listen(() => new Response(''));
@@ -1129,6 +1214,335 @@ const scenarios: Record<string, () => Promise<void>> = {
         timeAlreadyRead: +median(undated).toFixed(3),
       },
       addedUs: +(median(dated) - median(undated)).toFixed(3),
+    });
+  },
+
+  async grafana() {
+    const password = grafanaPassword();
+    const chromium = option('chromium', 'chromium');
+    const basic = (user: string, secret: string): Record<string, string> => ({
+      authorization: `Basic ${Buffer.from(`${user}:${secret}`).toString('base64')}`,
+    });
+    const admin = basic('admin', password);
+    const status = async (path: string, headers: Record<string, string> = {}): Promise<number> =>
+      (await fetch(`${GRAFANA}${path}`, { headers }).catch(() => null))?.status ?? 0;
+    const read = async (path: string): Promise<Json> =>
+      (await fetch(`${GRAFANA}${path}`, { headers: admin }).then((response) =>
+        response.json(),
+      )) as Json;
+    const sourceStatus = async (uid: string): Promise<string | undefined> =>
+      ((await read(`/api/datasources/uid/${uid}/health`).catch(() => ({}))) as { status?: string })
+        .status;
+    const healthy = (): Promise<boolean> =>
+      until(async () => (await status('/api/health')) === 200, 120_000);
+
+    // Compose refuses Grafana without its admin's password, or with it empty, before it starts
+    // anything; the collecting stack alone needs none.
+    const { GRAFANA_ADMIN_PASSWORD: _, ...without } = process.env;
+    const refusals: [string, Record<string, string | undefined>][] = [
+      ['without a password', without],
+      ['with an empty password', { ...without, GRAFANA_ADMIN_PASSWORD: '' }],
+    ];
+    for (const [name, env] of refusals) {
+      const refused = compose(WITH_GRAFANA, ['--env-file', '/dev/null', 'config', '--quiet'], env);
+      expect(
+        refused.code !== 0 && refused.err.includes('GRAFANA_ADMIN_PASSWORD'),
+        `grafana: Compose took the stack ${name}`,
+      );
+    }
+    expect(
+      compose(COLLECTING, ['--env-file', '/dev/null', 'config', '--quiet'], without).code === 0,
+      'grafana: the collecting stack needs the password',
+    );
+
+    expect(await healthy(), 'grafana: Grafana did not answer as healthy');
+    // Grafana refuses a user's sign-in for 5 minutes once 5 wrong ones were made in them; a
+    // right one does not end it. Each run makes two wrong ones, last, after every check that signs
+    // in, and waits at its start for those of the runs before it.
+    expect(
+      await until(async () => (await status('/api/user', admin)) === 200, 360_000, 15_000),
+      'grafana: the admin cannot sign in',
+    );
+    const logins = {
+      anonymous: await status('/api/user'),
+      admin: await status('/api/user', admin),
+    };
+    expect(
+      logins.anonymous === 401 && logins.admin === 200,
+      `grafana: logins ${JSON.stringify(logins)}`,
+    );
+    const SETTINGS: [string, string, string][] = [
+      ['auth.anonymous', 'enabled', 'false'],
+      ['users', 'allow_sign_up', 'false'],
+      ['users', 'allow_org_create', 'false'],
+      ['security', 'disable_gravatar', 'true'],
+      ['security', 'disable_brute_force_login_protection', 'false'],
+      ['security', 'disable_username_login_protection', 'false'],
+      ['analytics', 'reporting_enabled', 'false'],
+      ['analytics', 'check_for_updates', 'false'],
+      ['analytics', 'check_for_plugin_updates', 'false'],
+      ['analytics', 'feedback_links_enabled', 'false'],
+      ['plugins', 'preinstall_disabled', 'true'],
+      ['plugins', 'plugin_admin_enabled', 'false'],
+      ['news', 'news_feed_enabled', 'false'],
+      ['snapshots', 'external_enabled', 'false'],
+      ['public_dashboards', 'enabled', 'false'],
+    ];
+    const settings = (await read('/api/admin/settings')) as Record<string, Record<string, string>>;
+    const unlike = SETTINGS.filter(([section, key, value]) => settings[section]?.[key] !== value);
+    expect(
+      unlike.length === 0,
+      `grafana: settings ${unlike.map(([section, key]) => `${section}.${key}=${settings[section]?.[key]}`).join(', ')}`,
+    );
+    const sources = {
+      prometheus: await sourceStatus('prometheus'),
+      tempo: await sourceStatus('tempo'),
+    };
+    expect(
+      sources.prometheus === 'OK' && sources.tempo === 'OK',
+      `grafana: data sources ${JSON.stringify(sources)}`,
+    );
+
+    // The sessions' metrics and traces, read through Grafana's data sources.
+    const run = await runDaemon({
+      telemetry: telemetryOf('http/protobuf'),
+      bursts: [plans(2, () => 2)],
+      holdMs: 11_000,
+      env: { OTLP_ENDPOINT: COLLECTOR, OTLP_TOKEN: TOKEN },
+    });
+    expectClean('grafana', run, 2);
+    const series = await until(async () => {
+      const answer = (await read(
+        `/api/datasources/proxy/uid/prometheus/api/v1/query?query=${encodeURIComponent('nullrivet_daemon_sessions_started_total')}`,
+      )) as { data?: { result?: unknown[] } };
+      return (answer.data?.result?.length ?? 0) > 0;
+    }, 60_000);
+    expect(series, 'grafana: no series of the sessions through Grafana');
+    const traceIds = sessionsOf(run).map((record) => String(record.traceId));
+    let traced = 0;
+    for (const traceId of traceIds) {
+      const found = await until(
+        async () =>
+          (await status(`/api/datasources/proxy/uid/tempo/api/v2/traces/${traceId}`, admin)) ===
+          200,
+        60_000,
+      );
+      if (found) traced += 1;
+    }
+    expect(traced === traceIds.length, `grafana: ${traced} of ${traceIds.length} traces read`);
+
+    // The gateway takes a request only by a name of the host's loopback. Another name, as a page of
+    // another site that points its own at 127.0.0.1 sends, is refused on each port.
+    const byName = async (port: number, host: string): Promise<number> =>
+      (
+        await fetch(`http://127.0.0.1:${port}/`, {
+          headers: { host },
+          redirect: 'manual',
+        }).catch(() => null)
+      )?.status ?? 0;
+    const names: Record<string, Record<string, number>> = {};
+    for (const port of [4318, 3200, 9090, 3000]) {
+      names[port] = {
+        '127.0.0.1': await byName(port, `127.0.0.1:${port}`),
+        localhost: await byName(port, `localhost:${port}`),
+        other: await byName(port, `rebound.example:${port}`),
+      };
+      const { other, ...loopback } = names[port] ?? {};
+      expect(
+        other === 421 && Object.values(loopback).every((code) => code !== 0 && code !== 421),
+        `grafana: the gateway's port ${port} by name: ${JSON.stringify(names[port])}`,
+      );
+    }
+
+    // No connection out of the host, by address or by name. The services, on the internal network,
+    // have no route, and Docker's resolver passes no name of theirs out; the gateway has a route but
+    // no outbound translation, so its connection is not answered. Each first reaches Tempo, so that
+    // what ends a request is the network; and the host reaches the address and resolves the name,
+    // so that the check means something.
+    const hostOut = await fetch('http://1.1.1.1/', {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(5_000),
+    }).then(
+      () => true,
+      () => false,
+    );
+    const hostResolves = await lookup('grafana.com').then(
+      () => true,
+      () => false,
+    );
+    expect(
+      hostOut && hostResolves,
+      'grafana: this host reaches no address, or resolves no name, out of it: the check proves nothing',
+    );
+    const EXPECTED_OUT: Record<string, { address: string; name: string }> = {
+      grafana: { address: 'no route', name: 'no name' },
+      prometheus: { address: 'no route', name: 'no name' },
+      gateway: { address: 'no answer', name: 'no answer' },
+    };
+    const out: Record<string, { address: string; name: string }> = {};
+    for (const [service, expected] of Object.entries(EXPECTED_OUT)) {
+      const tempo = outcome(service, 'http://tempo:3200/ready');
+      expect(tempo === 'answered', `grafana: ${service} cannot reach Tempo: ${tempo}`);
+      out[service] = {
+        address: outcome(service, 'http://1.1.1.1/'),
+        name: outcome(service, 'http://grafana.com/'),
+      };
+      expect(
+        out[service]?.address === expected.address && out[service]?.name === expected.name,
+        `grafana: out of the host from ${service}: ${JSON.stringify(out[service])}`,
+      );
+    }
+
+    // Grafana's pages, opened in a browser outside the stack's networks, ask for nothing but
+    // Grafana's own address: the network does not cover the operator's browser. The recorder is
+    // first shown to see what each kind of target asks for.
+    const unseen = await unseenByRecorder(chromium);
+    expect(unseen.length === 0, `grafana: the browser's recorder missed: ${unseen.join(', ')}`);
+    const login = await fetch(`${GRAFANA}/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ user: 'admin', password }),
+    });
+    const cookie = /grafana_session=([^;]+)/.exec(login.headers.get('set-cookie') ?? '')?.[1];
+    expect(cookie !== undefined, 'grafana: the login gave no session');
+    const pages = await pageRequests(chromium, GRAFANA, {
+      before: ['/login'],
+      ...(cookie === undefined ? {} : { cookie: { name: 'grafana_session', value: cookie } }),
+      after: [
+        '/',
+        '/dashboards',
+        '/explore',
+        '/connections/datasources',
+        '/alerting/list',
+        '/admin/settings',
+        '/plugins',
+        '/profile',
+      ],
+    });
+    const live = `${GRAFANA.replace(/^http/, 'ws')}/`;
+    const own = [`${GRAFANA}/`, live, 'data:', 'blob:'];
+    const outside = [...pages.urls, ...pages.hints].filter(
+      (url) => !own.some((prefix) => url.startsWith(prefix)),
+    );
+    expect(outside.length === 0, `grafana: pages asked outside Grafana: ${outside.join(', ')}`);
+    expect(
+      pages.unwatched.length === 0,
+      `grafana: targets not watched: ${pages.unwatched.join(', ')}`,
+    );
+    // The profile's page reads the user signed in; Grafana's live updates open a WebSocket.
+    const signedIn = pages.answers.some(
+      (answer) => answer.url === `${GRAFANA}/api/user` && answer.status === 200,
+    );
+    expect(signedIn, 'grafana: the pages were not opened signed in');
+    const webSocket = pages.answers.some(
+      (answer) => answer.url.startsWith(`${live}api/live/ws`) && answer.status === 101,
+    );
+    expect(webSocket, 'grafana: no WebSocket of Grafana was opened through the gateway');
+    const targets: Record<string, number> = {};
+    for (const type of pages.targets) targets[type] = (targets[type] ?? 0) + 1;
+
+    // Each step on the stack is checked to have run: a failed one would leave the container as it
+    // was, and the checks after it would pass on it.
+    const step = (args: string[], env: Record<string, string | undefined> = process.env) => {
+      const result = compose(WITH_GRAFANA, args, env);
+      expect(result.code === 0, `grafana: ${args.join(' ')} failed: ${result.err.trim()}`);
+    };
+    const container = (): string => compose(WITH_GRAFANA, ['ps', '-q', 'grafana']).out.trim();
+    const startedAt = (): string =>
+      Bun.spawnSync(['docker', 'inspect', '-f', '{{.State.StartedAt}}', container()])
+        .stdout.toString()
+        .trim();
+
+    // Through a restart Grafana keeps its admin.
+    const firstStart = startedAt();
+    step(['restart', 'grafana']);
+    const restarted = {
+      started: startedAt() !== firstStart,
+      healthy: await healthy(),
+      admin: await status('/api/user', admin),
+    };
+    expect(
+      restarted.started && restarted.healthy && restarted.admin === 200,
+      `grafana: through a restart: ${JSON.stringify(restarted)}`,
+    );
+    // With Prometheus or Tempo stopped, Grafana still answers and signs in, and tells the data
+    // source down. The gateway answers for the service itself, with an error of its own: it asks no
+    // resolver for the service's address, which could give it another host's.
+    const READY: Record<string, string> = {
+      prometheus: 'http://127.0.0.1:9090/-/ready',
+      tempo: 'http://127.0.0.1:3200/ready',
+    };
+    const stopped: Record<string, Json> = {};
+    for (const [service, ready] of Object.entries(READY)) {
+      step(['stop', service]);
+      stopped[service] = {
+        health: await status('/api/health'),
+        admin: await status('/api/user', admin),
+        source: (await sourceStatus(service)) ?? 'none',
+        gateway:
+          (await fetch(ready, { signal: AbortSignal.timeout(15_000) }).catch(() => null))?.status ??
+          0,
+      };
+      step(['start', service]);
+      const back = await until(async () => (await sourceStatus(service)) === 'OK', 120_000);
+      expect(
+        stopped[service]?.health === 200 &&
+          stopped[service]?.admin === 200 &&
+          stopped[service]?.source !== 'OK' &&
+          [502, 504].includes(stopped[service]?.gateway as number) &&
+          back,
+        `grafana: with ${service} stopped: ${JSON.stringify(stopped[service])}, back ${back}`,
+      );
+    }
+
+    // A new container, made with another password, keeps the password of the first start, which
+    // the database holds, and is given its data sources again.
+    const other = `${password}-other`;
+    const firstContainer = container();
+    step(['up', '-d', '--no-deps', '--force-recreate', 'grafana'], {
+      ...process.env,
+      GRAFANA_ADMIN_PASSWORD: other,
+    });
+    const recreated = {
+      newContainer: container() !== firstContainer,
+      healthy: await healthy(),
+      firstPassword: await status('/api/user', admin),
+      otherPassword: await status('/api/user', basic('admin', other)),
+      prometheus: await sourceStatus('prometheus'),
+      tempo: await sourceStatus('tempo'),
+    };
+    step(['up', '-d', '--no-deps', '--force-recreate', 'grafana']);
+    expect(await healthy(), 'grafana: Grafana did not come back with its own password');
+    expect(
+      recreated.newContainer &&
+        recreated.healthy &&
+        recreated.firstPassword === 200 &&
+        recreated.otherPassword === 401 &&
+        recreated.prometheus === 'OK' &&
+        recreated.tempo === 'OK',
+      `grafana: through a new container: ${JSON.stringify(recreated)}`,
+    );
+    const wrongPassword = await status('/api/user', basic('admin', `${password}-not`));
+    expect(wrongPassword === 401, `grafana: a wrong password signed in: ${wrongPassword}`);
+    report({
+      scenario: 'grafana',
+      logins: { ...logins, wrongPassword },
+      sources,
+      series,
+      traces: { read: traced, of: traceIds.length },
+      names,
+      out,
+      pages: {
+        requests: pages.urls.length,
+        hints: pages.hints.length,
+        targets,
+        outside: outside.length,
+        signedIn,
+        webSocket,
+      },
+      restarted,
+      recreated,
+      stopped,
     });
   },
 
