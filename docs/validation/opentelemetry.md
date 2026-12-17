@@ -38,6 +38,7 @@ With Grafana, once `observability/.env` holds its admin's password, as
 ```sh
 docker compose -f observability/compose.yaml -f observability/compose.grafana.yaml up -d
 bun scripts/telemetry-validation.ts grafana
+bun scripts/dashboard-load.ts
 ```
 
 `overhead` and `throughput` need no stack, and are best run with it stopped (`stop`, with the
@@ -229,6 +230,50 @@ address, for the loopback's names alone, any other answered 421, with no resolve
 TCP; Grafana's password required and its switches off; the data sources' uids; Tempo's report of its
 use off; and `observability/.env` neither tracked nor left unignored. A change of any one fails it.
 
+## Dashboards
+
+`scripts/dashboard-load.ts` runs a synthetic load against the stack with Grafana, and prints its
+namespace, its period and what the daemons' records counted. Each query of the three dashboards was
+then run through Grafana's data source, filtered by the load's namespace over its period, and each
+dashboard opened in a headless Chromium. These checks were made by hand, with scripts kept out of
+the repository: they are not yet a scenario of the harness.
+
+The load runs three daemons of the compiled executable, 156 seconds in all, each exporting every 10
+seconds through the gateway with the run's own `service.namespace`. One declares `host.name`, is
+stopped once its sessions ended, and is started again, a new instance; the other, beside the first
+one's first run, declares no `host.name`, is held back by an hourly budget of 3 sessions, and is
+stopped with a session running. A stand-in for Ollama's chat delays some answers, refuses a first
+attempt with 429 or 503, sends one empty stream, refuses each attempt of one session with 400, and
+answers the summary requests of compactions. Local receivers take three webhook channels, one
+refusing every third request with 503, one refusing its first two with 400, one limited to 2 a
+minute, and the heartbeat's beats and a canary check's posts, refusing the second of each. The
+events give findings of each severity, a repeat deduplicated and two suppressed, an event of a
+source no rule takes, a line that is not an event, canaries in time, late, of a key no check names
+and too close together, two sessions past their token limit, and two compactions.
+
+| Check | How it is made | Result |
+|---|---|---|
+| Provisioned at the first start | Grafana's image started alone, without a network and with a new database, the stack's provisioning and dashboards mounted read-only; the dashboards listed, then one saved with a change, as the admin | Pass: the three in the folder `nullrivet`, provisioned; the save refused with 400, the dashboard unchanged. |
+| Every query runs | The 78 queries of the three dashboards through Grafana's `/api/ds/query`, over the last day, then over the load's period with its namespace | Pass: none in error; each answered with data. |
+| Counts as the records counted, across a restart and beside a second daemon | The totals of the period against the sum of the three instances' records: sessions started, concluded, failed, cancelled and by outcome, and the success rate; lines received, events deduplicated, dropped by reason and unrouted; findings by severity; tokens; notifications sent, not delivered, limited and suppressed; beats and canaries by outcome | Pass: 21 of 21 equal, among them 25 sessions started, 19 findings, 146,151 tokens and 11 notifications limited. |
+| Filters | The same totals with a host, a rule and a model chosen, and an environment of no daemon | Pass: the host left out the daemon that declares none, 22 sessions started of 25; the rule and the model gave their own counts, and a count of a metric without a rule kept its total; the environment of no daemon left each of the 78 queries without data. |
+| Zero and no data | The panels of what the load does not cause, with daemons that exported | Pass: 0 for exports failed, spans not exported, telemetry faults, sessions overdue and the evidence's verdicts. |
+| Opened in a browser | The three dashboards, filtered by the load's namespace, in a headless Chromium with a view of 1600 × 6000 pixels, so that Grafana loads every panel; the requests recorded as in [Grafana](#grafana). A dashboard of its own, with one query Prometheus refuses and one of no series, is first shown read as in error and without data. | Pass: 31, 18 and 20 panels, none in error and none without data; 376 requests and WebSockets and 3 links, all to `127.0.0.1:3000`; every target watched. |
+
+The estimated share read 4.8%, the empty stream's attempt; the attempts in error were of the
+classes `rate_limit`, `server`, `client` and `stream`. The evidence's panels read 0: a task keeps an
+evidence log only under an engagement, which the load's rules, of the preset `monitor`, have none
+of.
+
+`tests/observability/dashboards.test.ts` holds the files to the script that writes them: the files
+committed are its output; the dashboards have fixed uids, the tag their links follow, and are not
+editable; their data source and filters are variables, whose "All" matches a label not there;
+every panel has a unit, a description and the data source's variable; every query names only
+series the daemon exports, each with the resource's filters and the rule's and model's where it
+carries them, and counts without `increase()` or `rate()`; and Grafana's compose file mounts the
+provisioning and the dashboards read-only, from the path the provisioning names. A change of any
+one fails it.
+
 ## Long runs
 
 `daemon-soak.ts --minutes 60 --rate 2 --sample 30`, three runs side by side, at commit ba6aeb1,
@@ -362,5 +407,8 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
 - Tempo was read by trace id only; its search was not exercised.
 - CPU time is read in ticks of 10 ms in `overhead`; the costs are the medians of 5 runs of each kind.
 - An HTTP proxy between the daemon and the receiver was not tested.
+- The dashboards were checked by hand, once, against one load. Their evidence's verdicts, sessions
+  overdue, checks stalled, spans not exported and the telemetry's faults were read at 0 only: the
+  load causes none.
 - The soaks ran 1 hour each, before the tasks dated their events. The soak of 24 hours runs on the
   code to be released, before the release.
