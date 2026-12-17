@@ -8,7 +8,9 @@ import {
   EXPLORER,
   generated,
   RESOURCE_FILTERS,
+  rangeGain,
   seriesOf,
+  stepGain,
   TRACE_FILTERS,
 } from '../../scripts/grafana-dashboards.ts';
 import { TELEMETRY_RESOURCE_KEYS } from '../../src/daemon/config.ts';
@@ -16,8 +18,9 @@ import { INSTRUMENTS, SPANS } from '../../src/daemon/telemetry.ts';
 
 // The dashboards are written by a script, and the files committed must be what it writes. Each
 // query of the metrics names only series the daemon exports, each with the dashboard's filters, and
-// counts without increase() or rate(), which leave out the first count of a series. Each query of
-// the traces names only attributes the daemon exports, with every filter.
+// counts without increase() or rate(), which leave out the first count of a series, reading a
+// count before its window over the day before it, as promtool's tests of the counts do. Each query
+// of the traces names only attributes the daemon exports, with every filter.
 
 const OBSERVABILITY = resolve(import.meta.dir, '../../observability');
 
@@ -70,6 +73,9 @@ const SERIES = new Map(
   INSTRUMENTS.flatMap((spec) => seriesOf(spec).map((series) => [series, spec] as const)),
 );
 const labelOf = (key: string): string => key.replaceAll('.', '_');
+// A series' last value before a window, within the window or the day before it.
+const BEFORE =
+  /\(last_over_time\(([^[]+)\[([^\]]+)\] offset \2\) or last_over_time\(\1\[1d\] offset \2\)\)/g;
 const LABELS = new Set(INSTRUMENTS.flatMap((spec) => spec.attributes.map(labelOf)));
 
 describe('the dashboards', () => {
@@ -177,6 +183,39 @@ describe('the dashboards', () => {
         }
       }
     }
+  });
+
+  test('read a count before its window over the day before it, or the window when longer', () => {
+    for (const { dashboard } of dashboards) {
+      for (const panel of panelsOf(dashboard)) {
+        for (const { expr } of panel.targets ?? []) {
+          // Each read before a window is of this form: at an instant, Prometheus's lookback of five
+          // minutes would take a series not exported since for a new one.
+          const offsets = expr.split(' offset ').length - 1;
+          const befores = [...expr.matchAll(BEFORE)].length;
+          expect(`${dashboard.uid}: ${panel.title}: ${expr}: ${offsets}`).toBe(
+            `${dashboard.uid}: ${panel.title}: ${expr}: ${2 * befores}`,
+          );
+        }
+      }
+    }
+  });
+
+  test("count as promtool's tests of the counts expect", () => {
+    const { rule_files, tests } = Bun.YAML.parse(
+      readFileSync(join(OBSERVABILITY, 'counts.test.yml'), 'utf8'),
+    ) as { rule_files: string[]; tests: { promql_expr_test: { expr: string }[] }[] };
+    expect(rule_files).toEqual([]);
+    const tested = new Set(
+      tests.flatMap((each) => each.promql_expr_test.map((check) => check.expr)),
+    );
+    expect([...tested].sort()).toEqual(
+      [
+        stepGain('events_total', '1m'),
+        rangeGain('events_total').replaceAll('$__range', '1h'),
+        rangeGain('events_total').replaceAll('$__range', '2d'),
+      ].sort(),
+    );
   });
 
   test("the explorer's filters are the metrics' resource filters and the rule, with the same names", () => {

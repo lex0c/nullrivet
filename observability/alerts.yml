@@ -8,8 +8,11 @@
 # A count is the exact increase of each series over the window: its last value in the window, less
 # its last value before it, or less nothing for a series that began in it. increase() and rate()
 # leave out what a series counted before its first export, the whole count of a series that begins
-# with it, as a first corrupted evidence log. An alert on a count stays active for its window after
-# the count.
+# with it, as a first corrupted evidence log. The value before the window is looked for over the
+# day before it: over the window alone, a series not exported during it, as while the stack was
+# stopped, or exported less often, would read as new, its whole count counted again. A series not
+# exported for more than a day still is. An alert on a count stays active for its window after the
+# count.
 #
 # The tests of these rules are alerts.test.yml, which promtool runs:
 #
@@ -45,24 +48,24 @@ groups:
             sum by (deployment_environment_name, service_namespace, host_name) (
               (
                 last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome=~"error|unsafe|spawn|protocol|deadline|no end|inconsistent"}[1h])
-                - last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome=~"error|unsafe|spawn|protocol|deadline|no end|inconsistent"}[1h] offset 1h)
+                - last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome=~"error|unsafe|spawn|protocol|deadline|no end|inconsistent"}[1d] offset 1h)
               )
               or
               (
                 last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome=~"error|unsafe|spawn|protocol|deadline|no end|inconsistent"}[1h])
-                unless last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome=~"error|unsafe|spawn|protocol|deadline|no end|inconsistent"}[1h] offset 1h)
+                unless last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome=~"error|unsafe|spawn|protocol|deadline|no end|inconsistent"}[1d] offset 1h)
               )
             )
             /
             sum by (deployment_environment_name, service_namespace, host_name) (
               (
                 last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h])
-                - last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h] offset 1h)
+                - last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1d] offset 1h)
               )
               or
               (
                 last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h])
-                unless last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h] offset 1h)
+                unless last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1d] offset 1h)
               )
             )
           ) > 0.2
@@ -70,12 +73,12 @@ groups:
           sum by (deployment_environment_name, service_namespace, host_name) (
             (
               last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h])
-              - last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h] offset 1h)
+              - last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1d] offset 1h)
             )
             or
             (
               last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h])
-              unless last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1h] offset 1h)
+              unless last_over_time(nullrivet_daemon_session_duration_seconds_count{nullrivet_outcome!="cancelled"}[1d] offset 1h)
             )
           ) >= 5
         labels:
@@ -103,12 +106,12 @@ groups:
           sum by (deployment_environment_name, service_namespace, host_name, nullrivet_rule) (
             (
               last_over_time(nullrivet_daemon_evidence_verifications_total{nullrivet_verdict="corrupted"}[1h])
-              - last_over_time(nullrivet_daemon_evidence_verifications_total{nullrivet_verdict="corrupted"}[1h] offset 1h)
+              - last_over_time(nullrivet_daemon_evidence_verifications_total{nullrivet_verdict="corrupted"}[1d] offset 1h)
             )
             or
             (
               last_over_time(nullrivet_daemon_evidence_verifications_total{nullrivet_verdict="corrupted"}[1h])
-              unless last_over_time(nullrivet_daemon_evidence_verifications_total{nullrivet_verdict="corrupted"}[1h] offset 1h)
+              unless last_over_time(nullrivet_daemon_evidence_verifications_total{nullrivet_verdict="corrupted"}[1d] offset 1h)
             )
           ) > 0
         labels:
@@ -123,12 +126,12 @@ groups:
           sum by (deployment_environment_name, service_namespace, host_name, nullrivet_channel) (
             (
               last_over_time(nullrivet_daemon_notifications_total{nullrivet_outcome=~"failed|dropped"}[15m])
-              - last_over_time(nullrivet_daemon_notifications_total{nullrivet_outcome=~"failed|dropped"}[15m] offset 15m)
+              - last_over_time(nullrivet_daemon_notifications_total{nullrivet_outcome=~"failed|dropped"}[1d] offset 15m)
             )
             or
             (
               last_over_time(nullrivet_daemon_notifications_total{nullrivet_outcome=~"failed|dropped"}[15m])
-              unless last_over_time(nullrivet_daemon_notifications_total{nullrivet_outcome=~"failed|dropped"}[15m] offset 15m)
+              unless last_over_time(nullrivet_daemon_notifications_total{nullrivet_outcome=~"failed|dropped"}[1d] offset 15m)
             )
           ) > 0
         labels:
@@ -170,12 +173,12 @@ groups:
             label_replace(
               (
                 last_over_time(nullrivet_telemetry_spans_total{nullrivet_outcome=~"rejected|lost|dropped|dropped_root|limited"}[15m])
-                - last_over_time(nullrivet_telemetry_spans_total{nullrivet_outcome=~"rejected|lost|dropped|dropped_root|limited"}[15m] offset 15m)
+                - last_over_time(nullrivet_telemetry_spans_total{nullrivet_outcome=~"rejected|lost|dropped|dropped_root|limited"}[1d] offset 15m)
               )
               or
               (
                 last_over_time(nullrivet_telemetry_spans_total{nullrivet_outcome=~"rejected|lost|dropped|dropped_root|limited"}[15m])
-                unless last_over_time(nullrivet_telemetry_spans_total{nullrivet_outcome=~"rejected|lost|dropped|dropped_root|limited"}[15m] offset 15m)
+                unless last_over_time(nullrivet_telemetry_spans_total{nullrivet_outcome=~"rejected|lost|dropped|dropped_root|limited"}[1d] offset 15m)
               ),
               "loss", "spans not exported", "", ""
             )
@@ -183,12 +186,12 @@ groups:
             label_replace(
               (
                 last_over_time(nullrivet_telemetry_rejected_total[15m])
-                - last_over_time(nullrivet_telemetry_rejected_total[15m] offset 15m)
+                - last_over_time(nullrivet_telemetry_rejected_total[1d] offset 15m)
               )
               or
               (
                 last_over_time(nullrivet_telemetry_rejected_total[15m])
-                unless last_over_time(nullrivet_telemetry_rejected_total[15m] offset 15m)
+                unless last_over_time(nullrivet_telemetry_rejected_total[1d] offset 15m)
               ),
               "loss", "data points refused", "", ""
             )
@@ -196,12 +199,12 @@ groups:
             label_replace(
               (
                 last_over_time(nullrivet_telemetry_faults_total[15m])
-                - last_over_time(nullrivet_telemetry_faults_total[15m] offset 15m)
+                - last_over_time(nullrivet_telemetry_faults_total[1d] offset 15m)
               )
               or
               (
                 last_over_time(nullrivet_telemetry_faults_total[15m])
-                unless last_over_time(nullrivet_telemetry_faults_total[15m] offset 15m)
+                unless last_over_time(nullrivet_telemetry_faults_total[1d] offset 15m)
               ),
               "loss", "telemetry faults", "", ""
             )
@@ -219,12 +222,12 @@ groups:
           sum by (deployment_environment_name, service_namespace, host_name) (
             (
               last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason="unrouted"}[15m])
-              - last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason="unrouted"}[15m] offset 15m)
+              - last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason="unrouted"}[1d] offset 15m)
             )
             or
             (
               last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason="unrouted"}[15m])
-              unless last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason="unrouted"}[15m] offset 15m)
+              unless last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason="unrouted"}[1d] offset 15m)
             )
           ) > 0
         labels:
@@ -240,12 +243,12 @@ groups:
           sum by (deployment_environment_name, service_namespace, host_name, nullrivet_reason) (
             (
               last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason=~"queue|memory|unrecorded"}[15m])
-              - last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason=~"queue|memory|unrecorded"}[15m] offset 15m)
+              - last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason=~"queue|memory|unrecorded"}[1d] offset 15m)
             )
             or
             (
               last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason=~"queue|memory|unrecorded"}[15m])
-              unless last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason=~"queue|memory|unrecorded"}[15m] offset 15m)
+              unless last_over_time(nullrivet_daemon_events_dropped_total{nullrivet_reason=~"queue|memory|unrecorded"}[1d] offset 15m)
             )
           ) > 0
         labels:

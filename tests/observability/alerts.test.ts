@@ -5,9 +5,10 @@ import { FAILURES, seriesOf } from '../../scripts/grafana-dashboards.ts';
 import { INSTRUMENTS } from '../../src/daemon/telemetry.ts';
 
 // The alerts name only series the daemon exports, count without increase() or rate(), which leave
-// out the first count of a series, and are of a daemon as its resource names it, not of an
-// instance, which a restart replaces. Each has a test of promtool's that fires it; promtool runs
-// them in the validation's alerts scenario, as it needs Prometheus's image.
+// out the first count of a series, read a count before its window over the day before it, and are
+// of a daemon as its resource names it, not of an instance, which a restart replaces. Each has a
+// test of promtool's that fires it; promtool runs them in the validation's alerts scenario, as it
+// needs Prometheus's image.
 
 const OBSERVABILITY = resolve(import.meta.dir, '../../observability');
 const read = (file: string): string => readFileSync(join(OBSERVABILITY, file), 'utf8');
@@ -60,6 +61,18 @@ describe('the alerts', () => {
         );
       }
       expect(`${rule.alert}: ${rule.expr}`).not.toMatch(/\b(increase|rate|irate|delta)\(/);
+    }
+  });
+
+  test('read a count before its window over the day before it', () => {
+    for (const rule of rules) {
+      const before = [...rule.expr.matchAll(/\[(\w+)\] offset \w+\)/g)].map(([, range]) => range);
+      for (const range of before) expect(`${rule.alert}: ${range}`).toBe(`${rule.alert}: 1d`);
+      // At an instant, Prometheus's lookback of five minutes would take a series not exported
+      // since for a new one.
+      expect(`${rule.alert}: ${rule.expr}`).not.toMatch(
+        /_(total|count|sum|bucket)(\{[^}]*\})? offset/,
+      );
     }
   });
 

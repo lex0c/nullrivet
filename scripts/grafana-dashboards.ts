@@ -77,22 +77,30 @@ export const FAILURES = [
 // The series every daemon exports at each collection: where it is, a daemon exported.
 const PRESENCE = 'nullrivet.daemon.sessions.running';
 
+// A series' value before a window: its last sample before the window, looked for over the day
+// before it, or over the window when that is longer. Within Prometheus's lookback, five minutes, a
+// series not exported for longer, as while the stack was stopped, or exported less often, would
+// read as new, and count again whole. A series not exported for more than a day still does.
+const before = (series: string, window: string): string =>
+  `(last_over_time(${series}[${window}] offset ${window}) or last_over_time(${series}[1d] offset ${window}))`;
+
 // The increase of a counter's series over a window, exactly: its value less its value before the
 // window, or less nothing for a series that began within it. increase() and rate() start from a
 // series' first sample, so they leave out what a series counted before its first export, which is
 // every count of a series that begins with it, as a rule's first critical finding; and they
 // extrapolate to the window's edges, which turns counts into fractions. A daemon's counters begin
-// again only with a new instance, a new series, so a series never resets. Both values are read
-// within Prometheus's lookback: a series exported less often reads as new, and counts again whole.
-const stepGain = (series: string, window: string): string =>
-  `((${series} - ${series} offset ${window}) or (${series} unless ${series} offset ${window}))`;
+// again only with a new instance, a new series, so a series never resets.
+export const stepGain = (series: string, window: string): string => {
+  const prior = before(series, window);
+  return `((${series} - ${prior}) or (${series} unless ${prior}))`;
+};
 
 // The same over the dashboard's period, from the last sample within it, so that a daemon that
 // stopped during the period still counts.
-const rangeGain = (series: string): string => {
+export const rangeGain = (series: string): string => {
   const last = `last_over_time(${series}[$__range])`;
-  const before = `last_over_time(${series}[$__range] offset $__range)`;
-  return `((${last} - ${before}) or (${last} unless ${before}))`;
+  const prior = before(series, '$__range');
+  return `((${last} - ${prior}) or (${last} unless ${prior}))`;
 };
 
 interface Target {

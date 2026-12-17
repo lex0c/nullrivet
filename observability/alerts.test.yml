@@ -3,7 +3,8 @@
 #   bun scripts/telemetry-validation.ts alerts
 #
 # Each case holds a series that begins with its first count, which increase() would leave out, and
-# the cases of daemons apart: a restart, a daemon that declares no host, one below a threshold.
+# the cases of daemons apart: a restart, a daemon that declares no host, one below a threshold, and
+# daemons whose exports stopped for a while or come every 20 minutes.
 rule_files:
   - alerts.yml
 evaluation_interval: 1m
@@ -331,4 +332,51 @@ tests:
               description: "1 session(s) of the daemon of environment production, namespace soc, host a have run past every limit they hold for five minutes, and keep their places."
       - eval_time: 15m
         alertname: NullrivetSessionsOverdue
+        exp_alerts: []
+
+  - name: counts of daemons whose exports stopped for a while, or come every 20 minutes
+    interval: 1m
+    input_series:
+      # Host gap's exports stop from 31 to 49 minutes, as while the stack is stopped, and its count
+      # rises at 70.
+      - series: 'nullrivet_daemon_events_dropped_total{deployment_environment_name="production", service_namespace="soc", host_name="gap", instance="one", nullrivet_reason="queue"}'
+        values: "3x30 _x19 3x19 4x10"
+      # Host slow exports every 20 minutes, and its count rises at 60.
+      - series: 'nullrivet_daemon_events_dropped_total{deployment_environment_name="production", service_namespace="soc", host_name="slow", instance="two", nullrivet_reason="memory"}'
+        values: "2 _x19 2 _x19 2 _x19 3"
+      # Host gap's exports stop for two hours, longer than the window.
+      - series: 'nullrivet_daemon_evidence_verifications_total{deployment_environment_name="production", service_namespace="soc", host_name="gap", instance="one", nullrivet_rule="ssh", nullrivet_verdict="corrupted"}'
+        values: "1x60 _x119 1x20"
+    alert_rule_test:
+      # The window before holds no export of host slow's.
+      - eval_time: 50m
+        alertname: NullrivetEventsLost
+        exp_alerts: []
+      # Nor of host gap's.
+      - eval_time: 60m
+        alertname: NullrivetEventsLost
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: slow
+              nullrivet_reason: memory
+            exp_annotations:
+              summary: "nullrivet events lost: memory, host slow"
+              description: "The daemon of environment production, namespace soc, host slow dropped 1 event(s) in the last 15 minutes as memory: they were not investigated. Its records give the highest severity dropped."
+      - eval_time: 75m
+        alertname: NullrivetEventsLost
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              deployment_environment_name: production
+              service_namespace: soc
+              host_name: gap
+              nullrivet_reason: queue
+            exp_annotations:
+              summary: "nullrivet events lost: queue, host gap"
+              description: "The daemon of environment production, namespace soc, host gap dropped 1 event(s) in the last 15 minutes as queue: they were not investigated. Its records give the highest severity dropped."
+      - eval_time: 185m
+        alertname: NullrivetEvidenceCorrupted
         exp_alerts: []

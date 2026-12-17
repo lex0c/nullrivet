@@ -1,0 +1,103 @@
+# The dashboards' counts, as their generator writes them for an interval of a minute and periods of
+# an hour and of two days, against series written here; a test holds these expressions to the
+# generator's. promtool runs them with the alerts' tests:
+#
+#   bun scripts/telemetry-validation.ts alerts
+rule_files: []
+evaluation_interval: 1m
+tests:
+  - name: counts by interval of a minute, and over a period of an hour
+    interval: 1m
+    input_series:
+      # Exported every minute, its count rising at 31 minutes.
+      - series: 'events_total{instance="steady"}'
+        values: "2x30 5x169"
+      # Not exported from 31 to 49 minutes, as while the stack is stopped; its count rises at 55.
+      - series: 'events_total{instance="gap"}'
+        values: "3x30 _x19 3x4 4x145"
+      # Exported every 20 minutes, its count rising at 40 and at 80.
+      - series: 'events_total{instance="slow"}'
+        values: "1 _x19 1 _x19 2 _x19 2 _x19 3"
+      # A series that begins at 40 minutes with its count.
+      - series: 'events_total{instance="new"}'
+        values: "_x40 2x160"
+      # Not exported from 31 to 189 minutes, longer than the period.
+      - series: 'events_total{instance="away"}'
+        values: "7x30 _x159 7x10"
+    promql_expr_test:
+      - expr: ((events_total - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (events_total unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
+        eval_time: 40m
+        exp_samples:
+          - labels: 'events_total{instance="new"}'
+            value: 2
+          - labels: '{instance="slow"}'
+            value: 1
+          - labels: '{instance="steady"}'
+            value: 0
+      # The first export after a stop, and one of a series exported less often than the
+      # lookback, count nothing again; a series not exported for the lookback has no value.
+      - expr: ((events_total - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (events_total unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
+        eval_time: 50m
+        exp_samples:
+          - labels: '{instance="gap"}'
+            value: 0
+          - labels: '{instance="new"}'
+            value: 0
+          - labels: '{instance="steady"}'
+            value: 0
+      - expr: ((events_total - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (events_total unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
+        eval_time: 55m
+        exp_samples:
+          - labels: '{instance="gap"}'
+            value: 1
+          - labels: '{instance="new"}'
+            value: 0
+          - labels: '{instance="steady"}'
+            value: 0
+      - expr: ((events_total - (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))) or (events_total unless (last_over_time(events_total[1m] offset 1m) or last_over_time(events_total[1d] offset 1m))))
+        eval_time: 80m
+        exp_samples:
+          - labels: '{instance="gap"}'
+            value: 0
+          - labels: '{instance="new"}'
+            value: 0
+          - labels: '{instance="slow"}'
+            value: 1
+          - labels: '{instance="steady"}'
+            value: 0
+      - expr: ((last_over_time(events_total[1h]) - (last_over_time(events_total[1h] offset 1h) or last_over_time(events_total[1d] offset 1h))) or (last_over_time(events_total[1h]) unless (last_over_time(events_total[1h] offset 1h) or last_over_time(events_total[1d] offset 1h))))
+        eval_time: 90m
+        exp_samples:
+          - labels: 'events_total{instance="new"}'
+            value: 2
+          - labels: '{instance="gap"}'
+            value: 1
+          - labels: '{instance="slow"}'
+            value: 2
+          - labels: '{instance="steady"}'
+            value: 3
+      # The export before the period is older than the period.
+      - expr: ((last_over_time(events_total[1h]) - (last_over_time(events_total[1h] offset 1h) or last_over_time(events_total[1d] offset 1h))) or (last_over_time(events_total[1h]) unless (last_over_time(events_total[1h] offset 1h) or last_over_time(events_total[1d] offset 1h))))
+        eval_time: 200m
+        exp_samples:
+          - labels: '{instance="away"}'
+            value: 0
+          - labels: '{instance="gap"}'
+            value: 0
+          - labels: '{instance="new"}'
+            value: 0
+          - labels: '{instance="steady"}'
+            value: 0
+
+  - name: a count over a period of two days
+    interval: 1h
+    input_series:
+      # Not exported from 11 to 59 hours: before the period, for longer than a day.
+      - series: 'events_total{instance="away"}'
+        values: "9x10 _x49 9x36"
+    promql_expr_test:
+      - expr: ((last_over_time(events_total[2d]) - (last_over_time(events_total[2d] offset 2d) or last_over_time(events_total[1d] offset 2d))) or (last_over_time(events_total[2d]) unless (last_over_time(events_total[2d] offset 2d) or last_over_time(events_total[1d] offset 2d))))
+        eval_time: 96h
+        exp_samples:
+          - labels: '{instance="away"}'
+            value: 0

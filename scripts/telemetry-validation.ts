@@ -35,9 +35,9 @@
 //               Grafana through a restart, a new container and Prometheus or Tempo stopped. It
 //               restarts Grafana, Prometheus and Tempo. The password is GRAFANA_ADMIN_PASSWORD, or
 //               the one observability/.env holds
-//   alerts      the alert rules: promtool checks them and runs their tests, in the stack's image of
-//               Prometheus, without a network; and the stack's Prometheus evaluates each without an
-//               error. No executable is needed
+//   alerts      the alert rules: promtool checks them and runs their tests, and the tests of the
+//               dashboards' counts, in the stack's image of Prometheus, without a network; and the
+//               stack's Prometheus evaluates each rule without an error. No executable is needed
 //
 // Sessions run in the monitor preset's sandbox, so Bubblewrap is needed. No provider is reached
 // but in the model scenario. Each scenario first prints the machine, the runtime and the commit:
@@ -1754,8 +1754,9 @@ const scenarios: Record<string, () => Promise<void>> = {
     });
   },
 
-  // The alert rules: promtool checks them and runs their tests, in the stack's image of Prometheus,
-  // without a network; and the stack's Prometheus has loaded them, each evaluated without an error.
+  // The alert rules: promtool checks them and runs their tests, and the tests of the dashboards'
+  // counts, in the stack's image of Prometheus, without a network; and the stack's Prometheus has
+  // loaded the rules, each evaluated without an error.
   async alerts() {
     const compose = Bun.YAML.parse(readFileSync(join(OBSERVABILITY, 'compose.yaml'), 'utf8')) as {
       services: { prometheus: { image: string } };
@@ -1793,6 +1794,11 @@ const scenarios: Record<string, () => Promise<void>> = {
     expect(checked.code === 0, `alerts: promtool refused the rules: ${checked.out}`);
     const tested = promtool('test', 'rules', '/rules/alerts.test.yml');
     expect(tested.code === 0, `alerts: the rules' tests failed: ${tested.out}`);
+    const counted = promtool('test', 'rules', '/rules/counts.test.yml');
+    expect(
+      counted.code === 0,
+      `alerts: the tests of the dashboards' counts failed: ${counted.out}`,
+    );
 
     // The rules Prometheus holds, once it has evaluated each.
     const { groups } = Bun.YAML.parse(readFileSync(join(OBSERVABILITY, 'alerts.yml'), 'utf8')) as {
@@ -1822,6 +1828,7 @@ const scenarios: Record<string, () => Promise<void>> = {
       scenario: 'alerts',
       checked: checked.code === 0,
       tested: tested.code === 0,
+      counted: counted.code === 0,
       loaded: names.length,
       failing: failing.length,
     });
