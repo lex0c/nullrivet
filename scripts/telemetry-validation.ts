@@ -22,27 +22,66 @@
 //   prometheus  a configuration of metrics alone, sent to Prometheus's own OTLP receiver
 //   model       a few sessions with a real model, --model (an OpenRouter model by default, with
 //               OPENROUTER_API_KEY): each trace's requests against the session's record
+//   throughput  the daemon's path of a task's NDJSON, run from the sources by
+//               scripts/telemetry-load.ts in a process of its own, against a receiver of this
+//               process that counts the spans it takes: the CPU time each event of a task adds,
+//               the spans a second taken for a minute without a drop, and an overload; and the time
+//               a task takes to date each line it writes
 //
 // Sessions run in the monitor preset's sandbox, so Bubblewrap is needed. No provider is reached
-// but in the model scenario.
+// but in the model scenario. Each scenario first prints the machine, the runtime and the commit:
+// the limits below are set for the reference machine the validation document names, and a result
+// on another machine is compared with them but measures that machine.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
-import { tmpdir } from 'node:os';
+import { cpus, type as osType, release, tmpdir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createJsonSink, eventClock } from '../src/cli/output.ts';
 import { type SessionRecord, sessionFailed } from '../src/daemon/session.ts';
 
 const option = (name: string, fallback: string): string => {
   const index = process.argv.indexOf(`--${name}`);
   return index === -1 ? fallback : (process.argv[index + 1] ?? fallback);
 };
+// A whole number of at least `min`: a run of no sessions, or of no repeat, measures nothing.
+const wholeOption = (name: string, fallback: number, min = 1): number => {
+  const value = Number(option(name, String(fallback)));
+  if (!Number.isSafeInteger(value) || value < min) {
+    process.stderr.write(`--${name} must be a whole number of at least ${min}\n`);
+    process.exit(2);
+  }
+  return value;
+};
 const scenario = process.argv[2] ?? '';
 const executable = resolve(option('executable', 'dist/nullrivet'));
 const COLLECTOR = option('collector', 'http://127.0.0.1:4318');
 const TEMPO = option('tempo', 'http://127.0.0.1:3200');
 const PROMETHEUS = option('prometheus', 'http://127.0.0.1:9090');
-const SCENARIOS = ['off', 'leak', 'traces', 'shutdown', 'overhead', 'prometheus', 'model'];
+const SCENARIOS = [
+  'off',
+  'leak',
+  'traces',
+  'shutdown',
+  'overhead',
+  'prometheus',
+  'model',
+  'throughput',
+];
+
+// The acceptance criteria, fixed before the runs they judge.
+const CRITERIA = {
+  // What the telemetry may add to the stop, with a receiver that never answers.
+  shutdownMs: 2_000,
+  // What it may add to the CPU time of the sessions: the daemon's, its tasks' and sandboxes'.
+  sessionsCpu: 0.05,
+  // What it may add to the daemon's CPU time for each event of a task it reads.
+  eventMicros: 15,
+  // The spans a second exported without a drop, for a minute, to a receiver that takes them all.
+  spansPerSecond: 20_000,
+  sustainedSeconds: 60,
+};
 if (!SCENARIOS.includes(scenario) || !existsSync(executable)) {
   process.stderr.write(
     `usage: bun scripts/telemetry-validation.ts <${SCENARIOS.join('|')}> [--executable PATH]\n`,
@@ -291,7 +330,7 @@ const countsOf = (run: Run, signal: 'metrics' | 'traces'): Record<string, number
   ((statsOf(run)?.telemetry as Json | undefined)?.[signal] ?? {}) as Record<string, number>;
 
 // What every run must show: a clean exit, a session for each event, none failed, no event dropped,
-// and no fault of the telemetry.
+// no fault of the telemetry, and no event of a task it refused.
 const expectClean = (name: string, run: Run, events: number): void => {
   const sessions = sessionsOf(run);
   expect(
@@ -315,6 +354,15 @@ const expectClean = (name: string, run: Run, events: number): void => {
       0,
     );
     expect(faults === 0, `${name}: faults of the telemetry: ${JSON.stringify(telemetry.faults)}`);
+    // The task's events, `at` among them, as the executable writes them: none the telemetry refuses.
+    const refused = Object.values(telemetry.events as Record<string, number>).reduce(
+      (sum, value) => sum + value,
+      0,
+    );
+    expect(
+      refused === 0,
+      `${name}: events the telemetry refused: ${JSON.stringify(telemetry.events)}`,
+    );
   }
 };
 
@@ -370,6 +418,7 @@ const lengthMs = (span: TempoSpan): number =>
 // that session's steps and record, and nothing of another session's.
 const expectTraces = async (sessions: Json[]): Promise<void> => {
   let whole = 0;
+  let ordered = 0;
   for (const session of sessions) {
     const traceId = String(session.traceId);
     const findings = session.findings as { title: string }[];
@@ -403,8 +452,164 @@ const expectTraces = async (sessions: Json[]): Promise<void> => {
         `trace ${traceId}: ${spans.length} spans of ${expected}, steps ${steps}, root ${JSON.stringify(root?.attributes)}`,
       );
     }
+    const crossed = crossing(spans);
+    if (crossed === null) ordered += 1;
+    else expect(false, `trace ${traceId}: ${crossed}`);
   }
-  report({ check: 'tempo', sessions: sessions.length, whole });
+  report({ check: 'tempo', sessions: sessions.length, whole, ordered });
+};
+
+// What breaks the order of an agent's steps, or null: each lies within the agent's span, and none
+// starts before one that started before it ended, but the tool calls of one step, which run
+// together, and a compaction, which holds the request that summarizes the conversation.
+const crossing = (spans: TempoSpan[]): string | null => {
+  const at = (nanos: string): bigint => BigInt(nanos);
+  const agent = spans.find((span) => span.name.startsWith('invoke_agent '));
+  if (agent === undefined) return 'no span of the agent';
+  const steps = spans
+    .filter((span) =>
+      ['chat ', 'execute_tool ', 'nullrivet.model.backoff', 'nullrivet.task.start'].some((name) =>
+        span.name.startsWith(name),
+      ),
+    )
+    // By their start, then their end: a request of less than a millisecond and the tool call after
+    // it may start in the same millisecond.
+    .sort((a, b) => {
+      const start = at(a.startTimeUnixNano) - at(b.startTimeUnixNano);
+      const end = at(a.endTimeUnixNano) - at(b.endTimeUnixNano);
+      return start !== 0n ? (start < 0n ? -1 : 1) : end < 0n ? -1 : end > 0n ? 1 : 0;
+    });
+  for (const [index, step] of steps.entries()) {
+    if (
+      at(step.startTimeUnixNano) < at(agent.startTimeUnixNano) ||
+      at(step.endTimeUnixNano) > at(agent.endTimeUnixNano)
+    ) {
+      return `${step.name} outside the agent's span`;
+    }
+    for (const earlier of steps.slice(0, index)) {
+      const tools =
+        earlier.name.startsWith('execute_tool ') && step.name.startsWith('execute_tool ');
+      if (!tools && at(step.startTimeUnixNano) < at(earlier.endTimeUnixNano)) {
+        return `${step.name} starts before ${earlier.name} ended`;
+      }
+    }
+  }
+  return null;
+};
+
+// The machine, the runtime and the commit a run measures.
+const environment = (): Json => {
+  const git = (...args: string[]): string => {
+    try {
+      return execFileSync('git', args, { encoding: 'utf8' }).trim();
+    } catch {
+      return 'unknown';
+    }
+  };
+  const processors = cpus();
+  return {
+    commit: `${git('rev-parse', '--short', 'HEAD')}${git('status', '--porcelain') === '' ? '' : '+changes'}`,
+    bun: Bun.version,
+    os: `${osType()} ${release()}`,
+    arch: process.arch,
+    cpu: processors[0]?.model ?? 'unknown',
+    cores: processors.length,
+    memoryGiB: Math.round(totalmem() / 2 ** 30),
+  };
+};
+
+// The spans of an OTLP/protobuf export: ExportTraceServiceRequest holds resource_spans (1), each
+// scope_spans (2), each spans (2). Walks the message without decoding what it does not count.
+const spansIn = (bytes: Uint8Array): number => {
+  const varint = (at: number): [number, number] => {
+    let value = 0;
+    let shift = 0;
+    let index = at;
+    for (;;) {
+      const byte = bytes[index++] as number;
+      value += (byte & 0x7f) * 2 ** shift;
+      if (byte < 0x80) return [value, index];
+      shift += 7;
+    }
+  };
+  const fields = (
+    start: number,
+    end: number,
+    each: (field: number, from: number, to: number) => void,
+  ) => {
+    let index = start;
+    while (index < end) {
+      const [key, next] = varint(index);
+      index = next;
+      const wire = key & 7;
+      if (wire === 0) index = varint(index)[1];
+      else if (wire === 1) index += 8;
+      else if (wire === 5) index += 4;
+      else if (wire === 2) {
+        const [length, from] = varint(index);
+        each(Math.floor(key / 8), from, from + length);
+        index = from + length;
+      } else throw new Error(`a field of wire type ${wire}`);
+    }
+  };
+  let spans = 0;
+  fields(0, bytes.length, (resource, from, to) => {
+    if (resource !== 1) return;
+    fields(from, to, (scope, from2, to2) => {
+      if (scope !== 2) return;
+      fields(from2, to2, (span) => {
+        if (span === 2) spans += 1;
+      });
+    });
+  });
+  return spans;
+};
+
+// A receiver that takes every export and counts the spans in them, keeping no body.
+const counter = () => {
+  const taken = { spans: 0, traces: 0, metrics: 0 };
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(request) {
+      const body = new Uint8Array(await request.arrayBuffer());
+      if (new URL(request.url).pathname === '/v1/traces') {
+        taken.traces += 1;
+        taken.spans += spansIn(body);
+      } else {
+        taken.metrics += 1;
+      }
+      return new Response(new Uint8Array(), {
+        headers: { 'content-type': 'application/x-protobuf' },
+      });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}`, taken, stop: () => server.stop(true) };
+};
+
+interface Load {
+  cpuMs: number;
+  wallMs: number;
+  events: number;
+  eventsPerSession: number;
+  sessions: number;
+  done: number;
+  traces: { spans: Record<string, number> } | null;
+  rss: number[];
+}
+
+const load = async (plan: Json): Promise<Load> => {
+  const worker = Bun.spawn(
+    ['bun', '--no-env-file', resolve(import.meta.dir, 'telemetry-load.ts'), JSON.stringify(plan)],
+    { stdout: 'pipe', stderr: 'pipe' },
+  );
+  const [out, err, code] = await Promise.all([
+    new Response(worker.stdout).text(),
+    new Response(worker.stderr).text(),
+    worker.exited,
+  ]);
+  if (code !== 0) throw new Error(`the load exited with ${code}: ${err.slice(0, 500)}`);
+  return JSON.parse(out) as Load;
 };
 
 const median = (values: number[]): number => {
@@ -514,9 +719,9 @@ const scenarios: Record<string, () => Promise<void>> = {
   },
 
   async traces() {
-    const bursts = Number(option('bursts', '3'));
-    const size = Number(option('sessions', '16'));
-    const gapMs = Number(option('gap', '2')) * 1000;
+    const bursts = wholeOption('bursts', 3);
+    const size = wholeOption('sessions', 16);
+    const gapMs = wholeOption('gap', 2, 0) * 1000;
     const run = await runDaemon({
       telemetry: telemetryOf('http/protobuf'),
       concurrency: 8,
@@ -566,7 +771,7 @@ const scenarios: Record<string, () => Promise<void>> = {
   },
 
   async shutdown() {
-    const repeat = Number(option('repeat', '3'));
+    const repeat = wholeOption('repeat', 3);
     const off: number[] = [];
     const down: number[] = [];
     for (let index = 0; index < repeat; index++) {
@@ -584,7 +789,7 @@ const scenarios: Record<string, () => Promise<void>> = {
       down.push(run.stopMs);
     }
     const added = median(down) - median(off);
-    expect(added <= 2_000, `shutdown: ${Math.round(added)} ms added`);
+    expect(added <= CRITERIA.shutdownMs, `shutdown: ${Math.round(added)} ms added`);
     report({
       scenario: 'shutdown',
       offMs: off.map(Math.round),
@@ -594,11 +799,16 @@ const scenarios: Record<string, () => Promise<void>> = {
   },
 
   async overhead() {
-    const repeat = Number(option('repeat', '5'));
-    const count = Number(option('sessions', '60'));
-    const steps = Number(option('steps', '20'));
+    const repeat = wholeOption('repeat', 5);
+    const sessions = wholeOption('sessions', 60);
+    const steps = wholeOption('steps', 20);
+    const receiver = option('receiver', 'local');
+    if (receiver !== 'local' && receiver !== 'collector') {
+      process.stderr.write('--receiver must be local or collector\n');
+      process.exit(2);
+    }
     const local =
-      option('receiver', 'local') === 'local'
+      receiver === 'local'
         ? listen(
             () =>
               new Response(new Uint8Array(), {
@@ -617,11 +827,11 @@ const scenarios: Record<string, () => Promise<void>> = {
       for (const kind of order) {
         const run = await runDaemon({
           ...(kind === 'on' ? { telemetry: telemetryOf('http/protobuf') } : {}),
-          bursts: [plans(count, () => steps)],
+          bursts: [plans(sessions, () => steps)],
           holdMs: 11_000,
           env: { OTLP_ENDPOINT: endpoint, OTLP_TOKEN: TOKEN },
         });
-        expectClean(`overhead ${kind}`, run, count);
+        expectClean(`overhead ${kind}`, run, sessions);
         runs[kind].own.push(run.cpu.own);
         runs[kind].all.push(run.cpu.all);
       }
@@ -629,10 +839,13 @@ const scenarios: Record<string, () => Promise<void>> = {
     local?.stop();
     const added = (of: 'own' | 'all'): number => median(runs.on[of]) / median(runs.off[of]) - 1;
     const percent = (value: number): string => `${(value * 100).toFixed(1)}%`;
-    expect(added('all') < 0.05, `overhead: ${percent(added('all'))} more CPU for the sessions`);
+    expect(
+      added('all') <= CRITERIA.sessionsCpu,
+      `overhead: ${percent(added('all'))} more CPU for the sessions`,
+    );
     report({
       scenario: 'overhead',
-      sessions: count,
+      sessions,
       steps,
       receiver: local === undefined ? 'collector' : 'local',
       daemonCpuMs: { off: runs.off.own, on: runs.on.own },
@@ -664,6 +877,188 @@ const scenarios: Record<string, () => Promise<void>> = {
     report({ scenario: 'prometheus', metrics, series: query.data.result.length });
   },
 
+  async throughput() {
+    const repeat = wholeOption('repeat', 5);
+    const receiver = counter();
+    const percentile = (values: number[], share: number): number =>
+      [...values].sort((a, b) => a - b)[
+        Math.min(values.length - 1, Math.floor(values.length * share))
+      ] ?? 0;
+    // The CPU time an event of a task adds, the runs without and with telemetry alternated, at half
+    // the pace of the criterion's spans, so that all are exported and their export is in the cost:
+    // what the export takes is judged apart, for a minute. Two streams: one
+    // step of a request and a tool call to a line of text, and one of 50 lines of text, as a model
+    // that streams its answer writes them, which the telemetry does not follow.
+    const perEvent: Json[] = [];
+    let spansPerSession = 0;
+    for (const stream of [
+      { name: 'operations', sessions: 300, rate: 50, steps: 100, deltas: 1 },
+      { name: 'streaming', sessions: 200, rate: 50, steps: 20, deltas: 50 },
+    ]) {
+      const micros: Record<'off' | 'on', number[]> = { off: [], on: [] };
+      for (let index = 0; index < repeat; index++) {
+        for (const kind of ['off', 'on'] as const) {
+          const run = await load({
+            telemetry: kind === 'on',
+            endpoint: receiver.url,
+            concurrency: 8,
+            ...stream,
+          });
+          expect(
+            run.done === run.sessions,
+            `throughput ${stream.name} ${kind}: ${run.done} of ${run.sessions} sessions done`,
+          );
+          if (run.traces !== null) {
+            expect(
+              run.traces.spans.dropped === 0,
+              `throughput ${stream.name}: ${run.traces.spans.dropped} spans dropped`,
+            );
+            if (stream.name === 'operations')
+              spansPerSession = (run.traces.spans.created ?? 0) / run.sessions;
+          }
+          micros[kind].push((run.cpuMs * 1000) / run.events);
+        }
+      }
+      const added = median(micros.on) - median(micros.off);
+      if (stream.name === 'operations') {
+        expect(
+          added <= CRITERIA.eventMicros,
+          `throughput: ${added.toFixed(2)} us added to each event`,
+        );
+      }
+      perEvent.push({
+        stream: stream.name,
+        usPerEvent: {
+          off: micros.off.map((value) => +value.toFixed(2)),
+          on: micros.on.map((value) => +value.toFixed(2)),
+        },
+        addedUs: +added.toFixed(2),
+      });
+    }
+    report({ scenario: 'throughput', check: 'event', perEvent });
+
+    // The spans a second exported for a minute: the sessions a second that make the criterion's.
+    const rate = Math.ceil(CRITERIA.spansPerSecond / spansPerSession);
+    const before = { ...receiver.taken };
+    const sustained = await load({
+      telemetry: true,
+      endpoint: receiver.url,
+      concurrency: 8,
+      sessions: rate * CRITERIA.sustainedSeconds,
+      rate,
+      steps: 100,
+      deltas: 1,
+    });
+    const spans = sustained.traces?.spans ?? {};
+    const received = receiver.taken.spans - before.spans;
+    const achieved = (spans.created ?? 0) / (sustained.wallMs / 1000);
+    expect(
+      sustained.done === sustained.sessions,
+      `throughput sustained: ${sustained.done} of ${sustained.sessions} sessions done`,
+    );
+    expect(
+      achieved >= CRITERIA.spansPerSecond,
+      `throughput sustained: ${Math.round(achieved)} spans a second`,
+    );
+    expect(
+      spans.dropped === 0 && spans.exported === spans.created && received === spans.created,
+      `throughput sustained: created ${spans.created}, exported ${spans.exported}, received ${received}, dropped ${spans.dropped}`,
+    );
+    report({
+      scenario: 'throughput',
+      check: 'sustained',
+      seconds: +(sustained.wallMs / 1000).toFixed(1),
+      sessionsPerSecond: rate,
+      spansPerSecond: Math.round(achieved),
+      spans,
+      received,
+      rssMiB: Math.round(Math.max(...sustained.rss) / 2 ** 20),
+    });
+
+    // An overload: sessions as fast as they are read, past what the export takes. The sessions go
+    // on, every span is counted once, the receiver has every one exported, and the memory does not
+    // grow with what is dropped: its peak in the last half of the run against the first's.
+    const overloadBefore = { ...receiver.taken };
+    const overload = await load({
+      telemetry: true,
+      endpoint: receiver.url,
+      concurrency: 8,
+      sessions: 4_000,
+      rate: 0,
+      steps: 100,
+      deltas: 1,
+    });
+    const overloaded = overload.traces?.spans ?? {};
+    const accounted =
+      (overloaded.exported ?? 0) +
+      (overloaded.rejected ?? 0) +
+      (overloaded.lost ?? 0) +
+      (overloaded.dropped ?? 0) +
+      (overloaded.droppedRoots ?? 0) +
+      (overloaded.limited ?? 0);
+    const half = Math.floor(overload.rss.length / 2);
+    const firstPeak = Math.max(...overload.rss.slice(0, half));
+    const lastPeak = Math.max(...overload.rss.slice(half));
+    expect(
+      overload.done === overload.sessions,
+      `throughput overload: ${overload.done} of ${overload.sessions} sessions done`,
+    );
+    expect(
+      accounted === overloaded.created,
+      `throughput overload: ${accounted} of ${overloaded.created} spans counted`,
+    );
+    expect(
+      receiver.taken.spans - overloadBefore.spans === overloaded.exported,
+      `throughput overload: ${receiver.taken.spans - overloadBefore.spans} spans received of ${overloaded.exported} exported`,
+    );
+    expect(
+      lastPeak <= firstPeak * 1.1,
+      `throughput overload: memory grew from ${firstPeak} to ${lastPeak} bytes`,
+    );
+    report({
+      scenario: 'throughput',
+      check: 'overload',
+      seconds: +(overload.wallMs / 1000).toFixed(1),
+      spansPerSecond: Math.round((overloaded.created ?? 0) / (overload.wallMs / 1000)),
+      spans: overloaded,
+      rssMiB: {
+        firstHalfPeak: Math.round(firstPeak / 2 ** 20),
+        lastHalfPeak: Math.round(lastPeak / 2 ** 20),
+        p50: Math.round(percentile(overload.rss, 0.5) / 2 ** 20),
+      },
+    });
+    receiver.stop();
+
+    // What dating each line costs a task: lines of text written with the clock, against the same
+    // lines with a time already read.
+    const lines = 200_000;
+    const write = (clock: () => string): number => {
+      const sink = createJsonSink(() => undefined, clock);
+      const begun = process.cpuUsage();
+      for (let index = 0; index < lines; index++) {
+        sink.event({ type: 'text:delta', text: 'Reading the file. ' });
+      }
+      const used = process.cpuUsage(begun);
+      return (used.user + used.system) / lines;
+    };
+    const fixed = new Date().toISOString();
+    const dated: number[] = [];
+    const undated: number[] = [];
+    for (let index = 0; index < repeat; index++) {
+      undated.push(write(() => fixed));
+      dated.push(write(eventClock()));
+    }
+    report({
+      scenario: 'throughput',
+      check: 'dating',
+      usPerLine: {
+        withTime: +median(dated).toFixed(3),
+        timeAlreadyRead: +median(undated).toFixed(3),
+      },
+      addedUs: +(median(dated) - median(undated)).toFixed(3),
+    });
+  },
+
   async model() {
     const name = option('model', 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free');
     const key = process.env.OPENROUTER_API_KEY;
@@ -671,14 +1066,14 @@ const scenarios: Record<string, () => Promise<void>> = {
       expect(false, 'model: OPENROUTER_API_KEY is not set');
       return;
     }
-    const count = Number(option('sessions', '3'));
+    const sessions = wholeOption('sessions', 3);
     const run = await runDaemon({
       model: name,
       concurrency: 1,
       telemetry: telemetryOf('http/protobuf'),
       bursts: [
         Array.from(
-          { length: count },
+          { length: sessions },
           (_, index) =>
             `sshd[${2_000 + index}]: Failed password for invalid user admin from 203.0.113.${10 + index} port ${51_000 + index} ssh2, attempt ${index + 1} of 30 within 60 seconds`,
         ),
@@ -690,9 +1085,11 @@ const scenarios: Record<string, () => Promise<void>> = {
         ...(key === undefined ? {} : { OPENROUTER_API_KEY: key }),
       },
     });
+    expectClean('model', run, sessions);
+    const spans = countsOf(run, 'traces').spans as unknown as Record<string, number> | undefined;
     expect(
-      run.code === 0,
-      `model: the daemon exited with ${run.code}: ${run.stderr.slice(0, 500)}`,
+      (spans?.created ?? 0) > 0 && spans?.exported === spans?.created,
+      `model: spans ${JSON.stringify(spans)}`,
     );
     const requested = name.slice(name.indexOf('/') + 1);
     for (const session of sessionsOf(run)) {
@@ -746,6 +1143,8 @@ const scenarios: Record<string, () => Promise<void>> = {
           attempts.reduce((total, attempt) => total + attempt.ms, 0) <= lengthMs(agent) + 1,
         `model: trace ${traceId}: attempts longer than the task`,
       );
+      const crossed = crossing(spans);
+      expect(crossed === null, `model: trace ${traceId}: ${crossed}`);
       report({
         session: String(session.id).slice(0, 8),
         reason: session.reason,
@@ -765,6 +1164,7 @@ const scenarios: Record<string, () => Promise<void>> = {
   },
 };
 
+report({ environment: environment(), criteria: CRITERIA });
 try {
   await scenarios[scenario]?.();
 } finally {
