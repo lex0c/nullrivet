@@ -16,9 +16,10 @@
 //   shutdown    the stop with a receiver that never answers, against the stop without telemetry
 //   overhead    the CPU time of the same sessions, the daemon's with its tasks' and sandboxes',
 //               without telemetry and with metrics and traces of every session, the runs
-//               alternated: under 5% more, with a receiver of this process that takes every
-//               export (--receiver collector: the Collector, whose work and Tempo's then run beside
-//               the sessions on this machine)
+//               alternated: what the telemetry adds to the daemon's under 5% of the sessions',
+//               with a receiver of this process that takes every export (--receiver collector:
+//               the Collector, whose work and Tempo's then run beside the sessions on this
+//               machine)
 //   prometheus  a configuration of metrics alone, sent to Prometheus's own OTLP receiver
 //   model       a few sessions with a real model, --model (an OpenRouter model by default, with
 //               OPENROUTER_API_KEY): each trace's requests against the session's record
@@ -40,6 +41,7 @@ import { cpus, type as osType, release, tmpdir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createJsonSink, eventClock } from '../src/cli/output.ts';
 import { type SessionRecord, sessionFailed } from '../src/daemon/session.ts';
+import type { TelemetryStats } from '../src/daemon/telemetry.ts';
 
 const option = (name: string, fallback: string): string => {
   const index = process.argv.indexOf(`--${name}`);
@@ -74,7 +76,10 @@ const SCENARIOS = [
 const CRITERIA = {
   // What the telemetry may add to the stop, with a receiver that never answers.
   shutdownMs: 2_000,
-  // What it may add to the CPU time of the sessions: the daemon's, its tasks' and sandboxes'.
+  // What it may add to the daemon's CPU time, against the CPU time of the sessions without it: the
+  // daemon's, its tasks' and sandboxes'. The telemetry runs in the daemon's process alone; the
+  // tasks' CPU time, which differs between runs by more than the telemetry costs, is left out of
+  // what it adds.
   sessionsCpu: 0.05,
   // What it may add to the daemon's CPU time for each event of a task it reads.
   eventMicros: 15,
@@ -328,6 +333,33 @@ const statsOf = (run: Run): Json | undefined =>
 // The counts of the last stats record, of one signal.
 const countsOf = (run: Run, signal: 'metrics' | 'traces'): Record<string, number> =>
   ((statsOf(run)?.telemetry as Json | undefined)?.[signal] ?? {}) as Record<string, number>;
+
+// What a run with metrics and traces must show of them: each signal exported, no export failed or
+// taken in part, every span made exported, and no fault inside the telemetry. A change that stopped
+// an export, or a part of what is collected, would otherwise cost less and pass.
+const expectExported = (name: string, stats: TelemetryStats | undefined): void => {
+  const { metrics, traces, faults } = stats ?? {};
+  expect(
+    metrics !== undefined &&
+      metrics.exported > 0 &&
+      metrics.failed === 0 &&
+      metrics.invalid === 0 &&
+      metrics.rejected === 0,
+    `${name}: exports of the metrics: ${JSON.stringify(metrics)}`,
+  );
+  expect(
+    traces !== undefined &&
+      traces.exported > 0 &&
+      traces.failed === 0 &&
+      traces.invalid === 0 &&
+      traces.spans.created > 0 &&
+      traces.spans.rejected === 0 &&
+      traces.spans.lost === 0,
+    `${name}: exports of the traces: ${JSON.stringify(traces)}`,
+  );
+  const faulted = Object.values(faults ?? {}).reduce((sum, value) => sum + value, 0);
+  expect(faulted === 0, `${name}: faults of the telemetry: ${JSON.stringify(faults)}`);
+};
 
 // What every run must show: a clean exit, a session for each event, none failed, no event dropped,
 // no fault of the telemetry, and no event of a task it refused.
@@ -594,9 +626,35 @@ interface Load {
   eventsPerSession: number;
   sessions: number;
   done: number;
-  traces: { spans: Record<string, number> } | null;
+  traces: NonNullable<TelemetryStats['traces']> | null;
+  metrics: NonNullable<TelemetryStats['metrics']> | null;
+  eventsDropped: TelemetryStats['events'] | null;
+  faults: TelemetryStats['faults'] | null;
   rss: number[];
 }
+
+// The telemetry's counts of a run of the load, as the daemon writes them in its stats record.
+const statsOfLoad = (run: Load): TelemetryStats | undefined =>
+  run.faults === null || run.eventsDropped === null
+    ? undefined
+    : {
+        ...(run.metrics === null ? {} : { metrics: run.metrics }),
+        ...(run.traces === null ? {} : { traces: run.traces }),
+        events: run.eventsDropped,
+        faults: run.faults,
+      };
+
+// What a run of the load with telemetry must show, beside each signal exported: every session
+// done, and no event of a task the telemetry refused.
+const expectLoadClean = (name: string, run: Load): void => {
+  expect(run.done === run.sessions, `${name}: ${run.done} of ${run.sessions} sessions done`);
+  const refused = Object.values(run.eventsDropped ?? {}).reduce((sum, value) => sum + value, 0);
+  expect(
+    refused === 0,
+    `${name}: events the telemetry refused: ${JSON.stringify(run.eventsDropped)}`,
+  );
+  expectExported(name, statsOfLoad(run));
+};
 
 const load = async (plan: Json): Promise<Load> => {
   const worker = Bun.spawn(
@@ -832,16 +890,25 @@ const scenarios: Record<string, () => Promise<void>> = {
           env: { OTLP_ENDPOINT: endpoint, OTLP_TOKEN: TOKEN },
         });
         expectClean(`overhead ${kind}`, run, sessions);
+        if (kind === 'on') {
+          const stats = statsOf(run)?.telemetry as TelemetryStats | undefined;
+          expectExported(`overhead ${kind}`, stats);
+          expect(
+            stats?.traces?.spans.exported === stats?.traces?.spans.created,
+            `overhead ${kind}: spans not exported: ${JSON.stringify(stats?.traces?.spans)}`,
+          );
+        }
         runs[kind].own.push(run.cpu.own);
         runs[kind].all.push(run.cpu.all);
       }
     }
     local?.stop();
     const added = (of: 'own' | 'all'): number => median(runs.on[of]) / median(runs.off[of]) - 1;
+    const byTelemetry = (median(runs.on.own) - median(runs.off.own)) / median(runs.off.all);
     const percent = (value: number): string => `${(value * 100).toFixed(1)}%`;
     expect(
-      added('all') <= CRITERIA.sessionsCpu,
-      `overhead: ${percent(added('all'))} more CPU for the sessions`,
+      byTelemetry <= CRITERIA.sessionsCpu,
+      `overhead: the telemetry adds ${percent(byTelemetry)} of the sessions' CPU`,
     );
     report({
       scenario: 'overhead',
@@ -850,6 +917,7 @@ const scenarios: Record<string, () => Promise<void>> = {
       receiver: local === undefined ? 'collector' : 'local',
       daemonCpuMs: { off: runs.off.own, on: runs.on.own },
       sessionsCpuMs: { off: runs.off.all, on: runs.on.all },
+      addedByTelemetry: percent(byTelemetry),
       addedToDaemon: percent(added('own')),
       addedToSessions: percent(added('all')),
     });
@@ -904,17 +972,21 @@ const scenarios: Record<string, () => Promise<void>> = {
             concurrency: 8,
             ...stream,
           });
-          expect(
-            run.done === run.sessions,
-            `throughput ${stream.name} ${kind}: ${run.done} of ${run.sessions} sessions done`,
-          );
-          if (run.traces !== null) {
+          const name = `throughput ${stream.name} ${kind}`;
+          if (kind === 'off') {
             expect(
-              run.traces.spans.dropped === 0,
-              `throughput ${stream.name}: ${run.traces.spans.dropped} spans dropped`,
+              run.done === run.sessions,
+              `${name}: ${run.done} of ${run.sessions} sessions done`,
+            );
+          } else {
+            expectLoadClean(name, run);
+            const spans = run.traces?.spans;
+            expect(
+              spans !== undefined && spans.dropped === 0 && spans.exported === spans.created,
+              `${name}: spans not all exported: ${JSON.stringify(spans)}`,
             );
             if (stream.name === 'operations')
-              spansPerSession = (run.traces.spans.created ?? 0) / run.sessions;
+              spansPerSession = (spans?.created ?? 0) / run.sessions;
           }
           micros[kind].push((run.cpuMs * 1000) / run.events);
         }
@@ -949,20 +1021,20 @@ const scenarios: Record<string, () => Promise<void>> = {
       steps: 100,
       deltas: 1,
     });
-    const spans = sustained.traces?.spans ?? {};
+    expectLoadClean('throughput sustained', sustained);
+    const spans = sustained.traces?.spans;
     const received = receiver.taken.spans - before.spans;
-    const achieved = (spans.created ?? 0) / (sustained.wallMs / 1000);
-    expect(
-      sustained.done === sustained.sessions,
-      `throughput sustained: ${sustained.done} of ${sustained.sessions} sessions done`,
-    );
+    const achieved = (spans?.created ?? 0) / (sustained.wallMs / 1000);
     expect(
       achieved >= CRITERIA.spansPerSecond,
       `throughput sustained: ${Math.round(achieved)} spans a second`,
     );
     expect(
-      spans.dropped === 0 && spans.exported === spans.created && received === spans.created,
-      `throughput sustained: created ${spans.created}, exported ${spans.exported}, received ${received}, dropped ${spans.dropped}`,
+      spans !== undefined &&
+        spans.dropped === 0 &&
+        spans.exported === spans.created &&
+        received === spans.created,
+      `throughput sustained: created ${spans?.created}, exported ${spans?.exported}, received ${received}, dropped ${spans?.dropped}`,
     );
     report({
       scenario: 'throughput',
@@ -988,28 +1060,25 @@ const scenarios: Record<string, () => Promise<void>> = {
       steps: 100,
       deltas: 1,
     });
-    const overloaded = overload.traces?.spans ?? {};
+    expectLoadClean('throughput overload', overload);
+    const overloaded = overload.traces?.spans;
     const accounted =
-      (overloaded.exported ?? 0) +
-      (overloaded.rejected ?? 0) +
-      (overloaded.lost ?? 0) +
-      (overloaded.dropped ?? 0) +
-      (overloaded.droppedRoots ?? 0) +
-      (overloaded.limited ?? 0);
+      (overloaded?.exported ?? 0) +
+      (overloaded?.rejected ?? 0) +
+      (overloaded?.lost ?? 0) +
+      (overloaded?.dropped ?? 0) +
+      (overloaded?.droppedRoots ?? 0) +
+      (overloaded?.limited ?? 0);
     const half = Math.floor(overload.rss.length / 2);
     const firstPeak = Math.max(...overload.rss.slice(0, half));
     const lastPeak = Math.max(...overload.rss.slice(half));
     expect(
-      overload.done === overload.sessions,
-      `throughput overload: ${overload.done} of ${overload.sessions} sessions done`,
+      overloaded !== undefined && accounted === overloaded.created,
+      `throughput overload: ${accounted} of ${overloaded?.created} spans counted`,
     );
     expect(
-      accounted === overloaded.created,
-      `throughput overload: ${accounted} of ${overloaded.created} spans counted`,
-    );
-    expect(
-      receiver.taken.spans - overloadBefore.spans === overloaded.exported,
-      `throughput overload: ${receiver.taken.spans - overloadBefore.spans} spans received of ${overloaded.exported} exported`,
+      receiver.taken.spans - overloadBefore.spans === overloaded?.exported,
+      `throughput overload: ${receiver.taken.spans - overloadBefore.spans} spans received of ${overloaded?.exported} exported`,
     );
     expect(
       lastPeak <= firstPeak * 1.1,
@@ -1019,7 +1088,7 @@ const scenarios: Record<string, () => Promise<void>> = {
       scenario: 'throughput',
       check: 'overload',
       seconds: +(overload.wallMs / 1000).toFixed(1),
-      spansPerSecond: Math.round((overloaded.created ?? 0) / (overload.wallMs / 1000)),
+      spansPerSecond: Math.round((overloaded?.created ?? 0) / (overload.wallMs / 1000)),
       spans: overloaded,
       rssMiB: {
         firstHalfPeak: Math.round(firstPeak / 2 ** 20),

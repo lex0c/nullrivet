@@ -8,15 +8,16 @@
 //     "sessions":300,"rate":100,"steps":100,"deltas":1,"concurrency":8}'
 //
 // `rate` is the sessions started a second, 0 for as fast as they end. One JSON line on stdout: the
-// CPU time, the events read, the sessions, the telemetry's counts and the resident memory sampled.
+// CPU time, the events read, the sessions, the telemetry's counts and faults, and the resident
+// memory sampled.
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { DaemonConfig, DaemonRule } from '../src/daemon/config.ts';
+import type { DaemonRule } from '../src/daemon/config.ts';
 import type { Batch } from '../src/daemon/events.ts';
 import { sessionFailed, startSession } from '../src/daemon/session.ts';
-import { Telemetry } from '../src/daemon/telemetry.ts';
+import { type DaemonSnapshot, Telemetry } from '../src/daemon/telemetry.ts';
 
 interface Plan {
   telemetry: boolean;
@@ -90,7 +91,7 @@ lines.push(JSON.stringify({ v: 1, at: '@', type: 'agent:end', reason: 'done' }))
 const stream = `${lines.join('\n')}\n`;
 const EVENTS = lines.length;
 
-const rule = {
+const rule: DaemonRule = {
   id: 'load',
   source: 'load',
   preset: 'monitor',
@@ -102,7 +103,52 @@ const rule = {
   timeoutMs: 600_000,
   maxTokens: 1_000_000_000,
   vm: false,
-} as DaemonRule;
+};
+let next = 0;
+let ended = 0;
+let done = 0;
+// The supervisor's counts, as the daemon's metrics read them at each collection: the sessions this
+// process started and ended, each of one event, and nothing else the supervisor would count.
+const snapshot = (): DaemonSnapshot => {
+  const running = next - ended;
+  return {
+    counts: {
+      events: {
+        received: next,
+        deduplicated: 0,
+        dropped: {
+          invalid: 0,
+          unrouted: 0,
+          queue: 0,
+          window: 0,
+          stopped: 0,
+          memory: 0,
+          unrecorded: 0,
+        },
+      },
+      sessions: {
+        started: next,
+        failed: ended - done,
+        cancelled: 0,
+        skipped: 0,
+        running,
+        queued: 0,
+      },
+      findings: 0,
+      budget: { sessions: next, tokens: 0, mcpCalls: 0 },
+    },
+    health: {
+      running,
+      queued: 0,
+      started: next,
+      failed: ended - done,
+      dropped: 0,
+      budgetHeld: false,
+      overdue: 0,
+      stalledChecks: 0,
+    },
+  };
+};
 const telemetry = plan.telemetry
   ? await Telemetry.start({
       config: {
@@ -119,9 +165,9 @@ const telemetry = plan.telemetry
           metrics: { intervalMs: 10_000 },
           traces: { sampleRate: 1 },
         },
-      } as unknown as DaemonConfig & { telemetry: NonNullable<DaemonConfig['telemetry']> },
+      },
       version: '0.0.0',
-      snapshot: () => ({}) as never,
+      snapshot,
       write: () => undefined,
       secrets: [],
     })
@@ -131,8 +177,6 @@ const rss: number[] = [];
 const sampler = setInterval(() => rss.push(process.memoryUsage().rss), 250);
 const cpu = process.cpuUsage();
 const started = performance.now();
-let next = 0;
-let done = 0;
 // Each slot writes its session's stream with the time it starts, as the task would date its events.
 const slot = async (index: number): Promise<void> => {
   const file = join(base, `stream-${index}.ndjson`);
@@ -143,13 +187,13 @@ const slot = async (index: number): Promise<void> => {
     }
     writeFileSync(file, stream.replaceAll('"@"', JSON.stringify(new Date().toISOString())));
     const now = performance.now();
-    const batch = {
+    const batch: Batch = {
       rule,
       events: [{ source: 'load', line: 'event' }],
       receivedAt: now,
       queuedAt: now,
       startedAt: now,
-    } as unknown as Batch;
+    };
     const steps = telemetry?.sessionStarted(batch) ?? null;
     const session = startSession(batch, {
       command: () => ['cat', file],
@@ -157,6 +201,7 @@ const slot = async (index: number): Promise<void> => {
       ...(steps === null ? {} : { steps }),
     });
     const record = await session.record;
+    ended += 1;
     if (record.reason === 'done' && !sessionFailed(record)) done += 1;
     telemetry?.sessionEnded(record, batch);
   }
@@ -178,6 +223,7 @@ process.stdout.write(
     traces: telemetry?.stats.traces ?? null,
     metrics: telemetry?.stats.metrics ?? null,
     eventsDropped: telemetry?.stats.events ?? null,
+    faults: telemetry?.stats.faults ?? null,
     rss,
   })}\n`,
 );
