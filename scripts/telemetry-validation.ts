@@ -1036,9 +1036,16 @@ const scenarios: Record<string, () => Promise<void>> = {
   },
 
   async prometheus() {
-    // The shape of a configuration of the first release of the telemetry: metrics alone.
+    // The shape of a configuration of the first release of the telemetry: metrics alone. The run is
+    // given a namespace of its own, so that a series of an earlier run, which Prometheus's volume
+    // keeps, cannot pass for it: the run's counter must read its two sessions.
+    const namespace = `validation-${randomUUID()}`;
     const run = await runDaemon({
-      telemetry: { endpointEnv: 'OTLP_ENDPOINT', metrics: { intervalSeconds: 10 } },
+      telemetry: {
+        endpointEnv: 'OTLP_ENDPOINT',
+        resource: { 'service.namespace': namespace },
+        metrics: { intervalSeconds: 10 },
+      },
       bursts: [plans(2, () => 1)],
       holdMs: 11_000,
       env: { OTLP_ENDPOINT: `${PROMETHEUS}/api/v1/otlp` },
@@ -1049,12 +1056,17 @@ const scenarios: Record<string, () => Promise<void>> = {
       (metrics.exported ?? 0) >= 1 && metrics.failed === 0 && metrics.invalid === 0,
       `prometheus: ${JSON.stringify(metrics)}`,
     );
-    await Bun.sleep(1_000);
-    const query = await fetch(
-      `${PROMETHEUS}/api/v1/query?query=${encodeURIComponent('nullrivet_daemon_sessions_started_total')}`,
-    ).then((response) => response.json() as Promise<{ data: { result: unknown[] } }>);
-    expect(query.data.result.length > 0, 'prometheus: no series of the sessions');
-    report({ scenario: 'prometheus', metrics, series: query.data.result.length });
+    const started = `sum(nullrivet_daemon_sessions_started_total{service_namespace="${namespace}"})`;
+    let counted = 0;
+    const series = await until(async () => {
+      const answer = (await fetch(`${PROMETHEUS}/api/v1/query?query=${encodeURIComponent(started)}`)
+        .then((response) => response.json())
+        .catch(() => ({}))) as { data?: { result?: { value?: [number, string] }[] } };
+      counted = Number(answer.data?.result?.[0]?.value?.[1] ?? 0);
+      return counted === 2;
+    }, 30_000);
+    expect(series, `prometheus: the run's series counted ${counted} sessions, not 2`);
+    report({ scenario: 'prometheus', metrics, sessions: counted });
   },
 
   async throughput() {
