@@ -39,6 +39,7 @@ With Grafana, once `observability/.env` holds its admin's password, as
 docker compose -f observability/compose.yaml -f observability/compose.grafana.yaml up -d
 bun scripts/telemetry-validation.ts grafana
 bun scripts/dashboard-load.ts
+bun scripts/telemetry-validation.ts alerts
 ```
 
 `overhead` and `throughput` need no stack, and are best run with it stopped (`stop`, with the
@@ -274,6 +275,30 @@ carries them, and counts without `increase()` or `rate()`; and Grafana's compose
 provisioning and the dashboards read-only, from the path the provisioning names. A change of any
 one fails it.
 
+## Investigation Explorer and alerts
+
+The Investigation Explorer and the alerts were checked against a run of the same load, by hand as
+the dashboards were, but for the alerts' rules and tests, which the `alerts` scenario runs. Its
+records counted 25 sessions, 2 failed, 19 findings, 18 attempts of requests to the model in error
+and 2 notifications not delivered, as the load before it.
+
+| Check | How it is made | Result |
+|---|---|---|
+| The searches as the records and metrics counted | Each table's TraceQL through Grafana's data source, filtered by the load's namespace over its period, against the records and against the metrics of the same period | Pass: 25 sessions, 2 failed, 19 with findings; 18 attempts in error, as the metrics' 1 `client`, 7 `rate_limit`, 9 `server` and 1 `stream`; 6 tool calls in error, as the metrics' 4 of `ssh` and 2 of `web`; 2 notifications not delivered, the pager's. |
+| Filters | The same with the host chosen, two rules, the three other rules, and sessions of a minute at least | Pass: the host left out the daemon that declares none, 22 sessions of 25 and 5 tool calls in error of 6, as its metrics; `web` and `ssh` 19 sessions and every error, the three others 6 sessions and none; a minute at least the one slow session, and the notifications, which it does not filter, kept. |
+| Opened in a browser | The Explorer with each of these filters, then with a trace chosen and viewed alone, the three other dashboards, and Grafana's list of alert rules, in a headless Chromium; the requests recorded as in [Grafana](#grafana) | Pass: no panel in error or without data; each table's rows as through the data source; the trace whole, its 8 spans; the other dashboards' 31, 18 and 20 panels as before, each linking to the Explorer; Grafana listing the rules; 944 requests and WebSockets and 9 links, all to `127.0.0.1:3000`. |
+| A row's trace | A span's ID clicked in the table of sessions, and the link Grafana gave opened | Pass: the link kept the period and every filter, and named the row's trace; the trace shown alone held the span clicked, under its session's root. |
+| The rules | `promtool check rules` and `promtool test rules`, in the stack's image of Prometheus, without a network and with the folder read-only; Prometheus's own rules read back | Pass: 10 rules; each of the 10 tests; the 10 evaluated without an error. A copy of the rules with the failure rate by `increase()`, one grouped by instance, one without the series that begin with their count, and one that leaves out a daemon without a host, each failed its tests. |
+| Alerts on the load | `ALERTS` of the load's namespace in Prometheus, from its start to 12 minutes after | Pass: `NullrivetNotificationFailure` for the pager and `NullrivetUnroutedEvents` firing from the first evaluation; `NullrivetBudgetExhausted` pending for the daemon held back, which stopped before its 5 minutes; `NullrivetDaemonDown` firing for each daemon after its last export, the one without a host named "not declared", and not at the restart. |
+
+`tests/observability/alerts.test.ts` holds the rules to what they must be: the ten, each with a
+severity, a summary and a description; only series and labels the daemon exports, and no
+`increase()` or `rate()`; each grouped by the environment, the namespace and the host, never the
+instance; a session's failure as the dashboards take it; a test of promtool's that fires each; and
+Prometheus loading them from the file its compose file mounts read-only. The test of the dashboards
+holds the Explorer's filters to the metrics' names, each search to every filter and to attributes
+the daemon exports, and each table's link to the trace panel with the filters kept.
+
 ## Long runs
 
 `daemon-soak.ts --minutes 60 --rate 2 --sample 30`, three runs side by side, at commit ba6aeb1,
@@ -397,6 +422,17 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
   the same 11,120 spans and no drop. The delay needs 256 spans to end within one export and none
   after, which a unit test reproduces.
 
+- **Tempo leaves out the spans without an attribute.** A filter's "All" was a condition that holds
+  for every span, or-ed with one on the attribute: Tempo 3.0 left out the spans without the
+  attribute, 3 sessions of 25, those of the daemon without a host. The condition now states the
+  absence, `= nil`, and the searches with "All" gave the 25.
+- **Tempo's limits on a period.** Tempo refused a search longer than 7 days and TraceQL metrics
+  longer than a day, and a limit refused a period as long as itself: the Explorer of "Last 7 days"
+  failed. `tempo.yaml` removes the limits; what Tempo keeps bounds what a search reads.
+- **A trace panel without a trace.** Grafana's Tempo shows the panel loading, without end, when no
+  trace is chosen. Its row is folded: it reads nothing until opened, or until a row's link views the
+  panel alone.
+
 ## Limitations
 
 - One machine, with the receiver on it. The limits hold on it; another machine measures itself.
@@ -404,11 +440,15 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
   on each step, reading its stream, and the share of the telemetry is lower.
 - `throughput` runs the daemon's code from the sources, with the runtime the executable embeds, not
   the executable: its sessions' task is `cat`.
-- Tempo was read by trace id only; its search was not exercised.
+- Tempo's search was exercised by the Explorer's searches, against one load.
 - CPU time is read in ticks of 10 ms in `overhead`; the costs are the medians of 5 runs of each kind.
 - An HTTP proxy between the daemon and the receiver was not tested.
 - The dashboards were checked by hand, once, against one load. Their evidence's verdicts, sessions
   overdue, checks stalled, spans not exported and the telemetry's faults were read at 0 only: the
   load causes none.
+- The Explorer was checked by hand, once, against one load. The alerts that load does not cause,
+  sessions failing, an evidence log corrupted, the queue growing, telemetry lost, events lost and a
+  session past its limits, and the budget's held for 5 minutes, fire in promtool's tests only, on
+  series written in them.
 - The soaks ran 1 hour each, before the tasks dated their events. The soak of 24 hours runs on the
   code to be released, before the release.
