@@ -468,6 +468,12 @@ is `GRAFANA_ADMIN_PASSWORD`, which Compose reads from `observability/.env` and w
 refuses to start Grafana; anonymous use and sign-up are off, and so is all Grafana would send out of
 the host. `observability/README.md` shows how to create the file and change the password.
 
+Grafana loads three dashboards of these metrics, not editable in it: Operations Overview, AI
+Performance and Security Operations, filtered by the resource's attributes, the instance, the rule
+and the model. A count is each series' exact increase over the period, so the counts of a daemon
+restarted, a new instance, add up; it is 0 when a daemon exported without counting, and has no data
+when none exported. `observability/README.md` describes them.
+
 ## Validation
 
 [validation/opentelemetry.md](validation/opentelemetry.md) holds the validation of the export: the

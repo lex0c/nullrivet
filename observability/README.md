@@ -92,9 +92,10 @@ is ignored by git.
   snapshots it would send to an outside service, and dashboards shared by a public link. The
   network refuses them in any case.
 - **The metrics' interval.** The Prometheus data source takes 60 seconds as the time between two
-  samples, the daemon's metrics interval by default, so that a rate over Grafana's
-  `$__rate_interval` holds at least two exports. With a longer `telemetry.metrics.intervalSeconds`,
-  set `timeInterval` in `grafana/provisioning/datasources/datasources.yaml` to it.
+  samples, the daemon's metrics interval by default: a graph's intervals are no shorter, and the
+  window of its quantiles, Grafana's `$__rate_interval`, holds at least four exports. With a longer
+  `telemetry.metrics.intervalSeconds`, set `timeInterval` in
+  `grafana/provisioning/datasources/datasources.yaml` to it.
 
 Stop and remove the stack with both files, as it was started:
 
@@ -104,6 +105,51 @@ docker compose -f observability/compose.yaml -f observability/compose.grafana.ya
 
 The traces, the metrics and Grafana's database are kept in the volumes `tempo`, `prometheus` and
 `grafana`; `down -v` removes them.
+
+## Dashboards
+
+Grafana loads three dashboards at its start, in its folder `nullrivet`, each linked to the others:
+
+| Dashboard | What it shows |
+|---|---|
+| Operations Overview | Sessions started, concluded, failed and cancelled, the success rate, the sessions' outcomes and duration, those running and overdue; lines received, events deduplicated and dropped by reason; the queue, the hourly budget, the periodic runs skipped; notifications by channel and outcome; the telemetry's exports, spans not exported, refusals and faults. |
+| AI Performance | Tokens by model and type, and the share estimated; attempts of requests to the model, their duration by model, the time to their first token, those in error by class, the retries and their backoff; tool calls by tool, those in error, their duration; compactions by reason and strategy; the start of the tasks. |
+| Security Operations | Findings by severity and by rule; sessions failed by kind; events unrouted; the time from a batch's first event to a channel's taking its notification, by channel; notifications not delivered, limited or suppressed; evidence logs corrupted, incomplete or unverified; the heartbeat's beats and the canaries by outcome. |
+
+- **Filters.** The environment, the namespace and the host, as the telemetry's `resource` declares
+  them, and the instance, a new one at each start of a daemon; the rule, and on AI Performance the
+  model, for the metrics that carry them. A panel whose metrics have no rule or model says so in its
+  description. "All" takes the daemons that do not declare an attribute too; a value chosen leaves
+  them out.
+- **Counts.** A count over the period is exact: each series' last value in the period, less its
+  value before the period, or less nothing for a series that began in it, which a daemon that
+  stopped during the period keeps. A restart begins new series, of a new instance, so the counts
+  of a daemon restarted add up. The graphs count by their interval the same way. No query uses
+  `increase()` or `rate()`: they leave out what a series counted before its first export, the whole
+  count of a series that begins with it, as a rule's first critical finding, and they extrapolate
+  counts into fractions.
+- **Zero and no data.** A counter has no series before its first count. A count without one is 0
+  when a daemon of the filters exported in the period, and "No data" when none did. A share, as the
+  success rate, has no data when nothing was counted to divide: no session concluded. The success
+  rate leaves out the sessions a drain cancelled; a session failed when its task ended with an error
+  or the daemon failed it, and not when it reached its budget or was aborted.
+- **Gauges.** Sessions running, the queue and the budget are their value at the end of the period,
+  or of each interval of a graph. A daemon that stopped is counted for five minutes after its last
+  export: Prometheus keeps a series current that long, its lookback, and the OTLP receiver has no
+  mark that a series ended.
+- **A longer interval.** The counts by interval read each series at the start and the end of the
+  interval, within Prometheus's lookback: with `telemetry.metrics.intervalSeconds` above 300, start
+  Prometheus with `--query.lookback-delta` at least that long, or they count a series again whole.
+- **Not editable in Grafana.** `scripts/grafana-dashboards.ts` writes the files of
+  `grafana/dashboards/`, which are committed, and a test fails when they differ from what it writes.
+  Grafana refuses to save a change to them; change the script and write them again:
+
+  ```sh
+  bun scripts/grafana-dashboards.ts
+  ```
+
+  The data source is a variable, so they can be imported into another Grafana and pointed at its
+  Prometheus.
 
 [docs/TELEMETRY.md](../docs/TELEMETRY.md) describes what the daemon exports, and
 [docs/validation/opentelemetry.md](../docs/validation/opentelemetry.md) the validation run against

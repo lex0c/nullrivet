@@ -728,7 +728,8 @@ its work, and traces of its sessions, over OTLP/HTTP to a receiver of the operat
 OpenTelemetry Collector: counts, durations and the configuration's names, never text of a task, a
 model or an event; it is off without the block, and reads no `OTEL_*` variable.
 [observability/](observability/) starts a Collector, Tempo and Prometheus on this host to receive
-them, and Grafana with them if you want it, on a network with no route out of the host. `--check` validates the configuration, and `--test-notifications` sends a
+them, and Grafana with them if you want it, with dashboards of the daemons' operations, of their
+use of the model and of their findings and alerts, on a network with no route out of the host. `--check` validates the configuration, and `--test-notifications` sends a
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
 timer of the system's that tells a second check, every 5 minutes, that its unit is still active.

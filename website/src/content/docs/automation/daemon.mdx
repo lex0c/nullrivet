@@ -401,6 +401,21 @@ docker compose -f observability/compose.yaml -f observability/compose.grafana.ya
 Grafana takes the password at its first start only. It sends nothing out of your machine: anonymous
 access, update checks, usage reports, plugin downloads and external snapshots are all off.
 
+Grafana opens with three dashboards in its `nullrivet` folder:
+
+- **Operations Overview**: sessions and their success rate, events received and dropped, the queue,
+  the hourly budget, notifications by channel, and whether the telemetry itself is exported.
+- **AI Performance**: tokens by model, requests to the model with their errors and retries, tool
+  calls, compactions.
+- **Security Operations**: findings by severity and rule, failed sessions, the time from an event to
+  its notification, undelivered notifications, evidence logs found corrupted, the heartbeat and the
+  canaries.
+
+Filter them by environment, namespace, host, instance, rule or model. A count shows 0 when a daemon
+reported in the period and counted nothing, and *No data* when no daemon reported at all, so a
+silent daemon is not mistaken for a quiet one. A restarted daemon's counts add up across its
+restarts. The dashboards are read-only in Grafana.
+
 ```json title="daemon.json (excerpt)"
 "telemetry": {
   "endpointEnv": "NULLRIVET_OTLP_ENDPOINT",
