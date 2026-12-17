@@ -65,7 +65,15 @@ type Matchers = Readonly<Record<string, Matcher>>;
 
 // The outcomes of a session that failed, as the daemon counts them: a task that ended with an
 // error, or a failure of the daemon's other than a cancellation.
-const FAILURES = ['error', 'unsafe', 'spawn', 'protocol', 'deadline', 'no end', 'inconsistent'];
+export const FAILURES = [
+  'error',
+  'unsafe',
+  'spawn',
+  'protocol',
+  'deadline',
+  'no end',
+  'inconsistent',
+];
 // The series every daemon exports at each collection: where it is, a daemon exported.
 const PRESENCE = 'nullrivet.daemon.sessions.running';
 
@@ -1184,6 +1192,23 @@ const PANEL_TYPES: Record<Kind, string> = {
   ranking: 'bargauge',
 };
 
+// Links to each dashboard of the tag, which keep the period and the filters: the variables of the
+// same name take the same values.
+const LINKS: Json[] = [
+  {
+    title: 'nullrivet',
+    type: 'dashboards',
+    tags: ['nullrivet'],
+    asDropdown: false,
+    includeVars: true,
+    keepTime: true,
+    targetBlank: false,
+    icon: 'external link',
+    tooltip: '',
+    url: '',
+  },
+];
+
 const dashboard = (spec: DashboardSpec): Json => {
   const q = queries(spec.filters);
   const panels: Json[] = [];
@@ -1261,20 +1286,7 @@ const dashboard = (spec: DashboardSpec): Json => {
     schemaVersion: 42,
     time: { from: 'now-6h', to: 'now' },
     timezone: 'browser',
-    links: [
-      {
-        title: 'nullrivet',
-        type: 'dashboards',
-        tags: ['nullrivet'],
-        asDropdown: false,
-        includeVars: true,
-        keepTime: true,
-        targetBlank: false,
-        icon: 'external link',
-        tooltip: '',
-        url: '',
-      },
-    ],
+    links: LINKS,
     templating: { list: variables(spec.filters) },
     panels,
   };
@@ -1339,8 +1351,441 @@ const variables = (filters: readonly AttributeFilter[]): Json[] => {
   return list;
 };
 
+// The Investigation Explorer: the sessions' traces in Tempo, searched with TraceQL.
+
+export const EXPLORER = { uid: 'nullrivet-explorer', file: 'investigation-explorer.json' } as const;
+
+const TRACES = { type: 'tempo', uid: '${tempo}' };
+
+// The filters of the traces, named as the metrics' filters so that a link between the dashboards
+// keeps them: the resource's attributes, which every span carries, and the rule, which a session's
+// span and its notifications' carry.
+export const TRACE_FILTERS = [
+  { name: 'environment', label: 'Environment', key: 'resource.deployment.environment.name' },
+  { name: 'namespace', label: 'Namespace', key: 'resource.service.namespace' },
+  { name: 'host', label: 'Host', key: 'resource.host.name' },
+  { name: 'instance', label: 'Instance', key: 'resource.service.instance.id' },
+  { name: 'rule', label: 'Rule', key: 'span.nullrivet.rule' },
+] as const;
+
+// A filter's condition: a match of the values chosen, which Tempo, as Prometheus, makes on the
+// whole value; and, while "All" is chosen, a span without the attribute too. Tempo 3.0 leaves out
+// the spans without the attribute when a condition that holds for every span is or-ed with one on
+// the attribute, so the absence is stated: `= nil`. Grafana writes the values as a regular
+// expression, which goes between backquotes: TraceQL takes what they hold as written, where a
+// quoted string refuses the regular expression's backslashes. A value with a backquote makes the
+// query invalid.
+const matching = (key: string, variable: string): string => {
+  const values = `\`\${${variable}:regex}\``;
+  return `(${key} =~ ${values} || (${key} = nil && ${values} = \`.*\`))`;
+};
+
+// The sessions' spans of the filters, with `conditions` besides.
+const sessions = (...conditions: string[]): string =>
+  `{ ${[
+    'name = "nullrivet.session"',
+    ...TRACE_FILTERS.map((filter) => matching(filter.key, filter.name)),
+    'duration >= $min_duration',
+    ...conditions,
+  ].join(' && ')} }`;
+
+const RECENT = 'with (most_recent=true)';
+const DURATION_LEVELS = [0.5, 0.95];
+
+interface TraceColumn {
+  attribute: string;
+  title: string;
+}
+
+interface TracePanelSpec {
+  kind: 'table' | 'series' | 'trace';
+  title: string;
+  description: string;
+  width: number;
+  height: number;
+  query: string;
+  // The attributes a table shows besides a span's start, ID and duration.
+  columns?: readonly TraceColumn[];
+}
+
+const SAMPLING_NOTE =
+  'Of the sessions traced: with telemetry.traces.sampleRate below 1, a share of them.';
+
+const RULE_COLUMN = { attribute: 'span.nullrivet.rule', title: 'Rule' };
+const OUTCOME_COLUMN = { attribute: 'span.nullrivet.outcome', title: 'Outcome' };
+const HOST_COLUMN = { attribute: 'resource.host.name', title: 'Host' };
+
+// A section folded reads nothing until it is opened, or one of its panels is viewed alone.
+const EXPLORER_SECTIONS: readonly {
+  title: string;
+  folded?: boolean;
+  panels: readonly TracePanelSpec[];
+}[] = [
+  {
+    title: 'Sessions',
+    panels: [
+      {
+        kind: 'table',
+        title: 'Sessions',
+        description: `The sessions of the period, the most recent first, up to 100. ${SAMPLING_NOTE} A span's ID shows its trace.`,
+        width: 24,
+        height: 10,
+        query: sessions(),
+        columns: [
+          RULE_COLUMN,
+          OUTCOME_COLUMN,
+          { attribute: 'span.nullrivet.findings.count', title: 'Findings' },
+          { attribute: 'span.nullrivet.tools.count', title: 'Tool calls' },
+          { attribute: 'span.nullrivet.tools.failed', title: 'Tool calls failed' },
+          { attribute: 'span.nullrivet.model', title: 'Model' },
+          HOST_COLUMN,
+        ],
+      },
+      {
+        kind: 'table',
+        title: 'Sessions failed',
+        description:
+          'Sessions whose task ended with an error or that the daemon failed, the most recent first, up to 100: their outcome says how.',
+        width: 12,
+        height: 8,
+        query: sessions('status = error'),
+        columns: [RULE_COLUMN, OUTCOME_COLUMN, HOST_COLUMN],
+      },
+      {
+        kind: 'table',
+        title: 'Sessions with findings',
+        description:
+          'Sessions that reported a finding, the most recent first, up to 100, with the verdict on their evidence log where one was verified.',
+        width: 12,
+        height: 8,
+        query: sessions('span.nullrivet.findings.count > 0'),
+        columns: [
+          RULE_COLUMN,
+          { attribute: 'span.nullrivet.findings.count', title: 'Findings' },
+          { attribute: 'span.nullrivet.verdict', title: 'Evidence' },
+          HOST_COLUMN,
+        ],
+      },
+      {
+        kind: 'series',
+        title: 'Session duration by rule',
+        description:
+          "The duration of the sessions, by rule, P50 and P95 in each interval. A point marked on a line is one session: its link View trace opens the trace in Grafana's Explore.",
+        width: 24,
+        height: 8,
+        query: `${sessions()} | quantile_over_time(duration, ${DURATION_LEVELS.join(', ')}) by (span.nullrivet.rule)`,
+      },
+    ],
+  },
+  {
+    title: 'Model and tools',
+    panels: [
+      {
+        kind: 'table',
+        title: 'Requests to the model in error',
+        description:
+          "Attempts of requests to the model that ended in error, in the sessions above, the most recent sessions' first: the model, the attempt's number, and the class of the error.",
+        width: 12,
+        height: 8,
+        query: `${sessions()} >> { kind = client && status = error }`,
+        columns: [
+          { attribute: 'span.gen_ai.request.model', title: 'Model' },
+          { attribute: 'span.nullrivet.model.attempt', title: 'Attempt' },
+          { attribute: 'span.error.type', title: 'Error' },
+        ],
+      },
+      {
+        kind: 'table',
+        title: 'Tool calls in error',
+        description:
+          "Tool calls that ended in error, in the sessions above, the most recent sessions' first: the tool, and the family of its error's code.",
+        width: 12,
+        height: 8,
+        query: `${sessions()} >> { span.gen_ai.operation.name = "execute_tool" && status = error }`,
+        columns: [
+          { attribute: 'span.gen_ai.tool.name', title: 'Tool' },
+          { attribute: 'span.error.type', title: 'Error' },
+        ],
+      },
+    ],
+  },
+  {
+    title: 'Notifications',
+    panels: [
+      {
+        kind: 'table',
+        title: 'Notifications not delivered',
+        description:
+          "Deliveries to a channel that did not end sent, the most recent first, up to 100: a session's, a summary of the minute's, or the daemon's own. The duration filter does not apply: it is the sessions'.",
+        width: 24,
+        height: 8,
+        query: `{ ${[
+          'name = "nullrivet.notification.send"',
+          ...TRACE_FILTERS.map((filter) => matching(filter.key, filter.name)),
+          'span.nullrivet.outcome != "sent"',
+        ].join(' && ')} }`,
+        columns: [
+          { attribute: 'span.nullrivet.channel', title: 'Channel' },
+          { attribute: 'span.nullrivet.notification.type', title: 'Type' },
+          RULE_COLUMN,
+          { attribute: 'span.nullrivet.notification.attempts', title: 'Attempts' },
+          OUTCOME_COLUMN,
+          HOST_COLUMN,
+        ],
+      },
+    ],
+  },
+  {
+    // Folded: Grafana's Tempo shows a trace panel without a trace as loading, without end.
+    title: 'Trace',
+    folded: true,
+    panels: [
+      {
+        kind: 'trace',
+        title: 'Trace',
+        description:
+          "The trace chosen: a span's ID in a table above shows it alone, the filters kept; or a trace ID in the Trace ID box, as a session's record gives it, shows it here.",
+        width: 24,
+        height: 20,
+        query: '${trace}',
+      },
+    ],
+  },
+];
+
+// The variables a link to the trace of a table's row keeps, the trace's own aside.
+const TRACE_VARIABLES = ['tempo', ...TRACE_FILTERS.map((filter) => filter.name), 'min_duration'];
+
+const tracePanel = (spec: TracePanelSpec, id: number, gridPos: Json, traceId: number): Json => {
+  const base = {
+    id,
+    title: spec.title,
+    description: spec.description,
+    datasource: TRACES,
+    gridPos,
+  };
+  if (spec.kind === 'trace') {
+    return {
+      ...base,
+      type: 'traces',
+      targets: [{ refId: 'A', datasource: TRACES, queryType: 'traceId', query: spec.query }],
+    };
+  }
+  if (spec.kind === 'series') {
+    return {
+      ...base,
+      type: 'timeseries',
+      fieldConfig: {
+        defaults: {
+          unit: 's',
+          min: 0,
+          color: { mode: 'palette-classic' },
+          custom: { drawStyle: 'line', lineWidth: 1, fillOpacity: 10, showPoints: 'never' },
+        },
+        overrides: [],
+      },
+      options: {
+        legend: { displayMode: 'list', placement: 'bottom', showLegend: true },
+        tooltip: { mode: 'multi', sort: 'desc' },
+      },
+      targets: [
+        {
+          refId: 'A',
+          datasource: TRACES,
+          queryType: 'traceql',
+          query: spec.query,
+          metricsQueryType: 'range',
+        },
+      ],
+      // Tempo names each series by its labels, as {p=0.95, span.nullrivet.rule="web"}.
+      transformations: DURATION_LEVELS.map((level) => ({
+        id: 'renameByRegex',
+        options: {
+          regex: `^\\{p=${String(level).replace('.', '\\.')}, span\\.nullrivet\\.rule="(.*)"\\}$`,
+          renamePattern: `$1 P${Math.round(level * 100)}`,
+        },
+      })),
+    };
+  }
+  const columns = spec.columns ?? [];
+  const nameOf = (attribute: string): string => attribute.slice(attribute.indexOf('.') + 1);
+  const shown = [
+    'Start time',
+    'Span ID',
+    ...columns.map((column) => nameOf(column.attribute)),
+    'Duration',
+  ];
+  const link = [
+    `/d/${EXPLORER.uid}?\${__url_time_range}`,
+    ...TRACE_VARIABLES.map((name) => `\${${name}:queryparam}`),
+    'var-trace=${__data.fields.traceIdHidden}',
+    `viewPanel=panel-${traceId}`,
+  ].join('&');
+  return {
+    ...base,
+    type: 'table',
+    fieldConfig: {
+      defaults: { unit: 'none' },
+      overrides: [
+        {
+          matcher: { id: 'byName', options: 'Span ID' },
+          properties: [{ id: 'links', value: [{ title: 'Show its trace', url: link }] }],
+        },
+      ],
+    },
+    options: { showHeader: true, cellHeight: 'sm', footer: { show: false } },
+    targets: [
+      {
+        refId: 'A',
+        datasource: TRACES,
+        queryType: 'traceql',
+        query: `${spec.query} | select(${columns.map((column) => column.attribute).join(', ')}) ${RECENT}`,
+        tableType: 'spans',
+        limit: 100,
+        spss: 100,
+      },
+    ],
+    // The fields the table shows, by the names Grafana gives them, and the trace's ID, hidden, which
+    // the link reads. Tempo also gives the attributes the query's conditions compared, and the
+    // trace's service and name.
+    transformations: [
+      {
+        id: 'filterFieldsByName',
+        options: { include: { names: [...shown, 'traceIdHidden'] } },
+      },
+      {
+        id: 'organize',
+        options: {
+          indexByName: Object.fromEntries(shown.map((name, index) => [name, index])),
+          renameByName: Object.fromEntries(
+            columns.map((column) => [nameOf(column.attribute), column.title]),
+          ),
+        },
+      },
+    ],
+  };
+};
+
+const explorer = (): Json => {
+  const panels: Json[] = [];
+  let id = 0;
+  let y = 0;
+  // The id the loop below gives the trace panel, which numbers the rows and panels in turn.
+  const traceId =
+    EXPLORER_SECTIONS.flatMap((section) => [section, ...section.panels]).findIndex(
+      (entry) => 'kind' in entry && entry.kind === 'trace',
+    ) + 1;
+  for (const section of EXPLORER_SECTIONS) {
+    id += 1;
+    const folded = section.folded === true;
+    const inside: Json[] = [];
+    panels.push({
+      id,
+      type: 'row',
+      title: section.title,
+      collapsed: folded,
+      gridPos: { h: 1, w: 24, x: 0, y },
+      panels: inside,
+    });
+    y += 1;
+    let x = 0;
+    let lineHeight = 0;
+    for (const panel of section.panels) {
+      if (x + panel.width > 24) {
+        x = 0;
+        y += lineHeight;
+        lineHeight = 0;
+      }
+      id += 1;
+      (folded ? inside : panels).push(
+        tracePanel(panel, id, { h: panel.height, w: panel.width, x, y }, traceId),
+      );
+      x += panel.width;
+      lineHeight = Math.max(lineHeight, panel.height);
+    }
+    if (!folded) y += lineHeight;
+  }
+  const filter = (name: string, label: string, tag: string): Json => ({
+    type: 'query',
+    name,
+    label,
+    datasource: TRACES,
+    // The values of a tag over the period, as Tempo's data source looks them up: by its name,
+    // without its scope.
+    query: { refId: 'TempoDatasourceVariableQueryEditor-VariableQuery', type: 1, label: tag },
+    definition: tag,
+    refresh: 2,
+    sort: 1,
+    multi: true,
+    includeAll: true,
+    allValue: '.*',
+    current: { text: 'All', value: '$__all' },
+    options: [],
+    regex: '',
+    hide: 0,
+  });
+  const durations = ['0s', '10s', '30s', '1m', '5m', '15m'];
+  return {
+    uid: EXPLORER.uid,
+    title: 'Investigation Explorer',
+    description: `The sessions' traces in Tempo: the sessions, those failed and those with findings, the requests to the model and the tool calls in error, the notifications not delivered, and a trace whole. ${SAMPLING_NOTE}`,
+    tags: ['nullrivet'],
+    editable: false,
+    graphTooltip: 1,
+    // Not refreshed on its own: a trace being read stays as it is.
+    refresh: '',
+    schemaVersion: 42,
+    time: { from: 'now-6h', to: 'now' },
+    timezone: 'browser',
+    links: LINKS,
+    templating: {
+      list: [
+        {
+          type: 'datasource',
+          name: 'tempo',
+          label: 'Data source',
+          query: 'tempo',
+          refresh: 1,
+          regex: '',
+          current: {},
+          options: [],
+          hide: 0,
+        },
+        ...TRACE_FILTERS.map((each) =>
+          filter(each.name, each.label, each.key.slice(each.key.indexOf('.') + 1)),
+        ),
+        {
+          type: 'custom',
+          name: 'min_duration',
+          label: 'Sessions of at least',
+          query: durations.join(','),
+          current: { text: '0s', value: '0s' },
+          options: durations.map((value, index) => ({ text: value, value, selected: index === 0 })),
+          multi: false,
+          includeAll: false,
+          hide: 0,
+        },
+        {
+          type: 'textbox',
+          name: 'trace',
+          label: 'Trace ID',
+          query: '',
+          current: { text: '', value: '' },
+          hide: 0,
+        },
+      ],
+    },
+    panels,
+  };
+};
+
+const text = (json: Json): string => `${JSON.stringify(json, null, 2)}\n`;
+
 export const generated = (): Map<string, string> =>
-  new Map(DASHBOARDS.map((spec) => [spec.file, `${JSON.stringify(dashboard(spec), null, 2)}\n`]));
+  new Map([
+    ...DASHBOARDS.map((spec) => [spec.file, text(dashboard(spec))] as const),
+    [EXPLORER.file, text(explorer())],
+  ]);
 
 if (import.meta.main) {
   for (const [file, text] of generated()) writeFileSync(join(DASHBOARDS_DIR, file), text);

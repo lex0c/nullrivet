@@ -5,29 +5,40 @@ import {
   ATTRIBUTE_FILTERS,
   DASHBOARDS,
   DASHBOARDS_DIR,
+  EXPLORER,
   generated,
   RESOURCE_FILTERS,
   seriesOf,
+  TRACE_FILTERS,
 } from '../../scripts/grafana-dashboards.ts';
-import { INSTRUMENTS } from '../../src/daemon/telemetry.ts';
+import { TELEMETRY_RESOURCE_KEYS } from '../../src/daemon/config.ts';
+import { INSTRUMENTS, SPANS } from '../../src/daemon/telemetry.ts';
 
 // The dashboards are written by a script, and the files committed must be what it writes. Each
-// query names only series the daemon exports, each with the dashboard's filters, and counts
-// without increase() or rate(), which leave out the first count of a series.
+// query of the metrics names only series the daemon exports, each with the dashboard's filters, and
+// counts without increase() or rate(), which leave out the first count of a series. Each query of
+// the traces names only attributes the daemon exports, with every filter.
 
 const OBSERVABILITY = resolve(import.meta.dir, '../../observability');
 
 interface Target {
   expr: string;
+  query: string;
+  queryType?: string;
   datasource: { uid: string };
 }
 interface Panel {
+  id: number;
   type: string;
   title: string;
   description?: string;
   datasource?: { uid: string };
-  fieldConfig?: { defaults?: { unit?: string } };
+  fieldConfig?: {
+    defaults?: { unit?: string };
+    overrides?: { properties: { id: string; value: { url: string }[] }[] }[];
+  };
   targets?: Target[];
+  panels?: Panel[];
 }
 interface Variable {
   type: string;
@@ -46,13 +57,14 @@ interface Dashboard {
 }
 
 const files = generated();
-const dashboards = [...files].map(([file, text]) => ({
-  file,
-  spec: DASHBOARDS.find((spec) => spec.file === file),
-  dashboard: JSON.parse(text) as Dashboard,
+const dashboards = DASHBOARDS.map((spec) => ({
+  spec,
+  dashboard: JSON.parse(files.get(spec.file) ?? '{}') as Dashboard,
 }));
+const explorer = JSON.parse(files.get(EXPLORER.file) ?? '{}') as Dashboard;
+// The panels, those of a folded row's too.
 const panelsOf = (dashboard: Dashboard): Panel[] =>
-  dashboard.panels.filter((panel) => panel.type !== 'row');
+  dashboard.panels.flatMap((panel) => (panel.type === 'row' ? (panel.panels ?? []) : [panel]));
 
 const SERIES = new Map(
   INSTRUMENTS.flatMap((spec) => seriesOf(spec).map((series) => [series, spec] as const)),
@@ -73,12 +85,14 @@ describe('the dashboards', () => {
   });
 
   test('have fixed uids, the tag their links follow, and are not editable', () => {
-    expect(dashboards.map(({ dashboard }) => dashboard.uid).sort()).toEqual([
+    const all = [...dashboards.map(({ dashboard }) => dashboard), explorer];
+    expect(all.map((dashboard) => dashboard.uid).sort()).toEqual([
       'nullrivet-ai',
+      'nullrivet-explorer',
       'nullrivet-operations',
       'nullrivet-security',
     ]);
-    for (const { dashboard } of dashboards) {
+    for (const dashboard of all) {
       expect(dashboard.tags).toEqual(['nullrivet']);
       expect(dashboard.editable).toBe(false);
     }
@@ -90,7 +104,7 @@ describe('the dashboards', () => {
       expect(source).toMatchObject({ type: 'datasource', name: 'datasource', query: 'prometheus' });
       expect(filters.map((variable) => variable.name)).toEqual([
         ...RESOURCE_FILTERS.map((filter) => filter.name),
-        ...(spec?.filters ?? []),
+        ...spec.filters,
       ]);
       for (const variable of filters) {
         expect(variable).toMatchObject({
@@ -139,7 +153,7 @@ describe('the dashboards', () => {
             const attributes = SERIES.get(name as string)?.attributes ?? [];
             const expected = [
               ...RESOURCE_FILTERS.map((filter) => `${filter.key}=~"$${filter.name}"`),
-              ...(spec?.filters ?? [])
+              ...spec.filters
                 .filter((filter) => attributes.includes(ATTRIBUTE_FILTERS[filter].key))
                 .map((filter) => `${labelOf(ATTRIBUTE_FILTERS[filter].key)}=~"$${filter}"`),
             ];
@@ -162,6 +176,78 @@ describe('the dashboards', () => {
           );
         }
       }
+    }
+  });
+
+  test("the explorer's filters are the metrics' resource filters and the rule, with the same names", () => {
+    const [source, ...variables] = explorer.templating.list;
+    expect(source).toMatchObject({ type: 'datasource', name: 'tempo', query: 'tempo' });
+    expect(TRACE_FILTERS.map((filter) => filter.name)).toEqual([
+      ...RESOURCE_FILTERS.map((filter) => filter.name),
+      'rule',
+    ]);
+    expect(variables.map((variable) => variable.name)).toEqual([
+      ...TRACE_FILTERS.map((filter) => filter.name),
+      'min_duration',
+      'trace',
+    ]);
+    for (const variable of variables.slice(0, TRACE_FILTERS.length)) {
+      expect(variable).toMatchObject({
+        type: 'query',
+        includeAll: true,
+        multi: true,
+        allValue: '.*',
+      });
+    }
+  });
+
+  test("the explorer's searches name only the daemon's attributes, each with every filter", () => {
+    const spanAttributes = new Set(SPANS.flatMap((spec) => spec.attributes));
+    const resourceAttributes = new Set<string>([
+      ...TELEMETRY_RESOURCE_KEYS,
+      'service.name',
+      'service.version',
+      'service.instance.id',
+    ]);
+    const searches = panelsOf(explorer).filter((panel) => panel.type !== 'traces');
+    expect(searches.length).toBeGreaterThan(0);
+    for (const panel of panelsOf(explorer)) {
+      const where = `${panel.title}: `;
+      expect(`${where}${panel.description ?? ''}`.length).toBeGreaterThan(where.length + 20);
+      expect(`${where}${panel.datasource?.uid}`).toBe(`${where}\${tempo}`);
+      for (const target of panel.targets ?? []) {
+        expect(`${where}${target.datasource.uid}`).toBe(`${where}\${tempo}`);
+      }
+    }
+    for (const panel of searches) {
+      for (const { query } of panel.targets ?? []) {
+        const where = `${panel.title}: `;
+        for (const filter of TRACE_FILTERS) {
+          const values = `\`\${${filter.name}:regex}\``;
+          expect(`${where}${query}`).toContain(
+            `(${filter.key} =~ ${values} || (${filter.key} = nil && ${values} = \`.*\`))`,
+          );
+        }
+        for (const [, scope, key] of query.matchAll(/\b(span|resource)\.([a-z_.]+[a-z_])/g)) {
+          const known = scope === 'span' ? spanAttributes : resourceAttributes;
+          expect(`${where}${scope}.${key}`).toBe(
+            `${where}${known.has(key as string) ? `${scope}.${key}` : 'an attribute the daemon exports'}`,
+          );
+        }
+      }
+    }
+  });
+
+  test("the explorer's tables show a row's trace in its trace panel, with the filters kept", () => {
+    const trace = panelsOf(explorer).find((panel) => panel.type === 'traces');
+    expect(trace?.targets?.[0]).toMatchObject({ queryType: 'traceId', query: '${trace}' });
+    const tables = panelsOf(explorer).filter((panel) => panel.type === 'table');
+    expect(tables.length).toBeGreaterThan(0);
+    for (const table of tables) {
+      const [link] = table.fieldConfig?.overrides?.[0]?.properties[0]?.value ?? [];
+      expect(`${table.title}: ${link?.url}`).toBe(
+        `${table.title}: /d/${EXPLORER.uid}?\${__url_time_range}&${['tempo', ...TRACE_FILTERS.map((filter) => filter.name), 'min_duration'].map((name) => `\${${name}:queryparam}`).join('&')}&var-trace=\${__data.fields.traceIdHidden}&viewPanel=panel-${trace?.id}`,
+      );
     }
   });
 
