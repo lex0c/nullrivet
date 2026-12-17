@@ -177,7 +177,6 @@ const rss: number[] = [];
 const sampler = setInterval(() => rss.push(process.memoryUsage().rss), 250);
 const cpu = process.cpuUsage();
 const started = performance.now();
-// Each slot writes its session's stream with the time it starts, as the task would date its events.
 const slot = async (index: number): Promise<void> => {
   const file = join(base, `stream-${index}.ndjson`);
   while (next < plan.sessions) {
@@ -185,7 +184,6 @@ const slot = async (index: number): Promise<void> => {
     if (plan.rate > 0) {
       await Bun.sleep(Math.max(0, started + (next * 1000) / plan.rate - performance.now()));
     }
-    writeFileSync(file, stream.replaceAll('"@"', JSON.stringify(new Date().toISOString())));
     const now = performance.now();
     const batch: Batch = {
       rule,
@@ -196,7 +194,13 @@ const slot = async (index: number): Promise<void> => {
     };
     const steps = telemetry?.sessionStarted(batch) ?? null;
     const session = startSession(batch, {
-      command: () => ['cat', file],
+      // The stream is written, and dated, as the session makes its task: after the time the daemon
+      // takes as the task's start, as a task dates its events once it runs. Dated before, a pause
+      // of the process between the two would place the events before the task.
+      command: () => {
+        writeFileSync(file, stream.replaceAll('"@"', JSON.stringify(new Date().toISOString())));
+        return ['cat', file];
+      },
       env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
       ...(steps === null ? {} : { steps }),
     });
