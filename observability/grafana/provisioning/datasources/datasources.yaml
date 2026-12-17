@@ -1,0 +1,23 @@
+# The stack's Prometheus and Tempo, as Grafana's data sources. Their uids are fixed: the dashboards
+# name them. Not editable in Grafana: a change is made here.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      # The daemon's metrics interval, 60 seconds by default: Grafana's $__rate_interval spans four
+      # of it, so that a rate holds at least two of the daemon's exports. Set it to the daemon's
+      # telemetry.metrics.intervalSeconds when that is longer.
+      timeInterval: 60s
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    editable: false

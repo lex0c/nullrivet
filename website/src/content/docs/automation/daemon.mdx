@@ -371,7 +371,10 @@ Grafana, Tempo or another backend. Without the block nothing is exported, and no
 to the maintainers.
 
 To try it on one machine, the repository's `observability/compose.yaml` starts a Collector, Tempo
-and Prometheus with Docker, each listening on 127.0.0.1 only:
+and Prometheus with Docker, listening on 127.0.0.1 only. None of them can reach an address outside
+your machine: they run on a network with no route out of it. Open them as `127.0.0.1` or
+`localhost`: a request for any other name is refused, so that a web page cannot reach them by
+pointing its own name at your machine.
 
 ```sh
 docker compose -f observability/compose.yaml up -d
@@ -380,6 +383,23 @@ docker compose -f observability/compose.yaml up -d
 Set the endpoint's variable to `http://127.0.0.1:4318`. Prometheus, on port 9090, names the metrics
 with underscores, as `nullrivet_daemon_sessions_started_total`, and Tempo, on port 3200, finds a
 session's trace by the `traceId` of its record.
+
+For Grafana as well, on `http://127.0.0.1:3000` with Prometheus and Tempo already set up as its data
+sources, first create `observability/.env` with the password of its `admin`, readable by you
+alone, then start the stack with `observability/compose.grafana.yaml` too:
+
+```sh
+(
+  umask 077
+  set -C
+  password=$(openssl rand -base64 24) || exit 1
+  printf 'GRAFANA_ADMIN_PASSWORD=%s\n' "$password" > observability/.env
+)
+docker compose -f observability/compose.yaml -f observability/compose.grafana.yaml up -d
+```
+
+Grafana takes the password at its first start only. It sends nothing out of your machine: anonymous
+access, update checks, usage reports, plugin downloads and external snapshots are all off.
 
 ```json title="daemon.json (excerpt)"
 "telemetry": {

@@ -447,9 +447,13 @@ Prometheus names a metric with underscores and the suffix of its unit, and a cou
 `nullrivet_model`.
 
 `observability/compose.yaml`, in the repository, starts a Collector, Tempo and Prometheus on this
-host, each image pinned by version and digest and each port on 127.0.0.1: the Collector takes the
-daemon's OTLP on port 4318 and passes the traces to Tempo, on port 3200, and the metrics to
-Prometheus, on port 9090, which also scrapes the Collector's own metrics.
+host, each image pinned by version and digest: the Collector takes the daemon's OTLP on port 4318
+and passes the traces to Tempo, on port 3200, and the metrics to Prometheus, on port 9090, which
+also scrapes the Collector's own metrics. The services are on a Docker network with no route out of
+the host. A gateway publishes their ports on 127.0.0.1 alone, from a network without outbound
+address translation, and passes a request only for `127.0.0.1` or `localhost`: Prometheus, Tempo
+and the Collector ask no one to sign in, and a page of another site that points its own name at
+127.0.0.1 is refused.
 
 ```sh
 docker compose -f observability/compose.yaml up -d
@@ -457,6 +461,12 @@ docker compose -f observability/compose.yaml up -d
 
 `NULLRIVET_OTLP_ENDPOINT=http://127.0.0.1:4318` then sends both to it. A session's trace is found
 in Tempo by the `traceId` of its record.
+
+`observability/compose.grafana.yaml`, given with it, adds Grafana on port 3000, with the stack's
+Prometheus and Tempo as data sources of fixed uids, `prometheus` and `tempo`. Its admin's password
+is `GRAFANA_ADMIN_PASSWORD`, which Compose reads from `observability/.env` and without which it
+refuses to start Grafana; anonymous use and sign-up are off, and so is all Grafana would send out of
+the host. `observability/README.md` shows how to create the file and change the password.
 
 ## Validation
 
