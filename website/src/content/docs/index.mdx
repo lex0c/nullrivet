@@ -107,6 +107,29 @@ what they can reach; a refused call returns to the model as an error.
   </Card>
 </CardGrid>
 
+## Observability built in
+
+The [daemon](/automation/daemon/) exports metrics and traces over OpenTelemetry to a receiver you
+run, and the repository's stack shows them on Grafana dashboards and raises alerts in Prometheus, on
+your own machine. Without a `telemetry` block, nothing is exported.
+
+<CardGrid>
+  <Card title="Metrics">
+    Sessions, findings, tokens, the queue, the budget and notifications, counted per daemon and
+    shown on four dashboards.
+  </Card>
+  <Card title="Traces">
+    Each session as a trace: the wait in the queue, each request to the model, each tool call and
+    each notification.
+  </Card>
+  <Card title="Alerts">
+    A daemon that stops reporting, sessions failing, events lost, notifications not delivered and
+    evidence logs found corrupted.
+  </Card>
+</CardGrid>
+
+<a class="more" href="/automation/observability/">Explore observability</a>
+
 ## Guarantees and limits
 
 <Aside type="caution" title="The default mode is not a sandbox">

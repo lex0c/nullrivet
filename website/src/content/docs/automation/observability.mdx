@@ -39,8 +39,8 @@ exported, and nothing is ever sent to the maintainers.
 
 <Aside>
 The screenshots on this page show a demonstration: a synthetic load, with stand-ins for the model
-and the notification channels, in the environment and the namespace `demo`. They show no real host,
-model or alert.
+and the notification channels, in the environment and the namespace `demo`. No real host, model or
+channel took part.
 </Aside>
 
 ## How it fits together
@@ -188,7 +188,7 @@ Trace ID box and open the Trace row:
 
 <Screenshot
   src={trace}
-  alt="A session's trace in the Investigation Explorer, 23 spans over 10 seconds: the root nullrivet.session, the batch window, the wait in the queue and the session's check, then invoke_agent web with the start of the task, the requests to the model, chat llama3.1:8b, those in error each followed by a nullrivet.model.backoff of 200 ms, and the tool calls, execute_tool read_file, one of them in error."
+  alt="A session's trace in the Investigation Explorer, 23 spans over 10 seconds: the root nullrivet.session, the batch window, the wait in the queue and the session's check, then invoke_agent web with the start of the task, the requests to the model, chat llama3.1:8b, those in error each followed by a nullrivet.model.backoff of about 200 ms, and the tool calls, execute_tool read_file, one of them in error."
 >
   A session's trace: the wait in the queue, each request to the model, the backoff after a failed
   one, and each tool call.
@@ -268,6 +268,8 @@ backend: the daemon then needs no credential for the network.
 
 ## Where to read more
 
+[Agent observability](/use-cases/agent-observability/) finds, from these panels, why sessions are
+slow, tokens rise, events or notifications are lost, or a model fails.
 [TELEMETRY.md](https://github.com/lex0c/nullrivet/blob/main/docs/TELEMETRY.md) lists every metric,
 attribute and answer of the receiver.
 [observability/README.md](https://github.com/lex0c/nullrivet/blob/main/observability/README.md)

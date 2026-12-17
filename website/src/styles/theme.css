@@ -245,12 +245,12 @@
   font-size: var(--sl-text-lg);
 }
 
-/* A card's link to the page that covers it; the arrow is left out of the text read aloud. */
-.card .more {
+/* A link to the page that covers a card or a section; the arrow is not read aloud. */
+.more {
   font-weight: 500;
   text-decoration: none;
 }
 
-.card .more::after {
+.more::after {
   content: " →" / "";
 }
