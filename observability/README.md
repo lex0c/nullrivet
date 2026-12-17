@@ -10,9 +10,11 @@ digest.
 
 The services are on a Docker network with no route out of the host: none of them can reach an
 address outside it, whatever its own settings say, and Docker's resolver passes none of their
-names out. This was validated on Docker Engine 29.9.3. Releases before 26.0.0, 25.0.4 and 23.0.11
-passed the names asked by a container on such a network to the host's resolvers
-(CVE-2024-29018).
+names out. The host has no address on that network, by its gateway mode `isolated`: a process of
+the host reaches the services through the gateway alone, and the services reach none of the
+host's. This was validated on Docker Engine 29.9.3; Docker Engine 27.0 did not have the mode
+`isolated`. Releases before 26.0.0, 25.0.4 and 23.0.11 passed the names asked by a container on
+such a network to the host's resolvers (CVE-2024-29018).
 
 A gateway, an nginx, is the only way in. It publishes the stack's ports on 127.0.0.1 alone, and
 passes each request, unchanged, to its service. It runs without root, without capabilities and on a

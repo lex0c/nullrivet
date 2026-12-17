@@ -60,13 +60,16 @@ services:
     restart: unless-stopped
 networks:
   # No route out of the host: what runs on it reaches only the stack's services, whatever its own
-  # settings say. Each service has a fixed address, which the gateway passes requests to without
+  # settings say. The host has no address on it, so that its processes reach the services through
+  # the gateway alone, and the services reach none of the host's. Each service has a fixed address, which the gateway passes requests to without
   # asking a resolver: Docker's, for the gateway, which is also on a network with a route, passes a
   # name it does not know, as a stopped service's, to the host's resolvers. The gateway's own
   # address is taken from ip_range, apart from them. If the range is taken on this host, change it
   # here and in the gateway's configuration together.
   observability:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
         - subnet: 172.30.207.0/24

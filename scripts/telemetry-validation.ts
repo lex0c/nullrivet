@@ -42,10 +42,11 @@
 // on another machine is compared with them but measures that machine.
 
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
-import { cpus, type as osType, release, tmpdir, totalmem } from 'node:os';
+import { cpus, networkInterfaces, type as osType, release, tmpdir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createJsonSink, eventClock } from '../src/cli/output.ts';
 import { type SessionRecord, sessionFailed } from '../src/daemon/session.ts';
@@ -769,6 +770,24 @@ const outcome = (service: string, url: string): string => {
   return `answered: ${err.trim()}`;
 };
 
+const ipv4 = (address: string): number =>
+  address.split('.').reduce((value, part) => value * 256 + Number(part), 0);
+const inSubnet = (address: string, subnet: string): boolean => {
+  const [base, bits] = subnet.split('/');
+  const start = ipv4(base ?? '');
+  return ipv4(address) >= start && ipv4(address) < start + 2 ** (32 - Number(bits));
+};
+// A line of /proc/net/route as its destination and prefix: the kernel writes the addresses as
+// hexadecimal in the host's byte order, the lowest byte first.
+const routeOf = (line: string): string => {
+  const [, destination = '', , , , , , mask = ''] = line.trim().split(/\s+/);
+  const address = (destination.match(/../g) ?? [])
+    .reverse()
+    .map((byte) => Number.parseInt(byte, 16));
+  const bits = Number.parseInt(mask, 16).toString(2).replace(/0/g, '').length;
+  return `${address.join('.')}/${bits}`;
+};
+
 const scenarios: Record<string, () => Promise<void>> = {
   async off() {
     const listener = listen(() => new Response(''));
@@ -1303,21 +1322,30 @@ const scenarios: Record<string, () => Promise<void>> = {
       `grafana: data sources ${JSON.stringify(sources)}`,
     );
 
-    // The sessions' metrics and traces, read through Grafana's data sources.
+    // The sessions' metrics and traces, read through Grafana's data sources. The run is given a
+    // namespace of its own, so that a series of an earlier run, which Prometheus's volume keeps,
+    // cannot pass for it: the run's counter must read its two sessions.
+    const namespace = `validation-${randomUUID()}`;
     const run = await runDaemon({
-      telemetry: telemetryOf('http/protobuf'),
+      telemetry: telemetryOf('http/protobuf', {
+        resource: { 'deployment.environment.name': 'validation', 'service.namespace': namespace },
+      }),
       bursts: [plans(2, () => 2)],
       holdMs: 11_000,
       env: { OTLP_ENDPOINT: COLLECTOR, OTLP_TOKEN: TOKEN },
     });
     expectClean('grafana', run, 2);
+    expectExported('grafana', statsOf(run)?.telemetry as TelemetryStats | undefined);
+    const started = `sum(nullrivet_daemon_sessions_started_total{service_namespace="${namespace}"})`;
+    let counted = 0;
     const series = await until(async () => {
       const answer = (await read(
-        `/api/datasources/proxy/uid/prometheus/api/v1/query?query=${encodeURIComponent('nullrivet_daemon_sessions_started_total')}`,
-      )) as { data?: { result?: unknown[] } };
-      return (answer.data?.result?.length ?? 0) > 0;
+        `/api/datasources/proxy/uid/prometheus/api/v1/query?query=${encodeURIComponent(started)}`,
+      )) as { data?: { result?: { value?: [number, string] }[] } };
+      counted = Number(answer.data?.result?.[0]?.value?.[1] ?? 0);
+      return counted === 2;
     }, 60_000);
-    expect(series, 'grafana: no series of the sessions through Grafana');
+    expect(series, `grafana: the run's series counted ${counted} sessions through Grafana, not 2`);
     const traceIds = sessionsOf(run).map((record) => String(record.traceId));
     let traced = 0;
     for (const traceId of traceIds) {
@@ -1353,6 +1381,55 @@ const scenarios: Record<string, () => Promise<void>> = {
         `grafana: the gateway's port ${port} by name: ${JSON.stringify(names[port])}`,
       );
     }
+
+    // The host has no address on the services' network, so that its processes reach them through
+    // the gateway alone, and they reach none of the host's: a request from the host to a service's
+    // own address is not answered, and a service's only route is its network's. Grafana and
+    // Prometheus are the services whose images can read their routes.
+    const resolved = JSON.parse(compose(WITH_GRAFANA, ['config', '--format', 'json']).out) as {
+      networks: { observability: { ipam: { config: { subnet: string }[] } } };
+      services: Record<string, { networks?: Record<string, { ipv4_address?: string } | null> }>;
+    };
+    const subnet = resolved.networks.observability.ipam.config[0]?.subnet ?? '';
+    const hostOnNetwork = Object.values(networkInterfaces())
+      .flat()
+      .filter((face) => face?.family === 'IPv4' && inSubnet(face.address, subnet))
+      .map((face) => face?.address);
+    const PORT_OF: Record<string, number> = {
+      collector: 4318,
+      tempo: 3200,
+      prometheus: 9090,
+      grafana: 3000,
+    };
+    const direct: Record<string, number> = {};
+    for (const [service, port] of Object.entries(PORT_OF)) {
+      const address = resolved.services[service]?.networks?.observability?.ipv4_address;
+      direct[service] =
+        address === undefined
+          ? -1
+          : ((
+              await fetch(`http://${address}:${port}/`, {
+                redirect: 'manual',
+                signal: AbortSignal.timeout(3_000),
+              }).catch(() => null)
+            )?.status ?? 0);
+    }
+    const routes: Record<string, string[]> = {};
+    for (const service of ['grafana', 'prometheus']) {
+      routes[service] = compose(WITH_GRAFANA, ['exec', '-T', service, 'cat', '/proc/net/route'])
+        .out.trim()
+        .split('\n')
+        .slice(1)
+        .map(routeOf);
+    }
+    const apart = { subnet, hostOnNetwork, direct, routes };
+    expect(
+      subnet !== '' &&
+        hostOnNetwork.length === 0 &&
+        Object.values(direct).every((code) => code === 0) &&
+        Object.values(routes).every((list) => list.length === 1 && list[0] === subnet),
+      `grafana: the host and the services: ${JSON.stringify(apart)}`,
+    );
 
     // No connection out of the host, by address or by name. The services, on the internal network,
     // have no route, and Docker's resolver passes no name of theirs out; the gateway has a route but
@@ -1405,20 +1482,40 @@ const scenarios: Record<string, () => Promise<void>> = {
     });
     const cookie = /grafana_session=([^;]+)/.exec(login.headers.get('set-cookie') ?? '')?.[1];
     expect(cookie !== undefined, 'grafana: the login gave no session');
+    // Each page must load as itself: a page that failed, or was sent to the sign-in, would ask for
+    // nothing outside and pass the check of its requests. Its document answered 200, it is where
+    // it was asked to be, it shows its heading, and it asks for a password only on the sign-in's
+    // page. The home's heading greets by the time of day.
+    const PAGES: Record<string, RegExp> = {
+      '/login': /^Welcome to Grafana$/,
+      '/': /^Good (morning|afternoon|evening)\.$/,
+      '/dashboards': /^Dashboards$/,
+      '/explore': /^Explore$/,
+      '/connections/datasources': /^Data sources$/,
+      '/alerting/list': /^Alert rules$/,
+      '/admin/settings': /^Settings$/,
+      '/plugins': /^Plugins$/,
+      '/profile': /^Profile$/,
+    };
     const pages = await pageRequests(chromium, GRAFANA, {
       before: ['/login'],
       ...(cookie === undefined ? {} : { cookie: { name: 'grafana_session', value: cookie } }),
-      after: [
-        '/',
-        '/dashboards',
-        '/explore',
-        '/connections/datasources',
-        '/alerting/list',
-        '/admin/settings',
-        '/plugins',
-        '/profile',
-      ],
+      after: Object.keys(PAGES).filter((path) => path !== '/login'),
     });
+    const unloaded = pages.pages.filter((load) => {
+      const landed = URL.canParse(load.url) ? new URL(load.url).pathname : '';
+      return (
+        load.error !== undefined ||
+        load.status !== 200 ||
+        landed !== load.path ||
+        !(PAGES[load.path]?.test(load.heading ?? '') ?? false) ||
+        load.signIn !== (load.path === '/login')
+      );
+    });
+    expect(
+      pages.pages.length === Object.keys(PAGES).length && unloaded.length === 0,
+      `grafana: pages not loaded as themselves: ${JSON.stringify(unloaded)}`,
+    );
     const live = `${GRAFANA.replace(/^http/, 'ws')}/`;
     const own = [`${GRAFANA}/`, live, 'data:', 'blob:'];
     const outside = [...pages.urls, ...pages.hints].filter(
@@ -1528,11 +1625,14 @@ const scenarios: Record<string, () => Promise<void>> = {
       scenario: 'grafana',
       logins: { ...logins, wrongPassword },
       sources,
-      series,
+      series: { sessions: counted },
       traces: { read: traced, of: traceIds.length },
       names,
+      apart,
       out,
       pages: {
+        loaded: pages.pages.length - unloaded.length,
+        of: pages.pages.length,
         requests: pages.urls.length,
         hints: pages.hints.length,
         targets,

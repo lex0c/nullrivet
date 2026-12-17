@@ -17,7 +17,24 @@ export interface PageVisit {
   cookie?: { name: string; value: string };
 }
 
+// What a page opened showed, once given time to settle, so that a check can tell a page that loaded
+// from one that failed or was sent elsewhere, as to a sign-in.
+export interface PageLoad {
+  path: string;
+  // Why the navigation failed, if it did.
+  error?: string;
+  // The status of the page's document, 0 if none came.
+  status: number;
+  // Where the page is once settled, after any redirect, by the server or by the page.
+  url: string;
+  // The text of its first top heading.
+  heading?: string;
+  // Whether it asks for a password.
+  signIn: boolean;
+}
+
 export interface PageRequests {
+  pages: PageLoad[];
   // Every URL asked for, in order.
   urls: string[];
   // The answers by URL and status: to requests over HTTP, and to WebSockets' handshakes.
@@ -55,9 +72,14 @@ const AUTO_ATTACH = {
 };
 // The targets that start others: frames of other processes and workers.
 const STARTING = new Set(['page', 'iframe', 'worker']);
-const HINTS = `JSON.stringify([...document.querySelectorAll('link[rel]')]
-  .filter((link) => /\\b(preconnect|dns-prefetch|prefetch|preload|modulepreload|prerender)\\b/i.test(link.rel))
-  .map((link) => link.href))`;
+const STATE = `JSON.stringify({
+  url: location.href,
+  heading: document.querySelector('h1')?.textContent?.trim(),
+  signIn: document.querySelector('input[type=password]') !== null,
+  hints: [...document.querySelectorAll('link[rel]')]
+    .filter((link) => /\\b(preconnect|dns-prefetch|prefetch|preload|modulepreload|prerender)\\b/i.test(link.rel))
+    .map((link) => link.href),
+})`;
 
 export const pageRequests = async (
   chromium: string,
@@ -99,7 +121,16 @@ export const pageRequests = async (
       open.addEventListener('error', () => rejectOpen(new Error('the DevTools socket failed')));
     });
 
-    const result: PageRequests = { urls: [], answers: [], hints: [], targets: [], unwatched: [] };
+    const result: PageRequests = {
+      pages: [],
+      urls: [],
+      answers: [],
+      hints: [],
+      targets: [],
+      unwatched: [],
+    };
+    // The status of each navigation's document, by the navigation's loader.
+    const documents = new Map<string, number>();
     const pending = new Map<number, (answer: Message) => void>();
     const sessions = new Map<string, string>();
     const watching = new Map<string, Promise<void>>();
@@ -178,6 +209,7 @@ export const pageRequests = async (
         case 'Network.responseReceived': {
           const response = params.response as { url: string; status: number };
           result.answers.push({ url: response.url, status: response.status });
+          if (params.type === 'Document') documents.set(params.loaderId as string, response.status);
           break;
         }
         case 'Network.webSocketHandshakeResponseReceived':
@@ -200,12 +232,29 @@ export const pageRequests = async (
 
     const opened = async (paths: string[]): Promise<void> => {
       for (const path of paths) {
-        await send('Page.navigate', { url: `${base}${path}` }, page);
+        const navigation = (await send('Page.navigate', { url: `${base}${path}` }, page)) as {
+          loaderId?: string;
+          errorText?: string;
+        };
         await Bun.sleep(settleMs);
-        const hints = (await send('Runtime.evaluate', { expression: HINTS }, page)) as {
+        const evaluated = (await send('Runtime.evaluate', { expression: STATE }, page)) as {
           result?: { value?: string };
         };
-        result.hints.push(...(JSON.parse(hints.result?.value ?? '[]') as string[]));
+        const state = JSON.parse(evaluated.result?.value ?? '{}') as {
+          url?: string;
+          heading?: string;
+          signIn?: boolean;
+          hints?: string[];
+        };
+        result.hints.push(...(state.hints ?? []));
+        result.pages.push({
+          path,
+          ...(navigation.errorText ? { error: navigation.errorText } : {}),
+          status: documents.get(navigation.loaderId ?? '') ?? 0,
+          url: state.url ?? '',
+          ...(state.heading === undefined ? {} : { heading: state.heading }),
+          signIn: state.signIn ?? false,
+        });
       }
     };
     await opened(visit.before);
@@ -259,7 +308,8 @@ navigator.serviceWorker.register('/service.js');
     const asked = [...seen.urls, ...seen.hints];
     return ['page', 'frame', 'worker', 'shared', 'service', 'hint']
       .filter((name) => !asked.includes(`http://${name}.invalid/`))
-      .concat(seen.unwatched);
+      .concat(seen.unwatched)
+      .concat(seen.pages[0]?.status === 200 ? [] : ['the page itself, which did not load']);
   } finally {
     await server.stop(true);
   }

@@ -450,7 +450,7 @@ Prometheus names a metric with underscores and the suffix of its unit, and a cou
 host, each image pinned by version and digest: the Collector takes the daemon's OTLP on port 4318
 and passes the traces to Tempo, on port 3200, and the metrics to Prometheus, on port 9090, which
 also scrapes the Collector's own metrics. The services are on a Docker network with no route out of
-the host. A gateway publishes their ports on 127.0.0.1 alone, from a network without outbound
+the host, and of which the host holds no address. A gateway publishes their ports on 127.0.0.1 alone, from a network without outbound
 address translation, and passes a request only for `127.0.0.1` or `localhost`: Prometheus, Tempo
 and the Collector ask no one to sign in, and a page of another site that points its own name at
 127.0.0.1 is refused.

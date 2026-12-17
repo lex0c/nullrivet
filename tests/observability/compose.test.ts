@@ -95,8 +95,15 @@ describe('the observability stack', () => {
     for (const port of published) expect(port).toMatch(/^127\.0\.0\.1:(\d+):\1$/);
   });
 
-  test('keeps the services on a network with no route out of the host', () => {
+  test('keeps the services on a network with no route out of the host, and no address of it', () => {
     expect(collecting.networks?.observability?.internal).toBe(true);
+    // Without it the host has an address on the network: its processes reach the services
+    // without the gateway, and the services reach the host's.
+    expect(
+      collecting.networks?.observability?.driver_opts?.[
+        'com.docker.network.bridge.gateway_mode_ipv4'
+      ],
+    ).toBe('isolated');
     // A second file's network of the same name would be merged into this one.
     expect(grafana.networks).toBeUndefined();
     for (const [name, service] of Object.entries(services)) {
