@@ -201,16 +201,18 @@ export const INSTRUMENTS: readonly InstrumentSpec[] = [
     '{rule}',
     'Rules whose checks before a session did not end in time and still run.',
   ),
+  // Counts of sessions, tokens or MCP calls, by the resource. The unit 1 is a ratio's, which a
+  // receiver names as one, as Prometheus does with a suffix `_ratio`.
   gauge(
     'nullrivet.daemon.budget.used',
-    '1',
+    '{count}',
     'What the hourly budget counts in the last hour; it falls as entries leave the hour.',
     [RESOURCE],
   ),
-  gauge('nullrivet.daemon.budget.limit', '1', "The hourly budget's limits.", [RESOURCE]),
+  gauge('nullrivet.daemon.budget.limit', '{count}', "The hourly budget's limits.", [RESOURCE]),
   gauge(
     'nullrivet.daemon.budget.held',
-    '1',
+    '{state}',
     '1 while the hourly budget holds back a batch that could start, 0 otherwise.',
   ),
   counter(

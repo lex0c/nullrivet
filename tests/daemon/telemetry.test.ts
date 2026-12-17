@@ -1276,6 +1276,9 @@ describe('Telemetry', () => {
       for (const key of instrument.attributes) {
         expect(key).toMatch(/^(nullrivet\.[a-z_.]+|error\.type)$/);
       }
+      // Seconds, or what is counted: a receiver names a metric by its unit, and the unit 1 is a
+      // ratio's, which none of these is.
+      expect(instrument.unit).toMatch(/^(s|\{[a-z_]+\})$/);
     }
   });
 });
