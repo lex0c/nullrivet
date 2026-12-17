@@ -202,9 +202,16 @@ export const pageRequests = async (
           watching.set(sessionId, watch(sessionId, info.type));
           break;
         }
-        case 'Target.detachedFromTarget':
-          detached.add(params.sessionId as string);
+        case 'Target.detachedFromTarget': {
+          const sessionId = params.sessionId as string;
+          detached.add(sessionId);
+          // A target attached again later, as a frame that moves to another process can be, is a
+          // new attachment to watch, not a second one of a target held.
+          for (const [targetId, held] of sessions) {
+            if (held === sessionId) sessions.delete(targetId);
+          }
           break;
+        }
         case 'Network.requestWillBeSent':
           result.urls.push((params.request as { url: string }).url);
           break;
