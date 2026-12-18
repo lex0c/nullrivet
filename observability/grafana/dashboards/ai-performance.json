@@ -225,8 +225,8 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "query": "label_values(nullrivet_daemon_tokens_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}, nullrivet_model)",
-        "definition": "label_values(nullrivet_daemon_tokens_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}, nullrivet_model)",
+        "query": "label_values(nullrivet_daemon_model_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}, nullrivet_model)",
+        "definition": "label_values(nullrivet_daemon_model_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}, nullrivet_model)",
         "refresh": 2,
         "sort": 1,
         "multi": true,

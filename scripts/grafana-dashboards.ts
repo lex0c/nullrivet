@@ -1351,8 +1351,10 @@ const variables = (filters: readonly AttributeFilter[]): Json[] => {
       hide: 0,
     },
   ];
-  const valuesOf = (series: string, label: string): string =>
-    `label_values(${series}${matchers.length === 0 ? '' : `{${matchers.join(', ')}}`}, ${label})`;
+  const valuesOf = (series: string, label: string, narrowing: readonly string[] = []): string => {
+    const all = [...matchers, ...narrowing];
+    return `label_values(${series}${all.length === 0 ? '' : `{${all.join(', ')}}`}, ${label})`;
+  };
   for (const filter of RESOURCE_FILTERS) {
     list.push(
       queryVariable(
@@ -1363,16 +1365,24 @@ const variables = (filters: readonly AttributeFilter[]): Json[] => {
     );
     matchers.push(`${filter.key}=~"$${filter.name}"`);
   }
-  // A rule shows once a session of it started; a model once tokens of it were counted.
+  // A rule shows once a session of it started, and a model once a request was made to it, answered
+  // or not: a model whose every request failed, as one whose credential is refused, counted no
+  // token. An attribute filter chosen narrows the values of those after it only where their series
+  // carry the attribute: the requests to the model carry no rule.
   const sources: Record<AttributeFilter, string> = {
-    rule: `${metricOf(instrument('nullrivet.daemon.queue.wait'))}_count`,
-    model: metricOf(instrument('nullrivet.daemon.tokens')),
+    rule: 'nullrivet.daemon.queue.wait',
+    model: 'nullrivet.daemon.model.duration',
   };
-  for (const filter of filters) {
+  filters.forEach((filter, index) => {
     const { label, key } = ATTRIBUTE_FILTERS[filter];
-    list.push(queryVariable(filter, label, valuesOf(sources[filter], labelOf(key))));
-    matchers.push(`${labelOf(key)}=~"$${filter}"`);
-  }
+    const spec = instrument(sources[filter]);
+    const narrowing = filters
+      .slice(0, index)
+      .filter((each) => spec.attributes.includes(ATTRIBUTE_FILTERS[each].key))
+      .map((each) => `${labelOf(ATTRIBUTE_FILTERS[each].key)}=~"$${each}"`);
+    const series = `${metricOf(spec)}${spec.kind === 'histogram' ? '_count' : ''}`;
+    list.push(queryVariable(filter, label, valuesOf(series, labelOf(key), narrowing)));
+  });
   return list;
 };
 

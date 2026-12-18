@@ -137,7 +137,9 @@ Grafana loads four dashboards at its start, in its folder `nullrivet`, each link
   them, and the instance, a new one at each start of a daemon; the rule, and on AI Performance the
   model, for the metrics that carry them. A panel whose metrics have no rule or model says so in its
   description. "All" takes the daemons that do not declare an attribute too; a value chosen leaves
-  them out.
+  them out. The rule's list holds the rules whose sessions started; the model's, the models
+  requested, answered or not, so that a model whose every request failed is listed, whatever rule
+  is chosen: the requests to the model carry no rule.
 - **Counts.** A count over the period is exact: each series' last value in the period, less its
   value before the period, or less nothing for a series that began in it, which a daemon that
   stopped during the period keeps. A restart begins new series, of a new instance, so the counts

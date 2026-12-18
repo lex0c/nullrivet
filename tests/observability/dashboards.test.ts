@@ -122,6 +122,34 @@ describe('the dashboards', () => {
     }
   });
 
+  test("list a filter's values from a series that carries it, narrowed only by the labels that series carries", () => {
+    const resource = new Set<string>(RESOURCE_FILTERS.map((filter) => filter.key));
+    for (const { dashboard } of dashboards) {
+      for (const variable of dashboard.templating.list.slice(1)) {
+        const where = `${dashboard.uid}: ${variable.name}: `;
+        const [, series = '', matchers = '', label = ''] =
+          /^label_values\((\w+)(?:\{([^}]*)\})?, (\w+)\)$/.exec(variable.query) ?? [];
+        const labels = new Set([
+          ...resource,
+          ...(SERIES.get(series)?.attributes.map(labelOf) ?? []),
+        ]);
+        expect(`${where}${SERIES.has(series) ? series : variable.query}`).toBe(`${where}${series}`);
+        expect(`${where}${labels.has(label) ? label : variable.query}`).toBe(`${where}${label}`);
+        for (const [, name] of matchers.matchAll(/(\w+)=~/g)) {
+          expect(`${where}${labels.has(name as string) ? name : matchers}`).toBe(`${where}${name}`);
+        }
+      }
+    }
+  });
+
+  test('list a model from its requests, answered or not: one whose every request failed counted no token', () => {
+    const ai = dashboards.find(({ dashboard }) => dashboard.uid === 'nullrivet-ai')?.dashboard;
+    const model = ai?.templating.list.find((variable) => variable.name === 'model');
+    const series = /^label_values\((\w+)[{,]/.exec(model?.query ?? '')?.[1] ?? '';
+    expect(SERIES.get(series)?.name).toBe('nullrivet.daemon.model.duration');
+    expect(series).toEndWith('_count');
+  });
+
   test('give every panel a unit, a description and the data source variable', () => {
     for (const { dashboard } of dashboards) {
       for (const panel of panelsOf(dashboard)) {
