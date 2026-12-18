@@ -1,0 +1,1054 @@
+{
+  "uid": "nullrivet-explorer",
+  "title": "Investigation Explorer",
+  "description": "The sessions' traces in Tempo: the sessions, those failed and those with findings, the requests to the model and the tool calls in error, the notifications not delivered, and a trace whole. Of the sessions traced: with telemetry.traces.sampleRate below 1, a share of them.",
+  "tags": [
+    "nullrivet"
+  ],
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "",
+  "schemaVersion": 42,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {
+    "quick_ranges": [
+      {
+        "display": "Last 15 minutes",
+        "from": "now-15m",
+        "to": "now"
+      },
+      {
+        "display": "Last 30 minutes",
+        "from": "now-30m",
+        "to": "now"
+      },
+      {
+        "display": "Last 1 hour",
+        "from": "now-1h",
+        "to": "now"
+      },
+      {
+        "display": "Last 3 hours",
+        "from": "now-3h",
+        "to": "now"
+      },
+      {
+        "display": "Last 6 hours",
+        "from": "now-6h",
+        "to": "now"
+      },
+      {
+        "display": "Last 12 hours",
+        "from": "now-12h",
+        "to": "now"
+      },
+      {
+        "display": "Last 24 hours",
+        "from": "now-24h",
+        "to": "now"
+      },
+      {
+        "display": "Last 2 days",
+        "from": "now-2d",
+        "to": "now"
+      },
+      {
+        "display": "Last 7 days",
+        "from": "now-7d",
+        "to": "now"
+      },
+      {
+        "display": "Today so far",
+        "from": "now/d",
+        "to": "now"
+      },
+      {
+        "display": "Yesterday",
+        "from": "now-1d/d",
+        "to": "now-1d/d"
+      }
+    ]
+  },
+  "timezone": "browser",
+  "links": [
+    {
+      "title": "nullrivet",
+      "type": "dashboards",
+      "tags": [
+        "nullrivet"
+      ],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "icon": "external link",
+      "tooltip": "",
+      "url": ""
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "type": "datasource",
+        "name": "tempo",
+        "label": "Data source",
+        "query": "tempo",
+        "refresh": 1,
+        "regex": "",
+        "current": {},
+        "options": [],
+        "hide": 0
+      },
+      {
+        "type": "query",
+        "name": "environment",
+        "label": "Environment",
+        "datasource": {
+          "type": "tempo",
+          "uid": "${tempo}"
+        },
+        "query": {
+          "refId": "TempoDatasourceVariableQueryEditor-VariableQuery",
+          "type": 1,
+          "label": "deployment.environment.name"
+        },
+        "definition": "deployment.environment.name",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      },
+      {
+        "type": "query",
+        "name": "namespace",
+        "label": "Namespace",
+        "datasource": {
+          "type": "tempo",
+          "uid": "${tempo}"
+        },
+        "query": {
+          "refId": "TempoDatasourceVariableQueryEditor-VariableQuery",
+          "type": 1,
+          "label": "service.namespace"
+        },
+        "definition": "service.namespace",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      },
+      {
+        "type": "query",
+        "name": "host",
+        "label": "Host",
+        "datasource": {
+          "type": "tempo",
+          "uid": "${tempo}"
+        },
+        "query": {
+          "refId": "TempoDatasourceVariableQueryEditor-VariableQuery",
+          "type": 1,
+          "label": "host.name"
+        },
+        "definition": "host.name",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      },
+      {
+        "type": "query",
+        "name": "instance",
+        "label": "Instance",
+        "datasource": {
+          "type": "tempo",
+          "uid": "${tempo}"
+        },
+        "query": {
+          "refId": "TempoDatasourceVariableQueryEditor-VariableQuery",
+          "type": 1,
+          "label": "service.instance.id"
+        },
+        "definition": "service.instance.id",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      },
+      {
+        "type": "query",
+        "name": "rule",
+        "label": "Rule",
+        "datasource": {
+          "type": "tempo",
+          "uid": "${tempo}"
+        },
+        "query": {
+          "refId": "TempoDatasourceVariableQueryEditor-VariableQuery",
+          "type": 1,
+          "label": "nullrivet.rule"
+        },
+        "definition": "nullrivet.rule",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      },
+      {
+        "type": "custom",
+        "name": "min_duration",
+        "label": "Sessions of at least",
+        "query": "0s,10s,30s,1m,5m,15m",
+        "current": {
+          "text": "0s",
+          "value": "0s"
+        },
+        "options": [
+          {
+            "text": "0s",
+            "value": "0s",
+            "selected": true
+          },
+          {
+            "text": "10s",
+            "value": "10s",
+            "selected": false
+          },
+          {
+            "text": "30s",
+            "value": "30s",
+            "selected": false
+          },
+          {
+            "text": "1m",
+            "value": "1m",
+            "selected": false
+          },
+          {
+            "text": "5m",
+            "value": "5m",
+            "selected": false
+          },
+          {
+            "text": "15m",
+            "value": "15m",
+            "selected": false
+          }
+        ],
+        "multi": false,
+        "includeAll": false,
+        "hide": 0
+      },
+      {
+        "type": "textbox",
+        "name": "trace",
+        "label": "Trace ID",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Sessions",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "title": "Sessions",
+      "description": "The sessions of the period, the most recent first, up to 100. Of the sessions traced: with telemetry.traces.sampleRate below 1, a share of them. A span's ID shows its trace.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo}"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 1
+      },
+      "type": "table",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Span ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show its trace",
+                    "url": "/d/nullrivet-explorer?${__url_time_range}&${tempo:queryparam}&${environment:queryparam}&${namespace:queryparam}&${host:queryparam}&${instance:queryparam}&${rule:queryparam}&${min_duration:queryparam}&var-trace=${__data.fields.traceIdHidden}&viewPanel=panel-12"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo}"
+          },
+          "queryType": "traceql",
+          "query": "{ name = \"nullrivet.session\" && (resource.deployment.environment.name =~ `${environment:regex}` || (resource.deployment.environment.name = nil && `${environment:regex}` = `.*`)) && (resource.service.namespace =~ `${namespace:regex}` || (resource.service.namespace = nil && `${namespace:regex}` = `.*`)) && (resource.host.name =~ `${host:regex}` || (resource.host.name = nil && `${host:regex}` = `.*`)) && (resource.service.instance.id =~ `${instance:regex}` || (resource.service.instance.id = nil && `${instance:regex}` = `.*`)) && (span.nullrivet.rule =~ `${rule:regex}` || (span.nullrivet.rule = nil && `${rule:regex}` = `.*`)) && duration >= $min_duration } | select(span.nullrivet.rule, span.nullrivet.outcome, span.nullrivet.findings.count, span.nullrivet.tools.count, span.nullrivet.tools.failed, span.nullrivet.model, resource.host.name) with (most_recent=true)",
+          "tableType": "spans",
+          "limit": 100,
+          "spss": 100
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Start time",
+                "Span ID",
+                "nullrivet.rule",
+                "nullrivet.outcome",
+                "nullrivet.findings.count",
+                "nullrivet.tools.count",
+                "nullrivet.tools.failed",
+                "nullrivet.model",
+                "host.name",
+                "Duration",
+                "traceIdHidden"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Start time": 0,
+              "Span ID": 1,
+              "nullrivet.rule": 2,
+              "nullrivet.outcome": 3,
+              "nullrivet.findings.count": 4,
+              "nullrivet.tools.count": 5,
+              "nullrivet.tools.failed": 6,
+              "nullrivet.model": 7,
+              "host.name": 8,
+              "Duration": 9
+            },
+            "renameByName": {
+              "nullrivet.rule": "Rule",
+              "nullrivet.outcome": "Outcome",
+              "nullrivet.findings.count": "Findings",
+              "nullrivet.tools.count": "Tool calls",
+              "nullrivet.tools.failed": "Tool calls failed",
+              "nullrivet.model": "Model",
+              "host.name": "Host"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Sessions failed",
+      "description": "Sessions whose task ended with an error or that the daemon failed, the most recent first, up to 100: their outcome says how.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 11
+      },
+      "type": "table",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Span ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show its trace",
+                    "url": "/d/nullrivet-explorer?${__url_time_range}&${tempo:queryparam}&${environment:queryparam}&${namespace:queryparam}&${host:queryparam}&${instance:queryparam}&${rule:queryparam}&${min_duration:queryparam}&var-trace=${__data.fields.traceIdHidden}&viewPanel=panel-12"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo}"
+          },
+          "queryType": "traceql",
+          "query": "{ name = \"nullrivet.session\" && (resource.deployment.environment.name =~ `${environment:regex}` || (resource.deployment.environment.name = nil && `${environment:regex}` = `.*`)) && (resource.service.namespace =~ `${namespace:regex}` || (resource.service.namespace = nil && `${namespace:regex}` = `.*`)) && (resource.host.name =~ `${host:regex}` || (resource.host.name = nil && `${host:regex}` = `.*`)) && (resource.service.instance.id =~ `${instance:regex}` || (resource.service.instance.id = nil && `${instance:regex}` = `.*`)) && (span.nullrivet.rule =~ `${rule:regex}` || (span.nullrivet.rule = nil && `${rule:regex}` = `.*`)) && duration >= $min_duration && status = error } | select(span.nullrivet.rule, span.nullrivet.outcome, resource.host.name) with (most_recent=true)",
+          "tableType": "spans",
+          "limit": 100,
+          "spss": 100
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Start time",
+                "Span ID",
+                "nullrivet.rule",
+                "nullrivet.outcome",
+                "host.name",
+                "Duration",
+                "traceIdHidden"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Start time": 0,
+              "Span ID": 1,
+              "nullrivet.rule": 2,
+              "nullrivet.outcome": 3,
+              "host.name": 4,
+              "Duration": 5
+            },
+            "renameByName": {
+              "nullrivet.rule": "Rule",
+              "nullrivet.outcome": "Outcome",
+              "host.name": "Host"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Sessions with findings",
+      "description": "Sessions that reported a finding, the most recent first, up to 100, with the verdict on their evidence log where one was verified.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 11
+      },
+      "type": "table",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Span ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show its trace",
+                    "url": "/d/nullrivet-explorer?${__url_time_range}&${tempo:queryparam}&${environment:queryparam}&${namespace:queryparam}&${host:queryparam}&${instance:queryparam}&${rule:queryparam}&${min_duration:queryparam}&var-trace=${__data.fields.traceIdHidden}&viewPanel=panel-12"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo}"
+          },
+          "queryType": "traceql",
+          "query": "{ name = \"nullrivet.session\" && (resource.deployment.environment.name =~ `${environment:regex}` || (resource.deployment.environment.name = nil && `${environment:regex}` = `.*`)) && (resource.service.namespace =~ `${namespace:regex}` || (resource.service.namespace = nil && `${namespace:regex}` = `.*`)) && (resource.host.name =~ `${host:regex}` || (resource.host.name = nil && `${host:regex}` = `.*`)) && (resource.service.instance.id =~ `${instance:regex}` || (resource.service.instance.id = nil && `${instance:regex}` = `.*`)) && (span.nullrivet.rule =~ `${rule:regex}` || (span.nullrivet.rule = nil && `${rule:regex}` = `.*`)) && duration >= $min_duration && span.nullrivet.findings.count > 0 } | select(span.nullrivet.rule, span.nullrivet.findings.count, span.nullrivet.verdict, resource.host.name) with (most_recent=true)",
+          "tableType": "spans",
+          "limit": 100,
+          "spss": 100
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Start time",
+                "Span ID",
+                "nullrivet.rule",
+                "nullrivet.findings.count",
+                "nullrivet.verdict",
+                "host.name",
+                "Duration",
+                "traceIdHidden"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Start time": 0,
+              "Span ID": 1,
+              "nullrivet.rule": 2,
+              "nullrivet.findings.count": 3,
+              "nullrivet.verdict": 4,
+              "host.name": 5,
+              "Duration": 6
+            },
+            "renameByName": {
+              "nullrivet.rule": "Rule",
+              "nullrivet.findings.count": "Findings",
+              "nullrivet.verdict": "Evidence",
+              "host.name": "Host"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Session duration by rule",
+      "description": "The duration of the sessions, by rule, P50 and P95 in each interval. A point marked on a line is one session: its link View trace opens the trace in Grafana's Explore.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 19
+      },
+      "type": "timeseries",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo}"
+          },
+          "queryType": "traceql",
+          "query": "{ name = \"nullrivet.session\" && (resource.deployment.environment.name =~ `${environment:regex}` || (resource.deployment.environment.name = nil && `${environment:regex}` = `.*`)) && (resource.service.namespace =~ `${namespace:regex}` || (resource.service.namespace = nil && `${namespace:regex}` = `.*`)) && (resource.host.name =~ `${host:regex}` || (resource.host.name = nil && `${host:regex}` = `.*`)) && (resource.service.instance.id =~ `${instance:regex}` || (resource.service.instance.id = nil && `${instance:regex}` = `.*`)) && (span.nullrivet.rule =~ `${rule:regex}` || (span.nullrivet.rule = nil && `${rule:regex}` = `.*`)) && duration >= $min_duration } | quantile_over_time(duration, 0.5, 0.95) by (span.nullrivet.rule)",
+          "metricsQueryType": "range"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^\\{p=0\\.5, span\\.nullrivet\\.rule=\"(.*)\"\\}$",
+            "renamePattern": "$1 P50"
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^\\{p=0\\.95, span\\.nullrivet\\.rule=\"(.*)\"\\}$",
+            "renamePattern": "$1 P95"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "Model and tools",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      },
+      "panels": []
+    },
+    {
+      "id": 7,
+      "title": "Requests to the model in error",
+      "description": "Attempts of requests to the model that ended in error, in the sessions above, the most recent sessions' first: the model, the attempt's number, and the class of the error.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 28
+      },
+      "type": "table",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Span ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show its trace",
+                    "url": "/d/nullrivet-explorer?${__url_time_range}&${tempo:queryparam}&${environment:queryparam}&${namespace:queryparam}&${host:queryparam}&${instance:queryparam}&${rule:queryparam}&${min_duration:queryparam}&var-trace=${__data.fields.traceIdHidden}&viewPanel=panel-12"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo}"
+          },
+          "queryType": "traceql",
+          "query": "{ name = \"nullrivet.session\" && (resource.deployment.environment.name =~ `${environment:regex}` || (resource.deployment.environment.name = nil && `${environment:regex}` = `.*`)) && (resource.service.namespace =~ `${namespace:regex}` || (resource.service.namespace = nil && `${namespace:regex}` = `.*`)) && (resource.host.name =~ `${host:regex}` || (resource.host.name = nil && `${host:regex}` = `.*`)) && (resource.service.instance.id =~ `${instance:regex}` || (resource.service.instance.id = nil && `${instance:regex}` = `.*`)) && (span.nullrivet.rule =~ `${rule:regex}` || (span.nullrivet.rule = nil && `${rule:regex}` = `.*`)) && duration >= $min_duration } >> { kind = client && status = error } | select(span.gen_ai.request.model, span.nullrivet.model.attempt, span.error.type) with (most_recent=true)",
+          "tableType": "spans",
+          "limit": 100,
+          "spss": 100
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Start time",
+                "Span ID",
+                "gen_ai.request.model",
+                "nullrivet.model.attempt",
+                "error.type",
+                "Duration",
+                "traceIdHidden"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Start time": 0,
+              "Span ID": 1,
+              "gen_ai.request.model": 2,
+              "nullrivet.model.attempt": 3,
+              "error.type": 4,
+              "Duration": 5
+            },
+            "renameByName": {
+              "gen_ai.request.model": "Model",
+              "nullrivet.model.attempt": "Attempt",
+              "error.type": "Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Tool calls in error",
+      "description": "Tool calls that ended in error, in the sessions above, the most recent sessions' first: the tool, and the family of its error's code.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 28
+      },
+      "type": "table",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Span ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show its trace",
+                    "url": "/d/nullrivet-explorer?${__url_time_range}&${tempo:queryparam}&${environment:queryparam}&${namespace:queryparam}&${host:queryparam}&${instance:queryparam}&${rule:queryparam}&${min_duration:queryparam}&var-trace=${__data.fields.traceIdHidden}&viewPanel=panel-12"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo}"
+          },
+          "queryType": "traceql",
+          "query": "{ name = \"nullrivet.session\" && (resource.deployment.environment.name =~ `${environment:regex}` || (resource.deployment.environment.name = nil && `${environment:regex}` = `.*`)) && (resource.service.namespace =~ `${namespace:regex}` || (resource.service.namespace = nil && `${namespace:regex}` = `.*`)) && (resource.host.name =~ `${host:regex}` || (resource.host.name = nil && `${host:regex}` = `.*`)) && (resource.service.instance.id =~ `${instance:regex}` || (resource.service.instance.id = nil && `${instance:regex}` = `.*`)) && (span.nullrivet.rule =~ `${rule:regex}` || (span.nullrivet.rule = nil && `${rule:regex}` = `.*`)) && duration >= $min_duration } >> { span.gen_ai.operation.name = \"execute_tool\" && status = error } | select(span.gen_ai.tool.name, span.error.type) with (most_recent=true)",
+          "tableType": "spans",
+          "limit": 100,
+          "spss": 100
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Start time",
+                "Span ID",
+                "gen_ai.tool.name",
+                "error.type",
+                "Duration",
+                "traceIdHidden"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Start time": 0,
+              "Span ID": 1,
+              "gen_ai.tool.name": 2,
+              "error.type": 3,
+              "Duration": 4
+            },
+            "renameByName": {
+              "gen_ai.tool.name": "Tool",
+              "error.type": "Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "row",
+      "title": "Notifications",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 36
+      },
+      "panels": []
+    },
+    {
+      "id": 10,
+      "title": "Notifications not delivered",
+      "description": "Deliveries to a channel that did not end sent, the most recent first, up to 100: a session's, a summary of the minute's, or the daemon's own. The duration filter does not apply: it is the sessions'.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 37
+      },
+      "type": "table",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Span ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show its trace",
+                    "url": "/d/nullrivet-explorer?${__url_time_range}&${tempo:queryparam}&${environment:queryparam}&${namespace:queryparam}&${host:queryparam}&${instance:queryparam}&${rule:queryparam}&${min_duration:queryparam}&var-trace=${__data.fields.traceIdHidden}&viewPanel=panel-12"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo}"
+          },
+          "queryType": "traceql",
+          "query": "{ name = \"nullrivet.notification.send\" && (resource.deployment.environment.name =~ `${environment:regex}` || (resource.deployment.environment.name = nil && `${environment:regex}` = `.*`)) && (resource.service.namespace =~ `${namespace:regex}` || (resource.service.namespace = nil && `${namespace:regex}` = `.*`)) && (resource.host.name =~ `${host:regex}` || (resource.host.name = nil && `${host:regex}` = `.*`)) && (resource.service.instance.id =~ `${instance:regex}` || (resource.service.instance.id = nil && `${instance:regex}` = `.*`)) && (span.nullrivet.rule =~ `${rule:regex}` || (span.nullrivet.rule = nil && `${rule:regex}` = `.*`)) && span.nullrivet.outcome != \"sent\" } | select(span.nullrivet.channel, span.nullrivet.notification.type, span.nullrivet.rule, span.nullrivet.notification.attempts, span.nullrivet.outcome, resource.host.name) with (most_recent=true)",
+          "tableType": "spans",
+          "limit": 100,
+          "spss": 100
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Start time",
+                "Span ID",
+                "nullrivet.channel",
+                "nullrivet.notification.type",
+                "nullrivet.rule",
+                "nullrivet.notification.attempts",
+                "nullrivet.outcome",
+                "host.name",
+                "Duration",
+                "traceIdHidden"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Start time": 0,
+              "Span ID": 1,
+              "nullrivet.channel": 2,
+              "nullrivet.notification.type": 3,
+              "nullrivet.rule": 4,
+              "nullrivet.notification.attempts": 5,
+              "nullrivet.outcome": 6,
+              "host.name": 7,
+              "Duration": 8
+            },
+            "renameByName": {
+              "nullrivet.channel": "Channel",
+              "nullrivet.notification.type": "Type",
+              "nullrivet.rule": "Rule",
+              "nullrivet.notification.attempts": "Attempts",
+              "nullrivet.outcome": "Outcome",
+              "host.name": "Host"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "Trace",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 45
+      },
+      "panels": [
+        {
+          "id": 12,
+          "title": "Trace",
+          "description": "The trace chosen: a span's ID in a table above shows it alone, the filters kept; or a trace ID in the Trace ID box, as a session's record gives it, shows it here.",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo}"
+          },
+          "gridPos": {
+            "h": 20,
+            "w": 24,
+            "x": 0,
+            "y": 46
+          },
+          "type": "traces",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "tempo",
+                "uid": "${tempo}"
+              },
+              "queryType": "traceId",
+              "query": "${trace}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

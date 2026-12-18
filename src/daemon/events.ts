@@ -81,6 +81,12 @@ export interface Batch {
   events: Envelope[];
   // The highest severity the events' shims gave, the floor of the findings' severity.
   floor?: FindingSeverity;
+  // By the daemon's monotonic clock: when its first event was taken, when it entered the queue,
+  // and when its session started. Durations of the telemetry, which a change of the date must not
+  // move.
+  receivedAt?: number;
+  queuedAt?: number;
+  startedAt?: number;
 }
 
 // The bytes an event holds while it waits, and a batch with it.
@@ -107,7 +113,8 @@ export const MAX_HELD_KEYS = 100_000;
 
 // Gathers the events of one rule into batches, and drops the repeated ones.
 export class RuleBatcher {
-  private open: { events: Envelope[]; bytes: number; since: number } | null = null;
+  private open: { events: Envelope[]; bytes: number; since: number; receivedAt: number } | null =
+    null;
   // Per source and key, in the order they were last taken: the highest severity seen and until
   // when it holds repeats back. Every key is held dedupSeconds from when it was taken, so the
   // order is also the order they expire in.
@@ -120,6 +127,7 @@ export class RuleBatcher {
   constructor(
     readonly rule: DaemonRule,
     private readonly maxKeys = MAX_HELD_KEYS,
+    private readonly monotonic: () => number = () => performance.now(),
   ) {}
 
   private idOf(event: Envelope): string | null {
@@ -184,7 +192,9 @@ export class RuleBatcher {
 
   // Adds an event, and returns the batch it closed when it reached the rule's count or bytes.
   add(event: Envelope, now: number): Batch | null {
-    if (this.open === null) this.open = { events: [], bytes: 0, since: now };
+    if (this.open === null) {
+      this.open = { events: [], bytes: 0, since: now, receivedAt: this.monotonic() };
+    }
     this.open.events.push(event);
     this.open.bytes += eventBytes(event);
     const { events, bytes } = this.rule.batch;
@@ -206,7 +216,12 @@ export class RuleBatcher {
       event.severity === undefined ? [] : [severityRank(event.severity)],
     );
     const floor = ranks.length === 0 ? undefined : FINDING_SEVERITIES[Math.max(...ranks)];
-    return { rule: this.rule, events: open.events, ...(floor === undefined ? {} : { floor }) };
+    return {
+      rule: this.rule,
+      events: open.events,
+      ...(floor === undefined ? {} : { floor }),
+      receivedAt: open.receivedAt,
+    };
   }
 
   pending(): number {

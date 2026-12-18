@@ -35,7 +35,8 @@ slash commands ─────────┘        └──> permanent items 
   Subagent rows stay while no turn runs, since a subagent outlives the turn that started it.
   `src/tui/permanent.ts` formats the scrollback items. The card of an `edit_file` or
   `write_file` call shows the counts of added and removed lines in its head and, under it, the
-  first changed region with line numbers. A command that exits with a code other than 0 shows
+  first changed region with line numbers; for a file of credentials, the counts alone. A command
+  that exits with a code other than 0 shows
   it in the head, and one killed by a signal from outside, such as the kernel's when memory runs
   out, names the signal. A failed call shows under its head the first line of its error, or, for
   a command stopped before it exited, `stopped` (by an interrupt or the task's time limit, which
@@ -198,7 +199,8 @@ session's approver (`src/cli/repl.ts`), which shows it and waits for the answer.
   whole content is shown instead (a binary or non-UTF-8 file, one over 1 MiB, a path that is not a
   regular file, or a change of more than 1000 edits). A file of credentials, found as the reads of
   credentials are without a sandbox and by its name in one, is not read, so that its secrets are
-  not shown, and `Change` says so. The file is read once, when the request opens; a read that
+  not shown, and `Change` says so. Once written, in any mode, its card shows the counts of lines
+  added and removed and none of the lines: those removed are the file's. The file is read once, when the request opens; a read that
   fails, takes more than 10 s or is interrupted leaves the request with the content alone.
 - **The choice, in the live region.** It takes the place of the input box and the status lines,
   and the draft in the input box is kept for after. It names the call on one line, cut to the

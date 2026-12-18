@@ -1,5 +1,5 @@
 import type { FindingSeverity } from '../tools/report-finding.ts';
-import { HourlyBudget, type Reservation } from './budget.ts';
+import { type BudgetUsage, HourlyBudget, type Reservation } from './budget.ts';
 import { CANARY_PREFIX, type DaemonConfig, type DaemonRule } from './config.ts';
 import {
   type Batch,
@@ -36,6 +36,8 @@ export interface SupervisorDeps {
   canary?: (event: Envelope, data: unknown) => void;
   // What the canaries came to, for the statistics.
   canaryStats?: () => Record<string, unknown>;
+  // What the telemetry's exports came to, for the statistics.
+  telemetryStats?: () => Record<string, unknown>;
   // A fault of the daemon, which stops it: a session that could not be started, or whose record
   // could not be made, or a record the daemon could not take.
   fault: (error: unknown) => void;
@@ -110,12 +112,27 @@ const PERSIST_RETRY_MS = 5_000;
 // severity, a scanner's events would page for an engagement that is over.
 const WINDOW_ENDED = undefined;
 
+// The counts the statistics hold, since the daemon started, and the sessions and batches now.
+export interface SupervisorCounts {
+  events: { received: number; deduplicated: number; dropped: Dropped };
+  sessions: {
+    started: number;
+    failed: number;
+    cancelled: number;
+    skipped: number;
+    running: number;
+    queued: number;
+  };
+  findings: number;
+  budget: BudgetUsage;
+}
+
 // Events dropped, by why: lines that are not events, events of a source no rule takes, events
 // that came when the queue was full, events of a rule whose engagement window ended, events
 // waiting when the daemon stopped, events past the bytes held, and events of a session that could
 // not be started, or whose record could not be made, whose findings were neither written nor
 // notified.
-interface Dropped {
+export interface Dropped {
   invalid: number;
   unrouted: number;
   queue: number;
@@ -206,7 +223,7 @@ export class Supervisor {
     for (const rule of deps.config.rules) {
       if (rule.source === undefined) continue;
       const list = this.batchers.get(rule.source) ?? [];
-      list.push(new RuleBatcher(rule, keysPerRule));
+      list.push(new RuleBatcher(rule, keysPerRule, this.monotonic));
       this.batchers.set(rule.source, list);
     }
     this.periodic = deps.config.rules.flatMap((rule) =>
@@ -297,6 +314,7 @@ export class Supervisor {
     const rank = rankOf(batch.floor);
     let index = this.queue.length;
     while (index > 0 && rankOf((this.queue[index - 1] as Batch).floor) < rank) index -= 1;
+    batch.queuedAt = this.monotonic();
     this.queue.splice(index, 0, batch);
     this.queued.set(batch.rule.id, (this.queued.get(batch.rule.id) ?? 0) + 1);
   }
@@ -476,6 +494,7 @@ export class Supervisor {
   // Starts a session of the batch; false when it could not be started, a fault of the daemon.
   private run(batch: Batch, settle: (spent: number, spentCalls?: number) => void): boolean {
     this.totals.sessions += 1;
+    batch.startedAt = this.monotonic();
     let session: RunningSession;
     try {
       session = this.deps.start(batch);
@@ -663,9 +682,8 @@ export class Supervisor {
     };
   }
 
-  stats(): OutputRecord {
+  counts(): SupervisorCounts {
     return {
-      type: 'stats',
       events: {
         received: this.totals.received,
         deduplicated: this.totals.deduplicated,
@@ -681,12 +699,20 @@ export class Supervisor {
       },
       findings: this.totals.findings,
       budget: this.budget.usage(),
+    };
+  }
+
+  stats(): OutputRecord {
+    return {
+      type: 'stats',
+      ...this.counts(),
       ...(this.deps.inputStats === undefined ? {} : { inputs: this.deps.inputStats() }),
       ...(this.deps.notificationStats === undefined
         ? {}
         : { notifications: this.deps.notificationStats() }),
       ...(this.deps.heartbeatStats === undefined ? {} : { heartbeat: this.deps.heartbeatStats() }),
       ...(this.deps.canaryStats === undefined ? {} : { canaries: this.deps.canaryStats() }),
+      ...(this.deps.telemetryStats === undefined ? {} : { telemetry: this.deps.telemetryStats() }),
     };
   }
 

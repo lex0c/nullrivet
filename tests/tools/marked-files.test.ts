@@ -18,6 +18,37 @@ describe('markedAs', () => {
     expect(marked('deploy/.envrc')).toBe('runs when a shell enters its directory');
   });
 
+  test("marks the MCP servers, settings and instructions of other coding agents, and Gitea's and Forgejo's CI", () => {
+    for (const path of [
+      '.mcp.json',
+      'packages/web/.mcp.json',
+      '.gemini/settings.json',
+      '.vscode/mcp.json',
+    ]) {
+      expect(marked(path)).toContain('can run commands');
+    }
+    expect(marked('.VSCode/MCP.json', true)).toContain('can run commands');
+    for (const path of [
+      'GEMINI.md',
+      'src/GEMINI.md',
+      '.github/copilot-instructions.md',
+      '.github/instructions/api.instructions.md',
+      '.github/instructions/backend/db.instructions.md',
+    ]) {
+      expect(marked(path)).toBe('instructions for coding agents');
+    }
+    expect(marked('.vscode/settings.json')).toBeUndefined();
+    expect(marked('.vscode/servers/mcp.json')).toBeUndefined();
+    expect(marked('.github/instructions')).toBeUndefined();
+    expect(marked('.gitea/workflows/ci.yml')).toBe('a CI workflow');
+    expect(marked('.forgejo/workflows/ci.yaml')).toBe('a CI workflow');
+    expect(marked('.gemini')).toBeUndefined();
+    expect(marked('.github/CODEOWNERS')).toBeUndefined();
+    expect(marked('.github/ISSUE_TEMPLATE/copilot-instructions.md')).toBeUndefined();
+    expect(marked('docs/.github/copilot-instructions.md')).toBeUndefined();
+    expect(marked('.gitea/issue_template.md')).toBeUndefined();
+  });
+
   test('marks the configuration hook managers read at each commit, at the root only', () => {
     const hooks = 'the configuration of git hooks, which run what it names at each commit';
     for (const path of [
@@ -74,5 +105,7 @@ describe('markedAs', () => {
     }
     expect(marked('.vscode/TASKS.JSON', true)).toContain('when the folder opens');
     expect(marked('.config/LEFTHOOK.YML', true)).toContain('git hooks');
+    expect(marked('.GitHub/Copilot-Instructions.md', true)).toBe('instructions for coding agents');
+    expect(marked('.MCP.JSON', true)).toContain('can run commands');
   });
 });

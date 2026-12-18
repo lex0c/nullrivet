@@ -89,6 +89,17 @@ describe('RuleBatcher', () => {
     expect(batcher.flush()).toBeNull();
   });
 
+  test('gives a batch the time of its first event, by the clock it was given', () => {
+    let clock = 250;
+    const batcher = new RuleBatcher(rule(), undefined, () => clock);
+    batcher.add(event({}), 1_000);
+    clock = 900;
+    batcher.add(event({}), 2_000);
+    expect(batcher.flush()).toMatchObject({ receivedAt: 250 });
+    batcher.add(event({}), 3_000);
+    expect(batcher.flush()).toMatchObject({ receivedAt: 900 });
+  });
+
   test('takes a repeat of a source and key once, unless it is more severe', () => {
     const batcher = new RuleBatcher(rule({ dedupSeconds: 60 }));
     expect(admit(batcher, event({ key: 'k', severity: 'low' }), 0)).toBe(true);

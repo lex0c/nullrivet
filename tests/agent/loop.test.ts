@@ -103,12 +103,198 @@ const reasoningIn = (messages: readonly ProviderMessage[] | undefined): number =
     .flatMap((m) => (typeof m.content === 'string' ? [] : m.content))
     .filter((b) => b.type === 'reasoning').length;
 
+describe('the requests of a turn, as model events', () => {
+  type ModelStart = Extract<AgentEvent, { type: 'model:start' }>;
+  type ModelEnd = Extract<AgentEvent, { type: 'model:end' }>;
+  type Usage = Extract<AgentEvent, { type: 'usage' }>;
+  const starts = (events: AgentEvent[]) =>
+    events.filter((event): event is ModelStart => event.type === 'model:start');
+  const ends = (events: AgentEvent[]) =>
+    events.filter((event): event is ModelEnd => event.type === 'model:end');
+  const usages = (events: AgentEvent[]) =>
+    events.filter((event): event is Usage => event.type === 'usage');
+
+  test('announces each request and ends it, its usage named by its id, its first token timed', async () => {
+    const h = harness([
+      toolTurn([{ id: 't1', name: 'read_file', args: { path: 'a' } }]),
+      textTurn('done'),
+    ]);
+    await runTurn('go', h.deps);
+    const [first, second] = starts(h.events);
+    expect(starts(h.events)).toHaveLength(2);
+    expect(first).toMatchObject({ attempt: 1 });
+    expect(first).not.toHaveProperty('backoffMs');
+    expect(ends(h.events).map((end) => [end.id, end.outcome])).toEqual([
+      [String(first?.id), 'success'],
+      [String(second?.id), 'success'],
+    ]);
+    expect(usages(h.events).map((usage) => usage.id)).toEqual([first?.id, second?.id]);
+    expect(first?.id).not.toBe(second?.id);
+    const [ended] = ends(h.events);
+    expect(ended?.durationMs).toBeGreaterThanOrEqual(0);
+    expect(ended?.firstTokenMs).toBeGreaterThanOrEqual(0);
+    expect(ended?.firstTokenMs).toBeLessThanOrEqual(ended?.durationMs ?? 0);
+    // Each request ends before the next starts.
+    const order = h.events
+      .filter((event) => event.type === 'model:start' || event.type === 'model:end')
+      .map((event) => event.type);
+    expect(order).toEqual(['model:start', 'model:end', 'model:start', 'model:end']);
+  });
+
+  test('a request refused before its response is retried: each attempt has its events, the wait its own', async () => {
+    const limited = Object.assign(new Error('slow down'), { status: 429 });
+    const h = harness([limited, textTurn('done')]);
+    await runTurn('go', h.deps);
+    const [first, retried] = starts(h.events);
+    expect(first).toMatchObject({ attempt: 1 });
+    expect(retried).toMatchObject({ attempt: 2 });
+    // The default backoff waits 200 ms before the second attempt.
+    expect(retried?.backoffMs).toBeGreaterThanOrEqual(150);
+    expect(ends(h.events).map((end) => [end.outcome, end.error])).toEqual([
+      ['error', 'rate_limit'],
+      ['success', undefined],
+    ]);
+    // Only the attempt that answered has usage.
+    expect(usages(h.events).map((usage) => usage.id)).toEqual([retried?.id]);
+  });
+
+  test('a step repeated after an error in its stream is the next attempt of the same request', async () => {
+    const failed: StreamEvent[] = [
+      { kind: 'start', message_id: 'm' },
+      {
+        kind: 'usage',
+        usage: { input: 50, output: 0, cache_read: 0, cache_creation: 0 },
+      },
+      {
+        kind: 'error',
+        code: 'openrouter.stream_error',
+        message: 'MARKER upstream',
+        retryable: true,
+      },
+    ];
+    const h = harness([failed, textTurn('recovered')]);
+    await runTurn('go', h.deps);
+    const [first, retried] = starts(h.events);
+    expect(retried).toMatchObject({ attempt: 2, backoffMs: expect.any(Number) });
+    expect(ends(h.events).map((end) => [end.outcome, end.error])).toEqual([
+      ['error', 'stream'],
+      ['success', undefined],
+    ]);
+    expect(usages(h.events).map((usage) => usage.id)).toEqual([first?.id, retried?.id]);
+    expect(
+      JSON.stringify(h.events.filter((event) => event.type.startsWith('model:'))),
+    ).not.toContain('MARKER');
+  });
+
+  test('a response whose stream ends before its stop is an error, and its repeat the next attempt', async () => {
+    // Cut before any output: the turn sends it again.
+    const empty = harness([[{ kind: 'start', message_id: 'm' }], textTurn('recovered')]);
+    await runTurn('go', empty.deps);
+    const [, retried] = starts(empty.events);
+    expect(retried).toMatchObject({ attempt: 2, backoffMs: expect.any(Number) });
+    expect(ends(empty.events).map((end) => [end.outcome, end.error])).toEqual([
+      ['error', 'stream'],
+      ['success', undefined],
+    ]);
+    // Cut after part of the answer, which the turn does not send again: an error all the same.
+    const partial = harness([
+      [
+        { kind: 'start', message_id: 'm' },
+        { kind: 'text_delta', text: 'half an answer' },
+      ],
+    ]);
+    await runTurn('go', partial.deps);
+    expect(ends(partial.events).map((end) => [end.outcome, end.error])).toEqual([
+      ['error', 'stream'],
+    ]);
+  });
+
+  test('a request cut part-way under a token limit has its two usage events under one id', async () => {
+    const h = harness([
+      [
+        { kind: 'start', message_id: 'm' },
+        { kind: 'text_delta', text: 'half' },
+        { kind: 'usage', usage: { input: 100, output: 10, cache_read: 0, cache_creation: 0 } },
+        { kind: 'error', code: 'anthropic.stream_error', message: 'overloaded', retryable: true },
+      ],
+    ]);
+    h.deps.limits = { ...h.deps.limits, maxTokens: 50_000 };
+    await runTurn('go', h.deps);
+    const [request] = starts(h.events);
+    const counted = usages(h.events);
+    expect(counted.map((usage) => [usage.id, usage.estimated === true])).toEqual([
+      [request?.id, false],
+      [request?.id, true],
+    ]);
+  });
+
+  test('an abort ends the request as cancelled before the turn ends', async () => {
+    const controller = new AbortController();
+    const stream: StreamEvent[] = [
+      { kind: 'start', message_id: 'm' },
+      { kind: 'text_delta', text: 'partial' },
+      { kind: 'text_delta', text: ' answer' },
+      { kind: 'stop', reason: 'end_turn' },
+    ];
+    const h = harness([stream], { signal: controller.signal });
+    const emit = h.deps.emit;
+    h.deps.emit = (event) => {
+      emit(event);
+      if (event.type === 'text:delta') controller.abort();
+    };
+    await runTurn('go', h.deps);
+    expect(ends(h.events).map((end) => end.outcome)).toEqual(['cancelled']);
+    const order = types(h.events);
+    expect(order.indexOf('model:end')).toBeLessThan(order.indexOf('agent:end'));
+  });
+
+  test('a stalled request ends in error as a stall, before the turn reports it', async () => {
+    const h = harness([]);
+    h.deps.limits.stallMs = 30;
+    h.deps.provider = {
+      ...h.deps.provider,
+      async *generate(_req, signal) {
+        yield { kind: 'start', message_id: 'm' };
+        await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve()));
+      },
+    };
+    await runTurn('go', h.deps);
+    expect(ends(h.events).map((end) => [end.outcome, end.error])).toEqual([['error', 'stall']]);
+    const order = types(h.events);
+    expect(order.indexOf('model:end')).toBeLessThan(order.indexOf('error'));
+    expect(ends(h.events)[0]).not.toHaveProperty('firstTokenMs');
+  });
+
+  test('a summary request of a compaction is announced, its usage under its id', async () => {
+    const h = harness([textTurn('the summary of the work so far'), textTurn('done')]);
+    for (let index = 0; index < 6; index++) {
+      h.deps.conversation.appendUser(`request ${index} ${'x'.repeat(4_000)}`);
+      h.deps.conversation.appendAssistant([{ type: 'text', text: `answer ${index}` }]);
+    }
+    h.deps.provider = {
+      ...h.deps.provider,
+      capabilities: { ...h.deps.provider.capabilities, context_window: 8_000 },
+    };
+    await runTurn('go on', h.deps);
+    expect(h.events.some((event) => event.type === 'context:compact')).toBe(true);
+    const summary = usages(h.events).find((usage) => usage.compaction === true);
+    expect(starts(h.events).map((start) => start.id)).toContain(String(summary?.id));
+  });
+});
+
 describe('runTurn', () => {
   test('a text answer ends the turn', async () => {
     const h = harness([textTurn('hello')]);
     const result = await runTurn('hi', h.deps);
     expect(result.reason).toBe('done');
-    expect(types(h.events)).toEqual(['agent:start', 'text:delta', 'usage', 'agent:end']);
+    expect(types(h.events)).toEqual([
+      'agent:start',
+      'model:start',
+      'text:delta',
+      'model:end',
+      'usage',
+      'agent:end',
+    ]);
     expect(h.deps.conversation.messages()).toEqual([
       { role: 'user', content: 'hi' },
       { role: 'assistant', content: [{ type: 'text', text: 'hello' }] },
@@ -678,6 +864,7 @@ describe('runTurn', () => {
       output: 12,
       cacheRead: 300,
       cacheWrite: 0,
+      id: expect.any(String),
     });
   });
 

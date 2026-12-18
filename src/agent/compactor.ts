@@ -15,7 +15,7 @@ import { estimatePromptTokens } from '../context/tokens.ts';
 import { errorMessage } from '../errors.ts';
 import type { GenerateRequest, Provider, UsageInfo } from '../providers/types.ts';
 import { addUsage, emptyUsage } from '../providers/usage.ts';
-import { AbortError, abortableIterable, stallWatchdog } from './abortable.ts';
+import { AbortError, abortableIterable, StepStallError, stallWatchdog } from './abortable.ts';
 import {
   answered,
   type CollectedStep,
@@ -31,7 +31,8 @@ import {
   type SummaryState,
 } from './conversation.ts';
 import type { AgentEventListener, CompactReason, CompactStrategy } from './events.ts';
-import { generateWithRetry } from './retry.ts';
+import type { ModelCalls } from './model-calls.ts';
+import { DEFAULT_RETRY, generateWithRetry } from './retry.ts';
 
 // The summary itself is short, but reasoning models count their thinking against the same
 // limit; a tight limit would leave no room for the summary and drop the span.
@@ -93,6 +94,8 @@ export interface CompactionOptions {
   // counted at its estimated prompt and its output limit, in a usage event marked estimated.
   estimateUnreported?: boolean;
   emit: AgentEventListener;
+  // Announces each attempt of the summary requests as an event, as for the turn's own requests.
+  calls?: ModelCalls;
   signal: AbortSignal;
 }
 
@@ -189,7 +192,13 @@ const summarize = async (
       step = await collectStep(
         abortableIterable(
           stallWatchdog(
-            generateWithRetry(options.provider, request, stepController.signal),
+            generateWithRetry(
+              options.provider,
+              request,
+              stepController.signal,
+              DEFAULT_RETRY,
+              options.calls,
+            ),
             options.stallMs ?? DEFAULT_STALL_MS,
           ),
           options.signal,
@@ -198,6 +207,9 @@ const summarize = async (
         request.max_tokens,
       );
     } catch (error) {
+      // The request is aborted with the stall as its reason, so that its end names the stall.
+      const cause = error instanceof CollectStepError ? error.cause : error;
+      if (cause instanceof StepStallError) stepController.abort(cause);
       if (error instanceof CollectStepError && error.partial.usageSeen) {
         cutUsage(error.partial.usage);
       } else if (error instanceof CollectStepError && answered(error.partial)) {

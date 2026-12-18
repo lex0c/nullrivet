@@ -1,6 +1,13 @@
 import { describe, expect, test } from 'bun:test';
-import { createJsonSink, createPlainSink, NDJSON_VERSION } from '../../src/cli/output.ts';
+import {
+  createJsonSink,
+  createPlainSink,
+  eventClock,
+  NDJSON_VERSION,
+} from '../../src/cli/output.ts';
 import { lineDiff } from '../../src/tools/line-diff.ts';
+
+const AT = '2026-12-17T12:00:00.000Z';
 
 describe('runtime notices in one-shot output', () => {
   test('the plain output shows a notice on stderr, without escape sequences', () => {
@@ -102,7 +109,10 @@ describe('runtime notices in one-shot output', () => {
 
   test('the NDJSON output carries the counts of a diff, without the lines of the file', () => {
     const lines: string[] = [];
-    const sink = createJsonSink((line) => lines.push(line));
+    const sink = createJsonSink(
+      (line) => lines.push(line),
+      () => AT,
+    );
     const end = (meta: Record<string, unknown>) =>
       sink.event({
         type: 'tool:end',
@@ -125,9 +135,12 @@ describe('runtime notices in one-shot output', () => {
 
   test('the NDJSON output carries a notice as an event', () => {
     const lines: string[] = [];
-    createJsonSink((line) => lines.push(line)).event({ type: 'notice', text: 'n' });
+    createJsonSink(
+      (line) => lines.push(line),
+      () => AT,
+    ).event({ type: 'notice', text: 'n' });
     expect(lines.map((line) => JSON.parse(line))).toEqual([
-      { v: NDJSON_VERSION, type: 'notice', text: 'n' },
+      { v: NDJSON_VERSION, at: AT, type: 'notice', text: 'n' },
     ]);
   });
 });
@@ -173,29 +186,35 @@ describe('findings in one-shot output', () => {
 describe('structured facts in one-shot output', () => {
   test('the NDJSON output gives the cause of a notice when it has one, and no field otherwise', () => {
     const lines: string[] = [];
-    const sink = createJsonSink((line) => lines.push(line));
+    const sink = createJsonSink(
+      (line) => lines.push(line),
+      () => AT,
+    );
     sink.notice('error', 'no model selected', 'model');
     sink.notice('warning', "the sandbox's network stopped: pasta exited", 'network.stopped');
     sink.notice('info', 'the scope');
     sink.event({ type: 'error', message: 'the tool sandbox stopped: gone', code: 'sandbox.lost' });
     sink.event({ type: 'agent:end', reason: 'budget', message: 'out of steps', limit: 'steps' });
     expect(lines.map((line) => JSON.parse(line))).toEqual([
-      { v: NDJSON_VERSION, type: 'error', message: 'no model selected', code: 'model' },
+      { v: NDJSON_VERSION, at: AT, type: 'error', message: 'no model selected', code: 'model' },
       {
         v: NDJSON_VERSION,
+        at: AT,
         type: 'warning',
         message: "the sandbox's network stopped: pasta exited",
         code: 'network.stopped',
       },
-      { v: NDJSON_VERSION, type: 'info', message: 'the scope' },
+      { v: NDJSON_VERSION, at: AT, type: 'info', message: 'the scope' },
       {
         v: NDJSON_VERSION,
+        at: AT,
         type: 'error',
         message: 'the tool sandbox stopped: gone',
         code: 'sandbox.lost',
       },
       {
         v: NDJSON_VERSION,
+        at: AT,
         type: 'agent:end',
         reason: 'budget',
         message: 'out of steps',
@@ -206,7 +225,10 @@ describe('structured facts in one-shot output', () => {
 
   test('the NDJSON output gives the evidence log at its opening and at its end', () => {
     const lines: string[] = [];
-    const sink = createJsonSink((line) => lines.push(line));
+    const sink = createJsonSink(
+      (line) => lines.push(line),
+      () => AT,
+    );
     sink.evidence({ state: 'opened', path: '/e/log.jsonl' });
     sink.evidence({ state: 'closed', path: '/e/log.jsonl', entries: 7, hash: 'a'.repeat(64) });
     sink.evidence({
@@ -217,9 +239,10 @@ describe('structured facts in one-shot output', () => {
       failure: 'the evidence log reached its limit of 12000 bytes',
     });
     expect(lines.map((line) => JSON.parse(line))).toEqual([
-      { v: NDJSON_VERSION, type: 'evidence', state: 'opened', path: '/e/log.jsonl' },
+      { v: NDJSON_VERSION, at: AT, type: 'evidence', state: 'opened', path: '/e/log.jsonl' },
       {
         v: NDJSON_VERSION,
+        at: AT,
         type: 'evidence',
         state: 'closed',
         path: '/e/log.jsonl',
@@ -228,6 +251,7 @@ describe('structured facts in one-shot output', () => {
       },
       {
         v: NDJSON_VERSION,
+        at: AT,
         type: 'evidence',
         state: 'closed',
         path: '/e/log.jsonl',
@@ -257,5 +281,56 @@ describe('structured facts in one-shot output', () => {
       'error: the tool sandbox stopped: gone\n',
       'stopped: out of steps\n',
     ]);
+  });
+});
+
+describe('the time of each NDJSON line', () => {
+  test('each line carries the time its event was emitted, read before the line is made', () => {
+    const lines: string[] = [];
+    let reads = 0;
+    const sink = createJsonSink(
+      (line) => lines.push(line),
+      () => `2026-12-17T12:00:0${reads++}.000Z`,
+    );
+    sink.event({ type: 'model:start', id: 'm1', attempt: 1 });
+    sink.notice('info', 'n');
+    sink.evidence({ state: 'opened', path: '/e/log.jsonl' });
+    sink.changes({ type: 'changes:failed', message: 'm' });
+    expect(lines.map((line) => JSON.parse(line).at)).toEqual([
+      '2026-12-17T12:00:00.000Z',
+      '2026-12-17T12:00:01.000Z',
+      '2026-12-17T12:00:02.000Z',
+      '2026-12-17T12:00:03.000Z',
+    ]);
+    expect(lines[0]).toBe(
+      `{"v":1,"at":"2026-12-17T12:00:00.000Z","type":"model:start","id":"m1","attempt":1}\n`,
+    );
+  });
+
+  test('the clock reads the date once, at its start, and the monotonic clock after it', () => {
+    let date = Date.parse('2026-12-17T12:00:00.000Z');
+    let monotonic = 5_000;
+    const clock = eventClock(
+      () => date,
+      () => monotonic,
+    );
+    expect(clock()).toBe('2026-12-17T12:00:00.000Z');
+    monotonic += 600.4;
+    expect(clock()).toBe('2026-12-17T12:00:00.600Z');
+    // The date moved back an hour, then forward a day: the events keep their order and spacing.
+    date -= 3_600_000;
+    monotonic += 300;
+    expect(clock()).toBe('2026-12-17T12:00:00.900Z');
+    date += 86_400_000;
+    monotonic += 900;
+    expect(clock()).toBe('2026-12-17T12:00:01.800Z');
+  });
+
+  test('the real clock is UTC with milliseconds and never goes back', () => {
+    const clock = eventClock();
+    const times = Array.from({ length: 1_000 }, () => clock());
+    for (const time of times) expect(time).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect([...times].sort()).toEqual(times);
+    expect(Math.abs(Date.parse(times[0] as string) - Date.now())).toBeLessThan(1_000);
   });
 });

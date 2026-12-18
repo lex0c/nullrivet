@@ -3,6 +3,7 @@ import { stripAnsi } from '../sanitize/ansi.ts';
 import { InvalidArgumentError } from '../tools/args.ts';
 import { type CredentialsFound, credentialsAt } from '../tools/credential-files.ts';
 import type { BackgroundJobs } from '../tools/jobs.ts';
+import { readFileDiff } from '../tools/line-diff.ts';
 import { type ExecutionMode, permissionDecision } from '../tools/policy.ts';
 import {
   type ReplacedFile,
@@ -192,6 +193,19 @@ const writesOverCredentials = (
       ? credentialsAt(target, []) !== undefined
       : guard.locate(target) !== undefined,
   );
+
+// A write or an edit of a file of credentials shows its counts of lines, not its lines: the lines a
+// write removes, and those around an edit, are the file's, which the request to approve the call
+// did not show either. A diff that cannot be read is dropped.
+const withoutFileLines = (result: ToolResult): ToolResult => {
+  if (result.meta?.diff === undefined) return result;
+  const { diff: _, ...meta } = result.meta;
+  const diff = readFileDiff(result.meta);
+  return {
+    ...result,
+    meta: diff === null ? meta : { ...meta, diff: { ...diff, snippet: [], hiddenChanges: 0 } },
+  };
+};
 
 interface Approved {
   approval: CallApproval;
@@ -539,13 +553,16 @@ export const executeToolCall = async (
     // Only the calls that start commands end with the window: the others, such as reading a file
     // or listing jobs, go on after it. A search of a directory leaves out the files of credentials
     // in it, unless the operator approved the call for reading the credentials it names.
-    const result = await backend.execute(tool, call.input, {
+    const executed = await backend.execute(tool, call.input, {
       cwd: context.cwd,
       signal:
         window === undefined ? context.signal : AbortSignal.any([context.signal, window.ended]),
       ...(callId === undefined ? {} : { callId }),
       ...(guard === undefined || reads.length > 0 ? {} : { withhold: { homes: guard.homes } }),
     });
+    const result = writesOverCredentials(targets, context.credentials)
+      ? withoutFileLines(executed)
+      : executed;
     return finish({ ...result, content: stripAnsi(result.content) });
   } catch (error) {
     const result =

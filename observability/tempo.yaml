@@ -1,0 +1,27 @@
+# Tempo as a single process, with the traces in a local volume.
+# Tempo reports its use to Grafana Labs unless told not to.
+usage_report:
+  reporting_enabled: false
+server:
+  http_listen_port: 3200
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+storage:
+  trace:
+    backend: local
+    local:
+      path: /var/tempo/blocks
+    wal:
+      path: /var/tempo/wal
+# A search and TraceQL metrics may span any period a dashboard asks for: Tempo refuses a search
+# longer than 7 days and metrics longer than a day unless told otherwise, and a limit refuses a
+# period as long as itself. What Tempo keeps, 14 days by default, bounds what they read.
+query_frontend:
+  search:
+    max_duration: 0
+  metrics:
+    max_duration: 0

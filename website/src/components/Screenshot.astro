@@ -1,0 +1,42 @@
+---
+import { Image } from 'astro:assets';
+import type { ImageMetadata } from 'astro';
+
+// A screenshot, shown at the page's width and linked to its full size. The link opens the image
+// by itself; with scripts, a click opens it over the page instead, closed by a click or Escape.
+// A click with a modifier key, to open it in a tab or a window, is left to the browser.
+interface Props {
+  src: ImageMetadata;
+  alt: string;
+}
+
+const { src, alt } = Astro.props;
+---
+
+<figure class="screenshot">
+  <a href={src.src}>
+    <Image src={src} alt={alt} widths={[800, 1200, 1600]} sizes="(min-width: 50rem) 45rem, 100vw" />
+  </a>
+  <figcaption><slot /></figcaption>
+</figure>
+
+<script>
+  const dialog = document.createElement('dialog');
+  dialog.className = 'screenshot-zoom';
+  const full = document.createElement('img');
+  dialog.append(full);
+  dialog.addEventListener('click', () => dialog.close());
+  document.body.append(dialog);
+
+  for (const link of document.querySelectorAll<HTMLAnchorElement>('.screenshot a')) {
+    link.addEventListener('click', (event) => {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      event.preventDefault();
+      full.src = link.href;
+      full.alt = link.querySelector('img')?.alt ?? '';
+      dialog.showModal();
+    });
+  }
+</script>
