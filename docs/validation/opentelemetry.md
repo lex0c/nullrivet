@@ -515,6 +515,22 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
   entry, so a second attachment of it, as a frame that moves to another process can make, was taken
   for a service worker's second one and released, its requests not recorded. A target that detaches
   is now forgotten. The `grafana` scenario passes with it.
+- **A model whose every request failed was missing from the Model filter.** AI Performance listed
+  the models from the tokens counted, and a request refused, as for a credential the provider does
+  not accept, counts its attempt and its error and no token. The list now reads the attempts of
+  requests to the model, answered or not. These carry no rule, so the rule chosen no longer narrows
+  the list. A test of the generator, that each filter's list reads a series that carries it and is
+  narrowed only by labels that series carries, and the model's from the attempts, fails with the
+  generator before. Grafana serves the new query, and Prometheus answers it with the models of the
+  loads kept; none of them had only failed requests.
+- **The site said more of the traces and the budget than they hold.** A use case said the
+  Explorer listed each notification not delivered, linked to its session's trace, and each failed
+  attempt: a notification limited or suppressed is no span, and a session's spans exist only when
+  `sampleRate` drew it. The use cases now say which notifications have a trace, and that the
+  minute's summary links to the sessions it held back. The budget was said to cap what the daemon
+  spends: it holds sessions back on estimates and reports, and a request can be counted above its
+  estimate. The page on observability now says, as the stack's README did, that a daemon that
+  exported nothing for more than a day, or for longer than the period, is counted again whole.
 
 ## Limitations
 
