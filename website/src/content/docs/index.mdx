@@ -30,7 +30,9 @@ journalctl -u ssh --since today -o cat |
 
 The [`--unattended monitor`](/automation/unattended-tasks/) preset analyzes incoming data in a
 read-only, network-isolated sandbox, and reports findings without operator intervention. Linux
-only: see [what runs on each platform](/getting-started/installation/#platforms).
+only: see [what runs on each platform](/getting-started/installation/#platforms). The journal's
+lines are sent to the model provider, and may hold IP addresses, user names and host names: the
+sandbox keeps the agent's commands from the network, not the provider from what the agent reads.
 
 ## What you can do
 
