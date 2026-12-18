@@ -88,7 +88,10 @@ notification channels. No real host, model or channel took part.
   answers come back as input on the next request, so a session with more steps grows its input.
 - *Estimated share* is the part of the tokens the provider did not report, which the agent
   estimated.
-- The hourly budget's `tokensPerHour` caps what the daemon spends, whatever the cause.
+- The hourly budget's `tokensPerHour` holds a session back until its rule's `maxTokens` fits within
+  the last hour's tokens, and settles the session at the tokens it reported when it ends. It is
+  kept on the agent's estimates and the provider's reports, not a ceiling the provider enforces: a
+  request can be counted above its estimate.
 
 ## Security events are lost
 
@@ -131,8 +134,10 @@ deduplicated*, are repeats of an event already taken, not losses.
 
 1. On **Security Operations**, open *Notifications not delivered or held back*, by channel.
 
-2. On the **Investigation Explorer**, the table *Notifications not delivered* lists each one, linked
-   to its session's trace.
+2. On the **Investigation Explorer**, the table *Notifications not delivered* lists those that
+   `failed` or were `dropped`, when traces are exported. A session's notification is in its
+   session's trace, when `sampleRate` drew the session; the daemon's own, and a minute's summary,
+   are traces of their own.
 
 3. In Prometheus's alerts, `NullrivetNotificationFailure` names the channel.
 
@@ -151,6 +156,9 @@ deduplicated*, are repeats of an event already taken, not losses.
 | `dropped` | The channel's queue was full; its least severe notification was dropped. |
 | `limited` | Past the channel's `perMinute`; one message at the minute's end tells what was held back. |
 | `suppressed` | A repeat of one delivered in the last 10 minutes, not routed higher. |
+
+A notification `limited` or `suppressed` is counted, and has no trace of its own: the limited ones
+are told in the minute's summary, whose trace links to the traces of the sessions it held back.
 
 A notification that arrived late shows in *First event to notification by channel*. A
 notification never made is not here: check the routes, which send nothing a route does not take.
@@ -216,8 +224,8 @@ runs no offensive rule, so it has no panel of these to show.
 2. Open *Attempts in error by class* for what failed, and *Retries by model* for the requests sent
    again.
 
-3. On the **Investigation Explorer**, the table *Requests to the model in error* lists each failed
-   attempt, linked to its session's trace.
+3. On the **Investigation Explorer**, the table *Requests to the model in error* lists the failed
+   attempts of the sessions traced, each in its session's trace.
 
 </Steps>
 
