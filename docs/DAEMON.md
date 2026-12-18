@@ -955,15 +955,24 @@ whose pipeline is broken. It goes to a second check, with a URL of its own.
 
 `scripts/daemon-soak.ts` runs the daemon for a time against a local stand-in for a model, with
 events written to its socket at a steady rate, and samples the daemon's memory, descriptors,
-threads and the processes under it; at the end it stops the daemon and checks that none of its
-processes and not its socket are left. It reaches no provider, so it measures the daemon's own
-bookkeeping over hours or days:
+threads and the processes under it; at the end it waits for the daemon to finish what was written,
+stops it and checks that none of its processes and not its socket are left. It reaches no
+provider, so it measures the daemon's own bookkeeping over hours or days:
 
 ```sh
 bun scripts/daemon-soak.ts --minutes 1440 --rate 0.5 --sample 60 > soak.csv
 ```
 
+It fails when an event was lost: one written and not received, one dropped, a session failed or
+cancelled, or events received that the deduplicated ones, the sessions' and the dropped ones do not
+add up to, as the `stats` the daemon writes at its stop count them.
+
 With `--telemetry URL`, the daemon also exports its metrics every 10 seconds and the trace of every
-session to that OTLP receiver, and the last lines hold the telemetry's counts from its last `stats`;
-a fault of the telemetry fails the run. A receiver that is down, or one that never answers, shows
-what the telemetry holds in memory meanwhile.
+session to that OTLP receiver, under `--namespace` as its `service.namespace`, and the run fails
+when an export fails, or a span is not exported. With `--outages`, as `240-300,660-720`, the exports
+pass through a proxy that refuses connections in those minutes, and each signal must fail and be
+restored once in each. `--unanswered` exports to a receiver of the soak's own that never answers,
+which shows what the telemetry holds in memory meanwhile. With `--prometheus URL`, the counts
+Prometheus holds for the namespace are compared with the daemon's records.
+`scripts/soak-criteria.ts` then judges the memory, the descriptors and the threads of the samples,
+by the hour.

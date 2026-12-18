@@ -55,13 +55,28 @@ files it was started with): its own work otherwise runs beside what they measure
 Each scenario prints what it measured as JSON lines and exits 1 when a criterion failed. The limits
 are fixed in `CRITERIA`, at the top of `scripts/telemetry-validation.ts`, before the runs they
 judge; they hold on the reference machine, and a run on another machine is compared with them but
-measures that machine. `model` needs `OPENROUTER_API_KEY`. The soak with a receiver that never answers points `--telemetry` at a
-port that takes connections and answers none:
+measures that machine. `model` needs `OPENROUTER_API_KEY`. The soak with a receiver that never
+answers gives `--unanswered`, a receiver of the soak's own that takes connections and answers none:
 
 ```sh
-bun -e "require('node:net').createServer((s) => s.on('error', () => {})).listen(4999, '127.0.0.1')" &
 NULLRIVET_EXECUTABLE=dist/nullrivet bun scripts/daemon-soak.ts --minutes 60 --rate 2 --sample 30 \
-  --telemetry http://127.0.0.1:4999 > down.csv
+  --unanswered > down.csv
+```
+
+The soak of 24 hours runs four runs side by side, with the stack up, and judges their samples
+after; see [Soak of 24 hours](#soak-of-24-hours):
+
+```sh
+soak() { NULLRIVET_EXECUTABLE=dist/nullrivet bun scripts/daemon-soak.ts --minutes 1440 --rate 2 \
+  --sample 60 "$@"; }
+soak > off.csv &
+soak --telemetry http://127.0.0.1:4318 --namespace soak-healthy-001 \
+  --prometheus http://127.0.0.1:9090 > healthy.csv &
+soak --unanswered --namespace soak-blackhole-001 > blackhole.csv &
+soak --telemetry http://127.0.0.1:4318 --outages 240-300,660-720,1080-1140 \
+  --namespace soak-recovery-001 --prometheus http://127.0.0.1:9090 > recovery.csv &
+wait
+bun scripts/soak-criteria.ts off.csv healthy.csv blackhole.csv recovery.csv
 ```
 
 ## Criteria
@@ -352,6 +367,32 @@ left. No fault of the telemetry. The memory rose in the first 10 minutes in all 
 after, the telemetry's runs about 11 MiB above the run without it; with a receiver that never
 answers, no higher than with one that takes every export. Each failed export ends at its timeout of
 10 seconds and its spans are counted as lost, so the queue never reached its bounds.
+
+### Soak of 24 hours
+
+Four runs side by side for 24 hours, on the code to be released, at `--rate 2` with a sample a
+minute: none, as the base the others are compared with; to the Collector, that takes every export
+(`soak-healthy-001`); to a receiver that never answers (`soak-blackhole-001`); and to the
+Collector through a proxy that refuses connections from the 4th hour to the 5th, the 11th to the
+12th and the 18th to the 19th (`soak-recovery-001`). Each run's telemetry declares its own
+`service.namespace`, so that the alerts and the counts of one do not take another's. The runs do
+not have to make the same number of sessions: each writes its events on its own clock, and their
+deduplication and batches make sessions of what each wrote. At the end each run waits for the
+daemon to finish what was written, then stops it.
+
+The criteria are version 1 of the soak's, fixed on 2026-12-18 before the runs, in
+`scripts/daemon-soak.ts`, which judges each run as it ends, and in `SOAK_CRITERIA` in
+`scripts/soak-criteria.ts`, which judges the samples after. A change of them is a new version,
+committed before a run it judges.
+
+| Criterion | How it is judged |
+|---|---|
+| No event lost | Every run, from the `stats` the daemon writes at its stop and its session records: each event written received; none dropped, for any reason; no session failed or cancelled; one finding in each session; the events received are those deduplicated, those of the sessions and those dropped. |
+| A clean end | Every run: the daemon ends on SIGTERM with 0, and none of its processes, nor its socket, is left. |
+| The telemetry | Every run with it: no fault, no event of a task dropped, and each span created exported, rejected, lost or dropped by the end. To the Collector: no export failed or invalid, no data point rejected, every span exported. Through the proxy: each signal's export failed once and was restored once in each outage, without a restart; none invalid, no span rejected. To the receiver that never answers: no export taken, and each signal failed once. |
+| The counts in Prometheus | To the Collector and through the proxy: over the run, as the dashboards count them, the events received and deduplicated, the sessions started and concluded, the findings by severity, the tokens by type, the attempts of requests to the model and the tool calls are those of the daemon's records and of the stand-in's answers. To the Collector: no alert of its namespace fired. |
+| The memory | Every run, by the medians of each hour's samples: the RSS of the last hour at most 5 MiB above the second's; its slope over the last 12 hours, by least squares, at most 0.5 MiB an hour. With telemetry, the median RSS from the second hour on at most 20 MiB above the run's without it. Through the proxy, after each outage, the median RSS over an hour at most 5 MiB above the hour before it. |
+| Descriptors and threads | Every run: the most after the second hour at most 2 above the most in it. |
 
 ## A real model
 
