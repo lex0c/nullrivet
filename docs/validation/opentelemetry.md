@@ -535,6 +535,14 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
   its attempts left, that a repeat of one still to send is suppressed too, and that the summary links
   to the first 32 sessions it held back that were traced; the page on notifications, that a repeat
   of one still to send is held back.
+- **The site's example of the configuration needed a token.** Copied whole, it named
+  `NULLRIVET_OTLP_TOKEN` in a header, and the daemon refuses a configuration that names a variable
+  not set, while the stack's Collector asks for no credential. The page now shows the configuration
+  for the stack on this host, and apart from it one for a receiver that asks for a token. The
+  diagram said every text stays on the host, which a prompt sent to a model on another host does
+  not: it now says that prompts, outputs and evidence logs are never exported. The page also says
+  that only the daemon exports telemetry, and the home page shows the Operations Overview. Both
+  pages were seen rendered in a headless Chromium, 1280 and 390 pixels wide.
 
 ## Limitations
 
