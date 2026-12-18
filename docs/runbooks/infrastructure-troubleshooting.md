@@ -601,9 +601,9 @@ sha256sum < nullrivet.token | cut -d ' ' -f 1
 
 `nullrivet.token` goes to Alertmanager's host as `/etc/alertmanager/nullrivet.token`, readable by
 Alertmanager's user alone. The adapter is given its SHA-256, the second command's output, and
-compares the SHA-256 of each request's token with it: its configuration holds the hash alone, and
-the token a request carries is in the adapter's memory only while it is checked, and never in its
-journal.
+compares the SHA-256 of each request's token with it: its configuration holds the hash alone. The
+token a request carries stays in the memory of the process that answers that request, which ends
+with it, and never reaches the journal.
 
 #### The adapter
 
