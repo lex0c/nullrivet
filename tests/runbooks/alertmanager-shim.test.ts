@@ -373,6 +373,8 @@ describe.if(runs)('the adapter of Alertmanager', () => {
       [request(body, {}, 'GET /alerts HTTP/1.1'), 405],
       [request(body, {}, 'POST /api/v2/alerts HTTP/1.1'), 404],
       [request(body, {}, 'POST /alerts HTTP/2.0'), 400],
+      [request(body, {}, 'POST /alerts HTTP/1.0'), 400],
+      [request(body, { Host: '' }), 400],
       [request(body, { 'Content-Type': 'text/plain' }), 415],
       [request(body, { 'Content-Length': '12, 12' }), 400],
       [request(body, { Expect: '100-continue' }), 417],
@@ -390,6 +392,27 @@ describe.if(runs)('the adapter of Alertmanager', () => {
     expect((await serve(request(body, {}, 'GET /alerts HTTP/1.1'), path)).answer).toContain(
       'Allow: POST\r\n',
     );
+  });
+
+  test('refuses a header it reads given twice, even after an empty value', async () => {
+    const { path, lines } = await daemonSocket();
+    const body = notification([alert()]);
+    const twice = (header: string, first: string) =>
+      request(body).replace(`${header}:`, `${header}:${first}\r\n${header}:`);
+    for (const [input, header] of [
+      [twice('Authorization', ''), 'authorization'],
+      [twice('Authorization', ` Bearer ${TOKEN}`), 'authorization'],
+      [twice('Content-Type', ' text/plain'), 'content-type'],
+      [twice('Content-Type', ''), 'content-type'],
+      [twice('Content-Length', ` ${Buffer.byteLength(body)}`), 'content-length'],
+      [twice('Host', ' 127.0.0.1:9095'), 'host'],
+    ] as const) {
+      const result = await serve(input, path);
+      expect(result.status).toBe(400);
+      expect(result.journal).toContain(`a header ${header} repeated`);
+    }
+    await Bun.sleep(100);
+    expect(lines).toEqual([]);
   });
 
   test('answers 503 when the daemon is not listening, which Alertmanager sends again', async () => {

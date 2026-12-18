@@ -82,20 +82,31 @@ A shim that follows the log of JSON lines a backup tool writes, and sends its fa
 socat -u - UNIX-CONNECT:"$XDG_RUNTIME_DIR/nullrivet/daemon.sock",retry=120,interval=1 < <(
   tail -n 0 -F /var/log/backup/jobs.json |
     jq -cR --unbuffered '
-      try fromjson catch ("backup-shim: a line of the log is not JSON\n" | stderr | empty)
+      def skip($why): "backup-shim: \($why)" | debug | empty;
+      (try fromjson catch skip("a line of the log is not JSON"))
       | select(type == "object" and .status == "failed")
-      | {source: "backup",
-         key: ("backup/" + (.job | tostring) | .[0:128]),
-         severity: (if .critical == true then "high" else "medium" end),
-         data: {job: (.job | tostring | .[0:256]), at: (.finished | tostring | .[0:64]),
-                error: (.error | tostring | .[0:4096])}}'
+      | if (.job | type) != "string" or (.finished | type) != "string"
+          or .job == "" or .finished == ""
+        then skip("a failed job without its name or the time it finished")
+        else
+          {source: "backup", key: "backup/\(.job[0:64])/\(.finished[0:40])"}
+          + (if .critical == true then {severity: "high"}
+             elif .critical == false then {severity: "medium"}
+             else {} end)
+          + {data: {job: .job[0:256], finished: .finished[0:64],
+                    error: (.error // "" | tostring | .[0:4096])}}
+        end'
 )
 printf 'backup-shim: socat ended with status %d\n' "$?" >&2
 exit 1
 ```
 
-- The key and the severity come from the job's name and whether it is critical, which the tool's
-  configuration sets; the job's error stays in `data`.
+- The key is the job's name and the time it finished: a repeat of one record is held back, and
+  the next failure of the job has a key of its own. A record without either is left out, and
+  written to the shim's stderr.
+- The severity comes from whether the job is critical, which the tool's configuration sets. A
+  record that does not say is sent without one, and sets no floor: the shim does not guess it.
+  The job's error stays in `data`.
 - `data` holds the fields a reader needs, each cut. An event past the rule's `batch.bytes` reaches
   the task reduced, and one past 256 KiB is dropped, with the connection that sent it.
 - A line that is not JSON is left out, and written to the shim's stderr: one line the tool cut

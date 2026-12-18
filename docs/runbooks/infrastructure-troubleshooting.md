@@ -601,8 +601,9 @@ sha256sum < nullrivet.token | cut -d ' ' -f 1
 
 `nullrivet.token` goes to Alertmanager's host as `/etc/alertmanager/nullrivet.token`, readable by
 Alertmanager's user alone. The adapter is given its SHA-256, the second command's output, and
-compares the token of each request with it: its environment and its processes never hold the
-token.
+compares the SHA-256 of each request's token with it: its configuration holds the hash alone, and
+the token a request carries is in the adapter's memory only while it is checked, and never in its
+journal.
 
 #### The adapter
 
@@ -657,13 +658,16 @@ read_line() {
 }
 
 read_line
-[[ $line =~ ^([A-Z]+)\ ([^ ]+)\ HTTP/1\.[01]$ ]] ||
-  respond 400 "Bad Request" "not an HTTP/1 request line"
+[[ $line =~ ^([A-Z]+)\ ([^ ]+)\ HTTP/1\.1$ ]] ||
+  respond 400 "Bad Request" "not an HTTP/1.1 request line"
 method=${BASH_REMATCH[1]} target=${BASH_REMATCH[2]}
 [[ $method == POST ]] || respond 405 "Method Not Allowed" "" $'Allow: POST\r\n'
 [[ $target == /alerts ]] || respond 404 "Not Found"
 
 length='' authorization='' type=''
+# The headers read, each of which a request holds once: a repeat, even after an empty value, is
+# refused rather than one of the two taken.
+declare -A seen=()
 for ((count = 0; ; count++)); do
   read_line
   [[ -z $line ]] && break
@@ -675,23 +679,26 @@ for ((count = 0; ; count++)); do
     respond 400 "Bad Request" "a header line that is not a name, a colon and a value"
   name=${BASH_REMATCH[1],,} value=${BASH_REMATCH[2]}
   case $name in
+    host | content-length | content-type | authorization)
+      [[ -z ${seen[$name]-} ]] || respond 400 "Bad Request" "a header $name repeated"
+      seen[$name]=1
+      ;;
+  esac
+  case $name in
     content-length)
-      [[ -z $length && $value =~ ^[0-9]{1,9}$ ]] ||
-        respond 400 "Bad Request" "a Content-Length repeated, or not a number"
+      [[ $value =~ ^[0-9]{1,9}$ ]] || respond 400 "Bad Request" "a Content-Length not a number"
       length=$((10#$value))
       ;;
     transfer-encoding)
       respond 411 "Length Required" "a Transfer-Encoding: only a Content-Length is taken"
       ;;
     expect) respond 417 "Expectation Failed" ;;
-    authorization)
-      [[ -z $authorization ]] || respond 400 "Bad Request" "an Authorization repeated"
-      authorization=$value
-      ;;
+    authorization) authorization=$value ;;
     content-type) type=$value ;;
   esac
 done
 
+[[ -n ${seen[host]-} ]] || respond 400 "Bad Request" "no Host header"
 [[ -n $length ]] || respond 411 "Length Required" "no Content-Length"
 ((length <= max_body)) || respond 413 "Content Too Large" "a body of $length bytes, past $max_body"
 
@@ -798,10 +805,11 @@ respond 200 OK "${#events[@]} firing alerts sent, $resolved resolved left out"
 ```
 
 - **What it reads.** The narrow form of HTTP/1.1 that Alertmanager sends: a `POST` to `/alerts`
-  with a `Content-Length`, a bearer token and a JSON body of at most 1 MiB, the whole request
-  within 20 seconds. Another request is refused with the status that says why, and every answer
-  closes the connection. A proxy that sends the body in chunks, or a client that speaks HTTP/2, is
-  refused.
+  with a `Host`, a `Content-Length`, a bearer token and a JSON body of at most 1 MiB, the whole
+  request within 20 seconds. Each of those headers, and `Content-Type`, comes once: a repeat is
+  refused, even after an empty value. Another request is refused with the status that says why,
+  and every answer closes the connection. A proxy that sends the body in chunks, or a client that
+  speaks HTTP/1.0 or HTTP/2, is refused.
 - **Its answers.** Alertmanager sends a notification again after an answer of the 5xx class, or a
   connection it could not make, and gives up after one of the 4xx class:
 
@@ -859,6 +867,7 @@ ProtectHome=tmpfs
 BindReadOnlyPaths=/run/user/1001/nullrivet
 PrivateTmp=yes
 PrivateDevices=yes
+PrivatePIDs=yes
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 TasksMax=64
@@ -874,11 +883,18 @@ sudo systemctl enable --now alertmanager-shim
 ```
 
 - The adapter runs as the daemon's user, the only one the socket takes events from. It reads
-  requests from the network, so it sees neither the daemon's configuration, keys and records nor
-  any other user's files: `ProtectHome=tmpfs` hides the home directories and the users' runtime
-  directories, and `BindReadOnlyPaths=` shows the socket's directory alone, read-only. Connecting
-  to a socket needs no write to its directory, and the adapter can neither remove nor replace the
-  socket or its lock.
+  requests from the network, so the unit keeps from its paths the daemon's configuration, keys and
+  records and the other users' files: `ProtectHome=tmpfs` hides the home directories and the
+  users' runtime directories, and `BindReadOnlyPaths=` shows the socket's directory alone,
+  read-only. Connecting to a socket needs no write to its directory, and the adapter can neither
+  remove nor replace the socket or its lock.
+- Hiding paths does not separate two processes of one user. A process can read the environment of
+  another process of its user, and reach that process's files through `/proc`, whatever its own unit
+  hides. `PrivatePIDs=yes` shows the adapter its own processes alone, from systemd 257; an older
+  systemd ignores the line, with a warning in the journal. On any version, a flaw that lets a request
+  run code in the adapter runs it as the daemon's user: it can write any event to the socket, and
+  the [non-goals](../DAEMON.md#threat-model) of the daemon hold for it. That is why the adapter
+  reads no more of HTTP than Alertmanager sends, behind a token and, from another host, mutual TLS.
 - The socket's directory must exist when the adapter starts, as the daemon makes it: started
   before the daemon, the unit fails and is started again 5 seconds later. A directory made again
   afterwards, as by a service manager of the user that stopped without lingering, is not the one
