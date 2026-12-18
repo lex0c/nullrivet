@@ -165,7 +165,7 @@ A notification that arrived late shows in *First event to notification by channe
 notification never made is not here: check the routes, which send nothing a route does not take.
 `nullrivet --daemon <config.json> --test-notifications` sends a test message to each channel.
 
-## Whether the daemon still works
+## Daemon health
 
 <Steps>
 
@@ -197,7 +197,7 @@ cannot be written. The
 *overdue*, and `NullrivetSessionsOverdue` fires after 5 minutes; `NullrivetQueueGrowing`, when the
 queue has not emptied in 15 minutes and grows.
 
-## Whether the evidence can be trusted
+## Evidence integrity
 
 The sessions of an offensive rule whose engagement names an evidence directory keep an [evidence
 log](/security/evidence-log/), which the daemon's verifier checks once each task ended. On
@@ -215,7 +215,7 @@ A corrupted log is not a record of what ran that you can rely on. The session's 
 the task declared of its log apart from what the verifier found, to compare them. The demonstration
 runs no offensive rule, so it has no panel of these to show.
 
-## Which model fails most
+## Model failure rates
 
 <Steps>
 

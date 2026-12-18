@@ -7,14 +7,14 @@ const arrow = 'url(#observability-arrow)';
 <Diagram
   id="observability"
   title="From the daemon to the dashboards and the alerts"
-  description="The daemon exports metrics and traces over OTLP/HTTP to an OpenTelemetry Collector: counts, durations and the configuration's names. Its records, its evidence logs and every text of a task, a model or an event stay on the host. The stack of observability/compose.yaml, listening on 127.0.0.1 only, runs the Collector, which sends the metrics to Prometheus and the traces to Tempo. Grafana, which is optional, reads both and shows four dashboards. Prometheus evaluates ten alert rules and shows their alerts on its alerts page; to be notified of them, point it at an Alertmanager of your own."
+  description="The daemon exports metrics and traces over OTLP/HTTP to an OpenTelemetry Collector: counts, durations and the configuration's names. Prompts, the model's outputs, the text of events, the daemon's records and its evidence logs are never exported. The stack of observability/compose.yaml, listening on 127.0.0.1 only, runs the Collector, which sends the metrics to Prometheus and the traces to Tempo. Grafana, which is optional, reads both and shows four dashboards. Prometheus evaluates ten alert rules and shows their alerts on its alerts page; to be notified of them, point it at an Alertmanager of your own."
   width={640}
   height={570}
 >
   <rect class="d-box" x="170" y="10" width="300" height="80" rx="6"></rect>
   <text x="320" y="34" text-anchor="middle">nullrivet daemon</text>
-  <text class="d-small" x="320" y="56" text-anchor="middle">its records, evidence logs and every</text>
-  <text class="d-small" x="320" y="73" text-anchor="middle">text stay on the host</text>
+  <text class="d-small" x="320" y="56" text-anchor="middle">prompts, outputs and evidence logs</text>
+  <text class="d-small" x="320" y="73" text-anchor="middle">are never exported</text>
 
   <path class="d-line" d="M320 90 V178" marker-end={arrow}></path>
   <text class="d-small" x="332" y="114">OTLP/HTTP: metrics and traces</text>

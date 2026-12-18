@@ -34,8 +34,9 @@ OTLP/HTTP, OpenTelemetry's protocol, to a receiver you run. The repository's obs
 receives them on your machine, shows them on four Grafana dashboards and raises alerts on them in
 Prometheus.
 
-Telemetry is optional: without a `telemetry` block in the daemon's configuration nothing is
-exported, and nothing is ever sent to the maintainers.
+Only the daemon exports telemetry: the interactive session and a task run alone with
+`--unattended` export nothing. Telemetry is optional: without a `telemetry` block in the daemon's
+configuration nothing is exported, and nothing is ever sent to the maintainers.
 
 <Aside>
 The screenshots on this page show a demonstration: a synthetic load, with stand-ins for the model
@@ -43,7 +44,7 @@ and the notification channels, in the environment and the namespace `demo`. No r
 channel took part.
 </Aside>
 
-## How it fits together
+## Architecture
 
 <ObservabilityDiagram />
 
@@ -110,13 +111,23 @@ access, update checks, usage reports, plugin downloads and external snapshots ar
 
 ## Configure the daemon
 
-```json title="daemon.json (excerpt)"
+```json title="daemon.json (excerpt): the stack on this host"
+"telemetry": {
+  "endpointEnv": "NULLRIVET_OTLP_ENDPOINT",
+  "metrics": { "intervalSeconds": 60 },
+  "traces": { "sampleRate": 1 },
+  "resource": { "deployment.environment.name": "production", "host.name": "vm-prod-01" }
+}
+```
+
+A receiver that asks for a credential, as a backend on another host, takes it in `headers`:
+
+```json title="daemon.json (excerpt): a receiver that asks for a token"
 "telemetry": {
   "endpointEnv": "NULLRIVET_OTLP_ENDPOINT",
   "headers": { "Authorization": { "scheme": "Bearer", "valueEnv": "NULLRIVET_OTLP_TOKEN" } },
   "metrics": { "intervalSeconds": 60 },
-  "traces": { "sampleRate": 1 },
-  "resource": { "deployment.environment.name": "production", "host.name": "vm-prod-01" }
+  "traces": { "sampleRate": 1 }
 }
 ```
 
@@ -225,7 +236,7 @@ Prometheus raises alerts on these metrics, per daemon, and Grafana lists them wi
 You also see them on Prometheus's alerts page, `http://127.0.0.1:9090/alerts`. Nothing sends them
 anywhere: to be notified, point Prometheus at an Alertmanager of your own.
 
-## What the traces hold
+## Trace structure
 
 Each traced session is one trace. Its root, `nullrivet.session`, runs from the batch's first event
 to the session's record, and holds the time the batch took to fill, the wait in the queue, the
@@ -250,7 +261,7 @@ The metrics have names of nullrivet's own, which stay the same across releases, 
 and alerts keep working. The spans follow the GenAI conventions of OpenTelemetry, release v0.1.0,
 so that a backend with a view of AI agents shows them as one.
 
-## When the receiver is down
+## Failure handling
 
 A receiver that is down or slow never holds the daemon back: events, sessions, notifications and
 the heartbeat do not wait for it, and the metrics and the traces are exported apart, so that one
