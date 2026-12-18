@@ -95,8 +95,8 @@ the records.
 ## Delivery
 
 - **Repeats.** A channel does not get a repeat of a notification it delivered in the last 10
-  minutes, unless the repeat routes higher. A finding repeats one of the same rule, category and
-  title, from events of the same keys.
+  minutes, or has still to send, unless the repeat routes higher. A finding repeats one of the same
+  rule, category and title, from events of the same keys.
 - **Rate.** A channel sends `perMinute` notifications a minute, 10 by default, with a fifth of them
   kept for `critical` ones. What a minute held back is summarized in one message at its end.
 - **Queue.** Each channel sends from a queue of its own, so a channel that does not answer holds back

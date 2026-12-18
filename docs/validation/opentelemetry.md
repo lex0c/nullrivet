@@ -529,8 +529,12 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
   `sampleRate` drew it. The use cases now say which notifications have a trace, and that the
   minute's summary links to the sessions it held back. The budget was said to cap what the daemon
   spends: it holds sessions back on estimates and reports, and a request can be counted above its
-  estimate. The page on observability now says, as the stack's README did, that a daemon that
-  exported nothing for more than a day, or for longer than the period, is counted again whole.
+  estimate. The page on observability now says, as the stack's README did, that a daemon whose last
+  export before the period is older than the longer of a day and the period is counted again whole.
+  The table of notifications' outcomes now says that a final answer fails a notification without
+  its attempts left, that a repeat of one still to send is suppressed too, and that the summary links
+  to the first 32 sessions it held back that were traced; the page on notifications, that a repeat
+  of one still to send is held back.
 
 ## Limitations
 

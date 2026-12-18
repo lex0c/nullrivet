@@ -152,13 +152,14 @@ deduplicated*, are repeats of an event already taken, not losses.
 
 | Outcome | What happened |
 |---|---|
-| `failed` | The channel refused it, or did not answer, through its four attempts; or the daemon stopped first. |
+| `failed` | A final answer, as a 400 or a 401, at any attempt; no answer, or a 408, 429 or 5xx, through all four; or the daemon stopped first. |
 | `dropped` | The channel's queue was full; its least severe notification was dropped. |
 | `limited` | Past the channel's `perMinute`; one message at the minute's end tells what was held back. |
-| `suppressed` | A repeat of one delivered in the last 10 minutes, not routed higher. |
+| `suppressed` | A repeat of one the channel delivered in the last 10 minutes, or still has to send, not routed higher. |
 
 A notification `limited` or `suppressed` is counted, and has no trace of its own: the limited ones
-are told in the minute's summary, whose trace links to the traces of the sessions it held back.
+are told in the minute's summary, whose trace links to those of the first 32 sessions it held back
+that were traced.
 
 A notification that arrived late shows in *First event to notification by channel*. A
 notification never made is not here: check the routes, which send nothing a route does not take.

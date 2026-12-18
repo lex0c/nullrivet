@@ -149,9 +149,9 @@ Filter them by environment, namespace, host, instance, rule or model. A count sh
 reported in the period and counted nothing, and *No data* when no daemon reported at all, so a
 silent daemon is not mistaken for a quiet one. A restarted daemon's counts add up across its
 restarts. Counts are exact over a period that begins within the 15 days Prometheus keeps, and the
-time picker offers periods of up to 7 days. A daemon that exported nothing for more than a day, or
-for longer than the period, as while the stack was stopped, has its counts taken whole again when
-it exports. The dashboards are read-only in Grafana.
+time picker offers periods of up to 7 days. A daemon whose last export before the period is older
+than the longer of a day and the period, as after the stack was stopped that long, has its counts
+taken whole again. The dashboards are read-only in Grafana.
 
 **AI Performance** shows tokens by model, the requests to the model with their errors and retries,
 the tool calls and the compactions:
