@@ -9,7 +9,7 @@ should do next. Use the same procedure for Linux VMs, cloud instances, services 
 | Preset | `defensive`: `auto` mode, `inspect` sandbox; `monitor` for event-only triage |
 | Runs as | An interactive session, a one-shot task, or the daemon |
 | Network | None for sandbox commands; optional approved HTTP MCP read tools; the operator's collectors observe the real host and network |
-| Requires | Linux, Bubblewrap 0.8 or later, Bash, GNU coreutils, a configured model; systemd and the `systemd-journal` group, sysstat, iproute2, curl, jq and `socat` as needed |
+| Requires | Linux, Bubblewrap 0.8 or later, Bash, GNU coreutils, a configured model; systemd and the `systemd-journal` group, sysstat, iproute2, curl, jq and `socat` as needed; for alerts, Alertmanager and `openssl` |
 
 ## Objective
 
@@ -58,6 +58,12 @@ A read-only sandbox is not a data-loss-prevention boundary. Collect only what th
 review and redact it before exposing it, use a provider allowed to process the material, and keep
 unreviewed files and credentials outside the case directory. Where policy requires, use a model
 hosted within the organization. Apply the same policy to notifications and MCP servers.
+
+The [adapter of Alertmanager](#optional-alerts-from-alertmanager) sends, for each alert its route
+takes, the labels, the annotations `summary`, `description` and `runbook_url`, the time it began to
+fire, and `generatorURL`, which holds the address of Prometheus and the alerting rule's expression.
+They name hosts, services and instances, and an annotation's template can quote a metric's labels,
+which a client of the service may have written.
 
 ## Requirements
 
@@ -426,8 +432,9 @@ output. A task reaching its budget is not a successful complete investigation.
 For continuous operations, leave detection to monitoring systems and send a normalized alert to
 the daemon only when interpretation is needed. The shim, not the model, chooses source, key and
 severity. It should send the incident ID, service, environment, time window, symptom and reviewed
-observations, not a shell command or an unrestricted dump. Do not assume nullrivet consumes
-Prometheus alerts directly: an external adapter is required.
+observations, not a shell command or an unrestricted dump. nullrivet does not read the alerts of a
+monitoring system itself: those of Alertmanager reach it through the adapter in
+[Optional: alerts from Alertmanager](#optional-alerts-from-alertmanager).
 
 Example standalone daemon configuration (adjust paths, UID, model and notification endpoint):
 
@@ -523,6 +530,444 @@ and source, with an occurrence identifier when a new incident needs a new invest
 serialized events below the batch's byte limit including the newline; never silently truncate
 away a critical observation. A successful socket write does not prove admission or completion:
 review daemon records and independent monitoring. The daemon has no durable event queue.
+
+### Optional: alerts from Alertmanager
+
+Alertmanager sends the alerts its route marks for investigation to an adapter on the daemon's host,
+which writes each firing alert to the daemon's socket as an event of the source `infra`. The alerts
+of Prometheus, of Loki's ruler, and of any other program that sends its alerts to Alertmanager,
+reach the daemon through it. The on-call receiver keeps every alert: the adapter adds a reading of
+some of them, and a daemon or an adapter stopped holds none of them back.
+
+```text
+Prometheus, Loki ─→ Alertmanager ─┬→ on-call receiver: every alert
+                                  └→ alertmanager-shim ─→ the daemon's socket ─→ infra-triage
+```
+
+#### The route
+
+In Alertmanager's configuration, a route before the others, one after them, and a receiver:
+
+```yaml
+route:
+  receiver: oncall
+  routes:
+    - receiver: nullrivet
+      matchers: ['investigate="true"']
+      continue: true
+    # The organization's routes, unchanged and in their order.
+    - receiver: oncall
+receivers:
+  - name: oncall
+    # The organization's receiver, unchanged.
+  - name: nullrivet
+    webhook_configs:
+      - url: http://127.0.0.1:9095/alerts
+        send_resolved: false
+        max_alerts: 20
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/alertmanager/nullrivet.token
+```
+
+- An alerting rule marks its alerts with `investigate: "true"` in its `labels:` when they are
+  worth a model's attention, as a service's error rate, not a disk at 80%. The filtering stays in
+  the rules.
+- The rules set `investigate` and `severity` in their `labels:`, and keep the labels a client can
+  write out of their alerts, by aggregating them away, as `sum by (service)` does. An alert carries
+  the labels of the series its expression returns, and a rule's `labels:` replace only those they
+  name: a series counted from log lines or from requests can carry an `investigate="true"` or a
+  `severity="critical"` that a client wrote.
+- `continue: true` lets the routes after `nullrivet` take the alert too. Once a route has taken an
+  alert, Alertmanager no longer gives an alert that no other route takes to the root's receiver:
+  the last route, without matchers, does. It comes after the organization's routes, since in their
+  place it would take every alert from them. A route placed before `nullrivet` without `continue`
+  keeps its alerts from the adapter. The [check](#the-check) shows where an alert goes.
+- `send_resolved: false` leaves resolved alerts out; the adapter leaves out any that reaches it.
+- `max_alerts: 20` bounds the alerts of a notification. Alertmanager counts those it left out,
+  which the adapter writes to its journal; it refuses a notification of more than 50.
+- Alertmanager sends a group's firing alerts again when another alert joins the group, after
+  `group_interval`, and at each `repeat_interval`, 4 hours by default: the rule's `dedupSeconds`
+  holds those repeats back (see [The daemon's rule](#the-daemons-rule)).
+
+The token, made on a trusted host:
+
+```sh
+umask 077
+openssl rand -hex 32 | tr -d '\n' > nullrivet.token
+sha256sum < nullrivet.token | cut -d ' ' -f 1
+```
+
+`nullrivet.token` goes to Alertmanager's host as `/etc/alertmanager/nullrivet.token`, readable by
+Alertmanager's user alone. The adapter is given its SHA-256, the second command's output, and
+compares the token of each request with it: its environment and its processes never hold the
+token.
+
+#### The adapter
+
+`/usr/local/lib/infra-triage/alertmanager-shim`, owned by root with mode 0755, in a directory
+created with `sudo install -d /usr/local/lib/infra-triage`:
+
+```bash
+#!/usr/bin/env bash
+# Takes one request of Alertmanager's webhook and writes each firing alert in it to the nullrivet
+# daemon's socket, as an event of the source infra. socat runs it for each connection, which it
+# reads on stdin and answers on stdout. It reads the narrow form of HTTP/1.1 that Alertmanager
+# sends: a POST to /alerts with a Content-Length, a bearer token, and JSON of at most 1 MiB. Any
+# other request is refused with the status that names why, and every answer closes the connection.
+set -uo pipefail
+export LC_ALL=C
+
+readonly max_body=1048576 max_alerts=50 max_headers=64 max_line=8192
+# The whole request must arrive within 20 seconds, so that a client that sends it a byte at a time
+# does not hold one of the listener's few connections.
+readonly deadline=$((SECONDS + 20))
+peer=${SOCAT_PEERADDR:-unknown}
+
+respond() {
+  local status=$1 reason=$2 detail=${3:-} header=${4:-} body
+  body="$status $reason"$'\n'
+  printf 'HTTP/1.1 %s %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n' \
+    "$status" "$reason" "${#body}"
+  printf 'Connection: close\r\n%s\r\n%s' "$header" "$body"
+  printf 'alertmanager-shim: %s %s from %s%s\n' \
+    "$status" "$reason" "$peer" "${detail:+: $detail}" >&2
+  exit 0
+}
+
+socket=${SHIM_SOCKET:-}
+token_sha256=${SHIM_TOKEN_SHA256:-}
+[[ -n $socket ]] || respond 500 "Internal Server Error" "SHIM_SOCKET is not set"
+[[ $token_sha256 =~ ^[0-9a-f]{64}$ ]] ||
+  respond 500 "Internal Server Error" "SHIM_TOKEN_SHA256 is not a SHA-256 in lower-case hex"
+
+late() { respond 408 "Request Timeout" "the request did not arrive within 20 seconds"; }
+
+# One line of the request, without its CRLF, in $line.
+read_line() {
+  local left=$((deadline - SECONDS)) status
+  ((left > 0)) || late
+  IFS= read -r -t "$left" -n "$max_line" line
+  status=$?
+  ((status > 128)) && late
+  ((status == 0)) && [[ $line == *$'\r' ]] ||
+    respond 400 "Bad Request" "a line of the request without CRLF, or past 8 KiB"
+  line=${line%$'\r'}
+}
+
+read_line
+[[ $line =~ ^([A-Z]+)\ ([^ ]+)\ HTTP/1\.[01]$ ]] ||
+  respond 400 "Bad Request" "not an HTTP/1 request line"
+method=${BASH_REMATCH[1]} target=${BASH_REMATCH[2]}
+[[ $method == POST ]] || respond 405 "Method Not Allowed" "" $'Allow: POST\r\n'
+[[ $target == /alerts ]] || respond 404 "Not Found"
+
+length='' authorization='' type=''
+for ((count = 0; ; count++)); do
+  read_line
+  [[ -z $line ]] && break
+  ((count < max_headers)) ||
+    respond 431 "Request Header Fields Too Large" "more than $max_headers headers"
+  # A header is a name, a colon and a value. A line folded onto the one before it, or a name with a
+  # space before its colon, is refused: a proxy in front could read either as another header.
+  [[ $line =~ ^([A-Za-z0-9-]+):[[:blank:]]*(.*[^[:blank:]])?[[:blank:]]*$ ]] ||
+    respond 400 "Bad Request" "a header line that is not a name, a colon and a value"
+  name=${BASH_REMATCH[1],,} value=${BASH_REMATCH[2]}
+  case $name in
+    content-length)
+      [[ -z $length && $value =~ ^[0-9]{1,9}$ ]] ||
+        respond 400 "Bad Request" "a Content-Length repeated, or not a number"
+      length=$((10#$value))
+      ;;
+    transfer-encoding)
+      respond 411 "Length Required" "a Transfer-Encoding: only a Content-Length is taken"
+      ;;
+    expect) respond 417 "Expectation Failed" ;;
+    authorization)
+      [[ -z $authorization ]] || respond 400 "Bad Request" "an Authorization repeated"
+      authorization=$value
+      ;;
+    content-type) type=$value ;;
+  esac
+done
+
+[[ -n $length ]] || respond 411 "Length Required" "no Content-Length"
+((length <= max_body)) || respond 413 "Content Too Large" "a body of $length bytes, past $max_body"
+
+# The body of a request refused before it is read is read and left, so that the client receives
+# the answer rather than a reset of the connection.
+discard() {
+  local left=$((deadline - SECONDS))
+  ((left > 0)) && timeout "$left" head -c "$length" > /dev/null
+}
+
+# The adapter holds the token's SHA-256 alone, which is what it compares.
+[[ $authorization =~ ^[Bb]earer\ ([!-~]+)$ &&
+  $(printf '%s' "${BASH_REMATCH[1]}" | sha256sum) == "$token_sha256  -" ]] || {
+  discard
+  respond 401 "Unauthorized" "a bearer token missing or wrong" $'WWW-Authenticate: Bearer\r\n'
+}
+[[ ${type,,} =~ ^application/json[[:blank:]]*(;.*)?$ ]] ||
+  { discard; respond 415 "Unsupported Media Type" "a body that is not application/json"; }
+
+# The x keeps the body's last line breaks from the command substitution, and is missing when head
+# did not end in time.
+left=$((deadline - SECONDS))
+((left > 0)) || late
+body=$(timeout "$left" head -c "$length" && printf x)
+[[ $body == *x ]] || late
+body=${body%x}
+((${#body} == length)) ||
+  respond 400 "Bad Request" "a body shorter than its Content-Length, or with a NUL byte"
+
+# The first line holds the alerts Alertmanager left out past its max_alerts and the resolved
+# alerts, which are not sent; each line after it is the event of a firing alert. An alert's labels
+# and the annotations below go in data, cut to 512 and 2048 characters a value. The key is the
+# fingerprint Alertmanager computes from the labels and the time the alert began to fire: the
+# repeats of one firing share it, and a new firing of the alert has its own. The severity comes
+# from the label the alerting rule sets, never from an annotation, whose text a metric's labels or
+# a client's request can write.
+readonly filter='
+  def failure($code): "" | halt_error($code);
+  def cut($n): tostring | .[:$n];
+  # An event past the limit has its data sent as text, marked and cut from its end until it fits.
+  def fit($limit):
+    if (tojson | utf8bytelength) <= $limit then .
+    elif (.data | type) != "string" then .data |= "(cut to fit the limit) " + tojson | fit($limit)
+    elif (.data | length) > 0 then .data |= .[:(length / 2 | floor)] | fit($limit)
+    else . end;
+  def severity:
+    .labels.severity | strings
+    | {"critical": "critical", "warning": "medium", "info": "info"}[.] // empty;
+  def valid:
+    type == "object"
+    and (.fingerprint | type == "string" and test("^[0-9a-f]{16}$"))
+    and (.labels | type == "object") and (.annotations | type == "object")
+    and (.status == "firing" or .status == "resolved");
+
+  if length != 1 then failure(10) else .[0] end
+  | if type != "object" or .version != "4" or (.alerts | type) != "array" then failure(10)
+  elif (.alerts | length) > $max then failure(11)
+  elif any(.alerts[]; valid | not) then failure(10)
+  else
+    (.truncatedAlerts // 0 | if type == "number" and . >= 0 then floor else failure(10) end)
+      as $truncated
+    | "\($truncated) \([.alerts[] | select(.status == "resolved")] | length)",
+      (.alerts[]
+       | select(.status == "firing")
+       | {source: "infra", key: (.fingerprint + "/" + (.startsAt // "" | cut(40)))}
+         + ((severity | {severity: .}) // {})
+         + {data: {
+             labels: (.labels | map_values(cut(512))),
+             annotations: (.annotations
+               | with_entries(select(.key | IN("summary", "description", "runbook_url")))
+               | map_values(cut(2048))),
+             startsAt: (.startsAt // "" | cut(40)),
+             generatorURL: (.generatorURL // "" | cut(2048))
+           }}
+       # 6 KiB with its line break, so that 20 events fit a batch of 128 KiB whole.
+       | fit(6143))
+  end'
+
+output=$(printf '%s' "$body" | jq -src --argjson max "$max_alerts" "$filter" 2> /dev/null)
+case $? in
+  0) ;;
+  # jq 1.6 ends with 2 on input that is not JSON, and 1.7 and later with 5.
+  2 | 5) respond 400 "Bad Request" "a body that is not JSON" ;;
+  10) respond 400 "Bad Request" "a body that is not a notification of Alertmanager, version 4" ;;
+  11) respond 413 "Content Too Large" "more than $max_alerts alerts: max_alerts must not pass it" ;;
+  *) respond 500 "Internal Server Error" "jq failed" ;;
+esac
+
+mapfile -t lines < <(printf '%s\n' "$output")
+read -r truncated resolved <<< "${lines[0]}"
+events=("${lines[@]:1}")
+((truncated == 0)) ||
+  printf 'alertmanager-shim: Alertmanager left out %d alerts of a notification from %s\n' \
+    "$truncated" "$peer" >&2
+
+# A write the socket does not take whole fails the request, and Alertmanager sends it again: the
+# events written before the failure are sent twice, and the rule's dedupSeconds holds the second
+# back.
+if ((${#events[@]} > 0)); then
+  printf '%s\n' "${events[@]}" | timeout 10 socat -u - "UNIX-CONNECT:$socket" ||
+    respond 503 "Service Unavailable" "the daemon's socket did not take the events"
+fi
+respond 200 OK "${#events[@]} firing alerts sent, $resolved resolved left out"
+```
+
+- **What it reads.** The narrow form of HTTP/1.1 that Alertmanager sends: a `POST` to `/alerts`
+  with a `Content-Length`, a bearer token and a JSON body of at most 1 MiB, the whole request
+  within 20 seconds. Another request is refused with the status that says why, and every answer
+  closes the connection. A proxy that sends the body in chunks, or a client that speaks HTTP/2, is
+  refused.
+- **Its answers.** Alertmanager sends a notification again after an answer of the 5xx class, or a
+  connection it could not make, and gives up after one of the 4xx class:
+
+  | Answer | When |
+  |---|---|
+  | 200 | The socket took every firing alert, or the notification had none |
+  | 401 | The bearer token is missing or wrong |
+  | 400, 404, 405, 408, 411, 413, 415, 417, 431 | A request that is not a notification of the form above, or one past a limit |
+  | 500 | The adapter's environment lacks `SHIM_SOCKET`, or a valid `SHIM_TOKEN_SHA256` |
+  | 503 | The socket did not take the events: the daemon is stopped or starting |
+
+  A notification refused for good reaches the on-call receiver all the same.
+- **The events.** One per firing alert. `key` is the alert's fingerprint, which Alertmanager
+  computes from its labels, and the time it began to fire: Alertmanager's repeats of one firing
+  share it, and the alert firing again after it resolved has a key of its own. `severity` comes
+  from the label `severity`, which the alerting rule sets: `critical` is `critical`, `warning` is
+  `medium`, `info` is `info`, and an alert with another value, or none, is sent without one and
+  sets no floor. `data` holds the labels, cut to 512 characters a value, the annotations `summary`,
+  `description` and `runbook_url`, cut to 2048, `startsAt` and `generatorURL`. An annotation's text
+  can come from a metric's labels, which a client of the service may write: it stays in `data`,
+  which the task reads as data, and never sets the key or the severity. An event past 6 KiB has its
+  data sent as text, marked and cut from its end until it fits, so that 20 events fit the batch of
+  [the rule](#the-daemons-rule) whole.
+- **Delivery.** It answers 200 only once the socket took every event. A connection that fails in
+  the middle leaves the events written before it sent, and Alertmanager's next attempt sends them
+  again: the rule's `dedupSeconds` holds the repeats back. The socket taking an event is not a
+  session reading it: see the note on the socket write above.
+- **Its journal.** A line for each request, with its answer, the client's address and the alerts
+  sent; never the token or the body.
+
+`/etc/infra-triage/alertmanager-shim.env`, owned by root with mode 0600, in a directory created
+with `sudo install -d -m 0700 /etc/infra-triage`:
+
+```sh
+SHIM_SOCKET=/run/user/1001/nullrivet/infra.sock
+SHIM_TOKEN_SHA256=<the SHA-256 of the token>
+```
+
+`/etc/systemd/system/alertmanager-shim.service`:
+
+```ini
+[Unit]
+Description=Alertmanager's alerts to the nullrivet daemon
+After=network.target user@1001.service
+
+[Service]
+User=secops
+EnvironmentFile=/etc/infra-triage/alertmanager-shim.env
+ExecStart=/usr/bin/socat -T 30 TCP-LISTEN:9095,bind=127.0.0.1,reuseaddr,fork,max-children=4 EXEC:/usr/local/lib/infra-triage/alertmanager-shim
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/run/user/1001/nullrivet
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TasksMax=64
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now alertmanager-shim
+```
+
+- The adapter runs as the daemon's user, the only one the socket takes events from. It reads
+  requests from the network, so it sees neither the daemon's configuration, keys and records nor
+  any other user's files: `ProtectHome=tmpfs` hides the home directories and the users' runtime
+  directories, and `BindReadOnlyPaths=` shows the socket's directory alone, read-only. Connecting
+  to a socket needs no write to its directory, and the adapter can neither remove nor replace the
+  socket or its lock.
+- The socket's directory must exist when the adapter starts, as the daemon makes it: started
+  before the daemon, the unit fails and is started again 5 seconds later. A directory made again
+  afterwards, as by a service manager of the user that stopped without lingering, is not the one
+  the adapter sees, which answers 503 until it is restarted.
+- `socat` takes 4 connections at once, and the others wait; `-T 30` closes one idle for 30
+  seconds.
+- Any user of the host can connect to its loopback address. Without the token, a request gets no
+  further than its headers, but 4 connections held open take the adapter's 4 places for up to 20
+  seconds, and a user who opens them again as they close keeps Alertmanager's requests waiting. On
+  a host with other users, a rule of nftables lets only the user Alertmanager runs as,
+  `alertmanager` here, reach the port; the host's nftables configuration keeps it across restarts:
+
+  ```sh
+  sudo nft add table inet alertmanager_shim
+  sudo nft add chain inet alertmanager_shim output '{ type filter hook output priority 0; }'
+  sudo nft add rule inet alertmanager_shim output oifname lo tcp dport 9095 meta skuid != alertmanager reject with tcp reset
+  ```
+
+- It listens on the loopback address, for an Alertmanager on the same host. For one on another
+  host, `socat` takes the connections over TLS, and only from a certificate that the authority of
+  `alertmanager-ca.pem` issued for the name `alertmanager`: another certificate of the same
+  authority is refused. The certificate, its key and the authority stay owned by root with mode
+  0600, and systemd gives them to the adapter alone, as credentials, with these lines in the unit's
+  `[Service]`:
+
+  ```ini
+  LoadCredential=shim.pem:/etc/infra-triage/shim.pem
+  LoadCredential=shim.key:/etc/infra-triage/shim.key
+  LoadCredential=alertmanager-ca.pem:/etc/infra-triage/alertmanager-ca.pem
+  ```
+
+  and this address in place of the `TCP-LISTEN` one, in which `%d` names the directory of the
+  credentials, from systemd 251; with systemd 247 to 250, that directory is
+  `/run/credentials/alertmanager-shim.service`:
+
+  ```text
+  OPENSSL-LISTEN:9095,reuseaddr,fork,max-children=4,cert=%d/shim.pem,key=%d/shim.key,cafile=%d/alertmanager-ca.pem,verify=1,commonname=alertmanager,openssl-min-proto-version=TLS1.2
+  ```
+
+  In the webhook's `http_config`, a `tls_config` gives Alertmanager's `cert_file` and `key_file`,
+  for the name `alertmanager`, and the `ca_file` that issued the adapter's certificate, with
+  `https://` in the `url`. The host's firewall admits port 9095 from Alertmanager's address
+  alone.
+
+#### The daemon's rule
+
+`infra-triage` above takes these events: their source is `infra`. With a batch of 1 event, each
+alert is a session of its own: 40 alerts of one incident would take the 10 sessions of the hourly
+budget, and the others would wait in the queue or be dropped. For alerts, change the rule's batch
+and repetitions:
+
+```json
+"batch": { "events": 20, "seconds": 30, "bytes": 131072 },
+"dedupSeconds": 14400,
+```
+
+- The alerts that arrive within 30 seconds of the first, up to 20, reach one session, at the floor
+  of the gravest: a notification of 20 alerts takes one session of the budget rather than 20. One
+  that arrives while a batch is open fills it up to 20, and its other alerts begin the next.
+  Alertmanager's `group_by` decides which alerts come together, and its inhibition rules hold back
+  the alerts a graver one explains before they reach the adapter.
+- An event of the adapter holds at most 6 KiB with its line break, so 20 of them stay within the
+  batch's 128 KiB, and the task reads them whole. An incident event of the source in the same
+  batch takes its share: one past 6 KiB can make the batch pass its bytes, and the task then reads
+  it reduced, with its first and last lines kept.
+- `dedupSeconds` of 4 hours, Alertmanager's default `repeat_interval`: an alert that keeps firing is
+  read again once in that time, whatever its group does, and a new firing of it at once. It holds
+  back the incident events of the source for as long: a new incident needs a key of its own, as
+  above.
+
+#### The check
+
+With the daemon running, a synthetic notification, sent from a shell that holds the token:
+
+```sh
+umask 077
+printf 'Authorization: Bearer %s\n' "$(cat nullrivet.token)" > auth.header
+curl -sS -o /dev/null -w '%{http_code}\n' -H @auth.header -H 'Content-Type: application/json' \
+  --data-binary @- http://127.0.0.1:9095/alerts <<'JSON'
+{"version":"4","status":"firing","receiver":"nullrivet","truncatedAlerts":0,"alerts":[{"status":"firing","labels":{"alertname":"ApiErrorRate","service":"api","severity":"warning","investigate":"true"},"annotations":{"summary":"Synthetic: HTTP 5xx above 5% for 10 minutes","description":"A synthetic alert of the integration check, not an incident."},"startsAt":"2026-12-03T10:10:00Z","generatorURL":"http://prometheus.example:9090/graph","fingerprint":"5b9a1f0c2d3e4f60"}]}
+JSON
+rm auth.header
+```
+
+- `200`, and a session of `infra-triage` in the records; the same notification again within
+  `dedupSeconds` starts none. With the daemon stopped, `503`.
+- `journalctl -u alertmanager-shim` shows a line for each request.
+- `amtool config routes test --config.file=alertmanager.yml investigate=true` prints the
+  receivers `nullrivet` and `oncall`; without the label, `oncall` alone.
 
 ## Review
 

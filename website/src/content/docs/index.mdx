@@ -19,7 +19,9 @@ nullrivet investigates hosts, services, logs and alerts with the model of your c
 commands within the limits you set. Work with it [interactively](/using/interactive-mode/),
 [compose it](/using/one-shot-tasks/) with pipes and scripts, or deploy it as a
 [daemon](/automation/daemon/) that investigates events as they arrive and reports structured
-findings.
+findings. Any program that writes a line of JSON can send the daemon an alert worth investigating,
+from a SIEM or a monitoring system to a failed service or
+[a script of your own](/automation/integrations/#writing-a-shim).
 
 ```sh title="Terminal"
 journalctl -u ssh --since today -o cat |

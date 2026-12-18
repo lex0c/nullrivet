@@ -17,7 +17,7 @@ ships.
 | [Known vulnerabilities and compensating controls](known-vulnerabilities.md) | `defensive`; `monitor` through the daemon | `inspect` | Assess the known vulnerabilities of a host, legacy ones included, against what it exposes, from a scan of a copy of its package database; propose the update or the compensating controls, and track the accepted risks through the daemon. |
 | [Monitoring a virtual machine](vm-monitoring.md) | `monitor` | `inspect` | Watch a server with the daemon on it: failed units, logins and `sudo`, changes to an approved baseline, its health and, with Falco, the programs it runs. |
 | [Failed systemd unit](unit-failure-triage.md) | `monitor` | `inspect` | Explain why a unit failed, from what a collector gathers on the host, through the daemon. |
-| [Infrastructure troubleshooting](infrastructure-troubleshooting.md) | `defensive`; `monitor` through the daemon | `inspect` | Find the cause of an operational problem from its symptoms, with the operator's reviewed observations of the host and its dependencies. |
+| [Infrastructure troubleshooting](infrastructure-troubleshooting.md) | `defensive`; `monitor` through the daemon | `inspect` | Find the cause of an operational problem from its symptoms, with the operator's reviewed observations of the host and its dependencies, or from the alerts of Alertmanager through the daemon. |
 | [Suspicious sample in a virtual machine](sample-in-vm.md) | None, `auto` mode | `security`, `--vm` | Examine a suspected malicious file, statically and by running it, in a guest without network. |
 
 ## Principles
