@@ -370,8 +370,8 @@ answers, no higher than with one that takes every export. Each failed export end
 
 ### Soak of 24 hours
 
-Four runs side by side for 24 hours, on the code to be released, at `--rate 2` with a sample a
-minute: none, as the base the others are compared with; to the Collector, that takes every export
+Four runs side by side for 24 hours, on the code to be released, at commit dbb8d71, from
+2026-12-18 13:17 to 2026-12-19 13:18 UTC, at `--rate 2` with a sample a minute: none, as the base the others are compared with; to the Collector, that takes every export
 (`soak-healthy-001`); to a receiver that never answers (`soak-blackhole-001`); and to the
 Collector through a proxy that refuses connections from the 4th hour to the 5th, the 11th to the
 12th and the 18th to the 19th (`soak-recovery-001`). Each run's telemetry declares its own
@@ -385,14 +385,33 @@ The criteria are version 1 of the soak's, fixed on 2026-12-18 before the runs, i
 `scripts/soak-criteria.ts`, which judges the samples after. A change of them is a new version,
 committed before a run it judges.
 
-| Criterion | How it is judged |
-|---|---|
-| No event lost | Every run, from the `stats` the daemon writes at its stop and its session records: each event written received; none dropped, for any reason; no session failed or cancelled; one finding in each session; the events received are those deduplicated, those of the sessions and those dropped. |
-| A clean end | Every run: the daemon ends on SIGTERM with 0, and none of its processes, nor its socket, is left. |
-| The telemetry | Every run with it: no fault, no event of a task dropped, and each span created exported, rejected, lost or dropped by the end. To the Collector: no export failed or invalid, no data point rejected, every span exported. Through the proxy: each signal's export failed once and was restored once in each outage, without a restart; none invalid, no span rejected. To the receiver that never answers: no export taken, and each signal failed once. |
-| The counts in Prometheus | To the Collector and through the proxy: over the run, as the dashboards count them, the events received and deduplicated, the sessions started and concluded, the findings by severity, the tokens by type, the attempts of requests to the model and the tool calls are those of the daemon's records and of the stand-in's answers. To the Collector: no alert of its namespace fired. |
-| The memory | Every run, by the medians of each hour's samples: the RSS of the last hour at most 5 MiB above the second's; its slope over the last 12 hours, by least squares, at most 0.5 MiB an hour. With telemetry, the median RSS from the second hour on at most 20 MiB above the run's without it. Through the proxy, after each outage, the median RSS over an hour at most 5 MiB above the hour before it. |
-| Descriptors and threads | Every run: the most after the second hour at most 2 above the most in it. |
+| Criterion | How it is judged | Result |
+|---|---|---|
+| No event lost | Every run, from the `stats` the daemon writes at its stop and its session records: each event written received; none dropped, for any reason; no session failed or cancelled; one finding in each session; the events received are those deduplicated, those of the sessions and those dropped. | Pass: 172,639 events written without telemetry and to the Collector, 172,643 in the other two, each received, 86,300 deduplicated and none dropped; 17,268 and 17,269 sessions, none failed or cancelled, with a finding each. |
+| A clean end | Every run: the daemon ends on SIGTERM with 0, and none of its processes, nor its socket, is left. | Pass. |
+| The telemetry | Every run with it: no fault, no event of a task dropped, and each span created exported, rejected, lost or dropped by the end. To the Collector: no export failed or invalid, no data point rejected, every span exported. Through the proxy: each signal's export failed once and was restored once in each outage, without a restart; none invalid, no span rejected. To the receiver that never answers: no export taken, and each signal failed once. | Pass: no fault and no event of a task dropped in any run. To the Collector: 8,644 exports of metrics and 9,601 of traces, none failed; the 155,412 spans created exported. Through the proxy: each signal failed and was restored 3 times, once in each outage; of 155,421 spans, 135,999 exported and 19,422 lost with the exports that failed. To the receiver that never answers: 4,491 exports of metrics and 6,050 of traces failed; the 155,421 spans lost. |
+| The counts in Prometheus | To the Collector and through the proxy: over the run, as the dashboards count them, the events received and deduplicated, the sessions started and concluded, the findings by severity, the tokens by type, the attempts of requests to the model and the tool calls are those of the daemon's records and of the stand-in's answers. To the Collector: no alert of its namespace fired. | Pass: the eight counts those of the records in both runs. To the Collector no alert fired. Through the proxy `NullrivetDaemonDown` and `NullrivetTelemetryLoss` fired, as each outage stopped the exports for an hour and lost their spans; the criterion does not judge them. |
+| The memory | Every run, by the medians of each hour's samples: the RSS of the last hour at most 5 MiB above the second's; its slope over the last 12 hours, by least squares, at most 0.5 MiB an hour. With telemetry, the median RSS from the second hour on at most 20 MiB above the run's without it. Through the proxy, after each outage, the median RSS over an hour at most 5 MiB above the hour before it. | Pass. The last hour above the second: 648, 1,430, 1,330 and 1,970 KiB, without telemetry, to the Collector, to the receiver that never answers and through the proxy. The slope: 23, 119, 116 and 116 KiB an hour. Above the run without telemetry: 12,884, 12,076 and 12,830 KiB. After the three outages: 836, 424 and 180 KiB. |
+| Descriptors and threads | Every run: the most after the second hour at most 2 above the most in it. | Pass: descriptors 0, 0, 2 and 0 above, in the same order; threads 2, 1, 0 and 1. To the receiver that never answers the descriptors reached 18 in one sample, in the 18th hour, against 16 in the second: the limit. |
+
+The 24th hour is not whole, and the criteria take the 23 whole hours.
+
+| | Without telemetry | To the Collector | To a receiver that never answers | Through the proxy |
+|---|---:|---:|---:|---:|
+| Median RSS, 2nd hour | 53.4 MiB | 66.0 MiB | 65.4 MiB | 65.2 MiB |
+| Median RSS, 6th hour | 53.4 MiB | 65.6 MiB | 64.5 MiB | 65.6 MiB |
+| Median RSS, 12th hour | 53.8 MiB | 66.0 MiB | 65.3 MiB | 65.6 MiB |
+| Median RSS, 18th hour | 54.2 MiB | 66.9 MiB | 65.7 MiB | 66.9 MiB |
+| Median RSS, 23rd hour | 54.0 MiB | 67.3 MiB | 66.7 MiB | 67.1 MiB |
+| RSS at most | 56.8 MiB | 70.4 MiB | 70.0 MiB | 70.8 MiB |
+| Descriptors at most | 13 | 16 | 18 | 16 |
+| Threads at most | 16 | 17 | 18 | 17 |
+
+The memory rose in the first two hours in all four runs. From the 2nd hour to the 12th each run's
+median ended within 0.4 MiB of where it began. From the 12th to the 23rd the runs with telemetry
+rose 1.3 to 1.5 MiB, and the run without it 0.2 MiB. The three runs with telemetry rose alike,
+with every export taken, with those of the outages failed, and with none taken: the rise does not
+depend on what became of the exports. Their slope is under a quarter of the limit.
 
 ## A real model
 
@@ -610,5 +629,7 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
   sessions failing, an evidence log corrupted, the queue growing, telemetry lost, events lost and a
   session past its limits, and the budget's held for 5 minutes, fire in promtool's tests only, on
   series written in them.
-- The soaks ran 1 hour each, before the tasks dated their events. The soak of 24 hours runs on the
-  code to be released, before the release.
+- The soaks of one hour ran before the tasks dated their events.
+- The soak of 24 hours sampled the RSS, not the heap: the rise of the runs with telemetry over
+  their last 12 hours, about 120 KiB an hour, is measured, not explained. No run was longer than
+  24 hours, and no outage longer than one hour.
