@@ -173,7 +173,8 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   const hourAt = args.indexOf('--hour');
   const hour = hourAt === -1 ? 3600 : Number(args[hourAt + 1]);
-  const files = args.filter((_, index) => index !== hourAt && index !== hourAt + 1);
+  const files =
+    hourAt === -1 ? args : args.filter((_, index) => index !== hourAt && index !== hourAt + 1);
   if (files.length === 0 || !(hour > 0)) {
     process.stderr.write('usage: bun scripts/soak-criteria.ts [--hour N] off.csv [run.csv ...]\n');
     process.exit(2);

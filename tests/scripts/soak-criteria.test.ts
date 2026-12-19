@@ -1,4 +1,7 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
   judgeAgainst,
   judgeRun,
@@ -6,6 +9,10 @@ import {
   type Sample,
   SOAK_CRITERIA,
 } from '../../scripts/soak-criteria.ts';
+
+const SCRIPT = resolve(import.meta.dir, '../../scripts/soak-criteria.ts');
+const root = mkdtempSync(join(tmpdir(), 'nullrivet-soak-criteria-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 // A run of `hours` hours, a sample a minute, its RSS given by the minute.
 const run = (
@@ -116,5 +123,56 @@ describe('the criteria of the soak', () => {
       { elapsed: 0, rss: 40_000, fds: 13, threads: 15, receiver: 'up' },
       { elapsed: 60, rss: 41_000, fds: 14, threads: 15, receiver: 'down' },
     ]);
+  });
+
+  describe('the command', () => {
+    // The samples as daemon-soak.ts writes them.
+    const csv = (samples: Sample[]): string =>
+      [
+        'elapsed_s,rss_kib,fds,threads,descendants,outside,events_sent,sessions,failed,findings,dropped,receiver',
+        ...samples.map(
+          (sample) =>
+            `${sample.elapsed},${sample.rss},${sample.fds},${sample.threads},0,0,0,0,0,0,0,${sample.receiver}`,
+        ),
+        '# end: clean',
+        '',
+      ].join('\n');
+    const judge = (args: string[]) => {
+      const done = Bun.spawnSync([process.execPath, SCRIPT, ...args], { stderr: 'pipe' });
+      return {
+        exit: done.exitCode,
+        verdicts: done.stdout
+          .toString()
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line) as Record<string, unknown>),
+      };
+    };
+    const off = join(root, 'off.csv');
+    const healthy = join(root, 'healthy.csv');
+    writeFileSync(off, csv(run(24, () => 52_000)));
+    // 25,000 KiB above the run without telemetry, past its limit of 20 MiB.
+    writeFileSync(healthy, csv(run(24, () => 77_000)));
+
+    test('takes the first file as the run without telemetry when no --hour is given', () => {
+      const { exit, verdicts } = judge([off, healthy]);
+      expect(exit).toBe(1);
+      expect(verdicts.map((verdict) => verdict.file)).toEqual([off, healthy]);
+      expect(verdicts[0]?.telemetryKiB).toBeUndefined();
+      expect(verdicts[1]?.telemetryKiB).toBe(25_000);
+      expect(verdicts[1]?.pass).toBe(false);
+    });
+
+    test('reads --hour wherever it is given', () => {
+      for (const args of [
+        ['--hour', '3600', off, healthy],
+        [off, healthy, '--hour', '3600'],
+      ]) {
+        const { exit, verdicts } = judge(args);
+        expect(exit).toBe(1);
+        expect(verdicts.map((verdict) => verdict.file)).toEqual([off, healthy]);
+        expect(verdicts[1]?.telemetryKiB).toBe(25_000);
+      }
+    });
   });
 });
