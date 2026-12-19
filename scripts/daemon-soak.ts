@@ -373,6 +373,8 @@ const tally = {
   tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
   telemetryFailed: new Map<string, number>(),
   telemetryRestored: new Map<string, number>(),
+  // Each failure and restore of a signal's export, with the time its record was read.
+  transitions: [] as { signal: string; kind: 'failed' | 'restored'; seen: number }[],
   stats: undefined as Stats | undefined,
 };
 // Why sessions failed, by cause, with the first message and stderr of each cause.
@@ -417,9 +419,11 @@ const take = (record: Record<string, unknown>): void => {
       break;
     case 'telemetry.failed':
       add(tally.telemetryFailed, String(record.signal));
+      tally.transitions.push({ signal: String(record.signal), kind: 'failed', seen: Date.now() });
       break;
     case 'telemetry.restored':
       add(tally.telemetryRestored, String(record.signal));
+      tally.transitions.push({ signal: String(record.signal), kind: 'restored', seen: Date.now() });
       break;
   }
 };
@@ -503,7 +507,21 @@ const writer = setInterval(() => {
 const problems: string[] = [];
 const started = Date.now();
 
-// The receiver's state, at each second: down within an outage, up otherwise.
+// The times the proxy stopped and listened again, one entry an outage.
+const stops: { down: number; up: number }[] = [];
+const reopen = (): void => {
+  try {
+    listen();
+  } catch (error) {
+    problems.push(`the proxy did not listen again: ${(error as Error).message}`);
+    return;
+  }
+  const last = stops.at(-1);
+  if (last !== undefined) last.up = Date.now();
+};
+
+// The receiver's state, at each second: down within an outage, up otherwise. The records are read
+// at each second too, so that a failure or a restore is dated within a second of its record.
 const scheduler =
   receiver === 'intermittent'
     ? setInterval(() => {
@@ -512,13 +530,11 @@ const scheduler =
         if (down && proxy !== undefined) {
           proxy.stop(true);
           proxy = undefined;
+          stops.push({ down: Date.now(), up: Number.POSITIVE_INFINITY });
         } else if (!down && proxy === undefined) {
-          try {
-            listen();
-          } catch (error) {
-            problems.push(`the proxy did not listen again: ${(error as Error).message}`);
-          }
+          reopen();
         }
+        readRecords();
       }, 1_000)
     : undefined;
 
@@ -549,7 +565,7 @@ await Promise.race([Bun.sleep(minutes * 60_000), daemon.exited]);
 clearInterval(writer);
 clearInterval(sampler);
 clearInterval(scheduler);
-if (receiver === 'intermittent' && proxy === undefined) listen();
+if (receiver === 'intermittent' && proxy === undefined) reopen();
 producer.end();
 
 // The daemon finishes what was written: the batches open close, and their sessions run. The run
@@ -641,6 +657,39 @@ if (receiver !== 'none') {
     if (spans.limited > 0) problems.push(`${spans.limited} spans past their trace's limit`);
     const failedOf = (signal: string): number => tally.telemetryFailed.get(signal) ?? 0;
     const restoredOf = (signal: string): number => tally.telemetryRestored.get(signal) ?? 0;
+    // Each outage runs from the proxy's stop to its next stop. In it, a signal's export fails once,
+    // while the proxy is down, and is restored once, after it listens again; before the first
+    // outage it neither fails nor is restored.
+    const outageProblems = (signal: string): string[] => {
+      const seen = tally.transitions.filter((transition) => transition.signal === signal);
+      const found: string[] = [];
+      const early = seen.filter(
+        (transition) => transition.seen < (stops[0]?.down ?? Number.POSITIVE_INFINITY),
+      );
+      if (early.length > 0)
+        found.push(`${signal}: ${early.length} changes before the first outage`);
+      stops.forEach(({ down, up }, index) => {
+        const next = stops[index + 1]?.down ?? Number.POSITIVE_INFINITY;
+        const within = seen.filter(
+          (transition) => transition.seen >= down && transition.seen < next,
+        );
+        const failed = within.filter((transition) => transition.kind === 'failed');
+        const restored = within.filter((transition) => transition.kind === 'restored');
+        if (failed.length !== 1 || restored.length !== 1) {
+          found.push(
+            `${signal}: in outage ${index + 1}, failed ${failed.length} times and restored ${restored.length}`,
+          );
+        } else if ((failed[0]?.seen ?? 0) > up || (restored[0]?.seen ?? 0) < up) {
+          found.push(
+            `${signal}: in outage ${index + 1}, failed after the proxy listened again, or restored before`,
+          );
+        }
+      });
+      return found;
+    };
+    if (receiver === 'intermittent' && stops.length !== outages.length) {
+      problems.push(`the proxy stopped ${stops.length} times for ${outages.length} outages`);
+    }
     for (const signal of signals) {
       const exports = counted[signal];
       if (exports === undefined) continue;
@@ -649,11 +698,7 @@ if (receiver !== 'none') {
       }
       if (receiver === 'intermittent') {
         if (exports.invalid > 0) problems.push(`${signal}: ${exports.invalid} exports invalid`);
-        if (failedOf(signal) !== outages.length || restoredOf(signal) !== outages.length) {
-          problems.push(
-            `${signal}: failed ${failedOf(signal)} times and restored ${restoredOf(signal)}, for ${outages.length} outages`,
-          );
-        }
+        problems.push(...outageProblems(signal));
       }
       if (receiver === 'unanswered') {
         if (exports.exported > 0) problems.push(`${signal}: ${exports.exported} exports taken`);
