@@ -1,11 +1,14 @@
 import { writeFileSync } from 'node:fs';
-import { eventClock } from '../../src/cli/output.ts';
 
 // A stand-in for a task the daemon starts: it records what it was given (arguments, environment
 // and stdin) in a file, then writes the NDJSON of its scenario, each line with its time, as a
 // task does.
 const [scenario, record, ...args] = process.argv.slice(2);
-const clock = eventClock();
+// The time of each line, as the CLI's clock writes it. It is not imported: the CLI's module loads
+// its dependencies before this file runs, and on a slow runner the task would still be starting
+// when the tests' timings expect it to ignore signals, to have opened its log, or to have ended.
+const anchor = Date.now() - performance.now();
+const clock = (): string => new Date(anchor + performance.now()).toISOString();
 const emit = (event: Record<string, unknown>): void => {
   process.stdout.write(`${JSON.stringify({ v: 1, at: clock(), ...event })}\n`);
 };

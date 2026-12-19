@@ -318,6 +318,7 @@ describe('a session and its telemetry', () => {
     return rest;
   };
 
+  // Six tasks, one after another: on a slow runner they take longer than the default 5 seconds.
   test('makes the same record with the telemetry as without it', async () => {
     for (const scenario of ['complete', 'odd-tools', 'report-with-finding']) {
       const batchRule = rule();
@@ -328,7 +329,7 @@ describe('a session and its telemetry', () => {
         .session.record;
       expect(comparable(withIt)).toEqual(comparable(without));
     }
-  });
+  }, 30_000);
 
   test('drops the tool events the telemetry cannot use, and the session goes on as if it had none', async () => {
     const { telemetry, recorded } = await telemetryOf();
