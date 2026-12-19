@@ -585,9 +585,18 @@ describe.if(runs)("the adapter behind the unit's socat", () => {
   test('ends on the SIGTERM of a stop with a status the unit counts as clean', async () => {
     const { path } = await daemonSocket();
     const { child } = await listen(TCP_ADDRESS, path);
+    // Stopped idle, as a unit usually is: once the process that answered the probe of listen has
+    // ended.
+    const children = `/proc/${child.pid}/task/${child.pid}/children`;
+    for (let tries = 0; readFileSync(children, 'utf8').trim() !== '' && tries < 100; tries += 1) {
+      await Bun.sleep(20);
+    }
     child.kill('SIGTERM');
+    const status = await child.exited;
     const clean = (UNIT.match(/^SuccessExitStatus=(.+)$/m)?.[1] ?? '').split(' ').map(Number);
-    expect(clean).toContain(await child.exited);
+    // socat's journal says why, should it end otherwise.
+    const journal = await new Response(child.stderr as ReadableStream).text();
+    expect({ clean: clean.includes(status), status, journal }).toMatchObject({ clean: true });
   });
 
   test("over TLS, takes Alertmanager's certificate alone", async () => {
