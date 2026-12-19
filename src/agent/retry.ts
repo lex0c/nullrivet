@@ -1,6 +1,7 @@
 import { ProviderRequestError } from '../providers/errors.ts';
 import type { GenerateRequest, Provider, StreamEvent } from '../providers/types.ts';
 import { AbortError, abortableSleep } from './abortable.ts';
+import type { ModelCalls, Retry } from './model-calls.ts';
 
 export interface RetryOptions {
   maxAttempts: number;
@@ -17,7 +18,13 @@ export const DEFAULT_RETRY: RetryOptions = {
 // Caps a server-supplied Retry-After so a pathological value cannot stall a turn indefinitely.
 export const MAX_RETRY_AFTER_MS = 8_000;
 
-const NETWORK_ERROR_CODES = ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'];
+export const NETWORK_ERROR_CODES = [
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+];
 
 // Duck-typed so no SDK error class has to be imported: the SDKs expose `.status` on HTTP errors
 // and Node exposes `.code` on network errors.
@@ -62,31 +69,46 @@ export const retryAfterMs = (e: unknown): number | undefined => {
 };
 
 // Retries only failures that happen before the first event. Once an event has been yielded the
-// consumer has already acted on it, and replaying the stream would duplicate output.
+// consumer has already acted on it, and replaying the stream would duplicate output. With `calls`,
+// each attempt is announced and ended as an event; `retry` is set when the request itself repeats
+// one that failed.
 export async function* generateWithRetry(
   provider: Provider,
   req: GenerateRequest,
   signal?: AbortSignal,
   options: RetryOptions = DEFAULT_RETRY,
+  calls?: ModelCalls,
+  retry?: Retry,
 ): AsyncIterable<StreamEvent> {
   const sleep = options.sleep ?? abortableSleep;
   let attempt = 0;
+  let repeating = retry;
   while (true) {
     if (signal?.aborted) throw new AbortError();
     attempt += 1;
     let yieldedAny = false;
+    const call = calls?.start(signal, repeating);
     try {
       for await (const ev of provider.generate(req, signal)) {
+        call?.saw(ev);
         yieldedAny = true;
         yield ev;
       }
+      call?.completed();
       return;
     } catch (e) {
+      call?.failed(e);
       if (yieldedAny || attempt >= options.maxAttempts || !isRetryableError(e)) throw e;
       // Waiting less than the server asked for only spends an attempt against a saturated limit.
       const backoff = options.baseDelayMs * 4 ** (attempt - 1);
       const delay = Math.min(Math.max(backoff, retryAfterMs(e) ?? 0), MAX_RETRY_AFTER_MS);
+      const waitFrom = calls?.now() ?? 0;
       await sleep(delay, signal);
+      if (call !== undefined && calls !== undefined) {
+        repeating = { attempt: call.attempt + 1, backoffMs: calls.now() - waitFrom };
+      }
+    } finally {
+      call?.stopped();
     }
   }
 }

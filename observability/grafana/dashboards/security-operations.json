@@ -1,0 +1,1663 @@
+{
+  "uid": "nullrivet-security",
+  "title": "Security Operations",
+  "description": "The sessions' findings and failures, the delivery of their alerts, the verification of their evidence, and the health of the pipeline.",
+  "tags": [
+    "nullrivet"
+  ],
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "1m",
+  "schemaVersion": 42,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {
+    "quick_ranges": [
+      {
+        "display": "Last 15 minutes",
+        "from": "now-15m",
+        "to": "now"
+      },
+      {
+        "display": "Last 30 minutes",
+        "from": "now-30m",
+        "to": "now"
+      },
+      {
+        "display": "Last 1 hour",
+        "from": "now-1h",
+        "to": "now"
+      },
+      {
+        "display": "Last 3 hours",
+        "from": "now-3h",
+        "to": "now"
+      },
+      {
+        "display": "Last 6 hours",
+        "from": "now-6h",
+        "to": "now"
+      },
+      {
+        "display": "Last 12 hours",
+        "from": "now-12h",
+        "to": "now"
+      },
+      {
+        "display": "Last 24 hours",
+        "from": "now-24h",
+        "to": "now"
+      },
+      {
+        "display": "Last 2 days",
+        "from": "now-2d",
+        "to": "now"
+      },
+      {
+        "display": "Last 7 days",
+        "from": "now-7d",
+        "to": "now"
+      },
+      {
+        "display": "Today so far",
+        "from": "now/d",
+        "to": "now"
+      },
+      {
+        "display": "Yesterday",
+        "from": "now-1d/d",
+        "to": "now-1d/d"
+      }
+    ]
+  },
+  "timezone": "browser",
+  "links": [
+    {
+      "title": "nullrivet",
+      "type": "dashboards",
+      "tags": [
+        "nullrivet"
+      ],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "icon": "external link",
+      "tooltip": "",
+      "url": ""
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "type": "datasource",
+        "name": "datasource",
+        "label": "Data source",
+        "query": "prometheus",
+        "refresh": 1,
+        "regex": "",
+        "current": {},
+        "options": [],
+        "hide": 0
+      },
+      {
+        "type": "query",
+        "name": "environment",
+        "label": "Environment",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": "label_values(nullrivet_daemon_sessions_running, deployment_environment_name)",
+        "definition": "label_values(nullrivet_daemon_sessions_running, deployment_environment_name)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      },
+      {
+        "type": "query",
+        "name": "namespace",
+        "label": "Namespace",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": "label_values(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\"}, service_namespace)",
+        "definition": "label_values(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\"}, service_namespace)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      },
+      {
+        "type": "query",
+        "name": "host",
+        "label": "Host",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": "label_values(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\"}, host_name)",
+        "definition": "label_values(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\"}, host_name)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      },
+      {
+        "type": "query",
+        "name": "instance",
+        "label": "Instance",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": "label_values(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\"}, instance)",
+        "definition": "label_values(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\"}, instance)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      },
+      {
+        "type": "query",
+        "name": "rule",
+        "label": "Rule",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": "label_values(nullrivet_daemon_queue_wait_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}, nullrivet_rule)",
+        "definition": "label_values(nullrivet_daemon_queue_wait_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}, nullrivet_rule)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Findings",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Critical findings",
+      "description": "Findings of critical severity the sessions recorded in the period.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(((last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"critical\"}[$__range]) - (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"critical\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"critical\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"critical\"}[$__range]) unless (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"critical\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"critical\"}[1d] offset $__range)))))) or on() (0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "High findings",
+      "description": "Findings of high severity the sessions recorded in the period.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(((last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"high\"}[$__range]) - (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"high\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"high\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"high\"}[$__range]) unless (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"high\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_severity=~\"high\"}[1d] offset $__range)))))) or on() (0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Findings",
+      "description": "Findings of every severity the sessions recorded in the period.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(((last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__range]) - (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__range]) unless (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[1d] offset $__range)))))) or on() (0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Sessions failed",
+      "description": "Sessions concluded in the period that failed: their task ended with an error, or the daemon failed them. A failed session may have left a grave alert without its finding.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(((last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[$__range]) - (last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[$__range]) unless (last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[1d] offset $__range)))))) or on() (0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Events unrouted",
+      "description": "Events of a source no rule takes, dropped in the period: a shim or a rule may be misnamed. The rule filter does not apply: these metrics have no rule.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(((last_over_time(nullrivet_daemon_events_dropped_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_reason=~\"unrouted\"}[$__range]) - (last_over_time(nullrivet_daemon_events_dropped_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_reason=~\"unrouted\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_events_dropped_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_reason=~\"unrouted\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_events_dropped_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_reason=~\"unrouted\"}[$__range]) unless (last_over_time(nullrivet_daemon_events_dropped_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_reason=~\"unrouted\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_events_dropped_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_reason=~\"unrouted\"}[1d] offset $__range)))))) or on() (0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Notifications not delivered",
+      "description": "Notifications given up after their attempts, or dropped from a full queue, in the period. The rule filter does not apply: these metrics have no rule.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(((last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped\"}[$__range]) - (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped\"}[$__range]) unless (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped\"}[1d] offset $__range)))))) or on() (0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Findings by severity",
+      "description": "Findings the sessions recorded in each interval, by severity.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "critical"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "high"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "medium"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "low"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "info"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum by (nullrivet_severity) (((last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__interval]) - (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[1d] offset $__interval))) or (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__interval]) unless (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[1d] offset $__interval)))))) or on() label_replace(0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval])), \"nullrivet_severity\", \"none\", \"\", \"\")",
+          "legendFormat": "{{nullrivet_severity}}",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "bargauge",
+      "title": "Findings by rule",
+      "description": "Findings the sessions recorded in the period, by rule.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "showUnfilled": true,
+        "sizing": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sort_desc(sum by (nullrivet_rule) (((last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__range]) - (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__range]) unless (last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_findings_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[1d] offset $__range))))))) or on() label_replace(0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])), \"nullrivet_rule\", \"none\", \"\", \"\")",
+          "legendFormat": "{{nullrivet_rule}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "bargauge",
+      "title": "Sessions failed by kind",
+      "description": "Sessions concluded in the period that failed, by how: the task's error, or the daemon's failure.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "showUnfilled": true,
+        "sizing": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sort_desc(sum by (nullrivet_outcome) (((last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[$__range]) - (last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[$__range]) unless (last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_session_duration_seconds_count{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_outcome=~\"error|unsafe|spawn|protocol|deadline|no end|inconsistent\"}[1d] offset $__range))))))) or on() label_replace(0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])), \"nullrivet_outcome\", \"none\", \"\", \"\")",
+          "legendFormat": "{{nullrivet_outcome}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "Alert delivery",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 13
+      },
+      "panels": []
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "First event to notification by channel",
+      "description": "From the first event of a batch, as the daemon read it, to a channel's taking a notification of its session, retries included: quantiles of the notifications of the last few intervals. The rule filter does not apply: these metrics have no rule.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le, nullrivet_channel) (((last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval]) - (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval] offset $__rate_interval) or last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__rate_interval))) or (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval]) unless (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval] offset $__rate_interval) or last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__rate_interval))))))",
+          "legendFormat": "{{nullrivet_channel}} P50",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, nullrivet_channel) (((last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval]) - (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval] offset $__rate_interval) or last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__rate_interval))) or (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval]) unless (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval] offset $__rate_interval) or last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__rate_interval))))))",
+          "legendFormat": "{{nullrivet_channel}} P95",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le, nullrivet_channel) (((last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval]) - (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval] offset $__rate_interval) or last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__rate_interval))) or (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval]) unless (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__rate_interval] offset $__rate_interval) or last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__rate_interval))))))",
+          "legendFormat": "{{nullrivet_channel}} P99",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "heatmap",
+      "title": "First event to notification",
+      "description": "From the first event of a batch to a channel's taking a notification of its session: the notifications of each interval, all channels together, by duration. The rule filter does not apply: these metrics have no rule.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "calculate": false,
+        "cellGap": 1,
+        "color": {
+          "mode": "scheme",
+          "scheme": "Oranges",
+          "steps": 64,
+          "exponent": 0.5,
+          "fill": "dark-orange"
+        },
+        "filterValues": {
+          "le": 1e-9
+        },
+        "legend": {
+          "show": true
+        },
+        "rowsFrame": {
+          "layout": "le"
+        },
+        "tooltip": {
+          "mode": "single",
+          "yHistogram": true,
+          "showColorScale": false
+        },
+        "yAxis": {
+          "axisPlacement": "left",
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (le) (((last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval]) - (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__interval))) or (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval]) unless (last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_alert_delivery_duration_seconds_bucket{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__interval)))))",
+          "legendFormat": "{{le}}",
+          "instant": false,
+          "range": true,
+          "format": "heatmap"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Notifications not delivered or held back",
+      "description": "Notifications in each interval that failed, were dropped from a full queue, were limited by the rate of their channel or suppressed as a repeat, by channel and outcome. The rule filter does not apply: these metrics have no rule.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum by (nullrivet_channel, nullrivet_outcome) (((last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped|limited|suppressed\"}[$__interval]) - (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped|limited|suppressed\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped|limited|suppressed\"}[1d] offset $__interval))) or (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped|limited|suppressed\"}[$__interval]) unless (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped|limited|suppressed\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"failed|dropped|limited|suppressed\"}[1d] offset $__interval)))))) or on() label_replace(0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval])), \"nullrivet_channel\", \"none\", \"\", \"\")",
+          "legendFormat": "{{nullrivet_channel}} {{nullrivet_outcome}}",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Notifications limited",
+      "description": "Notifications held back by the rate of their channel in the period, told in a summary at the end of the minute. The rule filter does not apply: these metrics have no rule.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(((last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"limited\"}[$__range]) - (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"limited\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"limited\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"limited\"}[$__range]) unless (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"limited\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"limited\"}[1d] offset $__range)))))) or on() (0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "Notifications suppressed",
+      "description": "Notifications not given to a channel in the period as repeats of one it delivered within 10 minutes. The rule filter does not apply: these metrics have no rule.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(((last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"suppressed\"}[$__range]) - (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"suppressed\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"suppressed\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"suppressed\"}[$__range]) unless (last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"suppressed\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_notifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_outcome=~\"suppressed\"}[1d] offset $__range)))))) or on() (0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "Evidence",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "panels": []
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "Evidence corrupted",
+      "description": "Evidence logs the daemon's verifier found corrupted in the period: their chain broken, or not ending with the hash the task declared.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 31
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(((last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"corrupted\"}[$__range]) - (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"corrupted\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"corrupted\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"corrupted\"}[$__range]) unless (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"corrupted\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"corrupted\"}[1d] offset $__range)))))) or on() (0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "stat",
+      "title": "Evidence incomplete",
+      "description": "Evidence logs the daemon's verifier found incomplete in the period.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 31
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(((last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"incomplete\"}[$__range]) - (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"incomplete\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"incomplete\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"incomplete\"}[$__range]) unless (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"incomplete\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"incomplete\"}[1d] offset $__range)))))) or on() (0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "stat",
+      "title": "Evidence unverified",
+      "description": "Evidence logs the daemon's verifier could not be run on in the period.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 31
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(((last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"unverified\"}[$__range]) - (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"unverified\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"unverified\"}[1d] offset $__range))) or (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"unverified\"}[$__range]) unless (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"unverified\"}[$__range] offset $__range) or last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\", nullrivet_verdict=~\"unverified\"}[1d] offset $__range)))))) or on() (0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__range])))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Evidence verdicts",
+      "description": "What the daemon's verifier found of the evidence logs in each interval: complete, incomplete, corrupted, or unverified.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 31
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum by (nullrivet_verdict) (((last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__interval]) - (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[1d] offset $__interval))) or (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__interval]) unless (last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_evidence_verifications_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\", nullrivet_rule=~\"$rule\"}[1d] offset $__interval)))))) or on() label_replace(0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval])), \"nullrivet_verdict\", \"none\", \"\", \"\")",
+          "legendFormat": "{{nullrivet_verdict}}",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "row",
+      "title": "Pipeline health",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 39
+      },
+      "panels": []
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Heartbeat beats by outcome",
+      "description": "Beats due in each interval: sent to the check, failed, or withheld while the daemon cannot vouch for its pipeline. The rule filter does not apply: these metrics have no rule.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum by (nullrivet_outcome) (((last_over_time(nullrivet_daemon_heartbeat_beats_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval]) - (last_over_time(nullrivet_daemon_heartbeat_beats_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_heartbeat_beats_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__interval))) or (last_over_time(nullrivet_daemon_heartbeat_beats_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval]) unless (last_over_time(nullrivet_daemon_heartbeat_beats_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_heartbeat_beats_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__interval)))))) or on() label_replace(0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval])), \"nullrivet_outcome\", \"none\", \"\", \"\")",
+          "legendFormat": "{{nullrivet_outcome}}",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Canaries by outcome",
+      "description": "Canaries in each interval, all checks together: received, sent to their check, failed, limited to one post a minute, refused as late, early or replayed, or unknown. The rule filter does not apply: these metrics have no rule.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum by (nullrivet_outcome) (((last_over_time(nullrivet_daemon_canaries_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval]) - (last_over_time(nullrivet_daemon_canaries_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_canaries_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__interval))) or (last_over_time(nullrivet_daemon_canaries_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval]) unless (last_over_time(nullrivet_daemon_canaries_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval] offset $__interval) or last_over_time(nullrivet_daemon_canaries_total{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[1d] offset $__interval)))))) or on() label_replace(0 * max(max_over_time(nullrivet_daemon_sessions_running{deployment_environment_name=~\"$environment\", service_namespace=~\"$namespace\", host_name=~\"$host\", instance=~\"$instance\"}[$__interval])), \"nullrivet_outcome\", \"none\", \"\", \"\")",
+          "legendFormat": "{{nullrivet_outcome}}",
+          "instant": false,
+          "range": true
+        }
+      ]
+    }
+  ]
+}

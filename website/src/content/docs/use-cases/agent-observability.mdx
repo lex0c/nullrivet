@@ -1,0 +1,261 @@
+---
+title: Agent observability
+searchTitle: Monitoring AI agents with OpenTelemetry
+description: "Find why sessions are slow, tokens rise, events or notifications are lost, or a model fails, from an AI agent daemon's metrics, traces and alerts."
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+import eventsDropped from '../../../assets/observability/events-dropped-by-reason.webp';
+import heartbeat from '../../../assets/observability/heartbeat-beats-by-outcome.webp';
+import notifications from '../../../assets/observability/notifications-not-delivered-or-held-back.webp';
+import retries from '../../../assets/observability/retries-by-model.webp';
+import trace from '../../../assets/observability/session-trace.webp';
+import tokens from '../../../assets/observability/tokens-by-model.webp';
+
+A [daemon](/automation/daemon/) that investigates events unattended raises questions of its own:
+why its sessions take longer, where its tokens go, whether an event or an alert was lost on the way.
+With [observability](/automation/observability/) set up, each question has panels that answer it.
+Each section below names them in the order to open them, and how to read them.
+
+| Setting | Value |
+|---|---|
+| Daemon | A `telemetry` block, with `metrics` and `traces` |
+| Stack | The repository's `observability/compose.yaml`, with `compose.grafana.yaml` for Grafana |
+| Where to look | Grafana on `http://127.0.0.1:3000`; Prometheus's alerts on `http://127.0.0.1:9090/alerts` |
+
+<Aside>
+The screenshots show a demonstration: a synthetic load, with stand-ins for the model and the
+notification channels. No real host, model or channel took part.
+</Aside>
+
+## Sessions are slow
+
+<Steps>
+
+1. On the **Operations Overview**, compare *Session duration* with *Queue wait by rule*. A session
+   that waits long before it starts is held by the concurrency or the budget, not by its work:
+   *Hourly budget used* and *Budget held* show the budget holding batches back.
+
+2. On the **Investigation Explorer**, set *Sessions of at least* to the duration you call slow, and
+   choose the rule.
+
+3. Click a session's span ID. Its trace shows where the time went.
+
+</Steps>
+
+<Screenshot
+  src={trace}
+  alt="A session's trace, 23 spans over 10 seconds: the wait in the queue, the session's check, then invoke_agent web with the start of the task, the requests to the model, chat llama3.1:8b, those in error each followed by a nullrivet.model.backoff of about 200 ms, and the tool calls, execute_tool read_file, one of them in error."
+>
+  A session whose requests to the model failed and were sent again after a backoff.
+</Screenshot>
+
+- A long `nullrivet.queue.wait`: the session waited for a place or for the budget.
+- A long `nullrivet.task.start`: the sandbox was slow to start.
+- Many `chat <model>` spans, with `nullrivet.model.backoff` between them: the provider refused
+  requests, which were sent again. *Attempts in error by class*, on **AI Performance**, tells which
+  refusal.
+- A long `chat <model>`: the model's answer took long. *Time to first token* tells a provider slow
+  to answer from a long answer.
+- A long `execute_tool <tool>`: a command or a read took the time.
+
+## Token use went up
+
+<Steps>
+
+1. On **AI Performance**, open *Tokens by model* and *Tokens by type*: which model, and whether the
+   input or the output grew.
+
+2. On the **Operations Overview**, compare with *Sessions started* and *Lines received* over the
+   same period: more sessions from more events, or more tokens in each session.
+
+3. On **AI Performance**, check *Compactions*: sessions whose context grew past the model's window
+   were summarized.
+
+</Steps>
+
+<Screenshot
+  src={tokens}
+  alt="The panel Tokens by model: stacked bars of each minute's tokens, for ollama/llama3.1:8b and ollama/qwen2.5-coder:7b, from 5 thousand to 87 thousand a minute."
+>
+  Tokens by model, in each minute of the demonstration.
+</Screenshot>
+
+- More sessions with the same tokens each: more events reach the rules. Narrow what the sources
+  send, or the rules' `batch` settings that gather events into one session.
+- More input in each session: larger events, or longer investigations that read more. The model's
+  answers come back as input on the next request, so a session with more steps grows its input.
+- *Estimated share* is the part of the tokens the provider did not report, which the agent
+  estimated.
+- The hourly budget's `tokensPerHour` holds a session back until its rule's `maxTokens` fits within
+  the last hour's tokens, and settles the session at the tokens it reported when it ends. It is
+  kept on the agent's estimates and the provider's reports, not a ceiling the provider enforces: a
+  request can be counted above its estimate.
+
+## Security events are lost
+
+<Steps>
+
+1. On the **Operations Overview**, open *Events dropped* and *Events dropped by reason*.
+
+2. On **Security Operations**, check *Canaries by outcome*: a canary that stops arriving tells of
+   events lost before the daemon, in the collector that sends them.
+
+3. In Prometheus's alerts, look for `NullrivetEventsLost` and `NullrivetUnroutedEvents`.
+
+</Steps>
+
+<Screenshot
+  src={eventsDropped}
+  alt="The panel Events dropped by reason: bars in each minute, of events that were not events, events of a source no rule takes, and events still waiting when a daemon stopped."
+>
+  Events dropped by reason: lines that were not events, a source no rule takes, and events still
+  waiting when the daemon stopped.
+</Screenshot>
+
+| Reason | What happened |
+|---|---|
+| `invalid` | A line that is not an event. |
+| `unrouted` | An event of a source no rule takes: a collector sends what no rule was written for. |
+| `queue` | The queue, or its rule's share, was full of batches as grave or graver. |
+| `memory` | The events waiting reached their memory limit. |
+| `window` | An offensive rule's engagement window had ended. |
+| `stopped` | The daemon stopped with the events still waiting. |
+| `unrecorded` | The events of a session that could not be started or recorded. |
+
+`queue` and `memory` mean the daemon receives more than it investigates: raise the `concurrency` or
+the budget, or narrow what the sources send. Events deduplicated, in *Lines received and events
+deduplicated*, are repeats of an event already taken, not losses.
+
+## A notification did not arrive
+
+<Steps>
+
+1. On **Security Operations**, open *Notifications not delivered or held back*, by channel.
+
+2. On the **Investigation Explorer**, the table *Notifications not delivered* lists those that
+   `failed` or were `dropped`, when traces are exported. A session's notification is in its
+   session's trace, when `sampleRate` drew the session; the daemon's own, and a minute's summary,
+   are traces of their own.
+
+3. In Prometheus's alerts, `NullrivetNotificationFailure` names the channel.
+
+</Steps>
+
+<Screenshot
+  src={notifications}
+  alt="The panel Notifications not delivered or held back: bars in each minute, by channel and outcome: most of them the chat channel's notifications held back by its limit, two of the pager's failed, and repeats suppressed on the pager and the siem."
+>
+  Notifications not delivered or held back, by channel and outcome.
+</Screenshot>
+
+| Outcome | What happened |
+|---|---|
+| `failed` | A final answer, as a 400 or a 401, at any attempt; no answer, or a 408, 429 or 5xx, through all four; or the daemon stopped first. |
+| `dropped` | The channel's queue was full; its least severe notification was dropped. |
+| `limited` | Past the channel's `perMinute`; one message at the minute's end tells what was held back. |
+| `suppressed` | A repeat of one the channel delivered in the last 10 minutes, or still has to send, not routed higher. |
+
+A notification `limited` or `suppressed` is counted, and has no trace of its own: the limited ones
+are told in the minute's summary, whose trace links to those of the first 32 sessions it held back
+that were traced.
+
+A notification that arrived late shows in *First event to notification by channel*. A
+notification never made is not here: check the routes, which send nothing a route does not take.
+`nullrivet --daemon <config.json> --test-notifications` sends a test message to each channel.
+
+## Daemon health
+
+<Steps>
+
+1. In Prometheus's alerts, `NullrivetDaemonDown` fires when a daemon has exported nothing for 5
+   minutes: it stopped, or its telemetry no longer arrives.
+
+2. On any dashboard, *No data* where a count would be means no daemon of the filters exported in the
+   period; 0 means one did, and counted nothing.
+
+3. On **Security Operations**, open *Heartbeat beats by outcome*.
+
+4. On the **Operations Overview**, check *Sessions running, overdue and checks stalled*.
+
+</Steps>
+
+<Screenshot
+  src={heartbeat}
+  alt="The panel Heartbeat beats by outcome: one beat withheld in the first minute, one that failed in the second, and the beats sent to the check after them, two or three a minute."
+>
+  Heartbeat beats by outcome: sent, one withheld, and one the check did not take.
+</Screenshot>
+
+The heartbeat reaches a check outside the stack, which alerts when the beats stop, so a daemon that
+stops is told even when the telemetry stops with it. `withheld` beats mean the daemon is running but
+cannot vouch for its pipeline: an input closed, a channel that delivers nothing, the budget holding
+a session back, a session past its limits, a rule's checks that did not end, or a budget file that
+cannot be written. The
+`heartbeat.withheld` record names the reason. A session past every limit it holds shows as
+*overdue*, and `NullrivetSessionsOverdue` fires after 5 minutes; `NullrivetQueueGrowing`, when the
+queue has not emptied in 15 minutes and grows.
+
+## Evidence integrity
+
+The sessions of an offensive rule whose engagement names an evidence directory keep an [evidence
+log](/security/evidence-log/), which the daemon's verifier checks once each task ended. On
+**Security Operations**, the *Evidence* row counts its verdicts, and `NullrivetEvidenceCorrupted`
+fires, by rule, for a log found corrupted.
+
+| Verdict | What the verifier found |
+|---|---|
+| `complete` | The chain is whole, and ends with the hash the task declared. |
+| `incomplete` | The chain is consistent but unfinished: a line cut short, no end, operations without an outcome, or outputs not saved whole. |
+| `corrupted` | The chain is broken, or does not end with the hash the task declared. |
+| `unverified` | The verifier did not end: it ran past its time, or its session was killed or cancelled first. |
+
+A corrupted log is not a record of what ran that you can rely on. The session's record keeps what
+the task declared of its log apart from what the verifier found, to compare them. The demonstration
+runs no offensive rule, so it has no panel of these to show.
+
+## Model failure rates
+
+<Steps>
+
+1. On **AI Performance**, choose each model in the *Model* filter, and compare *Attempts* with
+   *Attempts in error*.
+
+2. Open *Attempts in error by class* for what failed, and *Retries by model* for the requests sent
+   again.
+
+3. On the **Investigation Explorer**, the table *Requests to the model in error* lists the failed
+   attempts of the sessions traced, each in its session's trace.
+
+</Steps>
+
+<Screenshot
+  src={retries}
+  alt="The panel Retries by model: bars in each minute of the requests sent again, 7 to 9 in the minutes that had any, a little more than half of them for ollama/llama3.1:8b and the rest for ollama/qwen2.5-coder:7b."
+>
+  Retries by model: the requests sent again after one that failed.
+</Screenshot>
+
+| Class | What failed |
+|---|---|
+| `rate_limit` | The provider answered 429: too many requests. |
+| `server` | The provider answered 5xx. |
+| `client` | Another 4xx: a request the provider refuses, such as an unknown model or a key it does not take. |
+| `network`, `stall`, `stream` | The connection failed, the answer stopped coming, or the stream was cut. |
+| `context_overflow` | The context exceeded the model's window. |
+| `stale_reasoning`, `other` | The provider refused the reasoning of earlier turns, which the agent removes before sending again; or another error. |
+
+`rate_limit`, `server` and `network` errors are sent again after a backoff; many of them cost time,
+in *Backoff time*, more than tokens. `client` errors are not, and come back the same until the
+configuration changes. *Attempt duration by model* and *Time to first token* compare the models'
+speed.
+
+## Where to read more
+
+[Observability](/automation/observability/) sets up the stack and the daemon, and shows each
+dashboard.
+[observability/README.md](https://github.com/lex0c/nullrivet/blob/main/observability/README.md)
+describes each panel and each alert's exact condition, and
+[TELEMETRY.md](https://github.com/lex0c/nullrivet/blob/main/docs/TELEMETRY.md) every metric and
+attribute.

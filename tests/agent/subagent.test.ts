@@ -543,6 +543,8 @@ describe('delegate', () => {
     const usage = activity.filter((e) => e.type === 'usage');
     expect(usage).toHaveLength(2);
     for (const event of usage) expect(event).toMatchObject({ subagent: expect.any(String) });
+    // The subagent's requests are not announced: its usage names none of them.
+    for (const event of usage) expect(event).not.toHaveProperty('id');
   });
 });
 

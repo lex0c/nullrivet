@@ -234,7 +234,9 @@ Applies text replacements to an existing file.
   `removed`.
 - **Diff on screen.** The interactive session shows those lines under the call, so its scrollback,
   and any recording of the terminal, can hold lines of a file the agent overwrote without reading
-  it, a secret included.
+  it, a secret included. For a file of credentials, found as the reads of credentials are, the
+  diff of a write or an edit holds the counts alone, in every mode: the lines a write removes, and
+  those around an edit, are the file's.
 
 ## bash
 

@@ -66,6 +66,7 @@ export default defineConfig({
             'automation/daemon',
             'automation/events',
             'automation/notifications',
+            'automation/observability',
             'automation/mcp-servers',
             'automation/integrations',
           ],
@@ -100,6 +101,7 @@ export default defineConfig({
           items: [
             'use-cases/alert-triage',
             'use-cases/host-monitoring',
+            'use-cases/agent-observability',
             'use-cases/host-hardening',
             'use-cases/infrastructure-troubleshooting',
             'use-cases/incident-response',

@@ -518,7 +518,7 @@ controls, zero-width and unusual spaces) are shown as their code point, such as 
 | Allow once | This call runs. |
 | Allow this exact command (or these exact arguments) for this session | Calls of the same tool with the same arguments run without asking; for `edit_file` and `write_file`, only while the write reaches the same file. A command allowed for `bash` still asks as `bash_background`. |
 | Allow edits and overwrites of this file for this session | `edit_file` and `write_file` calls on that file run without asking. The file is the one the write reaches, links followed. |
-| Allow all file changes in this project for this session | `edit_file` and `write_file` calls on files in the project directory run without asking, except those that run without anyone invoking them, which still ask: files in a `.git` directory, whose hooks and configuration git runs and `git status` does not show; git hooks (`.husky/`, `.githooks/`, and without a sandbox the directory `core.hooksPath` names, in any git configuration, and the `.husky` above husky 9's `.husky/_`; when git refuses the repository, as one owned by another user, every file asks) and the configuration of pre-commit, lefthook and husky 4, and lefthook's scripts; CI workflows (GitHub, GitLab, CircleCI, Buildkite, Jenkins, Azure Pipelines, Bitbucket); `.envrc`; editor tasks; development containers; and coding agents' settings and instructions (`.claude/`, `.cursor/`, `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`), at the project's root and at the root of a git repository inside it, such as a submodule. The request says what such a file is. Without a sandbox they write to your files directly. |
+| Allow all file changes in this project for this session | `edit_file` and `write_file` calls on files in the project directory run without asking, except those that run without anyone invoking them, which still ask: files in a `.git` directory, whose hooks and configuration git runs and `git status` does not show; git hooks (`.husky/`, `.githooks/`, and without a sandbox the directory `core.hooksPath` names, in any git configuration, and the `.husky` above husky 9's `.husky/_`; when git refuses the repository, as one owned by another user, every file asks) and the configuration of pre-commit, lefthook and husky 4, and lefthook's scripts; CI workflows (GitHub, GitLab, Gitea, Forgejo, CircleCI, Buildkite, Jenkins, Azure Pipelines, Bitbucket); `.envrc`; editor tasks; development containers; and coding agents' settings, MCP servers and instructions (`.claude/`, `.cursor/`, `.gemini/`, `.mcp.json`, `.vscode/mcp.json`, `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.github/instructions/`), at the project's root and at the root of a git repository inside it, such as a submodule. The request says what such a file is. Without a sandbox they write to your files directly. |
 | Allow every `bash_jobs` call for this session | Offered for `bash_jobs` alone, which changes nothing. `bash_kill` is approved call by call. |
 | Deny, or Deny and give a reason | The call does not run. The model gets an `approval.denied` error, with your reason when you gave one, and is told not to reach the same effect another way. |
 
@@ -723,7 +723,14 @@ runs past every limit it holds, a rule's checks before a session are held by its
 the file it keeps its hourly budget in across restarts cannot be written.
 With `canaries`, each canary, an event a generator made through a
 collector's real path, renews a check of its own when it arrives in time, so that a collector that
-stops delivering, or delivers late, makes its check alert. `--check` validates the configuration, and `--test-notifications` sends a
+stops delivering, or delivers late, makes its check alert. With `telemetry`, it exports metrics of
+its work, and traces of its sessions, over OTLP/HTTP to a receiver of the operator's, such as an
+OpenTelemetry Collector: counts, durations and the configuration's names, never text of a task, a
+model or an event; it is off without the block, and reads no `OTEL_*` variable.
+[observability/](observability/) starts a Collector, Tempo and Prometheus on this host to receive
+them, and Grafana with them if you want it, with dashboards of the daemons' operations, of their
+use of the model, of their findings and alerts and of their sessions' traces, and Prometheus's
+alerts on them, on a network with no route out of the host. `--check` validates the configuration, and `--test-notifications` sends a
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
 timer of the system's that tells a second check, every 5 minutes, that its unit is still active.
@@ -838,10 +845,19 @@ output does not stop them. With `--json` the summary of the changes is part of t
 it the summary goes to stderr, which is not waited for. A stdout lost once the application has
 started does not undo it.
 
-With `--json`, stdout carries only NDJSON, one event per line, each with a `v` schema version:
+With `--json`, stdout carries only NDJSON, one event per line, each with a `v` schema version and
+`at`, the time the event was emitted, in ISO 8601 UTC with milliseconds. The date is read once, at
+the start, and the times advance by the monotonic clock: a change of the date during the run moves
+no event against the others, and no event is dated before the one written before it.
 
 ```bash
 nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.type == "tool:start")'
+```
+
+```json
+{"v":1,"at":"2026-12-17T12:00:00.000Z","type":"model:start","id":"m1","attempt":1}
+{"v":1,"at":"2026-12-17T12:00:00.600Z","type":"model:end","id":"m1","outcome":"error","durationMs":600,"error":"server"}
+{"v":1,"at":"2026-12-17T12:00:00.900Z","type":"model:start","id":"m2","attempt":2,"backoffMs":300}
 ```
 
 | Event | Fields |
@@ -851,7 +867,9 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `thinking:delta` | `text` |
 | `tool:start` | `id`, `name`, `args`, `step` (the model request of the turn that made the call) |
 | `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)); for `report_finding`, `meta.finding` holds the finding |
-| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `compaction: true` for a summary request; `estimated: true` under `--max-tokens` for a request the provider answered without reporting its usage, counted at its estimated prompt and its whole output limit, and for the rest of the output limit of a response or a summary cut after part of its usage was reported |
+| `model:start` | `id`, `attempt`, `backoffMs`: one event for each attempt of a request to the model, the summary requests included. `attempt` counts the attempts of one request from 1; a request sent again after a failure is the next attempt, with `backoffMs`, the time waited after the attempt it repeats |
+| `model:end` | `id`, `outcome` (`success`, `error`, `cancelled` for an attempt stopped before its end by an interrupt or a limit), `durationMs`, `firstTokenMs` (to the first text, reasoning or tool call of the response), and for an `error` its class in `error`: `rate_limit`, `server`, `client` (HTTP 429, 5xx, another 4xx), `network`, `stall`, `context_overflow`, `stale_reasoning`, `stream` (an error the provider reported in the response, or a response that ended before the model finished) or `other`; never the provider's message |
+| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `id`, the request whose tokens these are, as its `model:start` named it; `compaction: true` for a summary request; `estimated: true` under `--max-tokens` for a request the provider answered without reporting its usage, counted at its estimated prompt and its whole output limit, and for the rest of the output limit of a response or a summary cut after part of its usage was reported, in a second event with the same `id` |
 | `context:compact:start` | `reason` (`auto`, `manual`, `overflow`) |
 | `context:compact` | `reason`, `strategy` (`llm`, `fallback`), `before`, `after` (estimated tokens) |
 | `notice` | `text`: a runtime note added for the model, such as a background job that ended |
@@ -933,6 +951,11 @@ documentation and commits of a contribution: [CONTRIBUTING.md](CONTRIBUTING.md).
 - [docs/DAEMON.md](docs/DAEMON.md): the daemon: its threat model, configuration, input on stdin and
   on a socket, periodic rules, batches, budget, sessions, records, notifications and running it as
   a unit.
+- [docs/TELEMETRY.md](docs/TELEMETRY.md): the daemon's metrics and traces over OTLP/HTTP: the
+  configuration, each metric and attribute, the spans of a session, the bounds of the traces, what
+  is never exported, the transport, its records and its failures.
+- [docs/validation/opentelemetry.md](docs/validation/opentelemetry.md): the validation of the
+  export against a real Collector, Tempo and Prometheus, with how to run it again.
 - [docs/DOCTOR.md](docs/DOCTOR.md): `--doctor`: each check, what a configuration requires, the trial
   start of a sandbox, and the output.
 - [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the

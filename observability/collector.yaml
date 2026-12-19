@@ -1,0 +1,36 @@
+# Receives nullrivet's OTLP over HTTP and passes the traces to Tempo and the metrics to
+# Prometheus. The exporters batch in their sending queues: the batch processor is deprecated.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  otlp_grpc/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+    sending_queue:
+      batch: {}
+  otlp_http/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+    sending_queue:
+      batch: {}
+service:
+  # The Collector's own metrics, which Prometheus scrapes: what it accepted, refused and sent.
+  telemetry:
+    metrics:
+      level: normal
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [otlp_grpc/tempo]
+    metrics:
+      receivers: [otlp]
+      exporters: [otlp_http/prometheus]

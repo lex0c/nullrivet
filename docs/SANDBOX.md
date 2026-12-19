@@ -502,9 +502,11 @@ each run, and it is a usage error without the `workspace` profile.
   the lines added and removed for text files, mode changes, link targets and what a removed
   directory held. The comparison stops after 32 MiB read or 20 million comparison steps; a file it
   did not finish shows its size only, marked as not compared. Files that run or steer an agent
-  without being invoked (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.cursorrules`, `.claude/`
-  and `.cursor/` settings, `.envrc`, CI workflows of GitHub, GitLab, CircleCI, Buildkite, Jenkins,
-  Azure Pipelines and Bitbucket, editor tasks, development containers, git hook directories, the
+  without being invoked (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.cursorrules`,
+  `.github/copilot-instructions.md`, `.github/instructions/`, `.mcp.json`, `.vscode/mcp.json`,
+  `.claude/`, `.cursor/` and `.gemini/` settings,
+  `.envrc`, CI workflows of GitHub, GitLab, Gitea, Forgejo, CircleCI, Buildkite, Jenkins, Azure
+  Pipelines and Bitbucket, editor tasks, development containers, git hook directories, the
   configuration of pre-commit, lefthook and husky 4, and lefthook's script directories) are
   marked, listed even inside a new directory. A link
   at one of those places is marked too, with its target; at the project's root, as

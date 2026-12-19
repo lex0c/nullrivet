@@ -23,7 +23,8 @@ export interface FileDiff {
   // The first changed region, with up to CONTEXT_LINES unchanged lines around it, in at most
   // SNIPPET_LINES lines.
   snippet: DiffLine[];
-  // Changed lines that are not in the snippet.
+  // Changed lines that are not in the snippet; 0 with no snippet, for a file whose lines are not
+  // shown, as one of credentials.
   hiddenChanges: number;
   // The changed region was too large or too costly to compare, and is counted as replaced whole:
   // the counts are an upper bound, not the fewest lines removed and added.

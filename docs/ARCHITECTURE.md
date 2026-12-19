@@ -670,9 +670,10 @@ The CLI edge does the rest:
 ## Events
 
 `AgentEvent` is the public contract of the core (`src/agent/events.ts`). The CLI's `--json` mode
-writes each event as one NDJSON line with a `v` schema version; the event list is in the
-[README](../README.md#output). Event types are added, never changed in meaning, within a schema
-version.
+writes each event as one NDJSON line with a `v` schema version and `at`, the time the event was
+emitted, read as the sink takes it, before the line is made: the date once at the start, the
+monotonic clock after it. The event list is in the [README](../README.md#output). Event types and
+fields are added, never changed in meaning, within a schema version.
 
 ## Processes
 

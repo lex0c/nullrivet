@@ -38,13 +38,33 @@ export interface MarkedDirectory {
 export const MARKED_DIRECTORIES: readonly MarkedDirectory[] = [
   { dir: ['.claude'], what: AGENT_SETTINGS, holds: (below) => below.length > 0 },
   { dir: ['.cursor'], what: AGENT_SETTINGS, holds: (below) => below.length > 0 },
+  { dir: ['.gemini'], what: AGENT_SETTINGS, holds: (below) => below.length > 0 },
   {
     dir: ['.vscode'],
     what: 'editor tasks, which can run when the folder opens',
     holds: (below, same) => same(below.at(-1) ?? '', 'tasks.json'),
   },
+  // The MCP servers of the workspace, which the editor's agent runs as commands.
+  {
+    dir: ['.vscode'],
+    what: AGENT_SETTINGS,
+    holds: (below, same) => below.length === 1 && same(below[0] ?? '', 'mcp.json'),
+  },
   { dir: ['.devcontainer'], what: DEV_CONTAINER },
   { dir: ['.github', 'workflows'], what: CI_WORKFLOW },
+  {
+    dir: ['.github'],
+    what: AGENT_INSTRUCTIONS,
+    holds: (below, same) => below.length === 1 && same(below[0] ?? '', 'copilot-instructions.md'),
+  },
+  // Copilot's instructions for the files their patterns name.
+  {
+    dir: ['.github', 'instructions'],
+    what: AGENT_INSTRUCTIONS,
+    holds: (below) => below.length > 0,
+  },
+  { dir: ['.gitea', 'workflows'], what: CI_WORKFLOW },
+  { dir: ['.forgejo', 'workflows'], what: CI_WORKFLOW },
   { dir: ['.circleci'], what: CI_WORKFLOW },
   { dir: ['.buildkite'], what: CI_WORKFLOW },
   { dir: ['.husky'], what: 'a git hook' },
@@ -64,7 +84,10 @@ export const MARKED_NAMES: ReadonlyMap<string, string> = new Map([
   ['AGENTS.md', AGENT_INSTRUCTIONS],
   ['CLAUDE.md', AGENT_INSTRUCTIONS],
   ['CLAUDE.local.md', AGENT_INSTRUCTIONS],
+  ['GEMINI.md', AGENT_INSTRUCTIONS],
   ['.cursorrules', AGENT_INSTRUCTIONS],
+  // The MCP servers of a project, which a coding agent started there runs as commands.
+  ['.mcp.json', AGENT_SETTINGS],
   ['.envrc', 'runs when a shell enters its directory'],
 ]);
 

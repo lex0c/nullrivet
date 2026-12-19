@@ -7,12 +7,15 @@ import { parseEnvelope } from '../../src/daemon/events.ts';
 import {
   DEFAULT_TIMING,
   type SessionDeps,
+  type SessionRecord,
+  type SessionSteps,
   type SessionTiming,
   StalledChecks,
   sessionArgs,
   sessionEnv,
   startSession,
 } from '../../src/daemon/session.ts';
+import { Telemetry } from '../../src/daemon/telemetry.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'nullrivet-daemon-session-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -176,12 +179,233 @@ describe('the arguments and the environment of a task', () => {
         NULLRIVET_SANDBOX: 'workspace',
         NULLRIVET_ANTHROPIC_BASE_URL: 'http://proxy',
         NULLRIVET_OPENAI_BASE_URL: 'http://other',
+        // The telemetry's endpoint and headers, and the SDK's own variables.
+        NULLRIVET_OTLP_ENDPOINT: 'https://otel.example',
+        NULLRIVET_OTLP_TOKEN: 'otlp-token',
+        OTEL_EXPORTER_OTLP_HEADERS: 'authorization=Bearer otlp-token',
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.example',
       }),
     ).toEqual({
       PATH: '/usr/bin',
       ANTHROPIC_API_KEY: 'a',
       NULLRIVET_ANTHROPIC_BASE_URL: 'http://proxy',
     });
+  });
+});
+
+describe('the steps of a traced session', () => {
+  // Steps told as the session takes them, each with the times of the clock given.
+  const told = () => {
+    const steps: (string | number | boolean | null)[][] = [];
+    let clock = 0;
+    const tracing: SessionSteps = {
+      traceId: 'f'.repeat(32),
+      checked: (start, end, refused) => steps.push(['checked', start, end, refused]),
+      taskStarted: (at) => steps.push(['taskStarted', at]),
+      agentStarted: (at, time) => steps.push(['agentStarted', at, String(time)]),
+      taskEnded: (at) => steps.push(['taskEnded', at]),
+      verified: (start, end, verdict) => steps.push(['verified', start, end, verdict]),
+      event: (event, at) => steps.push([`event ${String(event.type)}`, at]),
+    };
+    return { steps, tracing, monotonic: () => ++clock };
+  };
+
+  test('are told in their order by the monotonic clock, and the record holds the trace', async () => {
+    const { steps, tracing, monotonic } = told();
+    const { session } = run('complete', rule(), undefined, {
+      check: async () => null,
+      steps: tracing,
+      monotonic,
+    });
+    const record = await session.record;
+    expect(record.traceId).toBe('f'.repeat(32));
+    expect(steps.map(([name]) => name)).toEqual([
+      'checked',
+      'taskStarted',
+      'agentStarted',
+      'event model:start',
+      'event model:end',
+      'event usage',
+      'event tool:start',
+      'event tool:end',
+      'event tool:start',
+      'event tool:end',
+      'event model:start',
+      'event model:end',
+      'event usage',
+      'taskEnded',
+      'verified',
+    ]);
+    expect(steps[0]?.[3]).toBe(false);
+    expect(steps.at(-1)?.[3]).toBe('complete');
+    // The agent's start comes with the time the task wrote in it.
+    expect(steps[2]?.[2]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    // Each step's times come after the last's.
+    const times = steps.flatMap((step) => step.filter((value) => typeof value === 'number'));
+    expect(times).toEqual([...times].sort((a, b) => (a as number) - (b as number)));
+  });
+
+  test('stop at the checks that keep the task from starting, and the record of an untraced one holds none', async () => {
+    const { steps, tracing, monotonic } = told();
+    const { session } = run('complete', rule(), undefined, {
+      check: async () => 'the directory its sandbox exposes holds the records file',
+      steps: tracing,
+      monotonic,
+    });
+    expect((await session.record).failure).toBe('unsafe');
+    expect(steps.map(([name, , , refused]) => [name, refused])).toEqual([['checked', true]]);
+    const untraced = await run('complete').session.record;
+    expect(untraced).not.toHaveProperty('traceId');
+  });
+
+  test('tell no task started for a command that cannot be spawned, and no check without checks', async () => {
+    const { steps, tracing, monotonic } = told();
+    const session = startSession(
+      { rule: rule(), events: [event({ data: 'one' })] },
+      { command: () => ['/nonexistent/nullrivet'], env: {}, steps: tracing, monotonic },
+    );
+    const record = await session.record;
+    expect(record.failure).toBe('spawn');
+    // An executable that is not there fails after the process was asked for, by its error.
+    expect(steps.map(([name]) => name)).toEqual(['taskStarted', 'taskEnded']);
+  });
+});
+
+describe('a session and its telemetry', () => {
+  // The telemetry as the daemon starts it, with an export that keeps what it is given.
+  const telemetryOf = async () => {
+    const recorded: {
+      name: string;
+      value: number;
+      attributes?: Readonly<Record<string, string>>;
+    }[] = [];
+    const telemetry = await Telemetry.start({
+      config: {
+        budget: { sessionsPerHour: 10, tokensPerHour: 100_000 },
+        rules: [rule()],
+        telemetry: {
+          endpoint: 'http://127.0.0.1:1',
+          metricsUrl: 'http://127.0.0.1:1/v1/metrics',
+          tracesUrl: 'http://127.0.0.1:1/v1/traces',
+          protocol: 'http/json',
+          timeoutMs: 1_000,
+          headers: {},
+          metrics: { intervalMs: 3_600_000 },
+          resource: {},
+        },
+      },
+      version: '9.9.9',
+      snapshot: () => {
+        throw new Error('not collected here');
+      },
+      write: () => undefined,
+      secrets: [],
+      load: async () => ({
+        startMetrics: () => ({
+          record: (name, value, attributes) =>
+            recorded.push({ name, value, ...(attributes === undefined ? {} : { attributes }) }),
+          shutdown: async () => true,
+        }),
+        startTraces: () => {
+          throw new Error('not traced here');
+        },
+      }),
+    });
+    return { telemetry, recorded };
+  };
+  const comparable = (record: SessionRecord) => {
+    const { id: _id, startedAt: _started, endedAt: _ended, traceId: _trace, ...rest } = record;
+    return rest;
+  };
+
+  // Six tasks, one after another: on a slow runner they take longer than the default 5 seconds.
+  test('makes the same record with the telemetry as without it', async () => {
+    for (const scenario of ['complete', 'odd-tools', 'report-with-finding']) {
+      const batchRule = rule();
+      const { telemetry } = await telemetryOf();
+      const steps = telemetry.sessionStarted({ rule: batchRule, events: [] });
+      const without = await run(scenario, batchRule).session.record;
+      const withIt = await run(scenario, batchRule, undefined, steps === null ? {} : { steps })
+        .session.record;
+      expect(comparable(withIt)).toEqual(comparable(without));
+    }
+  }, 30_000);
+
+  test('drops the tool events the telemetry cannot use, and the session goes on as if it had none', async () => {
+    const { telemetry, recorded } = await telemetryOf();
+    const steps = telemetry.sessionStarted({ rule: rule(), events: [] });
+    const record = await run('odd-tools', rule(), undefined, steps === null ? {} : { steps })
+      .session.record;
+    expect(record).toMatchObject({ reason: 'budget', exit: 3, report: 'The report.' });
+    expect(record).not.toHaveProperty('failure');
+    expect(telemetry.stats.events).toEqual({
+      id: 1,
+      name: 1,
+      field: 0,
+      unmatched: 2,
+      duplicate: 0,
+      open_limit: 0,
+    });
+    // The tool left open ended with the task.
+    expect(
+      recorded.filter((observation) => observation.name === 'nullrivet.daemon.tool.calls'),
+    ).toEqual([
+      {
+        name: 'nullrivet.daemon.tool.calls',
+        value: 1,
+        attributes: {
+          'nullrivet.rule': 'ssh',
+          'nullrivet.tool': 'bash',
+          'nullrivet.outcome': 'cancelled',
+        },
+      },
+    ]);
+    expect(recorded.map((observation) => observation.name)).toContain(
+      'nullrivet.daemon.task.startup',
+    );
+  });
+
+  test("counts the tokens of its requests, which add up to the session record's", async () => {
+    const { telemetry, recorded } = await telemetryOf();
+    const steps = telemetry.sessionStarted({ rule: rule(), events: [] });
+    const record = await run('complete', rule(), undefined, steps === null ? {} : { steps }).session
+      .record;
+    const tokens = recorded.filter(
+      (observation) => observation.name === 'nullrivet.daemon.model.tokens',
+    );
+    const sum = (type: string, source?: string) =>
+      tokens
+        .filter(
+          (observation) =>
+            observation.attributes?.['nullrivet.token.type'] === type &&
+            (source === undefined || observation.attributes?.['nullrivet.token.source'] === source),
+        )
+        .reduce((total, observation) => total + observation.value, 0);
+    expect({
+      input: sum('input'),
+      output: sum('output'),
+      cacheRead: sum('cache_read'),
+      cacheWrite: sum('cache_write'),
+    }).toEqual({
+      input: record.tokens.input,
+      output: record.tokens.output,
+      cacheRead: record.tokens.cacheRead,
+      cacheWrite: record.tokens.cacheWrite,
+    });
+    const estimated = ['input', 'output', 'cache_read', 'cache_write'].reduce(
+      (total, type) => total + sum(type, 'estimated'),
+      0,
+    );
+    expect(estimated).toBe(record.tokens.estimated);
+    // Two requests, the second a retry that failed: their durations, and the one retry.
+    expect(
+      recorded
+        .filter((observation) => observation.name === 'nullrivet.daemon.model.duration')
+        .map((observation) => observation.attributes?.['nullrivet.outcome']),
+    ).toEqual(['ok', 'error']);
+    expect(
+      recorded.filter((observation) => observation.name === 'nullrivet.daemon.model.retries'),
+    ).toHaveLength(1);
   });
 });
 
