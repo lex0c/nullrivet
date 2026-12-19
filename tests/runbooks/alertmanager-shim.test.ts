@@ -182,12 +182,12 @@ const request = (
 
 // The adapter as socat runs it for one connection: the request on its stdin, the answer on its
 // stdout, its journal on its stderr.
-const serve = async (input: string, socket: string) => {
+const serve = async (input: string, socket: string, env: Record<string, string> = {}) => {
   const child = Bun.spawn(['bash', script], {
     stdin: Buffer.from(input),
     stdout: 'pipe',
     stderr: 'pipe',
-    env: { ...environment(socket), SOCAT_PEERADDR: '192.0.2.10' },
+    env: { ...environment(socket), SOCAT_PEERADDR: '192.0.2.10', ...env },
   });
   const [answer, journal] = await Promise.all([
     new Response(child.stdout).text(),
@@ -336,6 +336,32 @@ describe.if(runs)('the adapter of Alertmanager', () => {
     for (const [body, reason] of cases) {
       const result = await serve(request(body), path);
       expect([body, result.status]).toEqual([body, 400]);
+      expect(result.journal).toContain(reason);
+    }
+    await Bun.sleep(100);
+    expect(lines).toEqual([]);
+  });
+
+  test("tells jq's end on a body that is not JSON from its other failures", async () => {
+    const { path, lines } = await daemonSocket();
+    // jq 1.6 ends with 4 on input that is not JSON, where 1.7 and later end with 5; 2 is a usage or
+    // system error. Each case runs the host's jq behind a script that ends as the case says.
+    const cases: [string, string, number, string][] = [
+      ['jq-1.6', '[ "$status" -eq 5 ] && exit 4', 400, 'a body that is not JSON'],
+      ['jq-usage', 'exit 2', 500, 'jq failed'],
+    ];
+    for (const [name, end, status, reason] of cases) {
+      const bin = join(base, name);
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, 'jq'),
+        `#!/bin/sh\n'${Bun.which('jq')}' "$@"\nstatus=$?\n${end}\nexit "$status"\n`,
+        { mode: 0o755 },
+      );
+      const result = await serve(request('{"version":'), path, {
+        PATH: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+      });
+      expect([name, result.status]).toEqual([name, status]);
       expect(result.journal).toContain(reason);
     }
     await Bun.sleep(100);
@@ -514,7 +540,10 @@ const OPTIONS = EXEC_START.slice(1, -2);
 const TCP_ADDRESS = EXEC_START.at(-2) ?? '';
 
 // The unit's socat, on a free port, running the adapter of this test.
-const listen = async (address: string, socket: string): Promise<number> => {
+const listen = async (
+  address: string,
+  socket: string,
+): Promise<{ port: number; child: Bun.Subprocess }> => {
   expect(EXEC_START[0]).toBe('/usr/bin/socat');
   expect(EXEC_START.at(-1)).toBe('EXEC:/usr/local/lib/infra-triage/alertmanager-shim');
   const port = await freePort();
@@ -529,7 +558,7 @@ const listen = async (address: string, socket: string): Promise<number> => {
     );
     if (probe !== null) {
       probe.end();
-      return port;
+      return { port, child };
     }
     await Bun.sleep(20);
   }
@@ -540,7 +569,7 @@ describe.if(runs)("the adapter behind the unit's socat", () => {
   test('answers an HTTP client and writes its alerts to the socket', async () => {
     const { path, lines } = await daemonSocket();
     expect(TCP_ADDRESS).toStartWith('TCP-LISTEN:9095,bind=127.0.0.1,');
-    const port = await listen(TCP_ADDRESS, path);
+    const { port } = await listen(TCP_ADDRESS, path);
     const firing = alert();
     const response = await fetch(`http://127.0.0.1:${port}/alerts`, {
       method: 'POST',
@@ -551,6 +580,14 @@ describe.if(runs)("the adapter behind the unit's socat", () => {
     expect(await response.text()).toBe('200 OK\n');
     const [event] = (await received(lines, 1)) as { key: string }[];
     expect(event?.key).toBe(keyOf(firing));
+  });
+
+  test('ends on the SIGTERM of a stop with a status the unit counts as clean', async () => {
+    const { path } = await daemonSocket();
+    const { child } = await listen(TCP_ADDRESS, path);
+    child.kill('SIGTERM');
+    const clean = (UNIT.match(/^SuccessExitStatus=(.+)$/m)?.[1] ?? '').split(' ').map(Number);
+    expect(clean).toContain(await child.exited);
   });
 
   test("over TLS, takes Alertmanager's certificate alone", async () => {
@@ -604,7 +641,7 @@ describe.if(runs)("the adapter behind the unit's socat", () => {
     const credentials = [...CREDENTIALS.matchAll(/^ *LoadCredential=([^:]+):/gm)].map((m) => m[1]);
     const read = [...TLS_ADDRESS.matchAll(/=%d\/([^,]+)/g)].map((m) => m[1]);
     expect(read.toSorted()).toEqual(credentials.toSorted());
-    const port = await listen(TLS_ADDRESS.replaceAll('%d/', `${tls}/`), path);
+    const { port } = await listen(TLS_ADDRESS.replaceAll('%d/', `${tls}/`), path);
     const send = (client?: string) =>
       fetch(`https://127.0.0.1:${port}/alerts`, {
         method: 'POST',

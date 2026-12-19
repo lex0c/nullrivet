@@ -780,8 +780,8 @@ readonly filter='
 output=$(printf '%s' "$body" | jq -src --argjson max "$max_alerts" "$filter" 2> /dev/null)
 case $? in
   0) ;;
-  # jq 1.6 ends with 2 on input that is not JSON, and 1.7 and later with 5.
-  2 | 5) respond 400 "Bad Request" "a body that is not JSON" ;;
+  # jq 1.6 ends with 4 on input that is not JSON, and 1.7 and later with 5.
+  4 | 5) respond 400 "Bad Request" "a body that is not JSON" ;;
   10) respond 400 "Bad Request" "a body that is not a notification of Alertmanager, version 4" ;;
   11) respond 413 "Content Too Large" "more than $max_alerts alerts: max_alerts must not pass it" ;;
   *) respond 500 "Internal Server Error" "jq failed" ;;
@@ -861,6 +861,7 @@ EnvironmentFile=/etc/infra-triage/alertmanager-shim.env
 ExecStart=/usr/bin/socat -T 30 TCP-LISTEN:9095,bind=127.0.0.1,reuseaddr,fork,max-children=4 EXEC:/usr/local/lib/infra-triage/alertmanager-shim
 Restart=always
 RestartSec=5
+SuccessExitStatus=143
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=tmpfs
@@ -900,7 +901,8 @@ sudo systemctl enable --now alertmanager-shim
   afterwards, as by a service manager of the user that stopped without lingering, is not the one
   the adapter sees, which answers 503 until it is restarted.
 - `socat` takes 4 connections at once, and the others wait; `-T 30` closes one idle for 30
-  seconds.
+  seconds. It ends with 143 on the SIGTERM of a stop, which `SuccessExitStatus=143` counts as a
+  clean end: without it, each stop or restart would leave the unit failed.
 - Any user of the host can connect to its loopback address. Without the token, a request gets no
   further than its headers, but 4 connections held open take the adapter's 4 places for up to 20
   seconds, and a user who opens them again as they close keeps Alertmanager's requests waiting. On
