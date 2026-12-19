@@ -214,6 +214,54 @@ project cannot configure it or run code in it. Started as `bun src/main.ts` inst
 from the current directory, and a `bunfig.toml` can run code. Credentials come from the
 environment.
 
+### Check the host
+
+`--doctor` checks what nullrivet needs on this host and in this environment, without running a
+task and without a request to the network:
+
+```bash
+nullrivet --doctor                              # each feature, and what it finds
+nullrivet --doctor --sandbox workspace          # whether a run with this profile can start
+nullrivet --doctor --sandbox security --vm      # the security profile and the virtual machine
+nullrivet --doctor -m anthropic/claude-sonnet-5-5
+nullrivet --doctor --unattended monitor --json  # NDJSON, for a provisioning script
+nullrivet --doctor --check-update               # and asks GitHub for the latest release
+```
+
+Without options, it tells what each feature finds. A feature the host lacks is `unavailable`, and
+the exit code is 0 unless something every run needs is missing: `bash` or `git` on `PATH`, the
+working directory, or a `NULLRIVET_*` setting a run would refuse. The options and variables a run
+reads name what it needs: `--sandbox`, `NULLRIVET_SANDBOX` or the preset of `--unattended` a
+profile, `--vm` the virtual machine, `--model` or `NULLRIVET_MODEL` a model, and `--unattended` a
+model too, which an unattended task cannot take from a session file. What they name and is missing
+is `failed`, and the exit code is 1. The options are checked together as a run checks them; a
+prompt, `--engagement`, `--mcp`, `--session` and `--apply` are refused.
+
+| Status | Meaning |
+|---|---|
+| `ok` | Found, or started. |
+| `warning` | It works with a limitation the message tells, such as a swap the sandbox's limits do not hold. |
+| `unavailable` | A feature the configuration checked does not need is missing. |
+| `failed` | Something the configuration checked needs is missing. |
+| `skipped` | Not checked, because what it depends on is missing; one the configuration needs counts as failed. |
+
+Each check also says how far it went. `functional` starts what it checks: an inspect sandbox, started
+and stopped, proves that the kernel lets the user create its namespaces. `prerequisites` finds what a
+start needs without starting it, as for the `workspace` and `security` profiles and the virtual
+machine; `configuration` reads the settings, as for the models; `presence` finds a program or a
+directory. A model's provider can still refuse its key, and a profile checked only for its
+prerequisites can still fail to start.
+
+The messages name paths and the variables at fault. An endpoint is told by its origin alone,
+since its path or its user can hold a credential, and a key by whether it is set. A value it
+refuses, of an option or a variable, is not repeated, only what it must be: one set by mistake
+can hold a credential. With `ask` mode, it warns when it was started as a run of that mode would be
+refused, outside a terminal or with `--json`, and the exit code stays 0. A `security` sandbox's
+engagement file, an MCP file and a daemon's configuration are not read: `nullrivet --daemon <file>
+--check` checks the last. With `--check-update`, it asks GitHub for the latest release, its one
+request: a later release, or no answer, is a warning, and the exit code stays 0.
+[docs/DOCTOR.md](docs/DOCTOR.md) lists each check, what it calls and when it is required.
+
 ## Quick start
 
 ```bash
@@ -285,8 +333,9 @@ it until end of file, so programs that start nullrivet without piping anything s
 | `--expected-hash <sha256>` | With `--verify-evidence`: the final hash kept apart from the log, which the log's must be. |
 | `--update` | Replace this executable with the latest release, once its checksum, its provenance and its version are checked. See [Update](#update). |
 | `--update-to <version>` | The same with a given release from 1.7.0 on, an earlier one than the installed included. |
-| `--check-update` | Say whether a later release exists and exit: 0 when none, 4 when one does, 1 when the check fails. |
+| `--check-update` | Say whether a later release exists and exit: 0 when none, 4 when one does, 1 when the check fails. With `--doctor`, one of its checks, with the doctor's exit codes. |
 | `--allow-unverified` | With `--update` or `--update-to`: where `gh` cannot be asked, install on the checksum alone. A provenance `gh` refuses is never installed. |
+| `--doctor` | Check the host and the environment, without a request to the network, for the configuration the other options and variables give, or for each feature without them, and exit: 0 when nothing the configuration needs is missing, 1 when something is. With `--check-update`, it also asks GitHub for the latest release. See [Check the host](#check-the-host). |
 | `-h, --help` | Show help. |
 | `-v, --version` | Show the version. |
 
@@ -340,8 +389,8 @@ the Bun runtime reads when nullrivet starts:
 
 | Code | Meaning |
 |---|---|
-| `0` | The task finished. |
-| `1` | The task failed, or could not start (provider error, unrecoverable stream error, a sandbox or an MCP server that did not start, stdin that could not be read), or its output could not be written to stdout. |
+| `0` | The task finished. With `--doctor`: nothing the configuration checked needs is missing. |
+| `1` | The task failed, or could not start (provider error, unrecoverable stream error, a sandbox or an MCP server that did not start, stdin that could not be read), or its output could not be written to stdout. With `--doctor`: something the configuration checked needs is missing. |
 | `2` | Invalid usage or configuration (bad flag, unknown model, missing credentials, `ask` mode outside the interactive session). |
 | `3` | A limit was reached: step limit, time limit, token limit, output limit, or the conversation no longer fits the context window. |
 | `4` | With `--sandbox workspace --apply`: the task finished, and some or all of its changes were not applied (a conflict with a change made on the host during the task, a refusal, or changes that could not be read); the project holds those reported as applied. With `--check-update`: a later release exists. |
@@ -423,7 +472,7 @@ when any of these changes ([docs/EVALS.md](docs/EVALS.md)).
 |---|---|---|
 | `auto` (default) | `read_file`, `glob`, `grep`, `git`, `edit_file`, `write_file`, `bash`, `bash_background`, `bash_jobs`, `bash_kill`, `delegate` | None beyond operating system permissions. |
 | `readonly` | `read_file`, `glob`, `grep`, `git`, `delegate` | The other tools are neither offered nor executed, even if the model calls them. |
-| `ask` | The same as `auto` | Read tools run at once; every other call runs only once you approve it, in the interactive session. See [Ask mode](#ask-mode). |
+| `ask` | The same as `auto` | Read tools run at once, except a read of credentials without a sandbox; every other call runs only once you approve it, in the interactive session. See [Ask mode](#ask-mode). |
 
 `delegate` is offered only in the interactive session, and `report_finding` only to
 [unattended tasks](#unattended-tasks), in every mode. The tools of [MCP servers](#mcp-servers)
@@ -435,7 +484,9 @@ commands, and a subagent never asks for approval.
 command output, `AGENTS.md`) can carry prompt injection. Run nullrivet as an unprivileged user, and
 in a container or VM for risky work ([trust boundaries](docs/ARCHITECTURE.md#trust-boundaries)), or
 use the [sandbox](#sandbox). `readonly` prevents changes made through nullrivet's tools, not the
-reading of sensitive files.
+reading of sensitive files, credentials included. Without a sandbox, `ask` makes each read of
+credentials wait for your approval and `readonly` does not: switching from `ask` to `readonly`,
+with `Shift+Tab` or by continuing a session, stops changes and lets those reads run without asking.
 
 To make `readonly` the default, set `NULLRIVET_PERMISSION=readonly` in your shell's profile; a
 session that changes files then needs `--permission auto`. The `defensive` and `offensive`
@@ -445,14 +496,19 @@ session that changes files then needs `--permission auto`. The `defensive` and `
 ### Ask mode
 
 `ask` offers the tools of `auto`, and holds each call of a `write` or `exec` tool, MCP tools
-included, until you approve it; read tools run at once. It needs the interactive session: a task
-given as an argument, on stdin or with `--json` is refused in it, with exit code 2, rather than run
-in another mode.
+included, until you approve it; read tools run at once, except a read of credentials without a
+sandbox (see **Credentials** below). It needs the interactive session: a task given as an argument,
+on stdin or with `--json` is refused in it, with exit code 2, rather than run in another mode.
 
 Each request is printed in full to the scrollback: the sandbox the call runs in, the directory of a
-command and every line of it, each replacement of an `edit_file` call, the size and the first 40
-lines of a `write_file` content (`v` shows the rest), the server and arguments of an MCP call, and
-the file a write reaches when a link leads elsewhere. Long lines wrap; nothing is cut short, and
+command and every line of it, each replacement of an `edit_file` call, the size of a `write_file`
+content and the diff against the file it replaces, or its content when it makes a new file, the
+server and arguments of an MCP call, and the file a write reaches when a link leads elsewhere. The
+first 40 lines of a diff or a content are shown, and `v` shows the rest. The file is read when the
+request opens, where the call runs: in a sandbox, as the sandbox sees it. A file that is binary,
+not UTF-8, larger than 1 MiB, or too different to compare shows the whole content instead, and the
+request says why; so does a file of credentials, such as `.env`, whose secrets it does not show.
+Long lines wrap; nothing is cut short, and
 each line of a command starts with `$` or `>`, so a wrapped row never passes for a line of its own.
 Characters a terminal would hide or show as something else (control characters, bidirectional
 controls, zero-width and unusual spaces) are shown as their code point, such as `<U+202E>`.
@@ -462,7 +518,7 @@ controls, zero-width and unusual spaces) are shown as their code point, such as 
 | Allow once | This call runs. |
 | Allow this exact command (or these exact arguments) for this session | Calls of the same tool with the same arguments run without asking; for `edit_file` and `write_file`, only while the write reaches the same file. A command allowed for `bash` still asks as `bash_background`. |
 | Allow edits and overwrites of this file for this session | `edit_file` and `write_file` calls on that file run without asking. The file is the one the write reaches, links followed. |
-| Allow all file changes in this project for this session | `edit_file` and `write_file` calls on files in the project directory run without asking, except in a `.git` directory, whose hooks and configuration git runs and `git status` does not show: those still ask. Without a sandbox they write to your files directly. |
+| Allow all file changes in this project for this session | `edit_file` and `write_file` calls on files in the project directory run without asking, except those that run without anyone invoking them, which still ask: files in a `.git` directory, whose hooks and configuration git runs and `git status` does not show; git hooks (`.husky/`, `.githooks/`, and without a sandbox the directory `core.hooksPath` names, in any git configuration, and the `.husky` above husky 9's `.husky/_`; when git refuses the repository, as one owned by another user, every file asks) and the configuration of pre-commit, lefthook and husky 4, and lefthook's scripts; CI workflows (GitHub, GitLab, Gitea, Forgejo, CircleCI, Buildkite, Jenkins, Azure Pipelines, Bitbucket); `.envrc`; editor tasks; development containers; and coding agents' settings, MCP servers and instructions (`.claude/`, `.cursor/`, `.gemini/`, `.mcp.json`, `.vscode/mcp.json`, `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.github/instructions/`), at the project's root and at the root of a git repository inside it, such as a submodule. The request says what such a file is. Without a sandbox they write to your files directly. |
 | Allow every `bash_jobs` call for this session | Offered for `bash_jobs` alone, which changes nothing. `bash_kill` is approved call by call. |
 | Deny, or Deny and give a reason | The call does not run. The model gets an `approval.denied` error, with your reason when you gave one, and is told not to reach the same effect another way. |
 
@@ -478,12 +534,30 @@ controls, zero-width and unusual spaces) are shown as their code point, such as 
   context they were given in changes: the starting directory, the project, the sandbox profile or
   the engagement's scope. `/apply` and `/discard` keep them. `/approvals` lists them with what each
   covers and how many calls ran under it; `/approvals revoke <n>` and `/approvals clear` revoke them.
-- **Checks first.** The broker asks after every check that can refuse the call without you, and
-  checks again after your answer: an approval is kept only once its call is cleared to run, and the
-  scrollback says so then. Without a sandbox, the file a write reaches is resolved again right
-  before it runs, links followed: if a link changed it while you answered, the call is refused with
-  `approval.stale` and nothing is kept. In a sandbox, which keeps writes in its own directories
+- **Checks first.** The broker asks after every check that can refuse the call without you, the
+  tool's check of its arguments included: a call the tool would refuse at once, such as an empty
+  command or a timeout out of range, comes back to the model as `input.invalid` without asking you.
+  It checks again after your answer: an approval is kept only once its call is cleared to run,
+  and the scrollback says so then. Without a sandbox, the file a write reaches is resolved again
+  right before it runs, links followed: if a link changed it while you answered, the call is
+  refused with `approval.stale` and nothing is kept. In a sandbox, which keeps writes in its own directories
   whatever a link names, the path is compared as given.
+- **Credentials.** Without a sandbox, the read tools read your own files, so `read_file` and
+  `grep` ask before they read credentials: files named as such wherever they are (`.env` and its
+  variants other than `.env.example`, `.env.sample` and `.env.template`, `.netrc`, `.npmrc`,
+  `.pypirc`, `.git-credentials`, `.aws/credentials`, `.docker/config.json`, and keys and
+  certificates such as `*.pem`, `*.key` and `id_rsa`), the directories of credentials in your home
+  (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`,
+  `~/.password-store`, `~/.local/share/keyrings`), `/etc/shadow`, `/etc/gshadow`, the SSH host
+  keys and the environment of a process in `/proc`. A path is checked as named and as the read
+  reaches it, links followed; the request names the file and what it holds, since what the call
+  reads goes to the model and its provider. Such a call can be allowed once, or for its exact
+  arguments while they reach the same file. A `grep` of a directory leaves the files of
+  credentials in it out and names them; a `grep` of one of those directories asks, and searches it
+  whole once you allow it. A subagent cannot ask, and is refused them with `credentials.withheld`.
+  The list names known places and is not a boundary: `git`, `glob` and the tools of MCP servers
+  are not checked, and credentials kept under another name are read at once. In a sandbox, the
+  profile decides which files the tools see.
 - **Not a sandbox.** An approval never widens the sandbox: the call runs within its profile, and a
   write to the project of `inspect` still fails. The sandbox is the isolation boundary; `ask` is
   your authorization of each action.
@@ -521,8 +595,8 @@ to running the tools without it.
 `--sandbox workspace` is the same sandbox with the project writable through an overlay: the agent
 edits, builds and tests as usual, and nothing reaches the project while it works. With a task on the
 command line, when the task ends, the changes are listed on stderr (files added, modified and
-removed, lines changed, modes, links), with files that run without being invoked, such as `.envrc`
-or CI workflows, marked. Without `--apply` they are then discarded; with it, they are applied if the
+removed, lines changed, modes, links), with files that run without being invoked, such as `.envrc`,
+CI workflows or the configuration of git hooks, marked. Without `--apply` they are then discarded; with it, they are applied if the
 task finished, each file whole or not at all, and a file you changed during the task is left as you
 made it and reported (exit code 4). Editing the project, or moving its directories, while the
 sandbox runs or while the changes are applied is not supported: what the overlay shows of a project
@@ -649,7 +723,14 @@ runs past every limit it holds, a rule's checks before a session are held by its
 the file it keeps its hourly budget in across restarts cannot be written.
 With `canaries`, each canary, an event a generator made through a
 collector's real path, renews a check of its own when it arrives in time, so that a collector that
-stops delivering, or delivers late, makes its check alert. `--check` validates the configuration, and `--test-notifications` sends a
+stops delivering, or delivers late, makes its check alert. With `telemetry`, it exports metrics of
+its work, and traces of its sessions, over OTLP/HTTP to a receiver of the operator's, such as an
+OpenTelemetry Collector: counts, durations and the configuration's names, never text of a task, a
+model or an event; it is off without the block, and reads no `OTEL_*` variable.
+[observability/](observability/) starts a Collector, Tempo and Prometheus on this host to receive
+them, and Grafana with them if you want it, with dashboards of the daemons' operations, of their
+use of the model, of their findings and alerts and of their sessions' traces, and Prometheus's
+alerts on them, on a network with no route out of the host. `--check` validates the configuration, and `--test-notifications` sends a
 test message to each channel and a test beat to the check.
 [docs/systemd/](docs/systemd/) holds a unit of the user's service manager that runs it, and a
 timer of the system's that tells a second check, every 5 minutes, that its unit is still active.
@@ -764,10 +845,19 @@ output does not stop them. With `--json` the summary of the changes is part of t
 it the summary goes to stderr, which is not waited for. A stdout lost once the application has
 started does not undo it.
 
-With `--json`, stdout carries only NDJSON, one event per line, each with a `v` schema version:
+With `--json`, stdout carries only NDJSON, one event per line, each with a `v` schema version and
+`at`, the time the event was emitted, in ISO 8601 UTC with milliseconds. The date is read once, at
+the start, and the times advance by the monotonic clock: a change of the date during the run moves
+no event against the others, and no event is dated before the one written before it.
 
 ```bash
 nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.type == "tool:start")'
+```
+
+```json
+{"v":1,"at":"2026-12-17T12:00:00.000Z","type":"model:start","id":"m1","attempt":1}
+{"v":1,"at":"2026-12-17T12:00:00.600Z","type":"model:end","id":"m1","outcome":"error","durationMs":600,"error":"server"}
+{"v":1,"at":"2026-12-17T12:00:00.900Z","type":"model:start","id":"m2","attempt":2,"backoffMs":300}
 ```
 
 | Event | Fields |
@@ -777,7 +867,9 @@ nullrivet --json --permission readonly "List the TODOs in src" | jq -c 'select(.
 | `thinking:delta` | `text` |
 | `tool:start` | `id`, `name`, `args`, `step` (the model request of the turn that made the call) |
 | `tool:end` | `id`, `name`, `content`, `isError`, `meta`; for `edit_file` and `write_file`, `meta.diff` holds the counts of lines `added` and `removed`, without the lines themselves (see [docs/TOOLS.md](docs/TOOLS.md#edit_file)); for `report_finding`, `meta.finding` holds the finding |
-| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `compaction: true` for a summary request; `estimated: true` under `--max-tokens` for a request the provider answered without reporting its usage, counted at its estimated prompt and its whole output limit, and for the rest of the output limit of a response or a summary cut after part of its usage was reported |
+| `model:start` | `id`, `attempt`, `backoffMs`: one event for each attempt of a request to the model, the summary requests included. `attempt` counts the attempts of one request from 1; a request sent again after a failure is the next attempt, with `backoffMs`, the time waited after the attempt it repeats |
+| `model:end` | `id`, `outcome` (`success`, `error`, `cancelled` for an attempt stopped before its end by an interrupt or a limit), `durationMs`, `firstTokenMs` (to the first text, reasoning or tool call of the response), and for an `error` its class in `error`: `rate_limit`, `server`, `client` (HTTP 429, 5xx, another 4xx), `network`, `stall`, `context_overflow`, `stale_reasoning`, `stream` (an error the provider reported in the response, or a response that ended before the model finished) or `other`; never the provider's message |
+| `usage` | `input`, `output`, `cacheRead`, `cacheWrite` (tokens of one model request, also of one that failed part-way, as far as the provider reported them); `id`, the request whose tokens these are, as its `model:start` named it; `compaction: true` for a summary request; `estimated: true` under `--max-tokens` for a request the provider answered without reporting its usage, counted at its estimated prompt and its whole output limit, and for the rest of the output limit of a response or a summary cut after part of its usage was reported, in a second event with the same `id` |
 | `context:compact:start` | `reason` (`auto`, `manual`, `overflow`) |
 | `context:compact` | `reason`, `strategy` (`llm`, `fallback`), `before`, `after` (estimated tokens) |
 | `notice` | `text`: a runtime note added for the model, such as a background job that ended |
@@ -808,11 +900,13 @@ nullrivet --session ci.json "Fix the first failure"   # same conversation, next 
 
 - The file is written atomically after each step, compaction and task, and when you leave the
   interactive session; a crash loses at most the step in progress.
-- Continuing uses the session's last model and effort unless the invocation sets them. The
-  execution mode and the sandbox always come from the invocation: pass `--permission readonly`
-  (or `ask`) or `--sandbox inspect` again to keep them. Continuing in a looser mode, in the order
-  `readonly`, `ask`, `auto`, or without the sandbox prints a warning. Approvals given in `ask` mode
-  are never saved: a continued session starts with none.
+- Continuing uses the session's last model and effort unless the invocation sets them. The execution
+  mode and the sandbox always come from the invocation: pass `--permission readonly` (or `ask`) or
+  `--sandbox inspect` again to keep them. Continuing in a looser mode, in the order `readonly`,
+  `ask`, `auto`, or without the sandbox prints a warning. That order ranks what a task can change,
+  not what it can read: continuing an `ask` session in `readonly` prints none, though without a
+  sandbox its reads of credentials then run without asking. Approvals given in `ask` mode are never
+  saved: a continued session starts with none.
 - `/session <file>` saves to a new file from then on, and the previous file keeps the conversation
   so far; `/session off` stops saving; `/session` shows the state. `/clear` stops saving too.
 - The file also keeps the prompt history, one-shot prompts included, so `↑` recalls them when the
@@ -857,6 +951,13 @@ documentation and commits of a contribution: [CONTRIBUTING.md](CONTRIBUTING.md).
 - [docs/DAEMON.md](docs/DAEMON.md): the daemon: its threat model, configuration, input on stdin and
   on a socket, periodic rules, batches, budget, sessions, records, notifications and running it as
   a unit.
+- [docs/TELEMETRY.md](docs/TELEMETRY.md): the daemon's metrics and traces over OTLP/HTTP: the
+  configuration, each metric and attribute, the spans of a session, the bounds of the traces, what
+  is never exported, the transport, its records and its failures.
+- [docs/validation/opentelemetry.md](docs/validation/opentelemetry.md): the validation of the
+  export against a real Collector, Tempo and Prometheus, with how to run it again.
+- [docs/DOCTOR.md](docs/DOCTOR.md): `--doctor`: each check, what a configuration requires, the trial
+  start of a sandbox, and the output.
 - [docs/MCP.md](docs/MCP.md): MCP servers: the threat model, the file, approving definitions, the
   stdio and Streamable HTTP transports, results and their errors, credentials, the `inspect` and
   `workspace` sandboxes, unattended tasks and the daemon, and the servers verified.

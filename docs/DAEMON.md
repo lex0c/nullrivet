@@ -30,6 +30,8 @@ model is told. The sandbox's own threat model is in [Sandbox](SANDBOX.md#threat-
 | A task reaching the daemon | A command reads the daemon's environment, configuration or records, or writes events to its socket | The sandbox shows none of them, checked when the configuration is read and before each session; the socket's directory is the user's alone |
 | A flood of events | A source sends thousands of events a second, or holds every connection of the socket | Deduplication, batches, a bounded queue and bytes held, the hourly budget, a limit of connections and a time to end a line |
 | A channel that misbehaves | A webhook that never answers, or answers with a redirect | A queue per channel, a time for each attempt, no redirect followed |
+| Data out through the telemetry | A metric or a span carries a finding's title, an event's address or a credential to the operator's receiver | Each instrument and each kind of span declares its attribute keys, and their values come from the configuration and the daemon's fixed vocabularies only; the endpoint and the headers are held as credentials; no trace context received is continued; see [Telemetry](TELEMETRY.md) |
+| A telemetry receiver that misbehaves | A Collector that never answers, answers with a redirect or a page of its own, sends an endless body, or quotes a credential in its message | One export of a signal at a time within its timeout, no redirect followed, answers read up to 64 KiB, a 200 that is not an OTLP response counted as no export, no text of an answer written, and the spans held in a bounded queue; the events, sessions, notifications and heartbeat never wait for it |
 | A daemon that keeps failing | Each restart begins the hourly budget again | `budget.file` keeps the budget across restarts, and the daemon refuses to run under systemd without it; the unit starts the daemon again at longer and longer delays |
 | A daemon silenced | The daemon hangs, its input closes, its channel stops answering, or its host loses the network, and no alert leaves | The heartbeat's check alerts when the beats stop; the daemon withholds them while an input it read closed, a channel failed its last notification, the budget holds sessions back, a session runs past every limit it holds, a rule's checks are held by its filesystem, or the budget file cannot be written |
 | A collector gone blind | A sensor, an agent, the manager or a shim stops delivering events, or delivers them hours late, and nothing fails | Each canary's check alerts when canaries stop arriving in time; a canary opens no session and never reaches a rule |
@@ -120,7 +122,9 @@ A process per session keeps them per session, and reuses the one-shot run as it 
   end's reason and limit among the known ones, each finding as `report_finding` checks it, at most
   20, the evidence log as an absolute path with a hash of 64 hexadecimal digits, the codes and the
   messages within bounds. A line that breaks any of it, that is not NDJSON of schema 1, or that is
-  longer than 32 MiB, ends the session as a protocol failure.
+  longer than 32 MiB, ends the session as a protocol failure. The `at` of the task's events serves
+  the [telemetry](TELEMETRY.md) alone, and one that is not a time fails nothing: the budget, the
+  deadlines and the checks keep the daemon's own clock.
 - **The exit code** must agree with the task's end: 0 for `done`, 1 for `error`, 3 for `budget`,
   130 for `aborted`. A session that ended otherwise failed (`inconsistent`).
 - **Its accounting** is complete only when the task ended with its end, an exit code that agrees,
@@ -191,7 +195,14 @@ the file's directory.
   "heartbeat": { "urlEnv": "NULLRIVET_HEARTBEAT_URL", "secretEnv": "HEARTBEAT_HMAC" },
   "canaries": [
     { "source": "canary.tetragon", "key": "vm-prod-01", "urlEnv": "NULLRIVET_CANARY_TETRAGON_URL" }
-  ]
+  ],
+  "telemetry": {
+    "endpointEnv": "NULLRIVET_OTLP_ENDPOINT",
+    "headers": { "Authorization": { "scheme": "Bearer", "valueEnv": "NULLRIVET_OTLP_TOKEN" } },
+    "metrics": { "intervalSeconds": 60 },
+    "traces": { "sampleRate": 1 },
+    "resource": { "deployment.environment.name": "production" }
+  }
 }
 ```
 
@@ -223,6 +234,7 @@ the file's directory.
 | `notifications` | 1 to 16 `channels` and 1 to 64 `routes`; see [Notifications](#notifications). |
 | `heartbeat` | `urlEnv`, required, `secretEnv`, and `intervalSeconds`, 30 to 3,600 (default 60); see [Heartbeat](#heartbeat). |
 | `canaries` | 1 to 256 checks: `source`, `key` and `urlEnv`, required, `secretEnv`, and `maxAgeSeconds`, 60 to 86,400 (default 600); see [Canaries](#canaries). |
+| `telemetry` | The export of the daemon's metrics and its sessions' traces over OTLP/HTTP: `endpointEnv`, required, `metrics` or `traces` or both, `protocol`, `timeoutSeconds`, `headers` and `resource`; see [Telemetry](TELEMETRY.md). |
 
 `"environment": "lab"` is a declaration of the operator that the runtime cannot check: an
 unattended offensive task belongs in laboratories and disposable environments. The scope, the rate
@@ -362,14 +374,16 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   window. Periodic sessions go through the queue, the concurrency and the budget as any other. The
   findings of a periodic rule repeat by rule, category and title, since its sessions have no
   events.
-- **Deduplication.** With `dedupSeconds`, an event with the same source and key as one taken
-  within that time is dropped, unless its severity is higher than every one seen, which takes it
-  and holds again from it. Events without a key are not deduplicated. The daemon holds 100,000 keys
-  at most, each rule its share, the oldest leaving first, since keys come from events an attacker
-  can multiply; the keys past their time are removed once a second, the oldest first. An event is
-  remembered only once it is taken: one dropped for lack of room holds no repeat back, and the keys
-  of a batch dropped from the queue, or of one whose session failed, are forgotten, each unless a
-  repeat of it was taken since, graver or once its time had passed, whose own session decides.
+- **Deduplication.** With `dedupSeconds`, an event with the same source and key as one taken within
+  that time is dropped, unless its severity is higher than every one seen, which takes it and holds
+  again from it. Events without a key are not deduplicated. The keys are kept in memory: a restart
+  of the daemon forgets them, and the first repeat of each after it is taken. The daemon holds
+  100,000 keys at most, each rule its share, the oldest leaving first, since keys come from events
+  an attacker can multiply; the keys past their time are removed once a second, the oldest first. An
+  event is remembered only once it is taken: one dropped for lack of room holds no repeat back, and
+  the keys of a batch dropped from the queue, or of one whose session failed, are forgotten, each
+  unless a repeat of it was taken since, graver or once its time had passed, whose own session
+  decides.
 - **Batches.** A rule gathers its events until `batch.events` of them, `batch.bytes` of their lines,
   or `batch.seconds` after the first. A batch is given to its task as one line per event, reduced
   to `batch.bytes` with its first and last lines kept and a marker of what was left out. Its floor
@@ -451,7 +465,8 @@ One NDJSON line each, with `v: 1`, on stdout and, with `output`, appended to its
 | `canary.refused` | A canary renewed nothing, after one in time or one refused for another cause | `source`, `key`, `reason` |
 | `canary.failed` | A canary's check did not take a post, after a post it took | `source`, `key`, `error` |
 | `canary.restored` | A canary's check took a post after a refusal or a failure was told, while its canaries come in time | `source`, `key` |
-| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, and with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks` |
+| `telemetry.failed`, `telemetry.restored`, `telemetry.partial`, `telemetry.fault` | An export of the metrics or the traces failed, or could not be started; an export succeeded after one of its signal failed; the receiver rejected part of one; an error inside the telemetry, once for each kind and signal | `signal`, and `error`, `rejected` and `warning`, or `fault`; see [Telemetry](TELEMETRY.md#records) |
+| `stats` | Every 15 minutes, and at the end | `events` (received, deduplicated, dropped), `sessions` (started, failed, cancelled, skipped, running, queued), `findings`, `budget`, with a socket `inputs` (its open `connections`, those `refused`, and those `evicted` for a new one), with channels `notifications`: per channel what was `sent`, `failed`, `dropped` from a full queue, `limited` and `suppressed` as a repeat, with a heartbeat `heartbeat`: the beats `sent`, `failed` and `withheld`, with canaries `canaries`: the canaries `received`, `sent`, `failed`, `limited`, `refused` and `unknown`, and the same but `unknown` for each check in `checks`, and with telemetry `telemetry`: for each signal configured, `metrics` and `traces`, its exports `exported`, `failed` and `invalid`, with the data points `rejected` of the metrics and the `spans` of the traces, the `events` of the tasks the telemetry dropped, and the `faults` of each kind |
 
 **An update while the daemon runs.** The daemon starts each task from its executable's path, which
 `--update` can replace while the daemon runs its own version. It compares the file at that path
@@ -477,6 +492,7 @@ A `session` record holds:
 | Field | Meaning |
 |---|---|
 | `id`, `rule`, `preset` | The session, its rule and the rule's preset. |
+| `traceId` | With `telemetry.traces`, when the session was drawn for a trace: the id of its trace in the receiver. See [Telemetry](TELEMETRY.md#traces). |
 | `startedAt`, `endedAt` | When the session started and ended. |
 | `events` | The number of events in its batch; 0 for a periodic rule. |
 | `sourceSeverity` | The highest severity the events' shims gave, when one gave one. |
@@ -809,8 +825,11 @@ The first SIGINT or SIGTERM drains: the daemon stops reading events, drops and c
 batches waiting, cancels the sessions running by their steps of ending, waits for them up to 60
 seconds, and exits with 0. Sessions still running then are sent SIGKILL, their records are waited
 for 10 seconds more, and the daemon exits with 1. A second signal sends SIGKILL to every session and
-exits with 1; a session's sandbox ends with it. A daemon killed by SIGKILL leaves its sessions to
-end by their own limits, since they run in process groups of their own.
+exits with 1; a session's sandbox ends with it. A signal that comes while the daemon starts, from
+the moment it handles its faults, is taken the same way: the daemon finishes starting, writes
+`daemon.started`, and drains at once, so its socket is removed and its last records written. A
+daemon killed by SIGKILL leaves its sessions to end by their own limits, since they run in process
+groups of their own.
 
 An internal error of the daemon, an exception that nothing else handled, stops it as the first
 signal does: it is written on stderr, the daemon drains, writes its last records with the reason
@@ -831,8 +850,9 @@ read, stops its records, and the daemon drains as when a write fails.
 
 Before it exits, after a drain or once the input ended and every session ran, the daemon gives the
 notifications still waiting, and the canaries' posts under way, 10 seconds; a notification not sent
-by then is told as `notification.failed`. Those of a daemon ended by a second signal or by SIGKILL
-are lost.
+by then is told as `notification.failed`. With `telemetry`, it then exports its metrics and its
+traces a last time, together within 2 seconds, and writes its last `stats` record. Those of a daemon ended by a second signal or
+by SIGKILL are lost.
 
 ## Operation
 
@@ -937,10 +957,24 @@ whose pipeline is broken. It goes to a second check, with a URL of its own.
 
 `scripts/daemon-soak.ts` runs the daemon for a time against a local stand-in for a model, with
 events written to its socket at a steady rate, and samples the daemon's memory, descriptors,
-threads and the processes under it; at the end it stops the daemon and checks that none of its
-processes and not its socket are left. It reaches no provider, so it measures the daemon's own
-bookkeeping over hours or days:
+threads and the processes under it; at the end it waits for the daemon to finish what was written,
+stops it and checks that none of its processes and not its socket are left. It reaches no
+provider, so it measures the daemon's own bookkeeping over hours or days:
 
 ```sh
 bun scripts/daemon-soak.ts --minutes 1440 --rate 0.5 --sample 60 > soak.csv
 ```
+
+It fails when an event was lost: one written and not received, one dropped, a session failed or
+cancelled, or events received that the deduplicated ones, the sessions' and the dropped ones do not
+add up to, as the `stats` the daemon writes at its stop count them.
+
+With `--telemetry URL`, the daemon also exports its metrics every 10 seconds and the trace of every
+session to that OTLP receiver, under `--namespace` as its `service.namespace`, and the run fails
+when an export fails, or a span is not exported. With `--outages`, as `240-300,660-720`, the exports
+pass through a proxy that refuses connections in those minutes, and each signal must fail and be
+restored once in each. `--unanswered` exports to a receiver of the soak's own that never answers,
+which shows what the telemetry holds in memory meanwhile. With `--prometheus URL`, the counts
+Prometheus holds for the namespace are compared with the daemon's records.
+`scripts/soak-criteria.ts` then judges the memory, the descriptors and the threads of the samples,
+by the hour.

@@ -135,13 +135,15 @@ namespaces, and a dumpable worker would let them read its environment and descri
 type HostToWorker =
   | { type: 'tool.execute'; id: string; name: string; input: Record<string, unknown>; cwd: string }
   | { type: 'tool.cancel'; id: string }
+  | { type: 'tool.preview'; id: string; name: string; input: Record<string, unknown>; cwd: string }
   | { type: 'jobs.stop' }
   | { type: 'worker.shutdown' }
   | { type: 'worker.environment'; variables: Record<string, string> };
 
 type WorkerToHost =
-  | { type: 'worker.ready'; protocol: 3; tools: string[] }
+  | { type: 'worker.ready'; protocol: 4; tools: string[] }
   | { type: 'tool.result'; id: string; result: ToolResult }
+  | { type: 'tool.previewed'; id: string; replaced: ReplacedFile | null }
   | { type: 'worker.error'; message: string }
   | { type: 'job.started'; jobId: string; callId: string }
   | { type: 'job.event'; seq: number; event: JobEvent }
@@ -151,6 +153,14 @@ type WorkerToHost =
 
 - **Correlation.** The host generates the ids, unique per session. Each `tool.execute` gets exactly
   one `tool.result`.
+- **Previews.** In `ask` mode, before the operator is asked about a `write_file` call, the host
+  sends `tool.preview`, and the worker answers `tool.previewed` with the file the call would
+  replace, as the sandbox sees it: its text, up to 1 MiB, its absence, or one of five reasons it
+  cannot be shown. Nothing runs. The host compares that text with the call's content itself, so a
+  worker can misstate only the file in the sandbox, which the sandbox's commands can change anyway,
+  never the lines the call writes. An answer that does not come within 10 s, or after the task was
+  interrupted, leaves the request without a diff, and is dropped when it comes; one for an id the
+  host never sent, a text over the limit or an unknown reason stops the sandbox.
 - **Untrusted input.** The worker executes commands the model chose, so everything it sends is data
   to validate. Each message is checked against its type, with no field missing or added, and a
   result is bounded: `meta` up to 64 KiB and 32 levels deep, without the marks only the host's
@@ -492,13 +502,17 @@ each run, and it is a usage error without the `workspace` profile.
   the lines added and removed for text files, mode changes, link targets and what a removed
   directory held. The comparison stops after 32 MiB read or 20 million comparison steps; a file it
   did not finish shows its size only, marked as not compared. Files that run or steer an agent
-  without being invoked (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.claude/` and `.cursor/`
-  settings, `.envrc`, CI workflows, editor tasks, development containers, git hook directories) are
-  marked, listed even inside a new directory. A link at one of those places is marked too, with its
-  target; at the project's root, as `.claude -> tools/agent`, whether the sandbox made it or the
-  project has it, what it leads to is marked as what the place marks
-  (`tools/agent/settings.json`, through the link `.claude`), taken by the target's text without
-  following other links. So are the `config` and the `hooks/` of a git
+  without being invoked (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.cursorrules`,
+  `.github/copilot-instructions.md`, `.github/instructions/`, `.mcp.json`, `.vscode/mcp.json`,
+  `.claude/`, `.cursor/` and `.gemini/` settings,
+  `.envrc`, CI workflows of GitHub, GitLab, Gitea, Forgejo, CircleCI, Buildkite, Jenkins, Azure
+  Pipelines and Bitbucket, editor tasks, development containers, git hook directories, the
+  configuration of pre-commit, lefthook and husky 4, and lefthook's script directories) are
+  marked, listed even inside a new directory. A link
+  at one of those places is marked too, with its target; at the project's root, as
+  `.claude -> tools/agent`, whether the sandbox made it or the project has it, what it leads to is
+  marked as what the place marks (`tools/agent/settings.json`, through the link `.claude`), taken
+  by the target's text without following other links. So are the `config` and the `hooks/` of a git
   repository anywhere in the project: git takes a directory for one when it holds a `HEAD`,
   `objects` and `refs`, or when another's `commondir` names it, and runs commands its configuration
   names, wherever the user runs git in it. The mark goes on a `config` or a `hooks/` entry whose
@@ -1349,7 +1363,9 @@ given up within its thirty seconds undoes what it made, and says what it could n
   of `workspace` and `security`; unprivileged user namespaces enabled; and for `security`, nftables,
   passt, `mount` and `mkdir` in a system directory, a kernel with `meta time`, and the user's
   service manager. Some distributions restrict unprivileged user namespaces through AppArmor; the
-  check at start says which requirement is missing.
+  check at start says which requirement is missing. `nullrivet --doctor --sandbox <profile>` makes
+  the same checks before a run, and starts an inspect sandbox to prove the namespaces
+  ([DOCTOR.md](DOCTOR.md)).
 - Bubblewrap sets the boundary up with the user's access, so it is never looked up on `PATH`, where
   an entry can be a directory the project controls, such as its `node_modules/.bin`. It is taken
   from `/usr/bin`, `/usr/local/bin`, `/bin` or NixOS's `/run/current-system/sw/bin`, only when the

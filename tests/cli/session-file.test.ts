@@ -331,12 +331,14 @@ describe('SessionLink', () => {
       tool: { name: 'bash', effect: 'exec' },
       input: { command: 'npm test' },
       targets: [],
+      marked: new Map(),
       root: '/tmp',
     });
     agent.approvals.grant('project', {
       tool: { name: 'write_file', effect: 'write', targetPaths: () => [] },
       input: { path: 'a', content: '' },
       targets: ['/tmp/a'],
+      marked: new Map(),
       root: '/tmp',
     });
     await agent.checkpoint?.();

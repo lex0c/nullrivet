@@ -120,10 +120,48 @@ const run = async (
 const said = (output: string): string =>
   output.replace(/\s+/g, ' ').trim().slice(0, KEPT_OUTPUT_CHARS) || 'gh said nothing';
 
+// gh is not given the providers' keys, which it does not use.
+const ghEnv = (
+  environment: Record<string, string | undefined>,
+): Record<string, string | undefined> => ({
+  ...scrubAgentEnv(environment, ENTERPRISE_TOKENS),
+  GH_HOST: GITHUB_HOST,
+});
+
+// The gh on PATH that can hold an attestation to a tag, as gh tells it without the network, or why
+// there is none. Whether it is signed in is asked of github.com, and is not checked here.
+export const usableGh = async (
+  environment: Record<string, string | undefined>,
+  uid: number,
+  signal: AbortSignal,
+): Promise<{ gh: string; version: string } | { reason: string }> => {
+  const found = findGh(environment.PATH, uid);
+  if ('reason' in found) return found;
+  const { gh } = found;
+  const env = ghEnv(environment);
+  const printed = await run([gh, '--version'], env, GH_TIMEOUT_MS, signal);
+  const match = /^gh version (\d+)\.(\d+)/.exec(printed.output.trim());
+  if (printed.code !== 0 || match === null) {
+    return { reason: `the version of the gh at ${gh} cannot be read` };
+  }
+  const [major, minor] = [Number(match[1]), Number(match[2])];
+  const version = `${major}.${minor}`;
+  if (major < MIN_GH[0] || (major === MIN_GH[0] && minor < MIN_GH[1])) {
+    return {
+      reason: `gh ${version} is older than ${MIN_GH.join('.')}, which verifies attestations`,
+    };
+  }
+  const help = await run([gh, 'attestation', 'verify', '--help'], env, GH_TIMEOUT_MS, signal);
+  if (!help.output.includes('--source-ref')) {
+    return { reason: `gh ${version} has no --source-ref, which holds an attestation to a tag` };
+  }
+  return { gh, version };
+};
+
 // Verifies the attestation of `file` with gh: from this repository, signed by its release workflow
 // for the tag of `version`. --source-ref holds it to the tag, so an authentic executable of another
-// release does not pass for this one. gh is not given the providers' keys, which it does not use.
-// gh asks github.com, and is signed in when it is signed in there, whatever other host it knows.
+// release does not pass for this one. gh asks github.com, and is signed in when it is signed in
+// there, whatever other host it knows.
 export const verifyProvenance = async (
   file: string,
   version: string,
@@ -131,30 +169,10 @@ export const verifyProvenance = async (
   uid: number,
   signal: AbortSignal,
 ): Promise<Provenance> => {
-  const found = findGh(environment.PATH, uid);
-  if ('reason' in found) return { status: 'unavailable', reason: found.reason };
-  const { gh } = found;
-  const env = { ...scrubAgentEnv(environment, ENTERPRISE_TOKENS), GH_HOST: GITHUB_HOST };
-  const printed = await run([gh, '--version'], env, GH_TIMEOUT_MS, signal);
-  const match = /^gh version (\d+)\.(\d+)/.exec(printed.output.trim());
-  if (printed.code !== 0 || match === null) {
-    return { status: 'unavailable', reason: `the version of the gh at ${gh} cannot be read` };
-  }
-  const [major, minor] = [Number(match[1]), Number(match[2])];
-  const shownVersion = `${major}.${minor}`;
-  if (major < MIN_GH[0] || (major === MIN_GH[0] && minor < MIN_GH[1])) {
-    return {
-      status: 'unavailable',
-      reason: `gh ${shownVersion} is older than ${MIN_GH.join('.')}, which verifies attestations`,
-    };
-  }
-  const help = await run([gh, 'attestation', 'verify', '--help'], env, GH_TIMEOUT_MS, signal);
-  if (!help.output.includes('--source-ref')) {
-    return {
-      status: 'unavailable',
-      reason: `gh ${shownVersion} has no --source-ref, which holds an attestation to a tag`,
-    };
-  }
+  const usable = await usableGh(environment, uid, signal);
+  if ('reason' in usable) return { status: 'unavailable', reason: usable.reason };
+  const { gh } = usable;
+  const env = ghEnv(environment);
   const signedIn = await run(
     [gh, 'auth', 'status', '--hostname', GITHUB_HOST],
     env,

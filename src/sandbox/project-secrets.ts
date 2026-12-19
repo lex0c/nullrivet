@@ -12,6 +12,7 @@ import {
 import { readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { errorMessage } from '../errors.ts';
+import { KEY_FILE, namedAsCredentials } from '../tools/credential-files.ts';
 import { configArgs, GIT_TIMEOUT_MS, gitEnv, HARDENING_CONFIG } from '../tools/git.ts';
 import { runProcess } from '../tools/process.ts';
 
@@ -35,15 +36,6 @@ const SHOWN_PATHS = 20;
 // How much of a file named as a key is read for one.
 const KEY_SCAN_BYTES = 1024 * 1024;
 
-const NAMED = new Set(['.env', '.netrc', '.npmrc', '.pypirc', '.git-credentials']);
-// Examples of a .env file, committed for others to copy, which hold no credentials.
-const ENV_EXAMPLES = new Set(['.env.example', '.env.sample', '.env.template']);
-// A file of this name inside a directory of that name.
-const IN_DIRECTORY = new Map([
-  ['credentials', '.aws'],
-  ['config.json', '.docker'],
-]);
-const KEY_FILE = /\.(?:pem|key)$|^id_(?:rsa|dsa|ecdsa|ed25519)$/;
 const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/;
 
 // Relative to the project, with '/' between their parts, sorted.
@@ -58,11 +50,6 @@ export interface HiddenPaths {
 export interface ProjectSecrets extends HiddenPaths {
   warnings: string[];
 }
-
-const byName = (name: string, parent: string): boolean =>
-  NAMED.has(name) ||
-  (name.startsWith('.env.') && !ENV_EXAMPLES.has(name)) ||
-  IN_DIRECTORY.get(name) === parent;
 
 const codeOf = (error: unknown): string => (error as NodeJS.ErrnoException).code ?? '';
 
@@ -258,7 +245,7 @@ export const projectSecrets = async (
         else if (access === 'closed') covered.add(path);
       } else if (
         kind === 'file' &&
-        (byName(entry.name, parent) ||
+        (namedAsCredentials(entry.name, parent) ||
           (KEY_FILE.test(entry.name) && holdsPrivateKey(absolute, buffer))) &&
         reachable(absolute)
       ) {

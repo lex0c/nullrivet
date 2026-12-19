@@ -38,6 +38,7 @@ what it receives, as it does any input, but does not check that the script read 
 | Falco | On a server without Wazuh, a shim follows the file Falco writes its alerts to and writes each to the daemon's socket, with a canary through Falco | [Monitoring a virtual machine](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/vm-monitoring.md#programs-with-falco) |
 | Cloud audit logs | Google Cloud's through Pub/Sub and AWS CloudTrail through an S3 bucket, into Wazuh; for an investigation, the logs the operator exports with `gcloud` | [Continuous threat detection](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/continuous-threat-detection.md), [Cloud compromise investigation](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/cloud-compromise-investigation.md) |
 | systemd and its journal | Collectors on the host gather a failed unit's state, logins and `sudo`, changes to a baseline and the host's health, and write them to the daemon's socket | [Failed systemd unit](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/unit-failure-triage.md), [Monitoring a virtual machine](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/vm-monitoring.md), [Infrastructure troubleshooting](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/infrastructure-troubleshooting.md) |
+| Alertmanager | Its webhook sends the alerts a route marks for investigation to an adapter on the daemon's host, which writes each firing alert to the daemon's socket: the alerts of Prometheus and of Loki's ruler reach nullrivet through it | [Infrastructure troubleshooting](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/infrastructure-troubleshooting.md#optional-alerts-from-alertmanager) |
 | Trivy | A script on a management VM runs it on each host's collected file system; the task reads its reports | [Known vulnerabilities](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/known-vulnerabilities.md) |
 | The Sleuth Kit | Installed on the workstation; the task runs it in the `inspect` sandbox on a disk image | [Compromised Linux host](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/compromised-linux-host.md) |
 | `gcloud`, `aws`, `kubectl` | The operator exports the settings and logs; the task reads the exports | [Linux host hardening](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/linux-host-hardening.md), [Cloud compromise investigation](https://github.com/lex0c/nullrivet/blob/main/docs/runbooks/cloud-compromise-investigation.md) |
@@ -48,6 +49,11 @@ The [use cases](/use-cases/alert-triage/) describe these workflows for users; th
 scripts, the configuration and the review commands in full.
 
 ## Writing a shim
+
+Any program that writes a line of JSON can send the daemon an event. Send the few that are worth a
+model's attention, such as the alerts of a SIEM or of a monitoring system: each batch of events
+starts a session that makes at least one model request, and its events reach the provider. The
+tool's own rules, levels or thresholds decide what is an event; the shim passes on what they chose.
 
 A shim of your own writes the daemon's events: one JSON object per line. `source`, which a rule
 takes, and `data`, the material, are required; `key`, which names what repeats, and `severity`,
@@ -66,3 +72,77 @@ A `key` holds at most 256 UTF-16 units, and a character past U+FFFF, such as an 
 The daemon drops an event whose key is longer, whole: a shim that puts text an attacker writes,
 such as a file name or a command line, into a key cuts it to 128 characters, or an attacker can
 make the event disappear.
+
+### An example
+
+A shim that follows the log of JSON lines a backup tool writes, and sends its failed jobs:
+
+```bash
+#!/usr/bin/env bash
+socat -u - UNIX-CONNECT:"$XDG_RUNTIME_DIR/nullrivet/daemon.sock",retry=120,interval=1 < <(
+  tail -n 0 -F /var/log/backup/jobs.json |
+    jq -cR --unbuffered '
+      def skip($why): "backup-shim: \($why)" | debug | empty;
+      (try fromjson catch skip("a line of the log is not JSON"))
+      | select(type == "object" and .status == "failed")
+      | if (.job | type) != "string" or (.finished | type) != "string"
+          or .job == "" or .finished == ""
+        then skip("a failed job without its name or the time it finished")
+        else
+          {source: "backup", key: "backup/\(.job[0:64])/\(.finished[0:40])"}
+          + (if .critical == true then {severity: "high"}
+             elif .critical == false then {severity: "medium"}
+             else {} end)
+          + {data: {job: .job[0:256], finished: .finished[0:64],
+                    error: (.error // "" | tostring | .[0:4096])}}
+        end'
+)
+printf 'backup-shim: socat ended with status %d\n' "$?" >&2
+exit 1
+```
+
+- The key is the job's name and the time it finished: a repeat of one record is held back, and
+  the next failure of the job has a key of its own. A record without either is left out, and
+  written to the shim's stderr.
+- The severity comes from whether the job is critical, which the tool's configuration sets. A
+  record that does not say is sent without one, and sets no floor: the shim does not guess it.
+  The job's error stays in `data`.
+- `data` holds the fields a reader needs, each cut. An event past the rule's `batch.bytes` reaches
+  the task reduced, and one past 256 KiB is dropped, with the connection that sent it.
+- A line that is not JSON is left out, and written to the shim's stderr: one line the tool cut
+  short does not stop the lines after it.
+- The shim sends for as long as `socat` runs. When it ends, the daemon having closed the socket or
+  the log's reader having stopped, the shim says so and ends with a failure, which its unit
+  restarts.
+- `tail -n 0` starts at the end of the log: the lines written while the shim is not running are
+  not sent, and the log keeps them.
+- `socat` tries to connect once a second for two minutes, so that a shim started before the
+  daemon, or while it restarts, waits for its socket.
+- `socat` reads from a process substitution rather than ending a pipeline. When the daemon stops,
+  `socat` ends at its next write, and the shim with it; at the end of a pipeline, the commands
+  before it would go on without a reader, and every line after would be lost.
+
+### Delivery
+
+The daemon answers nothing on the socket. A line the socket took is not a session that read it,
+and the daemon keeps no event across a restart: see
+[No durable queue](/automation/daemon/#batches-queue-and-budget). The events it drops, as invalid,
+of a source no rule takes, or past its queue, are counted in its `events.dropped` records.
+
+- The shim keeps its place in the tool's output where the tool lets it, as a journal's cursor or an
+  offset in a file, and starts again from there after a failure.
+- A line the shim could not write fails it, in its exit status or its log: a unit of the service
+  manager starts it again, and the failure is seen.
+- The tool's own alerting stays active. The daemon adds a reading of its events, not a delivery.
+
+### Checking a shim
+
+- `nullrivet --daemon config.json --check` validates the configuration and exits, starting
+  nothing.
+- A synthetic event, written to the socket with `socat` as the runbooks do, starts a session whose
+  record and notification show the whole path.
+- A [canary](/automation/daemon/#canaries) sent through the tool, on a timer, tells when the path
+  from the tool to the daemon stops delivering.
+
+The runbooks' shims run as units of the service manager, under the daemon's user, the only one the
+socket takes events from.

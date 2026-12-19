@@ -38,8 +38,9 @@ const request = (
     call: { id: 'c1', name, input },
     tool: { name, effect, runsOnHost },
     targets,
+    attention: [],
     root: ROOT,
-    scopes: approvalScopes({ tool, input, targets, root: ROOT }),
+    scopes: approvalScopes({ tool, input, targets, marked: new Map(), root: ROOT }),
   };
 };
 
@@ -124,6 +125,28 @@ describe('approvalRequestLines', () => {
     expect(shown).toContain('Writes to  /etc/target');
   });
 
+  test('a file that runs by itself is named, with what it is, near the top', () => {
+    const hook = {
+      ...request('write_file', 'write', { path: '.husky/pre-commit', content: 'x' }, [
+        `${ROOT}/.husky/pre-commit`,
+      ]),
+      attention: [{ path: `${ROOT}/.husky/pre-commit`, what: 'a git hook' }],
+    };
+    const shown = text(hook, 120);
+    expect(shown).toContain(
+      `Attention  ${ROOT}/.husky/pre-commit: a git hook. An approval of every file change in the`,
+    );
+    expect(shown.indexOf('Attention')).toBeLessThan(shown.indexOf('File '));
+    const two = {
+      ...request('bash', 'exec', { command: 'ls' }),
+      attention: [
+        { path: '/a', what: 'one' },
+        { path: '/b', what: 'two' },
+      ],
+    };
+    expect(text(two)).toContain('  Attention  /a: one\n  Attention  /b: two\n');
+  });
+
   test('a long write_file shows its first lines and how to see the rest', () => {
     const req = request('write_file', 'write', { path: 'big.txt', content: lines(45) }, [
       `${ROOT}/big.txt`,
@@ -139,6 +162,83 @@ describe('approvalRequestLines', () => {
     expect(rest).toContain('+ line 41');
     expect(rest).toContain('+ line 45');
     expect(rest).not.toContain('line 40\n');
+  });
+
+  describe('a write_file over a file', () => {
+    const replacing = (before: ApprovalRequest['replaced'], content: string): ApprovalRequest => ({
+      ...request('write_file', 'write', { path: 'a.txt', content }, [`${ROOT}/a.txt`]),
+      ...(before === undefined ? {} : { replaced: before }),
+    });
+    const old = `${lines(30)}\n`;
+
+    test('shows the diff against the file, each line behind its marker', () => {
+      const req = replacing(
+        { kind: 'text', text: old },
+        old.replace('line 5\n', 'LINE 5\n').replace('line 30\n', ''),
+      );
+      const shown = text(req, 100);
+      expect(shown).toContain(
+        'Change     2 lines removed, 1 line added, against the file as it is now',
+      );
+      expect(shown).toContain(
+        [
+          '      @@ -2,7 +2,7 @@',
+          '      │ line 2',
+          '      │ line 3',
+          '      │ line 4',
+          '      - line 5',
+          '      + LINE 5',
+          '      │ line 6',
+        ].join('\n'),
+      );
+      expect(shown).toContain('      @@ -27,4 +27,3 @@\n      │ line 27');
+      expect(shown).toContain('      - line 30');
+      expect(shown).not.toContain('line 15');
+      expect(shown).not.toContain('press v');
+    });
+
+    test('a long diff shows its first lines, and v the rest', () => {
+      const req = replacing({ kind: 'text', text: old }, old.replaceAll('line', 'row'));
+      const shown = text(req);
+      // A hunk header and 60 lines, 40 of them shown.
+      expect(shown).toContain('21 more lines of the diff: press v to show them');
+      const rest = approvalContentLines(req, caps(80)).map(stripAnsi).join('\n');
+      expect(rest).toContain('The rest of the diff:');
+      expect(rest).toContain('+ row 30');
+      const panel = openApproval(req, null, 0);
+      expect(panel.hiddenLines).toBe(21);
+      const rows = approvalPanelRows(panel, caps(120), ARM_QUIET_MS).rows.map(stripAnsi).join('\n');
+      expect(rows).toContain('v to show the whole diff');
+    });
+
+    test('says why the whole content is shown instead of a diff', () => {
+      const cases: [ApprovalRequest['replaced'], string][] = [
+        [{ kind: 'absent' }, 'Change     a new file'],
+        [
+          { kind: 'unreadable', reason: 'binary' },
+          'Change     no diff: the file it replaces is binary; the whole content follows',
+        ],
+        [
+          { kind: 'unreadable', reason: 'too_large' },
+          'Change     no diff: the file it replaces is larger than 1 MiB; the whole content',
+        ],
+        [
+          { kind: 'credentials' },
+          'Change     no diff: the file it replaces holds credentials, which are not shown; the',
+        ],
+        [{ kind: 'text', text: 'new\n' }, 'Change     none: the content is the same as the file'],
+        [
+          { kind: 'text', text: 'new' },
+          'Change     no line changes; the last line gains a line break',
+        ],
+      ];
+      for (const [before, change] of cases) {
+        const shown = text(replacing(before, 'new\n'), 100);
+        expect(shown).toContain(change);
+      }
+      expect(text(replacing({ kind: 'absent' }, 'new\n'))).toContain('+ new');
+      expect(text(replacing(undefined, 'new\n'))).not.toContain('Change');
+    });
   });
 
   test('an MCP call names its server and effect and shows its arguments as JSON', () => {
@@ -191,6 +291,20 @@ describe('approvalPanelRows', () => {
     expect(ready).toContain('Esc to deny');
     expect(ready).toContain('$ npm test');
     expect(ready).toContain('Run this command?');
+  });
+
+  test('a read of credentials says what the file holds and where it goes, and asks to allow the read', () => {
+    const read = {
+      ...request('read_file', 'read', { path: 'notes.txt' }),
+      attention: [{ path: '/home/user/.ssh/id_rsa', what: 'SSH keys and their configuration' }],
+    };
+    expect(text(read, 160)).toContain(
+      'Attention  /home/user/.ssh/id_rsa: SSH keys and their configuration. What the call reads goes to the model and its provider.',
+    );
+    const panel = openApproval(read, null, 0);
+    const rows = approvalPanelRows(panel, caps(80), ARM_QUIET_MS).rows.map(stripAnsi).join('\n');
+    expect(rows).toContain('Allow this read?');
+    expect(rows).toContain('read_file notes.txt');
   });
 
   test('the cursor sits on the selected option, which starts on Deny', () => {

@@ -39,6 +39,18 @@ export interface OutputSink {
 
 export const NDJSON_VERSION = 1;
 
+// The time of each line, in ISO 8601 UTC with milliseconds. The wall clock is read once, when the
+// clock is made at the task's start, and the monotonic clock from then on: a change of the date
+// during the task moves no event against the others, and a line is never dated before the one
+// written before it.
+export const eventClock = (
+  now: () => number = Date.now,
+  monotonic: () => number = () => performance.now(),
+): (() => string) => {
+  const anchor = now() - monotonic();
+  return () => new Date(anchor + monotonic()).toISOString();
+};
+
 // The finding in the meta of a report_finding result, as the tool validated it; null for any other
 // result.
 const recordedFinding = (meta: Record<string, unknown> | undefined): Finding | null => {
@@ -60,13 +72,21 @@ const withoutDiffLines = (event: AgentEvent): AgentEvent => {
   };
 };
 
-export const createJsonSink = (write: (line: string) => void): OutputSink => ({
+// Each line carries `at`, the time its event was emitted: the sink is called as the event is, and
+// the time is read before the line is made, so that a reader that receives lines together, as a
+// pipe's buffer holds them, still knows when each happened.
+export const createJsonSink = (
+  write: (line: string) => void,
+  clock: () => string = eventClock(),
+): OutputSink => ({
   event(event) {
-    write(`${JSON.stringify({ v: NDJSON_VERSION, ...withoutDiffLines(event) })}\n`);
+    const at = clock();
+    write(`${JSON.stringify({ v: NDJSON_VERSION, at, ...withoutDiffLines(event) })}\n`);
   },
   notice(level, message, code) {
     const line = {
       v: NDJSON_VERSION,
+      at: clock(),
       type: level,
       message,
       ...(code === undefined ? {} : { code }),
@@ -74,15 +94,17 @@ export const createJsonSink = (write: (line: string) => void): OutputSink => ({
     write(`${JSON.stringify(line)}\n`);
   },
   evidence(fact) {
-    write(`${JSON.stringify({ v: NDJSON_VERSION, type: 'evidence', ...fact })}\n`);
+    const at = clock();
+    write(`${JSON.stringify({ v: NDJSON_VERSION, at, type: 'evidence', ...fact })}\n`);
   },
   changes(event) {
+    const at = clock();
     // Counts only, as for tool diffs.
     const shown =
       event.type === 'changes:preview'
         ? { ...event, changes: event.changes.map(({ snippet: _, ...entry }) => entry) }
         : event;
-    write(`${JSON.stringify({ v: NDJSON_VERSION, ...shown })}\n`);
+    write(`${JSON.stringify({ v: NDJSON_VERSION, at, ...shown })}\n`);
   },
   finish() {},
 });

@@ -270,6 +270,37 @@ describe('grep', () => {
     expect(errorCode(missing)).toBe('fs.not_found');
   });
 
+  test('leaves out the files it is told to withhold, and names them', async () => {
+    const root = temp.create('search-withheld');
+    write(root, 'notes.txt', 'token=public\n');
+    write(root, 'keys/server.key', 'token=secret\n');
+    write(root, 'keys/deploy.key', 'token=secret\n');
+    const result = await grepTool.execute(
+      { pattern: 'token' },
+      { ...toolContext(root), withhold: { homes: ['/nonexistent-home'] } },
+    );
+    expect(result.content).toBe(
+      'notes.txt:1: token=public\n\n[grep: 2 file(s) holding credentials were not searched: keys/deploy.key, keys/server.key; read_file reads one once the user allows it]',
+    );
+    const named = await run(grepTool, { pattern: 'token' }, root);
+    expect(named.content).toContain('keys/server.key:1: token=secret');
+  });
+
+  test('counts the files it withholds past the ten it names', async () => {
+    const root = temp.create('search-withheld-many');
+    write(root, 'notes.txt', 'token=public\n');
+    for (let n = 10; n < 22; n++) write(root, `keys/k${n}.key`, 'token=secret\n');
+    const result = await grepTool.execute(
+      { pattern: 'token' },
+      { ...toolContext(root), withhold: { homes: ['/nonexistent-home'] } },
+    );
+    const names = Array.from({ length: 10 }, (_, n) => `keys/k${n + 10}.key`).join(', ');
+    expect(result.content).toBe(
+      `notes.txt:1: token=public\n\n[grep: 12 file(s) holding credentials were not searched: ${names} and 2 more; read_file reads one once the user allows it]`,
+    );
+    expect(result.meta?.filesSearched).toBe(1);
+  });
+
   test('a deleted tracked file is not an error', async () => {
     const root = repo();
     rmSync(join(root, 'src/new.ts'));

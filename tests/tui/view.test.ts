@@ -394,6 +394,7 @@ describe('ask mode', () => {
     call: { id: 't1', name: 'bash', input: { command: 'npm test' } },
     tool: { name: 'bash', effect: 'exec', runsOnHost: false },
     targets: [],
+    attention: [],
     root: '/work/project',
     scopes: ['call'],
   };

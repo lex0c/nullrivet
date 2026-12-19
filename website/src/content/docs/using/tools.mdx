@@ -32,7 +32,7 @@ finding, in [tasks without a user](/using/one-shot-tasks/#tasks-without-a-user).
 |---|---|
 | `auto` (default) | Every tool above. |
 | `readonly` | `read_file`, `glob`, `grep`, `git` and `delegate`. |
-| `ask` | Every tool above; the read tools run at once, and the others wait for your approval. |
+| `ask` | Every tool above; the read tools run at once, except a read of credentials without a sandbox, and the others wait for your approval. |
 
 The modes are enforced by the tool broker, which checks the mode before every call: a tool the
 mode withholds is neither offered nor executed, even if the model calls it, and in `ask` a call

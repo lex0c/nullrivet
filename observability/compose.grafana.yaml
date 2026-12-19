@@ -1,0 +1,47 @@
+# Grafana, on the stack of compose.yaml, with Prometheus and Tempo as its data sources. Optional:
+# the stack collects without it.
+#
+#   docker compose -f observability/compose.yaml -f observability/compose.grafana.yaml up -d
+#
+# Grafana then answers on http://127.0.0.1:3000. Its admin's password is GRAFANA_ADMIN_PASSWORD,
+# which Compose reads from observability/.env; Compose refuses to start the stack without it, or
+# with it empty.
+services:
+  gateway:
+    ports:
+      - "127.0.0.1:3000:3000"
+  grafana:
+    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+    environment:
+      # Taken when Grafana creates its database, at its first start; not after.
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD, the password of Grafana's admin, in observability/.env}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      # Nothing leaves the host: no reports of use, no checks for updates, no plugins fetched, no
+      # news, no snapshots sent to an outside service, no dashboard shared by a public link. The
+      # network refuses it in any case; these keep Grafana from trying.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_SNAPSHOTS_EXTERNAL_ENABLED: "false"
+      GF_PUBLIC_DASHBOARDS_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    networks:
+      observability:
+        ipv4_address: 172.30.207.13
+    depends_on: [prometheus, tempo]
+    restart: unless-stopped
+volumes:
+  grafana: {}

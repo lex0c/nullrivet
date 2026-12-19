@@ -308,6 +308,10 @@ const reduceAgentEvent = (state: TuiState, event: AgentEvent, now: number): Redu
         state: { ...state, subagents: state.subagents.filter((s) => s.id !== event.id) },
         permanent: [],
       };
+    // A request shows as its stream; its start and end are for programs that read the events.
+    case 'model:start':
+    case 'model:end':
+      return { state, permanent: [] };
     case 'notice':
       return { state, permanent: [{ kind: 'notice', level: 'info', text: event.text }] };
     case 'warning':

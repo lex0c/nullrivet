@@ -4,12 +4,13 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackendLostError, executeToolCall } from '../../src/agent/tool-broker.ts';
-import { parseHostMessage } from '../../src/sandbox/protocol.ts';
+import { parseHostMessage, parseWorkerMessage } from '../../src/sandbox/protocol.ts';
 import { WorkerBackend, type WorkerBackendOptions } from '../../src/sandbox/worker-backend.ts';
 import { workerCommand } from '../../src/sandbox/worker-command.ts';
 import { BUILTIN_TOOLS } from '../../src/tools/index.ts';
 import { createJobTools } from '../../src/tools/jobs.ts';
 import type { Tool } from '../../src/tools/types.ts';
+import { MAX_REPLACED_BYTES } from '../../src/tools/write-file.ts';
 
 // The worker makes itself non-dumpable through prctl, which exists on Linux only.
 const linux = process.platform === 'linux';
@@ -53,7 +54,109 @@ afterAll(async () => {
   await Promise.all(started.map((backend) => backend.close()));
 });
 
+const previewWorker = (scenario: string, previewTimeoutMs?: number) =>
+  WorkerBackend.start({
+    launch: {
+      command: [process.execPath, '--no-env-file', '--config=/dev/null', FAKE_WORKER],
+      env: env({ FAKE_SCENARIO: scenario, FAKE_TOOLS: 'write_file' }),
+    },
+    tools: ['write_file'],
+    ...(previewTimeoutMs === undefined ? {} : { previewTimeoutMs }),
+  }).then(track);
+
+const replacing = { path: '/project/a.txt', content: 'new line\n' };
+
+const waitFor = async (check: () => boolean, ms = 5_000): Promise<void> => {
+  const deadline = Date.now() + ms;
+  while (!check() && Date.now() < deadline) await Bun.sleep(10);
+};
+
+describe('WorkerBackend previews', () => {
+  test('takes from the worker only a replaced file of a known shape, within the limit', () => {
+    const line = (replaced: unknown, extra: Record<string, unknown> = {}) =>
+      parseWorkerMessage(JSON.stringify({ type: 'tool.previewed', id: 'p1', replaced, ...extra }));
+    expect(line({ kind: 'text', text: 'a\n' })).toEqual({
+      ok: true,
+      message: { type: 'tool.previewed', id: 'p1', replaced: { kind: 'text', text: 'a\n' } },
+    });
+    expect(line(null).ok).toBe(true);
+    expect(line({ kind: 'absent' }).ok).toBe(true);
+    expect(line({ kind: 'unreadable', reason: 'binary' }).ok).toBe(true);
+    expect(line({ kind: 'text', text: 'x'.repeat(MAX_REPLACED_BYTES + 1) })).toEqual({
+      ok: false,
+      reason: 'a malformed replaced file',
+    });
+    expect(line({ kind: 'absent', text: 'x' }).ok).toBe(false);
+    expect(line({ kind: 'diff', hunks: [] }).ok).toBe(false);
+    expect(line({ kind: 'absent' }, { more: 1 }).ok).toBe(false);
+    expect(
+      parseHostMessage(
+        JSON.stringify({ type: 'tool.preview', id: 'p1', name: 'write_file', input: {}, cwd: '/' }),
+      ),
+    ).toEqual({ type: 'tool.preview', id: 'p1', name: 'write_file', input: {}, cwd: '/' });
+  });
+
+  test('returns the file the worker read, and nothing for a tool that reads none', async () => {
+    const backend = await previewWorker('preview-text');
+    expect(await backend.replacedFile(tool('write_file'), replacing, context())).toEqual({
+      kind: 'text',
+      text: 'old line\n',
+    });
+    expect(await backend.replacedFile(tool('read_file'), { path: '/a' }, context())).toBeNull();
+    expect(backend.failure()).toBeNull();
+  });
+
+  test('gives up a read the worker does not answer in time, or that is interrupted, and drops its late answer', async () => {
+    const backend = await previewWorker('preview-late', 100);
+    expect(await backend.replacedFile(tool('write_file'), replacing, context())).toBeNull();
+    const controller = new AbortController();
+    const waiting = backend.replacedFile(tool('write_file'), replacing, context(controller.signal));
+    controller.abort();
+    expect(await waiting).toBeNull();
+    // The call makes the worker send both answers, before the call's result.
+    expect((await backend.execute(tool('write_file'), replacing, context())).content).toBe(
+      'ran write_file',
+    );
+    expect(backend.failure()).toBeNull();
+  });
+
+  for (const [scenario, reason] of [
+    ['preview-unknown-id', 'the worker sent a preview for an unknown id p999'],
+    ['preview-malformed', 'the worker broke the protocol: a malformed replaced file'],
+    ['preview-unknown-reason', 'the worker broke the protocol: a malformed replaced file'],
+  ] as const) {
+    test(`${scenario}: the backend is lost`, async () => {
+      const backend = await previewWorker(scenario, 2_000);
+      const read = backend.replacedFile(tool('write_file'), replacing, context());
+      await waitFor(() => backend.failure() !== null);
+      expect(backend.failure()).toBe(reason);
+      expect(await read).toBeNull();
+    });
+  }
+});
+
 describe.if(linux)('WorkerBackend with the real worker', () => {
+  test('reads the file a write would replace, as the worker sees it', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'nullrivet-worker-')));
+    try {
+      await writeFile(join(dir, 'a.txt'), 'old\n');
+      await writeFile(join(dir, 'b.bin'), new Uint8Array([1, 0, 2]));
+      const backend = track(await WorkerBackend.start(realWorker(['write_file'])));
+      const read = (path: string) =>
+        backend.replacedFile(
+          tool('write_file'),
+          { path, content: 'x' },
+          { ...context(), cwd: dir },
+        );
+      expect(await read('a.txt')).toEqual({ kind: 'text', text: 'old\n' });
+      expect(await read('b.bin')).toEqual({ kind: 'unreadable', reason: 'binary' });
+      expect(await read('new.txt')).toEqual({ kind: 'absent' });
+      expect(await read('.')).toEqual({ kind: 'unreadable', reason: 'not_a_file' });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test('runs tools in the worker and refuses calls once closed', async () => {
     const dir = await realpath(await mkdtemp(join(tmpdir(), 'nullrivet-worker-')));
     try {

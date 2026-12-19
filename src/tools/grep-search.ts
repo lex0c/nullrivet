@@ -1,3 +1,4 @@
+import { credentialsFilter } from './credential-files.ts';
 import { binaryOffset, isNotFoundError, MAX_FILE_BYTES, readRegularFile } from './file-io.ts';
 
 export const MAX_MATCHES = 200;
@@ -7,12 +8,17 @@ const MAX_LINE_LENGTH = 500;
 const MAX_OUTPUT_BYTES = 64 * 1024;
 // Files read concurrently. Bounded because each one can be up to MAX_FILE_BYTES.
 const READ_BATCH = 8;
+// How many of the files left out for holding credentials are named.
+export const WITHHELD_NAMED = 10;
 
 export interface SearchRequest {
   // Searched and reported in this order.
   files: { abs: string; display: string }[];
   source: string;
   flags: string;
+  // Leaves out the files of credentials, the user's home being one of `homes`. Checked here, off
+  // the main thread, and only for the files the search reaches before it stops.
+  withhold?: { homes: readonly string[] };
 }
 
 export interface SearchResult {
@@ -23,6 +29,8 @@ export interface SearchResult {
   // Files over MAX_FILE_BYTES or unreadable. Binary files and files deleted since they were
   // listed are skipped without being counted.
   skipped: number;
+  // The files left out for holding credentials, and the first WITHHELD_NAMED of them.
+  withheld?: { count: number; names: string[] };
 }
 
 type Loaded = { text: string } | { skipped: boolean };
@@ -44,8 +52,17 @@ export const searchFiles = async (request: SearchRequest): Promise<SearchResult>
   const decoder = new TextDecoder('utf-8');
   const result: SearchResult = { lines: [], filesSearched: 0, skipped: 0 };
   let bytes = 0;
+  const holdsCredentials =
+    request.withhold === undefined ? undefined : credentialsFilter(request.withhold.homes);
+  const searched = (file: { abs: string; display: string }): boolean => {
+    if (holdsCredentials?.(file.abs) === undefined) return true;
+    result.withheld ??= { count: 0, names: [] };
+    result.withheld.count += 1;
+    if (result.withheld.names.length < WITHHELD_NAMED) result.withheld.names.push(file.display);
+    return false;
+  };
   for (let i = 0; i < request.files.length; i += READ_BATCH) {
-    const batch = request.files.slice(i, i + READ_BATCH);
+    const batch = request.files.slice(i, i + READ_BATCH).filter(searched);
     const loaded = await Promise.all(batch.map((file) => load(file.abs, decoder)));
     for (const [index, file] of batch.entries()) {
       const item = loaded[index];

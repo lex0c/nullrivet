@@ -647,6 +647,42 @@ const untilArgument = (input: Record<string, unknown>): 'exit' | 'ready' | undef
   throw new InvalidArgumentError(`'until' must be exit or ready, got ${JSON.stringify(until)}`);
 };
 
+const backgroundArguments = (
+  input: Record<string, unknown>,
+): {
+  command: string;
+  maxRuntimeMs: number | undefined;
+  readyPattern: string | undefined;
+  cwdArg: string | undefined;
+} => ({
+  command: requireNonEmptyString(input, 'command'),
+  maxRuntimeMs: optionalInteger(input, 'max_runtime_ms', { min: 100, max: MAX_TIMER_DELAY_MS }),
+  readyPattern: readyPatternArgument(input),
+  cwdArg: optionalString(input, 'cwd'),
+});
+
+const jobsArguments = (
+  input: Record<string, unknown>,
+): { id: string | undefined; waitMs: number | undefined; until: 'exit' | 'ready' | undefined } => {
+  const id = optionalString(input, 'id');
+  const waitMs = optionalInteger(input, 'wait_ms', { min: 0, max: BASH_MAX_TIMEOUT_MS });
+  const until = untilArgument(input);
+  if (until !== undefined && waitMs === undefined) {
+    throw new InvalidArgumentError("'until' requires 'wait_ms'");
+  }
+  if (id === undefined && waitMs !== undefined) {
+    throw new InvalidArgumentError("'wait_ms' requires 'id'");
+  }
+  return { id, waitMs, until };
+};
+
+const validateWith =
+  (read: (input: Record<string, unknown>) => unknown) =>
+  (input: Record<string, unknown>): null => {
+    read(input);
+    return null;
+  };
+
 // How the session reacts to job events: an interactive session starts a turn on them once the
 // model has finished; a one-shot run exits when the model finishes, stopping its jobs.
 export type JobSession = 'interactive' | 'one-shot';
@@ -704,15 +740,11 @@ export const createJobTools = (registry: JobRegistry | null, session: JobSession
     },
     effect: 'exec',
     startsCommands: true,
+    validate: validateWith(backgroundArguments),
     async execute(input, ctx): Promise<ToolResult> {
       if (registry === null) return unavailable();
-      const command = requireNonEmptyString(input, 'command');
-      const maxRuntimeMs = optionalInteger(input, 'max_runtime_ms', {
-        min: 100,
-        max: MAX_TIMER_DELAY_MS,
-      });
-      const readyPattern = readyPatternArgument(input);
-      const resolved = await resolveCommandCwd(optionalString(input, 'cwd'), ctx.cwd);
+      const { command, cwdArg, maxRuntimeMs, readyPattern } = backgroundArguments(input);
+      const resolved = await resolveCommandCwd(cwdArg, ctx.cwd);
       if ('error' in resolved) return resolved.error;
       let job: Job;
       try {
@@ -756,16 +788,11 @@ export const createJobTools = (registry: JobRegistry | null, session: JobSession
     },
     effect: 'exec',
     approvableByTool: true,
+    validate: validateWith(jobsArguments),
     async execute(input, ctx): Promise<ToolResult> {
       if (registry === null) return unavailable();
-      const id = optionalString(input, 'id');
-      const waitMs = optionalInteger(input, 'wait_ms', { min: 0, max: BASH_MAX_TIMEOUT_MS });
-      const until = untilArgument(input);
-      if (until !== undefined && waitMs === undefined) {
-        throw new InvalidArgumentError("'until' requires 'wait_ms'");
-      }
+      const { id, waitMs, until } = jobsArguments(input);
       if (id === undefined) {
-        if (waitMs !== undefined) throw new InvalidArgumentError("'wait_ms' requires 'id'");
         const jobs = registry.list();
         const now = Date.now();
         // A listing has no log details, so it leaves the events to their notes.
@@ -817,6 +844,7 @@ export const createJobTools = (registry: JobRegistry | null, session: JobSession
       required: ['id'],
     },
     effect: 'exec',
+    validate: validateWith((input) => requireNonEmptyString(input, 'id')),
     async execute(input, ctx): Promise<ToolResult> {
       if (registry === null) return unavailable();
       const id = requireNonEmptyString(input, 'id');

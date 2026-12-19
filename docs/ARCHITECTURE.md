@@ -50,6 +50,10 @@ src/
     workspace-changes.ts   a workspace task's changes at its end: read, shown, applied or discarded
     workspace-session.ts   the interactive session's changes: preview, apply, discard, notes
     list-models.ts         the model catalog as a table, for --list-models
+  doctor/
+    checks.ts              --doctor: the checks, each over a probe of the host
+    probes.ts              the host's answers, from the functions a run calls
+    doctor.ts              runs the checks, writes them as text or NDJSON, the exit code
   agent/
     agent.ts               createAgent(): the public API of the core
     loop.ts                runTurn(): the request / tool execution loop
@@ -373,33 +377,71 @@ each call, so a call the model was not offered, or a mode change during a turn, 
 effect.
 
 In `ask` mode, the broker gets the operator's approval of a call after every check that can refuse
-it without the operator (an unknown tool, the policy, the last step, a closed window, new
-`AGENTS.md` instructions), and the checks a wait can change (a lost backend, an ended window, the
-start of the evidence record) run again after the answer. Last, with nothing awaited between it
-and the dispatch, the files a write reaches are resolved again through the gate's `writeTarget`:
-on the host, a link changed while the operator answered, or while the start was written, makes the
-write reach another file than the one approved, and the call is refused with `approval.stale`. A
-link changed after that is not seen, since the write resolves the path again as it opens it. In a
-sandbox, `writeTarget` returns the path itself, since the sandbox keeps writes in its own
-directories whatever a link names, so this check never refuses a call there. The operator is shown a frozen copy of
-the call, with the files a write reaches; the wait ends with the task, and for a command with the
-engagement's window. The operator can keep an approval for the session (`agent/approvals.ts`): for
-the same tool with the same canonical arguments, for one file or for the project directory (for
-`edit_file` and `write_file` alike), or for every call of a tool that declares `approvableByTool`,
-which only `bash_jobs`, which changes nothing, does. The call scope of a tool that changes files
-also compares the files it reaches, so the same arguments ask again once a link leads elsewhere.
-The project scope never covers a path with a `.git` component, compared without case and without
-default-ignorable characters: git runs the hooks and reads the configuration there, and neither
-`git status` nor `git diff` shows a change to them. File scopes compare the paths as the write
-reaches them: on the host, with links followed as `atomicWrite` follows them; in a sandbox, the
-paths themselves, since the sandbox keeps writes in its own directories. An approval is kept only
-once its call is cleared to run, right before it is dispatched, so the approval of a call refused
-after the answer is not kept. Approvals belong to one agent and live in memory: `clear()` revokes
-them, and each records a digest of the context it was given in (the starting directory, the
-project root, the sandbox profile, the engagement's scope), so a change of context drops it. A
-call with no approver, as outside the interactive session, is refused with `approval.unavailable`;
-the CLI refuses `ask` mode there before anything starts. The evidence log records how each call
-was approved. Subagents run in `readonly` whatever the session's mode, and never ask.
+it without the operator (an unknown tool, the policy, the last step, a closed window, the tool's
+`validate`, which reads the arguments as `execute` does without acting, new `AGENTS.md`
+instructions), and the checks a wait can change (a lost backend, an ended window, the start of the
+evidence record) run again after the answer. Last, with nothing awaited between it and the dispatch,
+the files a write reaches are resolved again through the gate's `writeTarget`: on the host, a link
+changed while the operator answered, or while the start was written, makes the write reach another
+file than the one approved, and the call is refused with `approval.stale`. A link changed after that
+is not seen, since the write resolves the path again as it opens it. In a sandbox, `writeTarget`
+returns the path itself, since the sandbox keeps writes in its own directories whatever a link
+names, so this check never refuses a call there. The operator is shown a frozen copy of the call,
+with the files a write reaches and, for a tool that declares `replacedFile`, the file the call
+replaces, read before asking through the backend that runs the call (`tool.preview` to a sandbox's
+worker) and compared by the interface with the call's content; the wait ends with the task, and for
+a command with the engagement's window. The operator can keep an approval for the session
+(`agent/approvals.ts`): for the same tool with the same canonical arguments, for one file or for the
+project directory (for `edit_file` and `write_file` alike), or for every call of a tool that
+declares `approvableByTool`, which only `bash_jobs`, which changes nothing, does. The call scope of
+a tool that changes files also compares the files it reaches, so the same arguments ask again once a
+link leads elsewhere. The project scope never covers a path with a `.git` component, compared
+without case and without default-ignorable characters: git runs the hooks and reads the
+configuration there, and neither `git status` nor `git diff` shows a change to them. Nor does it
+cover a file that runs, or steers the next agent, without anyone invoking it
+(`agent/marked-targets.ts`): the broker marks a target by its name in the project (the list
+`tools/marked-files.ts` shares with the review of a workspace sandbox's changes, compared without
+case and without default-ignorable characters), as the call names it and as the write reaches it; by
+where a link at a marked place of the project's root leads, as `.husky -> tools/hooks` makes
+`tools/hooks/pre-commit` a git hook; and, without a sandbox, by the directory
+`git rev-parse --git-path hooks` names, run with the hardening configuration but for
+`core.hooksPath`, and with the system configuration, which can set it and which the git of the
+session's commands reads; when that directory is husky 9's `.husky/_`, the `.husky` directory above
+it too, whose hooks the scripts of `_` run, wherever it is in the project. When git refuses the
+repository, as one owned by another user or with a configuration it cannot parse, every target is
+marked, since where git runs the hooks from is not known; only a missing repository means there are
+none. A git repository inside the project, a directory holding `.git` as a clone or a submodule
+does, marks the files below it the same way: by the names of its own root, through the links at its
+marked places, and by the hooks directory git names for it. The request carries the marks, which the
+interface shows with what each file is. A change the broker cannot mark because git did not answer
+in time is refused with `approval.failed`.
+File scopes compare the paths as the write reaches them: on the host, with links followed as
+`atomicWrite` follows them; in a sandbox, the paths themselves, since the sandbox keeps writes in
+its own directories. An approval is kept only once its call is cleared to run, right before it is
+dispatched, so the approval of a call refused after the answer is not kept. Approvals belong to one
+agent and live in memory: `clear()` revokes them, and each records a digest of the context it was
+given in (the starting directory, the project root, the sandbox profile, the engagement's scope), so
+a change of context drops it. A call with no approver, as outside the interactive session, is
+refused with `approval.unavailable`; the CLI refuses `ask` mode there before anything starts. The
+evidence log records how each call was approved. Subagents run in `readonly` whatever the session's
+mode, and never ask.
+
+Without a sandbox, the tools read the operator's own files, and the agent gives the broker a
+`CredentialGuard`, active while its mode is `ask`. The paths a tool declares with `readPaths`
+(`read_file`, and the path `grep` searches) are located by `locateCredentials`
+(`tools/credential-files.ts`), as reached, links followed, and as named: names of credentials
+anywhere (the list the sandbox's hiding of project secrets shares), the directories of credentials
+in the home, the password hashes and SSH host keys in `/etc`, and the environment of processes in
+`/proc`. A call that reads one is held for the operator although its effect is `read`, with the
+files reached in its subject, so the call scope asks again once a link leads elsewhere, and they
+are located again right before the dispatch, as the files of a write are. Where nobody can be
+asked, as in a subagent, whose runtime carries the parent's guard, the call is refused with
+`credentials.withheld`. A call not held this way gets `withhold` in its `ToolContext`, the user's
+home resolved once for the session, by which `grep`'s search worker leaves those files out of a
+directory's walk and names them in a note; there, a file is resolved on its own only when it is a
+link, its directory once for the search. The list names known places and is not a boundary: `git`,
+`glob` and MCP tools declare no read paths. In a sandbox there is no guard: the profile decides
+which files the tools see.
 
 The conversation records the mode of its last request. When the next request is made in another
 mode, an `<agent-note>` saying so is added to the last user message, after the prompt or the tool
@@ -612,14 +654,15 @@ The CLI edge does the rest:
 - **Exit.** The interactive session saves once more on the way out, since a turn interrupted then
   may not reach its own checkpoint. The save completes before the session closes: on SIGTERM and
   SIGHUP the process exits right after, without waiting for the turn to end.
-- **Continuing.** The file records the model, effort, mode and sandbox profile it was last run
-  with. The model and effort are used when the invocation does not choose them; the mode and the
-  sandbox only produce a warning, when a session continues in a looser mode (in the order
-  `readonly`, `ask`, `auto`) or without the sandbox it ran in, because permissions come from the
-  invocation alone. Approvals given in `ask` mode are never saved, so a continued session starts
-  with none. `AGENTS.md` files
-  are not stored, since they are added when each request is built, so a continued session reads
-  them again from disk.
+- **Continuing.** The file records the model, effort, mode and sandbox profile it was last run with.
+  The model and effort are used when the invocation does not choose them; the mode and the sandbox
+  only produce a warning, when a session continues in a looser mode (in the order `readonly`, `ask`,
+  `auto`) or without the sandbox it ran in, because permissions come from the invocation alone. The
+  order ranks what a task can change (`isLooserMode`): reads are not ranked, so a session of `ask`
+  continued in `readonly` is not warned about, though without a sandbox its reads of credentials
+  then run without the operator. Approvals given in `ask` mode are never saved, so a continued
+  session starts with none. `AGENTS.md` files are not stored, since they are added when each request
+  is built, so a continued session reads them again from disk.
 - **Prompt history.** The file also holds the prompt history of the interactive session, with the
   prompt of each one-shot run added, so a continued session recalls them. A new entry alone is
   enough to save the file again.
@@ -627,9 +670,10 @@ The CLI edge does the rest:
 ## Events
 
 `AgentEvent` is the public contract of the core (`src/agent/events.ts`). The CLI's `--json` mode
-writes each event as one NDJSON line with a `v` schema version; the event list is in the
-[README](../README.md#output). Event types are added, never changed in meaning, within a schema
-version.
+writes each event as one NDJSON line with a `v` schema version and `at`, the time the event was
+emitted, read as the sink takes it, before the line is made: the date once at the start, the
+monotonic clock after it. The event list is in the [README](../README.md#output). Event types and
+fields are added, never changed in meaning, within a schema version.
 
 ## Processes
 

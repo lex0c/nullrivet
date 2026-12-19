@@ -1,0 +1,22 @@
+# Prometheus takes nullrivet's metrics from the Collector on its OTLP receiver, scrapes the
+# Collector's own metrics, and evaluates the alerts of alerts.yml.
+global:
+  scrape_interval: 15s
+rule_files:
+  - /etc/prometheus/alerts.yml
+otlp:
+  # Labels of every series, from the resource the daemon's configuration declares. The daemon's
+  # service.instance.id changes at each start and becomes the `instance` label: group the series
+  # by these labels, not by `instance`.
+  promote_resource_attributes:
+    - service.namespace
+    - deployment.environment.name
+    - host.name
+storage:
+  tsdb:
+    # The Collector's queue may deliver a batch after a later one.
+    out_of_order_time_window: 30m
+scrape_configs:
+  - job_name: otelcol
+    static_configs:
+      - targets: ["collector:8888"]

@@ -881,6 +881,269 @@ describe.if(process.platform === 'linux')('--daemon heartbeat', () => {
   }, 30_000);
 });
 
+describe.if(process.platform === 'linux')('--daemon telemetry', () => {
+  const TOKEN = 'otlp-e2e-token-0123';
+  const telemetry = {
+    endpointEnv: 'OTLP_ENDPOINT',
+    timeoutSeconds: 2,
+    headers: { Authorization: { scheme: 'Bearer', valueEnv: 'OTLP_TOKEN' } },
+    metrics: { intervalSeconds: 10 },
+    resource: { 'deployment.environment.name': 'e2e-environment' },
+  };
+
+  test('says in --check that it exports its metrics', async () => {
+    const { config, home } = setUp({}, { telemetry });
+    const { code, stdout } = await startDaemon([config, '--check'], home, '', {
+      OTLP_ENDPOINT: 'https://otel.example',
+      OTLP_TOKEN: TOKEN,
+    }).finished;
+    expect(code).toBe(0);
+    expect(stdout).toContain('metrics exported every 10 s over http/protobuf');
+    expect(stdout).not.toContain(TOKEN);
+    const variables = { OTLP_ENDPOINT: 'https://otel.example', OTLP_TOKEN: TOKEN };
+    const { metrics: _metrics, ...traced } = telemetry;
+    for (const [given, said] of [
+      [
+        { ...traced, traces: { sampleRate: 0.1 } },
+        'traces of 10% of the sessions over http/protobuf',
+      ],
+      [
+        { ...telemetry, traces: {} },
+        'metrics exported every 10 s and traces of 100% of the sessions over http/protobuf',
+      ],
+    ] as const) {
+      const other = setUp({}, { telemetry: given });
+      const checked = await startDaemon([other.config, '--check'], other.home, '', variables)
+        .finished;
+      expect(checked.code).toBe(0);
+      expect(checked.stdout).toContain(said);
+    }
+  }, 30_000);
+
+  // An OTLP receiver: each request kept, and answered as the test sets, a full success by default.
+  const collectors: { stop: (force?: boolean) => unknown }[] = [];
+  afterAll(() => {
+    for (const collector of collectors) collector.stop(true);
+  });
+  const otlpReceiver = (
+    answer: () => Response = () =>
+      new Response(new Uint8Array(), { headers: { 'content-type': 'application/x-protobuf' } }),
+  ) => {
+    const received: { path: string; headers: Headers; body: string }[] = [];
+    const listening = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: async (request) => {
+        received.push({
+          path: new URL(request.url).pathname,
+          headers: request.headers,
+          body: await request.text(),
+        });
+        return answer();
+      },
+    });
+    collectors.push(listening);
+    return { url: `http://127.0.0.1:${listening.port}/`, received };
+  };
+
+  test('exports its metrics at its end, with its headers, and counts the export in its last stats', async () => {
+    const collector = otlpReceiver();
+    const { config, home } = setUp({}, { telemetry });
+    const { code, records, stderr } = await startDaemon(
+      [config],
+      home,
+      events([{ source: 'other', data: 1 }]),
+      { OTLP_ENDPOINT: collector.url, OTLP_TOKEN: TOKEN },
+    ).finished;
+    expect(code).toBe(0);
+    expect(collector.received).toHaveLength(1);
+    const [request] = collector.received;
+    expect(request?.path).toBe('/v1/metrics');
+    expect(request?.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+    expect(request?.headers.get('content-type')).toBe('application/x-protobuf');
+    // The strings of a protobuf body are its bytes as they are.
+    expect(request?.body).toContain('nullrivet.daemon.events.received');
+    expect(request?.body).toContain(packageJson.version);
+    expect(request?.body).toContain('e2e-environment');
+    expect(records.filter((record) => record.type.startsWith('telemetry.'))).toEqual([]);
+    expect(records.find((record) => record.type === 'stats')).toMatchObject({
+      telemetry: { metrics: { exported: 1, failed: 0, invalid: 0, rejected: 0 } },
+    });
+    expect(`${stderr}${JSON.stringify(records)}`).not.toContain(TOKEN);
+  }, 30_000);
+
+  test('takes a page that answers 200 for no export, and writes no text of it', async () => {
+    // A portal in front of the receiver: its page echoes the credential it was sent.
+    const portal = otlpReceiver(
+      () =>
+        new Response(`<html>login, Bearer ${TOKEN}</html>`, {
+          headers: { 'content-type': 'text/html' },
+        }),
+    );
+    const { config, home } = setUp({}, { telemetry });
+    const { code, records, stderr } = await startDaemon(
+      [config],
+      home,
+      events([{ source: 'other', data: 1 }]),
+      { OTLP_ENDPOINT: portal.url, OTLP_TOKEN: TOKEN },
+    ).finished;
+    expect(code).toBe(0);
+    expect(portal.received).toHaveLength(1);
+    expect(records.filter((record) => record.type.startsWith('telemetry.'))).toEqual([
+      {
+        v: 1,
+        type: 'telemetry.failed',
+        signal: 'metrics',
+        error: 'an answer that is not application/x-protobuf',
+      },
+    ]);
+    expect(records.find((record) => record.type === 'stats')).toMatchObject({
+      telemetry: { metrics: { exported: 0, failed: 0, invalid: 1 } },
+    });
+    expect(`${stderr}${JSON.stringify(records)}`).not.toContain(TOKEN);
+  }, 30_000);
+
+  test.if(sandboxTestsRun)(
+    "exports each session's trace, whose id its record holds, and nothing the events or the model wrote",
+    async () => {
+      const collector = otlpReceiver(() => Response.json({}));
+      const finding = {
+        title: 'MARKER-title',
+        severity: 'medium',
+        category: 'authentication',
+        summary: 'MARKER-finding of the model.',
+      };
+      server.handle((request: ChatRequest) =>
+        toolMessages(request).length === 0
+          ? { toolCalls: [{ name: 'report_finding', args: finding }] }
+          : { text: 'MARKER-report of the model.' },
+      );
+      const siem = receiver();
+      const { config, home } = setUp(
+        {},
+        {
+          telemetry: { ...telemetry, protocol: 'http/json', traces: {} },
+          notifications: {
+            channels: [{ id: 'siem', type: 'webhook', url: siem.url, secretEnv: 'SIEM_HMAC' }],
+            routes: [{ events: ['finding'], channels: ['siem'] }],
+          },
+        },
+      );
+      const { code, records } = await startDaemon(
+        [config],
+        home,
+        events([
+          { source: 'sshd', data: 'MARKER-event Failed password for root from 10.9.9.9' },
+          { source: 'sshd', data: 'MARKER-event again' },
+        ]),
+        { OTLP_ENDPOINT: collector.url, OTLP_TOKEN: TOKEN, SIEM_HMAC: CHANNEL_ENV.SIEM_HMAC },
+      ).finished;
+      expect(code).toBe(0);
+      const session = records.find((record) => record.type === 'session');
+      expect(session).toMatchObject({ reason: 'done', findings: [{ severity: 'medium' }] });
+      const traced = collector.received.filter((request) => request.path === '/v1/traces');
+      const spans = traced.flatMap((request) =>
+        (
+          JSON.parse(request.body) as {
+            resourceSpans: {
+              scopeSpans: { spans: { traceId: string; name: string; status?: unknown }[] }[];
+            }[];
+          }
+        ).resourceSpans.flatMap((resource) => resource.scopeSpans.flatMap((scope) => scope.spans)),
+      );
+      // The verification of the evidence log has a span when the task kept a log.
+      const verified = session?.evidence !== null && session?.evidence !== undefined;
+      const names = [
+        // The request that called the tool, and the one that wrote the report.
+        'chat qwen2.5-coder:7b',
+        'chat qwen2.5-coder:7b',
+        'execute_tool report_finding',
+        'invoke_agent ssh',
+        'nullrivet.batch.window',
+        ...(verified ? ['nullrivet.evidence.verify'] : []),
+        // The finding's notification, delivered to the channel after the session's end.
+        'nullrivet.notification.send',
+        'nullrivet.queue.wait',
+        'nullrivet.session',
+        'nullrivet.session.check',
+        'nullrivet.task.start',
+      ];
+      expect(spans.map((span) => span.name).sort()).toEqual(names);
+      const traceId = String(session?.traceId);
+      expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+      for (const span of spans) expect(span.traceId).toBe(traceId);
+      const sent = traced.map((request) => request.body).join('\n');
+      for (const kept of ['MARKER', '10.9.9.9', TOKEN, String(session?.id)]) {
+        expect(sent).not.toContain(kept);
+      }
+      // The channel was given the finding's title; the trace, none of it.
+      expect(siem.received.map((request) => JSON.parse(request.body).title)).toEqual([
+        'MARKER-title',
+      ]);
+      expect(sent).not.toContain(CHANNEL_ENV.SIEM_HMAC);
+      const metrics = collector.received.find((request) => request.path === '/v1/metrics');
+      expect(metrics?.body).toContain('nullrivet.daemon.tool.calls');
+      expect(metrics?.body).toContain('nullrivet.daemon.model.duration');
+      expect(metrics?.body).toContain('nullrivet.daemon.model.tokens');
+      expect(metrics?.body).toContain('nullrivet.daemon.task.startup');
+      expect(metrics?.body).not.toContain('MARKER');
+      expect(records.find((record) => record.type === 'stats')).toMatchObject({
+        telemetry: {
+          metrics: { exported: 1, failed: 0 },
+          traces: {
+            failed: 0,
+            spans: { created: names.length, exported: names.length, dropped: 0 },
+          },
+        },
+      });
+    },
+    60_000,
+  );
+
+  test('a receiver that does not answer holds back neither the heartbeat nor the stop past its time', async () => {
+    const silent = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: { data: () => undefined },
+    });
+    const check = receiver();
+    const endpoint = `127.0.0.1:${silent.port}`;
+    try {
+      const { config, home } = setUp(
+        { source: undefined, batch: undefined, every: '24h' },
+        {
+          telemetry: { ...telemetry, traces: {} },
+          heartbeat: { urlEnv: 'HEARTBEAT_URL', intervalSeconds: 30 },
+        },
+      );
+      const { child, finished } = startDaemon([config], home, null, {
+        OTLP_ENDPOINT: `http://${endpoint}`,
+        OTLP_TOKEN: TOKEN,
+        HEARTBEAT_URL: check.url,
+      });
+      await waitFor(() => check.received.length === 1);
+      const stoppedAt = performance.now();
+      child.kill('SIGTERM');
+      const { code, records } = await finished;
+      expect(code).toBe(0);
+      expect(performance.now() - stoppedAt).toBeLessThan(5_000);
+      expect(records.filter((record) => record.type.startsWith('telemetry.'))).toEqual([
+        { v: 1, type: 'telemetry.failed', signal: 'metrics', error: 'no answer in time' },
+      ]);
+      // No session ran: the traces had nothing to send.
+      expect(records.find((record) => record.type === 'stats')).toMatchObject({
+        telemetry: {
+          metrics: { exported: 0, failed: 1 },
+          traces: { exported: 0, failed: 0, spans: { created: 0 } },
+        },
+      });
+      expect(JSON.stringify(records)).not.toContain(endpoint);
+    } finally {
+      silent.stop(true);
+    }
+  }, 30_000);
+});
+
 describe.if(process.platform === 'linux')('--daemon canaries', () => {
   const KEY = 'canary-hmac-key-of-the-test';
 
@@ -1174,6 +1437,18 @@ describe.if(process.platform === 'linux' && process.env.NULLRIVET_EXECUTABLE ===
       expect(end?.stderr).toContain(
         'error: an internal error of the daemon: Error: a stop the test injected',
       );
+    }, 60_000);
+
+    test('a signal that comes while it starts stops it once started, with its last records', async () => {
+      const { base, config, home } = setUp({}, { socket: './run/daemon.sock' });
+      const end = await endedWithin(startFaulty('signal', config, home), 20_000);
+      expect(end).not.toBeNull();
+      expect(end?.code).toBe(0);
+      expect(end?.records.find((record) => record.type === 'daemon.stopping')).toMatchObject({
+        reason: 'signal SIGTERM',
+      });
+      expect(end?.records.at(-1)?.type).toBe('stats');
+      expect(existsSync(join(base, 'run', 'daemon.sock'))).toBe(false);
     }, 60_000);
 
     test('takes the first signal after an internal error as the second, and ends at once', async () => {

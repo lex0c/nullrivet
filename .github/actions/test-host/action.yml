@@ -23,18 +23,20 @@ runs:
     # NULLRIVET_TEST_REQUIRE_SANDBOX and NULLRIVET_TEST_REQUIRE_NETWORK set, a sandbox or a network
     # that cannot start fails those tests instead of skipping them. The proxy's tests against real
     # TLS implementations need OpenSSL 3, which Ubuntu ships: with NULLRIVET_TEST_REQUIRE_OPENSSL
-    # set, its absence fails them.
+    # set, its absence fails them. The tests of the runbooks' shims run them with socat and jq: with
+    # NULLRIVET_TEST_REQUIRE_SHIMS set, a missing one fails those tests.
     - if: runner.os == 'Linux'
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends bubblewrap nftables passt
+        sudo apt-get install -y --no-install-recommends bubblewrap nftables passt socat jq
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         # pasta relays ICMP echo with echo sockets of the host, which this range allows.
         sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
         echo NULLRIVET_TEST_REQUIRE_SANDBOX=1 >> "$GITHUB_ENV"
         echo NULLRIVET_TEST_REQUIRE_NETWORK=1 >> "$GITHUB_ENV"
         echo NULLRIVET_TEST_REQUIRE_OPENSSL=1 >> "$GITHUB_ENV"
+        echo NULLRIVET_TEST_REQUIRE_SHIMS=1 >> "$GITHUB_ENV"
     - if: inputs.overlays == 'true'
       shell: bash
       run: echo NULLRIVET_TEST_REQUIRE_OVERLAY=1 >> "$GITHUB_ENV"

@@ -34,7 +34,7 @@ import {
   type McpServerFacts,
   renderProjectContext,
 } from './system-prompt.ts';
-import type { AgentEngagement, ToolBackend } from './tool-broker.ts';
+import type { AgentEngagement, CredentialGuard, ToolBackend } from './tool-broker.ts';
 
 export const MAX_RUNNING_SUBAGENTS = 4;
 // Subagents waiting for a slot. Past this, delegate is refused, so the subagents waiting to run,
@@ -75,6 +75,9 @@ export interface SubagentRuntime {
   sandbox?: SandboxScope;
   // The parent's engagement: a subagent's commands are held to the same window.
   engagement?: AgentEngagement;
+  // The parent's hold on reads of credentials: a subagent, which cannot ask, is refused them while
+  // the parent would have to ask.
+  credentials?: CredentialGuard;
   // Null when AGENTS.md loading is disabled.
   instructions: InstructionsLoader | null;
   stallMs: number;
@@ -563,10 +566,13 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
       const isGitRepo = await runtime.isGitRepo(spec.cwd);
       const onEvent = (event: AgentEvent): void => {
         switch (event.type) {
-          case 'usage':
+          case 'usage': {
             stats.tokens += event.input + event.output + event.cacheRead + event.cacheWrite;
-            this.emit(task, { ...event, subagent: task.id });
+            // The subagent's requests are not announced to the parent: an id would name none.
+            const { id: _request, ...counted } = event;
+            this.emit(task, { ...counted, subagent: task.id });
             return;
+          }
           case 'tool:start':
             this.emit(task, {
               type: 'subagent:progress',
@@ -598,6 +604,7 @@ export class SubagentRegistry implements PendingEventSource<SubagentEvent> {
           toolBackend: runtime.toolBackend,
           mode: () => 'readonly',
           ...(runtime.engagement === undefined ? {} : { engagement: runtime.engagement.window }),
+          ...(runtime.credentials === undefined ? {} : { credentials: runtime.credentials }),
           agent: task.id,
           cwd: spec.cwd,
           systemPrompt: () =>

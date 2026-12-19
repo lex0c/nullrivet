@@ -6,6 +6,8 @@ description: "Open-source AI agent for infrastructure and security in the termin
 
 import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 import BoundaryDiagram from '../../components/diagrams/BoundaryDiagram.astro';
+import Screenshot from '../../components/Screenshot.astro';
+import operations from '../../assets/observability/operations-overview.webp';
 
 <div class="not-content">
   <p class="hero-tagline">An ephemeral AI agent for infrastructure and security</p>
@@ -19,7 +21,9 @@ nullrivet investigates hosts, services, logs and alerts with the model of your c
 commands within the limits you set. Work with it [interactively](/using/interactive-mode/),
 [compose it](/using/one-shot-tasks/) with pipes and scripts, or deploy it as a
 [daemon](/automation/daemon/) that investigates events as they arrive and reports structured
-findings.
+findings. Any program that writes a line of JSON can send the daemon an alert worth investigating,
+from a SIEM or a monitoring system to a failed service or
+[a script of your own](/automation/integrations/#writing-a-shim).
 
 ```sh title="Terminal"
 journalctl -u ssh --since today -o cat |
@@ -28,7 +32,9 @@ journalctl -u ssh --since today -o cat |
 
 The [`--unattended monitor`](/automation/unattended-tasks/) preset analyzes incoming data in a
 read-only, network-isolated sandbox, and reports findings without operator intervention. Linux
-only: see [what runs on each platform](/getting-started/installation/#platforms).
+only: see [what runs on each platform](/getting-started/installation/#platforms). The journal's
+lines are sent to the model provider, and may hold IP addresses, user names and host names: the
+sandbox keeps the agent's commands from the network, not the provider from what the agent reads.
 
 ## What you can do
 
@@ -106,6 +112,37 @@ what they can reach; a refused call returns to the model as an error.
     <a class="more" href="/architecture/state-and-persistence/">State and persistence</a>
   </Card>
 </CardGrid>
+
+## Observability built in
+
+The [daemon](/automation/daemon/) exports metrics and traces over OpenTelemetry to a receiver you
+run, and the repository's stack shows them on Grafana dashboards and raises alerts in Prometheus, on
+your own machine. Without a `telemetry` block, nothing is exported.
+
+<Screenshot
+  src={operations}
+  alt="Grafana's Operations Overview dashboard, filtered to the environment and the namespace demo: 100 sessions started, 96 concluded, a success rate of 91.7%, 8 failed, 4 cancelled, none running or overdue; the sessions concluded by outcome in each minute, and their duration at P50, P95 and P99; 140 lines received, 4 events deduplicated and 20 dropped, with the events dropped by reason in each minute."
+>
+  The Operations Overview, over twelve minutes of a demonstration with a synthetic load: no real
+  host, model or channel took part.
+</Screenshot>
+
+<CardGrid>
+  <Card title="Metrics">
+    Sessions, findings, tokens, the queue, the budget and notifications, counted per daemon and
+    shown on four dashboards.
+  </Card>
+  <Card title="Traces">
+    Each session as a trace: the wait in the queue, each request to the model, each tool call and
+    each notification.
+  </Card>
+  <Card title="Alerts">
+    A daemon that stops reporting, sessions failing, events lost, notifications not delivered and
+    evidence logs found corrupted.
+  </Card>
+</CardGrid>
+
+<a class="more" href="/automation/observability/">Explore observability</a>
 
 ## Guarantees and limits
 

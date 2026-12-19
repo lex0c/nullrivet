@@ -29,6 +29,8 @@ export interface SessionRecord {
   v: 1;
   type: 'session';
   id: string;
+  // The id of the session's trace in the telemetry's receiver, when it was traced.
+  traceId?: string;
   rule: string;
   preset: string;
   startedAt: string;
@@ -316,6 +318,25 @@ export class StalledChecks {
   }
 }
 
+// The steps of a session, told to the telemetry by the monotonic clock as they end. None of them
+// throws, and none waits for an export.
+export interface SessionSteps {
+  // Set when the session is traced.
+  traceId?: string;
+  // The checks before the task; `refused` when they kept it from starting.
+  checked(start: number, end: number, refused: boolean): void;
+  // The task's process was started.
+  taskStarted(at: number): void;
+  // The task's agent started: its first agent:start, read at `at`, with the `at` the task wrote.
+  agentStarted(at: number, time: unknown): void;
+  // The task's process ended.
+  taskEnded(at: number): void;
+  verified(start: number, end: number, verdict: VerdictStatus | null): void;
+  // An event of the task's tools, compactions, requests to the model or their usage, as the task
+  // wrote it, read at `at`: the telemetry checks what it reads of it, its time among it.
+  event(event: Record<string, unknown>, at: number): void;
+}
+
 export interface SessionDeps {
   command: (args: readonly string[]) => string[];
   env: Readonly<Record<string, string | undefined>>;
@@ -331,13 +352,17 @@ export interface SessionDeps {
   ) => Promise<VerdictStatus | null>;
   timing?: SessionTiming;
   now?: () => number;
-  // The monotonic clock of overdueAt.
+  // The monotonic clock of overdueAt and of the steps.
   monotonic?: () => number;
+  // Set when the daemon exports telemetry.
+  steps?: SessionSteps;
 }
 
 export const startSession = (batch: Batch, deps: SessionDeps): RunningSession => {
   const timing = deps.timing ?? DEFAULT_TIMING;
   const now = deps.now ?? Date.now;
+  const monotonic = deps.monotonic ?? (() => performance.now());
+  const { steps } = deps;
   const id = randomBytes(6).toString('hex');
   const { rule } = batch;
   const startedAt = new Date(now()).toISOString();
@@ -345,6 +370,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     v: 1,
     type: 'session',
     id,
+    ...(steps?.traceId === undefined ? {} : { traceId: steps.traceId }),
     rule: rule.id,
     preset: rule.preset,
     startedAt,
@@ -403,6 +429,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   let reportBytes = 0;
   // Set by a tool's result: the next text is of a new response, which starts the report again.
   let afterTools = false;
+  let agentStarted = false;
   // From the marks the runtime put on the result, never from its text, which the server wrote.
   const countMcpCall = (meta: Record<string, unknown>, isError: unknown): void => {
     const calls = record.mcp ?? violated('an MCP call of a rule without an MCP file');
@@ -439,6 +466,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
         record.tokens.cacheRead += cacheRead as number;
         record.tokens.cacheWrite += cacheWrite as number;
         if (event.estimated === true) record.tokens.estimated += counted;
+        steps?.event(event, monotonic());
         return;
       }
       case 'text:delta': {
@@ -459,7 +487,15 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
         reportBytes += bytes;
         return;
       }
+      case 'tool:start':
+      case 'context:compact:start':
+      case 'context:compact':
+      case 'model:start':
+      case 'model:end':
+        steps?.event(event, monotonic());
+        return;
       case 'tool:end': {
+        steps?.event(event, monotonic());
         afterTools = true;
         const meta = event.meta as Record<string, unknown> | undefined;
         if (meta?.mcp !== undefined) countMcpCall(meta, event.isError);
@@ -476,6 +512,12 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
         record.findings.push(recorded(checked as Finding, batch.floor));
         return;
       }
+      case 'agent:start':
+        if (!agentStarted) {
+          agentStarted = true;
+          steps?.agentStarted(monotonic(), event.at);
+        }
+        return;
       case 'agent:end': {
         if (!REASONS.includes(event.reason as AgentEndReason))
           violated('an end of an unknown reason');
@@ -589,7 +631,9 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
   };
 
   const run = async (): Promise<SessionRecord> => {
+    const checkedFrom = monotonic();
     const problem = await checked();
+    if (deps.check !== undefined) steps?.checked(checkedFrom, monotonic(), problem !== null);
     if (problem !== null) {
       record.failure = 'unsafe';
       record.problem = problem;
@@ -601,6 +645,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     }
     const input = batchInput(batch);
     record.reduced = input.reduced;
+    const spawnedAt = monotonic();
     try {
       const [file, ...args] = deps.command(sessionArgs(rule));
       // A process group of its own: an interrupt typed at the daemon's terminal reaches the
@@ -614,6 +659,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
       record.failure = 'spawn';
       return finish();
     }
+    steps?.taskStarted(spawnedAt);
     const started = child;
     timers.push(setTimeout(() => cancel('deadline'), rule.timeoutMs + timing.marginMs));
     const splitter = new LineSplitter(MAX_LINE_BYTES, onLine, () => cancel('protocol'));
@@ -637,6 +683,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
       },
     );
     exited = true;
+    steps?.taskEnded(monotonic());
     for (const timer of timers) clearTimeout(timer);
     record.exit = closed.code;
     if (closed.killedBy !== null) record.signal = closed.killedBy;
@@ -653,11 +700,13 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     const tail = stderr.toString('utf8').trim();
     if (tail !== '') record.stderr = tail;
     if (record.evidence !== null && deps.verify !== undefined) {
+      const verifiedFrom = monotonic();
       record.evidence.verified = await deps.verify(
         record.evidence.path,
         record.evidence.declared?.hash,
         AbortSignal.any([verifying.signal, AbortSignal.timeout(timing.verifyMs)]),
       );
+      steps?.verified(verifiedFrom, monotonic(), record.evidence.verified);
     }
     return finish();
   };
@@ -666,7 +715,7 @@ export const startSession = (batch: Batch, deps: SessionDeps): RunningSession =>
     id,
     batch,
     overdueAt:
-      (deps.monotonic ?? (() => performance.now()))() +
+      monotonic() +
       timing.checkMs +
       rule.timeoutMs +
       timing.marginMs +

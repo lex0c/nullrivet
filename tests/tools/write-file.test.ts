@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import { InvalidArgumentError } from '../../src/tools/args.ts';
-import { writeFileTool } from '../../src/tools/write-file.ts';
+import { MAX_REPLACED_BYTES, writeFileTool } from '../../src/tools/write-file.ts';
 import { abortedContext, errorCode, isRoot, TempDirs, toolContext } from './fixtures.ts';
 
 const temp = new TempDirs();
@@ -98,6 +98,31 @@ describe('writeFileTool', () => {
     expect(out.meta?.diff).toBeUndefined();
     chmodSync(path, 0o600);
     expect(readFileSync(path, 'utf-8')).toBe('replaced');
+  });
+
+  test('reads the file a write replaces, as the write reaches it, without changing it', async () => {
+    const read = (path: string) => {
+      const replaced = writeFileTool.replacedFile;
+      if (replaced === undefined) throw new Error('write_file reads no replaced file');
+      return replaced({ path, content: 'new' }, toolContext(dir));
+    };
+    writeFileSync(join(dir, 'a.txt'), '\uFEFFold\n');
+    symlinkSync(join(dir, 'a.txt'), join(dir, 'link.txt'));
+    writeFileSync(join(dir, 'latin1.txt'), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+    writeFileSync(join(dir, 'blob.bin'), Buffer.from([0x00, 0x01]));
+    writeFileSync(join(dir, 'big.txt'), 'x'.repeat(MAX_REPLACED_BYTES + 1));
+    mkdirSync(join(dir, 'sub'));
+    expect(await read('a.txt')).toEqual({ kind: 'text', text: '\uFEFFold\n' });
+    expect(await read('link.txt')).toEqual({ kind: 'text', text: '\uFEFFold\n' });
+    expect(await read('latin1.txt')).toEqual({ kind: 'unreadable', reason: 'not_text' });
+    expect(await read('blob.bin')).toEqual({ kind: 'unreadable', reason: 'binary' });
+    expect(await read('big.txt')).toEqual({ kind: 'unreadable', reason: 'too_large' });
+    expect(await read('sub')).toEqual({ kind: 'unreadable', reason: 'not_a_file' });
+    expect(await read('missing/new.txt')).toEqual({ kind: 'absent' });
+    expect(readFileSync(join(dir, 'a.txt'), 'utf-8')).toBe('\uFEFFold\n');
+    expect(() => writeFileTool.replacedFile?.({ content: 'x' }, toolContext(dir))).toThrow(
+      InvalidArgumentError,
+    );
   });
 
   test('counts bytes, not characters', async () => {

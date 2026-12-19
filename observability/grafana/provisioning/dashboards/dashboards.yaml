@@ -1,0 +1,14 @@
+# nullrivet's dashboards, written by a script of the repository and committed. Not editable in
+# Grafana: a change is made in the script, and the files written again.
+apiVersion: 1
+providers:
+  - name: nullrivet
+    folder: nullrivet
+    folderUid: nullrivet
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false

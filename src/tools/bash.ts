@@ -109,6 +109,18 @@ const formatResult = (
   return [...sections, ...notes].join('\n');
 };
 
+const readArguments = (
+  input: Record<string, unknown>,
+): { command: string; cwdArg: string | undefined; timeoutMs: number } => ({
+  command: requireNonEmptyString(input, 'command'),
+  cwdArg: optionalString(input, 'cwd'),
+  timeoutMs:
+    optionalInteger(input, 'timeout_ms', {
+      min: BASH_MIN_TIMEOUT_MS,
+      max: BASH_MAX_TIMEOUT_MS,
+    }) ?? BASH_DEFAULT_TIMEOUT_MS,
+});
+
 export const bashTool: Tool = {
   name: 'bash',
   description: [
@@ -136,14 +148,12 @@ export const bashTool: Tool = {
   },
   effect: 'exec',
   startsCommands: true,
+  validate: (input) => {
+    readArguments(input);
+    return null;
+  },
   async execute(input, ctx): Promise<ToolResult> {
-    const command = requireNonEmptyString(input, 'command');
-    const cwdArg = optionalString(input, 'cwd');
-    const timeoutMs =
-      optionalInteger(input, 'timeout_ms', {
-        min: BASH_MIN_TIMEOUT_MS,
-        max: BASH_MAX_TIMEOUT_MS,
-      }) ?? BASH_DEFAULT_TIMEOUT_MS;
+    const { command, cwdArg, timeoutMs } = readArguments(input);
     const resolved = await resolveCommandCwd(cwdArg, ctx.cwd);
     if ('error' in resolved) return resolved.error;
     const { cwd } = resolved;

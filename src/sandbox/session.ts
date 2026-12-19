@@ -1,7 +1,13 @@
 import { BackendLostError, type ToolBackend } from '../agent/tool-broker.ts';
 import { errorMessage } from '../errors.ts';
 import type { BackgroundJobs, JobEvent } from '../tools/jobs.ts';
-import { type Tool, type ToolContext, type ToolResult, toolError } from '../tools/types.ts';
+import {
+  type ReplacedFile,
+  type Tool,
+  type ToolContext,
+  type ToolResult,
+  toolError,
+} from '../tools/types.ts';
 import type { JobProjection } from './job-projection.ts';
 import type { StartedWorkspace, WorkspaceLaunch, WorkspaceSandbox } from './start.ts';
 import { removeWorkspaceDirectory } from './workspace.ts';
@@ -150,6 +156,20 @@ export class SandboxSession implements ToolBackend {
         'A new sandbox runs on the project as it is now; repeat the call if it is still needed.',
       );
     }
+  }
+
+  // The file a call would replace, as the running sandbox sees it; null while the sandbox is
+  // replaced or once none runs: the request then shows the content without a diff.
+  replacedFile(
+    tool: Tool,
+    input: Record<string, unknown>,
+    context: ToolContext,
+  ): Promise<ReplacedFile | null> {
+    const current = this.current;
+    if (this.paused !== null || this.failure() !== null || current === null) {
+      return Promise.resolve(null);
+    }
+    return current.backend.replacedFile(tool, input, context);
   }
 
   // Stops the sandbox, runs `work` on its workspace once nothing writes it, removes the workspace

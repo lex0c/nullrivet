@@ -91,7 +91,7 @@ const TMPFS = 0x01021994;
 // sandbox writes, which a process killed with SIGKILL leaves behind, is not kept in files on disk.
 // A tmpfs is memory, which the system can still move to swap. The variable is set by the login
 // session, but nothing stops it from naming another directory.
-const runtimeDirectory = (env: Env): string | { error: string } => {
+export const runtimeDirectory = (env: Env): string | { error: string } => {
   const value = env.XDG_RUNTIME_DIR;
   if (value === undefined || value === '' || !isAbsolute(value)) {
     return {
