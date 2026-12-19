@@ -72,12 +72,16 @@ nullrivet ships no such server.
 
 **Events.** A daemon rule with the `monitor` preset can read a normalized incident event, which an
 adapter sends when interpretation is needed. The adapter, not the model, chooses its source, key and
-severity. nullrivet does not read the alerts of a monitoring system directly.
+severity. nullrivet does not read the alerts of a monitoring system itself: the runbook has an
+adapter for Alertmanager's webhook, which sends each firing alert of the route that marks them for
+investigation, while the on-call receiver keeps every alert.
 
 ## What reaches the model provider
 
-The case files, the incident description, the output of the commands the model reads, and the
-arguments and results of MCP calls. These can hold internal host names, addresses, user identifiers,
+The case files, the incident description, the output of the commands the model reads, the
+arguments and results of MCP calls, and what the adapter of Alertmanager sends of each alert: its
+labels, three of its annotations, when it began to fire, and the address of Prometheus with the
+alerting rule's expression. These can hold internal host names, addresses, user identifiers,
 request paths, SQL text, customer data and secrets that reached a log. Leave out private keys,
 tokens, connection strings, process environments, full command lines, authorization headers, request
 bodies and database rows. A read-only sandbox does not filter what the model reads: what is in

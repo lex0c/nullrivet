@@ -374,14 +374,16 @@ then it runs until it is stopped, or until the windows of its periodic rules hav
   window. Periodic sessions go through the queue, the concurrency and the budget as any other. The
   findings of a periodic rule repeat by rule, category and title, since its sessions have no
   events.
-- **Deduplication.** With `dedupSeconds`, an event with the same source and key as one taken
-  within that time is dropped, unless its severity is higher than every one seen, which takes it
-  and holds again from it. Events without a key are not deduplicated. The daemon holds 100,000 keys
-  at most, each rule its share, the oldest leaving first, since keys come from events an attacker
-  can multiply; the keys past their time are removed once a second, the oldest first. An event is
-  remembered only once it is taken: one dropped for lack of room holds no repeat back, and the keys
-  of a batch dropped from the queue, or of one whose session failed, are forgotten, each unless a
-  repeat of it was taken since, graver or once its time had passed, whose own session decides.
+- **Deduplication.** With `dedupSeconds`, an event with the same source and key as one taken within
+  that time is dropped, unless its severity is higher than every one seen, which takes it and holds
+  again from it. Events without a key are not deduplicated. The keys are kept in memory: a restart
+  of the daemon forgets them, and the first repeat of each after it is taken. The daemon holds
+  100,000 keys at most, each rule its share, the oldest leaving first, since keys come from events
+  an attacker can multiply; the keys past their time are removed once a second, the oldest first. An
+  event is remembered only once it is taken: one dropped for lack of room holds no repeat back, and
+  the keys of a batch dropped from the queue, or of one whose session failed, are forgotten, each
+  unless a repeat of it was taken since, graver or once its time had passed, whose own session
+  decides.
 - **Batches.** A rule gathers its events until `batch.events` of them, `batch.bytes` of their lines,
   or `batch.seconds` after the first. A batch is given to its task as one line per event, reduced
   to `batch.bytes` with its first and last lines kept and a marker of what was left out. Its floor

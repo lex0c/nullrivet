@@ -1,12 +1,11 @@
 ---
 title: Quickstart
-description: Configure a model and choose how to run nullrivet, from a read-only task to the default mode.
+description: Configure a model, investigate sample logs and your host's journal, run an unattended task, and work with code.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-Configure a model, then choose how to run nullrivet. Each way below stands on its own: choose the
-one that fits the task.
+Configure a model, then run a first task. Each section below stands on its own.
 
 ## Configure a model
 
@@ -24,43 +23,55 @@ Any other family works the same way: `ANTHROPIC_API_KEY` for `anthropic/*`, `OPE
 The provider receives the prompts and what the agent reads: files, command output and piped input.
 Choose it according to the data the agent will read.
 
-## Choose how to run
+## Investigate sample logs
 
-### Read-only task
-
-In `readonly` mode the agent is offered only the read tools, and the others are refused even if the
-model calls them:
+A few synthetic log lines, piped on stdin, give a first investigation that needs no setup and
+collects no logs from your host:
 
 ```bash
-nullrivet --permission readonly "Summarize the last commits and what changed"
+printf '%s\n' \
+  '10:01:12 nginx: upstream timed out' \
+  '10:01:13 postgres: remaining connection slots are reserved' \
+  '10:01:15 nginx: 504 Gateway Timeout' \
+  '10:01:18 app: database connection pool exhausted' |
+  nullrivet --permission readonly --no-agents \
+    "Find the likely cause, and what remains uncertain."
 ```
 
-With a prompt on the command line, nullrivet runs one task, prints the answer and exits. See
+The provider still receives the path of the working directory, and in `readonly` mode the model
+can read any file you can. Run the example in an empty directory, so that no project's files are
+at hand; `--no-agents` keeps the `AGENTS.md` files of the directory and of those above it out of
+the prompt.
+
+Text on stdin is attached to the prompt as data. In `readonly` mode the agent is offered only the
+read tools, and the others are refused even if the model calls them. With a prompt on the command
+line, nullrivet runs one task, prints the answer and exits. See
 [One-shot tasks](/using/one-shot-tasks/).
 
-### Piped input
+## Investigate your host
 
-Text on stdin, such as a log or a diff, is attached to the prompt as data:
-
-```bash
-journalctl -u nginx --since today | nullrivet --permission readonly "Explain the errors"
-git diff | nullrivet --permission readonly "Review this change for bugs"
-```
-
-### Isolated execution
-
-On Linux, `--sandbox inspect` lets the agent run commands on a read-only view of the project,
-without network. It limits what the commands reach, not what the model provider receives. It needs
-Bubblewrap; see the [sandbox requirements](/getting-started/installation/#sandbox-requirements).
+On Linux, the same with the host's journal, here its warnings of the last hour:
 
 ```bash
-nullrivet --sandbox inspect "Analyze this project's dependencies"
+journalctl -p warning --since "1 hour ago" |
+  nullrivet --permission readonly \
+    "Find what is going wrong, and what remains uncertain."
 ```
 
-### Autonomous investigation
+<Aside type="caution" title="What reaches the provider">
+  The journal's entries are sent to the model provider you configured, and may hold IP addresses,
+  user names, host names and other sensitive information.
+</Aside>
+
+`journalctl` shows the system's entries to root and to the members of the `systemd-journal` group,
+and on most distributions of `adm` or `wheel`; another user sees only their own. Large input is
+reduced to its first and last lines.
+
+## Run unattended
 
 On Linux, `--unattended monitor` runs a task without a user, in the `readonly` mode and the
-`inspect` sandbox, and reports what needs attention as findings. See
+`inspect` sandbox, and reports what needs attention as findings. It needs Bubblewrap; see the
+[sandbox requirements](/getting-started/installation/#sandbox-requirements) and
 [Unattended tasks](/automation/unattended-tasks/).
 
 ```bash
@@ -68,7 +79,27 @@ journalctl -u ssh --since today -o cat |
   nullrivet --unattended monitor "Classify the authentication events"
 ```
 
-### Interactive session
+The sandbox keeps the agent's commands from the network, not the model provider from what the
+agent reads: the entries piped in reach the provider, as above.
+
+## Work with code
+
+The same modes apply to a project's code and history:
+
+```bash
+nullrivet --permission readonly "Summarize the last commits and what changed"
+git diff | nullrivet --permission readonly "Review this change for bugs"
+```
+
+On Linux, `--sandbox inspect` lets the agent run commands on a read-only view of the project,
+without network. It limits what the commands reach, not what the model provider receives. It needs
+Bubblewrap.
+
+```bash
+nullrivet --sandbox inspect "Analyze this project's dependencies"
+```
+
+## Interactive session
 
 <Aside type="caution" title="The default mode is not a sandbox">
   `auto` runs commands with your privileges, and anything the agent reads can carry instructions

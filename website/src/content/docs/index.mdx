@@ -21,7 +21,9 @@ nullrivet investigates hosts, services, logs and alerts with the model of your c
 commands within the limits you set. Work with it [interactively](/using/interactive-mode/),
 [compose it](/using/one-shot-tasks/) with pipes and scripts, or deploy it as a
 [daemon](/automation/daemon/) that investigates events as they arrive and reports structured
-findings.
+findings. Any program that writes a line of JSON can send the daemon an alert worth investigating,
+from a SIEM or a monitoring system to a failed service or
+[a script of your own](/automation/integrations/#writing-a-shim).
 
 ```sh title="Terminal"
 journalctl -u ssh --since today -o cat |
@@ -30,7 +32,9 @@ journalctl -u ssh --since today -o cat |
 
 The [`--unattended monitor`](/automation/unattended-tasks/) preset analyzes incoming data in a
 read-only, network-isolated sandbox, and reports findings without operator intervention. Linux
-only: see [what runs on each platform](/getting-started/installation/#platforms).
+only: see [what runs on each platform](/getting-started/installation/#platforms). The journal's
+lines are sent to the model provider, and may hold IP addresses, user names and host names: the
+sandbox keeps the agent's commands from the network, not the provider from what the agent reads.
 
 ## What you can do
 
