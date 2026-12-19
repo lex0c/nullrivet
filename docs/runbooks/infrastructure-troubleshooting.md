@@ -9,7 +9,7 @@ should do next. Use the same procedure for Linux VMs, cloud instances, services 
 | Preset | `defensive`: `auto` mode, `inspect` sandbox; `monitor` for event-only triage |
 | Runs as | An interactive session, a one-shot task, or the daemon |
 | Network | None for sandbox commands; optional approved HTTP MCP read tools; the operator's collectors observe the real host and network |
-| Requires | Linux, Bubblewrap 0.8 or later, Bash, GNU coreutils, a configured model; systemd and the `systemd-journal` group, sysstat, iproute2, curl, jq and `socat` as needed; for alerts, Alertmanager and `openssl` |
+| Requires | Linux, Bubblewrap 0.8 or later, Bash, GNU coreutils, a configured model; systemd and the `systemd-journal` group, sysstat, iproute2, curl, jq and `socat` as needed; for alerts, Alertmanager 0.22 or later and `openssl` |
 
 ## Objective
 
@@ -810,18 +810,22 @@ respond 200 OK "${#events[@]} firing alerts sent, $resolved resolved left out"
   refused, even after an empty value. Another request is refused with the status that says why,
   and every answer closes the connection. A proxy that sends the body in chunks, or a client that
   speaks HTTP/1.0 or HTTP/2, is refused.
-- **Its answers.** Alertmanager sends a notification again after an answer of the 5xx class, or a
-  connection it could not make, and gives up after one of the 4xx class:
+- **Its answers.**
 
   | Answer | When |
   |---|---|
   | 200 | The socket took every firing alert, or the notification had none |
   | 401 | The bearer token is missing or wrong |
   | 400, 404, 405, 408, 411, 413, 415, 417, 431 | A request that is not a notification of the form above, or one past a limit |
-  | 500 | The adapter's environment lacks `SHIM_SOCKET`, or a valid `SHIM_TOKEN_SHA256` |
+  | 500 | The adapter's environment lacks `SHIM_SOCKET`, or a valid `SHIM_TOKEN_SHA256`, or `jq` failed |
   | 503 | The socket did not take the events: the daemon is stopped or starting |
 
-  A notification refused for good reaches the on-call receiver all the same.
+  Alertmanager tries a notification again after an answer of the 5xx class, or a connection it
+  could not make, until the group's next notification, which tries again in turn. After one of the
+  4xx class it makes no other attempt at that notification, but the group's next one, after
+  `group_interval`, 5 minutes by default, is sent while its alerts fire: a wrong token writes a 401
+  to the journal at each. The on-call receiver takes the alerts of a notification the adapter
+  refused all the same.
 - **The events.** One per firing alert. `key` is the alert's fingerprint, which Alertmanager
   computes from its labels, and the time it began to fire: Alertmanager's repeats of one firing
   share it, and the alert firing again after it resolved has a key of its own. `severity` comes
@@ -965,7 +969,8 @@ and repetitions:
 - `dedupSeconds` of 4 hours, Alertmanager's default `repeat_interval`: an alert that keeps firing is
   read again once in that time, whatever its group does, and a new firing of it at once. It holds
   back the incident events of the source for as long: a new incident needs a key of its own, as
-  above.
+  above. The daemon keeps the keys in memory: after it restarts, the next notification of each
+  alert still firing is read again.
 
 #### The check
 
@@ -986,6 +991,8 @@ rm auth.header
 - `journalctl -u alertmanager-shim` shows a line for each request.
 - `amtool config routes test --config.file=alertmanager.yml investigate=true` prints the
   receivers `nullrivet` and `oncall`; without the label, `oncall` alone.
+- The rule of nftables refuses the port to every user but Alertmanager's: on a host with it, the
+  check is sent before the rule is added.
 
 ## Review
 
