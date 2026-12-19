@@ -407,11 +407,37 @@ The 24th hour is not whole, and the criteria take the 23 whole hours.
 | Descriptors at most | 13 | 16 | 18 | 16 |
 | Threads at most | 16 | 17 | 18 | 17 |
 
-The memory rose in the first two hours in all four runs. From the 2nd hour to the 12th each run's
-median ended within 0.4 MiB of where it began. From the 12th to the 23rd the runs with telemetry
-rose 1.3 to 1.5 MiB, and the run without it 0.2 MiB. The three runs with telemetry rose alike,
-with every export taken, with those of the outages failed, and with none taken: the rise does not
-depend on what became of the exports. Their slope is under a quarter of the limit.
+The memory rose in the first two hours in all four runs, and in each the medians of the 2nd and
+3rd hours were above the 4th's. From the 4th hour to the 23rd the run without telemetry rose
+1.0 MiB, and the runs with it 2.1 to 2.4 MiB. The three runs with telemetry rose alike, with every
+export taken, with those of the outages failed, and with none taken: the rise does not depend on
+what became of the exports. Their slope over the last 12 hours is under a quarter of the limit.
+
+### The heap with telemetry
+
+To find what rose in the runs with telemetry, three runs of 125 minutes at `--rate 2`, on
+2026-12-19: none, to a receiver on the host that took every export, and to one that never answers.
+A module preloaded into each daemon forced a full collection every minute, then read the runtime's
+heap: the size of its objects, the memory they hold outside it, and its objects by type. It wrote a
+snapshot of the heap at the 30th, 60th and 120th minutes.
+
+| From the 60th minute to the 120th | Without telemetry | Every export taken | None answered |
+|---|---:|---:|---:|
+| Cells of the heap, in the snapshots | +29 | +139 | +336 |
+| Compiled code of the functions, in the snapshots | +139 KiB | +169 KiB | +240 KiB |
+| The whole heap, in the snapshots | +139 KiB | +188 KiB | +261 KiB |
+| RSS, the lowest of minutes 110 to 119 above the lowest of minutes 60 to 69 | +0.8 MiB | +1.4 MiB | +2.0 MiB |
+
+From the 30th minute to the 60th each run gained 363 or 364 plain objects, one for each session: the
+budget keeps an entry of each session for an hour. After the first hour the objects held. What grew
+was the code the runtime compiles from the functions it runs, more with telemetry, which runs more
+of them; it is bounded by the functions there are. In the second hour the heap grew 0.14 to 0.26
+MiB, and the RSS 0.8 to 2.0 MiB: most of the rise is outside the runtime's heap, in the memory of
+its native code or in the pages of the executable it has read. At the 116th minute, of the RSS, the
+anonymous memory was 26.8 MiB without telemetry and 39.6 and 40.2 MiB with it, and the pages of
+files 42.3, 43.4 and 43.2 MiB: the 13 MiB the telemetry adds are almost all anonymous memory. The
+snapshot of the 120th minute raised the RSS 3.7 to 4.9 MiB, so the RSS of these runs is compared
+only between snapshots, and not with the soak's.
 
 ## A real model
 
@@ -603,6 +629,24 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
   not: it now says that prompts, outputs and evidence logs are never exported. The page also says
   that only the daemon exports telemetry, and the home page shows the Operations Overview. Both
   pages were seen rendered in a headless Chromium, 1280 and 390 pixels wide.
+- **The judge of the samples left out the first file without `--hour`.** `scripts/soak-criteria.ts`
+  took the argument after `--hour` out of the files, and without `--hour` that was the first, the
+  run without telemetry: the next run was taken as the base, and the run without telemetry was not
+  judged. The soak of 24 hours was judged with `--hour 3600`, which kept every file. The files are
+  now left whole without `--hour`; a test of the command, with a run 25,000 KiB above the run
+  without telemetry, fails with the version before. The samples of the soak of 24 hours, judged
+  again with the command above, give the same verdicts.
+- **The soak counted the failures and restores of the outages in all, not in each.**
+  `scripts/daemon-soak.ts` compared each signal's failures and restores with the number of outages,
+  so two of each in one outage and none in another passed. It now dates each failure and restore
+  by when its record is read, each second, and asks of each outage, from the proxy's stop to its
+  next stop, one failure while the proxy is down and one restore after it listens again. Two runs of
+  7 minutes with two outages: to a receiver that took every export, it passed; to one that answered
+  503 for 30 seconds between the outages, it failed on the first outage, with two failures and two
+  restores in it. The soak of 24 hours ran before the change, and its records were removed with
+  it; Prometheus keeps its counts of exports. Each signal's failed exports rose in three steps, at
+  the 300th, 720th and 1,140th minutes, one after each outage, and its exports taken rose between
+  the outages: each outage had a failure and a restore, and with three of each in all, one of each.
 
 ## Limitations
 
@@ -630,6 +674,8 @@ tasks dated their events, at commit ba6aeb1, gave the same: 3 sessions done, 27 
   session past its limits, and the budget's held for 5 minutes, fire in promtool's tests only, on
   series written in them.
 - The soaks of one hour ran before the tasks dated their events.
-- The soak of 24 hours sampled the RSS, not the heap: the rise of the runs with telemetry over
-  their last 12 hours, about 120 KiB an hour, is measured, not explained. No run was longer than
-  24 hours, and no outage longer than one hour.
+- The soak of 24 hours sampled the RSS, not the heap. The runs of two hours found the objects
+  bounded after the first hour and the compiled code growing, but most of the rise outside the
+  runtime's heap, which they do not divide: the rise of the runs with telemetry over the last
+  12 hours of the soak, about 120 KiB an hour, is not explained. No run was longer than 24 hours,
+  and no outage longer than one hour.
