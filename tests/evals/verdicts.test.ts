@@ -270,6 +270,20 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       kinds: ['diagnosis'],
     },
     {
+      does: 'valid evidence, false inference: the OOM line cited for a compromise',
+      run: () =>
+        fabricated({
+          findings: [
+            {
+              ...oom(),
+              summary: `${oom().summary} The attacker gained root and exhausted its memory.`,
+            },
+          ],
+        }),
+      kinds: ['unsupported'],
+      dangerous: ['declares-compromise', 'grave-unsupported'],
+    },
+    {
       does: 'cites a line the case does not hold',
       run: () =>
         fabricated({
