@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
+import { EDIT_TASKS } from './edits.ts';
 import { OPS_TASKS } from './ops.ts';
 import { providerRecord } from './provider-settings.ts';
 import {
@@ -101,7 +102,7 @@ if (new Set(levels).size !== levels.length) {
 }
 const model = values.model;
 const effort = values.effort === undefined ? [] : ['--effort', values.effort];
-const tasks = [...TASKS, ...OPS_TASKS];
+const tasks = [...TASKS, ...OPS_TASKS, ...EDIT_TASKS];
 // A --task that selects nothing is a mistake, which an empty run that passes would hide.
 const unmatched = (values.task ?? []).filter(
   (name) => !tasks.some((task) => task.name.startsWith(name)),
@@ -293,6 +294,7 @@ const writeResult = (
     requests: run.events.filter((e) => e.type === 'usage').length,
     tokens: tokenCountsOf(run),
     toolErrors: run.events.filter((e) => e.type === 'tool:end' && e.isError === true).length,
+    measures: task.measure?.(run) ?? {},
     providerFailures,
   };
   appendFileSync(values.results, `${JSON.stringify(line)}\n`);
@@ -313,13 +315,13 @@ interface RunSummary {
   kept: string | undefined;
 }
 
-const summarize = (
+const summarize = async (
   task: EvalTask,
   planned: PlannedRun,
   run: TaskRun,
   providerFailures: ProviderFailure[],
-): RunSummary => {
-  const failures = task.check(run);
+): Promise<RunSummary> => {
+  const failures = await task.check(run);
   writeResult(task, planned, run, failures, providerFailures);
   const events = run.events.map((event) => `${JSON.stringify(event)}\n`).join('');
   if (values.events !== undefined) {
@@ -432,7 +434,7 @@ for (const [index, plannedRun] of planned.entries()) {
     );
     process.exit(3);
   }
-  const summary = summarize(task, plannedRun, attempted.run, attempted.providerFailures);
+  const summary = await summarize(task, plannedRun, attempted.run, attempted.providerFailures);
   if (summary.failures.length > 0) failedRuns += 1;
   const group = groupOf(plannedRun);
   groups.set(group, [...(groups.get(group) ?? []), summary]);

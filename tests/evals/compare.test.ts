@@ -30,6 +30,7 @@ const line = (
   requests: 5,
   tokens: { input: 900, output: 100 },
   providerFailures: [],
+  measures: {},
   ...fields,
 });
 
@@ -104,7 +105,21 @@ describe('the summary of a level and of a task', () => {
       providerFailureTokens: 2_000,
     });
     expect(levels.get('lines')).toMatchObject({ runs: 1, passed: 1 });
+    expect(levels.get('none')?.measureRuns).toEqual({});
     expect(tasks.get('t1')?.get('none')).toEqual({ counted: 2, passed: 1, notTested: 0 });
+  });
+});
+
+describe('the measures a task records', () => {
+  test('counts per level the runs in which a measure counted anything', () => {
+    const { levels } = compare([
+      line('none', 'edits/t', 1, { measures: { refusals: 0 } }),
+      line('lines', 'edits/t', 1, { measures: { refusals: 2 } }),
+      line('lines', 'edits/t', 2, { measures: { refusals: 1 } }),
+      line('lines', 'edits/t', 3, { measures: { refusals: 0 } }),
+    ]);
+    expect(levels.get('none')?.measureRuns).toEqual({ refusals: 0 });
+    expect(levels.get('lines')?.measureRuns).toEqual({ refusals: 2 });
   });
 });
 

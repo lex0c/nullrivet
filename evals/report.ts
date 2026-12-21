@@ -24,6 +24,11 @@ for (const file of files) {
 }
 const comparison = compare(lines);
 const levels = INVESTIGATION_LEVELS.filter((level) => comparison.levels.has(level));
+const measureNames = [
+  ...new Set(
+    [...comparison.levels.values()].flatMap((summary) => Object.keys(summary.measureRuns)),
+  ),
+];
 
 const percent = (value: number | null): string =>
   value === null ? 'n/a' : `${(value * 100).toFixed(1)}%`;
@@ -68,6 +73,9 @@ table(
     row(
       'failures of the provider',
       (s) => `${s.providerFailures} (${Math.round(s.providerFailureTokens / 1_000)}k tokens)`,
+    ),
+    ...measureNames.map((name) =>
+      row(`runs with ${name}`, (s) => String(s.measureRuns[name] ?? 0)),
     ),
   ],
 );

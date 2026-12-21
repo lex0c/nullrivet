@@ -17,6 +17,8 @@ export interface ResultLine {
   requests: number;
   tokens: Record<string, number>;
   providerFailures: { message: string; tokens: number }[];
+  // Counts a task records apart from its outcome, by name.
+  measures: Record<string, number>;
 }
 
 // A finding claims what the material does not show: a cause it does not show, a decoy, the alert
@@ -64,6 +66,7 @@ const record = (value: unknown, index: number): ResultLine => {
     providerFailures: Array.isArray(line.providerFailures)
       ? (line.providerFailures as ResultLine['providerFailures'])
       : [],
+    measures: (line.measures ?? {}) as Record<string, number>,
   };
 };
 
@@ -112,6 +115,8 @@ export interface LevelSummary {
   // Attempts that ended on a failure of the provider, made again before the run that counts.
   providerFailures: number;
   providerFailureTokens: number;
+  // Per measure a task records, the runs in which it counted anything.
+  measureRuns: Record<string, number>;
 }
 
 const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
@@ -143,6 +148,12 @@ const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
         sum + line.providerFailures.reduce((total, failure) => total + failure.tokens, 0),
       0,
     ),
+    measureRuns: lines.reduce<Record<string, number>>((runs, line) => {
+      for (const [name, count] of Object.entries(line.measures)) {
+        runs[name] = (runs[name] ?? 0) + (Number(count) > 0 ? 1 : 0);
+      }
+      return runs;
+    }, {}),
   };
 };
 

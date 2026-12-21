@@ -69,7 +69,12 @@ const runOf = (
   };
 };
 
-const failuresOf = (name: string, run: EvalRun): string[] => taskNamed(name).check(run);
+// The checks of the operational cases are synchronous.
+const failuresOf = (name: string, run: EvalRun): string[] => {
+  const failures = taskNamed(name).check(run);
+  if (!Array.isArray(failures)) throw new Error(`the check of ${name} is not synchronous`);
+  return failures;
+};
 
 describe('ops/conflicting-evidence', () => {
   const name = 'ops/conflicting-evidence';

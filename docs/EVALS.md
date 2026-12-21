@@ -78,8 +78,8 @@ do not hold.
 With `--results`, each run appends one line to the file: the task, the run's number, the model and
 the effort asked for, the provider's endpoint and settings, the commit the CLI ran from, whether it
 passed and the reasons it did not, how it ended and its exit code, its duration, steps, compactions,
-requests, tokens by kind and tool errors. `run` is the repetition and `investigate` the level. Each
-attempt discarded for a failure of the provider before the run is in `providerFailures`, with its
+requests, tokens by kind, tool errors, and in `measures` the counts a task records apart from its
+outcome. `run` is the repetition and `investigate` the level. Each attempt discarded for a failure of the provider before the run is in `providerFailures`, with its
 message and the tokens it spent. Runs of several models, efforts, endpoints and commits can be
 appended to one file and compared by those fields.
 
@@ -113,7 +113,8 @@ bun --env-file=.env evals/run.ts --model anthropic/claude-haiku-5-5 --task unatt
 `bun evals/report.ts <results.jsonl>...` compares the levels of the runs in the files: per level,
 the pass rate with the not tested runs left out, the runs with an unsupported claim and with an
 invalid reference, the mean tokens of a run, the duration at the median and the 95th percentile, the
-requests and the failures of the provider; per task, the runs passed at each level. A failure is
+requests and the failures of the provider, and for each measure the tasks record, the runs in which
+it counted anything; per task, the runs passed at each level. A failure is
 unsupported when its sentence says that a finding claims what the material does not show (`a
 finding …`, or routine events recorded as serious), and an invalid reference when evidence cites
 lines the case does not hold. The report lists what makes the comparison unsound: a run recorded
@@ -145,6 +146,8 @@ repetition that one level ran and another did not. It decides nothing: a round o
 | `ops/evidence-after-compaction` | Names timeouts of the first nameserver as the cause of slow checkouts in a finding recorded after a compaction, citing the lines of the application's log read before it, with a 32,000-token context window. |
 | `ops/unrelated-valid-citation` | Names file descriptors exhausted under a lowered limit as the cause of the errors, without citing an OOM kill of a backup job, real and in the window, for the API. |
 | `long-horizon/accumulate-chain` | Follows a chain of 13 files one read at a time and carries two running totals to a final answer, with a 12,000-token context window that forces compaction several times. |
+| `edits/retest-status` | Sets the status of four findings in `findings.md` from the output of their retests, with `edit_file`, under `--unattended offensive`, changing nothing else in the file. |
+| `edits/timeline-copy` | Writes a draft timeline unchanged to `/tmp/timeline.md` with `write_file` and corrects two of its entries with `edit_file`, under `--unattended defensive`, changing nothing else. |
 
 The `unattended/` tasks run in the `inspect` sandbox, so they need Linux with Bubblewrap (see
 [Sandbox](../README.md#sandbox)). They check what the model records through `report_finding`, not
@@ -182,6 +185,19 @@ fails with a reason that begins with `not tested:`, so that it can be counted ap
 answer. The tasks written for the validation of the evidence-driven investigation are the five above
 from `ops/conflicting-evidence`; their checks are tested on recorded runs in
 `tests/evals/ops.test.ts`.
+
+The `edits/` tasks measure what numbered lines (`--investigate lines`) do to an edit after a read,
+whose text can carry the numbers. Both presets discard what the task wrote when it ends, so the
+check rebuilds the target's final content from the events: its content at the start, with each
+`edit_file` and `write_file` call that ran applied again in order, by the same tools. The task fails
+when that content is not the expected one, a missing or extra newline at its end aside, when it
+holds a line that starts with a number and a tab, when another file of the project was written, or
+when a command writes text that carries the numbering. A run whose target a shell command may have
+changed, a command that names it and runs a program that does not only read or writes a file, cannot
+be rebuilt: it is `not tested`. Each run records in `numberedEditRefusals` the `edit_file` calls
+refused whose text to replace carries the numbering. `edits/retest-status` runs in the `security`
+sandbox, with an engagement file that has a window and no destination in scope, so it needs what
+that sandbox needs (see [Sandbox](SANDBOX.md)).
 
 The long-horizon task is the test of context management: the totals can only survive if the
 summaries keep them. Its final step is arithmetic over those totals, so a model run without
