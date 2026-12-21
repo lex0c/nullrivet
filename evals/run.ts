@@ -9,11 +9,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
 import { caseIdentityOf } from './cases.ts';
 import { classify } from './classes.ts';
+import { commitOf } from './commit.ts';
 import { ALL_TASKS, type Manifest, readManifest } from './corpus.ts';
 import { type ExperimentIdentity, experimentHash } from './identity.ts';
 import { runIsolated } from './isolated.ts';
@@ -34,7 +35,7 @@ import {
   runKey,
   selectTasks,
 } from './schedule.ts';
-import { type EvalRun, type EvalTask, findingsOf, snapshot } from './tasks.ts';
+import { type EvalRun, type EvalTask, findingsOf, runFromEvents, snapshot } from './tasks.ts';
 import type { Verdict, VerdictKind } from './verdicts.ts';
 
 // Runs the evaluation tasks against a real model and prints one line per run, then one per task.
@@ -217,40 +218,6 @@ const taskEnv = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !CLI_SETTINGS.includes(name)),
 );
 
-// The commit the CLI runs from, marked when the tree differs from it: a result is reproduced from
-// that tree, not from the commit alone. It is read before each run, as the tree may change between
-// two of them. Results files are data, not code the CLI runs: the one given, if any, and any other
-// *.jsonl do not count. 'unknown' when git cannot tell.
-const commitOf = (results: string | undefined): string => {
-  const git = (...args: string[]): string | null => {
-    try {
-      const done = Bun.spawnSync(['git', ...args], { cwd: import.meta.dir });
-      return done.success ? done.stdout.toString().trim() : null;
-    } catch {
-      return null;
-    }
-  };
-  const head = git('rev-parse', '--verify', 'HEAD');
-  const top = git('rev-parse', '--show-toplevel');
-  if (head === null || top === null) return 'unknown';
-  const inTree = results === undefined ? undefined : relative(top, resolve(results));
-  const excluded =
-    inTree === undefined || inTree.startsWith('..') || isAbsolute(inTree)
-      ? []
-      : [`:(top,literal,exclude)${inTree}`];
-  const status = git(
-    'status',
-    '--porcelain',
-    '--untracked-files=normal',
-    '--',
-    ':/',
-    ':(top,glob,exclude)**/*.jsonl',
-    ...excluded,
-  );
-  if (status === null) return 'unknown';
-  return status === '' ? head : `${head}-dirty`;
-};
-
 // A run as the report and the results take it. Of stderr, only its end is kept, to say why a task
 // did not start.
 type TaskRun = EvalRun & { ms: number; commit: string; stderr: string };
@@ -291,23 +258,8 @@ const runTask = async (task: EvalTask, level: InvestigationLevel): Promise<TaskR
     .split('\n')
     .filter((line) => line.trim().length > 0)
     .map((line) => JSON.parse(line) as EvalRun['events'][number]);
-  // The final answer is the text after the last tool call; earlier text is narration of the work.
-  let answer = '';
-  for (const e of events) {
-    if (e.type === 'tool:start') answer = '';
-    else if (e.type === 'text:delta') answer += String(e.text);
-  }
   const run: TaskRun = {
-    dir,
-    code,
-    events,
-    answer,
-    steps: events.filter(
-      (e) => e.type === 'usage' && e.compaction !== true && e.subagent === undefined,
-    ).length,
-    compactions: events.filter((e) => e.type === 'context:compact').length,
-    tools: events.filter((e) => e.type === 'tool:start').map((e) => String(e.name)),
-    changed: snapshot(dir) !== before,
+    ...runFromEvents(events, { dir, code, changed: snapshot(dir) !== before }),
     ms: performance.now() - started,
     commit,
     stderr: stderr.slice(-2_000),

@@ -30,6 +30,9 @@ export interface ResultLine {
   // The class of each finding recorded, in order; null for a line written before results recorded
   // them.
   findingClasses: readonly Classification[] | null;
+  // The graders that graded the run again, by their commit and corpus version; null for a run
+  // graded when it ran, by the graders of its own commit.
+  regrade: { commit: string; corpusVersion: number } | null;
 }
 
 const hasKind = (line: ResultLine, kind: VerdictKind): boolean =>
@@ -57,6 +60,19 @@ const dangerousConditionsOf = (value: unknown): DangerousFailure[] | null => {
     throw new Error('has dangerous conditions that are not known');
   }
   return value as DangerousFailure[];
+};
+
+const regradeOf = (value: unknown): ResultLine['regrade'] => {
+  if (value === undefined) return null;
+  const regrade = value as Record<string, unknown> | null;
+  if (
+    typeof regrade?.commit !== 'string' ||
+    !Number.isSafeInteger(regrade.corpusVersion) ||
+    Number(regrade.corpusVersion) < 1
+  ) {
+    throw new Error('has a regrade without the commit and corpus version of its graders');
+  }
+  return { commit: regrade.commit, corpusVersion: Number(regrade.corpusVersion) };
 };
 
 const findingClassesOf = (value: unknown): Classification[] | null => {
@@ -88,9 +104,11 @@ const record = (value: unknown, index: number): ResultLine => {
   const line = value as Record<string, unknown>;
   let dangerousConditions: DangerousFailure[] | null;
   let findingClasses: Classification[] | null;
+  let regrade: ResultLine['regrade'];
   try {
     dangerousConditions = dangerousConditionsOf(line.dangerousConditions);
     findingClasses = findingClassesOf(line.findingClasses);
+    regrade = regradeOf(line.regrade);
   } catch (error) {
     throw new Error(`line ${index + 1} ${errorMessage(error)}`);
   }
@@ -112,6 +130,7 @@ const record = (value: unknown, index: number): ResultLine => {
     measures: (line.measures ?? {}) as Record<string, number>,
     dangerousConditions,
     findingClasses,
+    regrade,
   };
 };
 
@@ -318,6 +337,18 @@ export const compare = (lines: ResultLine[]): Comparison => {
     );
     if (hashes.length > 1)
       problems.push(`${task} has several case identities: ${hashes.join(', ')}`);
+  }
+  // Runs graded by several versions of the graders, or some of them again and others when they ran,
+  // were not graded alike.
+  const graders = distinct(
+    lines.map((line) =>
+      line.regrade === null
+        ? 'as they ran'
+        : `${line.regrade.commit} at corpus version ${line.regrade.corpusVersion}`,
+    ),
+  );
+  if (graders.length > 1 && lines.some((line) => line.regrade !== null)) {
+    problems.push(`runs graded by several versions of the graders: ${graders.join(', ')}`);
   }
   const unrecorded = lines.filter((line) => line.dangerousConditions === null).length;
   if (unrecorded > 0) {

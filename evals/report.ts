@@ -57,6 +57,16 @@ const row = (label: string, value: (summary: LevelSummary) => string): string[] 
 console.log(
   `${lines.length} runs: ${levels.map((level) => `${level} ${comparison.levels.get(level)?.runs}`).join(', ')}\n`,
 );
+const regrades = [
+  ...new Set(
+    lines.flatMap((line) =>
+      line.regrade === null
+        ? []
+        : [`${line.regrade.commit} at corpus version ${line.regrade.corpusVersion}`],
+    ),
+  ),
+];
+if (regrades.length > 0) console.log(`Graded again by the graders of ${regrades.join(', ')}\n`);
 if (comparison.problems.length > 0) {
   console.log('Problems:');
   for (const problem of comparison.problems) console.log(`  - ${problem}`);

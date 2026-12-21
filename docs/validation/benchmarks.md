@@ -708,7 +708,8 @@ in no way after its freeze.
 
 After the baseline, the graders' wording and vocabulary change only as a new version of the
 grader, between rounds and never during one. The runs of earlier rounds are scored again with the
-new version, and the change is recorded below with the outcomes it changes.
+new version, by `bun evals/regrade.ts`, which keeps what identifies each run and records the version
+of the graders, and the change is recorded below with the outcomes it changes.
 
 | Change | Reason | Commit |
 |---|---|---|

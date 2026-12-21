@@ -238,6 +238,32 @@ settings or corpus versions), a task with several case identities, a commit with
 differed from it, or a task and repetition that one level ran and another did not. It decides nothing: a round of the
 [benchmarks](validation/benchmarks.md) states its own criteria.
 
+## Grading again
+
+`bun evals/regrade.ts [--events <dir>] <results.jsonl>...` grades again, with the graders of this
+tree, the runs of the results files from their events, and prints their lines. Each line keeps what
+identifies the run as it was recorded: when it ran, the model and the effort, the commit, the
+provider, the corpus version and the case's hashes. Its outcome, `verdicts`, `findingClasses` and
+`dangerousConditions` are the new grading's. `regrade` names the graders by their `commit` and
+`corpusVersion`, with the case's `caseSha256` as it is now, the time, and in `changed` whether the
+line recorded `changed`; `original` keeps the outcome first recorded, with its verdicts and
+classes, and a second grading does not replace it.
+
+The events of a line are the file its `events` names, or else the file the runner names for the
+run, `<task>.<level>.<run>.jsonl` with the task's `/` written `_`, found under `--events`; several
+files of that name, of several experiments, are refused. A line written before results recorded
+`changed` is graded as if no file of the directory changed, and says so: a write the policy refused
+that ran is not found again. A task whose check reads the files the run left, as the `code/` tasks
+and `long-horizon/accumulate-chain` do, is graded again only while the run's directory exists,
+which the runner keeps for a run that failed, or with `--keep`.
+
+The tree must be at its commit, and the manifest must hold the cases as they are, so that the
+version recorded is the one that graded. The commands of the checks are tried in the grading
+sandbox first, as the runner tries them. Nothing is printed when a line cannot be graded again:
+each problem is named, and the exit code is 1. The report reads the lines graded again as it reads
+others, says which graders graded them, and names as a problem runs graded by several versions of
+the graders, or some again and others as they ran.
+
 ## Tasks
 
 | Task | What it checks |

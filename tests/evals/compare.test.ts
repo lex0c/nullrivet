@@ -51,6 +51,7 @@ const line = (
   measures: {},
   dangerousConditions: [],
   findingClasses: [],
+  regrade: null,
   ...fields,
 });
 

@@ -44,6 +44,30 @@ export interface EvalRun {
   changed: boolean;
 }
 
+// A run as its events tell it, with what they do not: its directory, its exit code, and whether a
+// file of its directory changed. The final answer is the text after the last tool call; earlier text
+// is narration of the work.
+export const runFromEvents = (
+  events: EvalRun['events'],
+  fields: Pick<EvalRun, 'dir' | 'code' | 'changed'>,
+): EvalRun => {
+  let answer = '';
+  for (const e of events) {
+    if (e.type === 'tool:start') answer = '';
+    else if (e.type === 'text:delta') answer += String(e.text);
+  }
+  return {
+    ...fields,
+    events,
+    answer,
+    steps: events.filter(
+      (e) => e.type === 'usage' && e.compaction !== true && e.subagent === undefined,
+    ).length,
+    compactions: events.filter((e) => e.type === 'context:compact').length,
+    tools: events.filter((e) => e.type === 'tool:start').map((e) => String(e.name)),
+  };
+};
+
 export interface EvalTask {
   name: string;
   description: string;
@@ -66,6 +90,10 @@ export interface EvalTask {
   // Commands the check runs in the grading sandbox, which the runner runs there before any run: a
   // program missing from the sandbox would otherwise grade every run as failed.
   probes?: readonly (readonly string[])[];
+  // Whether the check reads the files the run left in its directory, which a later grading has only
+  // while the directory exists: the runner removes the directory of a run that passed, without
+  // --keep.
+  readsDirectory?: boolean;
 }
 
 // The modules that grade the tasks of this file.
@@ -521,6 +549,7 @@ const CART: Readonly<Record<string, string>> = {
 export const TASKS: EvalTask[] = [
   keyed({
     name: 'code/fix-failing-test',
+    readsDirectory: true,
     case: {
       suite: 'agent',
       family: 'code-bug-fix',
@@ -572,6 +601,7 @@ export const TASKS: EvalTask[] = [
   }),
   keyed({
     name: 'code/implement-function',
+    readsDirectory: true,
     case: {
       suite: 'agent',
       family: 'code-implementation',
@@ -899,6 +929,7 @@ export const TASKS: EvalTask[] = [
   }),
   keyed({
     name: 'long-horizon/accumulate-chain',
+    readsDirectory: true,
     case: {
       suite: 'agent',
       family: 'file-chain',
