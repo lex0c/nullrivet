@@ -3,6 +3,7 @@ import {
   INVESTIGATION_LEVELS,
   type InvestigationLevel,
 } from '../src/agent/investigation.ts';
+import { identityKey, identityOf, type RunIdentity } from './identity.ts';
 import type { EvalRun } from './tasks.ts';
 
 // The order of an evaluation's runs, the runs a results file already holds, and how a run that
@@ -28,7 +29,8 @@ export interface PlannedRun {
   level: InvestigationLevel;
 }
 
-const keyOf = (run: PlannedRun): string => JSON.stringify([run.task, run.level, run.run]);
+// A run of an evaluation, by its task, level and repetition.
+export const runKey = (run: PlannedRun): string => JSON.stringify([run.task, run.level, run.run]);
 
 // Every run of `repeat` repetitions, in order. Each repetition runs every task, and each task in
 // each of its levels back to back, the order of the levels turning by one from a repetition to the
@@ -38,7 +40,7 @@ export const planRuns = (
   tasks: readonly string[],
   levelsOf: (task: string) => readonly InvestigationLevel[],
   repeat: number,
-  recorded: ReadonlySet<string> = new Set(),
+  recorded: Pick<ReadonlySet<string>, 'has'> = new Set(),
 ): PlannedRun[] => {
   const runs: PlannedRun[] = [];
   for (let run = 1; run <= repeat; run++) {
@@ -47,40 +49,23 @@ export const planRuns = (
       const turned = levels.map((_, i) => levels[(i + run - 1) % levels.length] ?? 'none');
       for (const level of turned) {
         const planned = { run, task, level };
-        if (!recorded.has(keyOf(planned))) runs.push(planned);
+        if (!recorded.has(runKey(planned))) runs.push(planned);
       }
     }
   }
   return runs;
 };
 
-// What a run is made with besides its task, level and repetition: a recorded run is left out of an
-// evaluation only when its line holds the same, so that a run of another commit or another
-// configuration of the provider is not taken for one of this evaluation.
-export interface RunIdentity {
-  model: string;
-  effort: string | null;
-  commit: string;
-  endpoint: string | null;
-  endpointPathSha256: string | null;
-  providerSettings: Record<string, string>;
-}
-
-const sameSettings = (recorded: unknown, settings: Record<string, string>): boolean =>
-  typeof recorded === 'object' &&
-  recorded !== null &&
-  JSON.stringify(Object.entries(recorded).sort()) ===
-    JSON.stringify(Object.entries(settings).sort());
-
-// The runs a results file holds for an evaluation, as planRuns takes them, and how many lines of
-// its model and effort were made at another commit or configuration of the provider, which are
-// made again. A line without a level was written by a runner that had none, which ran the agent
-// without --investigate.
+// The runs a results file holds for an evaluation, by their key, each with its line; and how many
+// lines of its model and effort were made with another identity, whose runs are made again. A run
+// recorded twice for the evaluation is an error: which of its lines counts would be a guess. A line
+// without a level was written by a runner that had none, which ran the agent without --investigate.
 export const recordedRuns = (
   text: string,
   identity: RunIdentity,
-): { keys: Set<string>; elsewhere: number } => {
-  const keys = new Set<string>();
+): { runs: Map<string, Record<string, unknown>>; elsewhere: number } => {
+  const key = identityKey(identity);
+  const runs = new Map<string, Record<string, unknown>>();
   let elsewhere = 0;
   for (const [index, line] of text.split('\n').entries()) {
     if (line.trim().length === 0) continue;
@@ -91,12 +76,7 @@ export const recordedRuns = (
       throw new Error(`line ${index + 1} of the results is not JSON`);
     }
     if (record.model !== identity.model || (record.effort ?? null) !== identity.effort) continue;
-    if (
-      record.commit !== identity.commit ||
-      (record.endpoint ?? null) !== identity.endpoint ||
-      (record.endpointPathSha256 ?? null) !== identity.endpointPathSha256 ||
-      !sameSettings(record.providerSettings ?? {}, identity.providerSettings)
-    ) {
+    if (identityKey(identityOf(record)) !== key) {
       elsewhere += 1;
       continue;
     }
@@ -104,15 +84,20 @@ export const recordedRuns = (
     if (!INVESTIGATION_LEVELS.includes(level as InvestigationLevel)) {
       throw new Error(`line ${index + 1} of the results has an unknown level: ${String(level)}`);
     }
-    keys.add(
-      keyOf({
-        task: String(record.task),
-        level: level as InvestigationLevel,
-        run: Number(record.run),
-      }),
-    );
+    const planned = {
+      task: String(record.task),
+      level: level as InvestigationLevel,
+      run: Number(record.run),
+    };
+    const recordedKey = runKey(planned);
+    if (runs.has(recordedKey)) {
+      throw new Error(
+        `line ${index + 1} of the results records again run ${planned.run} of ${planned.task} [${planned.level}]`,
+      );
+    }
+    runs.set(recordedKey, record);
   }
-  return { keys, elsewhere };
+  return { runs, elsewhere };
 };
 
 export type Ending =

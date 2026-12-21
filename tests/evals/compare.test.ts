@@ -7,22 +7,35 @@ import {
   type ResultLine,
   unsupported,
 } from '../../evals/compare.ts';
+import type { RunIdentity } from '../../evals/identity.ts';
 import type { InvestigationLevel } from '../../evals/schedule.ts';
 
 // The comparison computed on results written by hand.
+
+const IDENTITY: RunIdentity = {
+  model: 'm',
+  effort: null,
+  commit: 'abc',
+  endpoint: 'https://openrouter.ai',
+  endpointPathSha256: 'p1',
+  providerSettings: {},
+};
 
 const line = (
   level: InvestigationLevel,
   task: string,
   run: number,
-  fields: Partial<ResultLine> = {},
+  {
+    identity,
+    ...fields
+  }: Partial<Omit<ResultLine, 'identity'>> & {
+    identity?: Partial<RunIdentity>;
+  } = {},
 ): ResultLine => ({
   task,
   run,
   investigate: level,
-  model: 'm',
-  effort: null,
-  commit: 'abc',
+  identity: { ...IDENTITY, ...identity },
   passed: true,
   failures: [],
   durationMs: 60_000,
@@ -129,7 +142,7 @@ describe('what makes a comparison unsound', () => {
       line('none', 't', 1),
       line('none', 't', 1),
       line('none', 't', 2),
-      line('lines', 't', 1, { commit: 'abc-dirty' }),
+      line('lines', 't', 1, { identity: { commit: 'abc-dirty' } }),
     ]);
     expect(problems).toEqual([
       'run 1 of t [none] is recorded twice',
@@ -137,6 +150,40 @@ describe('what makes a comparison unsound', () => {
       "runs of commit 'abc-dirty', which does not identify the tree they ran from",
       'lines did not run 1 of the 2 tasks and repetitions the levels ran, such as t, run 2',
     ]);
+  });
+
+  test('runs of several configurations of the provider', () => {
+    const { problems } = compare([
+      line('none', 't', 1),
+      line('lines', 't', 1, { identity: { endpoint: 'https://gateway.example' } }),
+      line('none', 't', 2, { identity: { endpointPathSha256: 'p2' } }),
+      line('lines', 't', 2, {
+        identity: { providerSettings: { NULLRIVET_OPENROUTER_REASONING_REPLAY: 'off' } },
+      }),
+    ]);
+    expect(problems).toEqual([
+      'several endpoints: "https://openrouter.ai", "https://gateway.example"',
+      'several endpoint paths: "p1", "p2"',
+      'several provider settings: [], [["NULLRIVET_OPENROUTER_REASONING_REPLAY","off"]]',
+    ]);
+    // The same settings in another order are one configuration.
+    const settings = (entries: [string, string][]) =>
+      line('none', 't', 1, { identity: { providerSettings: Object.fromEntries(entries) } });
+    expect(
+      compare([
+        settings([
+          ['A', '1'],
+          ['B', '2'],
+        ]),
+        {
+          ...settings([
+            ['B', '2'],
+            ['A', '1'],
+          ]),
+          investigate: 'lines',
+        },
+      ]).problems,
+    ).toEqual([]);
   });
 
   test('reads a line written before levels as a run of none, and names a line it cannot read', () => {

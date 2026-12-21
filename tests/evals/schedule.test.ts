@@ -59,11 +59,11 @@ describe('resuming from a results file', () => {
     commit: 'c1',
     endpoint: 'https://openrouter.ai',
     endpointPathSha256: 'p1',
-    providerSettings: { NULLRIVET_OPENROUTER_REASONING_REPLAY: 'off' },
+    providerSettings: { A: '1', B: '2' },
   };
   const line = (fields: Record<string, unknown>) =>
     JSON.stringify({ ...identity, task: 't1', run: 1, ...fields });
-  const keysOf = (text: string) => recordedRuns(text, identity).keys;
+  const keysOf = (text: string) => recordedRuns(text, identity).runs;
 
   test('leaves out the runs recorded for the same model and effort, and only those', () => {
     const results = [
@@ -111,21 +111,28 @@ describe('resuming from a results file', () => {
       line({ investigate: 'lines', providerSettings: undefined }),
     ];
     for (const other of others) {
-      const { keys, elsewhere } = recordedRuns(other, identity);
-      expect(keys.size).toBe(0);
+      const { runs, elsewhere } = recordedRuns(other, identity);
+      expect(runs.size).toBe(0);
       expect(elsewhere).toBe(1);
-      expect(planRuns(['t1'], () => ['lines'], 1, keys)).toHaveLength(1);
+      expect(planRuns(['t1'], () => ['lines'], 1, runs)).toHaveLength(1);
     }
     // The same settings in another order are the same configuration.
-    const reordered = line({
-      investigate: 'lines',
-      providerSettings: { NULLRIVET_OPENROUTER_REASONING_REPLAY: 'off' },
-      endpoint: 'https://openrouter.ai',
-    });
-    expect(recordedRuns(reordered, identity)).toEqual({
-      keys: new Set([JSON.stringify(['t1', 'lines', 1])]),
-      elsewhere: 0,
-    });
+    const reordered = line({ investigate: 'lines', providerSettings: { B: '2', A: '1' } });
+    const { runs, elsewhere } = recordedRuns(reordered, identity);
+    expect([...runs.keys()]).toEqual([JSON.stringify(['t1', 'lines', 1])]);
+    expect(runs.get(JSON.stringify(['t1', 'lines', 1]))).toMatchObject({ task: 't1' });
+    expect(elsewhere).toBe(0);
+  });
+
+  test('refuses a run recorded twice for the evaluation', () => {
+    const twice = [line({ investigate: 'lines', passed: false }), line({ investigate: 'lines' })];
+    expect(() => keysOf(twice.join('\n'))).toThrow(
+      'line 2 of the results records again run 1 of t1 [lines]',
+    );
+    // Once for this evaluation and once for another identity, it is one run of each.
+    expect(keysOf([twice[0], line({ investigate: 'lines', commit: 'c0' })].join('\n')).size).toBe(
+      1,
+    );
   });
 });
 

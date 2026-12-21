@@ -22,9 +22,9 @@ bun evals/report.ts eval.jsonl
 | `--repeat <n>` | Run each task `n` times, from 1 to 100, and report how many runs passed. |
 | `--investigate <level>` | Run each task at this level of `--investigate`: `none` or `lines`; repeatable, to compare levels. A level other than `none` needs unattended tasks. Without it, each task runs at the CLI's default: an unattended task at `lines`, any other at `none`. An unattended task is always given its level, so that a run does not depend on the default. |
 | `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |
-| `--events <dir>` | Also write the events of every run, before its line of results, to `dir/<model>[@<effort>]/<task>.<level>.<run>.<commit>.jsonl`, with `/` in the model's and the task's names replaced by `_` and the commit cut to 12 characters, marked `-dirty` when the tree differs from it. A file already there is not replaced: the runner stops. |
+| `--events <dir>` | Also write the events of every run, before its line of results, to `dir/<identity>/<task>.<level>.<run>.jsonl`, with `/` in the task's name replaced by `_`. `<identity>` names the run's identity, as [Identity of a run](#identity-of-a-run) defines it, and the line of results records the file. A file already there is not replaced: an evaluation that would write one does not start, and one whose tree changed on the way to such a file stops. |
 | `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. |
-| `--resume` | Leave out the runs `--results` already holds for the same model, effort, commit, endpoint and provider settings, by task, level and repetition, so that an evaluation stopped on the way goes on from where it stopped. A run recorded at another commit or configuration is made again, and the runner says how many. Needs `--results`, and a tree without changes to its commit: the runs of two changed trees share the commit's name. |
+| `--resume` | Leave out the runs `--results` already holds with the evaluation's identity, by task, level and repetition, so that an evaluation stopped on the way goes on from where it stopped; the outcome and the exit code count them with the runs made. A run recorded with another identity is made again, and the runner says how many; one recorded twice with this identity is an error. Needs `--results`, and a tree without changes to its commit: the runs of two changed trees share the commit's name. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
@@ -48,6 +48,15 @@ The runs are sequential, one repetition after another: each repetition runs ever
 task in every level back to back, the order of the levels turning by one from a repetition to the
 next (`none`, `lines`; then `lines`, `none`), so that a change at the provider during the
 evaluation falls on every level.
+
+### Identity of a run
+
+Besides its task, level and repetition, a run is made with a model, an effort, a commit, an
+endpoint and its path, and the settings of the provider. Together these are its identity. Runs of
+one identity are of one evaluation: `--resume` leaves out only the recorded runs of the
+evaluation's identity, the events of each identity are kept in a directory of their own, named by
+the first 16 hexadecimal digits of the SHA-256 of the identity, and the report finds unsound a
+comparison of runs of several identities.
 
 ## Failures of the provider
 
@@ -120,8 +129,9 @@ it counted anything; per task, the runs passed at each level. A failure is
 unsupported when its sentence says that a finding claims what the material does not show (`a
 finding …`, or routine events recorded as serious), and an invalid reference when evidence cites
 lines the case does not hold. The report lists what makes the comparison unsound: a run recorded
-twice, several models or commits, a commit with a tree that differed from it, or a task and
-repetition that one level ran and another did not. It decides nothing: a round of the
+twice, runs of several identities (models or efforts, commits, endpoints, endpoint paths or
+provider settings), a commit with a tree that differed from it, or a task and repetition that one
+level ran and another did not. It decides nothing: a round of the
 [benchmarks](validation/benchmarks.md) states its own criteria.
 
 ## Tasks

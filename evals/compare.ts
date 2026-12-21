@@ -1,3 +1,4 @@
+import { fieldText, identityOf, type RunIdentity } from './identity.ts';
 import { INVESTIGATION_LEVELS, type InvestigationLevel } from './schedule.ts';
 
 // The levels of an evaluation compared from its results: per level and per task, with what makes
@@ -7,9 +8,7 @@ export interface ResultLine {
   task: string;
   run: number;
   investigate: InvestigationLevel;
-  model: string;
-  effort: string | null;
-  commit: string;
+  identity: RunIdentity;
   passed: boolean;
   failures: string[];
   durationMs: number;
@@ -54,9 +53,7 @@ const record = (value: unknown, index: number): ResultLine => {
     task: line.task,
     run: Number(line.run),
     investigate: level as InvestigationLevel,
-    model: String(line.model),
-    effort: typeof line.effort === 'string' ? line.effort : null,
-    commit: String(line.commit),
+    identity: identityOf(line),
     passed: line.passed,
     failures: Array.isArray(line.failures) ? line.failures.map(String) : [],
     durationMs: Number(line.durationMs),
@@ -158,9 +155,9 @@ const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
 };
 
 export interface Comparison {
-  // What makes the comparison unsound or incomplete: runs recorded twice, several models,
-  // efforts or commits, a tree that differed from its commit, levels that did not run the same
-  // tasks and repetitions.
+  // What makes the comparison unsound or incomplete: runs recorded twice, runs of several
+  // identities (models, efforts, commits, endpoints or provider settings), a tree that differed
+  // from its commit, levels that did not run the same tasks and repetitions.
   problems: string[];
   levels: Map<InvestigationLevel, LevelSummary>;
   // Per task, per level: runs counted, passed and not tested.
@@ -181,10 +178,21 @@ export const compare = (lines: ResultLine[]): Comparison => {
     seen.add(key);
   }
   const distinct = (values: string[]) => [...new Set(values)];
-  const models = distinct(lines.map((line) => `${line.model} ${line.effort ?? ''}`.trim()));
+  const models = distinct(
+    lines.map((line) => `${line.identity.model} ${line.identity.effort ?? ''}`.trim()),
+  );
   if (models.length > 1) problems.push(`several models or efforts: ${models.join(', ')}`);
-  const commits = distinct(lines.map((line) => line.commit));
+  const commits = distinct(lines.map((line) => line.identity.commit));
   if (commits.length > 1) problems.push(`several commits: ${commits.join(', ')}`);
+  // The provider's configuration: a difference between levels could come from it.
+  for (const [field, name] of [
+    ['endpoint', 'endpoints'],
+    ['endpointPathSha256', 'endpoint paths'],
+    ['providerSettings', 'provider settings'],
+  ] as const) {
+    const values = distinct(lines.map((line) => fieldText(line.identity, field)));
+    if (values.length > 1) problems.push(`several ${name}: ${values.join(', ')}`);
+  }
   for (const commit of commits) {
     if (commit.endsWith('-dirty') || commit === 'unknown' || commit === '') {
       problems.push(`runs of commit '${commit}', which does not identify the tree they ran from`);

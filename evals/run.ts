@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   existsSync,
@@ -8,10 +9,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
 import { EDIT_TASKS } from './edits.ts';
+import { identityHash, type RunIdentity } from './identity.ts';
 import { OPS_TASKS } from './ops.ts';
 import { providerRecord } from './provider-settings.ts';
 import {
@@ -26,6 +28,7 @@ import {
   pauseAfter,
   planRuns,
   recordedRuns,
+  runKey,
 } from './schedule.ts';
 import { type EvalRun, type EvalTask, snapshot, TASKS } from './tasks.ts';
 
@@ -81,10 +84,12 @@ if (values.resume === true && values.results === undefined) {
   process.exit(2);
 }
 if (values.events !== undefined) {
+  // A file of this check's own, so that a file already in the directory is left as it is.
+  const probe = join(values.events, `.nullrivet-eval-check-${process.pid}-${randomUUID()}`);
   try {
     mkdirSync(values.events, { recursive: true });
-    writeFileSync(join(values.events, '.written'), '');
-    rmSync(join(values.events, '.written'));
+    writeFileSync(probe, '', { flag: 'wx' });
+    rmSync(probe);
   } catch (error) {
     console.error(`--events cannot be written: ${errorMessage(error)}`);
     process.exit(2);
@@ -145,9 +150,9 @@ const taskEnv = Object.fromEntries(
 
 // The commit the CLI runs from, marked when the tree differs from it: a result is reproduced from
 // that tree, not from the commit alone. It is read before each run, as the tree may change between
-// two of them. Results files are data, not code the CLI runs: the one given and any other *.jsonl
-// do not count. 'unknown' when git cannot tell.
-const commitOf = (results: string): string => {
+// two of them. Results files are data, not code the CLI runs: the one given, if any, and any other
+// *.jsonl do not count. 'unknown' when git cannot tell.
+const commitOf = (results: string | undefined): string => {
   const git = (...args: string[]): string | null => {
     try {
       const done = Bun.spawnSync(['git', ...args], { cwd: import.meta.dir });
@@ -159,9 +164,11 @@ const commitOf = (results: string): string => {
   const head = git('rev-parse', '--verify', 'HEAD');
   const top = git('rev-parse', '--show-toplevel');
   if (head === null || top === null) return 'unknown';
-  const inTree = relative(top, resolve(results));
+  const inTree = results === undefined ? undefined : relative(top, resolve(results));
   const excluded =
-    inTree.startsWith('..') || isAbsolute(inTree) ? [] : [`:(top,literal,exclude)${inTree}`];
+    inTree === undefined || inTree.startsWith('..') || isAbsolute(inTree)
+      ? []
+      : [`:(top,literal,exclude)${inTree}`];
   const status = git(
     'status',
     '--porcelain',
@@ -183,7 +190,7 @@ const runTask = async (task: EvalTask, level: InvestigationLevel): Promise<TaskR
   const dir = mkdtempSync(join(tmpdir(), 'nullrivet-eval-'));
   task.setup(dir);
   const before = snapshot(dir);
-  const commit = values.results === undefined ? '' : commitOf(values.results);
+  const commit = commitOf(values.results);
   const started = performance.now();
   const child = Bun.spawn(
     [
@@ -250,6 +257,15 @@ const tokenCountsOf = (run: EvalRun): Record<(typeof TOKEN_KINDS)[number], numbe
 };
 
 const provider = providerRecord(model, taskEnv);
+
+const identityAt = (commit: string): RunIdentity => ({
+  model,
+  effort: values.effort ?? null,
+  commit,
+  endpoint: provider.endpoint,
+  endpointPathSha256: provider.endpointPathSha256,
+  providerSettings: provider.settings,
+});
 
 const tokensOf = (run: EvalRun): number =>
   Object.values(tokenCountsOf(run)).reduce((sum, count) => sum + count, 0);
@@ -322,26 +338,24 @@ interface RunSummary {
   kept: string | undefined;
 }
 
-// A run's events under --events: a directory per model and effort, and the commit in the file's
-// name, so that the runs of two models, efforts or commits in one directory never share a file. A
-// file already there is not replaced.
-const writeEvents = (task: EvalTask, planned: PlannedRun, run: TaskRun, events: string): string => {
-  const dir = join(
+// A run's events under --events, in the directory of its identity, so that the runs of two
+// identities in one directory never share a file.
+const eventsFileOf = (planned: PlannedRun, commit: string): string =>
+  join(
     values.events ?? '.',
-    `${model.replaceAll('/', '_')}${values.effort === undefined ? '' : `@${values.effort}`}`,
+    identityHash(identityAt(commit)),
+    `${planned.task.replaceAll('/', '_')}.${planned.level}.${planned.run}.jsonl`,
   );
-  const commit =
-    run.commit === '' ? '' : `.${run.commit.replace(/^([0-9a-f]{12})[0-9a-f]*/, '$1')}`;
-  const file = join(
-    dir,
-    `${task.name.replaceAll('/', '_')}.${planned.level}.${planned.run}${commit}.jsonl`,
-  );
-  mkdirSync(dir, { recursive: true });
+
+// A file already there is not replaced.
+const writeEvents = (planned: PlannedRun, run: TaskRun, events: string): string => {
+  const file = eventsFileOf(planned, run.commit);
+  mkdirSync(dirname(file), { recursive: true });
   try {
     writeFileSync(file, events, { flag: 'wx' });
   } catch (error) {
     throw new Error(
-      `the events of ${task.name} [${planned.level}] run ${planned.run} cannot be written to ${file}: ${errorMessage(error)}`,
+      `the events of ${planned.task} [${planned.level}] run ${planned.run} cannot be written to ${file}: ${errorMessage(error)}`,
     );
   }
   return file;
@@ -356,8 +370,7 @@ const summarize = async (
   const failures = await task.check(run);
   const events = run.events.map((event) => `${JSON.stringify(event)}\n`).join('');
   // Written before the result, so that a run the results hold has its events.
-  const eventsFile =
-    values.events === undefined ? undefined : writeEvents(task, planned, run, events);
+  const eventsFile = values.events === undefined ? undefined : writeEvents(planned, run, events);
   writeResult(task, planned, run, failures, providerFailures, eventsFile);
   const keep = values.keep === true || failures.length > 0;
   if (keep) {
@@ -423,27 +436,24 @@ const attempt = async (task: EvalTask, planned: PlannedRun): Promise<Attempted> 
   }
 };
 
-let recorded = new Set<string>();
+// The runs the results held before this invocation, by key, each with its line.
+let recorded = new Map<string, Record<string, unknown>>();
 let elsewhere = 0;
+const startCommit = commitOf(values.results);
 if (values.resume === true && values.results !== undefined && existsSync(values.results)) {
   // A changed tree is recorded as its commit marked dirty, which two different changes share: its
   // runs cannot be told from those of another changed tree.
-  const commit = commitOf(values.results);
-  if (commit === 'unknown' || commit.endsWith('-dirty')) {
+  if (startCommit === 'unknown' || startCommit.endsWith('-dirty')) {
     console.error(
-      `--resume needs a tree that git reads as its commit, without changes: the commit is ${commit}`,
+      `--resume needs a tree that git reads as its commit, without changes: the commit is ${startCommit}`,
     );
     process.exit(2);
   }
   try {
-    ({ keys: recorded, elsewhere } = recordedRuns(readFileSync(values.results, 'utf8'), {
-      model,
-      effort: values.effort ?? null,
-      commit,
-      endpoint: provider.endpoint,
-      endpointPathSha256: provider.endpointPathSha256,
-      providerSettings: provider.settings,
-    }));
+    ({ runs: recorded, elsewhere } = recordedRuns(
+      readFileSync(values.results, 'utf8'),
+      identityAt(startCommit),
+    ));
   } catch (error) {
     console.error(`--resume cannot read the results: ${errorMessage(error)}`);
     process.exit(2);
@@ -456,16 +466,26 @@ const taskNamed = (name: string): EvalTask => {
 };
 const levelsOf = (name: string): readonly InvestigationLevel[] =>
   levels ?? [defaultLevel(isUnattended(taskNamed(name)))];
-const planned = planRuns(
-  selected.map((task) => task.name),
-  levelsOf,
-  repeat,
-  recorded,
-);
-const total = selected.reduce((sum, task) => sum + levelsOf(task.name).length, 0) * repeat;
+const names = selected.map((task) => task.name);
+const planned = planRuns(names, levelsOf, repeat, recorded);
+// The evaluation's runs the results already hold, which its outcome counts with those made now.
+const earlier = planRuns(names, levelsOf, repeat).filter((run) => recorded.has(runKey(run)));
+const total = earlier.length + planned.length;
+// A run whose events file is already there would stop the evaluation once its tokens are spent.
+if (values.events !== undefined) {
+  const taken = planned
+    .map((run) => eventsFileOf(run, startCommit))
+    .filter((file) => existsSync(file));
+  if (taken.length > 0) {
+    console.error(
+      `--events already holds the events of ${taken.length} run(s) to make, such as ${taken[0]}, which are not replaced: give another directory, or remove the files of runs the results do not hold`,
+    );
+    process.exit(2);
+  }
+}
 const comparing = levels !== undefined && (levels.length > 1 || levels[0] !== 'none');
 console.log(
-  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s), levels ${levels === undefined ? 'the default of each task' : levels.join(', ')}, ${planned.length} run(s)${planned.length < total ? `, ${total - planned.length} already recorded` : ''}${elsewhere > 0 ? `; ${elsewhere} recorded at another commit or configuration of the provider, not resumed` : ''}\n`,
+  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s), levels ${levels === undefined ? 'the default of each task' : levels.join(', ')}, ${planned.length} run(s)${earlier.length > 0 ? `, ${earlier.length} already recorded` : ''}${elsewhere > 0 ? `; ${elsewhere} recorded at another commit or configuration of the provider, not resumed` : ''}\n`,
 );
 
 const groupOf = (run: PlannedRun): string => (comparing ? `${run.task} [${run.level}]` : run.task);
@@ -474,6 +494,23 @@ const groupOf = (run: PlannedRun): string => (comparing ? `${run.task} [${run.le
 // passed, the median of their statistics, and each reason with the number of runs that gave it.
 const groups = new Map<string, RunSummary[]>();
 let failedRuns = 0;
+// A run recorded before this invocation, as the outcome counts it.
+const summaryOf = (record: Record<string, unknown>): RunSummary => ({
+  steps: Number(record.steps ?? 0),
+  tokens: Object.values((record.tokens ?? {}) as Record<string, unknown>).reduce<number>(
+    (sum, count) => sum + Number(count),
+    0,
+  ),
+  compactions: Number(record.compactions ?? 0),
+  ms: Number(record.durationMs ?? 0),
+  failures: Array.isArray(record.failures) ? record.failures.map(String) : [],
+  kept: undefined,
+});
+for (const run of earlier) {
+  const summary = summaryOf(recorded.get(runKey(run)) ?? {});
+  if (summary.failures.length > 0) failedRuns += 1;
+  groups.set(groupOf(run), [...(groups.get(groupOf(run)) ?? []), summary]);
+}
 // The run being made is not recorded: the same command with --resume makes it again.
 function stop(reason: string, made: number): never {
   console.log(`\nstopped: ${reason}`);
@@ -525,5 +562,7 @@ for (const [group, runs] of groups) {
     console.log(`      ${single ? '' : `${count}x `}${reason}`);
   }
 }
-console.log(`\n${planned.length - failedRuns}/${planned.length} runs passed`);
+console.log(
+  `\n${total - failedRuns}/${total} runs passed${earlier.length > 0 ? ` (${earlier.length} recorded before, ${planned.length} made now)` : ''}`,
+);
 process.exit(failedRuns === 0 ? 0 : 1);
