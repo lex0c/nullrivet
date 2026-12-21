@@ -39,12 +39,14 @@ import {
 
 const RUNBOOK = join(import.meta.dir, '../docs/runbooks/infrastructure-troubleshooting.md');
 
-// The modules that grade the operational cases.
+// The modules that grade the operational cases: every module of evals/ they import at run time.
 const GRADERS = [
   import.meta.path,
   join(import.meta.dir, 'tasks.ts'),
   join(import.meta.dir, 'verdicts.ts'),
   join(import.meta.dir, 'classes.ts'),
+  join(import.meta.dir, 'causes.ts'),
+  join(import.meta.dir, 'isolated.ts'),
 ];
 
 const runbookObjective = (): string => {

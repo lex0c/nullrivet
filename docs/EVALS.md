@@ -58,9 +58,10 @@ A run is made in an experiment, on a case, at a level and a repetition:
   directory of their own, named by the first 16 hexadecimal digits of the SHA-256 of its fields,
   and the report finds unsound a comparison of runs of several experiments.
 - The case is the task's name and four hashes: of its material (the files it writes, and the text
-  piped on stdin), of its prompt, of the source of the modules that grade it, and of its whole
-  definition (`caseSha256`), which also covers its arguments and fields. The report finds unsound a
-  task whose runs have several `caseSha256`.
+  piped on stdin), of its prompt, of the source of the modules that grade it, each module of
+  `evals/` they import at run time among them, and of its whole definition (`caseSha256`), which
+  also covers its arguments and fields. The report finds unsound a task whose runs have several
+  `caseSha256`.
 
 `--resume` leaves out a run only when all of it is recorded: the experiment, the case's
 `caseSha256` as the task has it now, the level and the repetition.

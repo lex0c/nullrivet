@@ -185,7 +185,7 @@ Each run records:
 |---|---|
 | `fixtureSha256` | The material the case gives: the files written at setup, or the tree and manifest an image is built from, and the text piped on stdin |
 | `promptSha256` | The prompt, with the runbook's objective as it was read |
-| `graderSha256` | The case's answer key and the source of the grading modules |
+| `graderSha256` | The case's answer key and the source of the grading modules, with every module of `evals/` they import at run time, which a test requires |
 | `caseSha256` | The case's whole definition: name, arguments (preset, sandbox, limits, context window), its fields, and the three hashes above |
 | `corpusVersion` | The version of the corpus manifest, `evals/corpus.json` |
 | `commit` | The commit the CLI ran from, as `--results` records it now |

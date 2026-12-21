@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
   caseIdentityOf,
   DIFFICULTIES,
@@ -256,6 +256,32 @@ describe('the identity of a case', () => {
     };
     expect(caseIdentityOf({ ...base, key: reordered }).caseSha256).toBe(String(hashes[0]));
   });
+
+  // A module that a grader imports at run time can change a verdict: its source is part of the
+  // grader's hash, or a change to it alone would leave the identity of the runs as it was. An
+  // import of types alone changes no verdict.
+  test.each(ALL_TASKS.map((task) => task.name))(
+    'the graders of %s hold every module of evals/ they import',
+    (name) => {
+      const task = ALL_TASKS.find((candidate) => candidate.name === name) as EvalTask;
+      const EVALS = join(import.meta.dir, '../../evals');
+      const imported = new Set<string>();
+      const pending = task.graders.filter((path) => dirname(path) === EVALS);
+      while (pending.length > 0) {
+        const file = pending.pop() as string;
+        for (const match of readFileSync(file, 'utf8').matchAll(
+          /^import (?!type\b)[^;]*?from '\.\/([\w-]+\.ts)';/gms,
+        )) {
+          const path = join(EVALS, String(match[1]));
+          if (imported.has(path)) continue;
+          imported.add(path);
+          pending.push(path);
+        }
+      }
+      const missing = [...imported].filter((path) => !task.graders.includes(path));
+      expect([name, missing.map((path) => basename(path))]).toEqual([name, []]);
+    },
+  );
 
   test('changes with the source of a module that grades the case', () => {
     const dir = mkdtempSync(join(tmpdir(), 'nullrivet-grader-'));
