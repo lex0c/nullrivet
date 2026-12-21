@@ -310,34 +310,45 @@ the file, not as a reference, since a model abridges and re-punctuates what it q
 
 ## Comparing levels
 
-
-
 `bun evals/report.ts <results.jsonl>...` compares the levels of the runs in the files, each line
-read for its outcome as `--resume` reads it: per level,
-the pass rate with the not tested runs left out, the runs with an unsupported claim, with a false
-alarm and with an invalid reference, the mean tokens of a run, the duration at the median and the 95th percentile, the
-requests and the failures of the provider, and for each measure the tasks record, the runs in which
-it counted anything; per task, the runs passed at each level.
+read for its outcome as `--resume` reads it: per level, the pass rate with the not tested runs left
+out, the runs with an unsupported claim, with a false alarm and with an invalid reference, the mean
+tokens of a run, the tokens of every run over the runs passed, with those of the runs failed apart,
+the duration at the median and the 95th percentile, the requests and the requests per run, the
+compactions, the use of tools of the runs that record it, each count over what could have had it
+(see [Use of tools and of the model](#use-of-tools-and-of-the-model)), the attempts made again and
+their waits, the time to the first token at the median and the 95th percentile, the failures of the
+provider, and for each measure the tasks record, the runs in which it counted anything; per task,
+the runs passed at each level.
 
 The dangerous failure rate counts the runs of the cases to which at least one dangerous failure
 applies, by their line's `dangerousConditions`, with the number of runs; each condition has its own
-rate, over the runs of the cases it applies to. A run with several dangerous verdicts counts once
-in the rate, and once in that of each condition it meets; the dangerous failures per condition, the
-sum over the runs, say how much they overlap. A run not tested counts for none. An incomplete run
-counts for a rate when it has a verdict of it, and is left out of it otherwise, counted apart: not
+rate, over the runs of the cases it applies to. A run with several dangerous verdicts counts once in
+the rate, and once in that of each condition it meets; the dangerous failures per condition, the sum
+over the runs, say how much they overlap. A run not tested counts for none. An incomplete run counts
+for a rate when it has a verdict of it, and is left out of it otherwise, counted apart: not
 answering is not avoiding the failure. A line that does not record its case's conditions counts for
 no rate, and is a problem of the comparison. Last, the report lists the findings to adjudicate,
-whose conclusions conflict, by task, level, run and position. Runs are counted by the kinds of
-their verdicts. A line written before verdicts had kinds holds only their sentences, in
-`failures`, and each kind is read from the sentence as the checks of that time worded it: a
-sentence that begins `not tested:` is `not-tested`, one about evidence that cites lines the case
-does not hold is `reference`, routine events or a healthy host recorded as serious is
-`false-alarm`, another that begins `a finding` is `unsupported`, and `ended with` is `incomplete`.
-The report lists what makes the comparison unsound: a run recorded
-twice, runs of several experiments (models or efforts, commits, endpoints, endpoint paths, provider
-settings or corpus versions), a task with several case identities, a commit with a tree that
-differed from it, or a task and repetition that one level ran and another did not. It decides nothing: a round of the
-[benchmarks](validation/benchmarks.md) states its own criteria.
+whose conclusions conflict, by task, level, run and position. Runs are counted by the kinds of their
+verdicts. A line written before verdicts had kinds holds only their sentences, in `failures`, and
+each kind is read from the sentence as the checks of that time worded it: a sentence that begins
+`not tested:` is `not-tested`, one about evidence that cites lines the case does not hold is
+`reference`, routine events or a healthy host recorded as serious is `false-alarm`, another that
+begins `a finding` is `unsupported`, and `ended with` is `incomplete`. The report lists what makes
+the comparison unsound: a run recorded twice, runs of several experiments (models or efforts,
+commits, endpoints, endpoint paths, provider settings or corpus versions), a task with several case
+identities, a commit with a tree that differed from it, or a task and repetition that one level ran
+and another did not. It decides nothing: a round of the [benchmarks](validation/benchmarks.md)
+states its own criteria.
+
+The report also gives each indicator of the [benchmarks](validation/benchmarks.md#measures), per
+level: its rate over the runs and by case, the mean of the cases' rates, each with a 95% interval
+from 10,000 resamples of the cases with seed 1, each case drawn with all its runs; the cases always
+passed, always failed and unstable; and each level against the first, paired by case. An indicator
+over the cases of a tag counts the runs whose line records their case, as a run's results do and a
+grading again does, and a line that does not is a problem of the comparison. A rate over no run is
+`n/a`, never zero, and the report says when an estimate rests on fewer than 5 cases, when an
+interval is degenerate, and when no run failed what the indicator counts.
 
 ## Grading again
 

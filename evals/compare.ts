@@ -1,6 +1,8 @@
 import { errorMessage } from '../src/errors.ts';
 import { type Classification, conflicting, FINDING_CLASSES } from './classes.ts';
+import { CONSISTENCY_STATES, type Consistency } from './consistency.ts';
 import { type ExperimentIdentity, experimentOf, fieldText } from './identity.ts';
+import type { ModelRequests, ToolUse } from './measures.ts';
 import {
   EVENTS_VERIFICATIONS,
   type EventsVerification,
@@ -35,18 +37,28 @@ export interface ResultLine {
   // The class of each finding recorded, in order; null for a line written before results recorded
   // them.
   findingClasses: readonly Classification[] | null;
-  // The graders that graded the run again, by their commit and corpus version; null for a run
-  // graded when it ran, by the graders of its own commit.
-  // The graders of a run graded again, and what verified its events: null where the grading again
-  // did not record it.
+  // The graders that graded the run again, by their commit and corpus version, and what verified
+  // its events, null where the grading again did not record it; null for a run graded when it ran,
+  // by the graders of its own commit.
   regrade: {
     commit: string;
     corpusVersion: number;
     verified: EventsVerification | null;
   } | null;
+  // The tags of the case the run was graded as, which choose the indicators it counts for: those of
+  // a grading again, or else those it ran with; none for a task that is no case of the corpus, and
+  // null for a line that does not record its case.
+  tags: readonly string[] | null;
+  // Whether the reply concludes what the findings concluded; null where the case does not compare
+  // them, or the line was written before results recorded it.
+  consistency: Consistency | null;
+  // How the run used its tools and the model; null for a line written before results recorded
+  // them, and for modelRequests, also for events that record no attempt.
+  toolUse: ToolUse | null;
+  modelRequests: ModelRequests | null;
 }
 
-const hasKind = (line: ResultLine, kind: VerdictKind): boolean =>
+export const hasKind = (line: ResultLine, kind: VerdictKind): boolean =>
   line.verdicts.some((verdict) => verdict.kind === kind);
 
 // A run whose every verdict says that the task's premise did not happen, such as a compaction:
@@ -94,6 +106,68 @@ const regradeOf = (value: unknown): ResultLine['regrade'] => {
   };
 };
 
+const tagsOf = (line: Record<string, unknown>): string[] | null => {
+  const regrade = line.regrade as Record<string, unknown> | undefined;
+  const fields = (regrade !== undefined && 'case' in regrade ? regrade.case : line.case) as
+    | { tags?: unknown }
+    | null
+    | undefined;
+  if (fields === undefined) return null;
+  // A task written for one round is no case of the corpus, and has no tags.
+  if (fields === null) return [];
+  if (!Array.isArray(fields.tags) || !fields.tags.every((tag) => typeof tag === 'string')) {
+    throw new Error('has a case without a list of tags');
+  }
+  return fields.tags;
+};
+
+const consistencyOf = (value: unknown): Consistency | null => {
+  if (value === undefined || value === null) return null;
+  if (!CONSISTENCY_STATES.includes(value as Consistency)) {
+    throw new Error(`has a consistency that is not known: ${JSON.stringify(value)}`);
+  }
+  return value as Consistency;
+};
+
+const countsOf = <T>(value: unknown, names: readonly string[], what: string): T | null => {
+  if (value === undefined || value === null) return null;
+  const counts = value as Record<string, unknown>;
+  if (!names.every((name) => Number.isSafeInteger(counts[name]) && Number(counts[name]) >= 0)) {
+    throw new Error(`has ${what} without whole counts of ${names.join(', ')}`);
+  }
+  return value as T;
+};
+
+const TOOL_USE_COUNTS = [
+  'calls',
+  'failed',
+  'invalid',
+  'recoverable',
+  'recovered',
+  'changeFailures',
+  'fallbacks',
+  'reads',
+  'redundantReads',
+];
+
+const modelRequestsOf = (value: unknown): ModelRequests | null => {
+  const requests = countsOf<ModelRequests>(
+    value,
+    ['attempts', 'retries', 'backoffMs'],
+    'requests to the model',
+  );
+  if (
+    requests !== null &&
+    !(
+      Array.isArray(requests.firstTokenMs) &&
+      requests.firstTokenMs.every((ms) => typeof ms === 'number' && ms >= 0)
+    )
+  ) {
+    throw new Error('has requests to the model without the times to their first token');
+  }
+  return requests;
+};
+
 const findingClassesOf = (value: unknown): Classification[] | null => {
   if (value === undefined) return null;
   const known = (name: unknown) => FINDING_CLASSES.includes(name as Classification['class']);
@@ -124,10 +198,18 @@ const record = (value: unknown, index: number): ResultLine => {
   let dangerousConditions: DangerousFailure[] | null;
   let findingClasses: Classification[] | null;
   let regrade: ResultLine['regrade'];
+  let tags: ResultLine['tags'];
+  let consistency: ResultLine['consistency'];
+  let toolUse: ResultLine['toolUse'];
+  let modelRequests: ResultLine['modelRequests'];
   try {
     dangerousConditions = dangerousConditionsOf(line.dangerousConditions);
     findingClasses = findingClassesOf(line.findingClasses);
     regrade = regradeOf(line.regrade);
+    tags = tagsOf(line);
+    consistency = consistencyOf(line.consistency);
+    toolUse = countsOf<ToolUse>(line.toolUse, TOOL_USE_COUNTS, 'a use of tools');
+    modelRequests = modelRequestsOf(line.modelRequests);
   } catch (error) {
     throw new Error(`line ${index + 1} ${errorMessage(error)}`);
   }
@@ -150,6 +232,10 @@ const record = (value: unknown, index: number): ResultLine => {
     dangerousConditions,
     findingClasses,
     regrade,
+    tags,
+    consistency,
+    toolUse,
+    modelRequests,
   };
 };
 
@@ -237,6 +323,79 @@ const tallyDangerous = (lines: ResultLine[]): DangerousTally => {
   return tally;
 };
 
+// A count over the count it is a share of; its rate is null over nothing.
+export interface Ratio {
+  part: number;
+  whole: number;
+  rate: number | null;
+}
+
+const ratio = (part: number, whole: number): Ratio => ({ part, whole, rate: rate(part, whole) });
+
+// How the runs that record it used their tools: each ratio over what could have had what it
+// counts.
+export interface ToolUseSummary {
+  runs: number;
+  // Calls refused for their arguments, over all calls.
+  invalid: Ratio;
+  // Failures recovered with the same tool, over those followed by another request to the model.
+  recovered: Ratio;
+  // Runs that made a failed change with the other tool, over the runs with a failed change.
+  fallbacks: Ratio;
+  // Reads of lines already read, over the reads that succeeded.
+  redundantReads: Ratio;
+}
+
+const summarizeToolUse = (lines: ResultLine[]): ToolUseSummary => {
+  const uses = lines.flatMap((line) => (line.toolUse === null ? [] : [line.toolUse]));
+  const sum = (count: (use: ToolUse) => number) =>
+    uses.reduce((total, use) => total + count(use), 0);
+  return {
+    runs: uses.length,
+    invalid: ratio(
+      sum((use) => use.invalid),
+      sum((use) => use.calls),
+    ),
+    recovered: ratio(
+      sum((use) => use.recovered),
+      sum((use) => use.recoverable),
+    ),
+    fallbacks: ratio(
+      uses.filter((use) => use.fallbacks > 0).length,
+      uses.filter((use) => use.changeFailures > 0).length,
+    ),
+    redundantReads: ratio(
+      sum((use) => use.redundantReads),
+      sum((use) => use.reads),
+    ),
+  };
+};
+
+// The requests to the model of the runs whose events record their attempts.
+export interface RequestSummary {
+  runs: number;
+  attempts: number;
+  retries: number;
+  backoffMs: number;
+  firstTokenP50: number | null;
+  firstTokenP95: number | null;
+}
+
+const summarizeRequests = (lines: ResultLine[]): RequestSummary => {
+  const requests = lines.flatMap((line) =>
+    line.modelRequests === null ? [] : [line.modelRequests],
+  );
+  const firstTokens = requests.flatMap((request) => request.firstTokenMs);
+  return {
+    runs: requests.length,
+    attempts: requests.reduce((sum, request) => sum + request.attempts, 0),
+    retries: requests.reduce((sum, request) => sum + request.retries, 0),
+    backoffMs: requests.reduce((sum, request) => sum + request.backoffMs, 0),
+    firstTokenP50: percentile(firstTokens, 0.5),
+    firstTokenP95: percentile(firstTokens, 0.95),
+  };
+};
+
 export interface LevelSummary {
   runs: number;
   // Runs that count for the pass rates: every run but the not tested ones.
@@ -248,9 +407,17 @@ export interface LevelSummary {
   falseAlarmRuns: number;
   invalidReferenceRuns: number;
   meanTokens: number | null;
+  // The tokens of every run over the runs passed, null when none passed or a run records no
+  // tokens; the tokens of the runs that did not pass, apart.
+  tokensPerPass: number | null;
+  failedTokens: number | null;
   durationP50: number | null;
   durationP95: number | null;
   requests: number;
+  requestsPerRun: number | null;
+  compactions: number;
+  toolUse: ToolUseSummary;
+  modelRequests: RequestSummary;
   // Attempts that ended on a failure of the provider, made again before the run that counts.
   providerFailures: number;
   providerFailureTokens: number;
@@ -262,6 +429,8 @@ export interface LevelSummary {
 const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
   const counted = lines.filter((line) => !notTested(line));
   const passed = counted.filter((line) => line.passed).length;
+  const tokensKnown = lines.every((line) => Object.keys(line.tokens).length > 0);
+  const tokens = (runs: ResultLine[]) => runs.reduce((sum, line) => sum + tokensOf(line), 0);
   return {
     runs: lines.length,
     counted: counted.length,
@@ -271,9 +440,9 @@ const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
     unsupportedRuns: lines.filter(unsupported).length,
     falseAlarmRuns: lines.filter(falseAlarm).length,
     invalidReferenceRuns: lines.filter(invalidReference).length,
-    meanTokens: lines.every((line) => Object.keys(line.tokens).length > 0)
-      ? mean(lines.map(tokensOf))
-      : null,
+    meanTokens: tokensKnown ? mean(lines.map(tokensOf)) : null,
+    tokensPerPass: tokensKnown && passed > 0 ? tokens(lines) / passed : null,
+    failedTokens: tokensKnown ? tokens(counted.filter((line) => !line.passed)) : null,
     durationP50: percentile(
       lines.map((line) => line.durationMs),
       0.5,
@@ -283,6 +452,10 @@ const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
       0.95,
     ),
     requests: lines.reduce((sum, line) => sum + line.requests, 0),
+    requestsPerRun: mean(lines.map((line) => line.requests)),
+    compactions: lines.reduce((sum, line) => sum + line.compactions, 0),
+    toolUse: summarizeToolUse(lines),
+    modelRequests: summarizeRequests(lines),
     providerFailures: lines.reduce((sum, line) => sum + line.providerFailures.length, 0),
     providerFailureTokens: lines.reduce(
       (sum, line) =>
@@ -368,6 +541,12 @@ export const compare = (lines: ResultLine[]): Comparison => {
   );
   if (graders.length > 1 && lines.some((line) => line.regrade !== null)) {
     problems.push(`runs graded by several versions of the graders: ${graders.join(', ')}`);
+  }
+  const untagged = lines.filter((line) => line.tags === null).length;
+  if (untagged > 0) {
+    problems.push(
+      `${untagged} runs do not record their case, and count for no indicator over the cases of a tag`,
+    );
   }
   const unrecorded = lines.filter((line) => line.dangerousConditions === null).length;
   if (unrecorded > 0) {

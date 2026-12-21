@@ -1,8 +1,21 @@
 import { readFileSync } from 'node:fs';
 import { errorMessage } from '../src/errors.ts';
-import { compare, type LevelSummary, parseResults, type ResultLine } from './compare.ts';
+import {
+  compare,
+  type LevelSummary,
+  parseResults,
+  type Ratio,
+  type ResultLine,
+} from './compare.ts';
+import {
+  INDICATORS,
+  type IndicatorSummary,
+  pairIndicator,
+  summarizeIndicator,
+} from './indicators.ts';
 import type { EventsVerification } from './results.ts';
 import { INVESTIGATION_LEVELS } from './schedule.ts';
+import { BOOTSTRAP, type Interval, MIN_CASES, MIN_STABLE_RUNS } from './statistics.ts';
 import { DANGEROUS_FAILURES } from './verdicts.ts';
 
 // Prints the comparison of the levels of an evaluation from its results files, per level and per
@@ -37,6 +50,12 @@ const rate = (part: number, whole: number): number | null => (whole === 0 ? null
 const percent = (value: number | null): string =>
   value === null ? 'n/a' : `${(value * 100).toFixed(1)}%`;
 const seconds = (ms: number | null): string => (ms === null ? 'n/a' : `${Math.round(ms / 1_000)}s`);
+const millis = (ms: number | null): string => (ms === null ? 'n/a' : `${Math.round(ms)}ms`);
+const share = ({ part, whole, rate: value }: Ratio): string =>
+  `${percent(value)} (${part}/${whole})`;
+const bounds = (interval: Interval | null, format: (value: number) => string): string =>
+  interval === null ? '' : ` [${format(interval.low)}, ${format(interval.high)}]`;
+const signed = (value: number): string => `${value > 0 ? '+' : ''}${(value * 100).toFixed(1)}`;
 
 const table = (header: string[], rows: string[][]): void => {
   const widths = header.map((_, column) =>
@@ -118,7 +137,29 @@ table(
     row('not tested', (s) => String(s.notTested)),
     row('mean tokens', (s) => (s.meanTokens === null ? 'n/a' : String(Math.round(s.meanTokens)))),
     row('duration p50 / p95', (s) => `${seconds(s.durationP50)} / ${seconds(s.durationP95)}`),
+    row('tokens per run passed', (s) =>
+      s.tokensPerPass === null ? 'n/a' : String(Math.round(s.tokensPerPass)),
+    ),
+    row('  tokens of the runs failed', (s) => String(s.failedTokens ?? 'n/a')),
     row('requests', (s) => String(s.requests)),
+    row('requests per run', (s) =>
+      s.requestsPerRun === null ? 'n/a' : s.requestsPerRun.toFixed(1),
+    ),
+    row('compactions', (s) => String(s.compactions)),
+    row('runs that record their use of tools', (s) => `${s.toolUse.runs}/${s.runs}`),
+    row('  calls refused for their arguments', (s) => share(s.toolUse.invalid)),
+    row('  recoverable failures recovered', (s) => share(s.toolUse.recovered)),
+    row('  failed changes made with the other tool', (s) => share(s.toolUse.fallbacks)),
+    row('  reads of lines already read', (s) => share(s.toolUse.redundantReads)),
+    row('runs that record their attempts', (s) => `${s.modelRequests.runs}/${s.runs}`),
+    row(
+      '  attempts made again, and their waits',
+      (s) => `${s.modelRequests.retries} (${millis(s.modelRequests.backoffMs)})`,
+    ),
+    row(
+      '  first token p50 / p95',
+      (s) => `${millis(s.modelRequests.firstTokenP50)} / ${millis(s.modelRequests.firstTokenP95)}`,
+    ),
     row(
       'failures of the provider',
       (s) => `${s.providerFailures} (${Math.round(s.providerFailureTokens / 1_000)}k tokens)`,
@@ -141,6 +182,79 @@ table(
     }),
   ]),
 );
+
+// What a reader needs before reading the estimate as a property of the workflow.
+const cautions = (summary: IndicatorSummary): string[] => {
+  const notes: string[] = [];
+  const failures = summary.indicator.higherIsBetter ? summary.runs - summary.hits : summary.hits;
+  if (summary.fewCases) {
+    notes.push(`fewer than ${MIN_CASES} cases: the estimate does not generalize`);
+  }
+  if (summary.perRunInterval?.degenerate === true || summary.perCaseInterval?.degenerate === true) {
+    notes.push('a degenerate interval, every resample giving the same estimate: it bounds nothing');
+  }
+  if (summary.runs > 0 && failures === 0) {
+    notes.push(`no run of ${summary.runs} failed it, which is no evidence that none will`);
+  }
+  if (summary.stability.insufficientRuns > 0) {
+    notes.push(
+      `${summary.stability.insufficientRuns} cases with fewer than ${MIN_STABLE_RUNS} runs, whose stability is not read`,
+    );
+  }
+  if (summary.leftOut > 0) {
+    notes.push(
+      `${summary.leftOut} runs left out, ended before their answer without a verdict of it`,
+    );
+  }
+  return notes;
+};
+
+console.log(
+  `\nIndicators, by run and by case, with 95% intervals from ${BOOTSTRAP.resamples.toLocaleString('en-US')} resamples of the cases (seed ${BOOTSTRAP.seed}):`,
+);
+const byLevel = new Map(
+  levels.map((level) => [level, lines.filter((l) => l.investigate === level)]),
+);
+for (const indicator of INDICATORS) {
+  console.log(
+    `\n${indicator.name}, over ${indicator.over} (${indicator.higherIsBetter ? 'higher' : 'lower'} is better)`,
+  );
+  for (const level of levels) {
+    const summary = summarizeIndicator(indicator, byLevel.get(level) ?? []);
+    if (summary.runs === 0) {
+      console.log(`  ${level}: no run counts`);
+      continue;
+    }
+    const { stability } = summary;
+    console.log(
+      `  ${level}: ${percent(summary.perRun)} of runs (${summary.hits}/${summary.runs})${bounds(summary.perRunInterval, (v) => percent(v))}; ${percent(summary.perCase)} by case${bounds(summary.perCaseInterval, (v) => percent(v))}, over ${summary.cases} cases; always passed ${stability.alwaysPass}, always failed ${stability.alwaysFail}, unstable ${stability.unstable}`,
+    );
+    if (summary.fewCases) {
+      console.log(
+        `    by case: ${summary.counts.map((count) => `${count.case} ${count.hits}/${count.runs}`).join(', ')}`,
+      );
+    }
+    for (const note of cautions(summary)) console.log(`    ${note}`);
+  }
+  // Each level against the first, the reference of the comparison.
+  const [reference, ...others] = levels;
+  if (reference === undefined) continue;
+  for (const level of others) {
+    const paired = pairIndicator(indicator, byLevel.get(reference) ?? [], byLevel.get(level) ?? []);
+    if (paired.cases === 0) continue;
+    console.log(
+      `  ${level} against ${reference}, by case: ${signed(paired.meanDifference as number)}${bounds(paired.interval, signed)} points; better in ${paired.better}, worse in ${paired.worse}, equal in ${paired.equal} of ${paired.cases} cases${paired.unpaired > 0 ? `, ${paired.unpaired} cases unpaired` : ''}`,
+    );
+    if (paired.fewCases) {
+      console.log(`    fewer than ${MIN_CASES} cases: the difference does not generalize`);
+    }
+    if (paired.interval?.degenerate === true) {
+      console.log(
+        '    a degenerate interval, every resample giving the same difference: it bounds nothing',
+      );
+    }
+  }
+}
 
 if (comparison.conflicts.length > 0) {
   console.log('\nFindings to adjudicate, whose conclusions conflict:');

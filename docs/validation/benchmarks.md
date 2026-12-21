@@ -578,13 +578,31 @@ cases run 10 times each are still 12 incidents. Each measure is reported:
 
 - per run, over every run;
 - per case, as the mean of the cases' rates, each case weighing the same;
-- by stability: the cases passed in every run, those failed in every run, and the rest;
+- by stability: the cases passed in every run, those failed in every run, and the rest, unstable;
+  a case with fewer than 3 runs that count, the fewest a round runs, has no stability: one run
+  that passed is not a stable case;
 - with a 95% interval from a bootstrap over the cases: 10,000 resamples of the cases with
-  replacement, each case drawn with all its runs, with the seed recorded.
+  replacement, each case drawn with all its runs, with seed 1, the 2.5th and 97.5th percentiles of
+  the resamples' estimates;
+- with the number of cases and of runs it rests on.
 
-A comparison between models or variants is paired by case: the difference between each case's
-rates, their mean with an interval from the same bootstrap over the cases, and the cases better,
-worse and equal. A case's own rate is reported as its count of runs, such as `7/10`.
+A rate over no run, as one whose every run was not tested, has no value: it is `n/a`, never zero.
+No failure in 20 runs that count is a rate of zero; no run passed gives no tokens per successful
+investigation, and the tokens spent are still given. An estimate over fewer than 5 cases is flagged
+as one that does not generalize, whatever its runs: the two `inconclusive` cases, resampled 10,000
+times, are still two incidents. An interval is degenerate when every resample gave the same
+estimate, as when every case has the same rate: it bounds nothing. No failure observed is reported
+as such, and is no evidence that the risk is zero.
+
+A comparison between models or variants is paired by case: each resample draws the same cases for
+both. It gives the difference between each case's rates, their mean with its interval, the cases
+better, worse and equal, and the cases with runs in one only, which it leaves out. A case's own
+rate is reported as its count of runs, such as `7/10`.
+
+The rules of each indicator for a run that ended before its answer: diagnostic accuracy grades the
+findings it recorded; uncertainty recognition counts it as not recognizing; the other indicators
+count it when it has a verdict of what they count, and leave it out otherwise, stated apart. The
+consistency of the reply is not read in it, having no reply. A run not tested counts for none.
 
 ## Rounds
 

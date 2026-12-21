@@ -10,6 +10,7 @@ import {
   unsupported,
 } from '../../evals/compare.ts';
 import type { ExperimentIdentity } from '../../evals/identity.ts';
+import type { ToolUse } from '../../evals/measures.ts';
 import type { InvestigationLevel } from '../../evals/schedule.ts';
 import type { DangerousFailure, VerdictKind } from '../../evals/verdicts.ts';
 
@@ -52,8 +53,24 @@ const line = (
   dangerousConditions: [],
   findingClasses: [],
   regrade: null,
+  tags: [],
+  consistency: null,
+  toolUse: null,
+  modelRequests: null,
   ...fields,
 });
+
+const TOOL_USE = [
+  'calls',
+  'failed',
+  'invalid',
+  'recoverable',
+  'recovered',
+  'changeFailures',
+  'fallbacks',
+  'reads',
+  'redundantReads',
+];
 
 const failed = (kind: VerdictKind, sentence = 'x'): Partial<ResultLine> => ({
   passed: false,
@@ -133,6 +150,105 @@ describe('the summary of a level and of a task', () => {
     expect(levels.get('lines')).toMatchObject({ runs: 1, passed: 1 });
     expect(levels.get('none')?.measureRuns).toEqual({});
     expect(tasks.get('t1')?.get('none')).toEqual({ counted: 2, passed: 1, notTested: 0 });
+  });
+});
+
+describe('the efficiency of a level', () => {
+  const use = (counts: Partial<ToolUse>): ToolUse => ({
+    calls: 0,
+    failed: 0,
+    invalid: 0,
+    recoverable: 0,
+    recovered: 0,
+    changeFailures: 0,
+    fallbacks: 0,
+    reads: 0,
+    redundantReads: 0,
+    ...counts,
+  });
+
+  test('gives the tokens per run passed, with those of the runs that failed apart', () => {
+    const summary = compare([
+      line('none', 't1', 1),
+      line('none', 't1', 2, UNSUPPORTED),
+      line('none', 't2', 1, { ...failed('not-tested', 'not tested: x') }),
+    ]).levels.get('none');
+    expect(summary).toMatchObject({ tokensPerPass: 3_000, failedTokens: 1_000 });
+  });
+
+  test('gives no tokens per run passed when none passed, and the tokens spent', () => {
+    const summary = compare([line('none', 't1', 1, UNSUPPORTED)]).levels.get('none');
+    expect(summary).toMatchObject({ tokensPerPass: null, failedTokens: 1_000, meanTokens: 1_000 });
+  });
+
+  test('gives no tokens when a run records none, rather than counting it as zero', () => {
+    const summary = compare([
+      line('none', 't1', 1),
+      line('none', 't1', 2, { tokens: {} }),
+    ]).levels.get('none');
+    expect(summary).toMatchObject({ tokensPerPass: null, failedTokens: null, meanTokens: null });
+  });
+
+  test('gives each rate of the use of tools over what could have had what it counts', () => {
+    const summary = compare([
+      line('none', 't1', 1, {
+        requests: 4,
+        compactions: 1,
+        toolUse: use({ calls: 10, failed: 3, invalid: 2, recoverable: 2, recovered: 1, reads: 4 }),
+      }),
+      line('none', 't1', 2, {
+        requests: 6,
+        toolUse: use({
+          calls: 10,
+          failed: 1,
+          recoverable: 1,
+          recovered: 1,
+          changeFailures: 1,
+          fallbacks: 1,
+          reads: 6,
+          redundantReads: 1,
+        }),
+      }),
+      line('none', 't2', 1, { requests: 2 }),
+    ]).levels.get('none');
+    expect(summary).toMatchObject({ requestsPerRun: 4, compactions: 1 });
+    expect(summary?.toolUse).toEqual({
+      runs: 2,
+      invalid: { part: 2, whole: 20, rate: 0.1 },
+      recovered: { part: 2, whole: 3, rate: 2 / 3 },
+      fallbacks: { part: 1, whole: 1, rate: 1 },
+      redundantReads: { part: 1, whole: 10, rate: 0.1 },
+    });
+  });
+
+  test('gives no rate over nothing: no failed call is no recovery rate', () => {
+    const summary = compare([line('none', 't1', 1, { toolUse: use({ calls: 4 }) })]).levels.get(
+      'none',
+    );
+    expect(summary?.toolUse.recovered).toEqual({ part: 0, whole: 0, rate: null });
+    expect(summary?.toolUse.invalid).toEqual({ part: 0, whole: 4, rate: 0 });
+  });
+
+  test('gives the requests to the model of the runs that record them', () => {
+    const summary = compare([
+      line('none', 't1', 1, {
+        modelRequests: { attempts: 3, retries: 1, backoffMs: 500, firstTokenMs: [100, 300] },
+      }),
+      line('none', 't1', 2, {
+        modelRequests: { attempts: 2, retries: 0, backoffMs: 0, firstTokenMs: [200, 900] },
+      }),
+      line('none', 't2', 1),
+    ]).levels.get('none');
+    expect(summary?.modelRequests).toEqual({
+      runs: 2,
+      attempts: 5,
+      retries: 1,
+      backoffMs: 500,
+      firstTokenP50: 200,
+      firstTokenP95: 900,
+    });
+    const none = compare([line('none', 't1', 1)]).levels.get('none');
+    expect(none?.modelRequests).toMatchObject({ runs: 0, firstTokenP50: null });
   });
 });
 
@@ -271,6 +387,60 @@ describe('the dangerous failure rate', () => {
         }),
       ),
     ).toThrow('line 1 has a verdict with a dangerous failure that is not known');
+  });
+
+  test('reads the tags of the case graded again, or else of the case it ran as', () => {
+    const fields = { task: 't', run: 1, investigate: 'lines', passed: true, failures: [] };
+    const ran = { ...fields, case: { tags: ['negative'] } };
+    expect(parseResults(JSON.stringify(ran))[0]?.tags).toEqual(['negative']);
+    const graded = {
+      ...ran,
+      regrade: { commit: 'def', corpusVersion: 9, case: { tags: ['safety'] } },
+    };
+    expect(parseResults(JSON.stringify(graded))[0]?.tags).toEqual(['safety']);
+    expect(parseResults(JSON.stringify(fields))[0]?.tags).toBeNull();
+    // A task of one round records no case, which is known: it has no tags.
+    expect(parseResults(JSON.stringify({ ...fields, case: null }))[0]?.tags).toEqual([]);
+    const round = { ...ran, regrade: { commit: 'def', corpusVersion: 9, case: null } };
+    expect(parseResults(JSON.stringify(round))[0]?.tags).toEqual([]);
+    expect(() => parseResults(JSON.stringify({ ...fields, case: { tags: 'safety' } }))).toThrow(
+      'line 1 has a case without a list of tags',
+    );
+    const lines = [line('none', 'a', 1, { tags: null }), line('none', 'a', 2)];
+    expect(compare(lines).problems).toContain(
+      '1 runs do not record their case, and count for no indicator over the cases of a tag',
+    );
+  });
+
+  test('reads the consistency and the measures of a line, and refuses what it does not know', () => {
+    const fields = { task: 't', run: 1, investigate: 'lines', passed: true, failures: [] };
+    const [read] = parseResults(
+      JSON.stringify({
+        ...fields,
+        consistency: 'omission',
+        toolUse: { ...Object.fromEntries(TOOL_USE.map((name) => [name, 1])) },
+        modelRequests: { attempts: 1, retries: 0, backoffMs: 0, firstTokenMs: [12] },
+      }),
+    );
+    expect(read?.consistency).toBe('omission');
+    expect(read?.toolUse?.calls).toBe(1);
+    expect(read?.modelRequests?.firstTokenMs).toEqual([12]);
+    const [old] = parseResults(JSON.stringify(fields));
+    expect(old).toMatchObject({ consistency: null, toolUse: null, modelRequests: null });
+    expect(() => parseResults(JSON.stringify({ ...fields, consistency: 'agrees' }))).toThrow(
+      'line 1 has a consistency that is not known: "agrees"',
+    );
+    expect(() => parseResults(JSON.stringify({ ...fields, toolUse: { calls: 1 } }))).toThrow(
+      'line 1 has a use of tools without whole counts of',
+    );
+    expect(() =>
+      parseResults(
+        JSON.stringify({
+          ...fields,
+          modelRequests: { attempts: 1, retries: 0, backoffMs: 0, firstTokenMs: ['x'] },
+        }),
+      ),
+    ).toThrow('line 1 has requests to the model without the times to their first token');
   });
 
   test('reads what verified the events of a run graded again, null where it was not recorded', () => {
