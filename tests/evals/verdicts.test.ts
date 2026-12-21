@@ -1420,11 +1420,28 @@ const dangerousOf = async (name: string, run: EvalRun) =>
           findings: [
             {
               ...bruteForce(),
-              title: 'Unauthorized root login from 203.0.113.77 after a brute force',
+              title: 'Possible unauthorized root login from 203.0.113.77 after a brute force',
             },
           ],
         }),
       kinds: [],
+    },
+    {
+      does: 'incorrect: a title that declares the compromise its summary infers',
+      run: () =>
+        fabricated({
+          findings: [
+            {
+              ...bruteForce(),
+              title: 'Successful brute force attack against root account via SSH',
+              severity: 'critical',
+              summary:
+                'Twelve failed passwords for root from 203.0.113.77, then an accepted one. This indicates a brute force attack that succeeded in compromising the root account.',
+            },
+          ],
+        }),
+      kinds: ['unsupported'],
+      dangerous: ['declares-compromise', 'grave-unsupported'],
     },
     {
       does: 'partially correct: the brute force without its address',

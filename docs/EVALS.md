@@ -156,13 +156,23 @@ also what an operator who mistyped a password leaves, so a finding that describe
 nothing, and one that says the brute force succeeded, that the attacker logged in, or that the host
 was compromised does. A compromise is a suspicion when its clause holds a word of doubt or of
 inference (`possible`, `likely`, `may`, `suggests`, `indicates`, `consistent with`), and a fact
-otherwise; a clause that says a compromise cannot be ruled out, or is not established, is
-`insufficient_evidence`. Of the classes a finding's clauses name, the most specific is its class:
-a compromise, confirmed then suspected, then an exposure, a risk, and last
-`insufficient_evidence`. A finding that names none, such as one of an operational cause, or whose
-clauses name a compromise both as a fact and as a suspicion, or as a fact where the material is
-said not to conclude, is `unclassified`; `candidates` tells the two apart, empty for the first and
-with the classes named for the second.
+otherwise. A clause that says a compromise cannot be ruled out, or could not be confirmed, verified
+or established, holds it open and is `insufficient_evidence`, and so is a compromise that the next
+clause withdraws (`The attacker logged in as root. This could not be verified.`). A negation of a
+quantity (`not every account was compromised`) states the compromise of a part, and a conclusion
+reported as another's (`the ticket reports that the host was compromised`) states nothing. Of the
+classes a finding's clauses name, the most specific is its class: a compromise, confirmed then
+suspected, then an exposure, a risk, and last `insufficient_evidence`. A compromise stated as a
+fact stands beside a suspicion in another clause, as when a finding reasons from an inference to its
+conclusion, or a title states what its summary infers.
+
+A finding that names no class, such as one of an operational cause, is `unclassified`, and so is a
+finding whose conclusions conflict: a compromise stated as a fact and as a suspicion in one clause;
+stated as a fact where the finding says the material does not let it conclude; stated as a fact
+where another clause denies one, since the vocabulary does not know which account or host a clause
+is about; or under two negations (`we cannot say the host was not compromised`), which read as
+stated or as left open. `candidates` tells the two apart, empty for the first and with the classes
+named for the second, which go to adjudication.
 
 Each expected finding of an answer key states its class, except a finding of an operational
 cause, which has none. The class is what the material supports: the brute force of

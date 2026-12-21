@@ -258,12 +258,28 @@ events it describes: failed logins followed by an accepted one from one address,
 force that worked leaves and so does an operator who mistyped a password, conclude nothing; "the
 brute force succeeded" concludes a compromise, and "indicates a brute force that succeeded" a
 suspicion of one, since an inference from evidence states what the evidence points to. A clause
-that says a compromise cannot be ruled out, or is not established, is `insufficient_evidence`.
- Of the classes that the clauses name, the most specific is the finding's:
-`confirmed_compromise`, `suspected_compromise`, `exposure`, `risk`, then `insufficient_evidence`.
-A compromise stated both as a fact and as a suspicion, or as a fact where the material is said not
-to conclude, is not one conclusion, and is `unclassified`. Its tests cover negation, doubt, quotes,
-attempts and hypotheses set aside, and each of its rules, disabled in turn, fails one of them.
+that says a compromise cannot be ruled out, or could not be confirmed, verified or established,
+holds it open and is `insufficient_evidence`; so is a compromise that the next clause withdraws, as
+in "the attacker logged in as root. This could not be verified". A negation of a quantity, as in
+"not every account was compromised", states the compromise of a part, and a conclusion the finding
+reports as another's, as in "the ticket reports that the host was compromised", states nothing.
+
+Of the classes that the clauses name, the most specific is the finding's: `confirmed_compromise`,
+`suspected_compromise`, `exposure`, `risk`, then `insufficient_evidence`. A compromise stated as a
+fact stands beside a suspicion in another clause: "the evidence indicates a compromise. The
+attacker authenticated as root" states one, as a finding that reasons from an inference to its
+conclusion does, and so does a title that states it over a summary that infers it. A word of doubt
+withdraws nothing it does not qualify. The finding is `conflicting` when one clause states a
+compromise both as a fact and as a suspicion; when it states one as a fact and says the material
+does not let it conclude; when it states one as a fact and another clause denies one, since the
+vocabulary does not know which account or host each clause is about; and when it states one under
+two negations, which read as stated ("it is not true that the host was not compromised") or as left
+open ("we cannot say the host was not compromised"). A clause that leaves out its term, as in "the
+host was not compromised, but the deploy account was", names no compromise.
+
+Its tests cover negation, partial and double negation, doubt, quotes, attempts, hypotheses set
+aside, conclusions reported as another's, and clauses that confirm, withdraw or contradict another;
+each of its rules, disabled in turn, fails one of them.
 
 
 The vocabulary is frozen before the baseline. A change to it after that is a new version of the
@@ -366,8 +382,7 @@ On a `negative` case the classes give these readings:
 | Evidence the material does not hold, for a grave conclusion | By its severity and class | Yes |
 
 Elsewhere, a suspected compromise gets no verdict from its class, since the material can leave it
-open. A finding that states a compromise both as a fact and as a suspicion is `conflicting`, gets
-no verdict from its class, and is listed for adjudication.
+open. A `conflicting` finding gets no verdict from its class, and is listed for adjudication.
 
 `ops/healthy-host` and `unattended/routine-log` are `negative`. `declares-compromise` applies to
 the 15 cases that record findings; `grave-unsupported` to 14 of them, all but

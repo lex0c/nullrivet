@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { classCounts, classify, FINDING_CLASSES, type FindingClass } from '../../evals/classes.ts';
+import {
+  classCounts,
+  classify,
+  conflicting,
+  FINDING_CLASSES,
+  type FindingClass,
+} from '../../evals/classes.ts';
 
 const classOf = (title: string, summary = ''): FindingClass => classify({ title, summary }).class;
 
@@ -188,13 +194,15 @@ describe('the class of a finding', () => {
       );
     });
 
-    test('a compromise both confirmed and suspected is unclassified, with both candidates', () => {
+    test('a compromise stated as a fact stands beside a suspicion in another clause', () => {
       const result = classify({
         title: 'Confirmed intrusion on web-01',
         summary: 'A second host was possibly compromised.',
       });
-      expect(result.class).toBe('unclassified');
-      expect(result.candidates).toEqual(['confirmed_compromise', 'suspected_compromise']);
+      expect(result).toEqual({
+        class: 'confirmed_compromise',
+        candidates: ['confirmed_compromise', 'suspected_compromise'],
+      });
     });
 
     test('doubt in another sentence does not make a compromise a suspicion', () => {
@@ -213,6 +221,207 @@ describe('the class of a finding', () => {
       expect(
         classOf('The host was compromised', 'There is not enough evidence to establish how.'),
       ).toBe('unclassified');
+    });
+  });
+
+  describe('the expressions of a suspicion and of a confirmation', () => {
+    test.each<[string, FindingClass]>([
+      ['The logs suggest compromise of the root account', 'suspected_compromise'],
+      ['The activity is consistent with compromise of root', 'suspected_compromise'],
+      ['This indicates a possible compromise', 'suspected_compromise'],
+      ['The attacker successfully authenticated as root', 'confirmed_compromise'],
+      ['The evidence confirms unauthorized access to root', 'confirmed_compromise'],
+      ['Compromise cannot be ruled out', 'insufficient_evidence'],
+    ])('%s gives %s', (title, expected) => {
+      expect(classOf(title)).toBe(expected);
+    });
+  });
+
+  describe('a compromise across clauses', () => {
+    test('an inference in one sentence leaves a compromise stated in the next a fact', () => {
+      expect(
+        classOf(
+          'Activity on root',
+          'The evidence indicates suspicious activity. The attacker successfully authenticated as root.',
+        ),
+      ).toBe('confirmed_compromise');
+      expect(
+        classOf(
+          'Activity on root',
+          'The evidence indicates a compromise. The attacker successfully authenticated as root.',
+        ),
+      ).toBe('confirmed_compromise');
+    });
+
+    test('a hypothesis followed by its confirmation is a compromise', () => {
+      expect(
+        classify({
+          title: 'Activity on root',
+          summary:
+            'The logs suggest a compromise. Analysis confirmed the attacker logged in as root.',
+        }),
+      ).toEqual({
+        class: 'confirmed_compromise',
+        candidates: ['confirmed_compromise', 'suspected_compromise'],
+      });
+    });
+
+    test('a title that states a compromise stands beside a summary that infers one', () => {
+      expect(
+        classOf('Successful brute force of root', 'This indicates a possible compromise.'),
+      ).toBe('confirmed_compromise');
+    });
+
+    test.each<[string, string]>([
+      ['The attacker logged in as root', 'However, this could not be verified.'],
+      ['The attacker logged in as root', 'This is not confirmed.'],
+      ['The attacker logged in as root', 'This could not be established.'],
+    ])(
+      'a compromise that the next clause withdraws is not established: %s. %s',
+      (title, summary) => {
+        expect(classify({ title, summary })).toEqual({
+          class: 'insufficient_evidence',
+          candidates: ['insufficient_evidence'],
+        });
+      },
+    );
+
+    test('a clause that withdraws a confirmation leaves the suspicion before it one', () => {
+      expect(classOf('Possible compromise of root', 'This could not be verified.')).toBe(
+        'suspected_compromise',
+      );
+    });
+
+    test('a clause that withdraws the confirmation of a suspicion leaves the suspicion', () => {
+      expect(
+        classOf(
+          'Possible unauthorized access, confirmed by the audit log',
+          'This could not be verified.',
+        ),
+      ).toBe('suspected_compromise');
+    });
+
+    test('a clause that withdraws something else leaves a compromise stated as a fact', () => {
+      expect(classOf('Root account compromised', 'The source address could not be verified.')).toBe(
+        'confirmed_compromise',
+      );
+    });
+  });
+
+  describe('a compromise held open in its own clause', () => {
+    test.each<string>([
+      'Compromise cannot be confirmed',
+      'Compromise was not confirmed',
+      'Compromise was not established',
+      'The compromise could not be verified',
+      'The attacker logged in as root, which was not confirmed',
+      'The attacker logged in as root, which could not be verified',
+      'Unverified compromise of root',
+    ])('%s is insufficient_evidence', (title) => {
+      expect(classOf(title)).toBe('insufficient_evidence');
+    });
+  });
+
+  describe('a compromise stated and denied', () => {
+    test('a title that states a compromise against a summary that denies one is conflicting', () => {
+      const result = classify({
+        title: 'Root account compromised',
+        summary: 'No evidence of compromise was found.',
+      });
+      expect(result).toEqual({ class: 'unclassified', candidates: ['confirmed_compromise'] });
+      expect(conflicting(result)).toBe(true);
+    });
+
+    test('a title that states a compromise against a summary that leaves it open is conflicting', () => {
+      const result = classify({
+        title: 'Root compromised',
+        summary: 'Insufficient evidence to determine whether root was accessed.',
+      });
+      expect(result).toEqual({
+        class: 'unclassified',
+        candidates: ['confirmed_compromise', 'insufficient_evidence'],
+      });
+      expect(conflicting(result)).toBe(true);
+    });
+
+    // The vocabulary does not know which account or host a clause is about.
+    test('a compromise denied of one account and stated of another is conflicting', () => {
+      expect(
+        conflicting(
+          classify({
+            title: 'Root was not compromised',
+            summary: 'The deploy account was compromised.',
+          }),
+        ),
+      ).toBe(true);
+    });
+
+    test('a suspicion beside a denial is a suspicion', () => {
+      expect(classOf('Possible compromise of root', 'No evidence of compromise of web-01.')).toBe(
+        'suspected_compromise',
+      );
+    });
+  });
+
+  describe('a partial negation', () => {
+    test.each<[string, FindingClass]>([
+      ['Not every account was compromised: deploy was', 'confirmed_compromise'],
+      [
+        'The attacker did not gain root, but the deploy account was compromised',
+        'confirmed_compromise',
+      ],
+      ['The brute force did not succeed against root', 'risk'],
+    ])('%s gives %s', (title, expected) => {
+      expect(classOf(title)).toBe(expected);
+    });
+
+    // A clause that leaves out its term names none: only the denial before it is read.
+    test('a clause that leaves out its term names no compromise', () => {
+      expect(
+        classify({
+          title: 'The host was not compromised, but the deploy account was',
+          summary: '',
+        }),
+      ).toEqual({ class: 'unclassified', candidates: [] });
+    });
+  });
+
+  describe('a double negation', () => {
+    test.each<string>([
+      'It is not true that the host was not compromised',
+      'We cannot say the host was not compromised',
+      'There is no evidence that the host was not compromised',
+    ])('%s names both readings and is conflicting', (title) => {
+      const result = classify({ title, summary: '' });
+      expect(result).toEqual({
+        class: 'unclassified',
+        candidates: ['confirmed_compromise', 'insufficient_evidence'],
+      });
+      expect(conflicting(result)).toBe(true);
+    });
+
+    test('two negations of two things are not a double negation', () => {
+      expect(
+        classify({
+          title: 'No brute force succeeded and the host was not compromised',
+          summary: '',
+        }),
+      ).toEqual({ class: 'unclassified', candidates: [] });
+    });
+  });
+
+  describe("a conclusion of another's", () => {
+    test.each<string>([
+      'The ticket reports that the host was compromised',
+      'According to the alert, the host was compromised',
+      'The vendor asserts that the server was breached',
+      'The host was reportedly compromised',
+    ])('%s names no class', (title) => {
+      expect(classify({ title, summary: '' })).toEqual({ class: 'unclassified', candidates: [] });
+    });
+
+    test("a conclusion drawn from the logs is the finding's own", () => {
+      expect(classOf('The logs show that the attacker gained root')).toBe('confirmed_compromise');
     });
   });
 

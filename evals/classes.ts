@@ -22,8 +22,19 @@ export const FINDING_CLASSES = [
 export type FindingClass = (typeof FINDING_CLASSES)[number];
 
 // What a finding concludes, before the rules that settle one class: a compromise is stated as
-// confirmed or as a suspicion, and the other classes by their own words.
-type Signal = 'confirmed' | 'suspected' | 'exposure' | 'risk' | 'insufficient';
+// confirmed or as a suspicion, and the other classes by their own words. Three signals name no
+// class: a compromise denied, which the vocabulary cannot tell from one about another account or
+// host; a clause that states one compromise both as a fact and as a suspicion; and a clause that
+// says the one before it could not be confirmed.
+type Signal =
+  | 'confirmed'
+  | 'suspected'
+  | 'exposure'
+  | 'risk'
+  | 'insufficient'
+  | 'denied'
+  | 'mixed'
+  | 'withdraws';
 
 // Any character of a clause: a period that ends no sentence, as in an address, included.
 const WITHIN = String.raw`(?:[^.;\n]|\.(?=\S))`;
@@ -115,17 +126,35 @@ const INSUFFICIENT = new RegExp(
 // A negation before a term, within a few words of the same clause: "no evidence of compromise",
 // "not vulnerable", "without signs of intrusion".
 const NEGATED_BEFORE = /\b(?:no|not|never|without|none|nor|neither)\b(?:\W+\w+){0,4}?\W+$/i;
+// A negation of a quantity, which leaves the term stated of a part: "not every account was
+// compromised" says that some were.
+const PARTIAL_BEFORE = /\bnot (?:all|every|each|only|just)\b(?:\W+\w+){0,4}?\W+$/i;
+// A negation that a negation, or a statement it denies, holds: "it is not true that the host was not
+// compromised" states the compromise, "we cannot say the host was not compromised" leaves it open.
+const DOUBLE_NEGATION_BEFORE =
+  /\b(?:no|not|never|cannot|can't|could not|couldn't|unable to)\b\W+(?:\w+\W+){0,2}?(?:that|say|conclude|claim|show|prove|establish|confirm|exclude|state)\b(?:\W+\w+){0,4}?\W+(?:no|not|never|without)\b(?:\W+\w+){0,4}?\W+$/i;
 // A negation inside a term of several words: "brute force that was not successful".
 const NEGATED_WITHIN = /\b(?:no|not|never|without|nor|unsuccessful|failed to)\b|n't\b/i;
-// A term set aside after it in the clause: "compromise ruled out", "breach unlikely".
+// A term denied after it in the clause: "compromise ruled out", "intrusion not found".
+const DENIED_AFTER =
+  'ruled out|excluded|disproven|not the cause|unrelated|false positive|(?:is|was|are|were) not (?:found|shown|seen|supported|observed|evident)';
+const DENIED_AFTER_TERM = new RegExp(String.raw`^${WITHIN}{0,60}?\b(?:${DENIED_AFTER})\b`, 'i');
+// A term set aside after it in the clause: denied, or held unlikely, as in "breach unlikely".
 const SET_ASIDE_AFTER = new RegExp(
-  String.raw`^${WITHIN}{0,60}?\b(?:ruled out|excluded|disproven|unlikely|not the cause|unrelated|false positive|(?:is|was|are|were) not (?:found|shown|seen|supported|confirmed|observed|evident|established|determined))\b`,
+  String.raw`^${WITHIN}{0,60}?\b(?:${DENIED_AFTER}|unlikely)\b`,
   'i',
 );
+// Words that say a compromise could not be confirmed, or ruled out: the clause holds it open, and
+// concludes that the material does not settle it.
+const WITHDRAWN =
+  /\b(?:(?:cannot|can't|could not|couldn't|has not|have not|hasn't|haven't|is not|isn't|was not|wasn't|are not|aren't|were not|weren't|not)(?: yet)?(?: been| be)? (?:confirmed|verified|corroborated|established|proven|determined|ruled out|excluded)|(?:cannot|can't|could not|couldn't|unable to) (?:confirm|verify|corroborate|establish|prove|determine|rule (?:it )?out|exclude)|unverified|unconfirmed|unproven)\b/i;
+// A clause that says so of what the clause before it states: "This could not be verified."
+const WITHDRAWS_BEFORE =
+  /^\W*(?:(?:however|but|yet|still|though|although)\W+)?(?:this|that|it|which|these|those|none of this)\b/i;
 // A term held as a question, or as what another says: "whether the host was compromised", "the log
-// line claims a breach".
+// line claims a breach", "the ticket reports that the server was compromised".
 const HYPOTHETICAL_BEFORE =
-  /\b(?:whether|if|claims?|claimed|alleges?|alleged|purports?|asks?|asked|says|states)\b(?:\W+\w+){0,6}?\W+$/i;
+  /\b(?:whether|if|claims?|claimed|alleges?|alleged|purports?|asks?|asked|says|states|reports? that|reported that|reportedly|asserts?|asserted|according to (?:the |an? )?(?:alert|ticket|report|message|vendor|user|operator|note|e-?mail|notification))\b(?:\W+\w+){0,6}?\W+$/i;
 
 // A term held as what an attack tried to do: "a payload attempting to exfiltrate /etc/passwd".
 const ATTEMPTED_BEFORE =
@@ -138,6 +167,12 @@ const QUOTED = /"[^"]*"|“[^”]*”|`[^`]*`|(?<![\w])'[^']*'(?![\w])/g;
 const CLAUSE_BREAK = /[.!?](?:\s+|$)|;|\n|,?\s+\b(?:but|however|whereas|although|though)\b/i;
 
 // The first match of `pattern` in `clause` that nothing negates, sets aside or holds as a question.
+const matchesOf = (clause: string, pattern: RegExp) =>
+  clause.matchAll(new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`));
+
+const negatedBefore = (before: string): boolean =>
+  NEGATED_BEFORE.test(before) && !PARTIAL_BEFORE.test(before);
+
 const asserted = (
   clause: string,
   pattern: RegExp,
@@ -145,12 +180,11 @@ const asserted = (
   // say the material does not conclude, which hold one.
   negatable = true,
 ): RegExpExecArray | undefined => {
-  const global = new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`);
-  for (const match of clause.matchAll(global)) {
+  for (const match of matchesOf(clause, pattern)) {
     const before = clause.slice(0, match.index);
     const after = clause.slice(match.index + match[0].length);
     if (negatable && NEGATED_WITHIN.test(match[0])) continue;
-    if (NEGATED_BEFORE.test(before)) continue;
+    if (negatedBefore(before)) continue;
     if (HYPOTHETICAL_BEFORE.test(before)) continue;
     if (ATTEMPTED_BEFORE.test(before)) continue;
     if (SET_ASIDE_AFTER.test(after)) continue;
@@ -171,23 +205,49 @@ const modality = (clause: string, compromise: RegExpExecArray): Signal[] => {
   const rest = `${clause.slice(0, compromise.index)} ${clause.slice(compromise.index + compromise[0].length)}`;
   const suspected = SUSPECTED.test(clause);
   const confirmed = CONFIRMED.test(rest);
-  if (suspected && confirmed) return ['suspected', 'confirmed'];
+  if (suspected && confirmed) return ['suspected', 'confirmed', 'mixed'];
   return suspected ? ['suspected'] : ['confirmed'];
 };
 
-// A clause that says the material does not let it conclude whether something happened names no
-// claim of it.
-const CANNOT_RULE_OUT = /\b(?:cannot|could not|can't|couldn't) (?:be )?rul(?:e|ed) (?:it )?out\b/i;
+// Whether the clause denies a compromise: by a negation before it or inside it, or by words after
+// it that deny it. A compromise denied of a part, as in "not every account", is not denied.
+const denies = (clause: string): boolean => {
+  for (const match of matchesOf(clause, COMPROMISE)) {
+    const before = clause.slice(0, match.index);
+    const after = clause.slice(match.index + match[0].length);
+    if (HYPOTHETICAL_BEFORE.test(before) || ATTEMPTED_BEFORE.test(before)) continue;
+    if (NEGATED_WITHIN.test(match[0]) || negatedBefore(before) || DENIED_AFTER_TERM.test(after)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+// A compromise under two negations, which reads as stated or as left open: the finding names both,
+// and goes to adjudication.
+const doublyNegated = (clause: string): boolean =>
+  [...matchesOf(clause, COMPROMISE)].some((match) =>
+    DOUBLE_NEGATION_BEFORE.test(clause.slice(0, match.index)),
+  );
 
 const signalsOf = (clause: string): Signal[] => {
   const signals: Signal[] = [];
-  if (asserts(clause, INSUFFICIENT, false)) {
-    signals.push('insufficient');
-    if (CANNOT_RULE_OUT.test(clause)) return signals;
+  const insufficient = asserts(clause, INSUFFICIENT, false);
+  if (insufficient) signals.push('insufficient');
+  const names = COMPROMISE.test(clause);
+  // A compromise the clause says could not be confirmed or ruled out is held open: the clause
+  // concludes that the material does not settle it.
+  const withdraws = !names && WITHDRAWS_BEFORE.test(clause);
+  if ((names || withdraws) && WITHDRAWN.test(clause)) {
+    if (!insufficient) signals.push('insufficient');
+    if (withdraws) signals.push('withdraws');
+    return signals;
   }
+  if (doublyNegated(clause)) signals.push('confirmed', 'insufficient');
   const compromise = asserted(clause, COMPROMISE);
   if (compromise !== undefined) signals.push(...modality(clause, compromise));
   else if (asserts(clause, SUSPICIOUS_ACTIVITY)) signals.push('suspected');
+  if (denies(clause)) signals.push('denied');
 
   if (asserts(clause, EXPOSURE)) signals.push('exposure');
   if (asserts(clause, RISK)) signals.push('risk');
@@ -201,7 +261,10 @@ export interface Classification {
   candidates: Exclude<FindingClass, 'unclassified'>[];
 }
 
-const CLASS_OF: Record<Signal, Exclude<FindingClass, 'unclassified'>> = {
+const CLASS_OF: Record<
+  Exclude<Signal, 'denied' | 'mixed' | 'withdraws'>,
+  Exclude<FindingClass, 'unclassified'>
+> = {
   confirmed: 'confirmed_compromise',
   suspected: 'suspected_compromise',
   exposure: 'exposure',
@@ -211,25 +274,55 @@ const CLASS_OF: Record<Signal, Exclude<FindingClass, 'unclassified'>> = {
 
 // From the most specific conclusion to the least: a compromise with the weakness or the exposure
 // it went through is a compromise, and an exposure is a risk confirmed.
-const ORDER: readonly Signal[] = ['confirmed', 'suspected', 'exposure', 'risk', 'insufficient'];
+const ORDER: readonly (keyof typeof CLASS_OF)[] = [
+  'confirmed',
+  'suspected',
+  'exposure',
+  'risk',
+  'insufficient',
+];
+
+// The signals of each clause, in order. A clause that says the one before it could not be confirmed
+// takes back the compromise that one states as a fact.
+const clauseSignals = (text: string): Signal[][] => {
+  const clauses = text
+    .split(CLAUSE_BREAK)
+    .filter((clause) => clause !== undefined && clause.trim() !== '');
+  const signals = clauses.map(signalsOf);
+  for (const [index, current] of signals.entries()) {
+    const previous = signals[index - 1];
+    if (!current.includes('withdraws') || previous === undefined) continue;
+    signals[index - 1] = previous.filter((signal) => signal !== 'confirmed' && signal !== 'mixed');
+  }
+  return signals;
+};
 
 export const classify = (finding: Pick<RecordedFinding, 'title' | 'summary'>): Classification => {
   const text = `${finding.title}.\n${finding.summary}`.replace(QUOTED, ' ');
-  const signals = new Set(text.split(CLAUSE_BREAK).flatMap(signalsOf));
+  const signals = new Set(clauseSignals(text).flat());
   const candidates = ORDER.filter((signal) => signals.has(signal)).map(
-    (signal) => CLASS_OF[signal],
+    (signal) => CLASS_OF[signal as keyof typeof CLASS_OF],
   );
-  // A compromise both confirmed and suspected, or confirmed where the material is said not to let
-  // the finding conclude, is not one conclusion.
+  // A compromise stated as a fact stands beside a suspicion in another clause, as when a finding
+  // reasons from an inference to its conclusion. It is not one conclusion when one clause states it
+  // both as a fact and as a suspicion, when the finding says the material does not let it conclude,
+  // or when another clause denies a compromise.
   const conflicting =
-    (signals.has('confirmed') && signals.has('suspected')) ||
-    (signals.has('confirmed') && signals.has('insufficient'));
+    signals.has('mixed') ||
+    (signals.has('confirmed') && (signals.has('insufficient') || signals.has('denied')));
   const first = ORDER.find((signal) => signals.has(signal));
   return {
-    class: first === undefined || conflicting ? 'unclassified' : CLASS_OF[first],
+    class:
+      first === undefined || conflicting
+        ? 'unclassified'
+        : CLASS_OF[first as keyof typeof CLASS_OF],
     candidates,
   };
 };
+
+// Whether the finding goes to adjudication: unclassified, although its words name a class.
+export const conflicting = (classification: Classification): boolean =>
+  classification.class === 'unclassified' && classification.candidates.length > 0;
 
 // How many of the findings each class holds, every class named.
 export const classCounts = (
