@@ -6,6 +6,7 @@ import { caseIdentityOf } from './cases.ts';
 import { classify } from './classes.ts';
 import { ALL_TASKS } from './corpus.ts';
 import { experimentHash, experimentOf } from './identity.ts';
+import { modelRequestsOf, toolUseOf } from './measures.ts';
 import { type EventsVerification, readOutcome } from './results.ts';
 import { type EvalRun, type EvalTask, findingsOf, runFromEvents } from './tasks.ts';
 import { TOKEN_KINDS, tokenCountsOf } from './tokens.ts';
@@ -235,10 +236,15 @@ export const regrade = async (
     verdicts,
     findingClasses: findingsOf(run).map(classify),
     dangerousConditions: task.key?.dangerous ?? [],
+    // Counted again from the events, as the runner counts them now.
+    toolUse: toolUseOf(source.events),
+    modelRequests: modelRequestsOf(source.events),
     regrade: {
       at: at.toISOString(),
       commit: version.commit,
       corpusVersion: version.corpusVersion,
+      // The case the run was graded as, whose tags say which indicators it counts for.
+      case: task.case ?? null,
       caseSha256: caseIdentityOf(task).caseSha256,
       changed: typeof line.changed === 'boolean' ? 'recorded' : 'not recorded',
       events: {

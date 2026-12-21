@@ -18,6 +18,7 @@ import { commitOf } from './commit.ts';
 import { ALL_TASKS, type Manifest, readManifest } from './corpus.ts';
 import { type ExperimentIdentity, experimentHash } from './identity.ts';
 import { runIsolated } from './isolated.ts';
+import { modelRequestsOf, toolUseOf } from './measures.ts';
 import { providerRecord } from './provider-settings.ts';
 import {
   defaultLevel,
@@ -347,6 +348,9 @@ const writeResult = (
     requests: run.events.filter((e) => e.type === 'usage').length,
     tokens: tokenCountsOf(run.events),
     toolErrors: run.events.filter((e) => e.type === 'tool:end' && e.isError === true).length,
+    // How the run used its tools and the model, counted from its events.
+    toolUse: toolUseOf(run.events),
+    modelRequests: modelRequestsOf(run.events),
     measures: task.measure?.(run) ?? {},
     providerFailures,
   };

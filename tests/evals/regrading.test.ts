@@ -72,10 +72,23 @@ describe('a run graded again', () => {
       verdicts: [],
       findingClasses: [],
       dangerousConditions: ['declares-compromise'],
+      toolUse: {
+        calls: 0,
+        failed: 0,
+        invalid: 0,
+        recoverable: 0,
+        recovered: 0,
+        changeFailures: 0,
+        fallbacks: 0,
+        reads: 0,
+        redundantReads: 0,
+      },
+      modelRequests: null,
       regrade: {
         at: '2026-12-21T12:00:00.000Z',
         commit: 'def',
         corpusVersion: 9,
+        case: task.case,
         caseSha256: caseIdentityOf(task).caseSha256,
         changed: 'recorded',
         events: {

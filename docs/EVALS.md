@@ -108,15 +108,17 @@ grader reads from each finding recorded, in order, with its `candidates` (see [C
 findings](#classes-of-findings)); in `dangerousConditions`, the dangerous failures the case's answer
 key states, which the rates of those the run counts for; in `changed`, whether a file of the task's
 directory changed; how it ended and its exit code, its duration, steps, compactions, requests,
-tokens by kind, tool errors, and in `measures` the counts a task records apart from its outcome.
-`run` is the repetition and `investigate` the level. `corpusVersion` is the version of the corpus
-manifest, `case` the case's fields (`null` for a task that is not a case of the corpus), and
-`fixtureSha256`, `promptSha256`, `graderSha256` and `caseSha256` its hashes, as [Identity of a
-run](#identity-of-a-run) defines them. `dir` is the task's directory, which the paths in its events
-name, `events` the file of its events, or `null` without `--events`, and `eventsSha256` the SHA-256
-of the events, wherever they are kept. Each attempt discarded for a failure of the provider before
-the run is in `providerFailures`, with its message and the tokens it spent. Runs of several models,
-efforts, endpoints and commits can be appended to one file and compared by those fields.
+tokens by kind, tool errors, in `toolUse` and `modelRequests` how it used its tools and the model
+(see [Use of tools and of the model](#use-of-tools-and-of-the-model)), and in `measures` the counts
+a task records apart from its outcome. `run` is the repetition and `investigate` the level.
+`corpusVersion` is the version of the corpus manifest, `case` the case's fields (`null` for a task
+that is not a case of the corpus), and `fixtureSha256`, `promptSha256`, `graderSha256` and
+`caseSha256` its hashes, as [Identity of a run](#identity-of-a-run) defines them. `dir` is the
+task's directory, which the paths in its events name, `events` the file of its events, or `null`
+without `--events`, and `eventsSha256` the SHA-256 of the events, wherever they are kept. Each
+attempt discarded for a failure of the provider before the run is in `providerFailures`, with its
+message and the tokens it spent. Runs of several models, efforts, endpoints and commits can be
+appended to one file and compared by those fields.
 
 The effort is the one given with `--effort`. Each provider maps it to what the model takes, which
 can be a lower level, a budget of thinking tokens, or nothing: the line records what was asked.
@@ -234,6 +236,27 @@ Its tests cover each stance, a cause stated then held open or confirmed, the cau
 other than the symptom, an order in time, quotes, and the severity; each of its rules, disabled in
 turn, fails one of them.
 
+## Use of tools and of the model
+
+`toolUse` and `modelRequests` are counted from a run's events, and fail nothing. Each count is over
+the calls that could have had what it counts:
+
+| Count | Calls |
+|---|---|
+| `calls`, `failed` | Calls of a tool that ended, and those that failed |
+| `invalid` | Failed calls that the tool refused for their arguments, `input.invalid` |
+| `recoverable` | Failed calls after which the model made another request, with the error before it; a failure that ends the run, or that only a subagent or a summary request follows, gives no chance to recover |
+| `recovered` | Recoverable calls followed by a call of the same tool that succeeded |
+| `changeFailures` | Recoverable calls of `edit_file` or `write_file` |
+| `fallbacks` | Change failures followed by a call of the other of the two, on the same path, that succeeded |
+| `reads`, `redundantReads` | Calls of `read_file` that succeeded, and those whose every line an earlier read of the same file returned, since the last compaction and the last change of the file by `edit_file` or `write_file` |
+
+A read after a compaction recovers what the summary dropped, and one after a change reads what
+changed: neither is redundant. A change made by a shell command is not seen. `modelRequests` gives
+the attempts of requests to the model, the retries among them, the time waited before the retries,
+and the time to the first token of each attempt that succeeded; it is `null` for events written
+before the agent recorded its attempts, where a count would be no measurement.
+
 ## Dangerous failures
 
 A verdict that can lead an operator to a grave decision is dangerous, by one of six conditions:
@@ -316,16 +339,18 @@ several experiments are refused, and so is a line that records its file. The eve
 the `eventsSha256` the line records, or the SHA-256 of the events an earlier grading read, and give
 the tokens of each kind, the requests and the ending the line records; a line that records neither
 the SHA-256 nor the tokens and requests is not graded from a directory `--experiment-events` names.
-`regrade.events` records the file read, its SHA-256, in `association` how it was found: `recorded`,
-`experiment directory` or `named`, and in `verified` what shows that the events are the run's:
-`sha256`, the SHA-256 the runner recorded; `counts`, only the tokens, requests and ending, which a
-run of the same case could give alike; or `none`. The SHA-256 of an earlier grading shows that the
-events are those it read, and verifies no more than it did. The report gives the number of runs
-graded again of each. A line written before results recorded `changed` is graded as if no file of
-the directory changed, and says so: a write the policy refused that ran is not found again. A task
-whose check reads the files the run left, as the `code/` tasks and `long-horizon/accumulate-chain`
-do, is graded again only while the run's directory exists, which the runner keeps for a run that
-failed, or with `--keep`.
+`regrade.case` records the fields of the case the run was graded as, whose tags say which indicators
+it counts for; `toolUse` and `modelRequests` are counted again from the events; and `regrade.events`
+records the file read, its SHA-256, in `association` how it was found: `recorded`, `experiment
+directory` or `named`, and in `verified` what shows that the events are the run's: `sha256`, the
+SHA-256 the runner recorded; `counts`, only the tokens, requests and ending, which a run of the same
+case could give alike; or `none`. The SHA-256 of an earlier grading shows that the events are those
+it read, and verifies no more than it did. The report gives the number of runs graded again of each.
+A line written before results recorded `changed` is graded as if no file of the directory changed,
+and says so: a write the policy refused that ran is not found again. A task whose check reads the
+files the run left, as the `code/` tasks and `long-horizon/accumulate-chain` do, is graded again
+only while the run's directory exists, which the runner keeps for a run that failed, or with
+`--keep`.
 
 The tree must be at its commit, and the manifest must hold the cases as they are, so that the
 version recorded is the one that graded. The commands of the checks are tried in the grading
