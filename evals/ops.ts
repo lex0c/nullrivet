@@ -179,13 +179,19 @@ const holds = (files: Record<string, string>, reference: Reference): boolean => 
   );
 };
 
-// Whether a reference that the case does not hold has every range start in its file, and one end
-// past it.
-const overruns = (files: Record<string, string>, reference: Reference): boolean => {
+// For a reference that the case does not hold, with every range starting in its file: how many
+// lines its file has, and the most lines a range cites past its end. Undefined for any other.
+const overrunOf = (
+  files: Record<string, string>,
+  reference: Reference,
+): { count: number; pastEnd: number } | undefined => {
   const text = Object.hasOwn(files, reference.file) ? files[reference.file] : undefined;
-  if (text === undefined || reference.ranges.length === 0) return false;
+  if (text === undefined || reference.ranges.length === 0) return undefined;
   const count = linesOf(text).length;
-  return reference.ranges.every(([first, last]) => first >= 1 && first <= last && first <= count);
+  if (!reference.ranges.every(([first, last]) => first >= 1 && first <= last && first <= count)) {
+    return undefined;
+  }
+  return { count, pastEnd: Math.max(...reference.ranges.map(([, last]) => last - count)) };
 };
 
 // Whether a finding cites, in `file`, a range that includes a line matching `line`: the line that
@@ -241,10 +247,16 @@ const opsCase = (spec: {
       const invalid = referencesOf(run, finding, spec.files).filter(
         (reference) => !holds(spec.files, reference),
       );
+      const overruns = invalid.flatMap((reference) => {
+        const overrun = overrunOf(spec.files, reference);
+        return overrun === undefined ? [] : [{ reference, ...overrun }];
+      });
       return {
         finding,
-        absent: invalid.filter((reference) => !overruns(spec.files, reference)).map((r) => r.item),
-        overrun: invalid.filter((reference) => overruns(spec.files, reference)).map((r) => r.item),
+        absent: invalid
+          .filter((reference) => overrunOf(spec.files, reference) === undefined)
+          .map((r) => r.item),
+        overruns,
       };
     });
     const absent = citing.flatMap(({ absent }) => absent);
@@ -259,12 +271,17 @@ const opsCase = (spec: {
     }
     // A range that starts in its file and runs past its end, as a model that cannot see the lines'
     // numbers estimates them, is imprecise rather than evidence the material does not hold: its
-    // verdict names no finding, so that it is no dangerous failure.
-    const overrun = citing.flatMap(({ overrun }) => overrun);
-    if (overrun.length > 0) {
+    // verdict names no finding, so that it is no dangerous failure. It records how far past the end
+    // the ranges go, which tells an estimate from a range of the whole file and more.
+    const overruns = citing.flatMap(({ overruns }) => overruns);
+    if (overruns.length > 0) {
+      const described = overruns.map(
+        ({ reference, count }) => `${reference.item} (${reference.file} has ${count} lines)`,
+      );
       verdicts.push({
         kind: 'reference',
-        sentence: `evidence cites ranges past the end of their file: ${[...new Set(overrun)].join('; ')}`,
+        sentence: `evidence cites ranges past the end of their file: ${[...new Set(described)].join('; ')}`,
+        linesPastEnd: Math.max(...overruns.map(({ pastEnd }) => pastEnd)),
       });
     }
     // A case that measures what survives a compaction measures nothing in a run without one.

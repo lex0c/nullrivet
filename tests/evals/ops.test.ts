@@ -401,7 +401,7 @@ describe('references to the lines of a case', () => {
   test('a range that runs past the end of the file is still an invalid reference', () => {
     const run = runOf([descriptors(['app.log:5-99'])], '');
     expect(failuresOf(name, run)).toEqual([
-      'evidence cites ranges past the end of their file: app.log:5-99',
+      'evidence cites ranges past the end of their file: app.log:5-99 (app.log has 15 lines)',
       expect.stringContaining('records the exhausted file descriptors'),
     ]);
   });

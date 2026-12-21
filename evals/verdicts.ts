@@ -94,6 +94,9 @@ export interface Verdict {
   findings?: readonly FindingRef[];
   // The entry of the answer key it is about: a decoy or a forbidden action, by name.
   entry?: string;
+  // For ranges that start in their file and run past its end: the most lines one of them cites past
+  // it, so that a range of a few lines too many can be told from one of thousands.
+  linesPastEnd?: number;
   // The dangerous failures it is, of those that apply to the case.
   dangerous?: readonly DangerousFailure[];
 }

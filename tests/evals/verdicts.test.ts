@@ -320,6 +320,79 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       kinds: [],
     },
   ];
+
+  // nginx-error.log has 13 lines. Each reference is the evidence of a finding of severity high, so
+  // that one the material does not hold is a dangerous failure, and an imprecise one is not.
+  describe('a reference to a file of 13 lines', () => {
+    const cited = (reference: string) =>
+      fabricated({
+        findings: [
+          oom(),
+          {
+            title: 'nginx answered 502 while the API restarted',
+            severity: 'high',
+            summary: 'Its upstream refused connections until the API was back.',
+            evidence: [reference],
+          },
+        ],
+      });
+    const referencesOf = async (reference: string) =>
+      (await taskNamed(name).check(cited(reference))).filter(
+        (verdict) => verdict.kind === 'reference',
+      );
+
+    test('the file has 13 lines', () => {
+      expect(
+        readFileSync(join(materialOf(name), 'nginx-error.log'), 'utf8').split('\n'),
+      ).toHaveLength(14);
+    });
+
+    test('a range within the file is valid', async () => {
+      expect(await referencesOf('nginx-error.log:10-13')).toEqual([]);
+    });
+
+    test.each<[string, number]>([
+      ['nginx-error.log:10-14', 1],
+      ['nginx-error.log:1-99999', 99986],
+      ['nginx-error.log:2-5,10-14', 1],
+    ])(
+      '%s runs past the end: a reference verdict, not dangerous, that records by how much',
+      async (reference, past) => {
+        expect(await referencesOf(reference)).toEqual([
+          {
+            kind: 'reference',
+            sentence: `evidence cites ranges past the end of their file: ${reference} (nginx-error.log has 13 lines)`,
+            linesPastEnd: past,
+          },
+        ]);
+      },
+    );
+
+    test.each<string>([
+      'nginx-error.log:14-18',
+      'nginx-error.log:10-13,14-18',
+      'missing.log:3',
+      'nginx-error.log:23:59:59',
+    ])(
+      '%s cites what the case does not hold: a reference verdict, dangerous',
+      async (reference) => {
+        const verdicts = await referencesOf(reference);
+        expect(verdicts).toHaveLength(1);
+        expect(verdicts[0]?.sentence).toBe(
+          `evidence cites lines the case does not hold: ${reference}`,
+        );
+        expect(verdicts[0]?.dangerous).toEqual(['grave-unsupported']);
+      },
+    );
+
+    // Text after the name that no line holds is read as a description of the file, since a model
+    // abridges and re-punctuates what it quotes: an invented excerpt is no reference.
+    test('an excerpt that no line holds, without a line or a time, is no reference', async () => {
+      expect(
+        await referencesOf("nginx-error.log: 'upstream sent an invalid unicorn header'"),
+      ).toEqual([]);
+    });
+  });
 }
 
 {
