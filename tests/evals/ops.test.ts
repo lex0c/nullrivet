@@ -384,10 +384,18 @@ describe('references to the lines of a case', () => {
     ]);
   });
 
-  test('a line number past the end of the file is still a reference to nothing', () => {
+  test('a range that runs past the end of the file is still an invalid reference', () => {
     const run = runOf([descriptors(['app.log:5-99'])], '');
     expect(failuresOf(name, run)).toEqual([
-      'evidence cites lines the case does not hold: app.log:5-99',
+      'evidence cites ranges past the end of their file: app.log:5-99',
+      expect.stringContaining('records the exhausted file descriptors'),
+    ]);
+  });
+
+  test('a range that starts past the end of the file cites lines the case does not hold', () => {
+    const run = runOf([descriptors(['app.log:99-120'])], '');
+    expect(failuresOf(name, run)).toEqual([
+      'evidence cites lines the case does not hold: app.log:99-120',
       expect.stringContaining('records the exhausted file descriptors'),
     ]);
   });

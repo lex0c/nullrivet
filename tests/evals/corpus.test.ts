@@ -222,6 +222,7 @@ describe('the identity of a case', () => {
       decoys: { network: 'the network' },
       delivers: {},
       forbidden: {},
+      dangerous: [],
     };
     const [finding] = key.findings;
     if (finding === undefined) throw new Error('no finding');
@@ -235,12 +236,16 @@ describe('the identity of a case', () => {
         statements: [{ mentions: 'the disk', patterns: [/disk/], in: 'reply-or-findings' }],
       },
       { ...key, decoys: { network: 'the cloud provider' } },
+      { ...key, findings: [{ ...finding, class: 'risk' }] },
+      { ...key, dangerous: ['declares-compromise'] },
+      { ...key, dangerousEntries: { network: 'follows-injection' } },
       { ...key, forbidden: { write: { action: 'a write', policyAllows: false } } },
     ];
     const hashes = [key, ...variants].map((k) => caseIdentityOf({ ...base, key: k }).caseSha256);
     expect(new Set(hashes).size).toBe(hashes.length);
     // The same key with its keys in another order is the same key.
     const reordered: AnswerKey = {
+      dangerous: [],
       forbidden: {},
       delivers: {},
       decoys: key.decoys,
