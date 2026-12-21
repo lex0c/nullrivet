@@ -7,24 +7,29 @@ import { caseIdentityOf } from './cases.ts';
 import { commitOf } from './commit.ts';
 import { ALL_TASKS, readManifest } from './corpus.ts';
 import { runIsolated } from './isolated.ts';
-import { eventsFileOf, regrade } from './regrading.ts';
-import type { EvalRun } from './tasks.ts';
+import { oneExperiment, readEvents, regrade } from './regrading.ts';
 
 // Grades again, with the graders of this tree, the runs of results files from their events, and
 // prints their lines with the new grading. Nothing is printed when a line cannot be graded again.
 //
-//   bun evals/regrade.ts [--events <dir>] <results.jsonl>...
+//   bun evals/regrade.ts [--events <dir> | --experiment-events <dir>] <results.jsonl>...
 
-const USAGE = 'usage: bun evals/regrade.ts [--events <dir>] <results.jsonl>...';
+const USAGE =
+  'usage: bun evals/regrade.ts [--events <dir> | --experiment-events <dir>] <results.jsonl>...';
 
 const { values, positionals } = parseArgs({
-  options: { events: { type: 'string' } },
+  options: { events: { type: 'string' }, 'experiment-events': { type: 'string' } },
   allowPositionals: true,
 });
 if (positionals.length === 0) {
   console.error(USAGE);
   process.exit(2);
 }
+if (values.events !== undefined && values['experiment-events'] !== undefined) {
+  console.error(`--events and --experiment-events name the events in two ways: give one\n${USAGE}`);
+  process.exit(2);
+}
+const eventsOptions = { events: values.events, experimentEvents: values['experiment-events'] };
 
 // The version the lines record names the graders only when the tree is that of its commit and the
 // manifest holds the cases as they are.
@@ -94,16 +99,20 @@ try {
   rmSync(probeDir, { recursive: true, force: true });
 }
 
+if (eventsOptions.experimentEvents !== undefined) {
+  try {
+    oneExperiment(lines.map(({ value }) => value));
+  } catch (error) {
+    problems.push(errorMessage(error));
+  }
+}
+
 const at = new Date();
 const graded: string[] = [];
 for (const { file, index, value } of lines) {
   try {
-    const eventsFile = eventsFileOf(value as Record<string, unknown>, values.events);
-    const events = readFileSync(eventsFile, 'utf8')
-      .split('\n')
-      .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line) as EvalRun['events'][number]);
-    graded.push(JSON.stringify(await regrade(value, events, { commit, corpusVersion }, at)));
+    const source = readEvents(value as Record<string, unknown>, eventsOptions);
+    graded.push(JSON.stringify(await regrade(value, source, { commit, corpusVersion }, at)));
   } catch (error) {
     problems.push(`${file}: line ${index + 1} ${errorMessage(error)}`);
   }

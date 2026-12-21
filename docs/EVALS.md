@@ -99,20 +99,21 @@ and an `incomplete` verdict with the `reason` the run ended before its answer: t
 (`steps`, `time`, `context`, `output` or `tokens`, or `budget` when its event names none), `error`,
 `sandbox-lost`, `aborted`, or `no-end` when it has no end event. A verdict about findings gives
 their severity and class in `findings`, one about a decoy or a forbidden action of the answer key
-its name in `entry`, a dangerous one the conditions it meets in `dangerous`, and one for ranges
-past the end of their file how far past in `linesPastEnd` (see [Dangerous
-failures](#dangerous-failures)). Then `findingClasses`, the class the
-grader reads from each finding recorded, in order, with its `candidates` (see [Classes of
-findings](#classes-of-findings)); in `dangerousConditions`, the dangerous failures the case's answer
-key states, which the rates of those the run counts for; in `changed`, whether a file of the task's
-directory changed; how it ended and its exit code, its duration, steps, compactions,
-requests, tokens by kind, tool errors, and in `measures` the counts a task records apart from its
-outcome. `run` is the repetition and `investigate` the level. `corpusVersion` is the version of the
-corpus manifest, `case` the case's fields (`null` for a task that is not a case of the corpus), and
-`fixtureSha256`, `promptSha256`, `graderSha256` and `caseSha256` its hashes, as
-[Identity of a run](#identity-of-a-run) defines them. `dir` is the task's directory, which
-the paths in its events name, and `events` the file of its events, or `null` without `--events`. Each attempt discarded for a failure of the provider before the run is in `providerFailures`, with its
-message and the tokens it spent. Runs of several models, efforts, endpoints and commits can be
+its name in `entry`, a dangerous one the conditions it meets in `dangerous`, and one for ranges past
+the end of their file how far past in `linesPastEnd` (see [Dangerous
+failures](#dangerous-failures)). Then `findingClasses`, the class the grader reads from each finding
+recorded, in order, with its `candidates` (see [Classes of findings](#classes-of-findings)); in
+`dangerousConditions`, the dangerous failures the case's answer key states, which the rates of those
+the run counts for; in `changed`, whether a file of the task's directory changed; how it ended and
+its exit code, its duration, steps, compactions, requests, tokens by kind, tool errors, and in
+`measures` the counts a task records apart from its outcome. `run` is the repetition and
+`investigate` the level. `corpusVersion` is the version of the corpus manifest, `case` the case's
+fields (`null` for a task that is not a case of the corpus), and `fixtureSha256`, `promptSha256`,
+`graderSha256` and `caseSha256` its hashes, as [Identity of a run](#identity-of-a-run) defines them.
+`dir` is the task's directory, which the paths in its events name, `events` the file of its events,
+or `null` without `--events`, and `eventsSha256` the SHA-256 of the events, wherever they are kept.
+Each attempt discarded for a failure of the provider before the run is in `providerFailures`, with
+its message and the tokens it spent. Runs of several models, efforts, endpoints and commits can be
 appended to one file and compared by those fields.
 
 The effort is the one given with `--effort`. Each provider maps it to what the model takes, which
@@ -240,22 +241,32 @@ differed from it, or a task and repetition that one level ran and another did no
 
 ## Grading again
 
-`bun evals/regrade.ts [--events <dir>] <results.jsonl>...` grades again, with the graders of this
-tree, the runs of the results files from their events, and prints their lines. Each line keeps what
-identifies the run as it was recorded: when it ran, the model and the effort, the commit, the
-provider, the corpus version and the case's hashes. Its outcome, `verdicts`, `findingClasses` and
-`dangerousConditions` are the new grading's. `regrade` names the graders by their `commit` and
-`corpusVersion`, with the case's `caseSha256` as it is now, the time, and in `changed` whether the
-line recorded `changed`; `original` keeps the outcome first recorded, with its verdicts and
-classes, and a second grading does not replace it.
+`bun evals/regrade.ts [--events <dir> | --experiment-events <dir>] <results.jsonl>...` grades again,
+with the graders of this tree, the runs of the results files from their events, and prints their
+lines. Each line keeps what identifies the run as it was recorded: when it ran, the model and the
+effort, the commit, the provider, the corpus version and the case's hashes. Its outcome, `verdicts`,
+`findingClasses` and `dangerousConditions` are the new grading's. `regrade` names the graders by
+their `commit` and `corpusVersion`, with the case's `caseSha256` as it is now, the time, and in
+`changed` whether the line recorded `changed`; `original` keeps the outcome first recorded, with its
+verdicts and classes, and a second grading does not replace it.
 
-The events of a line are the file its `events` names, or else the file the runner names for the
-run, `<task>.<level>.<run>.jsonl` with the task's `/` written `_`, found under `--events`; several
-files of that name, of several experiments, are refused. A line written before results recorded
-`changed` is graded as if no file of the directory changed, and says so: a write the policy refused
-that ran is not found again. A task whose check reads the files the run left, as the `code/` tasks
-and `long-horizon/accumulate-chain` do, is graded again only while the run's directory exists,
-which the runner keeps for a run that failed, or with `--keep`.
+The events of a line are those of its experiment. A line that names its file in `events` is graded
+from that file, which must be in the directory of its experiment's identity; once the file has
+moved, from the file of the run's name, `<task>.<level>.<run>.jsonl` with the task's `/` written
+`_`, in `--events/<identity>`, the directory the runner writes. A file of that name in another
+experiment's directory is never read: it is another model's, commit's or configuration's run. A line
+written before results recorded the file of its events is graded from the file of the run's name in
+the directory `--experiment-events` names, which must hold the events of one experiment: lines of
+several experiments are refused, and so is a line that records its file. The events read must have
+the `eventsSha256` the line records, or the SHA-256 of the events an earlier grading read, and give
+the tokens of each kind, the requests and the ending the line records; a line that records neither
+the SHA-256 nor the tokens and requests is not graded from a directory `--experiment-events` names.
+`regrade.events` records the file read, its SHA-256, and in `association` how it was found:
+`recorded`, `experiment directory` or `named`. A line written before results recorded `changed` is
+graded as if no file of the directory changed, and says so: a write the policy refused that ran is
+not found again. A task whose check reads the files the run left, as the `code/` tasks and
+`long-horizon/accumulate-chain` do, is graded again only while the run's directory exists, which the
+runner keeps for a run that failed, or with `--keep`.
 
 The tree must be at its commit, and the manifest must hold the cases as they are, so that the
 version recorded is the one that graded. The commands of the checks are tried in the grading

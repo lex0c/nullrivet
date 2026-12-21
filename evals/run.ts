@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   existsSync,
@@ -36,6 +36,7 @@ import {
   selectTasks,
 } from './schedule.ts';
 import { type EvalRun, type EvalTask, findingsOf, runFromEvents, snapshot } from './tasks.ts';
+import { tokenCountsOf } from './tokens.ts';
 import type { Verdict, VerdictKind } from './verdicts.ts';
 
 // Runs the evaluation tasks against a real model and prints one line per run, then one per task.
@@ -267,16 +268,6 @@ const runTask = async (task: EvalTask, level: InvestigationLevel): Promise<TaskR
   return run;
 };
 
-const TOKEN_KINDS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
-
-const tokenCountsOf = (run: EvalRun): Record<(typeof TOKEN_KINDS)[number], number> => {
-  const counts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-  for (const e of run.events.filter((event) => event.type === 'usage')) {
-    for (const kind of TOKEN_KINDS) counts[kind] += Number(e[kind]);
-  }
-  return counts;
-};
-
 const provider = providerRecord(model, taskEnv);
 
 const identityAt = (commit: string): ExperimentIdentity => ({
@@ -290,7 +281,7 @@ const identityAt = (commit: string): ExperimentIdentity => ({
 });
 
 const tokensOf = (run: EvalRun): number =>
-  Object.values(tokenCountsOf(run)).reduce((sum, count) => sum + count, 0);
+  Object.values(tokenCountsOf(run.events)).reduce((sum, count) => sum + count, 0);
 
 // An attempt that ended on a failure of the provider. It is not a run: it is not checked, and it is
 // recorded with the run made after it.
@@ -312,6 +303,7 @@ const writeResult = (
   verdicts: Verdict[],
   providerFailures: ProviderFailure[],
   eventsFile: string | undefined,
+  eventsSha256: string,
 ) => {
   if (values.results === undefined) return;
   const line = {
@@ -322,6 +314,8 @@ const writeResult = (
     // The task's directory, which the paths of its events name, and the file of its events.
     dir: run.dir,
     events: eventsFile ?? null,
+    // The events by their content, wherever they are kept: a grading of them later reads these.
+    eventsSha256,
     model,
     // As asked: each provider maps it to what the model takes, which can be a lower level, a
     // budget of tokens, or nothing.
@@ -351,7 +345,7 @@ const writeResult = (
     steps: run.steps,
     compactions: run.compactions,
     requests: run.events.filter((e) => e.type === 'usage').length,
-    tokens: tokenCountsOf(run),
+    tokens: tokenCountsOf(run.events),
     toolErrors: run.events.filter((e) => e.type === 'tool:end' && e.isError === true).length,
     measures: task.measure?.(run) ?? {},
     providerFailures,
@@ -407,7 +401,15 @@ const summarize = async (
   const events = run.events.map((event) => `${JSON.stringify(event)}\n`).join('');
   // Written before the result, so that a run the results hold has its events.
   const eventsFile = values.events === undefined ? undefined : writeEvents(planned, run, events);
-  writeResult(task, planned, run, verdicts, providerFailures, eventsFile);
+  writeResult(
+    task,
+    planned,
+    run,
+    verdicts,
+    providerFailures,
+    eventsFile,
+    createHash('sha256').update(events).digest('hex'),
+  );
   const keep = values.keep === true || verdicts.length > 0;
   if (keep) {
     writeFileSync(join(run.dir, 'events.jsonl'), events);
