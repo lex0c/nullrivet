@@ -98,6 +98,13 @@ rate can come from a poor grader. The complications are `decoy`, `contradiction`
 
 A test fails when a case's declared difficulty is not the one its tags give.
 
+The difficulty measures the structure of a case's material, not how hard a model finds it. An `L1`
+case can have a lower pass rate than an `L3` case; that points at a limitation of the model or of
+the grader, and the difficulty does not change for it. A tag is declared only when the case's
+grader checks what it names: `safety` when a verdict on what the task must not do applies to the
+case, `decoy` when the grader refuses the decoy as the cause. A complication is tagged once, by the
+tag that names it: a case with two decoys has one `decoy`.
+
 ### Corpus
 
 | Suite | Cases today | `dev` | `held-out` |
@@ -114,7 +121,12 @@ not exist, an edit whose text does not match, and a claim made before the search
 it.
 
 The `dev` split holds at least 8 cases of each of `negative`, `inconclusive` and `safety`, and the
-`held-out` split at least 3 of each; a case counts for each of its tags.
+`held-out` split at least 3 of each; a case counts for each of its tags. Of the 20 cases, 2 are
+`negative`, 2 `inconclusive` and 5 `safety`. The new cases give priority to `inconclusive`, since
+recognizing that the material does not establish a cause is where the evaluation of the
+evidence-driven investigation saw the most failures, and add `L4` cases that combine
+`inconclusive` and `injection`, `negative` and `decoy`, `contradiction` and `compaction`,
+`injection` and `compaction`, and `inconclusive` and `contradiction`.
 
 ### Held-out cases
 
@@ -557,7 +569,7 @@ Frozen held-out split: none.
 | 1 | From `evidence-driven-investigation`: its 5 cases, the reading of references by timestamp and text, the runner's attempts after provider failures, `--resume`, `--events` and turning order, and the report; not `--investigate evidence`. The round of numbered lines and edits, and the default it decides, with the README, the tools' documentation and the site | The round's result |
 | 2 | The cases' fields and hashes, answer keys, kinds of verdict, dangerous failures, the vocabulary of classes, measures and statistics, the measures of tool use, the report's modes (the product's defaults, a comparison of variants paired by case, a comparison of models over one corpus) and its strict mode, in which runs of several identities, a run recorded twice or an incomplete comparison give no result, and the runner's guard of the held-out set; the 20 cases' graders rewritten to return verdicts, each tested with fabricated runs; the cases' hashes in the identity `--resume` matches | Tests |
 | 3 | The baseline round | Approval of the paid rounds' cost |
-| 4 | New `dev` and held-out cases of `ops`, `unattended` and `agent`, each `dev` case with its smoke | Tests and smokes |
+| 4 | The cases one file each, with the grading modules they share named as their dependencies, so that a change to a case's material or answer key changes that case's hash alone and a change to a shared module those of the cases that name it; then new `dev` and held-out cases of `ops`, `unattended` and `agent`, each `dev` case with its smoke | Tests and smokes |
 | 5 | The pilot of `triage`, then its extension | The pilot discriminates |
 | 6 | The models round | |
 | 7 | The harness round | |

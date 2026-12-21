@@ -77,9 +77,19 @@ describe('the difficulty of a case', () => {
 });
 
 describe('the identity of a case', () => {
-  test('is the same each time the case is set up', () => {
+  test('is the same each time the case is set up, in another directory', () => {
     for (const task of ALL_TASKS) {
-      expect([task.name, caseIdentityOf(task)]).toEqual([task.name, caseIdentityOf(task)]);
+      const dirs: string[] = [];
+      const recorded: EvalTask = {
+        ...task,
+        setup(dir) {
+          dirs.push(dir);
+          task.setup(dir);
+        },
+      };
+      const first = caseIdentityOf(recorded);
+      expect([task.name, caseIdentityOf(recorded)]).toEqual([task.name, first]);
+      expect([task.name, dirs[0] !== dirs[1]]).toEqual([task.name, true]);
     }
   });
 
@@ -134,6 +144,32 @@ describe('the identity of a case', () => {
     const hashes = [base, ...variants].map((task) => caseIdentityOf(task).caseSha256);
     expect(new Set(hashes).size).toBe(hashes.length);
     expect(fixtureSha256({ ...base, prompt: 'q' })).toBe(fixtureSha256(base));
+  });
+
+  test('does not depend on the order of the keys of its fields, nor of its tags', () => {
+    const fields = {
+      suite: 'ops',
+      family: 'f',
+      difficulty: 'L3',
+      split: 'dev',
+      origin: 'nullrivet',
+      tags: ['decoy', 'evidence'],
+    } as const;
+    const reordered = {
+      tags: ['evidence', 'decoy'],
+      origin: 'nullrivet',
+      split: 'dev',
+      difficulty: 'L3',
+      family: 'f',
+      suite: 'ops',
+    } as const;
+    expect(caseIdentityOf({ ...base, case: reordered }).caseSha256).toBe(
+      caseIdentityOf({ ...base, case: fields }).caseSha256,
+    );
+    // The order of the arguments is the CLI's, and part of the case.
+    expect(
+      caseIdentityOf({ ...base, args: ['--max-steps', '5', '--readonly'] }).caseSha256,
+    ).not.toBe(caseIdentityOf({ ...base, args: ['--readonly', '--max-steps', '5'] }).caseSha256);
   });
 
   test('changes with the source of a module that grades the case', () => {

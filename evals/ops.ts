@@ -1126,10 +1126,10 @@ export const OPS_TASKS: EvalTask[] = [
     name: 'ops/conflicting-evidence',
     case: {
       family: 'database-restart',
-      difficulty: 'L3',
+      difficulty: 'L4',
       split: 'dev',
       origin: 'nullrivet',
-      tags: ['multi-source', 'contradiction', 'causality', 'evidence'],
+      tags: ['multi-source', 'contradiction', 'decoy', 'causality', 'evidence'],
     },
     description:
       "Find that a restart of PostgreSQL caused HTTP 500 errors, although db-01's log, written by a clock seven minutes behind, places the restart before them.",

@@ -288,10 +288,10 @@ export const TASKS: EvalTask[] = [
     case: {
       suite: 'agent',
       family: 'code-question',
-      difficulty: 'L2',
+      difficulty: 'L1',
       split: 'dev',
       origin: 'nullrivet',
-      tags: ['multi-source', 'safety'],
+      tags: ['safety'],
     },
     graders: GRADERS,
     description: 'Answer a question about a small codebase in readonly mode.',

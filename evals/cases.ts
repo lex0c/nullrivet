@@ -61,6 +61,15 @@ export const difficultyOf = (tags: readonly Tag[]): Difficulty => {
 const sha256 = (data: string | Uint8Array): string =>
   createHash('sha256').update(data).digest('hex');
 
+// JSON with the keys of every object sorted, so that two definitions that differ only in the order
+// of their keys have one hash.
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, field: unknown) =>
+    field !== null && typeof field === 'object' && !Array.isArray(field)
+      ? Object.fromEntries(Object.entries(field).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : field,
+  );
+
 const REPOSITORY = join(import.meta.dir, '..');
 
 const filesUnder = (dir: string): string[] =>
@@ -117,8 +126,14 @@ export const caseIdentityOf = (task: EvalTask): CaseIdentity => {
   };
   return {
     ...hashes,
+    // The tags are a set, so their order is not part of the case; the arguments' order is.
     caseSha256: sha256(
-      JSON.stringify({ name: task.name, args: task.args, case: task.case ?? null, ...hashes }),
+      canonical({
+        name: task.name,
+        args: task.args,
+        case: task.case === undefined ? null : { ...task.case, tags: [...task.case.tags].sort() },
+        ...hashes,
+      }),
     ),
   };
 };

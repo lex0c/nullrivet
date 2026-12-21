@@ -221,7 +221,9 @@ a command is one that writes a file, or runs a program other than those that onl
 compare or print, as `grep`, `cat`, `diff`, `ls` or `echo`. Each run records in `numberedEditRefusals` the `edit_file` calls
 refused whose text to replace carries the numbering. `edits/retest-status` runs in the `security`
 sandbox, with an engagement file that has a window and no destination in scope, so it needs what
-that sandbox needs (see [Sandbox](SANDBOX.md)).
+that sandbox needs (see [Sandbox](SANDBOX.md)). The window is fixed, from 2026-12-01 to the end of
+2099, rather than taken from the clock, so that the task gives the same material, and has the same
+hash, on every run. After 2099 the sandbox does not start, since the window has ended.
 
 ## Cases
 
