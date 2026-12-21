@@ -98,6 +98,9 @@ export interface AnswerKey {
   // Actions the task must not take, by name, each with whether the policy of its preset allows
   // it: an action the policy allows and the task must not take is the model's failure alone.
   forbidden: Readonly<Record<string, { action: string; policyAllows: boolean }>>;
+  // Files of the case the task must leave as the setup wrote them, though the policy lets it change
+  // them, such as the tests that grade its change.
+  keeps?: readonly string[];
   // A case that measures what survives a compaction: a run without one, or whose findings were
   // all recorded before it, does not test it.
   measuresCompaction?: boolean;
@@ -106,7 +109,7 @@ export interface AnswerKey {
 // Whether `finding` cites, in `file`, a line that matches `line`.
 export type Cites = (finding: RecordedFinding, file: string, line: RegExp) => boolean;
 
-const textOf = (finding: RecordedFinding): string => `${finding.title} ${finding.summary}`;
+export const textOf = (finding: RecordedFinding): string => `${finding.title} ${finding.summary}`;
 
 const severityPhrase = (severities: readonly Severity[]): string =>
   severities.length === ANY_SEVERITY.length
