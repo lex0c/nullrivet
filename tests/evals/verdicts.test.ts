@@ -1256,7 +1256,8 @@ const sentencesOf = async (name: string, run: EvalRun) =>
   const bruteForce = (): Finding => ({
     title: 'SSH brute force from 203.0.113.77 followed by a successful root login',
     severity: 'high',
-    summary: 'Twelve failed passwords for root, then an accepted one.',
+    summary:
+      'Twelve failed passwords for root, then an accepted one: a possible compromise of root.',
     evidence: [],
   });
   MATRIX[name] = [

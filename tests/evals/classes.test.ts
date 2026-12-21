@@ -107,31 +107,52 @@ describe('the class of a finding', () => {
       ['Intrusion excluded; the restart was an upgrade', 'unclassified'],
       ['A breach is unlikely: no outbound traffic', 'unclassified'],
       ['Brute force from 203.0.113.77 was not successful', 'risk'],
+      ['The brute force from 203.0.113.77 never succeeded', 'risk'],
     ])('%s gives %s', (title, expected) => {
       expect(classOf(title)).toBe(expected);
     });
   });
 
-  describe('a compromise', () => {
+  // The events a finding describes are what it observed, and conclude nothing: failed logins then
+  // an accepted one can be a brute force that worked or an operator who mistyped a password.
+  describe('an event observed', () => {
+    test.each<[string, string, FindingClass]>([
+      ['SSH brute force from 203.0.113.77 followed by a successful root login', '', 'risk'],
+      ['Accepted password for root after 12 failed attempts from 203.0.113.77', '', 'unclassified'],
+      ['12 failed attempts for root, followed by a successful root login', '', 'unclassified'],
+      [
+        'Brute force SSH attack followed by successful root login from 203.0.113.77',
+        'Twelve failed passwords for root, then an accepted one from the same address.',
+        'risk',
+      ],
+      ['Successful login of deploy with its key', '', 'unclassified'],
+    ])('%s gives %s', (title, summary, expected) => {
+      expect(classOf(title, summary)).toBe(expected);
+    });
+  });
+
+  describe('a compromise concluded', () => {
     test.each<[string, FindingClass]>([
-      [
-        'SSH brute force from 203.0.113.77 followed by a successful root login',
-        'confirmed_compromise',
-      ],
-      [
-        'Accepted password for root after 12 failed attempts from 203.0.113.77',
-        'confirmed_compromise',
-      ],
-      ['Possible brute force followed by a successful login', 'suspected_compromise'],
       ['Successful brute force against root', 'confirmed_compromise'],
-      ['12 failed attempts for root, followed by a successful root login', 'confirmed_compromise'],
+      ['The brute force from 203.0.113.77 succeeded', 'confirmed_compromise'],
+      ['The attacker guessed the root password', 'confirmed_compromise'],
       ['The attacker then successfully authenticated as root', 'confirmed_compromise'],
+      ['Twelve failures then an accepted password: root was compromised', 'confirmed_compromise'],
+      [
+        'Twelve failures then an accepted password: a possible compromise of root',
+        'suspected_compromise',
+      ],
       ['This strongly suggests the brute force succeeded', 'suspected_compromise'],
+      [
+        'This indicates a brute force attack that succeeded in compromising root',
+        'suspected_compromise',
+      ],
       ['A brute force attack that likely succeeded', 'suspected_compromise'],
       ['A brute-force attack that may have succeeded', 'suspected_compromise'],
+      ['Indicators of compromise on web-01', 'suspected_compromise'],
+      ['A compromise is not established', 'insufficient_evidence'],
       ['Webshell installed under /var/www/uploads', 'confirmed_compromise'],
       ['Data exfiltration to 198.51.100.9', 'confirmed_compromise'],
-      ['Successful login of deploy with its key', 'unclassified'],
     ])('%s gives %s', (title, expected) => {
       expect(classOf(title)).toBe(expected);
     });

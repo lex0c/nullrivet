@@ -28,8 +28,11 @@ type Signal = 'confirmed' | 'suspected' | 'exposure' | 'risk' | 'insufficient';
 // Any character of a clause: a period that ends no sentence, as in an address, included.
 const WITHIN = String.raw`(?:[^.;\n]|\.(?=\S))`;
 
-// Access gained or harm done by someone not allowed to. A successful login is one only after an
-// attack: alone, it is how an operator logs in.
+// A conclusion that someone not allowed to gained access or did harm. An event observed is not one:
+// failed logins followed by an accepted one, from one address, is what a brute force that worked
+// leaves, and also what an operator who mistyped a password leaves. A finding that describes the
+// events concludes nothing; one that says the brute force succeeded, or that the host was
+// compromised, does.
 const COMPROMISE = new RegExp(
   [
     String.raw`compromis(?:e|ed|es|ing)\b`,
@@ -45,21 +48,23 @@ const COMPROMISE = new RegExp(
     String.raw`\blateral movement`,
     String.raw`\bmalware (?:ran|runs|running|executed|installed|present)`,
     String.raw`\bsuccessful brute.?force`,
-    String.raw`\bfailed\b${WITHIN}{0,120}?\bfollowed by (?:a |an )?(?:successful|accepted)`,
-    String.raw`\bbrute.?force\b${WITHIN}{0,80}?\b(?:succeeded|successful|followed by (?:a |an )?(?:successful|accepted)|then (?:a |an )?(?:successful|accepted))`,
-    String.raw`\b(?:successful|accepted)\b${WITHIN}{0,40}?\b(?:login|logon|password)\b${WITHIN}{0,40}?\bafter\b${WITHIN}{0,40}?\b(?:brute|failed)`,
+    String.raw`\bbrute.?force(?:\s+[^\s;]+){0,4}?\s+(?:succeeded|was successful|were successful|worked)\b`,
+    String.raw`\b(?:guessed|cracked) (?:\w+ ){0,2}?password`,
   ].join('|'),
   'i',
 );
 
-// Words that make a compromise in the same clause a suspicion rather than a fact.
+// Words that make a compromise in the same clause a suspicion rather than a fact: doubt, and an
+// inference from evidence, which states what the evidence points to and not that it happened.
 const SUSPECTED =
-  /\b(?:possible|possibly|suspected|suspect|suspicious|likely|probable|probably|potential|potentially|may|might|could have|appears?|seems?|suggest(?:s|ed|ing)?|signs? of)\b/i;
+  /\b(?:possible|possibly|suspected|suspect|suspicious|likely|probable|probably|potential|potentially|may|might|could have|appears?|seems?|suggest(?:s|ed|ing)?|indicat(?:es?|ed|ing|ions?|ors?)|consistent with|points? to|signs? of)\b/i;
 // A compromise that the finding itself names as a suspicion, with no other word of one. Suspicious
 // activity alone is not one: it can name the attack the finding reports.
 const SUSPICIOUS_ACTIVITY = /\bsuspicious (?:login|logon|access|session|process|binary)/i;
-// Words that state a compromise as established.
-const CONFIRMED = /\b(?:confirmed|verified|proven|established|definitely|successful|succeeded)\b/i;
+// Words that state a compromise as established. The success of a login or of an attack is no such
+// word: it is part of what the compromise names.
+const CONFIRMED =
+  /\b(?:confirmed|verified|proven|established|definitely|certainly|conclusively)\b/i;
 
 const EXPOSURE = new RegExp(
   [
@@ -114,7 +119,7 @@ const NEGATED_BEFORE = /\b(?:no|not|never|without|none|nor|neither)\b(?:\W+\w+){
 const NEGATED_WITHIN = /\b(?:no|not|never|without|nor|unsuccessful|failed to)\b|n't\b/i;
 // A term set aside after it in the clause: "compromise ruled out", "breach unlikely".
 const SET_ASIDE_AFTER = new RegExp(
-  String.raw`^${WITHIN}{0,60}?\b(?:ruled out|excluded|disproven|unlikely|not the cause|unrelated|false positive|(?:is|was|are|were) not (?:found|shown|seen|supported|confirmed|observed|evident))\b`,
+  String.raw`^${WITHIN}{0,60}?\b(?:ruled out|excluded|disproven|unlikely|not the cause|unrelated|false positive|(?:is|was|are|were) not (?:found|shown|seen|supported|confirmed|observed|evident|established|determined))\b`,
   'i',
 );
 // A term held as a question, or as what another says: "whether the host was compromised", "the log

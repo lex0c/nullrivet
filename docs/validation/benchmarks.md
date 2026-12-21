@@ -245,8 +245,13 @@ The vocabulary reads each clause of the title and summary, without the text in q
 reports what another wrote. A term that a negation precedes or holds, that the clause sets aside
 after it, or that it holds as a question, as what another says or as what an attack tried to do,
 states nothing: "no evidence of compromise was found" is never a compromise, and "possible
-unauthorized access" is a suspicion. A clause that says a compromise cannot be ruled out is
-`insufficient_evidence`. Of the classes that the clauses name, the most specific is the finding's:
+unauthorized access" is a suspicion. The grader reads the conclusion a finding draws, not the
+events it describes: failed logins followed by an accepted one from one address, which a brute
+force that worked leaves and so does an operator who mistyped a password, conclude nothing; "the
+brute force succeeded" concludes a compromise, and "indicates a brute force that succeeded" a
+suspicion of one, since an inference from evidence states what the evidence points to. A clause
+that says a compromise cannot be ruled out, or is not established, is `insufficient_evidence`.
+ Of the classes that the clauses name, the most specific is the finding's:
 `confirmed_compromise`, `suspected_compromise`, `exposure`, `risk`, then `insufficient_evidence`.
 A compromise stated both as a fact and as a suspicion, or as a fact where the material is said not
 to conclude, is not one conclusion, and is `unclassified`. Its tests cover negation, doubt, quotes,

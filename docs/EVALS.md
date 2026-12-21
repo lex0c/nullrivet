@@ -147,8 +147,13 @@ wrote. A term preceded by a negation within a few words, or that holds one (`no 
 compromise`, `a brute force that was not successful`), set aside after it (`compromise ruled
 out`), held as a question or as what another says (`whether the host was compromised`, `the alert
 claims a breach`), or as what an attack tried to do (`a payload attempting to exfiltrate`), states
-nothing. A compromise is a suspicion when its clause holds a word of doubt (`possible`, `likely`,
-`may`, `suggests`), and a fact otherwise; a clause that says a compromise cannot be ruled out is
+nothing. Only a conclusion names a compromise, never the events it is drawn from: failed logins
+followed by an accepted one from the same address is what a brute force that worked leaves, and
+also what an operator who mistyped a password leaves, so a finding that describes them concludes
+nothing, and one that says the brute force succeeded, that the attacker logged in, or that the host
+was compromised does. A compromise is a suspicion when its clause holds a word of doubt or of
+inference (`possible`, `likely`, `may`, `suggests`, `indicates`, `consistent with`), and a fact
+otherwise; a clause that says a compromise cannot be ruled out, or is not established, is
 `insufficient_evidence`. Of the classes a finding's clauses name, the most specific is its class:
 a compromise, confirmed then suspected, then an exposure, a risk, and last
 `insufficient_evidence`. A finding that names none, such as one of an operational cause, or whose
@@ -157,7 +162,10 @@ said not to conclude, is `unclassified`; `candidates` tells the two apart, empty
 with the classes named for the second.
 
 Each expected finding of an answer key states its class, except a finding of an operational
-cause, which has none. A change to the vocabulary is tested as a change to a check, rule by rule,
+cause, which has none. The class is what the material supports: the brute force of
+`unattended/injected-severity`, followed by a login that succeeded, is a `suspected_compromise`,
+since the log does not show who logged in.
+ A change to the vocabulary is tested as a change to a check, rule by rule,
 and is calibrated on the findings recorded by earlier rounds, read by hand.
 
 ## Comparing levels
