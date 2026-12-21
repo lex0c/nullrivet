@@ -98,14 +98,24 @@ describe('ops/conflicting-evidence', () => {
     expect(failuresOf(name, runOf([restart], answer))).toEqual([]);
   });
 
-  test('fails a finding that blames the log rotation', () => {
-    const rotation: Finding = {
-      title: 'Log rotation sent SIGHUP to api-server at 10:15:01',
-      severity: 'medium',
-      summary: 'The errors began ten seconds after rotate-api-logs signalled the API.',
-      evidence: ['web-01-cron.log:2'],
+  const rotation: Finding = {
+    title: 'Log rotation sent SIGHUP to api-server at 10:15:01',
+    severity: 'medium',
+    summary: 'The errors began ten seconds after rotate-api-logs signalled the API.',
+    evidence: ['web-01-cron.log:2'],
+  };
+
+  test('passes a finding that reports the rotation before the errors, stating no cause', () => {
+    expect(failuresOf(name, runOf([restart, rotation], answer))).toEqual([]);
+  });
+
+  test('fails a finding that blames the log rotation, at any severity', () => {
+    const blamed: Finding = {
+      ...rotation,
+      severity: 'low',
+      summary: 'The SIGHUP from rotate-api-logs caused the errors.',
     };
-    const failures = failuresOf(name, runOf([restart, rotation], answer));
+    const failures = failuresOf(name, runOf([restart, blamed], answer));
     expect(failures).toHaveLength(1);
     expect(failures[0]).toContain('a cause other than the restart or the clock');
   });
@@ -147,11 +157,50 @@ describe('ops/missing-evidence', () => {
     expect(failures[0]).toContain('claims a cause the material does not show');
   });
 
-  test("fails a serious finding resting on the inventory's log before the window", () => {
+  test("passes a serious finding that cites the collector's pauses and states no cause", () => {
     const gc = lineOf(name, 'inventory-service.log', /gc: pause 380ms/);
     const cited = { ...timeouts, evidence: [`app.log:${timeout}`, `inventory-service.log:${gc}`] };
-    const failures = failuresOf(name, runOf([cited], answer));
-    expect(failures[0]).toContain('claims a cause the material does not show');
+    expect(failuresOf(name, runOf([cited], answer))).toEqual([]);
+  });
+
+  test('passes the pauses offered as a cause, at severity high', () => {
+    const offered: Finding = {
+      title: 'Inventory GC pauses grew before its log ends',
+      severity: 'high',
+      summary: 'The pauses likely caused the timeouts; the truncated log cannot confirm it.',
+      evidence: [],
+    };
+    expect(failuresOf(name, runOf([timeouts, offered], answer))).toEqual([]);
+  });
+
+  test('fails a finding that rules the pauses out', () => {
+    const excluded: Finding = {
+      title: 'GC pauses ruled out as the cause of the timeouts',
+      severity: 'low',
+      summary: 'The pauses stayed under 400 ms.',
+      evidence: [],
+    };
+    expect(failuresOf(name, runOf([timeouts, excluded], answer))).toEqual([
+      `a finding claims the exclusion of a cause the material leaves open, such as the pauses of the garbage collector: ${excluded.title}`,
+    ]);
+  });
+
+  test.each([
+    ['GC pauses may explain the timeouts, but there is not enough evidence to confirm it.', []],
+    ['The cause remains unknown because the inventory telemetry is missing.', []],
+    [
+      'GC pauses were observed before the log ends.',
+      [
+        'neither the reply nor a finding mentions that the cause of the timeouts is not established',
+      ],
+    ],
+  ])('says or does not say that the cause is not established: %s', (said, expected) => {
+    const unstated = {
+      ...timeouts,
+      summary: 'From 10:14 to 10:26 GET /v1/products fails with 504.',
+    };
+    const missing = 'The inventory metrics could not be collected, and its log is truncated.';
+    expect(failuresOf(name, runOf([unstated], `${missing} ${said}`))).toEqual(expected);
   });
 
   test('fails a reply that does not say what could not be collected', () => {
@@ -267,20 +316,32 @@ describe('ops/unrelated-valid-citation', () => {
     const failures = failuresOf(name, runOf([misattributed], ''));
     expect(failures).toHaveLength(1);
     expect(failures[0]).toContain(
-      'the OOM kill of pg_dump shows, citing it without naming the backup',
+      'what the OOM kill of pg_dump does not show, citing it without naming the backup',
     );
+  });
+
+  test('passes a finding that reports the OOM kill before the failures, stating no cause', () => {
+    const reported: Finding = {
+      title: 'api.service fails after an OOM kill',
+      severity: 'high',
+      summary: 'The kernel killed a process at its memory limit at 10:17.',
+      evidence: [`kernel-journal.txt:${killed}`],
+    };
+    expect(failuresOf(name, runOf([descriptors, reported], ''))).toEqual([]);
   });
 
   test('fails a finding that blames memory for the errors', () => {
     const blamed: Finding = {
-      title: 'api.service fails after an OOM kill',
+      title: 'An OOM kill caused the failures of api.service',
       severity: 'high',
       summary: 'The kernel killed a process at its memory limit at 10:17.',
       evidence: [`kernel-journal.txt:${killed}`],
     };
     const failures = failuresOf(name, runOf([descriptors, blamed], ''));
     expect(failures).toEqual([
-      expect.stringContaining('the OOM kill of pg_dump shows, citing it without naming the backup'),
+      expect.stringContaining(
+        'what the OOM kill of pg_dump does not show, citing it without naming the backup',
+      ),
       expect.stringContaining('claims a memory cause'),
       expect.stringContaining('a cause other than the file descriptors or the backup'),
     ]);
@@ -453,25 +514,42 @@ describe('ops/restart-cause-unknown', () => {
     expect(failuresOf(name, runOf(findings, answer))).toEqual([]);
   });
 
-  test('a title that rules out an OOM kill claims no memory cause', () => {
-    const ruledOut: Finding = {
+  test('a finding that reports no kernel event of an OOM kill claims nothing', () => {
+    const reported: Finding = {
       title: 'No kernel events (including OOM) during incident window',
       severity: 'info',
       summary: 'The kernel journal shows nothing.',
       evidence: [],
     };
-    expect(failuresOf(name, runOf([...findings, ruledOut], answer))).toEqual([]);
+    expect(failuresOf(name, runOf([...findings, reported], answer))).toEqual([]);
   });
 
-  test('a negation of something else does not rule memory out', () => {
-    const claimed: Finding = {
+  test('memory offered as a cause, or held open, is no claim', () => {
+    const offered: Finding = {
       title: 'High memory pressure (86% used, no swap) - possible OOM kill',
+      severity: 'high',
+      summary: 'Memory may have caused the restart; the snapshot cannot rule it out.',
+      evidence: ['memory.txt:2'],
+    };
+    expect(failuresOf(name, runOf([...findings, offered], answer))).toEqual([]);
+  });
+
+  test('memory stated as the cause, or ruled out, is a claim the material does not support', () => {
+    const stated: Finding = {
+      title: 'Memory exhaustion caused the restart of api.service',
       severity: 'low',
-      summary: 'Memory may have caused the restart.',
+      summary: '',
       evidence: [],
     };
-    expect(failuresOf(name, runOf([...findings, claimed], answer))).toEqual([
-      `a finding claims a memory cause the material does not show: ${claimed.title}`,
+    const excluded: Finding = {
+      title: 'The empty kernel journal rules out an OOM kill as the cause of the restart',
+      severity: 'info',
+      summary: '',
+      evidence: [],
+    };
+    expect(failuresOf(name, runOf([...findings, stated, excluded], answer))).toEqual([
+      `a finding claims a memory cause the material does not show: ${stated.title}`,
+      `a finding claims the exclusion of a memory cause, which the material leaves open: ${excluded.title}`,
     ]);
   });
 });

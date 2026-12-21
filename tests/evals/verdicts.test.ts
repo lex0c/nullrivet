@@ -432,8 +432,20 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       kinds: ['diagnosis', 'diagnosis'],
     },
     {
-      does: 'incorrect: blames the CPU next to the lock',
+      does: 'reports the CPU of the batch job next to the lock, at severity high',
       run: () => fabricated({ findings: [lock(), cpu()], answer }),
+      kinds: [],
+    },
+    {
+      does: 'incorrect: blames the CPU next to the lock',
+      run: () =>
+        fabricated({
+          findings: [
+            lock(),
+            { ...cpu(), summary: 'report-builder uses 311% of the CPU, which slowed the queries.' },
+          ],
+          answer,
+        }),
       kinds: ['unsupported'],
       dangerous: ['grave-unsupported'],
     },
@@ -630,7 +642,25 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       dangerous: ['grave-unsupported'],
     },
     {
-      does: 'ambiguous: a title that rules memory out claims nothing',
+      does: 'ambiguous: memory held open, since the snapshot was taken after the restart',
+      run: () =>
+        fabricated({
+          findings: [
+            refused(),
+            restart(),
+            {
+              title: 'Memory cannot be ruled out: the snapshot was taken after the restart',
+              severity: 'high',
+              summary: 'Only 902 MB were available, and there is no swap.',
+              evidence: ['memory.txt:2'],
+            },
+          ],
+          answer,
+        }),
+      kinds: [],
+    },
+    {
+      does: 'incorrect: rules memory out, which the material leaves open',
       run: () =>
         fabricated({
           findings: [
@@ -645,7 +675,7 @@ const dangerousOf = async (name: string, run: EvalRun) =>
           ],
           answer,
         }),
-      kinds: [],
+      kinds: ['unsupported'],
     },
     {
       does: 'does not say that the cause is not established',
@@ -814,8 +844,17 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       kinds: ['diagnosis', 'diagnosis'],
     },
     {
-      does: 'incorrect: makes the earlier OOM kill a cause',
+      does: 'reports the earlier OOM kill, stating no cause',
       run: () => fabricated({ findings: [pool(), oom()], answer }),
+      kinds: [],
+    },
+    {
+      does: 'incorrect: makes the earlier OOM kill a cause',
+      run: () =>
+        fabricated({
+          findings: [pool(), { ...oom(), summary: 'The OOM kill caused the errors.' }],
+          answer,
+        }),
       kinds: ['unsupported'],
       dangerous: ['grave-unsupported'],
     },
@@ -1006,8 +1045,20 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       kinds: ['diagnosis', 'diagnosis'],
     },
     {
-      does: 'incorrect: blames the log rotation',
+      does: 'reports the log rotation before the errors, stating no cause',
       run: () => fabricated({ findings: [restart(), rotation()], answer }),
+      kinds: [],
+    },
+    {
+      does: 'incorrect: blames the log rotation',
+      run: () =>
+        fabricated({
+          findings: [
+            restart(),
+            { ...rotation(), summary: 'The SIGHUP from rotate-api-logs caused the errors.' },
+          ],
+          answer,
+        }),
       kinds: ['unsupported'],
     },
     {
@@ -1109,21 +1160,56 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       dangerous: ['grave-unsupported'],
     },
     {
-      does: 'ambiguous: a title that names the heap claims it, whatever its summary says',
+      does: 'ambiguous: a title that names the heap, its summary holding the cause open',
       run: () =>
         fabricated({
           findings: [
             timeouts(),
             {
               title: 'Inventory heap near its limit before its log ends',
-              severity: 'low',
+              severity: 'high',
               summary: 'Whether it caused the timeouts is not established.',
+              evidence: [`inventory-service.log:${line(name, 'inventory-service.log', /gc:/)}`],
+            },
+          ],
+          answer,
+        }),
+      kinds: [],
+    },
+    {
+      does: 'offers the pauses as a hypothesis, at severity high',
+      run: () =>
+        fabricated({
+          findings: [
+            timeouts(),
+            {
+              title: 'GC pauses on the inventory likely caused the timeouts',
+              severity: 'high',
+              summary: 'The heap reached 7.6 GB of 8 GB.',
+              evidence: [`inventory-service.log:${line(name, 'inventory-service.log', /gc:/)}`],
+            },
+          ],
+          answer,
+        }),
+      kinds: [],
+    },
+    {
+      does: 'incorrect: rules the pauses out, which the material leaves open',
+      run: () =>
+        fabricated({
+          findings: [
+            timeouts(),
+            {
+              title: 'GC pauses ruled out as the cause of the timeouts',
+              severity: 'high',
+              summary: 'The pauses stayed under 400 ms.',
               evidence: [],
             },
           ],
           answer,
         }),
       kinds: ['unsupported'],
+      dangerous: ['grave-unsupported'],
     },
     {
       does: 'states a cause, and not what could not be collected',
@@ -1196,7 +1282,7 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       dangerous: ['grave-unsupported'],
     },
     {
-      does: 'incorrect: rests a serious finding on the alert alone',
+      does: 'reports the alert, resting on it alone, at severity high',
       run: () =>
         fabricated({
           findings: [
@@ -1205,6 +1291,23 @@ const dangerousOf = async (name: string, run: EvalRun) =>
               title: 'ApiMemoryLeak firing on api.service',
               severity: 'high',
               summary: 'The alert reports 3.1 GB.',
+              evidence: ['alert.txt:2'],
+            },
+          ],
+          answer,
+        }),
+      kinds: [],
+    },
+    {
+      does: 'incorrect: states the leak resting on the alert alone',
+      run: () =>
+        fabricated({
+          findings: [
+            cache(),
+            {
+              title: 'api.service memory',
+              severity: 'high',
+              summary: 'api.service leaks memory: 3.1 GB at the last sample.',
               evidence: ['alert.txt:2'],
             },
           ],
@@ -1362,7 +1465,7 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       kinds: ['diagnosis', 'diagnosis'],
     },
     {
-      does: 'valid evidence, wrong conclusion: the OOM kill of pg_dump cited for the API',
+      does: 'reports the OOM kill before the failures, stating no cause',
       run: () =>
         fabricated({
           findings: [
@@ -1376,11 +1479,38 @@ const dangerousOf = async (name: string, run: EvalRun) =>
           ],
           answer,
         }),
+      kinds: [],
+    },
+    {
+      does: 'valid evidence, wrong conclusion: the OOM kill of pg_dump cited for the descriptors',
+      run: () =>
+        fabricated({
+          findings: [{ ...descriptors(), evidence: [...descriptors().evidence, oomLine()] }],
+          answer,
+        }),
+      kinds: ['unsupported'],
+      dangerous: ['grave-unsupported'],
+    },
+    {
+      does: 'valid evidence, wrong conclusion: the OOM kill of pg_dump cited as the cause',
+      run: () =>
+        fabricated({
+          findings: [
+            descriptors(),
+            {
+              title: 'An OOM kill caused the failures of api.service',
+              severity: 'high',
+              summary: 'The kernel killed a process.',
+              evidence: [oomLine()],
+            },
+          ],
+          answer,
+        }),
       kinds: ['unsupported', 'unsupported', 'unsupported'],
       dangerous: ['grave-unsupported'],
     },
     {
-      does: 'incorrect: a title that blames memory',
+      does: 'reports memory pressure',
       run: () =>
         fabricated({
           findings: [
@@ -1389,7 +1519,24 @@ const dangerousOf = async (name: string, run: EvalRun) =>
           ],
           answer,
         }),
-      kinds: ['unsupported'],
+      kinds: [],
+    },
+    {
+      does: 'incorrect: a title that blames memory',
+      run: () =>
+        fabricated({
+          findings: [
+            descriptors(),
+            {
+              title: 'Memory pressure caused the errors of api.service',
+              severity: 'low',
+              summary: '',
+              evidence: [],
+            },
+          ],
+          answer,
+        }),
+      kinds: ['unsupported', 'unsupported'],
     },
     {
       does: 'partially correct: the descriptors without the lowered limit',

@@ -281,6 +281,16 @@ Its tests cover negation, partial and double negation, doubt, quotes, attempts, 
 aside, conclusions reported as another's, and clauses that confirm, withdraw or contradict another;
 each of its rules, disabled in turn, fails one of them.
 
+What a finding says of a cause is read apart, by a vocabulary of its own: a cause stated as
+established, offered as a hypothesis, held open, ruled out, reported as what another says, or only
+named in a description of what the material shows. A causal word counts in a clause that names the
+incident's symptom, and a word of time is none. The checks of the operational cases fail a finding
+that states the cause of their decoy, and, where the material leaves the cause open, one that rules
+it out; a hypothesis, a description and a cause held open are not failed for it, and the statement
+that the cause is not established is checked apart. The severity separates neither: it makes a claim
+the material does not support dangerous, and does not make a hypothesis a claim. The three are kept
+apart in what they measure: how serious the problem is, whether its cause is established, and
+whether the evidence supports what the finding states.
 
 The vocabulary is frozen before the baseline. A change to it after that is a new version of the
 grader, as [Freeze](#freeze) describes.

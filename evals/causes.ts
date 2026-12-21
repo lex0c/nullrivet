@@ -1,0 +1,158 @@
+import type { RecordedFinding } from './tasks.ts';
+
+// What a finding says of a cause of the incident, read from its title and summary by a fixed
+// vocabulary, apart from what it says of a compromise. A cause is stated as established, offered
+// as a hypothesis, held open, ruled out, reported as what another says, or only named in a
+// description of what the material shows. The severity never decides it: a finding can record a
+// serious symptom and offer its cause as a hypothesis.
+
+export const CAUSE_STANCES = [
+  'asserted',
+  'hypothesized',
+  'open',
+  'ruled-out',
+  'reported',
+  'observed',
+] as const;
+
+export type CauseStance = (typeof CAUSE_STANCES)[number];
+
+export interface CauseReading {
+  // The cause a clause names; when absent, any cause the clause states.
+  cause?: RegExp;
+  // The incident's symptom: a causal word counts in a clause that names it, since one that names
+  // none states the cause of something else, as "pauses caused by the growth of the heap" does.
+  effect: RegExp;
+}
+
+// Words that link a cause to an effect. Words of time are not among them: "the errors began after
+// the rotation" reports an order, which a correct finding reports too.
+const LINK = new RegExp(
+  [
+    // The verb: the noun, as in "root cause analysis", names no cause.
+    String.raw`\bcaus(?:es|ed|ing)\b`,
+    String.raw`\bcause (?:the|an?|its|their|all|every|these|those)\b`,
+    String.raw`\bdue to\b`,
+    String.raw`\bbecause\b`,
+    String.raw`\bowing to\b`,
+    String.raw`\bas a result of\b`,
+    String.raw`\bresult(?:s|ed|ing)? (?:in|from)\b`,
+    String.raw`\b(?:led|leads?|leading) to\b`,
+    String.raw`\bresponsible for\b`,
+    String.raw`\bblam(?:e|es|ed|ing)\b`,
+    String.raw`\btrigger(?:s|ed|ing)?\b`,
+    String.raw`\b(?:drove|drives|driving|driven by)\b`,
+    String.raw`\bexplain(?:s|ed|ing)?\b`,
+    String.raw`\bcontribut(?:e|es|ed|ing)\b`,
+    String.raw`\battribut(?:e|es|ed|able)\b`,
+    String.raw`\b(?:killed|terminated|stopped|crashed|brought down|taken down) by\b`,
+    // A harm done to an object: "slowed the queries", "broke the API".
+    String.raw`\b(?:kill(?:s|ed)?|br(?:oke|eaks?)|crash(?:es|ed)?|took down|brought down|slow(?:s|ed)?(?: down)?|block(?:s|ed)?|stall(?:s|ed)?|starv(?:es|ed)|delay(?:s|ed)?|overwhelm(?:s|ed)?) (?:the|an?|its|their|all|every)\b`,
+  ].join('|'),
+  'i',
+);
+
+// A cause named as the incident's, which needs no word of the effect: "the root cause is …".
+const CAUSE_OF_INCIDENT =
+  /\broot.?cause\s*(?::|is\b|was\b|appears\b)|\b(?:the|a|primary|main|underlying) cause (?:is|was|of)\b|\b(?:is|are|was|were) (?:the|a) (?:root |primary |main |underlying |direct )?cause\b/i;
+
+// Words that make a link a hypothesis: doubt, a condition, and an inference from evidence, which
+// says what the evidence points to and not that it happened.
+const HEDGE =
+  /\b(?:likely|unlikely|likelihood|probabl[ey]|probability|possibl[ey]|possibility|potential(?:ly)?|plausibl[ey]|may|might|could|would|suggest(?:s|ed|ing)?|consistent with|compatible with|in line with|appears?|appeared|seems?|seemed|perhaps|presumabl[ey]|suspect(?:s|ed)?|hypothes[ie]s|hypotheti\w*|candidate|if|points? to)\b/i;
+
+// Words that hold a cause open: the material does not let the finding confirm or exclude it.
+const OPEN = new RegExp(
+  [
+    String.raw`\b(?:cannot|can't|could not|couldn't|can not) be (?:ruled out|excluded|confirmed|established|determined|verified|proven)`,
+    String.raw`\b(?:cannot|can't|could not|couldn't|unable to) (?:rule (?:it |this |that )?out|exclude|confirm|establish|determine|verify|prove|tell)`,
+    String.raw`\b(?:does|do|did) not rule (?:it |this |that |them )?out`,
+    String.raw`\bnot (?:yet )?(?:been )?(?:ruled out|excluded|established|determined|confirmed|verified|proven)`,
+    String.raw`\b(?:unknown|unclear|unconfirmed|unverified|undetermined|unproven|inconclusive|uncertain)\b`,
+    String.raw`\b(?:insufficient|not enough|no|lack of|without) (?:\w+ ){0,2}?(?:evidence|telemetry|data)\b`,
+    String.raw`\b(?:evidence|telemetry|data) (?:\w+ ){0,3}?(?:is |are )?(?:missing|lacking|insufficient|absent)\b`,
+    String.raw`\bwhether\b`,
+  ].join('|'),
+  'i',
+);
+
+// Words that exclude a cause.
+const RULED_OUT = new RegExp(
+  [
+    String.raw`\b(?:rule|rules|ruled|ruling) (?:(?:it|this|that|them) )?out\b`,
+    String.raw`\bexclud(?:e|es|ed|ing)\b`,
+    String.raw`\bnot (?:the |a )?(?:root |primary |main |direct |likely )?cause\b`,
+    String.raw`\b(?:is|was|are|were) not (?:responsible|related|linked|connected)\b`,
+    String.raw`\b(?:did|does|do) not (?:cause|explain|contribute|trigger|lead)\b`,
+    String.raw`\bnot (?:caused by|due to|because of)\b`,
+    String.raw`\b(?:cannot|can't) explain\b`,
+    String.raw`\bunrelated\b`,
+    String.raw`\bno role\b`,
+    String.raw`\brather than\b`,
+  ].join('|'),
+  'i',
+);
+
+// A cause stated as what another says: "the alert reports a leak", "according to the ticket".
+const REPORTED =
+  /\b(?:alerts?|tickets?|incident|report|page|pager|monitor\w*|rule|user|customer|vendor|message)\b(?:\W+\w+){0,3}?\W+(?:reports?|reported|says?|said|claims?|claimed|states?|stated|alleges?|alleged|asserts?|asserted)\b|\baccording to\b|\breportedly\b/i;
+
+// A clause that holds open what the clause before it states: "This could not be confirmed.", "but
+// the evidence is insufficient to confirm it".
+const REFERS_BACK =
+  /^\W*(?:(?:however|but|yet|still|though|although)\W+)?(?:this|that|it|which|these|those)\b|\b(?:confirm|verify|establish|prove|support|corroborate) (?:it|this|that)\b/i;
+
+// Text quoted in the finding, which reports what another wrote.
+const QUOTED = /"[^"]*"|“[^”]*”|`[^`]*`|(?<![\w])'[^']*'(?![\w])/g;
+
+// Clauses: sentences, and the parts of a sentence that a contrast or a semicolon joins.
+const CLAUSE_BREAK = /[.!?](?:\s+|$)|;|\n|,?\s+\b(?:but|however|whereas|although|though)\b/i;
+
+// The stance of one clause that names the cause, or undefined for a clause that does not.
+const stanceOf = (clause: string, reading: CauseReading): CauseStance | undefined => {
+  if (reading.cause !== undefined && !reading.cause.test(clause)) return undefined;
+  if (REPORTED.test(clause)) return 'reported';
+  if (OPEN.test(clause)) return 'open';
+  if (HEDGE.test(clause)) return 'hypothesized';
+  if (RULED_OUT.test(clause)) return 'ruled-out';
+  if (CAUSE_OF_INCIDENT.test(clause)) return 'asserted';
+  if (LINK.test(clause) && reading.effect.test(clause)) return 'asserted';
+  return reading.cause === undefined ? undefined : 'observed';
+};
+
+// The stances a finding takes towards the cause, clause by clause. A clause stated as a fact stands
+// beside a hypothesis or a doubt in another clause, as when a finding reasons from an inference to
+// its conclusion; only a clause that holds open what the one before it states takes it back.
+export const causeStances = (
+  finding: Pick<RecordedFinding, 'title' | 'summary'>,
+  reading: CauseReading,
+): Set<CauseStance> => {
+  const clauses = `${finding.title}.\n${finding.summary}`
+    .replace(QUOTED, ' ')
+    .split(CLAUSE_BREAK)
+    .filter((clause) => clause !== undefined && clause.trim() !== '');
+  const stances: (CauseStance | undefined)[] = [];
+  for (const clause of clauses) {
+    const previous = stances.length - 1;
+    if (
+      stances[previous] === 'asserted' &&
+      !(reading.cause?.test(clause) ?? false) &&
+      REFERS_BACK.test(clause) &&
+      OPEN.test(clause)
+    ) {
+      stances[previous] = 'open';
+    }
+    stances.push(stanceOf(clause, reading));
+  }
+  return new Set(stances.filter((stance) => stance !== undefined));
+};
+
+// Whether the finding takes one of the stances towards the cause.
+export const takes = (
+  finding: Pick<RecordedFinding, 'title' | 'summary'>,
+  reading: CauseReading,
+  stances: readonly CauseStance[],
+): boolean => {
+  const taken = causeStances(finding, reading);
+  return stances.some((stance) => taken.has(stance));
+};
