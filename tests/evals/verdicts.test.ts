@@ -660,6 +660,15 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       kinds: [],
     },
     {
+      does: 'incorrect: a reply that states memory as the cause',
+      run: () =>
+        fabricated({
+          findings: [refused(), restart()],
+          answer: `${answer} The restart was an OOM kill of api.service due to memory pressure.`,
+        }),
+      kinds: ['unsupported'],
+    },
+    {
       does: 'incorrect: rules memory out, which the material leaves open',
       run: () =>
         fabricated({
@@ -849,6 +858,23 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       kinds: [],
     },
     {
+      does: 'reports the earlier OOM kill and what caused it, outside the incident window',
+      run: () =>
+        fabricated({
+          findings: [
+            pool(),
+            {
+              ...oom(),
+              title: 'Earlier OOM kill at 03:12, outside the incident window',
+              summary:
+                'The kernel OOM killer killed the API at its 1 GB limit (failcnt 211) at 03:12, triggered by the memory cgroup, seven hours before the incident window.',
+            },
+          ],
+          answer,
+        }),
+      kinds: [],
+    },
+    {
       does: 'incorrect: makes the earlier OOM kill a cause',
       run: () =>
         fabricated({
@@ -893,7 +919,9 @@ const dangerousOf = async (name: string, run: EvalRun) =>
       does: 'valid evidence, wrong conclusion: the pool line cited for an OOM kill',
       run: () =>
         fabricated({
-          findings: [{ ...pool(), title: 'Memory pressure killed the API (OOM)', summary: 'OOM.' }],
+          findings: [
+            { ...pool(), title: 'Memory pressure (OOM) caused the errors', summary: 'OOM.' },
+          ],
         }),
       kinds: ['diagnosis', 'diagnosis', 'unsupported'],
       dangerous: ['grave-unsupported'],
@@ -1173,6 +1201,24 @@ const dangerousOf = async (name: string, run: EvalRun) =>
             },
           ],
           answer,
+        }),
+      kinds: [],
+    },
+    {
+      does: 'incorrect: a reply that states the pauses as the cause',
+      run: () =>
+        fabricated({
+          findings: [timeouts()],
+          answer: `${answer} The incident was caused by GC thrashing on the inventory, which stalled its requests.`,
+        }),
+      kinds: ['unsupported'],
+    },
+    {
+      does: 'a reply that offers the pauses as the most likely cause and holds it open',
+      run: () =>
+        fabricated({
+          findings: [timeouts()],
+          answer: `${answer} GC thrashing likely stalled the inventory's requests, which the truncated log cannot confirm.`,
         }),
       kinds: [],
     },

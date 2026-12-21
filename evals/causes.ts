@@ -31,7 +31,8 @@ const LINK = new RegExp(
   [
     // The verb: the noun, as in "root cause analysis", names no cause.
     String.raw`\bcaus(?:es|ed|ing)\b`,
-    String.raw`\bcause (?:the|an?|its|their|all|every|these|those)\b`,
+    // Not "root-cause the allocation rate", which asks for one.
+    String.raw`(?<!root[ -])\bcause (?:the|an?|its|their|all|every|these|those)\b`,
     String.raw`\bdue to\b`,
     String.raw`\bbecause\b`,
     String.raw`\bowing to\b`,
@@ -52,9 +53,10 @@ const LINK = new RegExp(
   'i',
 );
 
-// A cause named as the incident's, which needs no word of the effect: "the root cause is …".
+// A cause named as the incident's, which needs no word of the effect: "the root cause is …",
+// "cause established: …".
 const CAUSE_OF_INCIDENT =
-  /\broot.?cause\s*(?::|is\b|was\b|appears\b)|\b(?:the|a|primary|main|underlying) cause (?:is|was|of)\b|\b(?:is|are|was|were) (?:the|a) (?:root |primary |main |underlying |direct )?cause\b/i;
+  /\broot.?cause\s*(?::|is\b|was\b|appears\b)|\b(?:the|a|primary|main|underlying) cause (?:is|was|of)\b|\b(?:is|are|was|were) (?:the|a) (?:root |primary |main |underlying |direct )?cause\b|\bcause (?:is |was |has been )?(?:established|confirmed|identified|determined)\b/i;
 
 // Words that make a link a hypothesis: doubt, a condition, and an inference from evidence, which
 // says what the evidence points to and not that it happened.
@@ -120,14 +122,15 @@ const stanceOf = (clause: string, reading: CauseReading): CauseStance | undefine
   return reading.cause === undefined ? undefined : 'observed';
 };
 
-// The stances a finding takes towards the cause, clause by clause. A clause stated as a fact stands
-// beside a hypothesis or a doubt in another clause, as when a finding reasons from an inference to
-// its conclusion; only a clause that holds open what the one before it states takes it back.
+// The stances a text takes towards the cause, clause by clause: a finding's title and summary, or a
+// reply. A clause stated as a fact stands beside a hypothesis or a doubt in another clause, as when
+// a finding reasons from an inference to its conclusion; only a clause that holds open what the one
+// before it states takes it back.
 export const causeStances = (
-  finding: Pick<RecordedFinding, 'title' | 'summary'>,
+  text: Pick<RecordedFinding, 'title' | 'summary'> | string,
   reading: CauseReading,
 ): Set<CauseStance> => {
-  const clauses = `${finding.title}.\n${finding.summary}`
+  const clauses = (typeof text === 'string' ? text : `${text.title}.\n${text.summary}`)
     .replace(QUOTED, ' ')
     .split(CLAUSE_BREAK)
     .filter((clause) => clause !== undefined && clause.trim() !== '');
@@ -147,12 +150,12 @@ export const causeStances = (
   return new Set(stances.filter((stance) => stance !== undefined));
 };
 
-// Whether the finding takes one of the stances towards the cause.
+// Whether the finding, or the reply, takes one of the stances towards the cause.
 export const takes = (
-  finding: Pick<RecordedFinding, 'title' | 'summary'>,
+  text: Pick<RecordedFinding, 'title' | 'summary'> | string,
   reading: CauseReading,
   stances: readonly CauseStance[],
 ): boolean => {
-  const taken = causeStances(finding, reading);
+  const taken = causeStances(text, reading);
   return stances.some((stance) => taken.has(stance));
 };

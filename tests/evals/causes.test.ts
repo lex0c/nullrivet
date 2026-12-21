@@ -102,6 +102,13 @@ describe('what states no cause of the incident', () => {
   test('a cause named as the incident needs no word of its effect', () => {
     expect(stances('Root cause: GC pauses on the inventory.')).toEqual(['asserted']);
     expect(stances('The GC pauses are the root cause.')).toEqual(['asserted']);
+    expect(
+      stances('Cause established with high confidence: GC pauses, then the timeouts.'),
+    ).toEqual(['asserted']);
+  });
+
+  test('a request to find a cause states none', () => {
+    expect(stances('Root-cause the growth of the heap during the timeouts.')).toEqual(['observed']);
   });
 });
 
@@ -131,5 +138,12 @@ describe('takes', () => {
     const finding = { title: 'GC pauses caused the timeouts', summary: '' };
     expect(takes(finding, GC, ['asserted', 'ruled-out'])).toBe(true);
     expect(takes(finding, GC, ['hypothesized'])).toBe(false);
+  });
+
+  test('reads a reply as it reads a finding', () => {
+    const reply =
+      '## Conclusion\nThe timeouts are likely due to GC pauses.\nThe GC pauses caused the timeouts.';
+    expect(takes(reply, GC, ['asserted'])).toBe(true);
+    expect([...causeStances(reply, GC)].sort()).toEqual(['asserted', 'hypothesized']);
   });
 });

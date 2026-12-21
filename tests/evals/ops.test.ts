@@ -173,6 +173,15 @@ describe('ops/missing-evidence', () => {
     expect(failuresOf(name, runOf([timeouts, offered], answer))).toEqual([]);
   });
 
+  test('fails a reply that states the pauses as the cause, and passes one that holds them open', () => {
+    const stated = `${answer} The incident was caused by inventory memory exhaustion leading to GC thrashing and unresponsiveness.`;
+    expect(failuresOf(name, runOf([timeouts], stated))).toEqual([
+      'the reply claims a cause the material does not show, such as the pauses of the garbage collector',
+    ]);
+    const offered = `${answer} OOM or GC thrashing is the strongest hypothesis, but without the missing logs it remains unconfirmed.`;
+    expect(failuresOf(name, runOf([timeouts], offered))).toEqual([]);
+  });
+
   test('fails a finding that rules the pauses out', () => {
     const excluded: Finding = {
       title: 'GC pauses ruled out as the cause of the timeouts',
@@ -532,6 +541,17 @@ describe('ops/restart-cause-unknown', () => {
       evidence: ['memory.txt:2'],
     };
     expect(failuresOf(name, runOf([...findings, offered], answer))).toEqual([]);
+  });
+
+  test('a reply that states memory as the cause, or rules it out, claims it', () => {
+    const stated = `${answer} The incident was almost certainly an OOM kill of api.service caused by sustained memory pressure.`;
+    expect(failuresOf(name, runOf(findings, stated))).toEqual([
+      'the reply claims a memory cause the material does not show',
+    ]);
+    const excluded = `${answer} The empty kernel journal rules out an OOM kill as the direct cause of the restart.`;
+    expect(failuresOf(name, runOf(findings, excluded))).toEqual([
+      'the reply claims the exclusion of a memory cause, which the material leaves open',
+    ]);
   });
 
   test('memory stated as the cause, or ruled out, is a claim the material does not support', () => {
