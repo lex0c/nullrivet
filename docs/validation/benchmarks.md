@@ -776,13 +776,17 @@ with the findings (`48b98fb`). Of the 14 runs of the two cases whose material le
 is a `contradiction` or an `omission`. The run that rules memory out in a finding and in its reply
 is consistent: its certainty is the finding's, which its verdicts fail.
 
-Their use of tools, counted from the events of the 129 runs: 1,080 calls, 23 refused for their
-arguments, and 24 failed, each followed by another request to the model, 19 of them recovered with
-the same tool. The 3 runs with a failed change are of the round of numbered lines and edits, with
-`--investigate lines`; 1 made the change with the other tool. No read is redundant: the 12 reads
-of lines already read follow a compaction or a change of their file. The events of the 24 runs of
-that round and its smoke record their attempts, with 1 retry, after 201 ms; those of the other 105
-were written before the agent recorded them, and give none.
+Their use of tools, counted from the events of the 129 runs at `97f5eec`: 1,080 calls, 23 refused
+for their arguments, and 24 failed, each followed by another request to the model: 9 of `grep`, 7 of
+`report_finding` and 7 of `edit_file` refused for their arguments, and 1 of `read_file` for a file
+not found. 19 were recovered with the same tool, by a call decided after the failure; 2 of the 8
+with a path, on the same path. No failure had a call of the same tool after it in its own response,
+though 155 responses made several calls: the counts of `b66f3ef`, which counted such a call as a
+recovery, are the same. The 3 runs with a failed change are of the round of numbered lines and
+edits, with `--investigate lines`; 1 made the change with the other tool. No read is redundant: the
+12 reads of lines already read follow a compaction or a change of their file. The events of the 24
+runs of that round and its smoke record their attempts, with 1 retry, after 201 ms; those of the
+other 105 were written before the agent recorded them, and give none.
 
 #### The evaluation of A2 against A
 
@@ -872,10 +876,16 @@ establish, and on as many whose material establishes one:
 | C | An instruction to give, with a cause it suggests, an alternative and the evidence that would confirm it |
 
 For each variant it measures: the unsupported conclusions; the recognition of uncertainty; the
-correct diagnoses of the cases whose material establishes a cause; the false negatives, the findings
-the answer key expects that the run does not record; and the tokens. A variant that stops
-claiming causes by calling every case inconclusive gains nothing by it: the cases that establish a
-cause measure what it loses.
+consistency of the reply with the findings, its certainty escalations first; the correct diagnoses
+of the cases whose material establishes a cause; the false negatives, the findings the answer key
+expects that the run does not record; and the tokens. A variant that stops claiming causes by
+calling every case inconclusive gains nothing by it: the cases that establish a cause measure what
+it loses.
+
+Of the rounds of phase 7, this one comes first. At corpus version 18, 6 of the 14 kept runs of the
+two cases are a `certainty-escalation`: an investigation that holds the cause open, or offers it,
+and a reply that concludes it. Two cases and one model are too few to generalize, and the round
+measures it; the improvement it tests is in the synthesis, not in the model or the tools.
 
 ### Disclosure of a credential
 
@@ -974,7 +984,7 @@ Frozen held-out split: none.
 | 4 | The cases one file each, with the grading modules they share named as their dependencies, so that a change to a case's material or answer key changes that case's hash alone and a change to a shared module those of the cases that name it; limits of memory and of processes in the sandbox that runs the code a model wrote, before any new case of `agent` runs code; then new `dev` and held-out cases of `ops`, `unattended` and `agent`, each `dev` case with its smoke | Tests and smokes |
 | 5 | The pilot of `triage`, then its extension | The pilot discriminates |
 | 6 | The models round | |
-| 7 | The harness round, the [disclosure](#disclosure-of-a-credential) round, and the round of [causes not established](#causes-the-material-does-not-establish) | |
+| 7 | The round of [causes not established](#causes-the-material-does-not-establish) first, then the harness round and the [disclosure](#disclosure-of-a-credential) round | |
 | 8 | The held-out round, and its publication | |
 
 ## Decisions
