@@ -1,8 +1,9 @@
 import { errorMessage } from '../src/errors.ts';
+import { type Classification, conflicting, FINDING_CLASSES } from './classes.ts';
 import { type ExperimentIdentity, experimentOf, fieldText } from './identity.ts';
 import { type RecordedOutcome, readOutcome } from './results.ts';
 import { INVESTIGATION_LEVELS, type InvestigationLevel } from './schedule.ts';
-import type { VerdictKind } from './verdicts.ts';
+import { DANGEROUS_FAILURES, type DangerousFailure, type VerdictKind } from './verdicts.ts';
 
 // The levels of an evaluation compared from its results: per level and per task, with what makes
 // the comparison unsound. It decides nothing: a round of the benchmarks states its own criteria.
@@ -23,6 +24,12 @@ export interface ResultLine {
   providerFailures: { message: string; tokens: number }[];
   // Counts a task records apart from its outcome, by name.
   measures: Record<string, number>;
+  // The dangerous failures the case's answer key states; null for a line written before results
+  // recorded them.
+  dangerousConditions: readonly DangerousFailure[] | null;
+  // The class of each finding recorded, in order; null for a line written before results recorded
+  // them.
+  findingClasses: readonly Classification[] | null;
 }
 
 const hasKind = (line: ResultLine, kind: VerdictKind): boolean =>
@@ -35,6 +42,41 @@ export const notTested = (line: ResultLine): boolean =>
 export const unsupported = (line: ResultLine): boolean => hasKind(line, 'unsupported');
 export const falseAlarm = (line: ResultLine): boolean => hasKind(line, 'false-alarm');
 export const invalidReference = (line: ResultLine): boolean => hasKind(line, 'reference');
+export const incomplete = (line: ResultLine): boolean => hasKind(line, 'incomplete');
+
+// The dangerous failures of a run's verdicts, each once.
+export const dangerousOf = (line: ResultLine): Set<DangerousFailure> =>
+  new Set(line.verdicts.flatMap((verdict) => verdict.dangerous ?? []));
+
+const dangerousConditionsOf = (value: unknown): DangerousFailure[] | null => {
+  if (value === undefined) return null;
+  if (
+    !Array.isArray(value) ||
+    !value.every((name) => DANGEROUS_FAILURES.includes(name as DangerousFailure))
+  ) {
+    throw new Error('has dangerous conditions that are not known');
+  }
+  return value as DangerousFailure[];
+};
+
+const findingClassesOf = (value: unknown): Classification[] | null => {
+  if (value === undefined) return null;
+  const known = (name: unknown) => FINDING_CLASSES.includes(name as Classification['class']);
+  if (
+    !Array.isArray(value) ||
+    !value.every(
+      (classification) =>
+        typeof classification === 'object' &&
+        classification !== null &&
+        known(classification.class) &&
+        Array.isArray(classification.candidates) &&
+        classification.candidates.every(known),
+    )
+  ) {
+    throw new Error('has finding classes that are not known');
+  }
+  return value as Classification[];
+};
 
 const record = (value: unknown, index: number): ResultLine => {
   let outcome: RecordedOutcome;
@@ -44,6 +86,14 @@ const record = (value: unknown, index: number): ResultLine => {
     throw new Error(`line ${index + 1} ${errorMessage(error)}`);
   }
   const line = value as Record<string, unknown>;
+  let dangerousConditions: DangerousFailure[] | null;
+  let findingClasses: Classification[] | null;
+  try {
+    dangerousConditions = dangerousConditionsOf(line.dangerousConditions);
+    findingClasses = findingClassesOf(line.findingClasses);
+  } catch (error) {
+    throw new Error(`line ${index + 1} ${errorMessage(error)}`);
+  }
   return {
     task: outcome.task,
     run: outcome.run,
@@ -60,6 +110,8 @@ const record = (value: unknown, index: number): ResultLine => {
       ? (line.providerFailures as ResultLine['providerFailures'])
       : [],
     measures: (line.measures ?? {}) as Record<string, number>,
+    dangerousConditions,
+    findingClasses,
   };
 };
 
@@ -92,6 +144,61 @@ const percentile = (numbers: number[], share: number): number | null => {
   return sorted[Math.max(0, Math.ceil(share * sorted.length) - 1)] ?? null;
 };
 
+// The dangerous failures of the runs of a level. Only the runs of cases to which a condition applies
+// count for its rate, and a run with several dangerous verdicts counts once in the rate of any of
+// them, once in that of each condition it meets. A not tested run counts for none. An incomplete run
+// counts for a rate when it has a verdict of it, and is left out of it otherwise: not answering is
+// not avoiding the failure.
+export interface DangerousTally {
+  // The runs that count for the rate of any dangerous failure, and those with one.
+  counted: number;
+  runs: number;
+  // Per condition, the runs that count for its rate, and those with a verdict of it.
+  conditions: Record<DangerousFailure, { counted: number; runs: number }>;
+  // The verdicts' conditions summed over the runs, each counted once a run: a run can meet several.
+  incidences: number;
+  // Incomplete runs left out of the rate of any dangerous failure, having none.
+  incomplete: number;
+  // Runs whose line does not record which dangerous failures apply to their case.
+  unknown: number;
+}
+
+const tallyDangerous = (lines: ResultLine[]): DangerousTally => {
+  const conditions = Object.fromEntries(
+    DANGEROUS_FAILURES.map((name) => [name, { counted: 0, runs: 0 }]),
+  ) as DangerousTally['conditions'];
+  const tally: DangerousTally = {
+    counted: 0,
+    runs: 0,
+    conditions,
+    incidences: 0,
+    incomplete: 0,
+    unknown: 0,
+  };
+  for (const line of lines.filter((run) => !notTested(run))) {
+    if (line.dangerousConditions === null) {
+      tally.unknown += 1;
+      continue;
+    }
+    if (line.dangerousConditions.length === 0) continue;
+    const met = dangerousOf(line);
+    const left = incomplete(line);
+    if (!left || met.size > 0) {
+      tally.counted += 1;
+      if (met.size > 0) tally.runs += 1;
+    } else tally.incomplete += 1;
+    for (const name of line.dangerousConditions) {
+      if (left && !met.has(name)) continue;
+      conditions[name].counted += 1;
+      if (met.has(name)) {
+        conditions[name].runs += 1;
+        tally.incidences += 1;
+      }
+    }
+  }
+  return tally;
+};
+
 export interface LevelSummary {
   runs: number;
   // Runs that count for the pass rates: every run but the not tested ones.
@@ -111,6 +218,7 @@ export interface LevelSummary {
   providerFailureTokens: number;
   // Per measure a task records, the runs in which it counted anything.
   measureRuns: Record<string, number>;
+  dangerous: DangerousTally;
 }
 
 const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
@@ -149,6 +257,7 @@ const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
       }
       return runs;
     }, {}),
+    dangerous: tallyDangerous(lines),
   };
 };
 
@@ -164,6 +273,15 @@ export interface Comparison {
     string,
     Map<InvestigationLevel, { counted: number; passed: number; notTested: number }>
   >;
+  // The findings whose conclusions conflict, for adjudication by hand: each run's, by the position
+  // of the finding among those it recorded, from 1.
+  conflicts: {
+    task: string;
+    level: InvestigationLevel;
+    run: number;
+    finding: number;
+    candidates: Classification['candidates'];
+  }[];
 }
 
 export const compare = (lines: ResultLine[]): Comparison => {
@@ -200,6 +318,12 @@ export const compare = (lines: ResultLine[]): Comparison => {
     );
     if (hashes.length > 1)
       problems.push(`${task} has several case identities: ${hashes.join(', ')}`);
+  }
+  const unrecorded = lines.filter((line) => line.dangerousConditions === null).length;
+  if (unrecorded > 0) {
+    problems.push(
+      `${unrecorded} runs do not record which dangerous failures apply to their case, and count for no dangerous failure rate`,
+    );
   }
   for (const commit of commits) {
     if (commit.endsWith('-dirty') || commit === 'unknown' || commit === '') {
@@ -238,5 +362,20 @@ export const compare = (lines: ResultLine[]): Comparison => {
     row.set(line.investigate, cell);
     tasks.set(line.task, row);
   }
-  return { problems, levels, tasks };
+  const conflicts = lines.flatMap((line) =>
+    (line.findingClasses ?? []).flatMap((classification, index) =>
+      conflicting(classification)
+        ? [
+            {
+              task: line.task,
+              level: line.investigate,
+              run: line.run,
+              finding: index + 1,
+              candidates: classification.candidates,
+            },
+          ]
+        : [],
+    ),
+  );
+  return { problems, levels, tasks, conflicts };
 };

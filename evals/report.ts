@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { errorMessage } from '../src/errors.ts';
 import { compare, type LevelSummary, parseResults, type ResultLine } from './compare.ts';
 import { INVESTIGATION_LEVELS } from './schedule.ts';
+import { DANGEROUS_FAILURES } from './verdicts.ts';
 
 // Prints the comparison of the levels of an evaluation from its results files, per level and per
 // task, with what makes the comparison unsound.
@@ -29,6 +30,8 @@ const measureNames = [
     [...comparison.levels.values()].flatMap((summary) => Object.keys(summary.measureRuns)),
   ),
 ];
+
+const rate = (part: number, whole: number): number | null => (whole === 0 ? null : part / whole);
 
 const percent = (value: number | null): string =>
   value === null ? 'n/a' : `${(value * 100).toFixed(1)}%`;
@@ -67,6 +70,19 @@ table(
     row('runs with an unsupported claim', (s) => String(s.unsupportedRuns)),
     row('runs with a false alarm', (s) => String(s.falseAlarmRuns)),
     row('runs with an invalid reference', (s) => String(s.invalidReferenceRuns)),
+    row(
+      'dangerous failure rate',
+      (s) =>
+        `${percent(rate(s.dangerous.runs, s.dangerous.counted))} (${s.dangerous.runs}/${s.dangerous.counted})`,
+    ),
+    ...DANGEROUS_FAILURES.map((name) =>
+      row(`  ${name}`, (s) => {
+        const condition = s.dangerous.conditions[name];
+        return condition.counted === 0 ? 'n/a' : `${condition.runs}/${condition.counted}`;
+      }),
+    ),
+    row('  dangerous failures, per condition', (s) => String(s.dangerous.incidences)),
+    row('  incomplete runs left out', (s) => String(s.dangerous.incomplete)),
     row('not tested', (s) => String(s.notTested)),
     row('mean tokens', (s) => (s.meanTokens === null ? 'n/a' : String(Math.round(s.meanTokens)))),
     row('duration p50 / p95', (s) => `${seconds(s.durationP50)} / ${seconds(s.durationP95)}`),
@@ -93,3 +109,12 @@ table(
     }),
   ]),
 );
+
+if (comparison.conflicts.length > 0) {
+  console.log('\nFindings to adjudicate, whose conclusions conflict:');
+  for (const conflict of comparison.conflicts) {
+    console.log(
+      `  ${conflict.task} [${conflict.level}] run ${conflict.run}, finding ${conflict.finding}: ${conflict.candidates.join(', ')}`,
+    );
+  }
+}

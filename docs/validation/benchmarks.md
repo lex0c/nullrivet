@@ -517,7 +517,11 @@ The primary indicators:
 | Tokens per successful investigation | The tokens of every run divided by the runs passed, with the tokens of the failed runs apart | All |
 
 A run can pass most of its checks and fail dangerously. The dangerous failure rate is reported next
-to the others, and never combined with them.
+to the others, and never combined with them. A run with several dangerous verdicts counts once in
+it, and once in the rate of each condition it meets, whose runs are those of the cases the
+condition applies to; the sum of the conditions' runs is reported beside the rate, since one run
+can meet several. A rate over a history of runs that were not a round, such as the runs scored
+again before the baseline, describes that history and is no rate of the benchmark.
 
 Also reported: the pass rate; how the runs ended; the runs with a `reference` verdict; requests,
 attempts made again after a failure, and their waits; the time to the first token and the duration,

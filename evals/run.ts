@@ -388,6 +388,11 @@ const writeResult = (
     // The class of each finding recorded, in order, with the classes its words name: none for an
     // `unclassified` finding that names no class, several for one whose conclusions conflict.
     findingClasses: findingsOf(run).map(classify),
+    // The dangerous failures the case's answer key states: the rates of those the run counts for.
+    dangerousConditions: task.key?.dangerous ?? [],
+    // Whether a file of the task's directory changed, which the check of a refused write reads and
+    // which a later grading cannot tell from the events.
+    changed: run.changed,
     endReason: run.events.findLast((e) => e.type === 'agent:end')?.reason ?? null,
     exitCode: run.code,
     durationMs: Math.round(run.ms),

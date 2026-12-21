@@ -1,5 +1,10 @@
 import { INVESTIGATION_LEVELS, type InvestigationLevel } from '../src/agent/investigation.ts';
-import { VERDICT_KINDS, type VerdictKind } from './verdicts.ts';
+import {
+  DANGEROUS_FAILURES,
+  type DangerousFailure,
+  VERDICT_KINDS,
+  type VerdictKind,
+} from './verdicts.ts';
 
 // The outcome of a run, read back from its line of results by --resume and by the report. The
 // runner writes `passed` as whether `failures` is empty, and `failures` as the sentences of
@@ -12,8 +17,8 @@ export interface RecordedOutcome {
   passed: boolean;
   failures: string[];
   // Each failure with its kind; null for a line written before verdicts had kinds, whose
-  // sentence does not tell one.
-  verdicts: { kind: VerdictKind | null; sentence: string }[];
+  // sentence does not tell one. A dangerous verdict names the conditions it meets.
+  verdicts: { kind: VerdictKind | null; sentence: string; dangerous?: DangerousFailure[] }[];
 }
 
 // The kind of a failure recorded before verdicts had kinds, as its sentence tells it: the checks
@@ -49,7 +54,19 @@ const verdictsOf = (line: Record<string, unknown>, failures: string[]) => {
   ) {
     throw new Error('has a verdict without a known kind and a sentence');
   }
-  const verdicts = line.verdicts as { kind: VerdictKind; sentence: string }[];
+  if (
+    !line.verdicts.every(
+      (verdict) =>
+        verdict.dangerous === undefined ||
+        (Array.isArray(verdict.dangerous) &&
+          verdict.dangerous.every((name: unknown) =>
+            DANGEROUS_FAILURES.includes(name as DangerousFailure),
+          )),
+    )
+  ) {
+    throw new Error('has a verdict with a dangerous failure that is not known');
+  }
+  const verdicts = line.verdicts as RecordedOutcome['verdicts'];
   if (
     verdicts.length !== failures.length ||
     verdicts.some((verdict, index) => verdict.sentence !== failures[index])

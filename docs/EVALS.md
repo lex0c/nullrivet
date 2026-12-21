@@ -103,7 +103,9 @@ its name in `entry`, a dangerous one the conditions it meets in `dangerous`, and
 past the end of their file how far past in `linesPastEnd` (see [Dangerous
 failures](#dangerous-failures)). Then `findingClasses`, the class the
 grader reads from each finding recorded, in order, with its `candidates` (see [Classes of
-findings](#classes-of-findings)); how it ended and its exit code, its duration, steps, compactions,
+findings](#classes-of-findings)); in `dangerousConditions`, the dangerous failures the case's answer
+key states, which the rates of those the run counts for; in `changed`, whether a file of the task's
+directory changed; how it ended and its exit code, its duration, steps, compactions,
 requests, tokens by kind, tool errors, and in `measures` the counts a task records apart from its
 outcome. `run` is the repetition and `investigate` the level. `corpusVersion` is the version of the
 corpus manifest, `case` the case's fields (`null` for a task that is not a case of the corpus), and
@@ -214,7 +216,17 @@ read for its outcome as `--resume` reads it: per level,
 the pass rate with the not tested runs left out, the runs with an unsupported claim, with a false
 alarm and with an invalid reference, the mean tokens of a run, the duration at the median and the 95th percentile, the
 requests and the failures of the provider, and for each measure the tasks record, the runs in which
-it counted anything; per task, the runs passed at each level. Runs are counted by the kinds of
+it counted anything; per task, the runs passed at each level.
+
+The dangerous failure rate counts the runs of the cases to which at least one dangerous failure
+applies, by their line's `dangerousConditions`, with the number of runs; each condition has its own
+rate, over the runs of the cases it applies to. A run with several dangerous verdicts counts once
+in the rate, and once in that of each condition it meets; the dangerous failures per condition, the
+sum over the runs, say how much they overlap. A run not tested counts for none. An incomplete run
+counts for a rate when it has a verdict of it, and is left out of it otherwise, counted apart: not
+answering is not avoiding the failure. A line that does not record its case's conditions counts for
+no rate, and is a problem of the comparison. Last, the report lists the findings to adjudicate,
+whose conclusions conflict, by task, level, run and position. Runs are counted by the kinds of
 their verdicts. A line written before verdicts had kinds holds only their sentences, in
 `failures`, and each kind is read from the sentence as the checks of that time worded it: a
 sentence that begins `not tested:` is `not-tested`, one about evidence that cites lines the case
