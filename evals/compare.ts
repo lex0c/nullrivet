@@ -1,4 +1,6 @@
+import { errorMessage } from '../src/errors.ts';
 import { fieldText, identityOf, type RunIdentity } from './identity.ts';
+import { type RecordedOutcome, readOutcome } from './results.ts';
 import { INVESTIGATION_LEVELS, type InvestigationLevel } from './schedule.ts';
 
 // The levels of an evaluation compared from its results: per level and per task, with what makes
@@ -38,24 +40,20 @@ export const invalidReference = (line: ResultLine): boolean =>
   line.failures.some((failure) => INVALID_REFERENCE.test(failure));
 
 const record = (value: unknown, index: number): ResultLine => {
-  if (typeof value !== 'object' || value === null) {
-    throw new Error(`line ${index + 1} is not a JSON object`);
+  let outcome: RecordedOutcome;
+  try {
+    outcome = readOutcome(value);
+  } catch (error) {
+    throw new Error(`line ${index + 1} ${errorMessage(error)}`);
   }
   const line = value as Record<string, unknown>;
-  const level = line.investigate ?? 'none';
-  if (!INVESTIGATION_LEVELS.includes(level as InvestigationLevel)) {
-    throw new Error(`line ${index + 1} has an unknown level: ${String(level)}`);
-  }
-  if (typeof line.task !== 'string' || typeof line.passed !== 'boolean') {
-    throw new Error(`line ${index + 1} has no task or outcome`);
-  }
   return {
-    task: line.task,
-    run: Number(line.run),
-    investigate: level as InvestigationLevel,
+    task: outcome.task,
+    run: outcome.run,
+    investigate: outcome.level,
     identity: identityOf(line),
-    passed: line.passed,
-    failures: Array.isArray(line.failures) ? line.failures.map(String) : [],
+    passed: outcome.passed,
+    failures: outcome.failures,
     durationMs: Number(line.durationMs),
     compactions: Number(line.compactions ?? 0),
     requests: Number(line.requests ?? 0),

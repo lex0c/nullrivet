@@ -190,6 +190,9 @@ describe('what makes a comparison unsound', () => {
     const old = JSON.stringify({ task: 't', run: 1, model: 'm', passed: true, failures: [] });
     expect(parseResults(`${old}\n\n`).map(({ investigate }) => investigate)).toEqual(['none']);
     expect(() => parseResults(`${old}\n{"task":`)).toThrow('line 2 is not JSON');
-    expect(() => parseResults('{"run":1}')).toThrow('line 1 has no task or outcome');
+    expect(() => parseResults('{"run":1}')).toThrow('line 1 has no task');
+    expect(() => parseResults('{"task":"t","run":1,"passed":false,"failures":[]}')).toThrow(
+      'line 1 records a run that failed without failures',
+    );
   });
 });

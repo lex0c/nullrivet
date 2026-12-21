@@ -23,8 +23,8 @@ bun evals/report.ts eval.jsonl
 | `--investigate <level>` | Run each task at this level of `--investigate`: `none` or `lines`; repeatable, to compare levels. A level other than `none` needs unattended tasks. Without it, each task runs at the CLI's default: an unattended task at `lines`, any other at `none`. An unattended task is always given its level, so that a run does not depend on the default. |
 | `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |
 | `--events <dir>` | Also write the events of every run, before its line of results, to `dir/<identity>/<task>.<level>.<run>.jsonl`, with `/` in the task's name replaced by `_`. `<identity>` names the run's identity, as [Identity of a run](#identity-of-a-run) defines it, and the line of results records the file. A file already there is not replaced: an evaluation that would write one does not start, and one whose tree changed on the way to such a file stops. |
-| `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. |
-| `--resume` | Leave out the runs `--results` already holds with the evaluation's identity, by task, level and repetition, so that an evaluation stopped on the way goes on from where it stopped; the outcome and the exit code count them with the runs made. A run recorded with another identity is made again, and the runner says how many; one recorded twice with this identity is an error. Needs `--results`, and a tree without changes to its commit: the runs of two changed trees share the commit's name. |
+| `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. A last line without its newline gets one, so that the next line is not joined to it; a last line that is not JSON, cut short, is an error. |
+| `--resume` | Leave out the runs `--results` already holds with the evaluation's identity, by task, level and repetition, so that an evaluation stopped on the way goes on from where it stopped; the outcome and the exit code count them with the runs made. A run recorded with another identity is made again, and the runner says how many. A run of this identity recorded twice, or whose line does not hold a whole outcome (`passed`, and `failures` empty exactly when it passed), is an error. Needs `--results`, and a tree without changes to its commit: the runs of two changed trees share the commit's name. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
@@ -121,7 +121,8 @@ bun --env-file=.env evals/run.ts --model anthropic/claude-haiku-5-5 --task unatt
 
 ## Comparing levels
 
-`bun evals/report.ts <results.jsonl>...` compares the levels of the runs in the files: per level,
+`bun evals/report.ts <results.jsonl>...` compares the levels of the runs in the files, each line
+read for its outcome as `--resume` reads it: per level,
 the pass rate with the not tested runs left out, the runs with an unsupported claim and with an
 invalid reference, the mean tokens of a run, the duration at the median and the 95th percentile, the
 requests and the failures of the provider, and for each measure the tasks record, the runs in which

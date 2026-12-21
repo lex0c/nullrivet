@@ -62,7 +62,8 @@ describe('resuming from a results file', () => {
     providerSettings: { A: '1', B: '2' },
   };
   const line = (fields: Record<string, unknown>) =>
-    JSON.stringify({ ...identity, task: 't1', run: 1, ...fields });
+    JSON.stringify({ ...identity, task: 't1', run: 1, passed: true, failures: [], ...fields });
+  const FAILED = { passed: false, failures: ['the answer does not name the cause'] };
   const keysOf = (text: string) => recordedRuns(text, identity).runs;
 
   test('leaves out the runs recorded for the same model and effort, and only those', () => {
@@ -104,7 +105,7 @@ describe('resuming from a results file', () => {
 
   test('makes again a run recorded at another commit or configuration of the provider', () => {
     const others = [
-      line({ investigate: 'lines', commit: 'c0', passed: false }),
+      line({ investigate: 'lines', commit: 'c0', ...FAILED }),
       line({ investigate: 'lines', endpoint: 'https://gateway.example' }),
       line({ investigate: 'lines', endpointPathSha256: 'p2' }),
       line({ investigate: 'lines', providerSettings: {} }),
@@ -124,8 +125,20 @@ describe('resuming from a results file', () => {
     expect(elsewhere).toBe(0);
   });
 
+  test('refuses a run of the evaluation whose line does not hold a whole outcome', () => {
+    expect(() => keysOf(line({ passed: false, failures: undefined }))).toThrow(
+      'line 1 of the results has no list of failures',
+    );
+    expect(() => keysOf(line({ passed: undefined }))).toThrow(
+      'line 1 of the results has no outcome, `passed`',
+    );
+    expect(() => keysOf('null')).toThrow('line 1 of the results is not a JSON object');
+    // A line of another identity is not this evaluation's, and is not read for its outcome.
+    expect(keysOf(line({ commit: 'c0', passed: undefined })).size).toBe(0);
+  });
+
   test('refuses a run recorded twice for the evaluation', () => {
-    const twice = [line({ investigate: 'lines', passed: false }), line({ investigate: 'lines' })];
+    const twice = [line({ investigate: 'lines', ...FAILED }), line({ investigate: 'lines' })];
     expect(() => keysOf(twice.join('\n'))).toThrow(
       'line 2 of the results records again run 1 of t1 [lines]',
     );

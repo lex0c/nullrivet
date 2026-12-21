@@ -27,6 +27,7 @@ import {
   PROVIDER_WAIT_LIMIT_MS,
   pauseAfter,
   planRuns,
+  type RecordedRun,
   recordedRuns,
   runKey,
 } from './schedule.ts';
@@ -70,14 +71,30 @@ if (!Number.isSafeInteger(repeat) || repeat < 1 || repeat > MAX_REPEAT) {
   console.error(`--repeat needs an integer from 1 to ${MAX_REPEAT}, got '${values.repeat}'`);
   process.exit(2);
 }
-// A results file that cannot be written is found before any run spends tokens.
+// A results file that cannot be written is found before any run spends tokens. Each line is
+// appended after the file's last one, so a last line without its newline would be joined to the
+// next: a whole line gets its newline, and a line cut short is an error, as what it held is lost.
 if (values.results !== undefined) {
+  let text: string;
   try {
     appendFileSync(values.results, '');
+    text = readFileSync(values.results, 'utf8');
   } catch (error) {
     console.error(`--results cannot be written: ${errorMessage(error)}`);
     process.exit(2);
   }
+  const last = text.slice(text.lastIndexOf('\n') + 1);
+  if (last.trim().length > 0) {
+    try {
+      JSON.parse(last);
+    } catch {
+      console.error(
+        `--results ends with a line cut short, line ${text.split('\n').length}, which is not JSON: remove it, or give another file`,
+      );
+      process.exit(2);
+    }
+  }
+  if (text.length > 0 && !text.endsWith('\n')) appendFileSync(values.results, '\n');
 }
 if (values.resume === true && values.results === undefined) {
   console.error('--resume needs --results, whose runs it leaves out');
@@ -437,7 +454,7 @@ const attempt = async (task: EvalTask, planned: PlannedRun): Promise<Attempted> 
 };
 
 // The runs the results held before this invocation, by key, each with its line.
-let recorded = new Map<string, Record<string, unknown>>();
+let recorded = new Map<string, RecordedRun>();
 let elsewhere = 0;
 const startCommit = commitOf(values.results);
 if (values.resume === true && values.results !== undefined && existsSync(values.results)) {
@@ -495,19 +512,21 @@ const groupOf = (run: PlannedRun): string => (comparing ? `${run.task} [${run.le
 const groups = new Map<string, RunSummary[]>();
 let failedRuns = 0;
 // A run recorded before this invocation, as the outcome counts it.
-const summaryOf = (record: Record<string, unknown>): RunSummary => ({
-  steps: Number(record.steps ?? 0),
-  tokens: Object.values((record.tokens ?? {}) as Record<string, unknown>).reduce<number>(
+const summaryOf = ({ line, failures }: RecordedRun): RunSummary => ({
+  steps: Number(line.steps ?? 0),
+  tokens: Object.values((line.tokens ?? {}) as Record<string, unknown>).reduce<number>(
     (sum, count) => sum + Number(count),
     0,
   ),
-  compactions: Number(record.compactions ?? 0),
-  ms: Number(record.durationMs ?? 0),
-  failures: Array.isArray(record.failures) ? record.failures.map(String) : [],
+  compactions: Number(line.compactions ?? 0),
+  ms: Number(line.durationMs ?? 0),
+  failures,
   kept: undefined,
 });
 for (const run of earlier) {
-  const summary = summaryOf(recorded.get(runKey(run)) ?? {});
+  const recordedRun = recorded.get(runKey(run));
+  if (recordedRun === undefined) throw new Error(`run ${runKey(run)} is not recorded`);
+  const summary = summaryOf(recordedRun);
   if (summary.failures.length > 0) failedRuns += 1;
   groups.set(groupOf(run), [...(groups.get(groupOf(run)) ?? []), summary]);
 }

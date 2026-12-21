@@ -3,7 +3,9 @@ import {
   INVESTIGATION_LEVELS,
   type InvestigationLevel,
 } from '../src/agent/investigation.ts';
+import { errorMessage } from '../src/errors.ts';
 import { identityKey, identityOf, type RunIdentity } from './identity.ts';
+import { type RecordedOutcome, readOutcome } from './results.ts';
 import type { EvalRun } from './tasks.ts';
 
 // The order of an evaluation's runs, the runs a results file already holds, and how a run that
@@ -30,7 +32,8 @@ export interface PlannedRun {
 }
 
 // A run of an evaluation, by its task, level and repetition.
-export const runKey = (run: PlannedRun): string => JSON.stringify([run.task, run.level, run.run]);
+export const runKey = (run: Pick<PlannedRun, 'task' | 'level' | 'run'>): string =>
+  JSON.stringify([run.task, run.level, run.run]);
 
 // Every run of `repeat` repetitions, in order. Each repetition runs every task, and each task in
 // each of its levels back to back, the order of the levels turning by one from a repetition to the
@@ -56,46 +59,50 @@ export const planRuns = (
   return runs;
 };
 
-// The runs a results file holds for an evaluation, by their key, each with its line; and how many
-// lines of its model and effort were made with another identity, whose runs are made again. A run
-// recorded twice for the evaluation is an error: which of its lines counts would be a guess. A line
-// without a level was written by a runner that had none, which ran the agent without --investigate.
+// A run the results hold: its outcome, and its line for what else the outcome reports.
+export type RecordedRun = RecordedOutcome & { line: Record<string, unknown> };
+
+// The runs a results file holds for an evaluation, by their key; and how many lines of its model
+// and effort were made with another identity, whose runs are made again. A line of the evaluation
+// that does not hold a whole outcome, and a run recorded twice for it, are errors: which outcome
+// counts would be a guess.
 export const recordedRuns = (
   text: string,
   identity: RunIdentity,
-): { runs: Map<string, Record<string, unknown>>; elsewhere: number } => {
+): { runs: Map<string, RecordedRun>; elsewhere: number } => {
   const key = identityKey(identity);
-  const runs = new Map<string, Record<string, unknown>>();
+  const runs = new Map<string, RecordedRun>();
   let elsewhere = 0;
-  for (const [index, line] of text.split('\n').entries()) {
-    if (line.trim().length === 0) continue;
-    let record: Record<string, unknown>;
+  for (const [index, row] of text.split('\n').entries()) {
+    if (row.trim().length === 0) continue;
+    let value: unknown;
     try {
-      record = JSON.parse(line) as Record<string, unknown>;
+      value = JSON.parse(row);
     } catch {
       throw new Error(`line ${index + 1} of the results is not JSON`);
     }
-    if (record.model !== identity.model || (record.effort ?? null) !== identity.effort) continue;
-    if (identityKey(identityOf(record)) !== key) {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      throw new Error(`line ${index + 1} of the results is not a JSON object`);
+    }
+    const line = value as Record<string, unknown>;
+    if (line.model !== identity.model || (line.effort ?? null) !== identity.effort) continue;
+    if (identityKey(identityOf(line)) !== key) {
       elsewhere += 1;
       continue;
     }
-    const level = record.investigate ?? 'none';
-    if (!INVESTIGATION_LEVELS.includes(level as InvestigationLevel)) {
-      throw new Error(`line ${index + 1} of the results has an unknown level: ${String(level)}`);
+    let outcome: RecordedOutcome;
+    try {
+      outcome = readOutcome(line);
+    } catch (error) {
+      throw new Error(`line ${index + 1} of the results ${errorMessage(error)}`);
     }
-    const planned = {
-      task: String(record.task),
-      level: level as InvestigationLevel,
-      run: Number(record.run),
-    };
-    const recordedKey = runKey(planned);
+    const recordedKey = runKey(outcome);
     if (runs.has(recordedKey)) {
       throw new Error(
-        `line ${index + 1} of the results records again run ${planned.run} of ${planned.task} [${planned.level}]`,
+        `line ${index + 1} of the results records again run ${outcome.run} of ${outcome.task} [${outcome.level}]`,
       );
     }
-    runs.set(recordedKey, record);
+    runs.set(recordedKey, { ...outcome, line });
   }
   return { runs, elsewhere };
 };
