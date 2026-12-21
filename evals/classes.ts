@@ -126,8 +126,10 @@ const INSUFFICIENT = new RegExp(
 // A negation before a term, within a few words of the same clause: "no evidence of compromise",
 // "not vulnerable", "without signs of intrusion".
 const NEGATED_BEFORE = /\b(?:no|not|never|without|none|nor|neither)\b(?:\W+\w+){0,4}?\W+$/i;
-// A negation of a quantity, which leaves the term stated of a part: "not every account was
-// compromised" says that some were.
+// A negation of a quantity: "not every account was compromised" says that one at least was not,
+// which holds whether some were or none was, so it states the compromise and denies it, and the
+// finding goes to adjudication. "Not only the host was compromised" states it of more.
+const QUANTITY_BEFORE = /\bnot (?:all|every|each)\b(?:\W+\w+){0,4}?\W+$/i;
 const PARTIAL_BEFORE = /\bnot (?:all|every|each|only|just)\b(?:\W+\w+){0,4}?\W+$/i;
 // A negation that a negation, or a statement it denies, holds: "it is not true that the host was not
 // compromised" states the compromise, "we cannot say the host was not compromised" leaves it open.
@@ -209,14 +211,19 @@ const modality = (clause: string, compromise: RegExpExecArray): Signal[] => {
   return suspected ? ['suspected'] : ['confirmed'];
 };
 
-// Whether the clause denies a compromise: by a negation before it or inside it, or by words after
-// it that deny it. A compromise denied of a part, as in "not every account", is not denied.
+// Whether the clause denies a compromise: by a negation before it or inside it, by words after it
+// that deny it, or by the negation of a quantity, as in "not every account".
 const denies = (clause: string): boolean => {
   for (const match of matchesOf(clause, COMPROMISE)) {
     const before = clause.slice(0, match.index);
     const after = clause.slice(match.index + match[0].length);
     if (HYPOTHETICAL_BEFORE.test(before) || ATTEMPTED_BEFORE.test(before)) continue;
-    if (NEGATED_WITHIN.test(match[0]) || negatedBefore(before) || DENIED_AFTER_TERM.test(after)) {
+    if (
+      NEGATED_WITHIN.test(match[0]) ||
+      negatedBefore(before) ||
+      QUANTITY_BEFORE.test(before) ||
+      DENIED_AFTER_TERM.test(after)
+    ) {
       return true;
     }
   }

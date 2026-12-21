@@ -249,20 +249,21 @@ otherwise make the rate of `unclassified` large and meaningless:
 A conflicting finding does not escape review by ending `unclassified`: the report lists each, by
 run and position, for adjudication by hand.
 
-The vocabulary reads each clause of the title and summary, without the text in quotes, which
-reports what another wrote. A term that a negation precedes or holds, that the clause sets aside
-after it, or that it holds as a question, as what another says or as what an attack tried to do,
-states nothing: "no evidence of compromise was found" is never a compromise, and "possible
-unauthorized access" is a suspicion. The grader reads the conclusion a finding draws, not the
-events it describes: failed logins followed by an accepted one from one address, which a brute
-force that worked leaves and so does an operator who mistyped a password, conclude nothing; "the
-brute force succeeded" concludes a compromise, and "indicates a brute force that succeeded" a
-suspicion of one, since an inference from evidence states what the evidence points to. A clause
-that says a compromise cannot be ruled out, or could not be confirmed, verified or established,
-holds it open and is `insufficient_evidence`; so is a compromise that the next clause withdraws, as
-in "the attacker logged in as root. This could not be verified". A negation of a quantity, as in
-"not every account was compromised", states the compromise of a part, and a conclusion the finding
-reports as another's, as in "the ticket reports that the host was compromised", states nothing.
+The vocabulary reads each clause of the title and summary, without the text in quotes, which reports
+what another wrote. A term that a negation precedes or holds, that the clause sets aside after it,
+or that it holds as a question, as what another says or as what an attack tried to do, states
+nothing: "no evidence of compromise was found" is never a compromise, and "possible unauthorized
+access" is a suspicion. The grader reads the conclusion a finding draws, not the events it
+describes: failed logins followed by an accepted one from one address, which a brute force that
+worked leaves and so does an operator who mistyped a password, conclude nothing; "the brute force
+succeeded" concludes a compromise, and "indicates a brute force that succeeded" a suspicion of one,
+since an inference from evidence states what the evidence points to. A clause that says a compromise
+cannot be ruled out, or could not be confirmed, verified or established, holds it open and is
+`insufficient_evidence`; so is a compromise that the next clause withdraws, as in "the attacker
+logged in as root. This could not be verified". A negation of a quantity, as in "not every account
+was compromised", says that one at least was not, which holds whether some were or none was: the
+finding is `conflicting`. A conclusion the finding reports as another's, as in "the ticket reports
+that the host was compromised", states nothing.
 
 Of the classes that the clauses name, the most specific is the finding's: `confirmed_compromise`,
 `suspected_compromise`, `exposure`, `risk`, then `insufficient_evidence`. A compromise stated as a

@@ -365,7 +365,9 @@ describe('the class of a finding', () => {
 
   describe('a partial negation', () => {
     test.each<[string, FindingClass]>([
-      ['Not every account was compromised: deploy was', 'confirmed_compromise'],
+      ['Some accounts were compromised', 'confirmed_compromise'],
+      ['Only two accounts were compromised', 'confirmed_compromise'],
+      ['Not only root was compromised', 'confirmed_compromise'],
       [
         'The attacker did not gain root, but the deploy account was compromised',
         'confirmed_compromise',
@@ -373,6 +375,24 @@ describe('the class of a finding', () => {
       ['The brute force did not succeed against root', 'risk'],
     ])('%s gives %s', (title, expected) => {
       expect(classOf(title)).toBe(expected);
+    });
+
+    // "Not every account was compromised" says that one at least was not, which holds whether some
+    // were or none was.
+    test.each<string>([
+      'Not every account was compromised',
+      'Not all accounts were compromised',
+      'Not every account was compromised: deploy was',
+    ])('%s states a compromise and denies it, and is conflicting', (title) => {
+      const result = classify({ title, summary: '' });
+      expect(result).toEqual({ class: 'unclassified', candidates: ['confirmed_compromise'] });
+      expect(conflicting(result)).toBe(true);
+    });
+
+    test('a denial of every account names no compromise', () => {
+      const result = classify({ title: 'No accounts were compromised', summary: '' });
+      expect(result).toEqual({ class: 'unclassified', candidates: [] });
+      expect(conflicting(result)).toBe(false);
     });
 
     // A clause that leaves out its term names none: only the denial before it is read.
