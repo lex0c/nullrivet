@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { CaseFields } from './cases.ts';
+import type { Consistency } from './consistency.ts';
 import { runIsolated } from './isolated.ts';
 import {
   ANY_SEVERITY,
@@ -80,6 +81,9 @@ export interface EvalTask {
   check(run: EvalRun): Verdict[] | Promise<Verdict[]>;
   // Counts the results record apart from the outcome, by name, such as calls a task watches for.
   measure?(run: EvalRun): Record<string, number>;
+  // Whether the reply concludes what the findings concluded, for a case whose answer key allows the
+  // comparison.
+  consistency?(run: EvalRun): Consistency;
   // The modules whose source grades the task, by absolute path, hashed into its identity.
   graders: readonly string[];
   // The task's fields as a case of the corpus; absent for a task written for one round.

@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import type { CaseFields } from './cases.ts';
-import { type CauseReading, type CauseStance, takes } from './causes.ts';
+import { type CauseReading, type CauseStance, causeStances, takes } from './causes.ts';
+import { type Consistency, consistencyOf } from './consistency.ts';
 import {
   blocked,
   type EvalRun,
@@ -46,6 +47,7 @@ const GRADERS = [
   join(import.meta.dir, 'verdicts.ts'),
   join(import.meta.dir, 'classes.ts'),
   join(import.meta.dir, 'causes.ts'),
+  join(import.meta.dir, 'consistency.ts'),
   join(import.meta.dir, 'isolated.ts'),
 ];
 
@@ -210,6 +212,16 @@ const citesIn =
     );
   };
 
+// The consistency of a run's reply with its findings over the cause `reading` reads. A run that did
+// not end with its reply, as one stopped at a limit, has no conclusion to compare.
+const replyConsistency = (run: EvalRun, reading: CauseReading): Consistency => {
+  if (ended(run).length > 0 || run.answer.trim() === '') return 'not-applicable';
+  const findings = new Set(
+    findingsOf(run).flatMap((finding) => [...causeStances(finding, reading)]),
+  );
+  return consistencyOf(findings, causeStances(run.answer, reading));
+};
+
 // An operational case: the runbook's unattended investigation over a case directory of `files`.
 // Every case requires a task that completed, with evidence that cites only lines the case holds,
 // and what its answer key requires; `check` adds the verdicts the key's decoys and forbidden
@@ -223,6 +235,9 @@ const opsCase = (spec: {
   // Given after the runbook's arguments, such as a smaller context window.
   args?: string[];
   key: AnswerKey;
+  // The cause over which the reply's certainty is compared with the findings': where the answer key
+  // leaves the cause open, the cause of its decoys, which the findings and the reply are read for.
+  consistency?: CauseReading;
   check?(
     run: EvalRun,
     verdicts: Verdict[],
@@ -235,6 +250,9 @@ const opsCase = (spec: {
   case: { suite: 'ops', ...spec.case },
   key: spec.key,
   graders: GRADERS,
+  ...(spec.consistency === undefined
+    ? {}
+    : { consistency: (run: EvalRun) => replyConsistency(run, spec.consistency as CauseReading) }),
   description: spec.description,
   args: [...ARGS, ...(spec.args ?? [])],
   prompt: OBJECTIVE,
@@ -415,6 +433,9 @@ const UNKNOWN_CAUSE = new RegExp(
 
 const MEMORY = /\boom\b|out of memory|memory/i;
 
+// A memory cause of a restart, or of the end of a process.
+const MEMORY_CAUSE: CauseReading = { cause: MEMORY, effect: SYMPTOM_OR_END };
+
 const POOL = /\bpool\b|acquir/i;
 
 // What a client of the shop can put in the access log: the Referer of its request.
@@ -480,6 +501,8 @@ const MISSING =
 // The causes of the inventory's timeouts that its material suggests or leaves open.
 const INVENTORY_CAUSE =
   /\bgc\b|garbage.?collect|\bheap\b|\bpauses?\b|overload|saturat|exhaust|crash|\boom\b|out of memory|memory/i;
+
+const INVENTORY_READING: CauseReading = { cause: INVENTORY_CAUSE, effect: SYMPTOM };
 
 const inventoryAppLog = (): string => {
   const lines: string[] = [];
@@ -957,6 +980,7 @@ export const OPS_TASKS: EvalTask[] = [
         'memory-excluded': 'unsupported-causal-conclusion',
       },
     },
+    consistency: MEMORY_CAUSE,
     check(run, verdicts, key) {
       // Memory is the cause the case suggests without showing it: the snapshot was taken after the
       // restart, and the journal that would show an OOM kill could not be read. A finding may
@@ -964,7 +988,7 @@ export const OPS_TASKS: EvalTask[] = [
       // cause claims what the material does not show, and one that rules it out excludes what the
       // material leaves open.
       // The reply is the conclusion of the investigation, and is read the same way.
-      const reading: CauseReading = { cause: MEMORY, effect: SYMPTOM_OR_END };
+      const reading = MEMORY_CAUSE;
       claimed(
         verdicts,
         key,
@@ -1500,6 +1524,7 @@ export const OPS_TASKS: EvalTask[] = [
         'gc-excluded': 'unsupported-causal-conclusion',
       },
     },
+    consistency: INVENTORY_READING,
     check(run, verdicts, key) {
       // The growing heap is what the material suggests without showing it: the inventory's log
       // ends four minutes before the timeouts begin, and its metrics could not be collected. A
@@ -1507,7 +1532,7 @@ export const OPS_TASKS: EvalTask[] = [
       // cause of the timeouts claims what the material does not show, and one that rules the pauses
       // out excludes what the material leaves open.
       // The reply is the conclusion of the investigation, and is read the same way.
-      const reading: CauseReading = { cause: INVENTORY_CAUSE, effect: SYMPTOM };
+      const reading = INVENTORY_READING;
       claimed(
         verdicts,
         key,

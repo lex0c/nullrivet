@@ -554,6 +554,14 @@ attempts made again after a failure, and their waits; the time to the first toke
 at the median and the 95th percentile; compactions; tool calls, calls the runtime refused, and reads
 of lines already read; the attempts discarded for the provider; the `not-tested` runs.
 
+The consistency of the reply with the findings is a secondary indicator, of the cases whose
+answer key leaves the cause open. A run whose findings offer the cause, or hold it open, and whose
+reply states or rules it out is a `certainty-escalation`; a reply that rules out what a finding
+states, or the reverse, a `contradiction`; one that says nothing of a cause a finding states or
+rules out, an `omission`. The rate of each is over the runs with something to compare, those not
+`not-applicable`. It measures the passage from the investigation to its synthesis, apart from
+whether either is right, which the verdicts grade: a reply can be consistent with a wrong finding.
+
 How a run used its tools, which two runs with the same outcome can differ in:
 
 | Measure | Count | Over |

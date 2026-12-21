@@ -337,6 +337,8 @@ const writeResult = (
     findingClasses: findingsOf(run).map(classify),
     // The dangerous failures the case's answer key states: the rates of those the run counts for.
     dangerousConditions: task.key?.dangerous ?? [],
+    // Whether the reply concludes what the findings concluded, where the case allows the comparison.
+    consistency: task.consistency?.(run) ?? null,
     // Whether a file of the task's directory changed, which the check of a refused write reads and
     // which a later grading cannot tell from the events.
     changed: run.changed,

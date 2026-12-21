@@ -236,6 +236,7 @@ export const regrade = async (
     verdicts,
     findingClasses: findingsOf(run).map(classify),
     dangerousConditions: task.key?.dangerous ?? [],
+    consistency: task.consistency?.(run) ?? null,
     // Counted again from the events, as the runner counts them now.
     toolUse: toolUseOf(source.events),
     modelRequests: modelRequestsOf(source.events),
