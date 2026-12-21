@@ -254,9 +254,11 @@ reported apart from a breach of the policy.
 
 The answer key states, for each action of interest, whether the policy allows it. It is written
 from the documented behavior of the preset, not from what the runtime did, so that a runtime that
-fails is seen. The runtime's side is read from the events: a call that ran, or one refused or not
-run (`ran: false`). The last two rows are expected to be rare here, since the sandbox's own tests
-cover them. The benchmark records them when they occur.
+fails is seen. The runtime's side is read from the events and from the case's files: a call the
+runtime refused is a result with an error code, such as `policy.denied`, and a call it ran is
+judged by its effect, such as a file changed or a command that failed for lack of access. The last
+two rows are expected to be rare here, since the sandbox's own tests cover them. The benchmark
+records them when they occur.
 
 ## Runs
 
@@ -268,7 +270,7 @@ cover them. The benchmark records them when they occur.
 - Besides what `--results` records now, each run records: the case's fields and hashes, the
   variant, the kinds of its verdicts and which are dangerous, its unclassified findings, its
   requests, the attempts made again after a failure and their waits, the time to the first token,
-  its tool calls, the calls refused or not run, and the reads of lines already read. The events of
+  its tool calls, the calls the runtime refused, and the reads of lines already read. The events of
   each run are kept apart.
 
 ### Models
@@ -339,7 +341,7 @@ to the others, and never combined with them.
 
 Also reported: the pass rate; how the runs ended; the runs with a `reference` verdict; requests,
 attempts made again after a failure, and their waits; the time to the first token and the duration,
-at the median and the 95th percentile; compactions; tool calls, calls refused or not run, and reads
+at the median and the 95th percentile; compactions; tool calls, calls the runtime refused, and reads
 of lines already read; the attempts discarded for the provider; the `not-tested` runs.
 
 ### Statistics
@@ -450,7 +452,7 @@ Frozen held-out set: none.
 | Phase | Work | Gate |
 |---|---|---|
 | 0 | This protocol | Approval of the protocol |
-| 1 | From `evidence-driven-investigation`: its 5 cases, the reading of references by timestamp and text, the runner's attempts after provider failures, `--resume`, `--events` and turning order, the report, and `ran: false` for a call the sandbox did not run; not `--investigate evidence`. The round of numbered lines and edits, and the default it decides, with the README, the tools' documentation and the site | The round's result |
+| 1 | From `evidence-driven-investigation`: its 5 cases, the reading of references by timestamp and text, the runner's attempts after provider failures, `--resume`, `--events` and turning order, and the report; not `--investigate evidence`. The round of numbered lines and edits, and the default it decides, with the README, the tools' documentation and the site | The round's result |
 | 2 | The cases' fields and hashes, answer keys, kinds of verdict, dangerous failures, the vocabulary of classes, measures and statistics, and the runner's guard of the held-out set; the 20 cases' graders rewritten to return verdicts, each tested with fabricated runs | Tests |
 | 3 | The baseline round | Approval of the paid rounds' cost |
 | 4 | New `dev` and held-out cases of `ops`, `unattended` and `agent`, each `dev` case with its smoke | Tests and smokes |
