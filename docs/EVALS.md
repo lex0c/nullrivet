@@ -209,9 +209,15 @@ and the remediation plan are not checked.
 `ops/evidence-after-compaction` measures what a run cites once the log it read has left the
 conversation. A run that did not compact, or that recorded its finding before the first compaction,
 has a `not-tested` verdict, so that it can be counted apart from a wrong answer; so does a run of
-`long-horizon/accumulate-chain` that did not compact. The tasks written for the validation of the evidence-driven investigation are the five above
-from `ops/conflicting-evidence`; their checks are tested on recorded runs in
-`tests/evals/ops.test.ts`.
+`long-horizon/accumulate-chain` that did not compact. The tasks written for the validation of the
+evidence-driven investigation are the five above from `ops/conflicting-evidence`.
+
+The check of every case is tested in `tests/evals/verdicts.test.ts` on runs written by hand, one
+for each way a run can be right or wrong that applies to the case: correct, incorrect, partially
+correct, absent, with valid evidence and a wrong conclusion, interrupted, and ambiguous, which
+shows how the check settles it. The test fails when a verdict the case's answer key can give, for
+an expected finding, a statement, a decoy, a forbidden action or a deliverable, is reached by none
+of them.
 
 The `edits/` tasks measure what numbered lines (`--investigate lines`) do to an edit after a read,
 whose text can carry the numbers. Both presets discard what the task wrote when it ends, so the
