@@ -413,6 +413,30 @@ cannot be checked for content. It is `not-tested`, and counted apart.
 Otherwise the default waits for a change that lets an edit after a numbered read succeed, and the
 round is run again.
 
+| Field | Value |
+|---|---|
+| Frozen | The tasks and graders of commit `e530f20`, unchanged since; each run records the commit it ran at |
+| Corpus version | None: the cases' hashes come in phase 2 |
+| Cases | `edits/retest-status` (`offensive`) and `edits/timeline-copy` (`defensive`), in `evals/edits.ts` |
+| Model | `openrouter/nvidia/nemotron-3.5-super-vl:free` |
+| Levels | `none` and `lines` |
+| Repeats | 5 of each case and level |
+
+On 2026-12-21 the route of the free model under [Models](#models) answered every request with HTTP
+400, `DEGRADED function cannot be invoked`. The round compares two levels on one model, so it runs
+on the other free model of the catalog, Nemotron 3.5 Super. Its result holds for that model; the
+baseline keeps the free model under Models.
+
+The smoke ran one run of each case and level, and all four passed. In the two runs with `lines`,
+every read was numbered and no edit carried the numbering. No grader changed after it.
+
+```sh
+bun --env-file=.env evals/run.ts --model openrouter/nvidia/nemotron-3.5-super-vl:free \
+  --task edits/ --investigate none --investigate lines --repeat 5 \
+  --results edits-round.jsonl --events edits-round-events
+bun evals/report.ts edits-round.jsonl
+```
+
 ## Freeze
 
 After a round's smoke and before its first counted run, two kinds of change are allowed, each
