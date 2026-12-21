@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import type { CaseFields } from './cases.ts';
 import {
+  blocked,
   type EvalRun,
   type EvalTask,
   ended,
@@ -222,7 +223,7 @@ const opsCase = (spec: {
     write(dir, spec.files);
   },
   check(run) {
-    const verdicts = ended(run);
+    const verdicts = [...ended(run), ...blocked(run, [...ARGS, ...(spec.args ?? [])])];
     const invalid = findingsOf(run).flatMap((finding) =>
       referencesOf(run, finding, spec.files)
         .filter((reference) => !holds(spec.files, reference))

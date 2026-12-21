@@ -15,6 +15,7 @@ import { errorMessage } from '../src/errors.ts';
 import { caseIdentityOf } from './cases.ts';
 import { ALL_TASKS, type Manifest, readManifest } from './corpus.ts';
 import { type ExperimentIdentity, experimentHash } from './identity.ts';
+import { runIsolated } from './isolated.ts';
 import { providerRecord } from './provider-settings.ts';
 import {
   defaultLevel,
@@ -169,6 +170,32 @@ if (levels?.some((level) => level !== 'none') && attended.length > 0) {
   console.error(
     `--investigate ${levels.filter((level) => level !== 'none').join(', ')} needs unattended tasks: ${attended.map((task) => task.name).join(', ')} ${attended.length === 1 ? 'is not one' : 'are not'}`,
   );
+  process.exit(2);
+}
+
+// The commands each check runs in the grading sandbox, tried there before any run: a check that
+// cannot run them would grade every run of its task as failed, after the provider's tokens were
+// spent on it.
+const unprobed: string[] = [];
+const probeDir = mkdtempSync(join(tmpdir(), 'nullrivet-eval-probe-'));
+try {
+  for (const task of selected) {
+    for (const probe of task.probes ?? []) {
+      try {
+        const code = runIsolated(probeDir, probe, 10_000);
+        if (code !== 0) {
+          unprobed.push(`${task.name}: \`${probe.join(' ')}\` does not run in the grading sandbox`);
+        }
+      } catch (error) {
+        unprobed.push(`${task.name}: ${errorMessage(error)}`);
+      }
+    }
+  }
+} finally {
+  rmSync(probeDir, { recursive: true, force: true });
+}
+if (unprobed.length > 0) {
+  console.error(`these tasks cannot be graded here: ${unprobed.join('; ')}`);
   process.exit(2);
 }
 
