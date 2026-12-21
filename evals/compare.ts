@@ -1,5 +1,5 @@
 import { errorMessage } from '../src/errors.ts';
-import { fieldText, identityOf, type RunIdentity } from './identity.ts';
+import { type ExperimentIdentity, experimentOf, fieldText } from './identity.ts';
 import { type RecordedOutcome, readOutcome } from './results.ts';
 import { INVESTIGATION_LEVELS, type InvestigationLevel } from './schedule.ts';
 
@@ -10,7 +10,9 @@ export interface ResultLine {
   task: string;
   run: number;
   investigate: InvestigationLevel;
-  identity: RunIdentity;
+  identity: ExperimentIdentity;
+  // The hash of the case's whole definition; null for a line written before cases had one.
+  caseSha256: string | null;
   passed: boolean;
   failures: string[];
   durationMs: number;
@@ -51,7 +53,8 @@ const record = (value: unknown, index: number): ResultLine => {
     task: outcome.task,
     run: outcome.run,
     investigate: outcome.level,
-    identity: identityOf(line),
+    identity: experimentOf(line),
+    caseSha256: typeof line.caseSha256 === 'string' ? line.caseSha256 : null,
     passed: outcome.passed,
     failures: outcome.failures,
     durationMs: Number(line.durationMs),
@@ -154,8 +157,9 @@ const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
 
 export interface Comparison {
   // What makes the comparison unsound or incomplete: runs recorded twice, runs of several
-  // identities (models, efforts, commits, endpoints or provider settings), a tree that differed
-  // from its commit, levels that did not run the same tasks and repetitions.
+  // experiments (models, efforts, commits, endpoints, provider settings or corpus versions), a task
+  // with several case identities, a tree that differed from its commit, levels that did not run the
+  // same tasks and repetitions.
   problems: string[];
   levels: Map<InvestigationLevel, LevelSummary>;
   // Per task, per level: runs counted, passed and not tested.
@@ -187,9 +191,18 @@ export const compare = (lines: ResultLine[]): Comparison => {
     ['endpoint', 'endpoints'],
     ['endpointPathSha256', 'endpoint paths'],
     ['providerSettings', 'provider settings'],
+    ['corpusVersion', 'corpus versions'],
   ] as const) {
     const values = distinct(lines.map((line) => fieldText(line.identity, field)));
     if (values.length > 1) problems.push(`several ${name}: ${values.join(', ')}`);
+  }
+  // A task whose case changed between its runs is two cases.
+  for (const task of distinct(lines.map((line) => line.task))) {
+    const hashes = distinct(
+      lines.filter((line) => line.task === task).map((line) => String(line.caseSha256)),
+    );
+    if (hashes.length > 1)
+      problems.push(`${task} has several case identities: ${hashes.join(', ')}`);
   }
   for (const commit of commits) {
     if (commit.endsWith('-dirty') || commit === 'unknown' || commit === '') {

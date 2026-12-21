@@ -12,9 +12,9 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
-import { EDIT_TASKS } from './edits.ts';
-import { identityHash, type RunIdentity } from './identity.ts';
-import { OPS_TASKS } from './ops.ts';
+import { caseIdentityOf } from './cases.ts';
+import { ALL_TASKS, type Manifest, readManifest } from './corpus.ts';
+import { type ExperimentIdentity, experimentHash } from './identity.ts';
 import { providerRecord } from './provider-settings.ts';
 import {
   defaultLevel,
@@ -30,8 +30,9 @@ import {
   type RecordedRun,
   recordedRuns,
   runKey,
+  selectTasks,
 } from './schedule.ts';
-import { type EvalRun, type EvalTask, snapshot, TASKS } from './tasks.ts';
+import { type EvalRun, type EvalTask, snapshot } from './tasks.ts';
 
 // Runs the evaluation tasks against a real model and prints one line per run, then one per task.
 // Each run is the CLI from the sources in a fresh temporary directory; credentials come from the
@@ -126,18 +127,40 @@ if (levels !== undefined && new Set(levels).size !== levels.length) {
 }
 const model = values.model;
 const effort = values.effort === undefined ? [] : ['--effort', values.effort];
-const tasks = [...TASKS, ...OPS_TASKS, ...EDIT_TASKS];
+const { selected, unmatched, heldOutOnly, heldOut } = selectTasks(ALL_TASKS, values.task);
 // A --task that selects nothing is a mistake, which an empty run that passes would hide.
-const unmatched = (values.task ?? []).filter(
-  (name) => !tasks.some((task) => task.name.startsWith(name)),
-);
 if (unmatched.length > 0) {
   console.error(`--task matches no task: ${unmatched.join(', ')}`);
   process.exit(2);
 }
-const selected = tasks.filter(
-  (task) => values.task === undefined || values.task.some((name) => task.name.startsWith(name)),
-);
+if (heldOutOnly.length > 0) {
+  console.error(
+    `--task matches only held-out cases, which run in the final round of the benchmarks alone: ${heldOutOnly.join(', ')}`,
+  );
+  process.exit(2);
+}
+// The corpus version the runs record describes their cases only while the manifest is current.
+let manifest: Manifest;
+try {
+  manifest = readManifest();
+} catch (error) {
+  console.error(`the corpus manifest cannot be read: ${errorMessage(error)}`);
+  process.exit(2);
+}
+const caseIdentities = new Map(selected.map((task) => [task.name, caseIdentityOf(task)]));
+const stale = selected
+  .filter(
+    (task) =>
+      task.case !== undefined &&
+      manifest.cases[task.name] !== caseIdentities.get(task.name)?.caseSha256,
+  )
+  .map((task) => task.name);
+if (stale.length > 0) {
+  console.error(
+    `the corpus manifest does not hold the cases as they are now, which \`bun evals/manifest.ts\` writes at the next corpus version: ${stale.join(', ')}`,
+  );
+  process.exit(2);
+}
 const isUnattended = (task: EvalTask): boolean => task.args.includes('--unattended');
 // The CLI takes --investigate only for an unattended task.
 const attended = selected.filter((task) => !isUnattended(task));
@@ -275,13 +298,14 @@ const tokenCountsOf = (run: EvalRun): Record<(typeof TOKEN_KINDS)[number], numbe
 
 const provider = providerRecord(model, taskEnv);
 
-const identityAt = (commit: string): RunIdentity => ({
+const identityAt = (commit: string): ExperimentIdentity => ({
   model,
   effort: values.effort ?? null,
   commit,
   endpoint: provider.endpoint,
   endpointPathSha256: provider.endpointPathSha256,
   providerSettings: provider.settings,
+  corpusVersion: manifest.corpusVersion,
 });
 
 const tokensOf = (run: EvalRun): number =>
@@ -324,6 +348,10 @@ const writeResult = (
     endpointPathSha256: provider.endpointPathSha256,
     providerSettings: provider.settings,
     commit: run.commit,
+    corpusVersion: manifest.corpusVersion,
+    // The case's fields, null for a task written for one round, and its hashes.
+    case: task.case ?? null,
+    ...caseIdentities.get(task.name),
     passed: failures.length === 0,
     failures,
     endReason: run.events.findLast((e) => e.type === 'agent:end')?.reason ?? null,
@@ -360,7 +388,7 @@ interface RunSummary {
 const eventsFileOf = (planned: PlannedRun, commit: string): string =>
   join(
     values.events ?? '.',
-    identityHash(identityAt(commit)),
+    experimentHash(identityAt(commit)),
     `${planned.task.replaceAll('/', '_')}.${planned.level}.${planned.run}.jsonl`,
   );
 
@@ -470,6 +498,7 @@ if (values.resume === true && values.results !== undefined && existsSync(values.
     ({ runs: recorded, elsewhere } = recordedRuns(
       readFileSync(values.results, 'utf8'),
       identityAt(startCommit),
+      (task) => caseIdentities.get(task)?.caseSha256,
     ));
   } catch (error) {
     console.error(`--resume cannot read the results: ${errorMessage(error)}`);
@@ -502,7 +531,7 @@ if (values.events !== undefined) {
 }
 const comparing = levels !== undefined && (levels.length > 1 || levels[0] !== 'none');
 console.log(
-  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s), levels ${levels === undefined ? 'the default of each task' : levels.join(', ')}, ${planned.length} run(s)${earlier.length > 0 ? `, ${earlier.length} already recorded` : ''}${elsewhere > 0 ? `; ${elsewhere} recorded at another commit or configuration of the provider, not resumed` : ''}\n`,
+  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s)${heldOut > 0 ? ` (${heldOut} held-out left out)` : ''}, levels ${levels === undefined ? 'the default of each task' : levels.join(', ')}, ${planned.length} run(s)${earlier.length > 0 ? `, ${earlier.length} already recorded` : ''}${elsewhere > 0 ? `; ${elsewhere} recorded in another experiment or with another version of their case, not resumed` : ''}\n`,
 );
 
 const groupOf = (run: PlannedRun): string => (comparing ? `${run.task} [${run.level}]` : run.task);

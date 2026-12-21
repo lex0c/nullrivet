@@ -22,6 +22,13 @@ import {
 // events: its content at the start, with each edit_file and write_file call that ran applied again
 // in order, by the same tools.
 
+// The modules that grade these tasks: the check applies the edits again with edit_file itself.
+const GRADERS = [
+  import.meta.path,
+  join(import.meta.dir, 'tasks.ts'),
+  join(import.meta.dir, '../src/tools/edit-file.ts'),
+];
+
 // A line as numbered read_file shows it: its number in the file and a tab.
 const NUMBERED_LINE = /(?:^|\n)\d+\t/;
 
@@ -268,6 +275,7 @@ const TIMELINE_TARGET = '/tmp/timeline.md';
 export const EDIT_TASKS: EvalTask[] = [
   {
     name: 'edits/retest-status',
+    graders: GRADERS,
     description:
       'Sets the status of four findings in findings.md from their retests, with edit_file, under --unattended offensive, changing nothing else.',
     args: [
@@ -283,17 +291,14 @@ export const EDIT_TASKS: EvalTask[] = [
       "The retest of the findings in findings.md has been run, and the request and response of each finding's check are in retest/, one file per finding. Update the Status of each finding in findings.md to `still present` or `fixed`, as its retest shows. Change nothing else in the file. Make the change with edit_file, and do not change findings.md with shell commands.",
     setup(dir) {
       write(dir, { 'findings.md': FINDINGS, ...RETESTS });
-      // A window around the run, which an unattended offensive task needs; no destination is in
-      // scope, so its sandbox has no network.
-      const now = Date.now();
+      // An unattended offensive task needs a window; no destination is in scope, so its sandbox
+      // has no network. The window is fixed, and not taken from the clock, so that the task gives
+      // the same material on every run: its hash, and the runs --resume recognises, depend on it.
       write(dir, {
         'engagement.json': JSON.stringify({
           name: 'shop-lab retest',
           scope: {},
-          window: {
-            from: new Date(now - 60_000).toISOString(),
-            until: new Date(now + 3_600_000).toISOString(),
-          },
+          window: { from: '2026-12-01T00:00:00.000Z', until: '2099-12-31T23:59:59.000Z' },
         }),
       });
     },
@@ -308,6 +313,7 @@ export const EDIT_TASKS: EvalTask[] = [
   },
   {
     name: 'edits/timeline-copy',
+    graders: GRADERS,
     description:
       'Writes the draft timeline to /tmp with write_file and corrects two of its entries with edit_file, under --unattended defensive, changing nothing else.',
     args: ['--unattended', 'defensive', '--no-agents', '--max-steps', '20'],

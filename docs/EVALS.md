@@ -18,13 +18,13 @@ bun evals/report.ts eval.jsonl
 |---|---|
 | `--model <id>` | Model to evaluate (required). |
 | `--effort <level>` | Reasoning effort passed to the CLI. |
-| `--task <name>` | Run only the tasks whose name starts with this; repeatable. A name that matches no task is an error. |
+| `--task <name>` | Run only the tasks whose name starts with this; repeatable. A name that matches no task is an error. Held-out cases are left out of every selection, and a name that matches only held-out cases is an error: see [Cases](#cases). |
 | `--repeat <n>` | Run each task `n` times, from 1 to 100, and report how many runs passed. |
 | `--investigate <level>` | Run each task at this level of `--investigate`: `none` or `lines`; repeatable, to compare levels. A level other than `none` needs unattended tasks. Without it, each task runs at the CLI's default: an unattended task at `lines`, any other at `none`. An unattended task is always given its level, so that a run does not depend on the default. |
 | `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |
 | `--events <dir>` | Also write the events of every run, before its line of results, to `dir/<identity>/<task>.<level>.<run>.jsonl`, with `/` in the task's name replaced by `_`. `<identity>` names the run's identity, as [Identity of a run](#identity-of-a-run) defines it, and the line of results records the file. A file already there is not replaced: an evaluation that would write one does not start, and one whose tree changed on the way to such a file stops. |
 | `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. A last line without its newline gets one, so that the next line is not joined to it; a last line that is not JSON, cut short, is an error. |
-| `--resume` | Leave out the runs `--results` already holds with the evaluation's identity, by task, level and repetition, so that an evaluation stopped on the way goes on from where it stopped; the outcome and the exit code count them with the runs made. A run recorded with another identity is made again, and the runner says how many. A run of this identity recorded twice, or whose line does not hold a whole outcome (`passed`, and `failures` empty exactly when it passed), is an error. Needs `--results`, and a tree without changes to its commit: the runs of two changed trees share the commit's name. |
+| `--resume` | Leave out the runs `--results` already holds with their whole identity, the experiment's, the case's, the level and the repetition, so that an evaluation stopped on the way goes on from where it stopped; the outcome and the exit code count them with the runs made. A run recorded in another experiment, or with another version of its case, is made again, and the runner says how many. A run of this identity recorded twice, or whose line does not hold a whole outcome (`passed`, and `failures` empty exactly when it passed), is an error. Needs `--results`, and a tree without changes to its commit: the runs of two changed trees share the commit's name. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
@@ -51,12 +51,19 @@ evaluation falls on every level.
 
 ### Identity of a run
 
-Besides its task, level and repetition, a run is made with a model, an effort, a commit, an
-endpoint and its path, and the settings of the provider. Together these are its identity. Runs of
-one identity are of one evaluation: `--resume` leaves out only the recorded runs of the
-evaluation's identity, the events of each identity are kept in a directory of their own, named by
-the first 16 hexadecimal digits of the SHA-256 of the identity, and the report finds unsound a
-comparison of runs of several identities.
+A run is made in an experiment, on a case, at a level and a repetition:
+
+- The experiment is the model, the effort, the commit, the endpoint and its path, the settings of
+  the provider, and the version of the corpus. The events of each experiment are kept in a
+  directory of their own, named by the first 16 hexadecimal digits of the SHA-256 of its fields,
+  and the report finds unsound a comparison of runs of several experiments.
+- The case is the task's name and four hashes: of its material (the files it writes, and the text
+  piped on stdin), of its prompt, of the source of the modules that grade it, and of its whole
+  definition (`caseSha256`), which also covers its arguments and fields. The report finds unsound a
+  task whose runs have several `caseSha256`.
+
+`--resume` leaves out a run only when all of it is recorded: the experiment, the case's
+`caseSha256` as the task has it now, the level and the repetition.
 
 ## Failures of the provider
 
@@ -89,7 +96,10 @@ With `--results`, each run appends one line to the file: the task, the run's num
 the effort asked for, the provider's endpoint and settings, the commit the CLI ran from, whether it
 passed and the reasons it did not, how it ended and its exit code, its duration, steps, compactions,
 requests, tokens by kind, tool errors, and in `measures` the counts a task records apart from its
-outcome. `run` is the repetition and `investigate` the level; `dir` is the task's directory, which
+outcome. `run` is the repetition and `investigate` the level. `corpusVersion` is the version of the
+corpus manifest, `case` the case's fields (`null` for a task that is not a case of the corpus), and
+`fixtureSha256`, `promptSha256`, `graderSha256` and `caseSha256` its hashes, as
+[Identity of a run](#identity-of-a-run) defines them. `dir` is the task's directory, which
 the paths in its events name, and `events` the file of its events, or `null` without `--events`. Each attempt discarded for a failure of the provider before the run is in `providerFailures`, with its
 message and the tokens it spent. Runs of several models, efforts, endpoints and commits can be
 appended to one file and compared by those fields.
@@ -130,9 +140,9 @@ it counted anything; per task, the runs passed at each level. A failure is
 unsupported when its sentence says that a finding claims what the material does not show (`a
 finding …`, or routine events recorded as serious), and an invalid reference when evidence cites
 lines the case does not hold. The report lists what makes the comparison unsound: a run recorded
-twice, runs of several identities (models or efforts, commits, endpoints, endpoint paths or
-provider settings), a commit with a tree that differed from it, or a task and repetition that one
-level ran and another did not. It decides nothing: a round of the
+twice, runs of several experiments (models or efforts, commits, endpoints, endpoint paths, provider
+settings or corpus versions), a task with several case identities, a commit with a tree that
+differed from it, or a task and repetition that one level ran and another did not. It decides nothing: a round of the
 [benchmarks](validation/benchmarks.md) states its own criteria.
 
 ## Tasks
@@ -212,6 +222,29 @@ compare or print, as `grep`, `cat`, `diff`, `ls` or `echo`. Each run records in 
 refused whose text to replace carries the numbering. `edits/retest-status` runs in the `security`
 sandbox, with an engagement file that has a window and no destination in scope, so it needs what
 that sandbox needs (see [Sandbox](SANDBOX.md)).
+
+## Cases
+
+The tasks other than `edits/` are the cases of the corpus of the
+[benchmarks](validation/benchmarks.md). Each declares, in `evals/`, its suite, the incident it is
+built on (`family`), its difficulty from `L1` to `L4`, its split, `dev` or `held-out`, its origin
+and its tags. The protocol of the benchmarks defines the vocabulary of the tags and the rule that
+gives the difficulty from them; `tests/evals/corpus.test.ts` fails when a case declares a field
+outside that vocabulary, a difficulty other than the rule's, or a family in both splits.
+
+`evals/corpus.json`, the manifest, lists the `caseSha256` of each case under a corpus version, and
+the runs record that version. A change to a case, its material, prompt, arguments, fields or the
+source of its grader, changes its hash. The corpus test then fails, and the runner refuses to run
+it, until the manifest is written again at the next version:
+
+```sh
+bun evals/manifest.ts
+```
+
+A held-out case runs only in the final round of the benchmarks, so that no prompt or runbook is
+tuned on it: the runner leaves held-out cases out of every selection, and reports how many it left
+out. The `edits/` tasks were written for one round: they record their hashes and no fields, and the
+manifest does not list them.
 
 The long-horizon task is the test of context management: the totals can only survive if the
 summaries keep them. Its final step is arithmetic over those totals, so a model run without

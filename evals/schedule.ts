@@ -4,9 +4,9 @@ import {
   type InvestigationLevel,
 } from '../src/agent/investigation.ts';
 import { errorMessage } from '../src/errors.ts';
-import { identityKey, identityOf, type RunIdentity } from './identity.ts';
+import { type ExperimentIdentity, experimentKey, experimentOf } from './identity.ts';
 import { type RecordedOutcome, readOutcome } from './results.ts';
-import type { EvalRun } from './tasks.ts';
+import type { EvalRun, EvalTask } from './tasks.ts';
 
 // The order of an evaluation's runs, the runs a results file already holds, and how a run that
 // ended on a failure of the provider is told from one that has a result.
@@ -30,6 +30,28 @@ export interface PlannedRun {
   task: string;
   level: InvestigationLevel;
 }
+
+// The tasks an evaluation runs: those whose name starts with one of `patterns`, or every task
+// without patterns, held-out cases left out of both. A held-out case runs in the final round of the
+// benchmarks alone, so that no model sees it before; a pattern that matches only held-out cases is
+// named in `heldOutOnly`, and one that matches nothing in `unmatched`.
+export const selectTasks = (
+  tasks: readonly EvalTask[],
+  patterns: readonly string[] | undefined,
+): { selected: EvalTask[]; unmatched: string[]; heldOutOnly: string[]; heldOut: number } => {
+  const matches = (task: EvalTask) =>
+    patterns === undefined || patterns.some((pattern) => task.name.startsWith(pattern));
+  const isHeldOut = (task: EvalTask) => task.case?.split === 'held-out';
+  const matching = (pattern: string) => tasks.filter((task) => task.name.startsWith(pattern));
+  return {
+    selected: tasks.filter((task) => matches(task) && !isHeldOut(task)),
+    unmatched: (patterns ?? []).filter((pattern) => matching(pattern).length === 0),
+    heldOutOnly: (patterns ?? []).filter(
+      (pattern) => matching(pattern).length > 0 && matching(pattern).every(isHeldOut),
+    ),
+    heldOut: tasks.filter((task) => matches(task) && isHeldOut(task)).length,
+  };
+};
 
 // A run of an evaluation, by its task, level and repetition.
 export const runKey = (run: Pick<PlannedRun, 'task' | 'level' | 'run'>): string =>
@@ -62,15 +84,18 @@ export const planRuns = (
 // A run the results hold: its outcome, and its line for what else the outcome reports.
 export type RecordedRun = RecordedOutcome & { line: Record<string, unknown> };
 
-// The runs a results file holds for an evaluation, by their key; and how many lines of its model
-// and effort were made with another identity, whose runs are made again. A line of the evaluation
-// that does not hold a whole outcome, and a run recorded twice for it, are errors: which outcome
-// counts would be a guess.
+// The runs a results file holds for an evaluation, by their key: those of its experiment whose
+// task has the case identity it has now, `caseSha256Of` giving it for each task the evaluation
+// runs. Also how many lines of its model and effort were made in another experiment or with
+// another version of their case, whose runs are made again. A line of the evaluation that does not
+// hold a whole outcome, and a run recorded twice for it, are errors: which outcome counts would be
+// a guess.
 export const recordedRuns = (
   text: string,
-  identity: RunIdentity,
+  identity: ExperimentIdentity,
+  caseSha256Of: (task: string) => string | undefined,
 ): { runs: Map<string, RecordedRun>; elsewhere: number } => {
-  const key = identityKey(identity);
+  const key = experimentKey(identity);
   const runs = new Map<string, RecordedRun>();
   let elsewhere = 0;
   for (const [index, row] of text.split('\n').entries()) {
@@ -86,7 +111,9 @@ export const recordedRuns = (
     }
     const line = value as Record<string, unknown>;
     if (line.model !== identity.model || (line.effort ?? null) !== identity.effort) continue;
-    if (identityKey(identityOf(line)) !== key) {
+    const caseSha256 = caseSha256Of(String(line.task));
+    if (caseSha256 === undefined) continue;
+    if (experimentKey(experimentOf(line)) !== key || line.caseSha256 !== caseSha256) {
       elsewhere += 1;
       continue;
     }

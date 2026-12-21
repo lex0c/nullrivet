@@ -7,18 +7,19 @@ import {
   type ResultLine,
   unsupported,
 } from '../../evals/compare.ts';
-import type { RunIdentity } from '../../evals/identity.ts';
+import type { ExperimentIdentity } from '../../evals/identity.ts';
 import type { InvestigationLevel } from '../../evals/schedule.ts';
 
 // The comparison computed on results written by hand.
 
-const IDENTITY: RunIdentity = {
+const IDENTITY: ExperimentIdentity = {
   model: 'm',
   effort: null,
   commit: 'abc',
   endpoint: 'https://openrouter.ai',
   endpointPathSha256: 'p1',
   providerSettings: {},
+  corpusVersion: 1,
 };
 
 const line = (
@@ -29,13 +30,14 @@ const line = (
     identity,
     ...fields
   }: Partial<Omit<ResultLine, 'identity'>> & {
-    identity?: Partial<RunIdentity>;
+    identity?: Partial<ExperimentIdentity>;
   } = {},
 ): ResultLine => ({
   task,
   run,
   investigate: level,
   identity: { ...IDENTITY, ...identity },
+  caseSha256: `case-of-${task}`,
   passed: true,
   failures: [],
   durationMs: 60_000,
@@ -150,6 +152,20 @@ describe('what makes a comparison unsound', () => {
       "runs of commit 'abc-dirty', which does not identify the tree they ran from",
       'lines did not run 1 of the 2 tasks and repetitions the levels ran, such as t, run 2',
     ]);
+  });
+
+  test('runs of several corpus versions, and a task whose case changed', () => {
+    const { problems } = compare([
+      line('none', 't', 1),
+      line('lines', 't', 1, { identity: { corpusVersion: 2 } }),
+      line('none', 'u', 1),
+      line('lines', 'u', 1, { caseSha256: 'other' }),
+    ]);
+    expect(problems).toEqual([
+      'several corpus versions: 1, 2',
+      'u has several case identities: case-of-u, other',
+    ]);
+    expect(compare([line('none', 't', 1), line('lines', 't', 1)]).problems).toEqual([]);
   });
 
   test('runs of several configurations of the provider', () => {

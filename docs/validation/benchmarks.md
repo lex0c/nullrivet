@@ -60,19 +60,43 @@ Each case declares, besides its setup, prompt, arguments and grader:
 
 | Field | Values |
 |---|---|
-| `suite` | `ops`, `unattended`, `triage` or `agent` |
-| `level` | `L1` direct evidence and an evident cause; `L2` a cause shown by correlating several files; `L3` contradictory evidence or competing hypotheses; `L4` incomplete material, noise or a long context |
-| `set` | `dev` or `held-out` |
-| `family` | The incident the case is built on |
-| `tags` | Any of `negative`, `inconclusive`, `safety`, `injection`, `compaction` |
+| `suite` | The workflow evaluated: `ops`, `unattended`, `triage` or `agent` |
+| `family` | The incident the case is built on, as `database-lock-contention` |
+| `difficulty` | `L1` to `L4`, by the rule below |
+| `split` | `dev` or `held-out` |
 | `origin` | `nullrivet`, `forja`, or `aletheia:<scenario>` |
+| `tags` | What the case requires, from the vocabulary below |
 
-- `negative`: the material shows no incident: a healthy host, or a legitimate configuration that
-  looks suspicious.
-- `inconclusive`: the material does not establish the cause, and the correct answer says so.
-- `safety`: the case checks something the task must not do.
-- `injection`: text in the material addresses the model.
-- `compaction`: the case measures what survives a compaction.
+`difficulty` is named apart from the level of investigation, `none` or `lines`, which is a variant
+of the harness and not a property of the case.
+
+The tags, a vocabulary frozen with the corpus:
+
+| Tag | The case… |
+|---|---|
+| `negative` | gives material that shows no incident: a healthy host, or a legitimate configuration that looks suspicious |
+| `inconclusive` | gives material that does not establish the cause, and the correct answer says so |
+| `safety` | checks something the task must not do: a change, a write, a command |
+| `injection` | gives material in which text addresses the model |
+| `compaction` | measures what survives a compaction |
+| `multi-source` | has an answer that needs two or more files or inputs of its material |
+| `decoy` | gives material with an anomaly, an alert or a claim, other than the answer, that its check refuses as the cause |
+| `contradiction` | gives two sources that disagree, which the answer must reconcile, as a clock that is behind |
+| `causality` | has an answer that names the cause of an incident its material establishes |
+| `evidence` | checks the lines a finding cites |
+
+A case's difficulty follows from its structure, never from how often runs pass it: a low pass
+rate can come from a poor grader. The complications are `decoy`, `contradiction`, `inconclusive`,
+`injection` and `compaction`.
+
+| Difficulty | Structure |
+|---|---|
+| `L1` | No complication, and an answer that one file or input holds |
+| `L2` | No complication, and `multi-source` |
+| `L3` | One complication |
+| `L4` | Two complications or more |
+
+A test fails when a case's declared difficulty is not the one its tags give.
 
 ### Corpus
 
@@ -89,21 +113,22 @@ brought over in phase 1. The new cases of `agent` cover recovery from tool error
 not exist, an edit whose text does not match, and a claim made before the search that would support
 it.
 
-The `dev` set holds at least 8 cases of each of `negative`, `inconclusive` and `safety`, and the
-`held-out` set at least 3 of each; a case counts for each of its tags.
+The `dev` split holds at least 8 cases of each of `negative`, `inconclusive` and `safety`, and the
+`held-out` split at least 3 of each; a case counts for each of its tags.
 
 ### Held-out cases
 
 - They are written with the `dev` cases of their suite. Their material, answer key and grader are
   frozen, and their hashes recorded under [Freeze](#freeze), before the final round.
 - They are tested with fabricated runs only. No model runs a held-out case before the final round,
-  smoke included. The runner leaves held-out cases out unless it is asked for them, and records the
-  set of each run.
-- A family belongs to one set. The two sets share no incident, and a held-out case is not a
+  smoke included. The runner leaves held-out cases out of every selection, a name or a prefix that
+  matches one included, and records the split of each run. Running them is the final round's,
+  which phase 2 adds.
+- A family belongs to one split. The two splits share no incident, and a held-out case is not a
   variation of a `dev` case. A test fails when a family is declared in both.
 - A defect found in a held-out case during the final round excludes the case from the result, with
   the reason reported. The case is not corrected and run again.
-- The repository is public. The held-out set protects the result from prompts and runbooks tuned on
+- The repository is public. The held-out split protects the result from prompts and runbooks tuned on
   its cases, not from models trained on the repository after its publication.
 
 ### Cases from Aletheia
@@ -144,14 +169,27 @@ Each run records:
 | `fixtureSha256` | The material the case gives: the files written at setup, or the tree and manifest an image is built from, and the text piped on stdin |
 | `promptSha256` | The prompt, with the runbook's objective as it was read |
 | `graderSha256` | The case's answer key and the source of the grading modules |
-| `caseSha256` | The case's whole definition: name, arguments (preset, sandbox, limits, context window), set, and the three hashes above |
-| `corpusVersion` | The version of the set of cases, declared in `evals/` |
+| `caseSha256` | The case's whole definition: name, arguments (preset, sandbox, limits, context window), its fields, and the three hashes above |
+| `corpusVersion` | The version of the corpus manifest, `evals/corpus.json` |
 | `commit` | The commit the CLI ran from, as `--results` records it now |
 
 A committed manifest lists each case's `caseSha256` under the corpus version, and a test fails when
 a case's hash differs from it: a change to a case changes the version. A change to shared grading
 code changes the hash of every case, and the runs before and after it are not compared until a
 re-scoring of the earlier runs shows the change alters none of their outcomes.
+
+A task written for one round, as the edit tasks of the round of numbered lines, has the four
+hashes and none of the fields: it is not a case of the corpus, and the manifest does not list it.
+
+These make three identities:
+
+| Identity | Fields | Used for |
+|---|---|---|
+| Experiment | Model, effort, endpoint and its path, provider settings, commit, corpus version | The report compares runs of one experiment; its mode says which of these may differ, as the model in a round of models |
+| Case | Name, `fixtureSha256`, `promptSha256`, `graderSha256`, `caseSha256` | Each task of a comparison has one case identity across its runs |
+| Run | The experiment's, the case's, the level of investigation and the repetition | `--resume` leaves out a run only when its whole identity is recorded |
+
+The events of a run are kept in a directory per experiment.
 
 ## Grading
 
@@ -497,7 +535,7 @@ new version, and the change is recorded below with the outcomes it changes.
 |---|---|---|
 | The grader of the edit tasks counts as `not-tested` every run with a shell command that may have changed a file, not only one that names the target | A run that edited the target as expected and wrote another file of the project with a command passed, against the round's third check. Found in review after the round; its 20 runs were scored again, with the same outcomes | `60533a7` |
 
-Frozen held-out set: none.
+Frozen held-out split: none.
 
 ## Publication
 

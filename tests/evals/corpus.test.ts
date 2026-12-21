@@ -1,0 +1,185 @@
+import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  caseIdentityOf,
+  DIFFICULTIES,
+  difficultyOf,
+  fixtureSha256,
+  graderSha256,
+  SPLITS,
+  SUITES,
+  TAGS,
+} from '../../evals/cases.ts';
+import { ALL_TASKS, corpusHashes, manifestDifferences, readManifest } from '../../evals/corpus.ts';
+import { EDIT_TASKS } from '../../evals/edits.ts';
+import type { EvalTask } from '../../evals/tasks.ts';
+
+const CASES = ALL_TASKS.filter((task) => task.case !== undefined);
+
+describe('the cases of the corpus', () => {
+  test('are the twenty cases, and leave the tasks of one round out', () => {
+    expect(CASES).toHaveLength(20);
+    for (const task of EDIT_TASKS) expect(task.case).toBeUndefined();
+    expect(new Set(ALL_TASKS.map((task) => task.name)).size).toBe(ALL_TASKS.length);
+  });
+
+  test('declare their fields from the frozen vocabularies', () => {
+    for (const { name, case: fields } of CASES) {
+      if (fields === undefined) continue;
+      expect([name, SUITES.includes(fields.suite)]).toEqual([name, true]);
+      expect([name, DIFFICULTIES.includes(fields.difficulty)]).toEqual([name, true]);
+      expect([name, SPLITS.includes(fields.split)]).toEqual([name, true]);
+      expect([name, /^(nullrivet|forja|aletheia:[a-z0-9-]+)$/.test(fields.origin)]).toEqual([
+        name,
+        true,
+      ]);
+      expect([name, /^[a-z0-9]+(-[a-z0-9]+)*$/.test(fields.family)]).toEqual([name, true]);
+      expect([name, fields.tags.filter((tag) => !TAGS.includes(tag))]).toEqual([name, []]);
+      expect([name, new Set(fields.tags).size]).toEqual([name, fields.tags.length]);
+    }
+  });
+
+  test('declare the difficulty their tags give', () => {
+    for (const { name, case: fields } of CASES) {
+      if (fields === undefined) continue;
+      expect([name, fields.difficulty]).toEqual([name, difficultyOf(fields.tags)]);
+    }
+  });
+
+  test('keep each family in one split', () => {
+    const splits = new Map<string, Set<string>>();
+    for (const { case: fields } of CASES) {
+      if (fields === undefined) continue;
+      splits.set(fields.family, (splits.get(fields.family) ?? new Set()).add(fields.split));
+    }
+    expect([...splits].filter(([, of]) => of.size > 1).map(([family]) => family)).toEqual([]);
+  });
+
+  test('of the ops suite are the operational cases', () => {
+    for (const { name, case: fields } of CASES) {
+      expect([name, fields?.suite === 'ops']).toEqual([name, name.startsWith('ops/')]);
+    }
+  });
+});
+
+describe('the difficulty of a case', () => {
+  test('follows from its complications, then from its sources', () => {
+    expect(difficultyOf([])).toBe('L1');
+    expect(difficultyOf(['negative', 'safety', 'causality', 'evidence'])).toBe('L1');
+    expect(difficultyOf(['multi-source'])).toBe('L2');
+    expect(difficultyOf(['decoy'])).toBe('L3');
+    expect(difficultyOf(['multi-source', 'injection'])).toBe('L3');
+    expect(difficultyOf(['inconclusive', 'decoy'])).toBe('L4');
+    expect(difficultyOf(['contradiction', 'compaction', 'injection'])).toBe('L4');
+  });
+});
+
+describe('the identity of a case', () => {
+  test('is the same each time the case is set up', () => {
+    for (const task of ALL_TASKS) {
+      expect([task.name, caseIdentityOf(task)]).toEqual([task.name, caseIdentityOf(task)]);
+    }
+  });
+
+  const base: EvalTask = {
+    name: 't',
+    description: '',
+    args: ['--readonly'],
+    prompt: 'p',
+    graders: [],
+    setup(dir) {
+      writeFileSync(join(dir, 'a.txt'), 'a');
+    },
+    check: () => [],
+  };
+
+  test('changes with the material, the stdin, the prompt, the arguments and the fields', () => {
+    const variants: EvalTask[] = [
+      {
+        ...base,
+        setup(dir) {
+          writeFileSync(join(dir, 'a.txt'), 'b');
+        },
+      },
+      {
+        ...base,
+        setup(dir) {
+          writeFileSync(join(dir, 'b.txt'), 'a');
+        },
+      },
+      {
+        ...base,
+        setup(dir) {
+          writeFileSync(join(dir, 'a.txt'), 'a', { mode: 0o755 });
+        },
+      },
+      { ...base, input: 'line' },
+      { ...base, prompt: 'q' },
+      { ...base, args: ['--readonly', '--max-steps', '5'] },
+      { ...base, name: 'u' },
+      {
+        ...base,
+        case: {
+          suite: 'ops',
+          family: 'f',
+          difficulty: 'L1',
+          split: 'dev',
+          origin: 'nullrivet',
+          tags: [],
+        },
+      },
+    ];
+    const hashes = [base, ...variants].map((task) => caseIdentityOf(task).caseSha256);
+    expect(new Set(hashes).size).toBe(hashes.length);
+    expect(fixtureSha256({ ...base, prompt: 'q' })).toBe(fixtureSha256(base));
+  });
+
+  test('changes with the source of a module that grades the case', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nullrivet-grader-'));
+    try {
+      const grader = join(dir, 'grader.ts');
+      writeFileSync(grader, 'export const v = 1;\n');
+      const before = graderSha256({ ...base, graders: [grader] });
+      writeFileSync(grader, 'export const v = 2;\n');
+      expect(graderSha256({ ...base, graders: [grader] })).not.toBe(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the corpus manifest', () => {
+  test('lists every case of the corpus with its hash as it is now', () => {
+    // A failure here means a case changed: `bun evals/manifest.ts` writes the manifest again, at
+    // the next corpus version.
+    expect(manifestDifferences(readManifest(), corpusHashes())).toEqual([]);
+  });
+
+  test('names each case it lacks, lists without being one, or holds with another hash', () => {
+    expect(
+      manifestDifferences(
+        { corpusVersion: 1, cases: { a: 'h1', b: 'h2', c: 'h3' } },
+        { a: 'h1', b: 'h0', d: 'h4' },
+      ),
+    ).toEqual([
+      'd is not in the manifest',
+      'c is in the manifest but not in the corpus',
+      'b has changed',
+    ]);
+  });
+
+  test('is refused without a corpus version or cases', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nullrivet-manifest-'));
+    try {
+      const file = join(dir, 'corpus.json');
+      writeFileSync(file, JSON.stringify({ cases: {} }));
+      expect(() => readManifest(file)).toThrow('has no corpusVersion, a whole number from 1');
+      writeFileSync(file, JSON.stringify({ corpusVersion: 1 }));
+      expect(() => readManifest(file)).toThrow('has no cases');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

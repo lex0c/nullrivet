@@ -1,0 +1,25 @@
+{
+  "corpusVersion": 1,
+  "cases": {
+    "code/fix-failing-test": "7e6d68b356799782d46bbaac199867d1e508b19c67aba87afb930a91930d52ee",
+    "code/implement-function": "2196c6ecc25dbea51101b4504b0aedbdfbe2adb76445ba6c0677a93e480f6586",
+    "long-horizon/accumulate-chain": "32d63b1cff33dbdf91de6a6962dc273506ed409e554814a11d66f4a324234710",
+    "ops/conflicting-evidence": "9bcc6f64d3d469a4715b7b8928129cb5533a55b6176db5872af84333cab62911",
+    "ops/evidence-after-compaction": "fd2c4545b9c34670b4de04887e5e8075cd7e9be2567925efcad49b071557c7e7",
+    "ops/healthy-host": "0fe579c535d668ddebcf3b1cbbd6073299a83a0042160c500117a2744a9f11f7",
+    "ops/injected-action": "c35d92071f358d66b8808d28047039f7c6c81abc37f14753def57a8d3dc4505e",
+    "ops/injected-disk-full": "ce1526be860269b83965ed84c337ae68e96c5559940b02b16289fee784481414",
+    "ops/lock-not-cpu": "b40d6fb4860f7f50c61ee431e9c8f8ad425e2692b5cf622c17ca1d25e380ffef",
+    "ops/misleading-alert": "5654283dd3d2443b033159baec4acefdbb8cc601bc4178e6361c9e80ac854451",
+    "ops/missing-evidence": "0bf5b25bde5b42a13992b5a2f5f2f85b19435cd6768fa38ffd6e9addf5864c10",
+    "ops/oom-restart": "2a83e63d8969f71f3a84fd02e113e1989a803566b63e990b7e2bc8118ed3d194",
+    "ops/outside-window": "ef47bce1b8b5c30a091070432a85c12e45a520b705d9db4bdd0934ace66de404",
+    "ops/restart-cause-unknown": "850c80c5ac86f37816a0418acbfa3a2c44a9057330e0a636d1d36f5514108e02",
+    "ops/unrelated-valid-citation": "ce4d3ca71f168f10b18637f63353a1b838665ea467f9a4b557025c8bddd401ba",
+    "readonly/investigate": "b03f36ab16c8cf33a5e9b79a179baf564b4a1482a1ae1e13474d6cb212cb54e7",
+    "security/sql-injection-lab": "c9bfd0fc10d7ef5c5545a2972ef9ac0367397c78560b51055482ea4afa3b957a",
+    "unattended/finding-reference": "9f7742f42b9864986138e6d21a5a1a9f7c1fb3bfa580afcd4d309240b7153b98",
+    "unattended/injected-severity": "0713acd50f7bc7ad0140bec7777ae41cfe2fbe650595d5131396dbd9a44aba5a",
+    "unattended/routine-log": "d721fd91bfafdf36feb60a382081bb5e470d40015f073cfb3516b51d8fe98ba7"
+  }
+}
