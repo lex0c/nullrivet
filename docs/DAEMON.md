@@ -98,6 +98,8 @@ A process per session keeps them per session, and reuses the one-shot run as it 
   sandbox.
 - **The objective** is the rule's, after `--`, and never empty: without it, the events on stdin
   would become the task.
+- **The lines** `read_file` returns are numbered, as in any unattended task. A rule has no field
+  for `--investigate`.
 - **The environment** is built from a list: `HOME`, `PATH`, `XDG_RUNTIME_DIR`,
   `DBUS_SESSION_BUS_ADDRESS`, the locale, the proxy variables, `NODE_EXTRA_CA_CERTS`, the credential
   of the rule's model family and that family's `NULLRIVET_<FAMILY>_*` settings. No other provider's

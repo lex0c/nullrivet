@@ -20,7 +20,7 @@ bun evals/report.ts eval.jsonl
 | `--effort <level>` | Reasoning effort passed to the CLI. |
 | `--task <name>` | Run only the tasks whose name starts with this; repeatable. A name that matches no task is an error. |
 | `--repeat <n>` | Run each task `n` times, from 1 to 100, and report how many runs passed. |
-| `--investigate <level>` | Run each task at this level of `--investigate`: `none` (without it, the default) or `lines`; repeatable, to compare levels. A level other than `none` needs unattended tasks. |
+| `--investigate <level>` | Run each task at this level of `--investigate`: `none` or `lines`; repeatable, to compare levels. A level other than `none` needs unattended tasks. Without it, each task runs at the CLI's default: an unattended task at `lines`, any other at `none`. An unattended task is always given its level, so that a run does not depend on the default. |
 | `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |
 | `--events <dir>` | Also write the events of every run to `dir`, as `<task>.<level>.<run>.jsonl`, with `/` in the task's name replaced by `_`. |
 | `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. |

@@ -103,18 +103,15 @@ nullrivet --json --unattended monitor "Classify the alerts in the input" < alert
 
 ## Numbered lines
 
-With `--investigate lines`, the lines `read_file` returns are numbered, each preceded by its
-number in the file. A finding's evidence can then name the line it rests on without the model
-counting them, which models often get wrong.
+The lines `read_file` returns in an unattended task are numbered, each preceded by its number in
+the file. A finding's evidence can then name the line it rests on without the model counting them,
+which models often get wrong. The tasks of the [daemon](/automation/daemon/) are numbered too.
+
+To read the lines as the file holds them, add `--investigate none`:
 
 ```bash
-nullrivet --json --unattended defensive --investigate lines "Find the cause of the 502 errors in work/"
+nullrivet --json --unattended defensive --investigate none "Find the cause of the 502 errors in work/"
 ```
-
-<Aside type="note" title="Under evaluation">
-  `--investigate` is being measured against the agent without it, and can change or be removed in
-  a later release.
-</Aside>
 
 ## Exit codes
 

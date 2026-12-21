@@ -15,6 +15,7 @@ import { EDIT_TASKS } from './edits.ts';
 import { OPS_TASKS } from './ops.ts';
 import { providerRecord } from './provider-settings.ts';
 import {
+  defaultLevel,
   endingOf,
   INVESTIGATION_LEVELS,
   type InvestigationLevel,
@@ -89,14 +90,15 @@ if (values.events !== undefined) {
     process.exit(2);
   }
 }
-const levels = (values.investigate ?? ['none']).map((level) => {
+// The levels asked for, or undefined: each task then runs at its default level.
+const levels = values.investigate?.map((level) => {
   if (!INVESTIGATION_LEVELS.includes(level as InvestigationLevel)) {
     console.error(`--investigate must be ${INVESTIGATION_LEVELS.join(' or ')}, got '${level}'`);
     process.exit(2);
   }
   return level as InvestigationLevel;
 });
-if (new Set(levels).size !== levels.length) {
+if (levels !== undefined && new Set(levels).size !== levels.length) {
   console.error('--investigate names a level twice');
   process.exit(2);
 }
@@ -114,9 +116,10 @@ if (unmatched.length > 0) {
 const selected = tasks.filter(
   (task) => values.task === undefined || values.task.some((name) => task.name.startsWith(name)),
 );
+const isUnattended = (task: EvalTask): boolean => task.args.includes('--unattended');
 // The CLI takes --investigate only for an unattended task.
-const attended = selected.filter((task) => !task.args.includes('--unattended'));
-if (levels.some((level) => level !== 'none') && attended.length > 0) {
+const attended = selected.filter((task) => !isUnattended(task));
+if (levels?.some((level) => level !== 'none') && attended.length > 0) {
   console.error(
     `--investigate ${levels.filter((level) => level !== 'none').join(', ')} needs unattended tasks: ${attended.map((task) => task.name).join(', ')} ${attended.length === 1 ? 'is not one' : 'are not'}`,
   );
@@ -192,7 +195,7 @@ const runTask = async (task: EvalTask, level: InvestigationLevel): Promise<TaskR
       '--timeout',
       TASK_TIME_LIMIT,
       ...task.args,
-      ...levelArgs(level),
+      ...levelArgs(level, isUnattended(task)),
       task.prompt,
     ],
     {
@@ -401,23 +404,25 @@ if (values.resume === true && values.results !== undefined && existsSync(values.
     process.exit(2);
   }
 }
-const planned = planRuns(
-  selected.map((task) => task.name),
-  levels,
-  repeat,
-  recorded,
-);
-const total = selected.length * levels.length * repeat;
-const comparing = levels.length > 1 || levels[0] !== 'none';
-console.log(
-  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s)${comparing ? `, levels ${levels.join(', ')}` : ''}, ${planned.length} run(s)${planned.length < total ? `, ${total - planned.length} already recorded` : ''}\n`,
-);
-
 const taskNamed = (name: string): EvalTask => {
   const task = selected.find((candidate) => candidate.name === name);
   if (task === undefined) throw new Error(`no task ${name}`);
   return task;
 };
+const levelsOf = (name: string): readonly InvestigationLevel[] =>
+  levels ?? [defaultLevel(isUnattended(taskNamed(name)))];
+const planned = planRuns(
+  selected.map((task) => task.name),
+  levelsOf,
+  repeat,
+  recorded,
+);
+const total = selected.reduce((sum, task) => sum + levelsOf(task.name).length, 0) * repeat;
+const comparing = levels !== undefined && (levels.length > 1 || levels[0] !== 'none');
+console.log(
+  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s), levels ${levels === undefined ? 'the default of each task' : levels.join(', ')}, ${planned.length} run(s)${planned.length < total ? `, ${total - planned.length} already recorded` : ''}\n`,
+);
+
 const groupOf = (run: PlannedRun): string => (comparing ? `${run.task} [${run.level}]` : run.task);
 
 // A model's answers vary from run to run, so each task, and level, reports how many of its runs

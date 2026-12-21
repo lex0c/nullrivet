@@ -1,10 +1,17 @@
 import { describe, expect, test } from 'bun:test';
-import { endingOf, levelArgs, pauseAfter, planRuns, recordedRuns } from '../../evals/schedule.ts';
+import {
+  defaultLevel,
+  endingOf,
+  levelArgs,
+  pauseAfter,
+  planRuns,
+  recordedRuns,
+} from '../../evals/schedule.ts';
 import type { EvalRun } from '../../evals/tasks.ts';
 
 describe('the order of the runs', () => {
   test('runs each task in every level back to back, the levels turning each repetition', () => {
-    const order = planRuns(['t1', 't2'], ['none', 'lines'], 3).map(
+    const order = planRuns(['t1', 't2'], () => ['none', 'lines'], 3).map(
       ({ run, task, level }) => `${run} ${task} ${level}`,
     );
     expect(order).toEqual([
@@ -24,17 +31,24 @@ describe('the order of the runs', () => {
   });
 
   test('runs one level as before, task after task', () => {
-    expect(planRuns(['t1', 't2'], ['none'], 2).map(({ run, task }) => `${run} ${task}`)).toEqual([
-      '1 t1',
-      '1 t2',
-      '2 t1',
-      '2 t2',
-    ]);
+    expect(
+      planRuns(['t1', 't2'], () => ['none'], 2).map(({ run, task }) => `${run} ${task}`),
+    ).toEqual(['1 t1', '1 t2', '2 t1', '2 t2']);
   });
 
-  test('passes --investigate for every level but none', () => {
-    expect(levelArgs('none')).toEqual([]);
-    expect(levelArgs('lines')).toEqual(['--investigate', 'lines']);
+  test('runs each task at its own levels', () => {
+    const levelsOf = (task: string) => [defaultLevel(task.startsWith('unattended'))];
+    expect(
+      planRuns(['unattended/a', 'code/b'], levelsOf, 2).map(
+        ({ run, task, level }) => `${run} ${task} ${level}`,
+      ),
+    ).toEqual(['1 unattended/a lines', '1 code/b none', '2 unattended/a lines', '2 code/b none']);
+  });
+
+  test('gives an unattended task its level explicitly, and any other task none', () => {
+    expect(levelArgs('none', true)).toEqual(['--investigate', 'none']);
+    expect(levelArgs('lines', true)).toEqual(['--investigate', 'lines']);
+    expect(levelArgs('none', false)).toEqual([]);
   });
 });
 
@@ -52,7 +66,7 @@ describe('resuming from a results file', () => {
       '',
     ].join('\n');
     const recorded = recordedRuns(results, 'm', null);
-    const left = planRuns(['t1', 't2'], ['none', 'lines'], 2, recorded).map(
+    const left = planRuns(['t1', 't2'], () => ['none', 'lines'], 2, recorded).map(
       ({ run, task, level }) => `${run} ${task} ${level}`,
     );
     expect(left).toHaveLength(6);
@@ -63,9 +77,9 @@ describe('resuming from a results file', () => {
 
   test('takes a line without a level for a run without --investigate', () => {
     const recorded = recordedRuns(line({}), 'm', null);
-    expect(planRuns(['t1'], ['none', 'lines'], 1, recorded).map(({ level }) => level)).toEqual([
-      'lines',
-    ]);
+    expect(
+      planRuns(['t1'], () => ['none', 'lines'], 1, recorded).map(({ level }) => level),
+    ).toEqual(['lines']);
   });
 
   test('refuses a file it cannot read as results, naming the line', () => {

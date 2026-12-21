@@ -192,7 +192,11 @@ describe('--doctor', () => {
       [['--max-tokens', value], '--max-tokens must be a positive integer', []],
       [['--sandbox', value], '--sandbox must be inspect, workspace or security', []],
       [['--unattended', value], '--unattended must be monitor, defensive or offensive', []],
-      [['--unattended', 'monitor', '--investigate', value], '--investigate must be lines', []],
+      [
+        ['--unattended', 'monitor', '--investigate', value],
+        '--investigate must be none or lines',
+        [],
+      ],
       [['--context-window', value], '--context-window must be a positive integer', []],
       [['--max-output', value], '--max-output must be a positive integer', []],
       [
@@ -464,22 +468,34 @@ describe('--apply', () => {
 
 describe('--investigate', () => {
   test('takes its level with an unattended task', () => {
+    for (const level of ['none', 'lines']) {
+      expect(
+        parseCli(['--unattended', 'defensive', '--investigate', level, 'go'], {}, '/tmp'),
+      ).toMatchObject({ unattended: 'defensive', investigate: level });
+    }
+  });
+
+  test('numbers the lines of every unattended task that names no level, and of no other task', () => {
+    const engagement = ['--engagement', 'engagement.json'];
+    for (const preset of ['monitor', 'defensive']) {
+      expect(parseCli(['--unattended', preset, 'go'], {}, '/tmp').investigate).toBe('lines');
+    }
     expect(
-      parseCli(['--unattended', 'defensive', '--investigate', 'lines', 'go'], {}, '/tmp'),
-    ).toMatchObject({
-      unattended: 'defensive',
-      investigate: 'lines',
-    });
-    expect(parseCli(['--unattended', 'defensive', 'go'], {}, '/tmp').investigate).toBeUndefined();
+      parseCli(['--unattended', 'offensive', ...engagement, 'go'], {}, '/tmp').investigate,
+    ).toBe('lines');
+    expect(parseCli(['go'], {}, '/tmp').investigate).toBeUndefined();
+    expect(parseCli([], {}, '/tmp').investigate).toBeUndefined();
   });
 
   test('refuses an unknown level, and a task that is not unattended', () => {
     expect(() =>
       parseCli(['--unattended', 'monitor', '--investigate', 'deep', 'go'], {}, '/tmp'),
-    ).toThrow("--investigate must be lines, got 'deep'");
-    expect(() => parseCli(['--investigate', 'lines', 'go'], {}, '/tmp')).toThrow(
-      '--investigate needs --unattended, whose task it investigates',
-    );
+    ).toThrow("--investigate must be none or lines, got 'deep'");
+    for (const level of ['none', 'lines']) {
+      expect(() => parseCli(['--investigate', level, 'go'], {}, '/tmp')).toThrow(
+        '--investigate needs --unattended, whose task it investigates',
+      );
+    }
   });
 });
 

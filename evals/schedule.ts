@@ -1,14 +1,25 @@
+import {
+  DEFAULT_INVESTIGATION,
+  INVESTIGATION_LEVELS,
+  type InvestigationLevel,
+} from '../src/agent/investigation.ts';
 import type { EvalRun } from './tasks.ts';
 
 // The order of an evaluation's runs, the runs a results file already holds, and how a run that
 // ended on a failure of the provider is told from one that has a result.
 
-export const INVESTIGATION_LEVELS = ['none', 'lines'] as const;
-export type InvestigationLevel = (typeof INVESTIGATION_LEVELS)[number];
+export { INVESTIGATION_LEVELS, type InvestigationLevel };
 
-// The CLI's arguments for a level; `none` runs the agent without --investigate.
-export const levelArgs = (level: InvestigationLevel): string[] =>
-  level === 'none' ? [] : ['--investigate', level];
+// The level a task runs at when the evaluation names none: the CLI's default for an unattended
+// task, and `none` for any other, which the CLI does not number.
+export const defaultLevel = (unattended: boolean): InvestigationLevel =>
+  unattended ? DEFAULT_INVESTIGATION : 'none';
+
+// The CLI's arguments for a level. An unattended task is given its level explicitly, so that a
+// run does not depend on the CLI's default; the CLI refuses --investigate for any other task,
+// which runs at `none`.
+export const levelArgs = (level: InvestigationLevel, unattended: boolean): string[] =>
+  unattended ? ['--investigate', level] : [];
 
 export interface PlannedRun {
   // The repetition, from 1.
@@ -20,19 +31,20 @@ export interface PlannedRun {
 const keyOf = (run: PlannedRun): string => JSON.stringify([run.task, run.level, run.run]);
 
 // Every run of `repeat` repetitions, in order. Each repetition runs every task, and each task in
-// every level back to back, the order of the levels turning by one from a repetition to the next
-// (none, lines; then lines, none), so that a change at the provider falls on all of them. The runs
-// in `recorded` are left out.
+// each of its levels back to back, the order of the levels turning by one from a repetition to the
+// next (none, lines; then lines, none), so that a change at the provider falls on all of them. The
+// runs in `recorded` are left out.
 export const planRuns = (
   tasks: readonly string[],
-  levels: readonly InvestigationLevel[],
+  levelsOf: (task: string) => readonly InvestigationLevel[],
   repeat: number,
   recorded: ReadonlySet<string> = new Set(),
 ): PlannedRun[] => {
   const runs: PlannedRun[] = [];
   for (let run = 1; run <= repeat; run++) {
-    const turned = levels.map((_, i) => levels[(i + run - 1) % levels.length] ?? 'none');
     for (const task of tasks) {
+      const levels = levelsOf(task);
+      const turned = levels.map((_, i) => levels[(i + run - 1) % levels.length] ?? 'none');
       for (const level of turned) {
         const planned = { run, task, level };
         if (!recorded.has(keyOf(planned))) runs.push(planned);

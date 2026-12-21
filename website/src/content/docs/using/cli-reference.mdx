@@ -33,6 +33,7 @@ Options take precedence over environment variables, which take precedence over t
 | `-C, --cwd <dir>` | Starting directory for relative paths, commands and `AGENTS.md` lookup. It does not restrict file access. |
 | `--no-agents` | Do not load `AGENTS.md` files. |
 | `--unattended <preset>` | Run the task without a user, with the mode and sandbox of the preset: `monitor` (`readonly`, `inspect`), `defensive` (`auto`, `inspect`) or `offensive` (`auto`, `security`, with an engagement that has a window). |
+| `--investigate <level>` | With `--unattended`: how the task investigates. `lines`, the default: the lines `read_file` returns are numbered; `none`: they are not. See [Numbered lines](/automation/unattended-tasks/#numbered-lines). |
 
 ## Sandbox
 

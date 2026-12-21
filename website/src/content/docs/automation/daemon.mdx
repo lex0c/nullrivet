@@ -35,7 +35,8 @@ unprivileged user.
    within `dedupSeconds`, and gathers the rest into a batch.
 3. A closed batch waits in the queue until the concurrency and the hourly budget allow its session.
 4. The session runs `nullrivet --json --unattended <preset>` with the rule's objective as the task
-   and the batch on stdin, as data.
+   and the batch on stdin, as data. Like any unattended task, it reads files with
+   [numbered lines](/automation/unattended-tasks/#numbered-lines).
 5. When it ends, the daemon writes a record of the session, with its findings, and notifies the
    channels whose routes take them.
 

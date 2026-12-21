@@ -1,6 +1,7 @@
 import { type ParseArgsOptionsConfig, parseArgs } from 'node:util';
 import { MAX_TIME_LIMIT_MS } from '../agent/agent.ts';
 import {
+  DEFAULT_INVESTIGATION,
   INVESTIGATION_LEVELS,
   type InvestigationLevel,
   isInvestigationLevel,
@@ -42,7 +43,8 @@ export interface CliConfig {
   apply: boolean;
   // The task runs without a user, with the mode and the profile of this preset.
   unattended: UnattendedPreset | undefined;
-  // How the unattended task investigates.
+  // How the unattended task investigates: the level given, or the default; undefined for a task
+  // that is not unattended.
   investigate: InvestigationLevel | undefined;
   // The MCP file, as given: the servers the session reaches and the tools it may call.
   mcp: string | undefined;
@@ -263,8 +265,9 @@ Options:
                               preset: monitor (readonly, inspect), defensive (auto, inspect)
                               or offensive (auto, security, with an engagement that has a
                               window); findings are recorded with report_finding
-      --investigate <level>   With --unattended: how the task investigates. lines: the
-                              lines read_file returns are numbered. Under evaluation
+      --investigate <level>   With --unattended: how the task investigates. lines (the
+                              default): the lines read_file returns are numbered; none:
+                              they are not
       --mcp <file>            Offer the tools of the MCP servers this file allows, each with
                               the definition it approves; in the inspect or workspace sandbox,
                               --unattended monitor and defensive included, only the read tools
@@ -764,7 +767,7 @@ const readCli = (
     vmQemuFixed,
     apply,
     unattended,
-    investigate,
+    investigate: unattended === undefined ? undefined : (investigate ?? DEFAULT_INVESTIGATION),
     mcp,
     maxMcpCalls,
     mcpSha256,

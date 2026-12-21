@@ -319,7 +319,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
   }
   // An investigation offers read_file with its lines numbered, under the same name.
   const builtin =
-    options.investigation === undefined
+    options.investigation !== 'lines'
       ? options.tools
       : options.tools.map((tool) =>
           tool.name === numberedReadFileTool.name ? numberedReadFileTool : tool,
@@ -438,7 +438,7 @@ export const createAgent = async (options: AgentOptions): Promise<Agent> => {
                   reportDataBudget(agent.provider.capabilities.context_window),
                 )),
           ],
-          ...(options.investigation === undefined
+          ...(options.investigation !== 'lines'
             ? {}
             : {
                 presentResult: (name: string, result: ToolResult) =>

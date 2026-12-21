@@ -116,6 +116,21 @@ describe.if(sandboxTestsRun)('--sandbox inspect', () => {
     });
   }, 30_000);
 
+  test('an unattended task reads numbered lines unless it asks for none', async () => {
+    const read = async (args: string[]): Promise<string | undefined> => {
+      const { home, project } = workspace();
+      server.handle(toolsThenText([{ name: 'read_file', args: { path: 'notes.txt' } }]));
+      const cli = startCli(['--unattended', 'monitor', ...args, 'read the notes'], {
+        env: cliEnv(server, { HOME: home }),
+        cwd: project,
+      });
+      expect((await cli.finished).code).toBe(0);
+      return toolMessages(server.requests.at(-1)).at(0)?.content;
+    };
+    expect(await read([])).toBe('1\tproject notes\n');
+    expect(await read(['--investigate', 'none'])).toBe('project notes\n');
+  }, 60_000);
+
   test('runs the tools in the sandbox and tells the model its limits', async () => {
     const { home, project } = workspace();
     server.handle(

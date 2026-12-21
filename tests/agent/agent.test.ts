@@ -635,10 +635,12 @@ describe('an investigation', () => {
     expect(read.shown).toBe(numbered);
   });
 
-  test('leaves the lines verbatim without one', async () => {
-    const read = await readLog({});
-    expect(read.description).toContain('without line-number prefixes');
-    expect(read.shown).toBe('first\nsecond\n');
+  test('leaves the lines verbatim without one, and with none', async () => {
+    for (const options of [{}, { investigation: 'none' as const }]) {
+      const read = await readLog(options);
+      expect(read.description).toContain('without line-number prefixes');
+      expect(read.shown).toBe('first\nsecond\n');
+    }
   });
 
   test('is refused for a task that is not unattended', async () => {
