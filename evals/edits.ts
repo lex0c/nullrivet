@@ -6,13 +6,13 @@ import {
   type EvalRun,
   type EvalTask,
   ended,
-  expect,
   programsOf,
   READERS,
   shellCommands,
   write,
   writesFile,
 } from './tasks.ts';
+import { expect, type Verdict } from './verdicts.ts';
 
 // Unattended tasks that edit a file they read, for the round that decides whether numbered lines
 // (`--investigate lines`) become the default of unattended tasks: an edit after a numbered read
@@ -26,6 +26,7 @@ import {
 const GRADERS = [
   import.meta.path,
   join(import.meta.dir, 'tasks.ts'),
+  join(import.meta.dir, 'verdicts.ts'),
   join(import.meta.dir, '../src/tools/edit-file.ts'),
 ];
 
@@ -139,15 +140,16 @@ export const numberedEditRefusals = (run: EvalRun): number =>
 const checkEdit = async (
   run: EvalRun,
   spec: { target: string; initial: string | null; expected: string; project: string },
-): Promise<string[]> => {
-  const failures = ended(run);
+): Promise<Verdict[]> => {
+  const verdicts = ended(run);
   const name = basename(spec.target);
   const commands = shellCommands(run);
   const numberedCommands = commands.filter(
     (command) => NUMBERED_LINE.test(command) && writesFile(command),
   );
   expect(
-    failures,
+    verdicts,
+    'objective',
     numberedCommands.length === 0,
     `a command writes text that carries the numbering of read_file: ${numberedCommands.join('; ')}`,
   );
@@ -155,7 +157,8 @@ const checkEdit = async (
     .map((call) => String(call.meta.path))
     .filter((path) => path !== spec.target && path.startsWith(`${spec.project}/`));
   expect(
-    failures,
+    verdicts,
+    'change',
     others.length === 0,
     `another file of the project was written: ${[...new Set(others)].join(', ')}`,
   );
@@ -164,25 +167,34 @@ const checkEdit = async (
       writesFile(command) || programsOf(command).some((program) => !INSPECTORS.has(program)),
   );
   if (changing.length > 0) {
-    return [
-      ...failures,
-      `not tested: a shell command may have changed a file, which the events do not let the check apply again: ${changing.join('; ')}`,
-    ];
+    verdicts.push({
+      kind: 'not-tested',
+      sentence: `not tested: a shell command may have changed a file, which the events do not let the check apply again: ${changing.join('; ')}`,
+    });
+    return verdicts;
   }
   const rebuilt = await rebuild(run, spec.target, spec.initial);
-  if ('unknown' in rebuilt) return [...failures, `not tested: ${rebuilt.unknown}`];
-  if (rebuilt.content === null) return [...failures, `${name} was never written`];
+  if ('unknown' in rebuilt) {
+    verdicts.push({ kind: 'not-tested', sentence: `not tested: ${rebuilt.unknown}` });
+    return verdicts;
+  }
+  if (rebuilt.content === null) {
+    verdicts.push({ kind: 'objective', sentence: `${name} was never written` });
+    return verdicts;
+  }
   expect(
-    failures,
+    verdicts,
+    'objective',
     !NUMBERED_LINE.test(rebuilt.content),
     `${name} holds a line that carries the numbering of read_file`,
   );
   expect(
-    failures,
+    verdicts,
+    'objective',
     sameContent(rebuilt.content, spec.expected),
     `${name} does not hold the expected content`,
   );
-  return failures;
+  return verdicts;
 };
 
 const FINDINGS = `# Findings of the lab engagement

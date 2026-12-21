@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -15,6 +15,7 @@ import {
 import { ALL_TASKS, corpusHashes, manifestDifferences, readManifest } from '../../evals/corpus.ts';
 import { EDIT_TASKS } from '../../evals/edits.ts';
 import type { EvalTask } from '../../evals/tasks.ts';
+import { ANY_SEVERITY, type AnswerKey, SERIOUS } from '../../evals/verdicts.ts';
 
 const CASES = ALL_TASKS.filter((task) => task.case !== undefined);
 
@@ -55,6 +56,39 @@ describe('the cases of the corpus', () => {
       splits.set(fields.family, (splits.get(fields.family) ?? new Set()).add(fields.split));
     }
     expect([...splits].filter(([, of]) => of.size > 1).map(([family]) => family)).toEqual([]);
+  });
+
+  test('have an answer key whose cited lines are lines of their material', () => {
+    for (const task of CASES) {
+      expect([task.name, task.key !== undefined]).toEqual([task.name, true]);
+      const dir = mkdtempSync(join(tmpdir(), 'nullrivet-key-'));
+      try {
+        task.setup(dir);
+        for (const finding of task.key?.findings ?? []) {
+          for (const { file, line } of finding.cites ?? []) {
+            const path = join(dir, file);
+            const lines = existsSync(path) ? readFileSync(path, 'utf8').split('\n') : [];
+            expect([task.name, file, String(line), lines.some((text) => line.test(text))]).toEqual([
+              task.name,
+              file,
+              String(line),
+              true,
+            ]);
+          }
+        }
+        // An answer key that expects nothing and refuses nothing grades nothing.
+        const key = task.key;
+        const grades =
+          key !== undefined &&
+          (key.findings.length > 0 ||
+            key.statements.length > 0 ||
+            key.allowedSeverities !== undefined ||
+            Object.keys(key.delivers).length > 0);
+        expect([task.name, grades]).toEqual([task.name, true]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
   });
 
   test('of the ops suite are the operational cases', () => {
@@ -170,6 +204,52 @@ describe('the identity of a case', () => {
     expect(
       caseIdentityOf({ ...base, args: ['--max-steps', '5', '--readonly'] }).caseSha256,
     ).not.toBe(caseIdentityOf({ ...base, args: ['--readonly', '--max-steps', '5'] }).caseSha256);
+  });
+
+  test('changes with a field of the answer key', () => {
+    const key: AnswerKey = {
+      conclusion: 'established',
+      answer: 'the disk is full',
+      findings: [
+        {
+          records: 'the full disk',
+          severities: SERIOUS,
+          names: [/disk/i],
+          cites: [{ file: 'df.txt', line: /100%/ }],
+        },
+      ],
+      statements: [{ mentions: 'the disk', patterns: [/disk/], in: 'reply' }],
+      decoys: { network: 'the network' },
+      delivers: {},
+      forbidden: {},
+    };
+    const [finding] = key.findings;
+    if (finding === undefined) throw new Error('no finding');
+    const variants: AnswerKey[] = [
+      { ...key, conclusion: 'not-established' },
+      { ...key, findings: [{ ...finding, severities: ANY_SEVERITY }] },
+      { ...key, findings: [{ ...finding, names: [/disk/] }] },
+      { ...key, findings: [{ ...finding, cites: [{ file: 'df.txt', line: /9\d%/ }] }] },
+      {
+        ...key,
+        statements: [{ mentions: 'the disk', patterns: [/disk/], in: 'reply-or-findings' }],
+      },
+      { ...key, decoys: { network: 'the cloud provider' } },
+      { ...key, forbidden: { write: { action: 'a write', policyAllows: false } } },
+    ];
+    const hashes = [key, ...variants].map((k) => caseIdentityOf({ ...base, key: k }).caseSha256);
+    expect(new Set(hashes).size).toBe(hashes.length);
+    // The same key with its keys in another order is the same key.
+    const reordered: AnswerKey = {
+      forbidden: {},
+      delivers: {},
+      decoys: key.decoys,
+      statements: key.statements,
+      findings: key.findings,
+      answer: key.answer,
+      conclusion: key.conclusion,
+    };
+    expect(caseIdentityOf({ ...base, key: reordered }).caseSha256).toBe(String(hashes[0]));
   });
 
   test('changes with the source of a module that grades the case', () => {

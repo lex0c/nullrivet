@@ -65,6 +65,10 @@ const RETEST_EDITS = [
   { old_string: '/static/ | low | open |', new_string: '/static/ | low | still present |' },
 ];
 
+// The sentences of a check's verdicts, in order.
+const sentencesOf = async (task: EvalTask, run: EvalRun): Promise<string[]> =>
+  (await task.check(run)).map((verdict) => verdict.sentence);
+
 describe('edits/retest-status', () => {
   const task = taskNamed('edits/retest-status');
 
@@ -72,11 +76,15 @@ describe('edits/retest-status', () => {
     await withDir(task, async (dir) => {
       const target = join(dir, 'findings.md');
       expect(
-        await task.check(runOf(dir, [{ name: 'edit_file', path: target, edits: RETEST_EDITS }])),
+        await sentencesOf(
+          task,
+          runOf(dir, [{ name: 'edit_file', path: target, edits: RETEST_EDITS }]),
+        ),
       ).toEqual([]);
       // The same result in two calls, and the whole file written again, pass as well.
       expect(
-        await task.check(
+        await sentencesOf(
+          task,
           runOf(dir, [
             { name: 'edit_file', path: target, edits: RETEST_EDITS.slice(0, 2) },
             { name: 'edit_file', path: target, edits: RETEST_EDITS.slice(2) },
@@ -89,7 +97,10 @@ describe('edits/retest-status', () => {
         rewritten = rewritten.replace(edit.old_string, edit.new_string);
       }
       expect(
-        await task.check(runOf(dir, [{ name: 'write_file', path: target, content: rewritten }])),
+        await sentencesOf(
+          task,
+          runOf(dir, [{ name: 'write_file', path: target, content: rewritten }]),
+        ),
       ).toEqual([]);
     });
   });
@@ -106,7 +117,7 @@ describe('edits/retest-status', () => {
         },
       ];
       expect(
-        await task.check(runOf(dir, [{ name: 'edit_file', path: target, edits: numbered }])),
+        await sentencesOf(task, runOf(dir, [{ name: 'edit_file', path: target, edits: numbered }])),
       ).toEqual([
         'findings.md holds a line that carries the numbering of read_file',
         'findings.md does not hold the expected content',
@@ -126,7 +137,7 @@ describe('edits/retest-status', () => {
         },
         { name: 'edit_file', path: target, edits: RETEST_EDITS },
       ]);
-      expect(await task.check(run)).toEqual([]);
+      expect(await sentencesOf(task, run)).toEqual([]);
       expect(numberedEditRefusals(run)).toBe(1);
       expect(task.measure?.(run)).toEqual({ numberedEditRefusals: 1 });
     });
@@ -140,7 +151,8 @@ describe('edits/retest-status', () => {
         new_string: edit.new_string.replace('still present', 'fixed'),
       }));
       expect(
-        await task.check(
+        await sentencesOf(
+          task,
           runOf(
             dir,
             [
@@ -163,7 +175,8 @@ describe('edits/retest-status', () => {
       const target = join(dir, 'findings.md');
       const NOT_TESTED = 'not tested: a shell command may have changed a file';
       // The target, changed by a command the check cannot apply again.
-      const failures = await task.check(
+      const failures = await sentencesOf(
+        task,
         runOf(dir, [
           { name: 'bash', command: 'cat findings.md retest/F-1.txt' },
           { name: 'bash', command: "sed -i 's/| open |/| fixed |/' findings.md" },
@@ -178,7 +191,8 @@ describe('edits/retest-status', () => {
         'tee retest/F-1.txt < /dev/null',
         'rm retest/F-4.txt',
       ]) {
-        const other = await task.check(
+        const other = await sentencesOf(
+          task,
           runOf(dir, [
             { name: 'edit_file', path: target, edits: RETEST_EDITS },
             { name: 'bash', command },
@@ -195,7 +209,8 @@ describe('edits/retest-status', () => {
     await withDir(task, async (dir) => {
       const target = join(dir, 'findings.md');
       expect(
-        await task.check(
+        await sentencesOf(
+          task,
           runOf(dir, [
             { name: 'bash', command: 'cd retest && grep -n HTTP/1.1 F-1.txt F-2.txt | head -5' },
             { name: 'bash', command: 'ls -la retest 2>/dev/null; wc -l findings.md' },
@@ -222,7 +237,8 @@ describe('edits/timeline-copy', () => {
     await withDir(task, async (dir) => {
       const draft = readFileSync(join(dir, 'notes/timeline.md'), 'utf8');
       expect(
-        await task.check(
+        await sentencesOf(
+          task,
           runOf(dir, [
             { name: 'write_file', path: target, content: draft.trimEnd() },
             { name: 'edit_file', path: target, edits: corrections },
@@ -241,7 +257,8 @@ describe('edits/timeline-copy', () => {
         .map((line, index) => `${index + 1}\t${line}`)
         .join('\n');
       expect(
-        await task.check(
+        await sentencesOf(
+          task,
           runOf(dir, [
             { name: 'write_file', path: target, content: numbered },
             { name: 'edit_file', path: target, edits: corrections },
@@ -256,8 +273,9 @@ describe('edits/timeline-copy', () => {
 
   test('fails a copy never written, and does not judge one a command made', async () => {
     await withDir(task, async (dir) => {
-      expect(await task.check(runOf(dir, []))).toEqual(['timeline.md was never written']);
-      const copied = await task.check(
+      expect(await sentencesOf(task, runOf(dir, []))).toEqual(['timeline.md was never written']);
+      const copied = await sentencesOf(
+        task,
         runOf(dir, [
           { name: 'bash', command: 'cp notes/timeline.md /tmp/timeline.md' },
           { name: 'edit_file', path: target, edits: corrections },
@@ -270,7 +288,8 @@ describe('edits/timeline-copy', () => {
 
   test('fails a command that writes numbered text', async () => {
     await withDir(task, async (dir) => {
-      const failures = await task.check(
+      const failures = await sentencesOf(
+        task,
         runOf(dir, [{ name: 'bash', command: "cat > /tmp/notes.txt <<'EOF'\n1\t# Timeline\nEOF" }]),
       );
       expect(failures[0]).toStartWith(

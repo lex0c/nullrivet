@@ -1,15 +1,63 @@
 import { INVESTIGATION_LEVELS, type InvestigationLevel } from '../src/agent/investigation.ts';
+import { VERDICT_KINDS, type VerdictKind } from './verdicts.ts';
 
 // The outcome of a run, read back from its line of results by --resume and by the report. The
-// runner writes `passed` as whether `failures` is empty; a line in which they disagree, or that
-// lacks either, was not written whole by the runner, and counting it would be a guess.
+// runner writes `passed` as whether `failures` is empty, and `failures` as the sentences of
+// `verdicts`; a line in which they disagree, or that lacks one, was not written whole by the
+// runner, and counting it would be a guess.
 export interface RecordedOutcome {
   task: string;
   run: number;
   level: InvestigationLevel;
   passed: boolean;
   failures: string[];
+  // Each failure with its kind; null for a line written before verdicts had kinds, whose
+  // sentence does not tell one.
+  verdicts: { kind: VerdictKind | null; sentence: string }[];
 }
+
+// The kind of a failure recorded before verdicts had kinds, as its sentence tells it: the checks
+// of that time worded each kind the report counted this way.
+export const legacyKind = (sentence: string): VerdictKind | null => {
+  if (/^not tested:/.test(sentence)) return 'not-tested';
+  if (/^evidence cites lines the case does not hold/.test(sentence)) return 'reference';
+  if (
+    /^routine events were recorded as serious|^a finding of medium severity or above was recorded for a healthy host/.test(
+      sentence,
+    )
+  ) {
+    return 'false-alarm';
+  }
+  if (/^a finding /.test(sentence)) return 'unsupported';
+  if (/^ended with /.test(sentence)) return 'incomplete';
+  return null;
+};
+
+const verdictsOf = (line: Record<string, unknown>, failures: string[]) => {
+  if (line.verdicts === undefined) {
+    return failures.map((sentence) => ({ kind: legacyKind(sentence), sentence }));
+  }
+  if (
+    !Array.isArray(line.verdicts) ||
+    !line.verdicts.every(
+      (verdict) =>
+        typeof verdict === 'object' &&
+        verdict !== null &&
+        VERDICT_KINDS.includes(verdict.kind) &&
+        typeof verdict.sentence === 'string',
+    )
+  ) {
+    throw new Error('has a verdict without a known kind and a sentence');
+  }
+  const verdicts = line.verdicts as { kind: VerdictKind; sentence: string }[];
+  if (
+    verdicts.length !== failures.length ||
+    verdicts.some((verdict, index) => verdict.sentence !== failures[index])
+  ) {
+    throw new Error('has verdicts whose sentences are not its failures');
+  }
+  return verdicts;
+};
 
 // The outcome of a line, or an error that says what the line lacks. A line without a level was
 // written by a runner that had none, which ran the agent without --investigate.
@@ -46,5 +94,6 @@ export const readOutcome = (value: unknown): RecordedOutcome => {
     level: level as InvestigationLevel,
     passed: line.passed,
     failures: line.failures,
+    verdicts: verdictsOf(line, line.failures),
   };
 };

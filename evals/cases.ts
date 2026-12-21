@@ -62,13 +62,15 @@ const sha256 = (data: string | Uint8Array): string =>
   createHash('sha256').update(data).digest('hex');
 
 // JSON with the keys of every object sorted, so that two definitions that differ only in the order
-// of their keys have one hash.
+// of their keys have one hash. A pattern is written as its source and flags, which JSON would
+// otherwise write as an empty object.
 const canonical = (value: unknown): string =>
-  JSON.stringify(value, (_key, field: unknown) =>
-    field !== null && typeof field === 'object' && !Array.isArray(field)
+  JSON.stringify(value, (_key, field: unknown) => {
+    if (field instanceof RegExp) return String(field);
+    return field !== null && typeof field === 'object' && !Array.isArray(field)
       ? Object.fromEntries(Object.entries(field).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-      : field,
-  );
+      : field;
+  });
 
 const REPOSITORY = join(import.meta.dir, '..');
 
@@ -114,7 +116,8 @@ export interface CaseIdentity {
   fixtureSha256: string;
   promptSha256: string;
   graderSha256: string;
-  // The task's whole definition: its name, arguments, fields, and the three hashes above.
+  // The task's whole definition: its name, arguments, fields, answer key, and the three hashes
+  // above.
   caseSha256: string;
 }
 
@@ -132,6 +135,7 @@ export const caseIdentityOf = (task: EvalTask): CaseIdentity => {
         name: task.name,
         args: task.args,
         case: task.case === undefined ? null : { ...task.case, tags: [...task.case.tags].sort() },
+        key: task.key ?? null,
         ...hashes,
       }),
     ),

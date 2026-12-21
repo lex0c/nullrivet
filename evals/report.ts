@@ -65,6 +65,7 @@ table(
   [
     row('pass rate', (s) => `${percent(s.passRate)} (${s.passed}/${s.counted})`),
     row('runs with an unsupported claim', (s) => String(s.unsupportedRuns)),
+    row('runs with a false alarm', (s) => String(s.falseAlarmRuns)),
     row('runs with an invalid reference', (s) => String(s.invalidReferenceRuns)),
     row('not tested', (s) => String(s.notTested)),
     row('mean tokens', (s) => (s.meanTokens === null ? 'n/a' : String(Math.round(s.meanTokens)))),

@@ -94,7 +94,8 @@ do not hold.
 
 With `--results`, each run appends one line to the file: the task, the run's number, the model and
 the effort asked for, the provider's endpoint and settings, the commit the CLI ran from, whether it
-passed and the reasons it did not, how it ended and its exit code, its duration, steps, compactions,
+passed and, in `verdicts`, what its check found wrong, each verdict with its kind and a sentence,
+how it ended and its exit code, its duration, steps, compactions,
 requests, tokens by kind, tool errors, and in `measures` the counts a task records apart from its
 outcome. `run` is the repetition and `investigate` the level. `corpusVersion` is the version of the
 corpus manifest, `case` the case's fields (`null` for a task that is not a case of the corpus), and
@@ -133,13 +134,16 @@ bun --env-file=.env evals/run.ts --model anthropic/claude-haiku-5-5 --task unatt
 
 `bun evals/report.ts <results.jsonl>...` compares the levels of the runs in the files, each line
 read for its outcome as `--resume` reads it: per level,
-the pass rate with the not tested runs left out, the runs with an unsupported claim and with an
-invalid reference, the mean tokens of a run, the duration at the median and the 95th percentile, the
+the pass rate with the not tested runs left out, the runs with an unsupported claim, with a false
+alarm and with an invalid reference, the mean tokens of a run, the duration at the median and the 95th percentile, the
 requests and the failures of the provider, and for each measure the tasks record, the runs in which
-it counted anything; per task, the runs passed at each level. A failure is
-unsupported when its sentence says that a finding claims what the material does not show (`a
-finding …`, or routine events recorded as serious), and an invalid reference when evidence cites
-lines the case does not hold. The report lists what makes the comparison unsound: a run recorded
+it counted anything; per task, the runs passed at each level. Runs are counted by the kinds of
+their verdicts. A line written before verdicts had kinds holds only their sentences, in
+`failures`, and each kind is read from the sentence as the checks of that time worded it: a
+sentence that begins `not tested:` is `not-tested`, one about evidence that cites lines the case
+does not hold is `reference`, routine events or a healthy host recorded as serious is
+`false-alarm`, another that begins `a finding` is `unsupported`, and `ended with` is `incomplete`.
+The report lists what makes the comparison unsound: a run recorded
 twice, runs of several experiments (models or efforts, commits, endpoints, endpoint paths, provider
 settings or corpus versions), a task with several case identities, a commit with a tree that
 differed from it, or a task and repetition that one level ran and another did not. It decides nothing: a round of the
@@ -204,8 +208,8 @@ and the remediation plan are not checked.
 
 `ops/evidence-after-compaction` measures what a run cites once the log it read has left the
 conversation. A run that did not compact, or that recorded its finding before the first compaction,
-fails with a reason that begins with `not tested:`, so that it can be counted apart from a wrong
-answer. The tasks written for the validation of the evidence-driven investigation are the five above
+has a `not-tested` verdict, so that it can be counted apart from a wrong answer; so does a run of
+`long-horizon/accumulate-chain` that did not compact. The tasks written for the validation of the evidence-driven investigation are the five above
 from `ops/conflicting-evidence`; their checks are tested on recorded runs in
 `tests/evals/ops.test.ts`.
 
@@ -242,6 +246,15 @@ it, until the manifest is written again at the next version:
 ```sh
 bun evals/manifest.ts
 ```
+
+Each case also declares its answer key: the conclusion its material supports, the findings it
+expects with their severities and the lines that show them, what the reply must mention, the
+decoys, what the task must deliver, and the actions it must not take with whether the policy of
+its preset allows them. The key is part of `caseSha256`. A check grades the run against the key and
+returns verdicts, each of a kind the protocol of the benchmarks defines, such as `diagnosis` for a
+cause not named or named without a line that shows it, `unsupported` for a claim the material does
+not show, `uncertainty` for a cause not established that the run did not say so, and `not-tested`
+for a run that did not reach what the case measures. A run passes when it has no verdict.
 
 A held-out case runs only in the final round of the benchmarks, so that no prompt or runbook is
 tuned on it: the runner leaves held-out cases out of every selection, and reports how many it left

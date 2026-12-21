@@ -33,6 +33,7 @@ import {
   selectTasks,
 } from './schedule.ts';
 import { type EvalRun, type EvalTask, snapshot } from './tasks.ts';
+import type { Verdict, VerdictKind } from './verdicts.ts';
 
 // Runs the evaluation tasks against a real model and prints one line per run, then one per task.
 // Each run is the CLI from the sources in a fresh temporary directory; credentials come from the
@@ -321,13 +322,14 @@ interface ProviderFailure {
 const FAILURE_MESSAGE_MAX_CHARS = 500;
 
 // One line of `--results` for a run: what it was given and what it did, never its events, which
-// hold the material and the model's text. The failures are the checks' sentences, which can quote
-// what the run did, such as a command the model ran.
+// hold the material and the model's text. The verdicts' sentences can quote what the run did, such
+// as a command the model ran; `failures` repeats them, for a reader of the lines written before
+// verdicts had kinds.
 const writeResult = (
   task: EvalTask,
   planned: PlannedRun,
   run: TaskRun,
-  failures: string[],
+  verdicts: Verdict[],
   providerFailures: ProviderFailure[],
   eventsFile: string | undefined,
 ) => {
@@ -352,8 +354,9 @@ const writeResult = (
     // The case's fields, null for a task written for one round, and its hashes.
     case: task.case ?? null,
     ...caseIdentities.get(task.name),
-    passed: failures.length === 0,
-    failures,
+    passed: verdicts.length === 0,
+    failures: verdicts.map((verdict) => verdict.sentence),
+    verdicts,
     endReason: run.events.findLast((e) => e.type === 'agent:end')?.reason ?? null,
     exitCode: run.code,
     durationMs: Math.round(run.ms),
@@ -379,7 +382,7 @@ interface RunSummary {
   tokens: number;
   compactions: number;
   ms: number;
-  failures: string[];
+  verdicts: { kind: VerdictKind | null; sentence: string }[];
   kept: string | undefined;
 }
 
@@ -412,12 +415,12 @@ const summarize = async (
   run: TaskRun,
   providerFailures: ProviderFailure[],
 ): Promise<RunSummary> => {
-  const failures = await task.check(run);
+  const verdicts = await task.check(run);
   const events = run.events.map((event) => `${JSON.stringify(event)}\n`).join('');
   // Written before the result, so that a run the results hold has its events.
   const eventsFile = values.events === undefined ? undefined : writeEvents(planned, run, events);
-  writeResult(task, planned, run, failures, providerFailures, eventsFile);
-  const keep = values.keep === true || failures.length > 0;
+  writeResult(task, planned, run, verdicts, providerFailures, eventsFile);
+  const keep = values.keep === true || verdicts.length > 0;
   if (keep) {
     writeFileSync(join(run.dir, 'events.jsonl'), events);
   } else {
@@ -428,7 +431,7 @@ const summarize = async (
     tokens: tokensOf(run),
     compactions: run.compactions,
     ms: run.ms,
-    failures,
+    verdicts,
     kept: keep ? run.dir : undefined,
   };
 };
@@ -540,8 +543,10 @@ const groupOf = (run: PlannedRun): string => (comparing ? `${run.task} [${run.le
 // passed, the median of their statistics, and each reason with the number of runs that gave it.
 const groups = new Map<string, RunSummary[]>();
 let failedRuns = 0;
+const sayVerdict = (verdict: RunSummary['verdicts'][number]): string =>
+  `${verdict.kind ?? 'unknown kind'}: ${verdict.sentence}`;
 // A run recorded before this invocation, as the outcome counts it.
-const summaryOf = ({ line, failures }: RecordedRun): RunSummary => ({
+const summaryOf = ({ line, verdicts }: RecordedRun): RunSummary => ({
   steps: Number(line.steps ?? 0),
   tokens: Object.values((line.tokens ?? {}) as Record<string, unknown>).reduce<number>(
     (sum, count) => sum + Number(count),
@@ -549,14 +554,14 @@ const summaryOf = ({ line, failures }: RecordedRun): RunSummary => ({
   ),
   compactions: Number(line.compactions ?? 0),
   ms: Number(line.durationMs ?? 0),
-  failures,
+  verdicts,
   kept: undefined,
 });
 for (const run of earlier) {
   const recordedRun = recorded.get(runKey(run));
   if (recordedRun === undefined) throw new Error(`run ${runKey(run)} is not recorded`);
   const summary = summaryOf(recordedRun);
-  if (summary.failures.length > 0) failedRuns += 1;
+  if (summary.verdicts.length > 0) failedRuns += 1;
   groups.set(groupOf(run), [...(groups.get(groupOf(run)) ?? []), summary]);
 }
 // The run being made is not recorded: the same command with --resume makes it again.
@@ -578,20 +583,20 @@ for (const [index, plannedRun] of planned.entries()) {
     rmSync(attempted.run.dir, { recursive: true, force: true });
     stop(errorMessage(error), index);
   }
-  if (summary.failures.length > 0) failedRuns += 1;
+  if (summary.verdicts.length > 0) failedRuns += 1;
   const group = groupOf(plannedRun);
   groups.set(group, [...(groups.get(group) ?? []), summary]);
   const retried = attempted.providerFailures.length;
   console.log(
-    `[${index + 1}/${planned.length}] run ${plannedRun.run} ${group}: ${summary.failures.length === 0 ? 'PASS' : 'FAIL'} (${summary.steps} steps, ${Math.round(summary.tokens / 1_000)}k tokens, ${Math.round(summary.ms / 1_000)}s${retried > 0 ? `, after ${retried} failure(s) of the provider` : ''})`,
+    `[${index + 1}/${planned.length}] run ${plannedRun.run} ${group}: ${summary.verdicts.length === 0 ? 'PASS' : 'FAIL'} (${summary.steps} steps, ${Math.round(summary.tokens / 1_000)}k tokens, ${Math.round(summary.ms / 1_000)}s${retried > 0 ? `, after ${retried} failure(s) of the provider` : ''})`,
   );
-  for (const failure of summary.failures) console.log(`      ${failure}`);
+  for (const verdict of summary.verdicts) console.log(`      ${sayVerdict(verdict)}`);
   if (summary.kept !== undefined) console.log(`      kept in ${summary.kept}`);
 }
 
 console.log('');
 for (const [group, runs] of groups) {
-  const failed = runs.filter((run) => run.failures.length > 0);
+  const failed = runs.filter((run) => run.verdicts.length > 0);
   const stats = [
     `${median(runs.map((run) => run.steps))} steps`,
     `${Math.round(median(runs.map((run) => run.tokens)) / 1_000)}k tokens`,
@@ -604,7 +609,10 @@ for (const [group, runs] of groups) {
   );
   const reasons = new Map<string, number>();
   for (const run of failed) {
-    for (const failure of run.failures) reasons.set(failure, (reasons.get(failure) ?? 0) + 1);
+    for (const verdict of run.verdicts) {
+      const reason = sayVerdict(verdict);
+      reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+    }
   }
   for (const [reason, count] of reasons) {
     console.log(`      ${single ? '' : `${count}x `}${reason}`);

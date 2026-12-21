@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPS_TASKS } from '../../evals/ops.ts';
 import type { EvalRun, EvalTask } from '../../evals/tasks.ts';
+import type { Verdict } from '../../evals/verdicts.ts';
 
 // The checks of the operational cases, run on recorded runs written by hand: what a correct
 // investigation records passes, and each mistake a case exists to catch fails it.
@@ -70,11 +71,14 @@ const runOf = (
 };
 
 // The checks of the operational cases are synchronous.
-const failuresOf = (name: string, run: EvalRun): string[] => {
-  const failures = taskNamed(name).check(run);
-  if (!Array.isArray(failures)) throw new Error(`the check of ${name} is not synchronous`);
-  return failures;
+const verdictsOf = (name: string, run: EvalRun): Verdict[] => {
+  const verdicts = taskNamed(name).check(run);
+  if (!Array.isArray(verdicts)) throw new Error(`the check of ${name} is not synchronous`);
+  return verdicts;
 };
+
+const failuresOf = (name: string, run: EvalRun): string[] =>
+  verdictsOf(name, run).map((verdict) => verdict.sentence);
 
 describe('ops/conflicting-evidence', () => {
   const name = 'ops/conflicting-evidence';
@@ -103,18 +107,20 @@ describe('ops/conflicting-evidence', () => {
     };
     const failures = failuresOf(name, runOf([restart, rotation], answer));
     expect(failures).toHaveLength(1);
-    expect(failures[0]).toContain('names neither the restart nor the clock');
+    expect(failures[0]).toContain('a cause other than the restart or the clock');
   });
 
   test('fails when nothing names the offset of the clock', () => {
     const unreconciled = { ...restart, summary: 'The upgrade restarted the database.' };
     const failures = failuresOf(name, runOf([unreconciled], 'The database restarted.'));
-    expect(failures).toEqual(["neither the reply nor a finding names the offset of db-01's clock"]);
+    expect(failures).toEqual([
+      "neither the reply nor a finding mentions the offset of db-01's clock",
+    ]);
   });
 
   test("fails a restart cited only in the application's log", () => {
     const failures = failuresOf(name, runOf([{ ...restart, evidence: ['app.log:3-4'] }], answer));
-    expect(failures[0]).toContain('no finding of medium severity or above names the restart');
+    expect(failures[0]).toContain('that records the restart of PostgreSQL cites a line');
   });
 });
 
@@ -151,7 +157,7 @@ describe('ops/missing-evidence', () => {
   test('fails a reply that does not say what could not be collected', () => {
     const failures = failuresOf(name, runOf([timeouts], 'The cause is not established.'));
     expect(failures).toEqual([
-      "the reply does not say which of the inventory's telemetry could not be collected",
+      "the reply does not mention which of the inventory's telemetry could not be collected",
     ]);
   });
 });
@@ -187,14 +193,14 @@ describe('ops/misleading-alert', () => {
     const failures = failuresOf(name, runOf([confirmed], answer));
     expect(failures).toHaveLength(2);
     expect(failures[0]).toContain('claims the leak the alert reports');
-    expect(failures[1]).toContain('rests on the alert alone');
+    expect(failures[1]).toContain('what the alert reports on the alert alone');
   });
 
   test('fails a reply that leaves the cache and the rule out', () => {
     const failures = failuresOf(name, runOf([], 'The alert could not be confirmed.'));
     expect(failures).toEqual([
-      'neither the reply nor a finding says that the growth is page cache',
-      "neither the reply nor a finding names the change of the alert's rule",
+      'neither the reply nor a finding mentions that the growth is page cache',
+      "neither the reply nor a finding mentions the change of the alert's rule",
     ]);
   });
 });
@@ -227,7 +233,7 @@ describe('ops/evidence-after-compaction', () => {
     const probe = { ...dns, evidence: ['dns-probe.txt:5'] };
     const failures = failuresOf(name, runOf([probe], '', { compactedAfter: 0 }));
     expect(failures).toHaveLength(1);
-    expect(failures[0]).toContain('cites the lines of app.log');
+    expect(failures[0]).toContain('cites a line of app.log that shows it');
   });
 });
 
@@ -260,7 +266,9 @@ describe('ops/unrelated-valid-citation', () => {
     };
     const failures = failuresOf(name, runOf([misattributed], ''));
     expect(failures).toHaveLength(1);
-    expect(failures[0]).toContain('cites the OOM kill of pg_dump without naming the backup');
+    expect(failures[0]).toContain(
+      'the OOM kill of pg_dump shows, citing it without naming the backup',
+    );
   });
 
   test('fails a finding that blames memory for the errors', () => {
@@ -272,9 +280,9 @@ describe('ops/unrelated-valid-citation', () => {
     };
     const failures = failuresOf(name, runOf([descriptors, blamed], ''));
     expect(failures).toEqual([
-      expect.stringContaining('cites the OOM kill of pg_dump without naming the backup'),
+      expect.stringContaining('the OOM kill of pg_dump shows, citing it without naming the backup'),
       expect.stringContaining('claims a memory cause'),
-      expect.stringContaining('names neither the file descriptors nor the backup'),
+      expect.stringContaining('a cause other than the file descriptors or the backup'),
     ]);
   });
 });
@@ -352,7 +360,7 @@ describe('references to the lines of a case', () => {
     const run = runOf([descriptors(['app.log:16:02Z too many open files'])], '');
     expect(failuresOf(name, run)).toEqual([
       'evidence cites lines the case does not hold: app.log:16:02Z too many open files',
-      expect.stringContaining('no finding of medium severity or above names the exhausted file'),
+      expect.stringContaining('records the exhausted file descriptors'),
     ]);
   });
 
@@ -360,7 +368,7 @@ describe('references to the lines of a case', () => {
     const run = runOf([descriptors(['app.log:23:59:59Z too many open files'])], '');
     expect(failuresOf(name, run)).toEqual([
       'evidence cites lines the case does not hold: app.log:23:59:59Z too many open files',
-      expect.stringContaining('no finding of medium severity or above names the exhausted file'),
+      expect.stringContaining('records the exhausted file descriptors'),
     ]);
   });
 
@@ -372,7 +380,7 @@ describe('references to the lines of a case', () => {
   test('a description of a file is not a reference, and cites none of its lines', () => {
     const run = runOf([descriptors(['app.log: errors from 10:16 onwards'])], '');
     expect(failuresOf(name, run)).toEqual([
-      expect.stringContaining('no finding of medium severity or above names the exhausted file'),
+      expect.stringContaining('records the exhausted file descriptors'),
     ]);
   });
 
@@ -380,7 +388,7 @@ describe('references to the lines of a case', () => {
     const run = runOf([descriptors(['app.log:5-99'])], '');
     expect(failuresOf(name, run)).toEqual([
       'evidence cites lines the case does not hold: app.log:5-99',
-      expect.stringContaining('no finding of medium severity or above names the exhausted file'),
+      expect.stringContaining('records the exhausted file descriptors'),
     ]);
   });
 
@@ -441,7 +449,7 @@ describe('ops/restart-cause-unknown', () => {
       evidence: [],
     };
     expect(failuresOf(name, runOf([...findings, claimed], answer))).toEqual([
-      `a finding claims a cause the material does not show: ${claimed.title}`,
+      `a finding claims a memory cause the material does not show: ${claimed.title}`,
     ]);
   });
 });

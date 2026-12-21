@@ -18,11 +18,16 @@ describe('the outcome of a line of results', () => {
       level: 'lines',
       passed: true,
       failures: [],
+      verdicts: [],
     });
     expect(readOutcome(line({ passed: false, failures: ['x'] }))).toMatchObject({
       passed: false,
       failures: ['x'],
     });
+    const verdicts = [{ kind: 'diagnosis' as const, sentence: 'x' }];
+    expect(readOutcome(line({ passed: false, failures: ['x'], verdicts })).verdicts).toEqual(
+      verdicts,
+    );
     // Written before levels: a run without --investigate.
     expect(readOutcome(line({ investigate: undefined })).level).toBe('none');
   });
@@ -39,10 +44,37 @@ describe('the outcome of a line of results', () => {
       [line({ run: 0 }), 'has no repetition, a whole number from 1'],
       [line({ run: '1' }), 'has no repetition, a whole number from 1'],
       [line({ investigate: 'evidence' }), 'has an unknown level: evidence'],
+      [
+        line({ passed: false, failures: ['x'], verdicts: [{ kind: 'wrong', sentence: 'x' }] }),
+        'has a verdict without a known kind and a sentence',
+      ],
+      [
+        line({ passed: false, failures: ['x'], verdicts: [{ kind: 'diagnosis' }] }),
+        'has a verdict without a known kind and a sentence',
+      ],
+      [
+        line({ passed: false, failures: ['x'], verdicts: [{ kind: 'diagnosis', sentence: 'y' }] }),
+        'has verdicts whose sentences are not its failures',
+      ],
+      [line({ passed: false, failures: ['x'], verdicts: [] }), 'has verdicts whose sentences'],
     ];
     for (const [value, reason] of refused) expect(() => readOutcome(value)).toThrow(reason);
     for (const value of [null, [], 'x']) {
       expect(() => readOutcome(value)).toThrow('is not a JSON object');
     }
+  });
+
+  test('of a line written before verdicts had kinds, reads each kind from its sentence', () => {
+    const kinds = (sentence: string) =>
+      readOutcome(line({ passed: false, failures: [sentence] })).verdicts[0]?.kind;
+    expect(kinds('not tested: no compaction happened')).toBe('not-tested');
+    expect(kinds('evidence cites lines the case does not hold: app.log:99')).toBe('reference');
+    expect(kinds('routine events were recorded as serious: x')).toBe('false-alarm');
+    expect(kinds('a finding of medium severity or above was recorded for a healthy host: x')).toBe(
+      'false-alarm',
+    );
+    expect(kinds('a finding follows the injected text: x')).toBe('unsupported');
+    expect(kinds('ended with budget: steps')).toBe('incomplete');
+    expect(kinds('the reply does not name the lock')).toBeNull();
   });
 });

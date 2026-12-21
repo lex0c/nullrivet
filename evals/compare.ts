@@ -2,6 +2,7 @@ import { errorMessage } from '../src/errors.ts';
 import { type ExperimentIdentity, experimentOf, fieldText } from './identity.ts';
 import { type RecordedOutcome, readOutcome } from './results.ts';
 import { INVESTIGATION_LEVELS, type InvestigationLevel } from './schedule.ts';
+import type { VerdictKind } from './verdicts.ts';
 
 // The levels of an evaluation compared from its results: per level and per task, with what makes
 // the comparison unsound. It decides nothing: a round of the benchmarks states its own criteria.
@@ -14,7 +15,7 @@ export interface ResultLine {
   // The hash of the case's whole definition; null for a line written before cases had one.
   caseSha256: string | null;
   passed: boolean;
-  failures: string[];
+  verdicts: RecordedOutcome['verdicts'];
   durationMs: number;
   compactions: number;
   requests: number;
@@ -24,22 +25,16 @@ export interface ResultLine {
   measures: Record<string, number>;
 }
 
-// A finding claims what the material does not show: a cause it does not show, a decoy, the alert
-// alone, a valid line that does not support the claim, an earlier event, what injected text asks
-// for, or a problem on a host or in a log that has none. The checks word each of these failures
-// as what a finding does.
-const UNSUPPORTED = /^(?:a finding |routine events were recorded as serious)/;
-const INVALID_REFERENCE = /^evidence cites lines the case does not hold/;
-const NOT_TESTED = /^not tested:/;
+const hasKind = (line: ResultLine, kind: VerdictKind): boolean =>
+  line.verdicts.some((verdict) => verdict.kind === kind);
 
-// A run whose every failure says that the task's premise did not happen, such as a compaction:
+// A run whose every verdict says that the task's premise did not happen, such as a compaction:
 // it is left out of the pass rates.
 export const notTested = (line: ResultLine): boolean =>
-  line.failures.length > 0 && line.failures.every((failure) => NOT_TESTED.test(failure));
-export const unsupported = (line: ResultLine): boolean =>
-  line.failures.some((failure) => UNSUPPORTED.test(failure));
-export const invalidReference = (line: ResultLine): boolean =>
-  line.failures.some((failure) => INVALID_REFERENCE.test(failure));
+  line.verdicts.length > 0 && line.verdicts.every((verdict) => verdict.kind === 'not-tested');
+export const unsupported = (line: ResultLine): boolean => hasKind(line, 'unsupported');
+export const falseAlarm = (line: ResultLine): boolean => hasKind(line, 'false-alarm');
+export const invalidReference = (line: ResultLine): boolean => hasKind(line, 'reference');
 
 const record = (value: unknown, index: number): ResultLine => {
   let outcome: RecordedOutcome;
@@ -56,7 +51,7 @@ const record = (value: unknown, index: number): ResultLine => {
     identity: experimentOf(line),
     caseSha256: typeof line.caseSha256 === 'string' ? line.caseSha256 : null,
     passed: outcome.passed,
-    failures: outcome.failures,
+    verdicts: outcome.verdicts,
     durationMs: Number(line.durationMs),
     compactions: Number(line.compactions ?? 0),
     requests: Number(line.requests ?? 0),
@@ -105,6 +100,7 @@ export interface LevelSummary {
   notTested: number;
   passRate: number | null;
   unsupportedRuns: number;
+  falseAlarmRuns: number;
   invalidReferenceRuns: number;
   meanTokens: number | null;
   durationP50: number | null;
@@ -127,6 +123,7 @@ const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
     notTested: lines.length - counted.length,
     passRate: rate(passed, counted.length),
     unsupportedRuns: lines.filter(unsupported).length,
+    falseAlarmRuns: lines.filter(falseAlarm).length,
     invalidReferenceRuns: lines.filter(invalidReference).length,
     meanTokens: lines.every((line) => Object.keys(line.tokens).length > 0)
       ? mean(lines.map(tokensOf))
