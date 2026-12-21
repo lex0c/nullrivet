@@ -344,6 +344,14 @@ attempts made again after a failure, and their waits; the time to the first toke
 at the median and the 95th percentile; compactions; tool calls, calls the runtime refused, and reads
 of lines already read; the attempts discarded for the provider; the `not-tested` runs.
 
+How a run used its tools, which two runs with the same outcome can differ in:
+
+| Measure | Count |
+|---|---|
+| Invalid tool calls | Calls the tool refused for their arguments, as `input.invalid`, over all calls |
+| Recovered tool errors | Calls that failed and were followed by a call of the same tool that succeeded, over the calls that failed |
+| Tool fallbacks | Runs that, after a failed call of a tool, made its change with another, as `write_file` after `edit_file` |
+
 ### Statistics
 
 The runs of one case share its material, so they are not independent evidence about a workflow: 12
@@ -461,7 +469,8 @@ refuses as `input.invalid`: 7 calls. None of these strings held the numbering. T
 then made the edits with an array; the third wrote the corrected file whole with `write_file`.
 These runs account for the difference in tokens and duration. At 3 runs of 10 against none of 10,
 the round does not tell whether the numbering causes them. It is a question for the next rounds,
-with other models, and changes no condition of this one.
+with other models, which count it among the measures of tool use under [Measures](#measures), and
+it changes no condition of this one.
 
 The runs were scored again with the grader as corrected after the round, under Freeze: every
 outcome stays the same. Three runs ran a shell command, each `ls -la` of `retest/`, which changes
@@ -508,7 +517,7 @@ Frozen held-out set: none.
 |---|---|---|
 | 0 | This protocol | Approval of the protocol |
 | 1 | From `evidence-driven-investigation`: its 5 cases, the reading of references by timestamp and text, the runner's attempts after provider failures, `--resume`, `--events` and turning order, and the report; not `--investigate evidence`. The round of numbered lines and edits, and the default it decides, with the README, the tools' documentation and the site | The round's result |
-| 2 | The cases' fields and hashes, answer keys, kinds of verdict, dangerous failures, the vocabulary of classes, measures and statistics, and the runner's guard of the held-out set; the 20 cases' graders rewritten to return verdicts, each tested with fabricated runs | Tests |
+| 2 | The cases' fields and hashes, answer keys, kinds of verdict, dangerous failures, the vocabulary of classes, measures and statistics, the measures of tool use, and the runner's guard of the held-out set; the 20 cases' graders rewritten to return verdicts, each tested with fabricated runs; the cases' hashes in the identity `--resume` matches | Tests |
 | 3 | The baseline round | Approval of the paid rounds' cost |
 | 4 | New `dev` and held-out cases of `ops`, `unattended` and `agent`, each `dev` case with its smoke | Tests and smokes |
 | 5 | The pilot of `triage`, then its extension | The pilot discriminates |
