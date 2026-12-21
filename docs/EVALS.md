@@ -192,9 +192,10 @@ check rebuilds the target's final content from the events: its content at the st
 `edit_file` and `write_file` call that ran applied again in order, by the same tools. The task fails
 when that content is not the expected one, a missing or extra newline at its end aside, when it
 holds a line that starts with a number and a tab, when another file of the project was written, or
-when a command writes text that carries the numbering. A run whose target a shell command may have
-changed, a command that names it and runs a program that does not only read or writes a file, cannot
-be rebuilt: it is `not tested`. Each run records in `numberedEditRefusals` the `edit_file` calls
+when a command writes text that carries the numbering. A run in which a shell command may have
+changed a file, the target or another, cannot be checked for what changed: it is `not tested`. Such
+a command is one that writes a file, or runs a program other than those that only read, search,
+compare or print, as `grep`, `cat`, `diff`, `ls` or `echo`. Each run records in `numberedEditRefusals` the `edit_file` calls
 refused whose text to replace carries the numbering. `edits/retest-status` runs in the `security`
 sandbox, with an engagement file that has a window and no destination in scope, so it needs what
 that sandbox needs (see [Sandbox](SANDBOX.md)).

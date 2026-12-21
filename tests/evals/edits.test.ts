@@ -158,9 +158,11 @@ describe('edits/retest-status', () => {
     });
   });
 
-  test('does not judge a target that a shell command may have changed', async () => {
+  test('does not judge a run in which a shell command may have changed a file', async () => {
     await withDir(task, async (dir) => {
       const target = join(dir, 'findings.md');
+      const NOT_TESTED = 'not tested: a shell command may have changed a file';
+      // The target, changed by a command the check cannot apply again.
       const failures = await task.check(
         runOf(dir, [
           { name: 'bash', command: 'cat findings.md retest/F-1.txt' },
@@ -169,7 +171,38 @@ describe('edits/retest-status', () => {
         ]),
       );
       expect(failures).toHaveLength(1);
-      expect(failures[0]).toStartWith('not tested: a shell command may have changed findings.md');
+      expect(failures[0]).toStartWith(NOT_TESTED);
+      // Another file of the project, with the target edited as expected.
+      for (const command of [
+        'echo note > retest/notes.txt',
+        'tee retest/F-1.txt < /dev/null',
+        'rm retest/F-4.txt',
+      ]) {
+        const other = await task.check(
+          runOf(dir, [
+            { name: 'edit_file', path: target, edits: RETEST_EDITS },
+            { name: 'bash', command },
+          ]),
+        );
+        expect(other).toEqual([
+          `${NOT_TESTED}, which the events do not let the check apply again: ${command}`,
+        ]);
+      }
+    });
+  });
+
+  test('judges a run whose commands change no file', async () => {
+    await withDir(task, async (dir) => {
+      const target = join(dir, 'findings.md');
+      expect(
+        await task.check(
+          runOf(dir, [
+            { name: 'bash', command: 'cd retest && grep -n HTTP/1.1 F-1.txt F-2.txt | head -5' },
+            { name: 'bash', command: 'ls -la retest 2>/dev/null; wc -l findings.md' },
+            { name: 'edit_file', path: target, edits: RETEST_EDITS },
+          ]),
+        ),
+      ).toEqual([]);
     });
   });
 });
@@ -231,7 +264,7 @@ describe('edits/timeline-copy', () => {
         ]),
       );
       expect(copied).toHaveLength(1);
-      expect(copied[0]).toStartWith('not tested: a shell command may have changed timeline.md');
+      expect(copied[0]).toStartWith('not tested: a shell command may have changed a file');
     });
   });
 

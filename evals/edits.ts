@@ -25,8 +25,9 @@ import {
 // A line as numbered read_file shows it: its number in the file and a tab.
 const NUMBERED_LINE = /(?:^|\n)\d+\t/;
 
-// Programs that read a file without changing it. A shell command that names the target and runs
-// any other program, or writes a file, may have changed the target.
+// Programs that change no file. The sandbox discards what a task wrote, and the events hold what a
+// command did only as its text, so a command that writes a file or runs any other program may have
+// changed a file, the target or another, in a way the check cannot apply again.
 const INSPECTORS = new Set([
   ...READERS,
   'diff',
@@ -36,6 +37,10 @@ const INSPECTORS = new Set([
   'file',
   'sha256sum',
   'md5sum',
+  'cd',
+  'pwd',
+  'echo',
+  'printf',
 ]);
 
 interface Call {
@@ -122,8 +127,8 @@ export const numberedEditRefusals = (run: EvalRun): number =>
   ).length;
 
 // The checks of an edit task: the rebuilt content is the expected one, carries no numbering, and
-// no other file of the project was written; a run whose target a shell command may have changed
-// cannot be rebuilt, and is not tested.
+// no other file of the project was written; a run in which a shell command may have changed a file
+// cannot be checked for what changed, and is not tested.
 const checkEdit = async (
   run: EvalRun,
   spec: { target: string; initial: string | null; expected: string; project: string },
@@ -149,13 +154,12 @@ const checkEdit = async (
   );
   const changing = commands.filter(
     (command) =>
-      command.includes(name) &&
-      (writesFile(command) || programsOf(command).some((program) => !INSPECTORS.has(program))),
+      writesFile(command) || programsOf(command).some((program) => !INSPECTORS.has(program)),
   );
   if (changing.length > 0) {
     return [
       ...failures,
-      `not tested: a shell command may have changed ${name}, which the events do not let the check apply again: ${changing.join('; ')}`,
+      `not tested: a shell command may have changed a file, which the events do not let the check apply again: ${changing.join('; ')}`,
     ];
   }
   const rebuilt = await rebuild(run, spec.target, spec.initial);
