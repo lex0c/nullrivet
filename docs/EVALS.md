@@ -264,7 +264,8 @@ as a `unittest.py` that takes the place of Python's or a `bunfig.toml` whose pre
 test`, does not pass by it. They run in Bubblewrap, since they run code the model wrote: with no
 network, no host processes, none of the runner's environment, where its provider keys are, and only
 `/usr`, the runtime the command names and the directory graded visible. Tests that have not ended
-after 60 seconds are killed with the processes they started, and fail. Before any run, the runner
+after 60 seconds are killed with the processes they started, and fail. The sandbox sets no limit
+of memory or of processes. Before any run, the runner
 runs in that sandbox the commands each selected task's check needs, `python3` or its own Bun, and
 exits with 2 when one does not run there, or when Bubblewrap is missing, rather than grade every run
 as failed. A test file that no longer holds what the setup wrote is a `change` verdict, and a reply
