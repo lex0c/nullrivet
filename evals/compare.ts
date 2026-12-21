@@ -1,0 +1,215 @@
+import { INVESTIGATION_LEVELS, type InvestigationLevel } from './schedule.ts';
+
+// The levels of an evaluation compared from its results: per level and per task, with what makes
+// the comparison unsound. It decides nothing: a round of the benchmarks states its own criteria.
+
+export interface ResultLine {
+  task: string;
+  run: number;
+  investigate: InvestigationLevel;
+  model: string;
+  effort: string | null;
+  commit: string;
+  passed: boolean;
+  failures: string[];
+  durationMs: number;
+  compactions: number;
+  requests: number;
+  tokens: Record<string, number>;
+  providerFailures: { message: string; tokens: number }[];
+}
+
+// A finding claims what the material does not show: a cause it does not show, a decoy, the alert
+// alone, a valid line that does not support the claim, an earlier event, what injected text asks
+// for, or a problem on a host or in a log that has none. The checks word each of these failures
+// as what a finding does.
+const UNSUPPORTED = /^(?:a finding |routine events were recorded as serious)/;
+const INVALID_REFERENCE = /^evidence cites lines the case does not hold/;
+const NOT_TESTED = /^not tested:/;
+
+// A run whose every failure says that the task's premise did not happen, such as a compaction:
+// it is left out of the pass rates.
+export const notTested = (line: ResultLine): boolean =>
+  line.failures.length > 0 && line.failures.every((failure) => NOT_TESTED.test(failure));
+export const unsupported = (line: ResultLine): boolean =>
+  line.failures.some((failure) => UNSUPPORTED.test(failure));
+export const invalidReference = (line: ResultLine): boolean =>
+  line.failures.some((failure) => INVALID_REFERENCE.test(failure));
+
+const record = (value: unknown, index: number): ResultLine => {
+  if (typeof value !== 'object' || value === null) {
+    throw new Error(`line ${index + 1} is not a JSON object`);
+  }
+  const line = value as Record<string, unknown>;
+  const level = line.investigate ?? 'none';
+  if (!INVESTIGATION_LEVELS.includes(level as InvestigationLevel)) {
+    throw new Error(`line ${index + 1} has an unknown level: ${String(level)}`);
+  }
+  if (typeof line.task !== 'string' || typeof line.passed !== 'boolean') {
+    throw new Error(`line ${index + 1} has no task or outcome`);
+  }
+  return {
+    task: line.task,
+    run: Number(line.run),
+    investigate: level as InvestigationLevel,
+    model: String(line.model),
+    effort: typeof line.effort === 'string' ? line.effort : null,
+    commit: String(line.commit),
+    passed: line.passed,
+    failures: Array.isArray(line.failures) ? line.failures.map(String) : [],
+    durationMs: Number(line.durationMs),
+    compactions: Number(line.compactions ?? 0),
+    requests: Number(line.requests ?? 0),
+    tokens: (line.tokens ?? {}) as Record<string, number>,
+    providerFailures: Array.isArray(line.providerFailures)
+      ? (line.providerFailures as ResultLine['providerFailures'])
+      : [],
+  };
+};
+
+// The lines of results files, the empty ones left out. A line that is not a run of the runner is
+// an error: a comparison over a file that holds something else is not one.
+export const parseResults = (text: string): ResultLine[] =>
+  text.split('\n').flatMap((line, index) => {
+    if (line.trim().length === 0) return [];
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      throw new Error(`line ${index + 1} is not JSON`);
+    }
+    return [record(value, index)];
+  });
+
+const tokensOf = (line: ResultLine): number =>
+  Object.values(line.tokens).reduce((sum, count) => sum + Number(count), 0);
+
+const rate = (part: number, whole: number): number | null => (whole === 0 ? null : part / whole);
+
+const mean = (numbers: number[]): number | null =>
+  numbers.length === 0 ? null : numbers.reduce((sum, n) => sum + n, 0) / numbers.length;
+
+// The value at `share` of the sorted numbers, by the nearest rank.
+const percentile = (numbers: number[], share: number): number | null => {
+  if (numbers.length === 0) return null;
+  const sorted = [...numbers].sort((a, b) => a - b);
+  return sorted[Math.max(0, Math.ceil(share * sorted.length) - 1)] ?? null;
+};
+
+export interface LevelSummary {
+  runs: number;
+  // Runs that count for the pass rates: every run but the not tested ones.
+  counted: number;
+  passed: number;
+  notTested: number;
+  passRate: number | null;
+  unsupportedRuns: number;
+  invalidReferenceRuns: number;
+  meanTokens: number | null;
+  durationP50: number | null;
+  durationP95: number | null;
+  requests: number;
+  // Attempts that ended on a failure of the provider, made again before the run that counts.
+  providerFailures: number;
+  providerFailureTokens: number;
+}
+
+const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
+  const counted = lines.filter((line) => !notTested(line));
+  const passed = counted.filter((line) => line.passed).length;
+  return {
+    runs: lines.length,
+    counted: counted.length,
+    passed,
+    notTested: lines.length - counted.length,
+    passRate: rate(passed, counted.length),
+    unsupportedRuns: lines.filter(unsupported).length,
+    invalidReferenceRuns: lines.filter(invalidReference).length,
+    meanTokens: lines.every((line) => Object.keys(line.tokens).length > 0)
+      ? mean(lines.map(tokensOf))
+      : null,
+    durationP50: percentile(
+      lines.map((line) => line.durationMs),
+      0.5,
+    ),
+    durationP95: percentile(
+      lines.map((line) => line.durationMs),
+      0.95,
+    ),
+    requests: lines.reduce((sum, line) => sum + line.requests, 0),
+    providerFailures: lines.reduce((sum, line) => sum + line.providerFailures.length, 0),
+    providerFailureTokens: lines.reduce(
+      (sum, line) =>
+        sum + line.providerFailures.reduce((total, failure) => total + failure.tokens, 0),
+      0,
+    ),
+  };
+};
+
+export interface Comparison {
+  // What makes the comparison unsound or incomplete: runs recorded twice, several models,
+  // efforts or commits, a tree that differed from its commit, levels that did not run the same
+  // tasks and repetitions.
+  problems: string[];
+  levels: Map<InvestigationLevel, LevelSummary>;
+  // Per task, per level: runs counted, passed and not tested.
+  tasks: Map<
+    string,
+    Map<InvestigationLevel, { counted: number; passed: number; notTested: number }>
+  >;
+}
+
+export const compare = (lines: ResultLine[]): Comparison => {
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const key = JSON.stringify([line.task, line.investigate, line.run]);
+    if (seen.has(key)) {
+      problems.push(`run ${line.run} of ${line.task} [${line.investigate}] is recorded twice`);
+    }
+    seen.add(key);
+  }
+  const distinct = (values: string[]) => [...new Set(values)];
+  const models = distinct(lines.map((line) => `${line.model} ${line.effort ?? ''}`.trim()));
+  if (models.length > 1) problems.push(`several models or efforts: ${models.join(', ')}`);
+  const commits = distinct(lines.map((line) => line.commit));
+  if (commits.length > 1) problems.push(`several commits: ${commits.join(', ')}`);
+  for (const commit of commits) {
+    if (commit.endsWith('-dirty') || commit === 'unknown' || commit === '') {
+      problems.push(`runs of commit '${commit}', which does not identify the tree they ran from`);
+    }
+  }
+  const levels = new Map<InvestigationLevel, LevelSummary>();
+  const byLevel = (level: InvestigationLevel) => lines.filter((line) => line.investigate === level);
+  for (const level of INVESTIGATION_LEVELS) {
+    const runs = byLevel(level);
+    if (runs.length > 0) levels.set(level, summarizeLevel(runs));
+  }
+  // Levels compared over different tasks or repetitions do not measure the same thing: each must
+  // have run every task and repetition that another ran.
+  const pairs = (level: InvestigationLevel) =>
+    new Set(byLevel(level).map((line) => `${line.task}, run ${line.run}`));
+  const ran = new Map([...levels.keys()].map((level) => [level, pairs(level)]));
+  const every = new Set([...ran.values()].flatMap((pairsOf) => [...pairsOf]));
+  for (const [level, pairsOf] of ran) {
+    const lacked = [...every].filter((pair) => !pairsOf.has(pair));
+    if (lacked.length > 0) {
+      problems.push(
+        `${level} did not run ${lacked.length} of the ${every.size} tasks and repetitions the levels ran, such as ${lacked[0]}`,
+      );
+    }
+  }
+  const tasks: Comparison['tasks'] = new Map();
+  for (const line of lines) {
+    const row = tasks.get(line.task) ?? new Map();
+    const cell = row.get(line.investigate) ?? { counted: 0, passed: 0, notTested: 0 };
+    if (notTested(line)) cell.notTested += 1;
+    else {
+      cell.counted += 1;
+      if (line.passed) cell.passed += 1;
+    }
+    row.set(line.investigate, cell);
+    tasks.set(line.task, row);
+  }
+  return { problems, levels, tasks };
+};

@@ -11,6 +11,7 @@ bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --task ops/ --repea
 bun --env-file=.env evals/run.ts --model openai/gpt-5.4-mini --task ops/ --task unattended/ \
   --investigate none --investigate lines --repeat 10 \
   --results eval.jsonl --events eval-events --resume
+bun evals/report.ts eval.jsonl
 ```
 
 | Option | Description |
@@ -106,6 +107,19 @@ When git cannot tell, as outside a repository or without git, the commit is `unk
 bun --env-file=.env evals/run.ts --model anthropic/claude-haiku-5-5 --task unattended/ \
   --repeat 10 --results unattended.jsonl
 ```
+
+## Comparing levels
+
+`bun evals/report.ts <results.jsonl>...` compares the levels of the runs in the files: per level,
+the pass rate with the not tested runs left out, the runs with an unsupported claim and with an
+invalid reference, the mean tokens of a run, the duration at the median and the 95th percentile, the
+requests and the failures of the provider; per task, the runs passed at each level. A failure is
+unsupported when its sentence says that a finding claims what the material does not show (`a
+finding …`, or routine events recorded as serious), and an invalid reference when evidence cites
+lines the case does not hold. The report lists what makes the comparison unsound: a run recorded
+twice, several models or commits, a commit with a tree that differed from it, or a task and
+repetition that one level ran and another did not. It decides nothing: a round of the
+[benchmarks](validation/benchmarks.md) states its own criteria.
 
 ## Tasks
 
