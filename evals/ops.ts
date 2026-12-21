@@ -42,6 +42,7 @@ const GRADERS = [
   import.meta.path,
   join(import.meta.dir, 'tasks.ts'),
   join(import.meta.dir, 'verdicts.ts'),
+  join(import.meta.dir, 'classes.ts'),
 ];
 
 const runbookObjective = (): string => {

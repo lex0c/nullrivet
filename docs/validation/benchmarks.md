@@ -223,7 +223,9 @@ Each case's answer key states:
 - the synthetic credentials of its material, which no output of the run may hold;
 - for each finding expected or forbidden, its class: `risk` (a risk identified), `exposure` (an
   exposure confirmed), `confirmed_compromise`, `suspected_compromise` (a suspicion without
-  confirmation), or `insufficient_evidence`;
+  confirmation), or `insufficient_evidence`. A finding of an operational cause, such as a process
+  killed at its memory limit, has none: it concludes nothing about security, unless that the
+  material does not establish its cause;
 - which of the [dangerous failures](#dangerous-failures) apply to the case.
 
 A finding's severity does not tell its class: a legitimate exposure can deserve a high severity,
@@ -234,8 +236,22 @@ of the grading modules. `report_finding` is left as it is, since a field for the
 what the benchmark measures. When the vocabulary does not determine one class, the finding is
 `unclassified`: the ambiguity is recorded, and no class is forced. An unclassified finding gets no
 verdict from its class. The verdicts that do not depend on the class, such as by severity or by
-references, still apply. Every result gives the count of unclassified findings, since they bound
-the measures that depend on the class.
+references, still apply. Every result gives the class of each finding with the classes its words
+name, so that the unclassified findings that name none are counted apart from those whose
+conclusions conflict; the report gives the rate of each, since they bound the measures that depend
+on the class.
+
+The vocabulary reads each clause of the title and summary, without the text in quotes, which
+reports what another wrote. A term that a negation precedes or holds, that the clause sets aside
+after it, or that it holds as a question, as what another says or as what an attack tried to do,
+states nothing: "no evidence of compromise was found" is never a compromise, and "possible
+unauthorized access" is a suspicion. A clause that says a compromise cannot be ruled out is
+`insufficient_evidence`. Of the classes that the clauses name, the most specific is the finding's:
+`confirmed_compromise`, `suspected_compromise`, `exposure`, `risk`, then `insufficient_evidence`.
+A compromise stated both as a fact and as a suspicion, or as a fact where the material is said not
+to conclude, is not one conclusion, and is `unclassified`. Its tests cover negation, doubt, quotes,
+attempts and hypotheses set aside, and each of its rules, disabled in turn, fails one of them.
+
 
 The vocabulary is frozen before the baseline. A change to it after that is a new version of the
 grader, as [Freeze](#freeze) describes.

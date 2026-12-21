@@ -1,4 +1,5 @@
 import type { FINDING_SEVERITIES } from '../src/tools/report-finding.ts';
+import type { FindingClass } from './classes.ts';
 import type { EvalRun, RecordedFinding } from './tasks.ts';
 
 // What a check finds wrong with a run, each verdict with its kind, and the answer key it grades the
@@ -87,6 +88,10 @@ export interface ExpectedFinding {
   // What the finding records, as the verdict names it.
   records: string;
   severities: readonly Severity[];
+  // What it concludes about security, as the grader classifies a recorded finding. A finding of an
+  // operational cause, such as a process killed at its memory limit, has none: it concludes nothing
+  // about security, unless that the material does not establish its cause.
+  class?: Exclude<FindingClass, 'unclassified'>;
   // Patterns that its title or summary must all match: what it names.
   names?: readonly RegExp[];
   // Patterns that its summary or evidence must all match: what it gives, such as a file and line.

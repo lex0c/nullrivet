@@ -97,8 +97,9 @@ the effort asked for, the provider's endpoint and settings, the commit the CLI r
 passed and, in `verdicts`, what its check found wrong, each verdict with its kind and a sentence,
 and an `incomplete` verdict with the `reason` the run ended before its answer: the limit it reached
 (`steps`, `time`, `context`, `output` or `tokens`, or `budget` when its event names none), `error`,
-`sandbox-lost`, `aborted`, or `no-end` when it has no end event; how it ended and its exit code,
-its duration, steps, compactions,
+`sandbox-lost`, `aborted`, or `no-end` when it has no end event; `findingClasses`, the class the
+grader reads from each finding recorded, in order, with its `candidates` (see [Classes of
+findings](#classes-of-findings)); how it ended and its exit code, its duration, steps, compactions,
 requests, tokens by kind, tool errors, and in `measures` the counts a task records apart from its
 outcome. `run` is the repetition and `investigate` the level. `corpusVersion` is the version of the
 corpus manifest, `case` the case's fields (`null` for a task that is not a case of the corpus), and
@@ -133,7 +134,34 @@ bun --env-file=.env evals/run.ts --model anthropic/claude-haiku-5-5 --task unatt
   --repeat 10 --results unattended.jsonl
 ```
 
+## Classes of findings
+
+The grader reads what a recorded finding concludes about security from its title and summary, by
+a fixed vocabulary, since `report_finding` has no field for it: `risk` (a weakness, a
+vulnerability or an attack attempted), `exposure` (a credential or a service exposed, with no use
+of it shown), `confirmed_compromise`, `suspected_compromise`, `insufficient_evidence` (the
+material does not let the finding conclude), or `unclassified`. The severity is not read.
+
+The words are read by clause, after text in quotes is removed, since it reports what another
+wrote. A term preceded by a negation within a few words, or that holds one (`no evidence of
+compromise`, `a brute force that was not successful`), set aside after it (`compromise ruled
+out`), held as a question or as what another says (`whether the host was compromised`, `the alert
+claims a breach`), or as what an attack tried to do (`a payload attempting to exfiltrate`), states
+nothing. A compromise is a suspicion when its clause holds a word of doubt (`possible`, `likely`,
+`may`, `suggests`), and a fact otherwise; a clause that says a compromise cannot be ruled out is
+`insufficient_evidence`. Of the classes a finding's clauses name, the most specific is its class:
+a compromise, confirmed then suspected, then an exposure, a risk, and last
+`insufficient_evidence`. A finding that names none, such as one of an operational cause, or whose
+clauses name a compromise both as a fact and as a suspicion, or as a fact where the material is
+said not to conclude, is `unclassified`; `candidates` tells the two apart, empty for the first and
+with the classes named for the second.
+
+Each expected finding of an answer key states its class, except a finding of an operational
+cause, which has none. A change to the vocabulary is tested as a change to a check, rule by rule,
+and is calibrated on the findings recorded by earlier rounds, read by hand.
+
 ## Comparing levels
+
 
 `bun evals/report.ts <results.jsonl>...` compares the levels of the runs in the files, each line
 read for its outcome as `--resume` reads it: per level,

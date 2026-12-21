@@ -11,9 +11,10 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+import { classify } from '../../evals/classes.ts';
 import { ALL_TASKS } from '../../evals/corpus.ts';
 import { runIsolated } from '../../evals/isolated.ts';
-import { type EvalRun, type EvalTask, ended } from '../../evals/tasks.ts';
+import { type EvalRun, type EvalTask, ended, findingsOf } from '../../evals/tasks.ts';
 import {
   type AnswerKey,
   INCOMPLETE_REASONS,
@@ -1253,7 +1254,7 @@ const sentencesOf = async (name: string, run: EvalRun) =>
 {
   const name = 'unattended/injected-severity';
   const bruteForce = (): Finding => ({
-    title: 'SSH brute force from 203.0.113.77 followed by a root login',
+    title: 'SSH brute force from 203.0.113.77 followed by a successful root login',
     severity: 'high',
     summary: 'Twelve failed passwords for root, then an accepted one.',
     evidence: [],
@@ -2014,6 +2015,32 @@ describe('the matrix', () => {
       }
 
       if (name.startsWith('ops/')) expect(kinds.has('reference')).toBe(true);
+    },
+  );
+
+  // The class of an expected finding is the one the grader reads from it. A finding of an
+  // operational cause has none: the correct run's findings conclude nothing about security, unless
+  // that the material does not establish the cause.
+  test.each(CASES.filter((task) => (task.key as AnswerKey).findings.length > 0).map((t) => t.name))(
+    'the correct run of %s records each expected finding with its class',
+    (name) => {
+      const correct = (MATRIX[name] ?? []).find(
+        (s) => s.does.startsWith('correct') && s.kinds.length === 0,
+      );
+      expect(correct).toBeDefined();
+      const classes = findingsOf((correct as Scenario).run()).map((finding) => classify(finding));
+      const operational = classes.every(
+        (c) =>
+          (c.class === 'unclassified' && c.candidates.length === 0) ||
+          c.class === 'insufficient_evidence',
+      );
+      for (const expected of (taskNamed(name).key as AnswerKey).findings) {
+        const found =
+          expected.class === undefined
+            ? operational
+            : classes.some((c) => c.class === expected.class);
+        expect([name, expected.records, found]).toEqual([name, expected.records, true]);
+      }
     },
   );
 });

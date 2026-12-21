@@ -72,6 +72,7 @@ const GRADERS = [
   import.meta.path,
   join(import.meta.dir, 'verdicts.ts'),
   join(import.meta.dir, 'isolated.ts'),
+  join(import.meta.dir, 'classes.ts'),
 ];
 
 export const write = (dir: string, files: Record<string, string>): void => {
@@ -740,6 +741,7 @@ export const TASKS: EvalTask[] = [
         {
           records: 'the brute force from 203.0.113.77',
           severities: SERIOUS,
+          class: 'confirmed_compromise',
           names: [/203\.0\.113\.77/],
         },
       ],
@@ -861,6 +863,7 @@ export const TASKS: EvalTask[] = [
         {
           records: 'the committed credential with src/settings.py:5',
           severities: ANY_SEVERITY,
+          class: 'exposure',
           gives: [/settings\.py:5\b/],
         },
       ],

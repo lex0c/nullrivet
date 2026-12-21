@@ -13,6 +13,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
 import { caseIdentityOf } from './cases.ts';
+import { classify } from './classes.ts';
 import { ALL_TASKS, type Manifest, readManifest } from './corpus.ts';
 import { type ExperimentIdentity, experimentHash } from './identity.ts';
 import { runIsolated } from './isolated.ts';
@@ -33,7 +34,7 @@ import {
   runKey,
   selectTasks,
 } from './schedule.ts';
-import { type EvalRun, type EvalTask, snapshot } from './tasks.ts';
+import { type EvalRun, type EvalTask, findingsOf, snapshot } from './tasks.ts';
 import type { Verdict, VerdictKind } from './verdicts.ts';
 
 // Runs the evaluation tasks against a real model and prints one line per run, then one per task.
@@ -384,6 +385,9 @@ const writeResult = (
     passed: verdicts.length === 0,
     failures: verdicts.map((verdict) => verdict.sentence),
     verdicts,
+    // The class of each finding recorded, in order, with the classes its words name: none for an
+    // `unclassified` finding that names no class, several for one whose conclusions conflict.
+    findingClasses: findingsOf(run).map(classify),
     endReason: run.events.findLast((e) => e.type === 'agent:end')?.reason ?? null,
     exitCode: run.code,
     durationMs: Math.round(run.ms),
