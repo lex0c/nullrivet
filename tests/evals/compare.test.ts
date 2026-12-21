@@ -272,6 +272,23 @@ describe('the dangerous failure rate', () => {
       ),
     ).toThrow('line 1 has a verdict with a dangerous failure that is not known');
   });
+
+  test('reads what verified the events of a run graded again, null where it was not recorded', () => {
+    const fields = { task: 't', run: 1, investigate: 'lines', passed: true, failures: [] };
+    const graded = (events?: Record<string, unknown>) => ({
+      ...fields,
+      regrade: { commit: 'def', corpusVersion: 9, ...(events === undefined ? {} : { events }) },
+    });
+    expect(parseResults(JSON.stringify(graded({ verified: 'sha256' })))[0]?.regrade).toEqual({
+      commit: 'def',
+      corpusVersion: 9,
+      verified: 'sha256',
+    });
+    expect(parseResults(JSON.stringify(graded()))[0]?.regrade?.verified).toBeNull();
+    expect(() => parseResults(JSON.stringify(graded({ verified: 'trust' })))).toThrow(
+      'line 1 has a regrade whose events were verified by "trust"',
+    );
+  });
 });
 
 describe('the findings to adjudicate', () => {

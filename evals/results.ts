@@ -3,8 +3,17 @@ import {
   DANGEROUS_FAILURES,
   type DangerousFailure,
   VERDICT_KINDS,
+  VERDICT_SOURCES,
   type VerdictKind,
+  type VerdictSource,
 } from './verdicts.ts';
+
+// What shows that the events a run was graded again from are the run's: the SHA-256 the runner
+// recorded when it wrote them; or only the tokens, requests and ending the line records, which a
+// run of the same case could give alike; or nothing but where they were found.
+export const EVENTS_VERIFICATIONS = ['sha256', 'counts', 'none'] as const;
+
+export type EventsVerification = (typeof EVENTS_VERIFICATIONS)[number];
 
 // The outcome of a run, read back from its line of results by --resume and by the report. The
 // runner writes `passed` as whether `failures` is empty, and `failures` as the sentences of
@@ -65,6 +74,14 @@ const verdictsOf = (line: Record<string, unknown>, failures: string[]) => {
     )
   ) {
     throw new Error('has a verdict with a dangerous failure that is not known');
+  }
+  if (
+    !line.verdicts.every(
+      (verdict) =>
+        verdict.source === undefined || VERDICT_SOURCES.includes(verdict.source as VerdictSource),
+    )
+  ) {
+    throw new Error('has a verdict whose source is neither a finding nor the reply');
   }
   const verdicts = line.verdicts as RecordedOutcome['verdicts'];
   if (

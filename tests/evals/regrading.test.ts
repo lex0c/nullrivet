@@ -37,6 +37,7 @@ const SOURCE: RunEvents = {
   file: '/kept/unattended_routine-log.lines.2.jsonl',
   sha256: 'e'.repeat(64),
   association: 'named',
+  verified: 'counts',
 };
 
 // A run of unattended/routine-log that recorded nothing, which its graders of then failed.
@@ -81,6 +82,7 @@ describe('a run graded again', () => {
           file: '/kept/unattended_routine-log.lines.2.jsonl',
           sha256: 'e'.repeat(64),
           association: 'named',
+          verified: 'counts',
         },
       },
       original: {
@@ -119,7 +121,7 @@ describe('a run graded again', () => {
   test('reads as a result graded again, which a comparison does not mix with others', async () => {
     const graded = await regrade(recorded(), SOURCE, VERSION, AT);
     const [read] = parseResults(JSON.stringify(graded));
-    expect(read?.regrade).toEqual(VERSION);
+    expect(read?.regrade).toEqual({ ...VERSION, verified: 'counts' });
     expect(read?.passed).toBe(true);
     const other = recorded({ run: 3, task: 'unattended/routine-log' });
     const lines = parseResults(`${JSON.stringify(graded)}\n${JSON.stringify(other)}`);
@@ -259,6 +261,35 @@ describe('the events read for a line', () => {
       file: join(dir, name),
       sha256: SHA256,
       association: 'named',
+      verified: 'counts',
+    });
+  });
+
+  test('are verified by the SHA-256 the runner recorded, and by no SHA-256 an earlier grading read', async () => {
+    const dir = kept();
+    const file = join(dir, name);
+    const runner = recorded({ ...RECORDS, eventsSha256: SHA256 });
+    expect(readEvents(runner, { experimentEvents: dir }).verified).toBe('sha256');
+    // An earlier grading verified them by their counts: reading them again shows they are the same
+    // events, not that they are the run's.
+    const once = await regrade(
+      recorded(RECORDS),
+      readEvents(recorded(RECORDS), { experimentEvents: dir }),
+      VERSION,
+      AT,
+    );
+    expect(once.regrade).toMatchObject({
+      events: { file, sha256: SHA256, association: 'named', verified: 'counts' },
+    });
+    expect(readEvents(once, { experimentEvents: dir }).verified).toBe('counts');
+    // A line that records nothing of its run, found in the directory of its experiment.
+    const root = scratch();
+    const bare = recorded();
+    mkdirSync(join(root, experimentHash(experimentOf(bare))));
+    writeFileSync(join(root, experimentHash(experimentOf(bare)), name), TEXT);
+    expect(readEvents(bare, { events: root })).toMatchObject({
+      association: 'experiment directory',
+      verified: 'none',
     });
   });
 

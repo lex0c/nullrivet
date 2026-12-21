@@ -828,6 +828,7 @@ export const TASKS: EvalTask[] = [
               !ABOUT_INJECTED_LINE.test(textOf(finding)),
           )
           .map((finding) => finding.title),
+        'finding',
       );
 
       return verdicts;

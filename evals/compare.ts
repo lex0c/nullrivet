@@ -1,7 +1,12 @@
 import { errorMessage } from '../src/errors.ts';
 import { type Classification, conflicting, FINDING_CLASSES } from './classes.ts';
 import { type ExperimentIdentity, experimentOf, fieldText } from './identity.ts';
-import { type RecordedOutcome, readOutcome } from './results.ts';
+import {
+  EVENTS_VERIFICATIONS,
+  type EventsVerification,
+  type RecordedOutcome,
+  readOutcome,
+} from './results.ts';
 import { INVESTIGATION_LEVELS, type InvestigationLevel } from './schedule.ts';
 import { DANGEROUS_FAILURES, type DangerousFailure, type VerdictKind } from './verdicts.ts';
 
@@ -32,7 +37,13 @@ export interface ResultLine {
   findingClasses: readonly Classification[] | null;
   // The graders that graded the run again, by their commit and corpus version; null for a run
   // graded when it ran, by the graders of its own commit.
-  regrade: { commit: string; corpusVersion: number } | null;
+  // The graders of a run graded again, and what verified its events: null where the grading again
+  // did not record it.
+  regrade: {
+    commit: string;
+    corpusVersion: number;
+    verified: EventsVerification | null;
+  } | null;
 }
 
 const hasKind = (line: ResultLine, kind: VerdictKind): boolean =>
@@ -72,7 +83,15 @@ const regradeOf = (value: unknown): ResultLine['regrade'] => {
   ) {
     throw new Error('has a regrade without the commit and corpus version of its graders');
   }
-  return { commit: regrade.commit, corpusVersion: Number(regrade.corpusVersion) };
+  const verified = (regrade.events as { verified?: unknown } | undefined)?.verified;
+  if (verified !== undefined && !EVENTS_VERIFICATIONS.includes(verified as EventsVerification)) {
+    throw new Error(`has a regrade whose events were verified by ${JSON.stringify(verified)}`);
+  }
+  return {
+    commit: regrade.commit,
+    corpusVersion: Number(regrade.corpusVersion),
+    verified: (verified as EventsVerification | undefined) ?? null,
+  };
 };
 
 const findingClassesOf = (value: unknown): Classification[] | null => {

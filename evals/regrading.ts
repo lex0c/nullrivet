@@ -6,7 +6,7 @@ import { caseIdentityOf } from './cases.ts';
 import { classify } from './classes.ts';
 import { ALL_TASKS } from './corpus.ts';
 import { experimentHash, experimentOf } from './identity.ts';
-import { readOutcome } from './results.ts';
+import { type EventsVerification, readOutcome } from './results.ts';
 import { type EvalRun, type EvalTask, findingsOf, runFromEvents } from './tasks.ts';
 import { TOKEN_KINDS, tokenCountsOf } from './tokens.ts';
 
@@ -46,6 +46,7 @@ export interface RunEvents {
   file: string;
   sha256: string;
   association: EventsAssociation;
+  verified: EventsVerification;
 }
 
 // The file of a line's events. The runner keeps an experiment's events in the directory its hash
@@ -151,7 +152,9 @@ const disagreement = (
 
 // The events of a line's run, which must be those it recorded: by their SHA-256 when the line or
 // an earlier grading recorded it, and always by the tokens, requests and ending the line records.
-// Events named by --experiment-events are refused when the line records none of these.
+// Events named by --experiment-events are refused when the line records none of these. Only the
+// SHA-256 the runner recorded verifies them: the one of an earlier grading shows that the events
+// are those it read, not that they are the run's.
 export const readEvents = (line: Record<string, unknown>, options: EventsOptions): RunEvents => {
   const { file, association } = eventsFileOf(line, options);
   const text = readFileSync(file, 'utf8');
@@ -178,7 +181,13 @@ export const readEvents = (line: Record<string, unknown>, options: EventsOptions
     .map((entry) => JSON.parse(entry) as EvalRun['events'][number]);
   const differs = disagreement(line, events);
   if (differs !== undefined) throw new Error(`has events ${file} of another run: ${differs}`);
-  return { events, file, sha256, association };
+  const verified: EventsVerification =
+    typeof line.eventsSha256 === 'string'
+      ? 'sha256'
+      : typeof line.tokens === 'object' || typeof line.requests === 'number' || 'endReason' in line
+        ? 'counts'
+        : 'none';
+  return { events, file, sha256, association, verified };
 };
 
 // The task directory the runner made, which the paths of a run's events name.
@@ -232,7 +241,12 @@ export const regrade = async (
       corpusVersion: version.corpusVersion,
       caseSha256: caseIdentityOf(task).caseSha256,
       changed: typeof line.changed === 'boolean' ? 'recorded' : 'not recorded',
-      events: { file: source.file, sha256: source.sha256, association: source.association },
+      events: {
+        file: source.file,
+        sha256: source.sha256,
+        association: source.association,
+        verified: source.verified,
+      },
     },
     original: line.original ?? {
       passed: outcome.passed,

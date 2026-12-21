@@ -57,6 +57,14 @@ describe('the outcome of a line of results', () => {
         'has verdicts whose sentences are not its failures',
       ],
       [line({ passed: false, failures: ['x'], verdicts: [] }), 'has verdicts whose sentences'],
+      [
+        line({
+          passed: false,
+          failures: ['x'],
+          verdicts: [{ kind: 'unsupported', sentence: 'x', source: 'alert' }],
+        }),
+        'has a verdict whose source is neither a finding nor the reply',
+      ],
     ];
     for (const [value, reason] of refused) expect(() => readOutcome(value)).toThrow(reason);
     for (const value of [null, [], 'x']) {

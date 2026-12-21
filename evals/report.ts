@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { errorMessage } from '../src/errors.ts';
 import { compare, type LevelSummary, parseResults, type ResultLine } from './compare.ts';
+import type { EventsVerification } from './results.ts';
 import { INVESTIGATION_LEVELS } from './schedule.ts';
 import { DANGEROUS_FAILURES } from './verdicts.ts';
 
@@ -66,7 +67,28 @@ const regrades = [
     ),
   ),
 ];
-if (regrades.length > 0) console.log(`Graded again by the graders of ${regrades.join(', ')}\n`);
+if (regrades.length > 0) console.log(`Graded again by the graders of ${regrades.join(', ')}`);
+// The SHA-256 the runner recorded shows that the events graded are the run's; tokens, requests and
+// ending only show that a run of the same case could have written them.
+const VERIFIED_BY: Record<EventsVerification | 'not recorded', string> = {
+  sha256: 'the SHA-256 the run recorded',
+  counts: 'the tokens, requests and ending alone',
+  none: 'nothing but where they were found',
+  'not recorded': 'what the grading again did not record',
+};
+const verifications = (Object.keys(VERIFIED_BY) as (keyof typeof VERIFIED_BY)[])
+  .map((by) => ({
+    by,
+    runs: lines.filter(
+      (line) => line.regrade !== null && (line.regrade.verified ?? 'not recorded') === by,
+    ).length,
+  }))
+  .filter(({ runs }) => runs > 0);
+if (verifications.length > 0) {
+  console.log('Events verified by:');
+  for (const { by, runs } of verifications) console.log(`  ${VERIFIED_BY[by]}: ${runs} runs`);
+}
+if (regrades.length > 0) console.log('');
 if (comparison.problems.length > 0) {
   console.log('Problems:');
   for (const problem of comparison.problems) console.log(`  - ${problem}`);
