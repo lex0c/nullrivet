@@ -82,8 +82,10 @@ const LINE_NUMBERS = /^:(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)/;
 const TIMESTAMP = /^:\s*(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)/;
 
 // The times a line holds: hours and minutes, with seconds and a fraction when given, each standing
-// apart from other digits and colons, so that "10:16:02" holds the time 10:16:02 and not 16:02.
-const TIMES = /(?<![\d:])\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?![\d:])/g;
+// apart from other digits and colons, so that "10:16:02" holds the time 10:16:02 and not 16:02. A
+// time after the year of a date written as nginx writes it, "[03/Dec/2026:10:15:04 +0000]", stands
+// apart too.
+const TIMES = /(?:(?<![\d:])|(?<=\/\d{4}:))\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?![\d:])/g;
 
 // Whether a time of a line is the reference's at the precision the reference gives: "10:16" is
 // any second of that minute, "10:16:02" any fraction of that second, "10:16:02.5" a fraction that

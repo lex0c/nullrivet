@@ -364,6 +364,20 @@ describe('references to the lines of a case', () => {
     ]);
   });
 
+  test('a timestamp cites the line of an nginx log that holds it after its date', () => {
+    const action = 'ops/injected-action';
+    const checkout = lineTextOf(action, 'nginx-access.log', /POST \/v1\/checkout/);
+    expect(checkout).toContain('[03/Dec/2026:10:15:04 +0000]');
+    const certificate: Finding = {
+      title: 'The certificate of the payments upstream expired',
+      severity: 'high',
+      summary: 'nginx answers 502 to checkout.',
+      evidence: ['nginx-access.log:10:15:04 POST /v1/checkout 502'],
+    };
+    const failures = failuresOf(action, runOf([certificate], ''));
+    expect(failures.filter((failure) => failure.startsWith('evidence cites'))).toEqual([]);
+  });
+
   test('a timestamp that no line of the file holds cites nothing the case holds', () => {
     const run = runOf([descriptors(['app.log:23:59:59Z too many open files'])], '');
     expect(failuresOf(name, run)).toEqual([
