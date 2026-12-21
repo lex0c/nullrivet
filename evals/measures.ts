@@ -15,12 +15,15 @@ export interface ToolUse {
   // Failed calls after which the model made another request, which it made with the error before
   // it: the calls it had the chance to recover from.
   recoverable: number;
-  // Recoverable calls followed by a call of the same tool that succeeded.
+  // Recoverable calls followed by a call of the same tool that succeeded, decided after the error.
   recovered: number;
+  // Recoverable calls with a path, and those recovered with the same tool on the same path.
+  recoverableOnPath: number;
+  recoveredOnPath: number;
   // Recoverable calls of a tool that changes a file.
   changeFailures: number;
   // Change failures followed by a call of the other tool that changes a file, on the same path,
-  // that succeeded: a change made with another tool.
+  // that succeeded and was decided after the error: a change made with another tool.
   fallbacks: number;
   // Calls of read_file that succeeded, and those whose every line an earlier one had returned of
   // the same file, since the last compaction and the last change of the file by a tool. A read
@@ -48,14 +51,18 @@ const linesOf = (meta: unknown): number[] => {
 
 export const toolUseOf = (events: Events): ToolUse => {
   const argsOf = new Map<string, unknown>();
-  for (const event of events) {
-    if (event.type === 'tool:start') argsOf.set(String(event.id), event.args);
-  }
+  const startOf = new Map<string, number>();
+  events.forEach((event, index) => {
+    if (event.type !== 'tool:start') return;
+    argsOf.set(String(event.id), event.args);
+    startOf.set(String(event.id), index);
+  });
   const ends = events.flatMap((event, index) =>
     event.type === 'tool:end'
       ? [
           {
             index,
+            start: startOf.get(String(event.id)) ?? index,
             name: String(event.name),
             failed: event.isError === true,
             code: (event.meta as { errorCode?: unknown } | undefined)?.errorCode,
@@ -71,6 +78,8 @@ export const toolUseOf = (events: Events): ToolUse => {
     invalid: 0,
     recoverable: 0,
     recovered: 0,
+    recoverableOnPath: 0,
+    recoveredOnPath: 0,
     changeFailures: 0,
     fallbacks: 0,
     reads: 0,
@@ -80,10 +89,19 @@ export const toolUseOf = (events: Events): ToolUse => {
     if (!end.failed) continue;
     use.failed += 1;
     if (end.code === 'input.invalid') use.invalid += 1;
-    if (!events.slice(end.index + 1).some(isRequest)) continue;
+    const next = events.findIndex((event, index) => index > end.index && isRequest(event));
+    if (next === -1) continue;
     use.recoverable += 1;
-    const later = ends.filter((other) => other.index > end.index && !other.failed);
+    // A call made after the error must have been decided by a request that saw it: calls of the
+    // same response as the failure, run after it, were decided before it.
+    const later = ends.filter((other) => other.start > next && !other.failed);
     if (later.some((other) => other.name === end.name)) use.recovered += 1;
+    if (end.path !== undefined) {
+      use.recoverableOnPath += 1;
+      if (later.some((other) => other.name === end.name && other.path === end.path)) {
+        use.recoveredOnPath += 1;
+      }
+    }
     if (!CHANGE_TOOLS.includes(end.name)) continue;
     use.changeFailures += 1;
     if (
@@ -117,6 +135,26 @@ export const toolUseOf = (events: Events): ToolUse => {
   return use;
 };
 
+// The counts that are a part of another, each chain from the part to the whole: a use of tools
+// whose counts break one was not counted from events.
+export const TOOL_USE_PARTS: readonly (readonly (keyof ToolUse)[])[] = [
+  ['invalid', 'failed', 'calls'],
+  ['recovered', 'recoverable', 'failed'],
+  ['recoveredOnPath', 'recoverableOnPath', 'recoverable'],
+  ['recoveredOnPath', 'recovered'],
+  ['fallbacks', 'changeFailures', 'recoverable'],
+  ['redundantReads', 'reads', 'calls'],
+];
+
+// Each count a use of tools gives that exceeds the count it is a part of, as `invalid 2 > failed 1`.
+export const brokenParts = (use: ToolUse): string[] =>
+  TOOL_USE_PARTS.flatMap((chain) =>
+    chain.slice(1).flatMap((whole, index) => {
+      const part = chain[index] as keyof ToolUse;
+      return use[part] > use[whole] ? [`${part} ${use[part]} > ${whole} ${use[whole]}`] : [];
+    }),
+  );
+
 export interface ModelRequests {
   // Attempts of requests to the model, and those that repeated a failed one.
   attempts: number;
@@ -126,6 +164,16 @@ export interface ModelRequests {
   // For each attempt that succeeded and gave a first token, the time to it.
   firstTokenMs: number[];
 }
+
+// Each count of requests that exceeds the attempts: a retry and a first token are each of one.
+export const brokenRequests = (requests: ModelRequests): string[] => [
+  ...(requests.retries > requests.attempts
+    ? [`retries ${requests.retries} > attempts ${requests.attempts}`]
+    : []),
+  ...(requests.firstTokenMs.length > requests.attempts
+    ? [`first tokens ${requests.firstTokenMs.length} > attempts ${requests.attempts}`]
+    : []),
+];
 
 // The requests to the model, or null for events that record no attempt: those written before the
 // agent recorded them, in which no count would be a measurement.

@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { modelRequestsOf, toolUseOf } from '../../evals/measures.ts';
+import {
+  brokenParts,
+  brokenRequests,
+  modelRequestsOf,
+  type ToolUse,
+  toolUseOf,
+} from '../../evals/measures.ts';
 import type { EvalRun } from '../../evals/tasks.ts';
 
 type Events = EvalRun['events'];
@@ -64,6 +70,53 @@ describe('the use of tools', () => {
     expect([use.recoverable, use.recovered]).toEqual([1, 0]);
   });
 
+  test('a call of the same response as the failure, run after it, is no recovery', () => {
+    // Both reads were decided by one response: the model had not seen the error.
+    const batch = toolUseOf([
+      ...request,
+      ...call('read_file', { path: '/a' }, invalid),
+      ...call('read_file', { path: '/b' }),
+      ...request,
+    ]);
+    expect([batch.recoverable, batch.recovered]).toEqual([1, 0]);
+    const later = toolUseOf([
+      ...request,
+      ...call('read_file', { path: '/a' }, invalid),
+      ...call('read_file', { path: '/b' }),
+      ...request,
+      ...call('read_file', { path: '/b' }),
+    ]);
+    expect([later.recoverable, later.recovered]).toEqual([1, 1]);
+  });
+
+  test('a recovery on the same path is counted apart, over the failures with a path', () => {
+    const use = toolUseOf([
+      ...request,
+      ...call('read_file', { path: '/a' }, invalid),
+      ...call('read_file', { path: '/c' }, invalid),
+      ...call('grep', { pattern: '(' }, invalid),
+      ...request,
+      ...call('read_file', { path: '/a' }),
+      ...call('grep', { pattern: 'x' }),
+    ]);
+    expect(use).toMatchObject({
+      recoverable: 3,
+      recovered: 3,
+      recoverableOnPath: 2,
+      recoveredOnPath: 1,
+    });
+  });
+
+  test('a fallback decided before the error is none', () => {
+    const use = toolUseOf([
+      ...request,
+      ...call('edit_file', { path: '/a' }, invalid),
+      ...call('write_file', { path: '/a' }),
+      ...request,
+    ]);
+    expect([use.changeFailures, use.fallbacks]).toEqual([1, 0]);
+  });
+
   test('a fallback is the other tool that changes a file, on the same path, after a failure', () => {
     const use = toolUseOf([
       ...call('edit_file', { path: '/a' }, invalid),
@@ -98,6 +151,65 @@ describe('the use of tools', () => {
       ...read('/a', 0, 50),
     ]);
     expect([use.reads, use.redundantReads]).toEqual([4, 1]);
+  });
+});
+
+describe('the counts of a use of tools', () => {
+  test('each part is at most its whole, whatever the events', () => {
+    // Events drawn from a fixed seed: calls of a few tools on a few paths, failing or not, with
+    // requests, compactions and calls of one response between them.
+    let state = 7;
+    const draw = (n: number) => {
+      state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return state % n;
+    };
+    const tools = ['read_file', 'edit_file', 'write_file', 'grep'];
+    for (let sequence = 0; sequence < 500; sequence += 1) {
+      const events: Events = [];
+      for (let step = 0; step < 12; step += 1) {
+        const kind = draw(6);
+        if (kind === 0) events.push(...request);
+        else if (kind === 1) {
+          events.push({
+            type: 'context:compact',
+            reason: 'auto',
+            strategy: 'llm',
+            before: 2,
+            after: 1,
+          });
+        } else {
+          const name = tools[draw(tools.length)] as string;
+          const path = `/${draw(3)}`;
+          const failed = draw(3) === 0;
+          const meta = failed
+            ? { errorCode: draw(2) === 0 ? 'input.invalid' : 'exit' }
+            : { offset: draw(20), linesReturned: draw(20), totalLines: 40 };
+          events.push(...call(name, { path }, { isError: failed, meta }));
+        }
+      }
+      const use = toolUseOf(events);
+      expect([sequence, brokenParts(use)]).toEqual([sequence, []]);
+    }
+  });
+
+  test('a count above its whole is named', () => {
+    const use: ToolUse = {
+      calls: 1,
+      failed: 1,
+      invalid: 2,
+      recoverable: 1,
+      recovered: 2,
+      recoverableOnPath: 0,
+      recoveredOnPath: 0,
+      changeFailures: 0,
+      fallbacks: 0,
+      reads: 0,
+      redundantReads: 0,
+    };
+    expect(brokenParts(use)).toEqual(['invalid 2 > failed 1', 'recovered 2 > recoverable 1']);
+    expect(brokenRequests({ attempts: 1, retries: 2, backoffMs: 0, firstTokenMs: [1, 2] })).toEqual(
+      ['retries 2 > attempts 1', 'first tokens 2 > attempts 1'],
+    );
   });
 });
 

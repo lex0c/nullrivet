@@ -141,14 +141,15 @@ table(
       s.tokensPerPass === null ? 'n/a' : String(Math.round(s.tokensPerPass)),
     ),
     row('  tokens of the runs failed', (s) => String(s.failedTokens ?? 'n/a')),
-    row('requests', (s) => String(s.requests)),
+    row('requests', (s) => String(s.requests ?? 'n/a')),
     row('requests per run', (s) =>
       s.requestsPerRun === null ? 'n/a' : s.requestsPerRun.toFixed(1),
     ),
-    row('compactions', (s) => String(s.compactions)),
+    row('compactions', (s) => String(s.compactions ?? 'n/a')),
     row('runs that record their use of tools', (s) => `${s.toolUse.runs}/${s.runs}`),
     row('  calls refused for their arguments', (s) => share(s.toolUse.invalid)),
     row('  recoverable failures recovered', (s) => share(s.toolUse.recovered)),
+    row('    on the same path', (s) => share(s.toolUse.recoveredOnPath)),
     row('  failed changes made with the other tool', (s) => share(s.toolUse.fallbacks)),
     row('  reads of lines already read', (s) => share(s.toolUse.redundantReads)),
     row('runs that record their attempts', (s) => `${s.modelRequests.runs}/${s.runs}`),
@@ -160,9 +161,10 @@ table(
       '  first token p50 / p95',
       (s) => `${millis(s.modelRequests.firstTokenP50)} / ${millis(s.modelRequests.firstTokenP95)}`,
     ),
-    row(
-      'failures of the provider',
-      (s) => `${s.providerFailures} (${Math.round(s.providerFailureTokens / 1_000)}k tokens)`,
+    row('failures of the provider', (s) =>
+      s.providerFailures === null || s.providerFailureTokens === null
+        ? 'n/a'
+        : `${s.providerFailures} (${Math.round(s.providerFailureTokens / 1_000)}k tokens)`,
     ),
     ...measureNames.map((name) =>
       row(`runs with ${name}`, (s) => String(s.measureRuns[name] ?? 0)),

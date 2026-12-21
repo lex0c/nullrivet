@@ -567,8 +567,8 @@ How a run used its tools, which two runs with the same outcome can differ in:
 | Measure | Count | Over |
 |---|---|---|
 | Invalid tool calls | Calls the tool refused for their arguments, as `input.invalid` | All calls |
-| Recovered tool errors | Failed calls followed by a call of the same tool that succeeded | The failed calls after which the model made another request: a failure that ends the run gave no chance to recover |
-| Tool fallbacks | Runs that, after a failed call of `edit_file` or `write_file`, made the change on the same path with the other | The runs with such a failure the model had the chance to recover from |
+| Recovered tool errors | Failed calls followed by a call of the same tool that succeeded, decided by a request made after the failure; apart, of the calls with a path, those recovered on the same path | The failed calls after which the model made another request: a failure that ends the run gave no chance to recover, and a call of the same response as the failure was decided before the model saw it |
+| Tool fallbacks | Runs that, after a failed call of `edit_file` or `write_file`, made the change on the same path with the other, decided after the failure | The runs with such a failure the model had the chance to recover from |
 | Redundant reads | Reads of `read_file` whose every line an earlier read of the same file returned, since the last compaction and the last change of the file | All reads of `read_file` that succeeded |
 
 ### Statistics

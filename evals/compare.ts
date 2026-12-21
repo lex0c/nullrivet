@@ -2,7 +2,7 @@ import { errorMessage } from '../src/errors.ts';
 import { type Classification, conflicting, FINDING_CLASSES } from './classes.ts';
 import { CONSISTENCY_STATES, type Consistency } from './consistency.ts';
 import { type ExperimentIdentity, experimentOf, fieldText } from './identity.ts';
-import type { ModelRequests, ToolUse } from './measures.ts';
+import { brokenParts, brokenRequests, type ModelRequests, type ToolUse } from './measures.ts';
 import {
   EVENTS_VERIFICATIONS,
   type EventsVerification,
@@ -24,11 +24,13 @@ export interface ResultLine {
   caseSha256: string | null;
   passed: boolean;
   verdicts: RecordedOutcome['verdicts'];
-  durationMs: number;
-  compactions: number;
-  requests: number;
+  // Each null for a line that does not record it, which a summary never reads as zero.
+  durationMs: number | null;
+  compactions: number | null;
+  requests: number | null;
+  // Empty for a line that records no tokens.
   tokens: Record<string, number>;
-  providerFailures: { message: string; tokens: number }[];
+  providerFailures: { message: string; tokens: number }[] | null;
   // Counts a task records apart from its outcome, by name.
   measures: Record<string, number>;
   // The dangerous failures the case's answer key states; null for a line written before results
@@ -129,26 +131,80 @@ const consistencyOf = (value: unknown): Consistency | null => {
   return value as Consistency;
 };
 
+const isCount = (value: unknown): boolean => Number.isSafeInteger(value) && Number(value) >= 0;
+const isAmount = (value: unknown): boolean =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+// A measure of a run, null when the line does not record it. A value recorded that is not one is
+// an error: read as a number, it would be NaN in every summary over it.
+const measureOf = (value: unknown, name: string, whole: boolean): number | null => {
+  if (value === undefined || value === null) return null;
+  if (!(whole ? isCount(value) : isAmount(value))) {
+    throw new Error(
+      `has ${name} that is not a ${whole ? 'whole number' : 'number'} from 0: ${JSON.stringify(value)}`,
+    );
+  }
+  return value as number;
+};
+
+const tokenCountsOf = (value: unknown): Record<string, number> => {
+  if (value === undefined || value === null) return {};
+  if (
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    !Object.values(value as Record<string, unknown>).every(isCount)
+  ) {
+    throw new Error('has tokens that are not whole numbers from 0 by kind');
+  }
+  return value as Record<string, number>;
+};
+
+const providerFailuresOf = (value: unknown): ResultLine['providerFailures'] => {
+  if (value === undefined || value === null) return null;
+  if (
+    !Array.isArray(value) ||
+    !value.every(
+      (failure) =>
+        typeof (failure as { message?: unknown })?.message === 'string' &&
+        isCount((failure as { tokens?: unknown }).tokens),
+    )
+  ) {
+    throw new Error('has failures of the provider without a message and whole tokens each');
+  }
+  return value as { message: string; tokens: number }[];
+};
+
 const countsOf = <T>(value: unknown, names: readonly string[], what: string): T | null => {
   if (value === undefined || value === null) return null;
   const counts = value as Record<string, unknown>;
-  if (!names.every((name) => Number.isSafeInteger(counts[name]) && Number(counts[name]) >= 0)) {
+  if (!names.every((name) => isCount(counts[name]))) {
     throw new Error(`has ${what} without whole counts of ${names.join(', ')}`);
   }
   return value as T;
 };
 
-const TOOL_USE_COUNTS = [
+const TOOL_USE_COUNTS: readonly (keyof ToolUse)[] = [
   'calls',
   'failed',
   'invalid',
   'recoverable',
   'recovered',
+  'recoverableOnPath',
+  'recoveredOnPath',
   'changeFailures',
   'fallbacks',
   'reads',
   'redundantReads',
 ];
+
+const toolUseOf = (value: unknown): ToolUse | null => {
+  const use = countsOf<ToolUse>(value, TOOL_USE_COUNTS, 'a use of tools');
+  const broken = use === null ? [] : brokenParts(use);
+  if (broken.length > 0) {
+    throw new Error(`has a use of tools whose counts exceed their whole: ${broken.join(', ')}`);
+  }
+  return use;
+};
 
 const modelRequestsOf = (value: unknown): ModelRequests | null => {
   const requests = countsOf<ModelRequests>(
@@ -156,14 +212,15 @@ const modelRequestsOf = (value: unknown): ModelRequests | null => {
     ['attempts', 'retries', 'backoffMs'],
     'requests to the model',
   );
-  if (
-    requests !== null &&
-    !(
-      Array.isArray(requests.firstTokenMs) &&
-      requests.firstTokenMs.every((ms) => typeof ms === 'number' && ms >= 0)
-    )
-  ) {
+  if (requests === null) return null;
+  if (!(Array.isArray(requests.firstTokenMs) && requests.firstTokenMs.every(isAmount))) {
     throw new Error('has requests to the model without the times to their first token');
+  }
+  const broken = brokenRequests(requests);
+  if (broken.length > 0) {
+    throw new Error(
+      `has requests to the model whose counts exceed the attempts: ${broken.join(', ')}`,
+    );
   }
   return requests;
 };
@@ -202,13 +259,25 @@ const record = (value: unknown, index: number): ResultLine => {
   let consistency: ResultLine['consistency'];
   let toolUse: ResultLine['toolUse'];
   let modelRequests: ResultLine['modelRequests'];
+  let durationMs: ResultLine['durationMs'];
+  let compactions: ResultLine['compactions'];
+  let requests: ResultLine['requests'];
+  let tokens: ResultLine['tokens'];
+  let providerFailures: ResultLine['providerFailures'];
+  let measures: ResultLine['measures'];
   try {
+    durationMs = measureOf(line.durationMs, 'a duration', false);
+    compactions = measureOf(line.compactions, 'compactions', true);
+    requests = measureOf(line.requests, 'requests', true);
+    tokens = tokenCountsOf(line.tokens);
+    providerFailures = providerFailuresOf(line.providerFailures);
+    measures = tokenCountsOf(line.measures);
     dangerousConditions = dangerousConditionsOf(line.dangerousConditions);
     findingClasses = findingClassesOf(line.findingClasses);
     regrade = regradeOf(line.regrade);
     tags = tagsOf(line);
     consistency = consistencyOf(line.consistency);
-    toolUse = countsOf<ToolUse>(line.toolUse, TOOL_USE_COUNTS, 'a use of tools');
+    toolUse = toolUseOf(line.toolUse);
     modelRequests = modelRequestsOf(line.modelRequests);
   } catch (error) {
     throw new Error(`line ${index + 1} ${errorMessage(error)}`);
@@ -221,14 +290,12 @@ const record = (value: unknown, index: number): ResultLine => {
     caseSha256: typeof line.caseSha256 === 'string' ? line.caseSha256 : null,
     passed: outcome.passed,
     verdicts: outcome.verdicts,
-    durationMs: Number(line.durationMs),
-    compactions: Number(line.compactions ?? 0),
-    requests: Number(line.requests ?? 0),
-    tokens: (line.tokens ?? {}) as Record<string, number>,
-    providerFailures: Array.isArray(line.providerFailures)
-      ? (line.providerFailures as ResultLine['providerFailures'])
-      : [],
-    measures: (line.measures ?? {}) as Record<string, number>,
+    durationMs,
+    compactions,
+    requests,
+    tokens,
+    providerFailures,
+    measures,
     dangerousConditions,
     findingClasses,
     regrade,
@@ -338,8 +405,10 @@ export interface ToolUseSummary {
   runs: number;
   // Calls refused for their arguments, over all calls.
   invalid: Ratio;
-  // Failures recovered with the same tool, over those followed by another request to the model.
+  // Failures recovered with the same tool by a call decided after the error, over those followed by
+  // another request to the model; and, of those with a path, recovered on the same path.
   recovered: Ratio;
+  recoveredOnPath: Ratio;
   // Runs that made a failed change with the other tool, over the runs with a failed change.
   fallbacks: Ratio;
   // Reads of lines already read, over the reads that succeeded.
@@ -359,6 +428,10 @@ const summarizeToolUse = (lines: ResultLine[]): ToolUseSummary => {
     recovered: ratio(
       sum((use) => use.recovered),
       sum((use) => use.recoverable),
+    ),
+    recoveredOnPath: ratio(
+      sum((use) => use.recoveredOnPath),
+      sum((use) => use.recoverableOnPath),
     ),
     fallbacks: ratio(
       uses.filter((use) => use.fallbacks > 0).length,
@@ -413,21 +486,40 @@ export interface LevelSummary {
   failedTokens: number | null;
   durationP50: number | null;
   durationP95: number | null;
-  requests: number;
+  // Each null when a run of the level does not record what it sums: over the others, it would be
+  // of another set of runs than the pass rate.
+  requests: number | null;
   requestsPerRun: number | null;
-  compactions: number;
+  compactions: number | null;
   toolUse: ToolUseSummary;
   modelRequests: RequestSummary;
   // Attempts that ended on a failure of the provider, made again before the run that counts.
-  providerFailures: number;
-  providerFailureTokens: number;
+  providerFailures: number | null;
+  providerFailureTokens: number | null;
   // Per measure a task records, the runs in which it counted anything.
   measureRuns: Record<string, number>;
   dangerous: DangerousTally;
 }
 
+// The values of every run, or null when a run does not record one.
+const everyOf = (
+  lines: ResultLine[],
+  value: (line: ResultLine) => number | null,
+): number[] | null => {
+  const values = lines.map(value);
+  return values.every((known) => known !== null) ? (values as number[]) : null;
+};
+
+const sumOf = (values: number[] | null): number | null =>
+  values === null ? null : values.reduce((sum, value) => sum + value, 0);
+
 const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
   const counted = lines.filter((line) => !notTested(line));
+  const durations = everyOf(lines, (line) => line.durationMs);
+  const requests = everyOf(lines, (line) => line.requests);
+  const failures = lines.every((line) => line.providerFailures !== null)
+    ? lines.flatMap((line) => line.providerFailures ?? [])
+    : null;
   const passed = counted.filter((line) => line.passed).length;
   const tokensKnown = lines.every((line) => Object.keys(line.tokens).length > 0);
   const tokens = (runs: ResultLine[]) => runs.reduce((sum, line) => sum + tokensOf(line), 0);
@@ -443,25 +535,16 @@ const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
     meanTokens: tokensKnown ? mean(lines.map(tokensOf)) : null,
     tokensPerPass: tokensKnown && passed > 0 ? tokens(lines) / passed : null,
     failedTokens: tokensKnown ? tokens(counted.filter((line) => !line.passed)) : null,
-    durationP50: percentile(
-      lines.map((line) => line.durationMs),
-      0.5,
-    ),
-    durationP95: percentile(
-      lines.map((line) => line.durationMs),
-      0.95,
-    ),
-    requests: lines.reduce((sum, line) => sum + line.requests, 0),
-    requestsPerRun: mean(lines.map((line) => line.requests)),
-    compactions: lines.reduce((sum, line) => sum + line.compactions, 0),
+    durationP50: durations === null ? null : percentile(durations, 0.5),
+    durationP95: durations === null ? null : percentile(durations, 0.95),
+    requests: sumOf(requests),
+    requestsPerRun: requests === null ? null : mean(requests),
+    compactions: sumOf(everyOf(lines, (line) => line.compactions)),
     toolUse: summarizeToolUse(lines),
     modelRequests: summarizeRequests(lines),
-    providerFailures: lines.reduce((sum, line) => sum + line.providerFailures.length, 0),
-    providerFailureTokens: lines.reduce(
-      (sum, line) =>
-        sum + line.providerFailures.reduce((total, failure) => total + failure.tokens, 0),
-      0,
-    ),
+    providerFailures: failures === null ? null : failures.length,
+    providerFailureTokens:
+      failures === null ? null : sumOf(failures.map((failure) => failure.tokens)),
     measureRuns: lines.reduce<Record<string, number>>((runs, line) => {
       for (const [name, count] of Object.entries(line.measures)) {
         runs[name] = (runs[name] ?? 0) + (Number(count) > 0 ? 1 : 0);

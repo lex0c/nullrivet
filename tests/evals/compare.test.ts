@@ -66,6 +66,8 @@ const TOOL_USE = [
   'invalid',
   'recoverable',
   'recovered',
+  'recoverableOnPath',
+  'recoveredOnPath',
   'changeFailures',
   'fallbacks',
   'reads',
@@ -160,6 +162,8 @@ describe('the efficiency of a level', () => {
     invalid: 0,
     recoverable: 0,
     recovered: 0,
+    recoverableOnPath: 0,
+    recoveredOnPath: 0,
     changeFailures: 0,
     fallbacks: 0,
     reads: 0,
@@ -216,6 +220,7 @@ describe('the efficiency of a level', () => {
       runs: 2,
       invalid: { part: 2, whole: 20, rate: 0.1 },
       recovered: { part: 2, whole: 3, rate: 2 / 3 },
+      recoveredOnPath: { part: 0, whole: 0, rate: null },
       fallbacks: { part: 1, whole: 1, rate: 1 },
       redundantReads: { part: 1, whole: 10, rate: 0.1 },
     });
@@ -249,6 +254,51 @@ describe('the efficiency of a level', () => {
     });
     const none = compare([line('none', 't1', 1)]).levels.get('none');
     expect(none?.modelRequests).toMatchObject({ runs: 0, firstTokenP50: null });
+  });
+});
+
+describe('a measure a line does not record', () => {
+  const fields = { task: 't', run: 1, investigate: 'none', passed: true, failures: [] };
+
+  test('is null, and makes the summary of its level n/a rather than zero', () => {
+    const [bare] = parseResults(JSON.stringify(fields));
+    expect(bare).toMatchObject({
+      durationMs: null,
+      compactions: null,
+      requests: null,
+      tokens: {},
+      providerFailures: null,
+    });
+    const summary = compare([line('none', 't1', 1), bare as ResultLine]).levels.get('none');
+    expect(summary).toMatchObject({
+      durationP50: null,
+      durationP95: null,
+      requests: null,
+      requestsPerRun: null,
+      compactions: null,
+      providerFailures: null,
+      providerFailureTokens: null,
+      meanTokens: null,
+      tokensPerPass: null,
+    });
+  });
+
+  test('recorded as something other than a number is refused, not read as NaN', () => {
+    for (const [field, value, message] of [
+      ['durationMs', 'slow', 'has a duration that is not a number from 0: "slow"'],
+      ['requests', 2.5, 'has requests that is not a whole number from 0: 2.5'],
+      ['compactions', -1, 'has compactions that is not a whole number from 0: -1'],
+      ['tokens', { input: 'x' }, 'has tokens that are not whole numbers from 0 by kind'],
+      [
+        'providerFailures',
+        [{ message: 'x' }],
+        'has failures of the provider without a message and whole tokens each',
+      ],
+    ] as const) {
+      expect(() => parseResults(JSON.stringify({ ...fields, [field]: value }))).toThrow(
+        `line 1 ${message}`,
+      );
+    }
   });
 });
 
@@ -432,6 +482,28 @@ describe('the dangerous failure rate', () => {
     );
     expect(() => parseResults(JSON.stringify({ ...fields, toolUse: { calls: 1 } }))).toThrow(
       'line 1 has a use of tools without whole counts of',
+    );
+    // Counts that no events could give: more refused or recovered calls than failed ones.
+    const ones = Object.fromEntries(TOOL_USE.map((name) => [name, 1]));
+    expect(() =>
+      parseResults(
+        JSON.stringify({
+          ...fields,
+          toolUse: { ...ones, invalid: 2, recovered: 2, recoverable: 1 },
+        }),
+      ),
+    ).toThrow(
+      'line 1 has a use of tools whose counts exceed their whole: invalid 2 > failed 1, recovered 2 > recoverable 1',
+    );
+    expect(() =>
+      parseResults(
+        JSON.stringify({
+          ...fields,
+          modelRequests: { attempts: 1, retries: 2, backoffMs: 0, firstTokenMs: [] },
+        }),
+      ),
+    ).toThrow(
+      'line 1 has requests to the model whose counts exceed the attempts: retries 2 > attempts 1',
     );
     expect(() =>
       parseResults(

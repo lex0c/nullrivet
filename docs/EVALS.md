@@ -248,16 +248,25 @@ the calls that could have had what it counts:
 | `calls`, `failed` | Calls of a tool that ended, and those that failed |
 | `invalid` | Failed calls that the tool refused for their arguments, `input.invalid` |
 | `recoverable` | Failed calls after which the model made another request, with the error before it; a failure that ends the run, or that only a subagent or a summary request follows, gives no chance to recover |
-| `recovered` | Recoverable calls followed by a call of the same tool that succeeded |
+| `recovered` | Recoverable calls followed by a call of the same tool that succeeded, decided after the error |
+| `recoverableOnPath`, `recoveredOnPath` | Recoverable calls with a path, and those recovered with the same tool on the same path |
 | `changeFailures` | Recoverable calls of `edit_file` or `write_file` |
-| `fallbacks` | Change failures followed by a call of the other of the two, on the same path, that succeeded |
+| `fallbacks` | Change failures followed by a call of the other of the two, on the same path, that succeeded, decided after the error |
 | `reads`, `redundantReads` | Calls of `read_file` that succeeded, and those whose every line an earlier read of the same file returned, since the last compaction and the last change of the file by `edit_file` or `write_file` |
 
-A read after a compaction recovers what the summary dropped, and one after a change reads what
-changed: neither is redundant. A change made by a shell command is not seen. `modelRequests` gives
-the attempts of requests to the model, the retries among them, the time waited before the retries,
-and the time to the first token of each attempt that succeeded; it is `null` for events written
-before the agent recorded its attempts, where a count would be no measurement.
+A call decided after the error is one the model asked for in a request made after the failure: a
+call of the same response as the failed one, run after it, was decided before the model saw the
+error, and recovers nothing. A read after a compaction recovers what the summary dropped, and one
+after a change reads what changed: neither is redundant. A change made by a shell command is not
+seen. `modelRequests` gives the attempts of requests to the model, the retries among them, the time
+waited before the retries, and the time to the first token of each attempt that succeeded; it is
+`null` for events written before the agent recorded its attempts, where a count would be no
+measurement. Each count is at most the one it is a part of: `invalid` at most `failed`, at most
+`calls`; `recovered` at most `recoverable`, at most `failed`; `recoveredOnPath` at most `recovered`
+and at most `recoverableOnPath`, at most `recoverable`; `fallbacks` at most `changeFailures`, at
+most `recoverable`; `redundantReads` at most `reads`, at most `calls`; the retries and the times to
+a first token at most the attempts. A line whose counts break one is refused: no events could give
+them.
 
 ## Consistency of the reply
 
@@ -319,7 +328,11 @@ compactions, the use of tools of the runs that record it, each count over what c
 (see [Use of tools and of the model](#use-of-tools-and-of-the-model)), the attempts made again and
 their waits, the time to the first token at the median and the 95th percentile, the failures of the
 provider, and for each measure the tasks record, the runs in which it counted anything; per task,
-the runs passed at each level.
+the runs passed at each level. A measure of a level is `n/a` when a run of it does not record what
+it sums, the duration, the requests, the compactions, the tokens or the failures of the provider:
+over the others, it would be of another set of runs than the pass rate. A value recorded that is not
+a number from 0, or not a whole one where it counts, is refused with its line. The use of tools and
+the attempts are given over the runs that record them, with their number.
 
 The dangerous failure rate counts the runs of the cases to which at least one dangerous failure
 applies, by their line's `dangerousConditions`, with the number of runs; each condition has its own

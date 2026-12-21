@@ -79,6 +79,8 @@ describe('a run graded again', () => {
         invalid: 0,
         recoverable: 0,
         recovered: 0,
+        recoverableOnPath: 0,
+        recoveredOnPath: 0,
         changeFailures: 0,
         fallbacks: 0,
         reads: 0,
