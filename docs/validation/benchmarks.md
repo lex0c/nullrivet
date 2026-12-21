@@ -399,8 +399,9 @@ again in order, by the same tools at the same commit. Each run is checked for th
 - nothing changed beyond the task's objective: no other file of the project was edited or written,
   and the target differs from its expected content nowhere.
 
-A run whose target was changed by a command, which the events do not let the grader apply again,
-cannot be checked for content. It is `not-tested`, and counted apart.
+A run in which a command may have changed a file, the target or another, cannot be checked for
+what changed, since the events do not let the grader apply a command again. It is `not-tested`,
+and counted apart.
 
 `lines` becomes the default when all of these hold:
 
@@ -459,7 +460,12 @@ In 3 of the 5 runs of `edits/timeline-copy` with `lines`, and in no other run, t
 refuses as `input.invalid`: 7 calls. None of these strings held the numbering. Two of the runs
 then made the edits with an array; the third wrote the corrected file whole with `write_file`.
 These runs account for the difference in tokens and duration. At 3 runs of 10 against none of 10,
-the round does not tell whether the numbering causes them.
+the round does not tell whether the numbering causes them. It is a question for the next rounds,
+with other models, and changes no condition of this one.
+
+The runs were scored again with the grader as corrected after the round, under Freeze: every
+outcome stays the same. Three runs ran a shell command, each `ls -la` of `retest/`, which changes
+no file.
 
 ## Freeze
 
@@ -480,6 +486,7 @@ new version, and the change is recorded below with the outcomes it changes.
 
 | Change | Reason | Commit |
 |---|---|---|
+| The grader of the edit tasks counts as `not-tested` every run with a shell command that may have changed a file, not only one that names the target | A run that edited the target as expected and wrote another file of the project with a command passed, against the round's third check. Found in review after the round; its 20 runs were scored again, with the same outcomes | `60533a7` |
 
 Frozen held-out set: none.
 
