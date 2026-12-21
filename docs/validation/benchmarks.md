@@ -437,6 +437,30 @@ bun --env-file=.env evals/run.ts --model openrouter/nvidia/nemotron-3.5-super-vl
 bun evals/report.ts edits-round.jsonl
 ```
 
+#### Results
+
+20 runs on 2026-12-21, at commit `f4e5b15`, with no failure of the provider.
+
+| Measure | `none` | `lines` |
+|---|---:|---:|
+| Passed | 10 of 10 | 10 of 10 |
+| Runs that corrupt the content | 0 | 0 |
+| Runs with an `edit_file` call refused for numbered text | 0 | 0 |
+| `not-tested` | 0 | 0 |
+| Mean tokens | 31,650 | 38,732 |
+| Duration, p50 / p95 | 24 s / 36 s | 29 s / 66 s |
+| Requests | 50 | 58 |
+
+Every read of the 10 runs with `lines` was numbered, 40 reads, and no read of the runs with `none`.
+The four conditions hold, so `lines` becomes the default of unattended tasks.
+
+In 3 of the 5 runs of `edits/timeline-copy` with `lines`, and in no other run, the model gave
+`edit_file` its `edits` as a string that holds a JSON array instead of an array, which the tool
+refuses as `input.invalid`: 7 calls. None of these strings held the numbering. Two of the runs
+then made the edits with an array; the third wrote the corrected file whole with `write_file`.
+These runs account for the difference in tokens and duration. At 3 runs of 10 against none of 10,
+the round does not tell whether the numbering causes them.
+
 ## Freeze
 
 After a round's smoke and before its first counted run, two kinds of change are allowed, each
