@@ -54,10 +54,34 @@ export const planRuns = (
   return runs;
 };
 
-// The runs a results file holds for a model and effort, as planRuns takes them. A line without a
-// level was written by a runner that had none, which ran the agent without --investigate.
-export const recordedRuns = (text: string, model: string, effort: string | null): Set<string> => {
+// What a run is made with besides its task, level and repetition: a recorded run is left out of an
+// evaluation only when its line holds the same, so that a run of another commit or another
+// configuration of the provider is not taken for one of this evaluation.
+export interface RunIdentity {
+  model: string;
+  effort: string | null;
+  commit: string;
+  endpoint: string | null;
+  endpointPathSha256: string | null;
+  providerSettings: Record<string, string>;
+}
+
+const sameSettings = (recorded: unknown, settings: Record<string, string>): boolean =>
+  typeof recorded === 'object' &&
+  recorded !== null &&
+  JSON.stringify(Object.entries(recorded).sort()) ===
+    JSON.stringify(Object.entries(settings).sort());
+
+// The runs a results file holds for an evaluation, as planRuns takes them, and how many lines of
+// its model and effort were made at another commit or configuration of the provider, which are
+// made again. A line without a level was written by a runner that had none, which ran the agent
+// without --investigate.
+export const recordedRuns = (
+  text: string,
+  identity: RunIdentity,
+): { keys: Set<string>; elsewhere: number } => {
   const keys = new Set<string>();
+  let elsewhere = 0;
   for (const [index, line] of text.split('\n').entries()) {
     if (line.trim().length === 0) continue;
     let record: Record<string, unknown>;
@@ -66,7 +90,16 @@ export const recordedRuns = (text: string, model: string, effort: string | null)
     } catch {
       throw new Error(`line ${index + 1} of the results is not JSON`);
     }
-    if (record.model !== model || (record.effort ?? null) !== effort) continue;
+    if (record.model !== identity.model || (record.effort ?? null) !== identity.effort) continue;
+    if (
+      record.commit !== identity.commit ||
+      (record.endpoint ?? null) !== identity.endpoint ||
+      (record.endpointPathSha256 ?? null) !== identity.endpointPathSha256 ||
+      !sameSettings(record.providerSettings ?? {}, identity.providerSettings)
+    ) {
+      elsewhere += 1;
+      continue;
+    }
     const level = record.investigate ?? 'none';
     if (!INVESTIGATION_LEVELS.includes(level as InvestigationLevel)) {
       throw new Error(`line ${index + 1} of the results has an unknown level: ${String(level)}`);
@@ -79,7 +112,7 @@ export const recordedRuns = (text: string, model: string, effort: string | null)
       }),
     );
   }
-  return keys;
+  return { keys, elsewhere };
 };
 
 export type Ending =

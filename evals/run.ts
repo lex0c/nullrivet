@@ -272,6 +272,7 @@ const writeResult = (
   run: TaskRun,
   failures: string[],
   providerFailures: ProviderFailure[],
+  eventsFile: string | undefined,
 ) => {
   if (values.results === undefined) return;
   const line = {
@@ -279,6 +280,9 @@ const writeResult = (
     task: task.name,
     run: planned.run,
     investigate: planned.level,
+    // The task's directory, which the paths of its events name, and the file of its events.
+    dir: run.dir,
+    events: eventsFile ?? null,
     model,
     // As asked: each provider maps it to what the model takes, which can be a lower level, a
     // budget of tokens, or nothing.
@@ -318,6 +322,31 @@ interface RunSummary {
   kept: string | undefined;
 }
 
+// A run's events under --events: a directory per model and effort, and the commit in the file's
+// name, so that the runs of two models, efforts or commits in one directory never share a file. A
+// file already there is not replaced.
+const writeEvents = (task: EvalTask, planned: PlannedRun, run: TaskRun, events: string): string => {
+  const dir = join(
+    values.events ?? '.',
+    `${model.replaceAll('/', '_')}${values.effort === undefined ? '' : `@${values.effort}`}`,
+  );
+  const commit =
+    run.commit === '' ? '' : `.${run.commit.replace(/^([0-9a-f]{12})[0-9a-f]*/, '$1')}`;
+  const file = join(
+    dir,
+    `${task.name.replaceAll('/', '_')}.${planned.level}.${planned.run}${commit}.jsonl`,
+  );
+  mkdirSync(dir, { recursive: true });
+  try {
+    writeFileSync(file, events, { flag: 'wx' });
+  } catch (error) {
+    throw new Error(
+      `the events of ${task.name} [${planned.level}] run ${planned.run} cannot be written to ${file}: ${errorMessage(error)}`,
+    );
+  }
+  return file;
+};
+
 const summarize = async (
   task: EvalTask,
   planned: PlannedRun,
@@ -325,12 +354,11 @@ const summarize = async (
   providerFailures: ProviderFailure[],
 ): Promise<RunSummary> => {
   const failures = await task.check(run);
-  writeResult(task, planned, run, failures, providerFailures);
   const events = run.events.map((event) => `${JSON.stringify(event)}\n`).join('');
-  if (values.events !== undefined) {
-    const name = `${task.name.replaceAll('/', '_')}.${planned.level}.${planned.run}.jsonl`;
-    writeFileSync(join(values.events, name), events);
-  }
+  // Written before the result, so that a run the results hold has its events.
+  const eventsFile =
+    values.events === undefined ? undefined : writeEvents(task, planned, run, events);
+  writeResult(task, planned, run, failures, providerFailures, eventsFile);
   const keep = values.keep === true || failures.length > 0;
   if (keep) {
     writeFileSync(join(run.dir, 'events.jsonl'), events);
@@ -396,9 +424,26 @@ const attempt = async (task: EvalTask, planned: PlannedRun): Promise<Attempted> 
 };
 
 let recorded = new Set<string>();
+let elsewhere = 0;
 if (values.resume === true && values.results !== undefined && existsSync(values.results)) {
+  // A changed tree is recorded as its commit marked dirty, which two different changes share: its
+  // runs cannot be told from those of another changed tree.
+  const commit = commitOf(values.results);
+  if (commit === 'unknown' || commit.endsWith('-dirty')) {
+    console.error(
+      `--resume needs a tree that git reads as its commit, without changes: the commit is ${commit}`,
+    );
+    process.exit(2);
+  }
   try {
-    recorded = recordedRuns(readFileSync(values.results, 'utf8'), model, values.effort ?? null);
+    ({ keys: recorded, elsewhere } = recordedRuns(readFileSync(values.results, 'utf8'), {
+      model,
+      effort: values.effort ?? null,
+      commit,
+      endpoint: provider.endpoint,
+      endpointPathSha256: provider.endpointPathSha256,
+      providerSettings: provider.settings,
+    }));
   } catch (error) {
     console.error(`--resume cannot read the results: ${errorMessage(error)}`);
     process.exit(2);
@@ -420,7 +465,7 @@ const planned = planRuns(
 const total = selected.reduce((sum, task) => sum + levelsOf(task.name).length, 0) * repeat;
 const comparing = levels !== undefined && (levels.length > 1 || levels[0] !== 'none');
 console.log(
-  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s), levels ${levels === undefined ? 'the default of each task' : levels.join(', ')}, ${planned.length} run(s)${planned.length < total ? `, ${total - planned.length} already recorded` : ''}\n`,
+  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s), levels ${levels === undefined ? 'the default of each task' : levels.join(', ')}, ${planned.length} run(s)${planned.length < total ? `, ${total - planned.length} already recorded` : ''}${elsewhere > 0 ? `; ${elsewhere} recorded at another commit or configuration of the provider, not resumed` : ''}\n`,
 );
 
 const groupOf = (run: PlannedRun): string => (comparing ? `${run.task} [${run.level}]` : run.task);
@@ -429,17 +474,25 @@ const groupOf = (run: PlannedRun): string => (comparing ? `${run.task} [${run.le
 // passed, the median of their statistics, and each reason with the number of runs that gave it.
 const groups = new Map<string, RunSummary[]>();
 let failedRuns = 0;
+// The run being made is not recorded: the same command with --resume makes it again.
+function stop(reason: string, made: number): never {
+  console.log(`\nstopped: ${reason}`);
+  console.log(
+    `${made} of ${planned.length} run(s) made${values.results === undefined ? '' : '; the same command with --resume goes on from the next run'}`,
+  );
+  process.exit(3);
+}
 for (const [index, plannedRun] of planned.entries()) {
   const task = taskNamed(plannedRun.task);
   const attempted = await attempt(task, plannedRun);
-  if ('stopped' in attempted) {
-    console.log(`\nstopped: ${attempted.stopped}`);
-    console.log(
-      `${index} of ${planned.length} run(s) made${values.results === undefined ? '' : '; the same command with --resume goes on from the next run'}`,
-    );
-    process.exit(3);
+  if ('stopped' in attempted) stop(attempted.stopped, index);
+  let summary: RunSummary;
+  try {
+    summary = await summarize(task, plannedRun, attempted.run, attempted.providerFailures);
+  } catch (error) {
+    rmSync(attempted.run.dir, { recursive: true, force: true });
+    stop(errorMessage(error), index);
   }
-  const summary = await summarize(task, plannedRun, attempted.run, attempted.providerFailures);
   if (summary.failures.length > 0) failedRuns += 1;
   const group = groupOf(plannedRun);
   groups.set(group, [...(groups.get(group) ?? []), summary]);

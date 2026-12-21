@@ -22,9 +22,9 @@ bun evals/report.ts eval.jsonl
 | `--repeat <n>` | Run each task `n` times, from 1 to 100, and report how many runs passed. |
 | `--investigate <level>` | Run each task at this level of `--investigate`: `none` or `lines`; repeatable, to compare levels. A level other than `none` needs unattended tasks. Without it, each task runs at the CLI's default: an unattended task at `lines`, any other at `none`. An unattended task is always given its level, so that a run does not depend on the default. |
 | `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |
-| `--events <dir>` | Also write the events of every run to `dir`, as `<task>.<level>.<run>.jsonl`, with `/` in the task's name replaced by `_`. |
+| `--events <dir>` | Also write the events of every run, before its line of results, to `dir/<model>[@<effort>]/<task>.<level>.<run>.<commit>.jsonl`, with `/` in the model's and the task's names replaced by `_` and the commit cut to 12 characters, marked `-dirty` when the tree differs from it. A file already there is not replaced: the runner stops. |
 | `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. |
-| `--resume` | Leave out the runs `--results` already holds for the same model and effort, by task, level and repetition, so that an evaluation stopped on the way goes on from where it stopped. Needs `--results`. |
+| `--resume` | Leave out the runs `--results` already holds for the same model, effort, commit, endpoint and provider settings, by task, level and repetition, so that an evaluation stopped on the way goes on from where it stopped. A run recorded at another commit or configuration is made again, and the runner says how many. Needs `--results`, and a tree without changes to its commit: the runs of two changed trees share the commit's name. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
@@ -66,7 +66,8 @@ The runner stops, with exit code 3, when:
 - the provider refused one run twice, with a status of the client's error other than a timeout or
   a rate limit, such as `400` or `401`, which waiting does not change;
 - the CLI did not start the task, as for a model or credentials it does not take; the runner
-  prints the reason the CLI gave.
+  prints the reason the CLI gave;
+- the events of a run cannot be written, as when their file is already there.
 
 A run that ended otherwise is a result, whatever it is: a limit, an answer, a lost sandbox, or an
 agent that stopped without ending its turn. Interrupted, the runner leaves the run it was making
@@ -79,7 +80,8 @@ With `--results`, each run appends one line to the file: the task, the run's num
 the effort asked for, the provider's endpoint and settings, the commit the CLI ran from, whether it
 passed and the reasons it did not, how it ended and its exit code, its duration, steps, compactions,
 requests, tokens by kind, tool errors, and in `measures` the counts a task records apart from its
-outcome. `run` is the repetition and `investigate` the level. Each attempt discarded for a failure of the provider before the run is in `providerFailures`, with its
+outcome. `run` is the repetition and `investigate` the level; `dir` is the task's directory, which
+the paths in its events name, and `events` the file of its events, or `null` without `--events`. Each attempt discarded for a failure of the provider before the run is in `providerFailures`, with its
 message and the tokens it spent. Runs of several models, efforts, endpoints and commits can be
 appended to one file and compared by those fields.
 

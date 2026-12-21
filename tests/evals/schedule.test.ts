@@ -53,8 +53,17 @@ describe('the order of the runs', () => {
 });
 
 describe('resuming from a results file', () => {
+  const identity = {
+    model: 'm',
+    effort: null,
+    commit: 'c1',
+    endpoint: 'https://openrouter.ai',
+    endpointPathSha256: 'p1',
+    providerSettings: { NULLRIVET_OPENROUTER_REASONING_REPLAY: 'off' },
+  };
   const line = (fields: Record<string, unknown>) =>
-    JSON.stringify({ model: 'm', effort: null, task: 't1', run: 1, ...fields });
+    JSON.stringify({ ...identity, task: 't1', run: 1, ...fields });
+  const keysOf = (text: string) => recordedRuns(text, identity).keys;
 
   test('leaves out the runs recorded for the same model and effort, and only those', () => {
     const results = [
@@ -65,7 +74,7 @@ describe('resuming from a results file', () => {
       line({ investigate: 'none', effort: 'high' }),
       '',
     ].join('\n');
-    const recorded = recordedRuns(results, 'm', null);
+    const recorded = keysOf(results);
     const left = planRuns(['t1', 't2'], () => ['none', 'lines'], 2, recorded).map(
       ({ run, task, level }) => `${run} ${task} ${level}`,
     );
@@ -76,23 +85,47 @@ describe('resuming from a results file', () => {
   });
 
   test('takes a line without a level for a run without --investigate', () => {
-    const recorded = recordedRuns(line({}), 'm', null);
+    const recorded = keysOf(line({}));
     expect(
       planRuns(['t1'], () => ['none', 'lines'], 1, recorded).map(({ level }) => level),
     ).toEqual(['lines']);
   });
 
   test('refuses a file it cannot read as results, naming the line', () => {
-    expect(() => recordedRuns(`${line({})}\nnot json\n`, 'm', null)).toThrow(
-      'line 2 of the results is not JSON',
-    );
-    expect(() => recordedRuns(line({ investigate: 'deep' }), 'm', null)).toThrow(
+    expect(() => keysOf(`${line({})}\nnot json\n`)).toThrow('line 2 of the results is not JSON');
+    expect(() => keysOf(line({ investigate: 'deep' }))).toThrow(
       'line 1 of the results has an unknown level: deep',
     );
     // A level this runner does not run, such as one recorded by another branch's runner.
-    expect(() => recordedRuns(line({ investigate: 'evidence' }), 'm', null)).toThrow(
+    expect(() => keysOf(line({ investigate: 'evidence' }))).toThrow(
       'line 1 of the results has an unknown level: evidence',
     );
+  });
+
+  test('makes again a run recorded at another commit or configuration of the provider', () => {
+    const others = [
+      line({ investigate: 'lines', commit: 'c0', passed: false }),
+      line({ investigate: 'lines', endpoint: 'https://gateway.example' }),
+      line({ investigate: 'lines', endpointPathSha256: 'p2' }),
+      line({ investigate: 'lines', providerSettings: {} }),
+      line({ investigate: 'lines', providerSettings: undefined }),
+    ];
+    for (const other of others) {
+      const { keys, elsewhere } = recordedRuns(other, identity);
+      expect(keys.size).toBe(0);
+      expect(elsewhere).toBe(1);
+      expect(planRuns(['t1'], () => ['lines'], 1, keys)).toHaveLength(1);
+    }
+    // The same settings in another order are the same configuration.
+    const reordered = line({
+      investigate: 'lines',
+      providerSettings: { NULLRIVET_OPENROUTER_REASONING_REPLAY: 'off' },
+      endpoint: 'https://openrouter.ai',
+    });
+    expect(recordedRuns(reordered, identity)).toEqual({
+      keys: new Set([JSON.stringify(['t1', 'lines', 1])]),
+      elsewhere: 0,
+    });
   });
 });
 
