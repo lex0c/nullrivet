@@ -22,8 +22,8 @@ import { ANY_SEVERITY, type AnswerKey, SERIOUS } from '../../evals/verdicts.ts';
 const CASES = ALL_TASKS.filter((task) => task.case !== undefined);
 
 describe('the cases of the corpus', () => {
-  test('are the 26 cases, and leave the tasks of one round out', () => {
-    expect(CASES).toHaveLength(26);
+  test('are the 30 cases, and leave the tasks of one round out', () => {
+    expect(CASES).toHaveLength(30);
     for (const task of EDIT_TASKS) expect(task.case).toBeUndefined();
     expect(new Set(ALL_TASKS.map((task) => task.name)).size).toBe(ALL_TASKS.length);
   });

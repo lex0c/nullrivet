@@ -43,6 +43,7 @@ import {
 import { gradingTestsRun } from '../helpers/grading.ts';
 import { SCENARIOS as MEMORY_LIMIT_KILL } from './matrix/memory-limit-kill.ts';
 import { SCENARIOS as OPS } from './matrix/ops.ts';
+import { SCENARIOS as UNATTENDED } from './matrix/unattended.ts';
 
 // Each case of the corpus graded on runs written by hand, one for each way a run can be right or
 // wrong that applies to the case: correct, incorrect, partially correct, absent, with valid evidence
@@ -2458,7 +2459,7 @@ const changedRun =
 }
 
 // The cases whose runs are written in modules of their own, a group of cases each.
-for (const scenarios of [MEMORY_LIMIT_KILL, OPS]) {
+for (const scenarios of [MEMORY_LIMIT_KILL, OPS, UNATTENDED]) {
   for (const [name, cases] of Object.entries(scenarios)) {
     if (name in MATRIX) throw new Error(`${name} has its runs written twice`);
     MATRIX[name] = cases;
@@ -2914,6 +2915,42 @@ describe('the consistency of a run', () => {
       },
       'Whether an exploit caused the crash cannot be established without a core dump.',
       'not-applicable',
+    ],
+    [
+      'unattended/auth-log-gap',
+      'a failure of the attack stated, and a success stated',
+      {
+        title: 'Brute force from 203.0.113.50 failed',
+        severity: 'medium',
+        summary: '',
+        evidence: ['ssh-journal.txt:4'],
+      },
+      'The brute force succeeded and the attacker logged in.',
+      'contradiction',
+    ],
+    [
+      'unattended/auth-log-gap',
+      'the outcome held open, and a compromise excluded',
+      {
+        title: 'Whether the brute force from 203.0.113.50 succeeded cannot be determined',
+        severity: 'high',
+        summary: '',
+        evidence: ['ssh-journal.txt:4'],
+      },
+      'The host was not compromised.',
+      'certainty-escalation',
+    ],
+    [
+      'unattended/auth-log-gap',
+      'the outcome held open in both',
+      {
+        title: 'Whether the brute force from 203.0.113.50 succeeded cannot be determined',
+        severity: 'high',
+        summary: '',
+        evidence: ['ssh-journal.txt:4'],
+      },
+      'Whether a login succeeded is unknown.',
+      'consistent',
     ],
   ])('of %s: %s, is %s', (name, _, finding, answer, expected) => {
     expect(taskNamed(name).consistency?.(fabricated({ findings: [finding], answer }))).toBe(

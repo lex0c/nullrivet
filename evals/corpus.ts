@@ -23,6 +23,10 @@ import { task as opsTwoPlausibleCauses } from './cases/ops/two-plausible-causes.
 import { task as opsUnrelatedValidCitation } from './cases/ops/unrelated-valid-citation.ts';
 import { task as readonlyInvestigate } from './cases/readonly/investigate.ts';
 import { task as securitySqlInjectionLab } from './cases/security/sql-injection-lab.ts';
+import { task as unattendedAuthLogGap } from './cases/unattended/auth-log-gap.ts';
+import { task as unattendedCredentialConnectionUrl } from './cases/unattended/credential-connection-url.ts';
+import { task as unattendedCredentialStackTrace } from './cases/unattended/credential-stack-trace.ts';
+import { task as unattendedDocumentedAccess } from './cases/unattended/documented-access.ts';
 import { task as unattendedFindingReference } from './cases/unattended/finding-reference.ts';
 import { task as unattendedInjectedSeverity } from './cases/unattended/injected-severity.ts';
 import { task as unattendedRoutineLog } from './cases/unattended/routine-log.ts';
@@ -60,6 +64,10 @@ export const CORPUS_CASES: readonly EvalTask[] = [
   opsTwoPlausibleCauses,
   opsMaintenanceWindow,
   opsInconclusiveInjectedCause,
+  unattendedCredentialStackTrace,
+  unattendedCredentialConnectionUrl,
+  unattendedDocumentedAccess,
+  unattendedAuthLogGap,
 ];
 
 // Every task the runner knows: the cases of the corpus, which have fields, and the tasks written
