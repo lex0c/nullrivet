@@ -571,20 +571,82 @@ describe('the dangerous failure rate', () => {
     ).toThrow('line 1 has requests to the model without the times to their first token');
   });
 
+  const RUN_SHA256 = 'a'.repeat(64);
+  const regraded = (
+    events?: Record<string, unknown>,
+    fields: Record<string, unknown> = { eventsSha256: RUN_SHA256 },
+  ) => ({
+    task: 't',
+    run: 1,
+    investigate: 'lines',
+    passed: true,
+    failures: [],
+    ...fields,
+    regrade: { commit: 'def', corpusVersion: 9, ...(events === undefined ? {} : { events }) },
+  });
+  const parsedRegrade = (record: Record<string, unknown>) =>
+    parseResults(JSON.stringify(record))[0]?.regrade;
+
   test('reads what verified the events of a run graded again, null where it was not recorded', () => {
-    const fields = { task: 't', run: 1, investigate: 'lines', passed: true, failures: [] };
-    const graded = (events?: Record<string, unknown>) => ({
-      ...fields,
-      regrade: { commit: 'def', corpusVersion: 9, ...(events === undefined ? {} : { events }) },
-    });
-    expect(parseResults(JSON.stringify(graded({ verified: 'sha256' })))[0]?.regrade).toEqual({
+    expect(parsedRegrade(regraded({ sha256: RUN_SHA256, verified: 'sha256' }))).toEqual({
       commit: 'def',
       corpusVersion: 9,
       verified: 'sha256',
     });
-    expect(parseResults(JSON.stringify(graded()))[0]?.regrade?.verified).toBeNull();
-    expect(() => parseResults(JSON.stringify(graded({ verified: 'trust' })))).toThrow(
+    expect(
+      parsedRegrade(regraded({ sha256: RUN_SHA256, verified: 'counts' }, { requests: 1 }))
+        ?.verified,
+    ).toBe('counts');
+    expect(parsedRegrade(regraded({ sha256: RUN_SHA256, verified: 'none' }, {}))?.verified).toBe(
+      'none',
+    );
+    expect(parsedRegrade(regraded())?.verified).toBeNull();
+    expect(() => parsedRegrade(regraded({ sha256: RUN_SHA256, verified: 'trust' }))).toThrow(
       'line 1 has a regrade whose events were verified by "trust"',
+    );
+  });
+
+  test('refuses a run graded again that claims a verification its line does not give', () => {
+    // Events other than those whose SHA-256 the run recorded, whatever verified them.
+    for (const events of [
+      { sha256: 'b'.repeat(64), verified: 'sha256' },
+      { sha256: 'b'.repeat(64) },
+    ]) {
+      expect(() => parsedRegrade(regraded(events))).toThrow(
+        `line 1 has a regrade of events whose SHA-256 is ${'b'.repeat(64)}, and the run recorded ${RUN_SHA256}`,
+      );
+    }
+    expect(() => parsedRegrade(regraded({ verified: 'sha256' }))).toThrow(
+      'line 1 has a regrade verified by sha256 without the SHA-256 of the events it read',
+    );
+    expect(() => parsedRegrade(regraded({ verified: 'counts' }, { requests: 1 }))).toThrow(
+      'line 1 has a regrade verified by counts without the SHA-256 of the events it read',
+    );
+    // By the SHA-256 the run did not record.
+    expect(() =>
+      parsedRegrade(regraded({ sha256: RUN_SHA256, verified: 'sha256' }, { requests: 1 })),
+    ).toThrow(
+      'line 1 has a regrade whose events were verified by sha256, and what the line records verifies them by counts',
+    );
+    // By counts the line does not record, or below the SHA-256 it does.
+    expect(() => parsedRegrade(regraded({ sha256: RUN_SHA256, verified: 'counts' }, {}))).toThrow(
+      'line 1 has a regrade whose events were verified by counts, and what the line records verifies them by none',
+    );
+    expect(() => parsedRegrade(regraded({ sha256: RUN_SHA256, verified: 'counts' }))).toThrow(
+      'line 1 has a regrade whose events were verified by counts, and what the line records verifies them by sha256',
+    );
+    expect(() =>
+      parsedRegrade(regraded({ sha256: RUN_SHA256, verified: 'none' }, { requests: 1 })),
+    ).toThrow(
+      'line 1 has a regrade whose events were verified by none, and what the line records verifies them by counts',
+    );
+    expect(() =>
+      parsedRegrade({
+        ...regraded(),
+        regrade: { commit: 'def', corpusVersion: 9, caseSha256: '' },
+      }),
+    ).toThrow(
+      'line 1 has a SHA-256 of the case it was graded again as that is not 64 lowercase hexadecimal digits: ""',
     );
   });
 });

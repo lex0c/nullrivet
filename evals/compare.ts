@@ -6,6 +6,7 @@ import { brokenParts, brokenRequests, type ModelRequests, type ToolUse } from '.
 import {
   EVENTS_VERIFICATIONS,
   type EventsVerification,
+  eventsVerificationOf,
   type RecordedOutcome,
   readOutcome,
 } from './results.ts';
@@ -165,9 +166,12 @@ const dangerousConditionsOf = (value: unknown): DangerousFailure[] | null => {
   return value as DangerousFailure[];
 };
 
-const regradeOf = (value: unknown): ResultLine['regrade'] => {
-  if (value === undefined) return null;
-  const regrade = value as Record<string, unknown> | null;
+// A grading again, which must agree with the line it is recorded in: the events it read are those
+// whose SHA-256 the run recorded, and what verified them is what the line's own fields give, so
+// that a line cannot claim a verification it does not hold.
+const regradeOf = (line: Record<string, unknown>): ResultLine['regrade'] => {
+  if (line.regrade === undefined) return null;
+  const regrade = line.regrade as Record<string, unknown> | null;
   if (
     typeof regrade?.commit !== 'string' ||
     !Number.isSafeInteger(regrade.corpusVersion) ||
@@ -175,11 +179,30 @@ const regradeOf = (value: unknown): ResultLine['regrade'] => {
   ) {
     throw new Error('has a regrade without the commit and corpus version of its graders');
   }
+  digestOf(regrade.caseSha256, 'a SHA-256 of the case it was graded again as');
   const events = regrade.events as { verified?: unknown; sha256?: unknown } | undefined;
-  digestOf(events?.sha256, 'a SHA-256 of the events graded again');
+  const sha256 = digestOf(events?.sha256, 'a SHA-256 of the events graded again');
   const verified = events?.verified;
   if (verified !== undefined && !EVENTS_VERIFICATIONS.includes(verified as EventsVerification)) {
     throw new Error(`has a regrade whose events were verified by ${JSON.stringify(verified)}`);
+  }
+  if (typeof line.eventsSha256 === 'string' && sha256 !== null && sha256 !== line.eventsSha256) {
+    throw new Error(
+      `has a regrade of events whose SHA-256 is ${sha256}, and the run recorded ${line.eventsSha256}`,
+    );
+  }
+  if (verified !== undefined) {
+    if (sha256 === null) {
+      throw new Error(
+        `has a regrade verified by ${verified} without the SHA-256 of the events it read`,
+      );
+    }
+    const given = eventsVerificationOf(line);
+    if (verified !== given) {
+      throw new Error(
+        `has a regrade whose events were verified by ${verified}, and what the line records verifies them by ${given}`,
+      );
+    }
   }
   return {
     commit: regrade.commit,
@@ -425,7 +448,7 @@ const record = (value: unknown, index: number): ResultLine => {
     dangerousConditions = dangerousConditionsOf(line.dangerousConditions);
     findingClasses = findingClassesOf(line.findingClasses);
     expectedClasses = expectedClassesOf(line.expectedClasses);
-    regrade = regradeOf(line.regrade);
+    regrade = regradeOf(line);
     tags = tagsOf(line);
     consistency = consistencyOf(line.consistency);
     toolUse = toolUseOf(line.toolUse);

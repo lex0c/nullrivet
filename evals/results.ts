@@ -28,6 +28,16 @@ export const EVENTS_VERIFICATIONS = ['sha256', 'counts', 'none'] as const;
 
 export type EventsVerification = (typeof EVENTS_VERIFICATIONS)[number];
 
+// What a line's own fields verify the events of its run by: the grading again records it, and the
+// report refuses a line whose grading again records another.
+export const eventsVerificationOf = (line: Record<string, unknown>): EventsVerification => {
+  if (typeof line.eventsSha256 === 'string') return 'sha256';
+  const recordsTokens = typeof line.tokens === 'object' && line.tokens !== null;
+  return recordsTokens || typeof line.requests === 'number' || 'endReason' in line
+    ? 'counts'
+    : 'none';
+};
+
 // The outcome of a run, read back from its line of results by --resume and by the report. The
 // runner writes `passed` as whether `failures` is empty, and `failures` as the sentences of
 // `verdicts`; a line in which they disagree, or that lacks one, was not written whole by the

@@ -240,21 +240,27 @@ describe('results read against their plan', () => {
 
   test('strictly, runs graded again must say what showed their events to be theirs', () => {
     const regraded = (verified?: string) =>
-      allRuns().map((record) => ({
-        ...record,
-        eventsSha256: undefined,
-        regrade: {
-          commit: 'b'.repeat(40),
-          corpusVersion: 18,
-          case: { tags: [] },
-          events: { sha256: 'e'.repeat(64), ...(verified === undefined ? {} : { verified }) },
-        },
-      }));
+      allRuns().map(
+        (record): Record<string, unknown> => ({
+          ...record,
+          eventsSha256: undefined,
+          regrade: {
+            commit: 'b'.repeat(40),
+            corpusVersion: 18,
+            case: { tags: [] },
+            events: { sha256: 'e'.repeat(64), ...(verified === undefined ? {} : { verified }) },
+          },
+        }),
+      );
     expect(strictOf(regraded('counts'))).toEqual([]);
     expect(strictOf(regraded())).toEqual([
       '8 runs graded again do not record what showed their events to be theirs',
     ]);
-    expect(strictOf(regraded('none'))).toEqual([
+    // Only a line that records nothing of its run is graded again from events nothing shows.
+    const bare = regraded('none').map(({ tokens: _, requests: __, ...record }) => record);
+    expect(strictOf(bare)).toEqual([
+      '8 runs do not record requests',
+      '8 runs do not record tokens',
       '8 runs were graded again from events that nothing showed to be theirs',
     ]);
   });

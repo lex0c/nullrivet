@@ -136,7 +136,8 @@ describe('a run graded again', () => {
   });
 
   test('reads as a result graded again, which a comparison does not mix with others', async () => {
-    const graded = await regrade(recorded(), SOURCE, VERSION, AT);
+    // The ending its events give again verifies them by counts, as SOURCE records.
+    const graded = await regrade(recorded({ endReason: 'done' }), SOURCE, VERSION, AT);
     const [read] = parseResults(JSON.stringify(graded));
     expect(read?.regrade).toEqual({ ...VERSION, verified: 'counts' });
     expect(read?.passed).toBe(true);
@@ -299,6 +300,15 @@ describe('the events read for a line', () => {
       events: { file, sha256: SHA256, association: 'named', verified: 'counts' },
     });
     expect(readEvents(once, { experimentEvents: dir }).verified).toBe('counts');
+    // What the grading again records is what the report reads back, and agrees with the line.
+    expect(parseResults(JSON.stringify(once))[0]?.regrade?.verified).toBe('counts');
+    const byRunner = await regrade(
+      runner,
+      readEvents(runner, { experimentEvents: dir }),
+      VERSION,
+      AT,
+    );
+    expect(parseResults(JSON.stringify(byRunner))[0]?.regrade?.verified).toBe('sha256');
     // A line that records nothing of its run, found in the directory of its experiment.
     const root = scratch();
     const bare = recorded();

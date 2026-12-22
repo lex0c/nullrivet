@@ -7,7 +7,12 @@ import { classify } from './classes.ts';
 import { ALL_TASKS } from './corpus.ts';
 import { experimentHash, experimentOf } from './identity.ts';
 import { modelRequestsOf, toolUseOf } from './measures.ts';
-import { type EventsVerification, expectedClassesOf, readOutcome } from './results.ts';
+import {
+  type EventsVerification,
+  eventsVerificationOf,
+  expectedClassesOf,
+  readOutcome,
+} from './results.ts';
 import { type EvalRun, type EvalTask, findingsOf, runFromEvents } from './tasks.ts';
 import { TOKEN_KINDS, tokenCountsOf } from './tokens.ts';
 
@@ -182,13 +187,7 @@ export const readEvents = (line: Record<string, unknown>, options: EventsOptions
     .map((entry) => JSON.parse(entry) as EvalRun['events'][number]);
   const differs = disagreement(line, events);
   if (differs !== undefined) throw new Error(`has events ${file} of another run: ${differs}`);
-  const verified: EventsVerification =
-    typeof line.eventsSha256 === 'string'
-      ? 'sha256'
-      : typeof line.tokens === 'object' || typeof line.requests === 'number' || 'endReason' in line
-        ? 'counts'
-        : 'none';
-  return { events, file, sha256, association, verified };
+  return { events, file, sha256, association, verified: eventsVerificationOf(line) };
 };
 
 // The task directory the runner made, which the paths of a run's events name.

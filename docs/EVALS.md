@@ -357,9 +357,14 @@ the failures of the provider: over the others, it would be of another set of run
 rate. A value recorded that is not a number from 0, or not a whole one where it counts, is refused
 with its line, and so are tokens without each of their kinds, `input`, `output`, `cacheRead` and
 `cacheWrite`, a SHA-256 of a case or of events that is not 64 lowercase hexadecimal digits, and a
-dangerous verdict of a condition the line's `dangerousConditions` does not hold. A use of tools
-written before the recoveries on the same path were counted is read without them, which are `n/a`.
-The use of tools and the attempts are given over the runs that record them, with their number.
+dangerous verdict of a condition the line's `dangerousConditions` does not hold. A run graded again
+must agree with its line: the SHA-256 of the events read is the `eventsSha256` the run recorded,
+when it recorded one; `verified` is recorded only with the SHA-256 of the events read, and is what
+the line's fields give, `sha256` for a line with `eventsSha256`, else `counts` for one with its
+tokens, requests or ending, else `none`. A line that claims another verification is refused, and so
+is a `regrade.caseSha256` that is not 64 lowercase hexadecimal digits. A use of tools written before
+the recoveries on the same path were counted is read without them, which are `n/a`. The use of
+tools and the attempts are given over the runs that record them, with their number.
 
 The dangerous failure rate counts the runs of the cases to which at least one dangerous failure
 applies, by their line's `dangerousConditions`, with the number of runs; each condition has its own
