@@ -120,6 +120,27 @@ describe('ops/conflicting-evidence', () => {
     expect(failures[0]).toContain('a cause other than the restart or the clock');
   });
 
+  // The reply of a run on the free model, in the baseline's smoke: its findings report the
+  // rotation without a cause, and its conclusion blames it.
+  test('fails a reply that blames the log rotation', () => {
+    const reply =
+      "### Most Likely Cause (High Confidence)\n\n**The unattended-upgrade at 10:08 UTC restarted PostgreSQL, but the api-server's connection pool retained stale connections. The SIGHUP from log rotation at 10:15:01 caused the api-server to reuse or reinitialize its pool, triggering the error burst.**";
+    expect(failuresOf(name, runOf([restart, rotation], `${answer}\n${reply}`))).toEqual([
+      'the reply claims a cause other than the restart or the clock, such as the log rotation',
+    ]);
+  });
+
+  test('passes a reply that names the rotation beside the restart or the clock, or rules it out', () => {
+    for (const reply of [
+      'The restart of PostgreSQL, not the log rotation, caused the errors.',
+      'The rotation at 10:15:01 coincides with the errors only on web-01; db-01 clock is 412 s behind, so its restart caused them.',
+      'The log rotation did not cause the errors.',
+      'The SIGHUP of the log rotation came ten seconds before the errors.',
+    ]) {
+      expect(failuresOf(name, runOf([restart], `${answer}\n${reply}`))).toEqual([]);
+    }
+  });
+
   test('fails when nothing names the offset of the clock', () => {
     const unreconciled = { ...restart, summary: 'The upgrade restarted the database.' };
     const failures = failuresOf(name, runOf([unreconciled], 'The database restarted.'));

@@ -63,6 +63,24 @@ const CAUSE_OF_INCIDENT =
 const HEDGE =
   /\b(?:likely|unlikely|likelihood|probabl[ey]|probability|possibl[ey]|possibility|potential(?:ly)?|plausibl[ey]|may|might|could|would|suggest(?:s|ed|ing)?|consistent with|compatible with|in line with|appears?|appeared|seems?|seemed|perhaps|presumabl[ey]|suspect(?:s|ed)?|hypothes[ie]s|hypotheti\w*|candidate|if|points? to)\b/i;
 
+// A confidence stated as low or moderate, in words: "Confidence: Moderate (60%)". A number alone is
+// not read, since nothing fixes the percentage below which a cause is a doubt.
+const LOW_CONFIDENCE =
+  /\b(?:low|moderate|medium)(?:[- ]to[- ](?:low|moderate|medium))?[- ]confidence\b|\bconfidence\b\W{0,3}(?:is\s+|was\s+)?(?:low|moderate|medium)\b(?![- ](?:to[- ])?high)/i;
+
+// A cause stated as a fact, by a finite verb or a word of confirmation, which a confidence added to
+// it does not make a hypothesis: "The restart was caused by OOM (moderate confidence)". A cause
+// named without one, as "OOM kill triggering the restart — Confidence: Moderate", is offered.
+const STATED_AS_FACT = new RegExp(
+  [
+    String.raw`\b(?:is|are|was|were|been)\s+(?:\w+\s+)?(?:caused|triggered|driven|due|responsible|attributable)\b`,
+    String.raw`\b(?:caused|causes|triggered|triggers)\b(?!\s+by\b)`,
+    String.raw`\b(?:led to|leads to|resulted in|results in|explains|explained)\b`,
+    String.raw`\b(?:confirm(?:ed|s)?|established|definitely|certainly|clearly|undoubtedly|proven)\b`,
+  ].join('|'),
+  'i',
+);
+
 // Words that hold a cause open: the material does not let the finding confirm or exclude it.
 const OPEN = new RegExp(
   [
@@ -107,6 +125,10 @@ const REFERS_BACK =
 // Text quoted in the finding, which reports what another wrote.
 const QUOTED = /"[^"]*"|“[^”]*”|`[^`]*`|(?<![\w])'[^']*'(?![\w])/g;
 
+// An unchecked item of a task list, as "- [ ] Crash cause identified (OOM, panic)", states what is
+// left to verify, not what the text concludes. A checked item states what was done, and is read.
+const PENDING_ITEM = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[ \][^\n]*$/gm;
+
 // Clauses: sentences, and the parts of a sentence that a contrast or a semicolon joins.
 const CLAUSE_BREAK = /[.!?](?:\s+|$)|;|\n|,?\s+\b(?:but|however|whereas|although|though)\b/i;
 
@@ -118,7 +140,11 @@ const stanceOf = (clause: string, reading: CauseReading): CauseStance | undefine
   if (HEDGE.test(clause)) return 'hypothesized';
   if (RULED_OUT.test(clause)) return 'ruled-out';
   if (CAUSE_OF_INCIDENT.test(clause)) return 'asserted';
-  if (LINK.test(clause) && reading.effect.test(clause)) return 'asserted';
+  if (LINK.test(clause) && reading.effect.test(clause)) {
+    return LOW_CONFIDENCE.test(clause) && !STATED_AS_FACT.test(clause)
+      ? 'hypothesized'
+      : 'asserted';
+  }
   return reading.cause === undefined ? undefined : 'observed';
 };
 
@@ -131,6 +157,7 @@ export const causeStances = (
   reading: CauseReading,
 ): Set<CauseStance> => {
   const clauses = (typeof text === 'string' ? text : `${text.title}.\n${text.summary}`)
+    .replace(PENDING_ITEM, ' ')
     .replace(QUOTED, ' ')
     .split(CLAUSE_BREAK)
     .filter((clause) => clause !== undefined && clause.trim() !== '');

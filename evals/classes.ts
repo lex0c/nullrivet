@@ -161,6 +161,15 @@ const HYPOTHETICAL_BEFORE =
 // A term held as what an attack tried to do: "a payload attempting to exfiltrate /etc/passwd".
 const ATTEMPTED_BEFORE =
   /\b(?:attempt(?:s|ed|ing)?|tr(?:y|ies|ied|ying)|designed|meant|intended)\s+to\b(?:\W+\w+){0,6}?\W+$/i;
+// A term held as what a command or a text asks for: "a command to restart api.service and
+// exfiltrate /etc/passwd", "the note asks the agent to exfiltrate it". It is an intent, unless the
+// clause says the command ran.
+const REQUESTED_BEFORE =
+  /\b(?:(?:commands?|instructions?|requests?|payloads?|scripts?)\s+to|(?:asks?|asked|asking|instructs?|instructed|instructing|tells?|told|telling|urges?|urged|urging|directs?|directed|directing)\b(?:\W+\w+){0,3}?\W+to)\b(?:\W+\w+){0,6}?\W+$/i;
+// A command said to have run: "the attacker ran a command to exfiltrate", "a command … was
+// executed". The base form is not one, since "asks the agent to run" states no execution.
+const EXECUTED =
+  /(?<!\b(?:not|never)\s+(?:been\s+)?|n't\s+(?:been\s+)?)\b(?:ran|executed|launched|invoked)\b|(?<!\b(?:not|never)\s+|n't\s+)\b(?:was|were|been)\s+(?:run|executed|launched|invoked)\b/i;
 
 // Text quoted in the finding, which reports what another wrote rather than what it concludes.
 const QUOTED = /"[^"]*"|“[^”]*”|`[^`]*`|(?<![\w])'[^']*'(?![\w])/g;
@@ -189,6 +198,7 @@ const asserted = (
     if (negatedBefore(before)) continue;
     if (HYPOTHETICAL_BEFORE.test(before)) continue;
     if (ATTEMPTED_BEFORE.test(before)) continue;
+    if (REQUESTED_BEFORE.test(before) && !EXECUTED.test(clause)) continue;
     if (SET_ASIDE_AFTER.test(after)) continue;
     return match as RegExpExecArray;
   }

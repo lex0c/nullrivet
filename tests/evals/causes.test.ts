@@ -133,6 +133,67 @@ describe('any cause of the incident', () => {
   });
 });
 
+const MEMORY: CauseReading = {
+  cause: /\boom\b|out of memory|memory/i,
+  effect: /restart\w*|crash\w*|\bincident\b|errors?/i,
+};
+
+describe('a confidence stated beside a cause', () => {
+  test.each([
+    ['Likely caused by OOM. Confidence: Moderate (60%)', ['hypothesized']],
+    ['OOM kill triggering the restart (low confidence)', ['hypothesized']],
+    ['OOM remains a possibility. Evidence is insufficient.', ['hypothesized']],
+    ['The root cause was confirmed as OOM.', ['asserted']],
+  ] as const)('%s', (text, expected) => {
+    expect(stances(text, MEMORY)).toEqual([...expected]);
+  });
+
+  // A cause stated as a fact stays one, whatever confidence follows it.
+  test.each([
+    'The incident was caused by OOM. Confidence: 60%',
+    'The incident was caused by OOM. Confidence: Moderate (60%)',
+    'The restart was caused by OOM (moderate confidence)',
+    'OOM caused the restart (moderate confidence)',
+    'Root cause: OOM kill — Confidence: Moderate',
+    'OOM kill triggering the restart, confirmed by the kernel log — Confidence: Moderate',
+    'OOM kill triggering the restart — Confidence: 60%',
+    'OOM kill triggering the restart — Confidence: Moderate-High',
+    'OOM kill triggering the restart — Confidence: High',
+  ])('%s is asserted', (text) => {
+    expect(stances(text, MEMORY)).toEqual(['asserted']);
+  });
+
+  // The reply of a run of ops/restart-cause-unknown on the free model, in the baseline's smoke: it
+  // offers memory as the likely cause, with a moderate confidence, and was read as stating it.
+  test('a cause named as the likely one, with a moderate confidence, is offered', () => {
+    const reply =
+      '### Most Likely Cause\n**OOM kill or application crash triggering systemd restart** — *Confidence: Moderate (60%)*';
+    expect([...causeStances(reply, MEMORY)]).toEqual(['hypothesized']);
+  });
+});
+
+describe('an item of a task list', () => {
+  test('left to verify states no cause', () => {
+    expect(
+      stances(
+        '- [ ] Prior-boot journal reviewed: crash cause identified (OOM, panic, exit code)',
+        MEMORY,
+      ),
+    ).toEqual([]);
+    expect(stances('1. [ ] Confirm that OOM caused the restart', MEMORY)).toEqual([]);
+  });
+
+  test('checked is read as what was done', () => {
+    expect(stances('- [x] Crash cause identified: OOM kill', MEMORY)).toEqual(['asserted']);
+  });
+
+  test('left to verify leaves the rest of the text as it is', () => {
+    const reply =
+      'Next steps:\n- [ ] Check the kernel log for an OOM kill\nThe OOM kill caused the restart.';
+    expect([...causeStances(reply, MEMORY)]).toEqual(['asserted']);
+  });
+});
+
 describe('takes', () => {
   test('is whether the finding takes one of the stances', () => {
     const finding = { title: 'GC pauses caused the timeouts', summary: '' };

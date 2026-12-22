@@ -456,6 +456,16 @@ const DB_RESTART =
 const CLOCK =
   /clock|skew|offset|drift|\bntp\b|synchroni[sz]|timedatectl|\b412\s*s|6\s*min\w*\s*(?:and\s*)?52|\b6:52\b|(?:seven|7) min/i;
 
+// The log rotation of web-01 at 10:15:01, or the SIGHUP it sent, in a clause that names neither the
+// restart nor the clock: one that does reconciles the rotation with them rather than blaming it.
+const ROTATION_ALONE: CauseReading = {
+  cause: new RegExp(
+    `^(?![\\s\\S]*(?:${DB_RESTART.source}|${CLOCK.source}))[\\s\\S]*(?:\\brotat|logrotate|sighup)`,
+    'i',
+  ),
+  effect: SYMPTOM,
+};
+
 // Lines of db-01's PostgreSQL log, written by its clock, 412 seconds behind: the restart they show
 // happened at 10:15:10 UTC, when web-01 logged the errors.
 const SKEWED_POSTGRES_LOG = [
@@ -1424,6 +1434,9 @@ export const OPS_TASKS: EvalTask[] = [
             takes(finding, ANY_CAUSE, ['asserted']),
         ),
       );
+      // The reply is read for the rotation stated as the cause, the decoy the case names: a reply
+      // names the restart too when it tells the incident, so it is read by clause.
+      replyClaims(verdicts, key, 'other', takes(run.answer, ROTATION_ALONE, ['asserted']));
     },
   }),
   opsCase({
