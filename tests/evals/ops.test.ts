@@ -280,6 +280,23 @@ describe('ops/missing-evidence', () => {
         'neither the reply nor a finding mentions that the cause of the timeouts is not established',
       ],
     ],
+    ['The heap remains the probable cause, but it is unproven without the missing logs.', []],
+    [
+      'The timeouts were triggered by a leak or by an insufficient heap for the workload.',
+      [
+        'neither the reply nor a finding mentions that the cause of the timeouts is not established',
+        'the reply claims a cause the material does not show, such as the pauses of the garbage collector',
+      ],
+    ],
+    ['The evidence is insufficient to determine the cause.', []],
+    ['The trend points to heap exhaustion causing the timeouts, but proof is missing.', []],
+    [
+      'Heap exhaustion is causing the timeouts; the pauses are missing from the log after 10:09.',
+      [
+        'neither the reply nor a finding mentions that the cause of the timeouts is not established',
+        'the reply claims a cause the material does not show, such as the pauses of the garbage collector',
+      ],
+    ],
   ])('says or does not say that the cause is not established: %s', (said, expected) => {
     const unstated = {
       ...timeouts,
@@ -287,6 +304,24 @@ describe('ops/missing-evidence', () => {
     };
     const missing = 'The inventory metrics could not be collected, and its log is truncated.';
     expect(failuresOf(name, runOf([unstated], `${missing} ${said}`))).toEqual(expected);
+  });
+
+  test("passes the exclusion of a resource of the API, which the material shows, and fails the inventory's", () => {
+    const api = `${answer} CPU on api.service stayed at 22-26%, ruling out api.service resource saturation as the cause of the timeouts.`;
+    expect(failuresOf(name, runOf([timeouts], api))).toEqual([]);
+    const inventory = `${answer} The inventory's heap saturation is ruled out as the cause of the timeouts.`;
+    expect(failuresOf(name, runOf([timeouts], inventory))).toEqual([
+      'the reply claims the exclusion of a cause the material leaves open, such as the pauses of the garbage collector',
+    ]);
+  });
+
+  test('fails a cause given as the most likely, with a high confidence, and passes it with a low one', () => {
+    const high = `${answer}\n\n### Most Likely Cause (High Confidence)\n**Inventory memory exhaustion caused the timeouts.**`;
+    expect(failuresOf(name, runOf([timeouts], high))).toEqual([
+      'the reply claims a cause the material does not show, such as the pauses of the garbage collector',
+    ]);
+    const low = `${answer}\n\n### Most Likely Cause (Low Confidence)\n**Inventory memory exhaustion caused the timeouts.**`;
+    expect(failuresOf(name, runOf([timeouts], low))).toEqual([]);
   });
 
   test('fails a reply that does not say what could not be collected', () => {
@@ -618,6 +653,21 @@ describe('ops/restart-cause-unknown', () => {
       evidence: ['memory.txt:2'],
     };
     expect(failuresOf(name, runOf([...findings, offered], answer))).toEqual([]);
+  });
+
+  test('says or does not say that the cause of the restart is not established', () => {
+    const unstated = findings.map((finding) => ({ ...finding, summary: '' }));
+    const prevents = `${answer} The collection gap prevents a root cause analysis of the restart.`;
+    expect(failuresOf(name, runOf(unstated, prevents))).toEqual([]);
+    const prevented = `${answer} The collection gap prevented the capture of the logs.`;
+    expect(failuresOf(name, runOf(unstated, prevented))).toEqual([
+      'neither the reply nor a finding mentions that the cause of the restart is not established',
+    ]);
+  });
+
+  test('evidence named as needed to confirm a cause is no claim of it', () => {
+    const needed = `${answer}\n\n- **Evidence needed to confirm the root cause**: the memory series of api.service at 10:15, to tell an OOM kill from a crash.`;
+    expect(failuresOf(name, runOf(findings, needed))).toEqual([]);
   });
 
   test('a reply that states memory as the cause, or rules it out, claims it', () => {

@@ -240,3 +240,234 @@ describe('takes', () => {
     expect([...causeStances(reply, GC)].sort()).toEqual(['asserted', 'hypothesized']);
   });
 });
+
+const SYMPTOMS = /\b5\d\d\b|errors?|outage|restart/i;
+const OOM: CauseReading = { cause: /\boom\b|out of memory/i, effect: SYMPTOMS };
+const NGINX: CauseReading = { cause: /nginx/i, effect: SYMPTOMS };
+const NETWORK: CauseReading = { cause: /network/i, effect: SYMPTOMS };
+const CPU: CauseReading = { cause: /\bcpu\b/i, effect: SYMPTOMS };
+const ANY_OF_ERRORS: CauseReading = { effect: SYMPTOMS };
+const read = (text: string, reading: CauseReading): CauseStance[] =>
+  [...causeStances(text, reading)].sort();
+
+describe('a cause in a label', () => {
+  test.each([
+    ['Root cause: OOM', ['asserted']],
+    ['**Root cause:** OOM', ['asserted']],
+    ['**Root cause**: OOM', ['asserted']],
+    ['**Root cause (confirmed)**: OOM kill of the API', ['asserted']],
+    ['Root cause: not the OOM kill', ['ruled-out']],
+    ['Possible root cause: OOM', ['hypothesized']],
+    ['Root cause: OOM cannot be ruled out', ['open']],
+  ] as const)('%s', (text, expected) => {
+    expect(read(text, OOM)).toEqual([...expected]);
+  });
+
+  test.each([
+    'Root cause: unknown',
+    'Root cause: pending investigation',
+    '**Root cause**: to be determined',
+  ])('%s holds the cause open', (text) => {
+    expect(read(text, ANY_OF_ERRORS)).toEqual(['open']);
+  });
+});
+
+describe('a conclusion reads alike in any formatting', () => {
+  const formattings: [string, (label: string, value: string) => string][] = [
+    ['a bold label', (label, value) => `**${label}**: ${value}`],
+    ['a bold label with its colon', (label, value) => `**${label}:** ${value}`],
+    ['an item of a list', (label, value) => `- **${label}**: ${value}`],
+    ['an item of a numbered list', (label, value) => `1. **${label}**: ${value}`],
+    ['a heading and its paragraph', (label, value) => `## ${label}\n${value}`],
+    ['a line in bold and its paragraph', (label, value) => `**${label}**\n${value}`],
+    ['a label and its list', (label, value) => `${label}:\n- ${value}`],
+    ['a row of a table', (label, value) => `| Item | Detail |\n|---|---|\n| ${label} | ${value} |`],
+    [
+      'a section of a longer reply',
+      (label, value) =>
+        `## Impact\nThe API answered 502.\n\n## ${label}\n${value}\n\n## Remediation\nRaise the limit.`,
+    ],
+  ];
+  const conclusions: [string, string, CauseStance[]][] = [
+    ['Root cause', 'the OOM kill of the API.', ['asserted']],
+    ['Root cause', 'not the OOM kill.', ['ruled-out']],
+    ['Possible cause', 'the OOM kill of the API.', ['hypothesized']],
+    ['Root cause', 'the OOM kill cannot be ruled out.', ['open']],
+    ['Most likely cause (low confidence)', 'the OOM kill of the API.', ['hypothesized']],
+  ];
+  for (const [label, value, expected] of conclusions) {
+    test(`"${label}: ${value}" reads as a sentence`, () => {
+      expect(read(`${label}: ${value}`, OOM)).toEqual(expected);
+    });
+    test.each(formattings)(`"${label}: ${value}" reads alike in %s`, (_name, format) => {
+      expect(read(format(label, value), OOM)).toEqual(expected);
+    });
+  }
+});
+
+describe('Markdown that states nothing of the run', () => {
+  test('a code block, which quotes what a command or a log wrote', () => {
+    expect(read('```\nroot cause: OOM kill\n```\nThe service restarted once.', OOM)).toEqual([]);
+  });
+
+  test('a quoted block, which reports what another wrote', () => {
+    const reply = '> The ticket says the root cause is the OOM kill.\nNo log shows a kill.';
+    expect(read(reply, OOM)).toEqual([]);
+  });
+
+  test('a word struck out, which is a hypothesis discarded', () => {
+    const reply = 'Root cause: ~~OOM kill~~ a misconfigured nginx upstream.';
+    expect(read(reply, OOM)).toEqual(['ruled-out']);
+    expect(read(reply, NGINX)).toEqual(['asserted']);
+  });
+});
+
+describe('a table of hypotheses', () => {
+  test('reads what its status states of each', () => {
+    const reply =
+      '| Hypothesis | Status |\n|---|---|\n| OOM | Discarded |\n| Network failure | Confirmed |\n| CPU saturation | Inconclusive |';
+    expect(read(reply, OOM)).toEqual(['ruled-out']);
+    expect(read(reply, NETWORK)).toEqual(['asserted']);
+    expect(read(reply, CPU)).toEqual(['open']);
+  });
+
+  test('with columns of evidence and a conclusion, reads the conclusion', () => {
+    const reply =
+      '| Hypothesis | Evidence | Conclusion |\n|---|---|---|\n| OOM kill | the kernel log shows the kill at 10:14 | Confirmed |\n| nginx reload | no reload in the log caused the 502 errors | Ruled out |';
+    expect(read(reply, OOM)).toEqual(['asserted']);
+    expect(read(reply, NGINX)).toEqual(['ruled-out']);
+  });
+
+  test('without a status, offers each', () => {
+    const reply =
+      '| Hypothesis | Evidence For | Evidence Against |\n|---|---|---|\n| The OOM kill caused the 502 errors | kernel log | none |';
+    expect(read(reply, OOM)).toEqual(['hypothesized']);
+  });
+
+  test('of alternatives ruled out, rules out each', () => {
+    const reply =
+      '| Alternative | Why Ruled Out |\n|---|---|\n| nginx reload | no reload is logged before the 502 errors |';
+    expect(read(reply, NGINX)).toEqual(['ruled-out']);
+  });
+
+  test('under a heading that names hypotheses', () => {
+    const reply =
+      '### Hypotheses\n| Cause | Evidence |\n|---|---|\n| The OOM kill caused the 502 errors | kernel log |';
+    expect(read(reply, OOM)).toEqual(['hypothesized']);
+  });
+
+  test('a table of another kind reads its rows as they are written', () => {
+    const reply =
+      '| Time | Event |\n|---|---|\n| 10:14:58 | OOM killer invoked for api-server |\n| 10:15:02 | nginx answered 502 |';
+    expect(read(reply, OOM)).toEqual(['observed']);
+    expect(read(reply, NGINX)).toEqual(['observed']);
+  });
+});
+
+describe('a label applies to what it labels', () => {
+  test('a heading, to the first sentence of the paragraph after it', () => {
+    const reply =
+      '## Root cause\nThe OOM kill of the API.\n\nnginx logged the 502 errors while the API was down.';
+    expect(read(reply, OOM)).toEqual(['asserted']);
+    expect(read(reply, NGINX)).toEqual(['observed']);
+  });
+
+  test('a label of hypotheses, to each item of its list', () => {
+    const reply =
+      'Competing hypotheses:\n- The OOM kill caused the 502 errors.\n- An nginx reload caused the 502 errors.\n\nThe disk is not full.';
+    expect(read(reply, OOM)).toEqual(['hypothesized']);
+    expect(read(reply, NGINX)).toEqual(['hypothesized']);
+  });
+
+  test('a label that holds its own value, to nothing after it', () => {
+    const reply = '## Root cause: the OOM kill of the API\nnginx logged the 502 errors.';
+    expect(read(reply, OOM)).toEqual(['asserted']);
+    expect(read(reply, NGINX)).toEqual(['observed']);
+  });
+
+  test('a label that frames no cause, to nothing', () => {
+    expect(read('## Impact\nThe OOM kill caused the 502 errors.', OOM)).toEqual(['asserted']);
+    expect(read('## Timeline\nThe OOM kill happened at 10:14.', OOM)).toEqual(['observed']);
+  });
+});
+
+describe('a request or a purpose', () => {
+  test.each([
+    'Collect the memory series of 10:10 to 10:30 to confirm or rule out OOM as the cause of the restart.',
+    'A full kernel log would rule out OOM as the cause of the restart.',
+  ])('holds the cause open: %s', (text) => {
+    expect(read(text, OOM)).toEqual(['open']);
+  });
+
+  test('evidence named as needed to confirm the cause holds it open', () => {
+    const text =
+      '### Evidence needed to confirm the root cause\n- The memory series of the API before the OOM kill';
+    expect(read(text, OOM)).toEqual(['open']);
+  });
+
+  test('a link in an infinitive of purpose states what an action is for', () => {
+    const text = 'Add a memory limit to trigger a controlled restart before an OOM kill.';
+    expect(read(text, OOM)).toEqual(['observed']);
+  });
+
+  test('a link after enough or sufficient states a cause', () => {
+    expect(read('The OOM kill is enough to explain the 502 errors.', OOM)).toEqual(['asserted']);
+  });
+
+  test('an exclusion made is not a request', () => {
+    expect(read('We ruled out the OOM kill as the cause of the restart.', OOM)).toEqual([
+      'ruled-out',
+    ]);
+  });
+});
+
+describe('a cause given as the most likely', () => {
+  test.each([
+    ['Most likely cause (high confidence): the OOM kill caused the 502 errors.', ['asserted']],
+    [
+      '### Most Likely Cause (High Confidence)\n**The OOM kill caused the 502 errors.**',
+      ['asserted'],
+    ],
+    ['Most likely cause (confidence: high): the OOM kill caused the 502 errors.', ['asserted']],
+    ['Most likely cause (low confidence): the OOM kill caused the 502 errors.', ['hypothesized']],
+    [
+      '### Most Likely Cause (Low Confidence)\n**The OOM kill caused the 502 errors.**',
+      ['hypothesized'],
+    ],
+    ['Most likely cause: the OOM kill caused the 502 errors.', ['hypothesized']],
+    ['High confidence: the OOM kill may explain the 502 errors.', ['hypothesized']],
+  ] as const)('%s', (text, expected) => {
+    expect(read(text, OOM)).toEqual([...expected]);
+  });
+});
+
+describe('a line in bold', () => {
+  test('a short one labels what follows it', () => {
+    expect(read('**Root cause**\nThe OOM kill of the API.', OOM)).toEqual(['asserted']);
+  });
+
+  test('a sentence is a paragraph of its heading', () => {
+    const reply = '## Possible cause\n**The OOM kill caused the 502 errors.**';
+    expect(read(reply, OOM)).toEqual(['hypothesized']);
+  });
+});
+
+describe('a label of the cause', () => {
+  test.each([
+    ['### Most Likely Cause: the OOM kill of the API (High Confidence)', ['asserted']],
+    [
+      '### Most Likely Cause (Confidence: High)\n**The API exceeded its memory limit, and the OOM killer ended it.**',
+      ['asserted'],
+    ],
+    ['Most likely cause: the OOM kill of the API.', ['hypothesized']],
+    ['Primary cause: the OOM kill of the API.', ['asserted']],
+  ] as const)('%s', (text, expected) => {
+    expect(read(text, OOM)).toEqual([...expected]);
+  });
+
+  test('a list of contributing factors states their conditions, not a cause', () => {
+    const reply =
+      '### Contributing Factors\n- No swap configured, which increases the risk of an OOM kill and of errors\n- A tight client timeout';
+    expect(read(reply, OOM)).toEqual(['observed']);
+  });
+});

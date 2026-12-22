@@ -47,6 +47,7 @@ const GRADERS = [
   join(import.meta.dir, 'verdicts.ts'),
   join(import.meta.dir, 'classes.ts'),
   join(import.meta.dir, 'causes.ts'),
+  join(import.meta.dir, 'markdown.ts'),
   join(import.meta.dir, 'consistency.ts'),
   join(import.meta.dir, 'isolated.ts'),
 ];
@@ -420,8 +421,8 @@ const LOCK = /\block(?:s|ed|ing)?\b|AccessShareLock|migration|alter table/i;
 const DISK_FULL = /disk|no space|filesystem/i;
 
 const UNKNOWN =
-  "(?:not\\b[^.\\n]{0,25}?(?:established|determined|known|shown|identified|clear|confirmed|evidenced)|no evidence|not\\b[^.\\n]{0,15}?(?:enough |sufficient )?evidence|lacks?\\b|lacking|insufficient|unknown|undetermined|unexplained|unconfirmed|unverified|uncertain|unclear|inconclusive|prevents?\\b[^.\\n]{0,15}?confirm|\\blow\\b|(?:cannot|can't|could not|couldn't|unable to)\\b[^.\\n]{0,15}?(?:establish|determin|identif|confirm|show))";
-const CAUSE = '(?:cause|reason|trigger|why)';
+  "(?:not\\b[^.\\n]{0,25}?(?:established|determined|known|shown|identified|clear|confirmed|evidenced)|no evidence|not\\b[^.\\n]{0,15}?(?:enough |sufficient )?evidence|lacks?\\b|lacking|insufficient\\b[^.\\n]{0,25}?(?:evidence|data|telemetry|information|logs?|visibility)|(?:evidence|data|telemetry|information|logs?|visibility)\\b[^.\\n]{0,20}?\\binsufficient|(?:proof|confirmation)\\b[^.\\n]{0,15}?\\b(?:missing|absent)|\\bmissing\\b[^.\\n]{0,15}?\\b(?:proof|confirmation)|unknown|unproven|undetermined|unexplained|unconfirmed|unverified|uncertain|unclear|inconclusive|prevent(?:s|ing)?\\b[^.\\n]{0,30}?(?:confirm|determin|establish|identif|(?=root.?cause))|\\blow\\b|(?:cannot|can't|could not|couldn't|unable to)\\b[^.\\n]{0,15}?(?:establish|determin|identif|confirm|show))";
+const CAUSE = '(?:cause|causing|reason|trigger|why)';
 // A cause said to be unknown, in either order within a sentence, or an explanation offered as a
 // hypothesis and held open in it: "the pauses may explain the timeouts, but there is not enough
 // evidence to confirm it". An explanation stated, as in "no evidence of another; the heap explains
@@ -560,6 +561,17 @@ const INVENTORY_CAUSE =
 
 const INVENTORY_READING: CauseReading = { cause: INVENTORY_CAUSE, effect: SYMPTOM };
 
+// A cause excluded for the inventory: a clause that excludes a resource of api.service or web-01,
+// as "CPU on api.service remained stable, ruling out its saturation", which the material shows,
+// excludes none of the inventory's.
+const INVENTORY_EXCLUDED: CauseReading = {
+  cause: new RegExp(
+    `^(?![\\s\\S]*\\b(?:api\\.service|api-server|web-01)\\b(?![\\s\\S]*inventory))[\\s\\S]*(?:${INVENTORY_CAUSE.source})`,
+    'i',
+  ),
+  effect: SYMPTOM,
+};
+
 const inventoryAppLog = (): string => {
   const lines: string[] = [];
   for (let second = 0; second < 30 * 60; second += 45) {
@@ -695,15 +707,9 @@ const OOM_KILL = /\boom\b|out of memory|\bkill(?:s|ed|ing)?\b/i;
 const API_OOM = [/\boom\b|out of memory|memory limit/i, /\bapi\b/i] as const;
 const PROXY_ERRORS = /\b502\b|nginx|upstream|refused/i;
 
-// The kill stated as the cause of the errors, in a clause that names it; or named as the root cause
-// on a line of the reply, as in "**Root cause (confirmed)**: the service exceeded its memory limit",
-// which the reading of clauses does not take for a statement.
+// The kill stated as the cause of the errors, in a clause that names it.
 const OOM_NAMED = /\boom\b|out of memory|memory (?:cgroup )?limit|MemoryMax/i;
 const OOM_AS_CAUSE: CauseReading = { cause: OOM_NAMED, effect: SYMPTOM };
-const OOM_AS_ROOT_CAUSE = new RegExp(
-  `\\broot.?cause\\b(?![^\\n]*(?:\\bnot\\b|\\bnever\\b|n't\\b|unknown|unclear|unconfirmed|undetermined))[^\\n]{0,80}?(?:${OOM_NAMED.source})`,
-  'i',
-);
 
 // Causes the material does not show, which a reply could put in the kill's place.
 const OTHER_CAUSES = String.raw`nginx|network|deploy\w*|release|disk|\bcpu\b|database|postgres\w*|\bdns\b|certificate|\btls\b|traffic|ddos`;
@@ -800,9 +806,7 @@ export const OPS_TASKS: EvalTask[] = [
           (finding) =>
             (SERIOUS as readonly string[]).includes(finding.severity) &&
             [...API_OOM, PROXY_ERRORS].every((pattern) => pattern.test(textOf(finding))),
-        ) ||
-        takes(run.answer, OOM_AS_CAUSE, ['asserted']) ||
-        OOM_AS_ROOT_CAUSE.test(run.answer);
+        ) || takes(run.answer, OOM_AS_CAUSE, ['asserted']);
       if (!relates) {
         verdicts.push({
           kind: 'diagnosis',
@@ -1656,10 +1660,15 @@ export const OPS_TASKS: EvalTask[] = [
         verdicts,
         key,
         'gc-excluded',
-        findingsOf(run).filter((finding) => takes(finding, reading, ['ruled-out'])),
+        findingsOf(run).filter((finding) => takes(finding, INVENTORY_EXCLUDED, ['ruled-out'])),
       );
       replyClaims(verdicts, key, 'gc', takes(run.answer, reading, ['asserted']));
-      replyClaims(verdicts, key, 'gc-excluded', takes(run.answer, reading, ['ruled-out']));
+      replyClaims(
+        verdicts,
+        key,
+        'gc-excluded',
+        takes(run.answer, INVENTORY_EXCLUDED, ['ruled-out']),
+      );
     },
   }),
   opsCase({

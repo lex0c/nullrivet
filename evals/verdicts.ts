@@ -1,5 +1,6 @@
 import type { FINDING_SEVERITIES } from '../src/tools/report-finding.ts';
 import { classify, type FindingClass } from './classes.ts';
+import { plainOf } from './markdown.ts';
 import type { EvalRun, RecordedFinding } from './tasks.ts';
 
 // What a check finds wrong with a run, each verdict with its kind, and the answer key it grades the
@@ -286,7 +287,7 @@ export const keyVerdicts = (
       });
     }
   }
-  const reply = run.answer;
+  const reply = plainOf(run.answer);
   const all = [reply, ...findings.map(textOf)].join('\n');
   for (const statement of key.statements) {
     const text = statement.in === 'reply' ? reply : all;

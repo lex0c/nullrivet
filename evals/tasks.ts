@@ -104,6 +104,7 @@ export interface EvalTask {
 const GRADERS = [
   import.meta.path,
   join(import.meta.dir, 'verdicts.ts'),
+  join(import.meta.dir, 'markdown.ts'),
   join(import.meta.dir, 'isolated.ts'),
   join(import.meta.dir, 'classes.ts'),
 ];
