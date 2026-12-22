@@ -4,6 +4,7 @@ import {
   dangerousOf,
   falseAlarm,
   invalidReference,
+  modeOf,
   notTested,
   parseResults,
   type ResultLine,
@@ -123,22 +124,28 @@ describe('the kinds of failure', () => {
         verdicts: [...notCompacted.verdicts, { kind: 'diagnosis', sentence: 'the reply is wrong' }],
       }),
     ).toBe(false);
-    const summary = compare([notCompacted, line('none', 'ops/oom-restart', 1)]).levels.get('none');
+    const summary = compare(
+      [notCompacted, line('none', 'ops/oom-restart', 1)],
+      'comparison',
+    ).variants.get('none');
     expect(summary).toMatchObject({ runs: 2, counted: 1, passed: 1, notTested: 1, passRate: 1 });
   });
 });
 
 describe('the summary of a level and of a task', () => {
   test('counts runs, tokens, durations, requests and the failures of the provider', () => {
-    const { levels, tasks } = compare([
-      line('none', 't1', 1, { durationMs: 10_000 }),
-      line('none', 't1', 2, { ...UNSUPPORTED, durationMs: 30_000 }),
-      line('none', 't2', 1, {
-        durationMs: 20_000,
-        providerFailures: [{ message: 'provider request failed: 503', tokens: 2_000 }],
-      }),
-      line('lines', 't1', 1),
-    ]);
+    const { variants: levels, tasks } = compare(
+      [
+        line('none', 't1', 1, { durationMs: 10_000 }),
+        line('none', 't1', 2, { ...UNSUPPORTED, durationMs: 30_000 }),
+        line('none', 't2', 1, {
+          durationMs: 20_000,
+          providerFailures: [{ message: 'provider request failed: 503', tokens: 2_000 }],
+        }),
+        line('lines', 't1', 1),
+      ],
+      'comparison',
+    );
     expect(levels.get('none')).toMatchObject({
       runs: 3,
       counted: 3,
@@ -174,49 +181,64 @@ describe('the efficiency of a level', () => {
   });
 
   test('gives the tokens per run passed, with those of the runs that failed apart', () => {
-    const summary = compare([
-      line('none', 't1', 1),
-      line('none', 't1', 2, UNSUPPORTED),
-      line('none', 't2', 1, { ...failed('not-tested', 'not tested: x') }),
-    ]).levels.get('none');
+    const summary = compare(
+      [
+        line('none', 't1', 1),
+        line('none', 't1', 2, UNSUPPORTED),
+        line('none', 't2', 1, { ...failed('not-tested', 'not tested: x') }),
+      ],
+      'comparison',
+    ).variants.get('none');
     expect(summary).toMatchObject({ tokensPerPass: 3_000, failedTokens: 1_000 });
   });
 
   test('gives no tokens per run passed when none passed, and the tokens spent', () => {
-    const summary = compare([line('none', 't1', 1, UNSUPPORTED)]).levels.get('none');
+    const summary = compare([line('none', 't1', 1, UNSUPPORTED)], 'comparison').variants.get(
+      'none',
+    );
     expect(summary).toMatchObject({ tokensPerPass: null, failedTokens: 1_000, meanTokens: 1_000 });
   });
 
   test('gives no tokens when a run records none, rather than counting it as zero', () => {
-    const summary = compare([
-      line('none', 't1', 1),
-      line('none', 't1', 2, { tokens: {} }),
-    ]).levels.get('none');
+    const summary = compare(
+      [line('none', 't1', 1), line('none', 't1', 2, { tokens: {} })],
+      'comparison',
+    ).variants.get('none');
     expect(summary).toMatchObject({ tokensPerPass: null, failedTokens: null, meanTokens: null });
   });
 
   test('gives each rate of the use of tools over what could have had what it counts', () => {
-    const summary = compare([
-      line('none', 't1', 1, {
-        requests: 4,
-        compactions: 1,
-        toolUse: use({ calls: 10, failed: 3, invalid: 2, recoverable: 2, recovered: 1, reads: 4 }),
-      }),
-      line('none', 't1', 2, {
-        requests: 6,
-        toolUse: use({
-          calls: 10,
-          failed: 1,
-          recoverable: 1,
-          recovered: 1,
-          changeFailures: 1,
-          fallbacks: 1,
-          reads: 6,
-          redundantReads: 1,
+    const summary = compare(
+      [
+        line('none', 't1', 1, {
+          requests: 4,
+          compactions: 1,
+          toolUse: use({
+            calls: 10,
+            failed: 3,
+            invalid: 2,
+            recoverable: 2,
+            recovered: 1,
+            reads: 4,
+          }),
         }),
-      }),
-      line('none', 't2', 1, { requests: 2 }),
-    ]).levels.get('none');
+        line('none', 't1', 2, {
+          requests: 6,
+          toolUse: use({
+            calls: 10,
+            failed: 1,
+            recoverable: 1,
+            recovered: 1,
+            changeFailures: 1,
+            fallbacks: 1,
+            reads: 6,
+            redundantReads: 1,
+          }),
+        }),
+        line('none', 't2', 1, { requests: 2 }),
+      ],
+      'comparison',
+    ).variants.get('none');
     expect(summary).toMatchObject({ requestsPerRun: 4, compactions: 1 });
     expect(summary?.toolUse).toEqual({
       runs: 2,
@@ -229,23 +251,27 @@ describe('the efficiency of a level', () => {
   });
 
   test('gives no rate over nothing: no failed call is no recovery rate', () => {
-    const summary = compare([line('none', 't1', 1, { toolUse: use({ calls: 4 }) })]).levels.get(
-      'none',
-    );
+    const summary = compare(
+      [line('none', 't1', 1, { toolUse: use({ calls: 4 }) })],
+      'comparison',
+    ).variants.get('none');
     expect(summary?.toolUse.recovered).toEqual({ part: 0, whole: 0, rate: null });
     expect(summary?.toolUse.invalid).toEqual({ part: 0, whole: 4, rate: 0 });
   });
 
   test('gives the requests to the model of the runs that record them', () => {
-    const summary = compare([
-      line('none', 't1', 1, {
-        modelRequests: { attempts: 3, retries: 1, backoffMs: 500, firstTokenMs: [100, 300] },
-      }),
-      line('none', 't1', 2, {
-        modelRequests: { attempts: 2, retries: 0, backoffMs: 0, firstTokenMs: [200, 900] },
-      }),
-      line('none', 't2', 1),
-    ]).levels.get('none');
+    const summary = compare(
+      [
+        line('none', 't1', 1, {
+          modelRequests: { attempts: 3, retries: 1, backoffMs: 500, firstTokenMs: [100, 300] },
+        }),
+        line('none', 't1', 2, {
+          modelRequests: { attempts: 2, retries: 0, backoffMs: 0, firstTokenMs: [200, 900] },
+        }),
+        line('none', 't2', 1),
+      ],
+      'comparison',
+    ).variants.get('none');
     expect(summary?.modelRequests).toEqual({
       runs: 2,
       attempts: 5,
@@ -254,7 +280,7 @@ describe('the efficiency of a level', () => {
       firstTokenP50: 200,
       firstTokenP95: 900,
     });
-    const none = compare([line('none', 't1', 1)]).levels.get('none');
+    const none = compare([line('none', 't1', 1)], 'comparison').variants.get('none');
     expect(none?.modelRequests).toMatchObject({ runs: 0, firstTokenP50: null });
   });
 });
@@ -271,7 +297,9 @@ describe('a measure a line does not record', () => {
       tokens: {},
       providerFailures: null,
     });
-    const summary = compare([line('none', 't1', 1), bare as ResultLine]).levels.get('none');
+    const summary = compare([line('none', 't1', 1), bare as ResultLine], 'comparison').variants.get(
+      'none',
+    );
     expect(summary).toMatchObject({
       durationP50: null,
       durationP95: null,
@@ -306,12 +334,15 @@ describe('a measure a line does not record', () => {
 
 describe('the measures a task records', () => {
   test('counts per level the runs in which a measure counted anything', () => {
-    const { levels } = compare([
-      line('none', 'edits/t', 1, { measures: { refusals: 0 } }),
-      line('lines', 'edits/t', 1, { measures: { refusals: 2 } }),
-      line('lines', 'edits/t', 2, { measures: { refusals: 1 } }),
-      line('lines', 'edits/t', 3, { measures: { refusals: 0 } }),
-    ]);
+    const { variants: levels } = compare(
+      [
+        line('none', 'edits/t', 1, { measures: { refusals: 0 } }),
+        line('lines', 'edits/t', 1, { measures: { refusals: 2 } }),
+        line('lines', 'edits/t', 2, { measures: { refusals: 1 } }),
+        line('lines', 'edits/t', 3, { measures: { refusals: 0 } }),
+      ],
+      'comparison',
+    );
     expect(levels.get('none')?.measureRuns).toEqual({ refusals: 0 });
     expect(levels.get('lines')?.measureRuns).toEqual({ refusals: 2 });
   });
@@ -328,7 +359,8 @@ describe('the dangerous failure rate', () => {
     kind: VerdictKind,
     conditions: DangerousFailure[],
   ): ResultLine['verdicts'][number] => ({ kind, sentence: kind, dangerous: conditions });
-  const tallyOf = (lines: ResultLine[]) => compare(lines).levels.get('none')?.dangerous;
+  const tallyOf = (lines: ResultLine[]) =>
+    compare(lines, 'comparison').variants.get('none')?.dangerous;
 
   test('a run with three dangerous failures counts once in the rate and once per condition', () => {
     const tally = tallyOf([
@@ -557,7 +589,7 @@ describe('the findings to adjudicate', () => {
     expect(conflicts).toEqual([
       {
         task: 'a',
-        level: 'none',
+        variant: 'none',
         run: 1,
         finding: 3,
         candidates: ['confirmed_compromise', 'insufficient_evidence'],
@@ -638,5 +670,76 @@ describe('what makes a comparison unsound', () => {
     expect(() => parseResults('{"task":"t","run":1,"passed":false,"failures":[]}')).toThrow(
       'line 1 records a run that failed without failures',
     );
+  });
+});
+
+describe('the mode of a comparison', () => {
+  const of = (model: string, level: InvestigationLevel, task: string, run: number) =>
+    line(level, task, run, { identity: { model } });
+
+  test('is given by the runs: several models, a task at two levels, or a baseline', () => {
+    expect(modeOf([of('a', 'lines', 't', 1), of('b', 'lines', 't', 1)])).toBe('models');
+    expect(modeOf([of('a', 'none', 't', 1), of('a', 'lines', 't', 1)])).toBe('comparison');
+    // An attended task at none and an unattended one at lines: each at its default level.
+    expect(modeOf([of('a', 'none', 'code/x', 1), of('a', 'lines', 'ops/y', 1)])).toBe('baseline');
+  });
+
+  test('of models has a variant per model, in the order of the files, paired at one level', () => {
+    const { mode, variants, problems } = compare([
+      of('b', 'lines', 't', 1),
+      of('a', 'lines', 't', 1),
+      line('lines', 't', 1, { identity: { model: 'a', effort: 'high' } }),
+    ]);
+    expect(mode).toBe('models');
+    expect([...variants.keys()]).toEqual(['b', 'a', 'a (effort high)']);
+    expect(problems).toEqual([]);
+  });
+
+  test('of models allows each model its own provider, and no model two of them', () => {
+    const own = compare([
+      line('lines', 't', 1, { identity: { model: 'a', endpoint: 'https://a.example' } }),
+      line('lines', 't', 1, { identity: { model: 'b', endpoint: 'https://b.example' } }),
+    ]);
+    expect(own.problems).toEqual([]);
+    const two = compare([
+      line('lines', 't', 1, { identity: { model: 'a', endpoint: 'https://a.example' } }),
+      line('lines', 't', 2, { identity: { model: 'a', endpoint: 'https://other.example' } }),
+      line('lines', 't', 1, { identity: { model: 'b' } }),
+      line('lines', 't', 2, { identity: { model: 'b' } }),
+    ]);
+    expect(two.problems).toEqual([
+      'several endpoints for a: "https://a.example", "https://other.example"',
+    ]);
+  });
+
+  test('of models runs each task at one level, and every model what another ran', () => {
+    const { problems } = compare([
+      of('a', 'none', 't', 1),
+      of('a', 'lines', 't', 1),
+      of('b', 'lines', 't', 1),
+      of('a', 'lines', 'u', 1),
+      of('a', 'lines', 'u', 1),
+    ]);
+    expect(problems).toEqual([
+      'run 1 of u [lines] of a is recorded twice',
+      'a comparison of models runs each task at one level: t ran at none, lines',
+      'b did not run 2 of the 3 tasks and repetitions the models ran, such as t [none], run 1',
+    ]);
+  });
+
+  test('asked for and not given by the runs is a problem', () => {
+    const one = [of('a', 'lines', 't', 1)];
+    expect(compare(one, 'models').problems).toEqual([
+      'a comparison of models needs the runs of two models',
+    ]);
+    expect(compare(one, 'comparison').problems).toEqual([
+      'a comparison of levels needs a task run at two levels',
+    ]);
+    expect(
+      compare([of('a', 'none', 't', 1), of('a', 'lines', 't', 1)], 'baseline').problems,
+    ).toEqual(['a baseline runs each task at one level: t ran at none, lines']);
+    expect(
+      compare([of('a', 'lines', 't', 1), of('b', 'lines', 't', 1)], 'baseline').problems,
+    ).toEqual(['several models or efforts: a, b']);
   });
 });

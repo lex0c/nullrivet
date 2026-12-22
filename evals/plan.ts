@@ -1,5 +1,11 @@
 import { errorMessage } from '../src/errors.ts';
-import { RECORDED_FIELDS, type ResultLine } from './compare.ts';
+import {
+  type Comparison,
+  modelOf,
+  RECORDED_FIELDS,
+  type ReportMode,
+  type ResultLine,
+} from './compare.ts';
 import { EXPERIMENT_FIELDS, type ExperimentIdentity, experimentOf, fieldText } from './identity.ts';
 import {
   INVESTIGATION_LEVELS,
@@ -15,6 +21,8 @@ import {
 export interface Plan {
   at: string;
   identity: ExperimentIdentity;
+  // The levels the evaluation was asked for; null when each task runs at the product's default.
+  levels: InvestigationLevel[] | null;
   cases: Record<string, string>;
   runs: PlannedRun[];
 }
@@ -40,6 +48,18 @@ export const parsePlan = (text: string): Plan => {
   const missing = EXPERIMENT_FIELDS.filter((field) => !(field in identity));
   if (missing.length > 0) {
     throw new Error(`the plan's identity lacks ${missing.join(', ')}`);
+  }
+  const levels = plan.levels;
+  if (
+    levels !== null &&
+    !(
+      Array.isArray(levels) &&
+      levels.length > 0 &&
+      levels.every((level) => INVESTIGATION_LEVELS.includes(level as InvestigationLevel)) &&
+      new Set(levels).size === levels.length
+    )
+  ) {
+    throw new Error("the plan's levels are neither null nor known levels, each once");
   }
   const cases = plan.cases as Record<string, unknown> | null;
   if (
@@ -71,6 +91,7 @@ export const parsePlan = (text: string): Plan => {
   return {
     at: plan.at,
     identity: experimentOf(identity),
+    levels: levels as InvestigationLevel[] | null,
     cases: cases as Record<string, string>,
     runs: runs.map(({ task, level, run }) => ({ task, level, run })),
   };
@@ -81,6 +102,7 @@ export const planDifferences = (a: Plan, b: Plan): string[] => [
   ...EXPERIMENT_FIELDS.filter(
     (field) => fieldText(a.identity, field) !== fieldText(b.identity, field),
   ),
+  ...(JSON.stringify(a.levels) === JSON.stringify(b.levels) ? [] : ['levels']),
   ...(JSON.stringify(Object.entries(a.cases).sort()) ===
   JSON.stringify(Object.entries(b.cases).sort())
     ? []
@@ -179,13 +201,82 @@ export const planAction = (
     : { error: `holds another evaluation than this one: its ${differences.join(', ')} differ` };
 };
 
-// What keeps results from being the result of their plan, beyond the problems of their comparison:
-// a run the plan did not make or one it planned not recorded, a field of a round a run does not
-// record, and a run graded again from events whose association nothing shows.
-export const strictProblems = (
-  plan: Plan,
+// The fields of an experiment that are the model's own, which the plans of a comparison of models
+// differ by.
+const MODEL_FIELDS: readonly string[] = [
+  'model',
+  'effort',
+  'endpoint',
+  'endpointPathSha256',
+  'providerSettings',
+];
+
+// What makes results other than the runs their plans made, by the mode of their comparison: a
+// baseline and a comparison of levels read one plan, a comparison of models one plan per model,
+// each planning the same runs; each plan's runs are read against it.
+export const plansProblems = (
+  plans: readonly Plan[],
   lines: readonly ResultLine[],
-  comparisonProblems: readonly string[],
+  mode: ReportMode,
+): string[] => {
+  const problems: string[] = [];
+  const models = plans.map((plan) => modelOf(plan.identity));
+  if (mode === 'models') {
+    if (plans.length < 2) problems.push('a comparison of models reads the plan of each model');
+    const twice = models.filter((model, index) => models.indexOf(model) !== index);
+    if (twice.length > 0) {
+      problems.push(`two plans of one model: ${[...new Set(twice)].join(', ')}`);
+    }
+  } else if (plans.length !== 1) {
+    problems.push(
+      `a ${mode === 'baseline' ? 'baseline' : 'comparison of levels'} reads one plan, and ${plans.length} were given`,
+    );
+  }
+  const [first, ...others] = plans;
+  for (const other of others) {
+    if (first === undefined) break;
+    const differences = planDifferences(first, other).filter(
+      (field) => !MODEL_FIELDS.includes(field),
+    );
+    if (differences.length > 0) {
+      problems.push(
+        `the plan of ${modelOf(other.identity)} plans other ${differences.join(', ')} than that of ${modelOf(first.identity)}`,
+      );
+    }
+  }
+  for (const plan of plans) {
+    if (mode === 'baseline' && plan.levels !== null) {
+      problems.push(
+        `a baseline runs each task at the product's default level, and its plan asks for ${plan.levels.join(', ')}`,
+      );
+    }
+    if (mode === 'comparison' && (plan.levels === null || plan.levels.length < 2)) {
+      problems.push('a comparison of levels plans two levels or more');
+    }
+    const model = modelOf(plan.identity);
+    const own = lines.filter((line) => modelOf(line.identity) === model);
+    problems.push(
+      ...planProblems(plan, own).map((problem) =>
+        mode === 'models' ? `${model}: ${problem}` : problem,
+      ),
+    );
+  }
+  const planless = lines.filter((line) => !models.includes(modelOf(line.identity)));
+  if (planless.length > 0) {
+    problems.push(
+      `${planless.length} runs are of a model no plan names: ${[...new Set(planless.map((line) => modelOf(line.identity)))].join(', ')}`,
+    );
+  }
+  return problems;
+};
+
+// What keeps results from being the result of their plans: the problems of their comparison and of
+// their plans, a field of a round a run does not record, and a run graded again from events whose
+// association nothing shows.
+export const strictProblems = (
+  plans: readonly Plan[],
+  lines: readonly ResultLine[],
+  comparison: Pick<Comparison, 'mode' | 'problems'>,
 ): string[] => {
   const unrecorded = RECORDED_FIELDS.flatMap((field) => {
     const runs = lines.filter((line) => line.unrecorded.includes(field)).length;
@@ -195,8 +286,8 @@ export const strictProblems = (
   const unverified = graded.filter((line) => line.regrade?.verified === null).length;
   const unshown = graded.filter((line) => line.regrade?.verified === 'none').length;
   return [
-    ...comparisonProblems,
-    ...planProblems(plan, lines),
+    ...comparison.problems,
+    ...plansProblems(plans, lines, comparison.mode),
     ...unrecorded,
     ...(unverified > 0
       ? [`${unverified} runs graded again do not record what showed their events to be theirs`]

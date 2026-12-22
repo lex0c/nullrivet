@@ -546,6 +546,7 @@ if (values.plan !== undefined) {
   const plan: Plan = {
     at: new Date().toISOString(),
     identity: identityAt(startCommit),
+    levels: levels ?? null,
     cases: Object.fromEntries(
       names.map((name) => [name, caseIdentities.get(name)?.caseSha256 ?? '']),
     ),

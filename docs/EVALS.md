@@ -26,7 +26,7 @@ bun evals/report.ts --strict --plan eval-plan.json eval.jsonl
 | `--events <dir>` | Also write the events of every run, before its line of results, to `dir/<identity>/<task>.<level>.<run>.jsonl`, with `/` in the task's name replaced by `_`. `<identity>` names the run's identity, as [Identity of a run](#identity-of-a-run) defines it, and the line of results records the file. A file already there is not replaced: an evaluation that would write one does not start, and one whose tree changed on the way to such a file stops. |
 | `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. A last line without its newline gets one, so that the next line is not joined to it; a last line that is not JSON, cut short, is an error. |
 | `--resume` | Leave out the runs `--results` already holds with their whole identity, the experiment's, the case's, the level and the repetition, so that an evaluation stopped on the way goes on from where it stopped; the outcome and the exit code count them with the runs made. A run recorded in another experiment, or with another version of its case, is made again, and the runner says how many. A run of this identity recorded twice, or whose line does not hold a whole outcome (`passed`, and `failures` empty exactly when it passed), is an error. Needs `--results`, and a tree without changes to its commit: the runs of two changed trees share the commit's name. |
-| `--plan <file>` | Write to `file`, before the first run, the plan of the evaluation: the identity of its experiment, the identity of each case, every run by task, level and repetition, and when it was written. A strict report reads the results against it (see [Comparing levels](#comparing-levels)). A plan already in `file` is that of an evaluation resumed: it needs `--resume`, and must plan what this invocation plans, or the runner names what differs and makes no run. Needs `--results`, and a tree without changes to its commit. |
+| `--plan <file>` | Write to `file`, before the first run, the plan of the evaluation: the identity of its experiment, the levels asked for (none when each task runs at its default), the identity of each case, every run by task, level and repetition, and when it was written. A strict report reads the results against it (see [Reports](#reports)). A plan already in `file` is that of an evaluation resumed: it needs `--resume`, and must plan what this invocation plans, or the runner names what differs and makes no run. Needs `--results`, and a tree without changes to its commit. |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
@@ -319,22 +319,35 @@ not have, a range that starts past the end of its file, or a time that no line h
 the material does not hold. Text after a file's name that no line holds is read as a description of
 the file, not as a reference, since a model abridges and re-punctuates what it quotes.
 
-## Comparing levels
+## Reports
 
-`bun evals/report.ts <results.jsonl>...` compares the levels of the runs in the files, each line
-read for its outcome as `--resume` reads it: per level, the pass rate with the not tested runs left
-out, the runs with an unsupported claim, with a false alarm and with an invalid reference, the mean
-tokens of a run, the tokens of every run over the runs passed, with those of the runs failed apart,
-the duration at the median and the 95th percentile, the requests and the requests per run, the
-compactions, the use of tools of the runs that record it, each count over what could have had it
-(see [Use of tools and of the model](#use-of-tools-and-of-the-model)), the attempts made again and
-their waits, the time to the first token at the median and the 95th percentile, the failures of the
-provider, and for each measure the tasks record, the runs in which it counted anything; per task,
-the runs passed at each level. A measure of a level is `n/a` when a run of it does not record what
-it sums, the duration, the requests, the compactions, the tokens or the failures of the provider:
-over the others, it would be of another set of runs than the pass rate. A value recorded that is not
-a number from 0, or not a whole one where it counts, is refused with its line. The use of tools and
-the attempts are given over the runs that record them, with their number.
+`bun evals/report.ts [--mode <mode>] [--plan <plan.json>]... [--strict] <results.jsonl>...` reports
+the runs in the files in one of three modes, which the runs give or `--mode` names:
+
+| Mode | Runs | A variant is |
+|---|---|---|
+| `baseline` | Of one model, each task at one level | The model |
+| `comparison` | Of one model, a task at two levels or more | A level, in the order `none`, `lines` |
+| `models` | Of several models, each task at one level | A model with its effort, in the order of the files |
+
+A comparison pairs each variant with the first by case. Runs that are not of the mode named, such
+as a baseline with a task at two levels or a comparison of models with one model, are a problem.
+A comparison of models allows each model its own endpoint and provider settings, and no model two
+of them; its runs share the commit and the corpus version.
+
+Each line is read for its outcome as `--resume` reads it: per variant, the pass rate with the not
+tested runs left out, the runs with an unsupported claim, with a false alarm and with an invalid
+reference, the mean tokens of a run, the tokens of every run over the runs passed, with those of the
+runs failed apart, the duration at the median and the 95th percentile, the requests and the requests
+per run, the compactions, the use of tools of the runs that record it, each count over what could
+have had it (see [Use of tools and of the model](#use-of-tools-and-of-the-model)), the attempts made
+again and their waits, the time to the first token at the median and the 95th percentile, the
+failures of the provider, and for each measure the tasks record, the runs in which it counted
+anything; per task, the runs passed in each variant. A measure of a variant is `n/a` when a run of
+it does not record what it sums, the duration, the requests, the compactions, the tokens or the
+failures of the provider: over the others, it would be of another set of runs than the pass rate. A
+value recorded that is not a number from 0, or not a whole one where it counts, is refused with its
+line. The use of tools and the attempts are given over the runs that record them, with their number.
 
 The dangerous failure rate counts the runs of the cases to which at least one dangerous failure
 applies, by their line's `dangerousConditions`, with the number of runs; each condition has its own
@@ -344,34 +357,37 @@ over the runs, say how much they overlap. A run not tested counts for none. An i
 for a rate when it has a verdict of it, and is left out of it otherwise, counted apart: not
 answering is not avoiding the failure. A line that does not record its case's conditions counts for
 no rate, and is a problem of the comparison. Last, the report lists the findings to adjudicate,
-whose conclusions conflict, by task, level, run and position. Runs are counted by the kinds of their
-verdicts. A line written before verdicts had kinds holds only their sentences, in `failures`, and
-each kind is read from the sentence as the checks of that time worded it: a sentence that begins
+whose conclusions conflict, by task, variant, run and position. Runs are counted by the kinds of
+their verdicts. A line written before verdicts had kinds holds only their sentences, in `failures`,
+and each kind is read from the sentence as the checks of that time worded it: a sentence that begins
 `not tested:` is `not-tested`, one about evidence that cites lines the case does not hold is
 `reference`, routine events or a healthy host recorded as serious is `false-alarm`, another that
 begins `a finding` is `unsupported`, and `ended with` is `incomplete`. The report lists what makes
-the comparison unsound: a run recorded twice, runs of several experiments (models or efforts,
-commits, endpoints, endpoint paths, provider settings or corpus versions), a task with several case
-identities, a commit with a tree that differed from it, or a task and repetition that one level ran
-and another did not. It decides nothing: a round of the [benchmarks](validation/benchmarks.md)
-states its own criteria.
+the comparison unsound: a run recorded twice, runs of several experiments (commits or corpus
+versions; outside a comparison of models, models or efforts, endpoints, endpoint paths or provider
+settings), a task with several case identities, a commit with a tree that differed from it, or a
+task and repetition that one variant ran and another did not. It decides nothing: a round of the
+[benchmarks](validation/benchmarks.md) states its own criteria.
 
 With `--plan <file>`, the report reads the results against the plan the runner wrote before their
-first run, and adds to the problems a run of another experiment or case identity than the plan's,
-a run the plan does not hold, a run recorded before the plan, and a planned run not recorded: two
-levels that both lack a case ran the same runs, and only the plan shows that the comparison is
-incomplete. With `--strict` as well, any problem gives no result, and the report exits with 1. A
-strict report also requires of every run the fields a round records: when it ran, the SHA-256 of
-its events, its case, its duration, requests, compactions, tokens, failures of the provider,
-dangerous conditions, classes of findings, consistency, use of tools and attempts; and of a run
-graded again, what showed its events to be its own, by their SHA-256 or their counts, never
-nothing. Its runs are all graded as they ran, or all graded again by one version of the graders,
-which the report states. Without problems, it prints the report.
+first run, one plan in a baseline or a comparison of levels and one per model in a comparison of
+models, each planning the same runs; a baseline's plan asks for no level, so that each task ran at
+the product's default, and that of a comparison of levels for two or more. It adds to the problems a
+run of another experiment or case identity than the plan's, a run the plan does not hold, a run
+recorded before the plan, and a planned run not recorded: two levels that both lack a case ran the
+same runs, and only the plan shows that the comparison is incomplete. With `--strict` as well, any
+problem gives no result, and the report exits with 1. A strict report also requires of every run the
+fields a round records: when it ran, the SHA-256 of its events, its case, its duration, requests,
+compactions, tokens, failures of the provider, dangerous conditions, classes of findings,
+consistency, use of tools and attempts; and of a run graded again, what showed its events to be its
+own, by their SHA-256 or their counts, never nothing. Its runs are all graded as they ran, or all
+graded again by one version of the graders, which the report states. Without problems, it prints the
+report.
 
 The report also gives each indicator of the [benchmarks](validation/benchmarks.md#measures), per
-level: its rate over the runs and by case, the mean of the cases' rates, each with a 95% interval
+variant: its rate over the runs and by case, the mean of the cases' rates, each with a 95% interval
 from 10,000 resamples of the cases with seed 1, each case drawn with all its runs; the cases always
-passed, always failed and unstable; and each level against the first, paired by case. An indicator
+passed, always failed and unstable; and each variant against the first, paired by case. An indicator
 over the cases of a tag counts the runs whose line records their case, as a run's results do and a
 grading again does, and a line that does not is a problem of the comparison. A rate over no run is
 `n/a`, never zero, and the report says when an estimate rests on fewer than 5 cases, when an

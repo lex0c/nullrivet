@@ -3,10 +3,14 @@ import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
 import {
   compare,
-  type LevelSummary,
+  modelOf,
   parseResults,
   type Ratio,
+  REPORT_MODES,
+  type ReportMode,
   type ResultLine,
+  type VariantSummary,
+  variantOf,
 } from './compare.ts';
 import {
   INDICATORS,
@@ -14,23 +18,29 @@ import {
   pairIndicator,
   summarizeIndicator,
 } from './indicators.ts';
-import { type Plan, parsePlan, planProblems, strictProblems } from './plan.ts';
+import { type Plan, parsePlan, plansProblems, strictProblems } from './plan.ts';
 import type { EventsVerification } from './results.ts';
-import { INVESTIGATION_LEVELS } from './schedule.ts';
 import { BOOTSTRAP, type Interval, MIN_CASES, MIN_STABLE_RUNS } from './statistics.ts';
 import { DANGEROUS_FAILURES } from './verdicts.ts';
 
-// Prints the comparison of the levels of an evaluation from its results files, per level and per
-// task, with what makes the comparison unsound. With --plan, the results are read against the plan
-// the runner wrote before their first run; with --strict, any problem gives no result, and the
+// Prints the report of an evaluation from its results files, per variant and per task, with what
+// makes it unsound: a baseline, one model at the product's defaults; a comparison of the levels of
+// one model; or a comparison of models, the first file's the reference. The mode is that of the
+// runs, or the one --mode names. With --plan, the results are read against the plans the runner
+// wrote before their first run, one per model; with --strict, any problem gives no result, and the
 // command exits with 1.
 //
-//   bun evals/report.ts [--plan <plan.json> [--strict]] <results.jsonl>...
+//   bun evals/report.ts [--mode <mode>] [--plan <plan.json>]... [--strict] <results.jsonl>...
 
-const USAGE = 'usage: bun evals/report.ts [--plan <plan.json> [--strict]] <results.jsonl>...';
+const USAGE =
+  'usage: bun evals/report.ts [--mode baseline|comparison|models] [--plan <plan.json>]... [--strict] <results.jsonl>...';
 const parseOptions = () =>
   parseArgs({
-    options: { plan: { type: 'string' }, strict: { type: 'boolean' } },
+    options: {
+      mode: { type: 'string' },
+      plan: { type: 'string', multiple: true },
+      strict: { type: 'boolean' },
+    },
     allowPositionals: true,
   });
 let parsed: ReturnType<typeof parseOptions>;
@@ -45,17 +55,23 @@ if (files.length === 0) {
   console.error(USAGE);
   process.exit(2);
 }
-const strict = parsed.values.strict === true;
-if (strict && parsed.values.plan === undefined) {
-  console.error('--strict needs --plan: a result is that of the runs its plan made');
+const asked = parsed.values.mode;
+if (asked !== undefined && !REPORT_MODES.includes(asked as ReportMode)) {
+  console.error(`--mode must be ${REPORT_MODES.join(', ')}, got '${asked}'`);
   process.exit(2);
 }
-let plan: Plan | undefined;
-if (parsed.values.plan !== undefined) {
+const strict = parsed.values.strict === true;
+const planFiles = parsed.values.plan ?? [];
+if (strict && planFiles.length === 0) {
+  console.error('--strict needs --plan: a result is that of the runs its plans made');
+  process.exit(2);
+}
+const plans: Plan[] = [];
+for (const file of planFiles) {
   try {
-    plan = parsePlan(readFileSync(parsed.values.plan, 'utf8'));
+    plans.push(parsePlan(readFileSync(file, 'utf8')));
   } catch (error) {
-    console.error(`${parsed.values.plan}: ${errorMessage(error)}`);
+    console.error(`${file}: ${errorMessage(error)}`);
     process.exit(2);
   }
 }
@@ -68,17 +84,23 @@ for (const file of files) {
     process.exit(2);
   }
 }
-const comparison = compare(lines);
+const comparison = compare(lines, asked as ReportMode | undefined);
 const problems =
-  plan === undefined
+  plans.length === 0
     ? comparison.problems
     : strict
-      ? strictProblems(plan, lines, comparison.problems)
-      : [...comparison.problems, ...planProblems(plan, lines)];
-const levels = INVESTIGATION_LEVELS.filter((level) => comparison.levels.has(level));
+      ? strictProblems(plans, lines, comparison)
+      : [...comparison.problems, ...plansProblems(plans, lines, comparison.mode)];
+const variants = [...comparison.variants.keys()];
+const MODES: Record<ReportMode, string> = {
+  // A plan shows the levels to be the product's defaults; the runs alone show one level per task.
+  baseline: 'a baseline: the runs of one model, each task at one level',
+  comparison: 'a comparison of levels, paired by case',
+  models: 'a comparison of models, paired by case',
+};
 const measureNames = [
   ...new Set(
-    [...comparison.levels.values()].flatMap((summary) => Object.keys(summary.measureRuns)),
+    [...comparison.variants.values()].flatMap((summary) => Object.keys(summary.measureRuns)),
   ),
 ];
 
@@ -103,16 +125,17 @@ const table = (header: string[], rows: string[][]): void => {
   }
 };
 
-const row = (label: string, value: (summary: LevelSummary) => string): string[] => [
+const row = (label: string, value: (summary: VariantSummary) => string): string[] => [
   label,
-  ...levels.map((level) => {
-    const summary = comparison.levels.get(level);
+  ...variants.map((variant) => {
+    const summary = comparison.variants.get(variant);
     return summary === undefined ? '' : value(summary);
   }),
 ];
 
+console.log(`${MODES[comparison.mode]}`);
 console.log(
-  `${lines.length} runs: ${levels.map((level) => `${level} ${comparison.levels.get(level)?.runs}`).join(', ')}\n`,
+  `${lines.length} runs: ${variants.map((variant) => `${variant} ${comparison.variants.get(variant)?.runs}`).join(', ')}\n`,
 );
 const regrades = [
   ...new Set(
@@ -146,7 +169,9 @@ if (verifications.length > 0) {
   for (const { by, runs } of verifications) console.log(`  ${VERIFIED_BY[by]}: ${runs} runs`);
 }
 console.log('');
-if (plan !== undefined) console.log(`Read against the plan written at ${plan.at}`);
+for (const plan of plans) {
+  console.log(`Read against the plan of ${modelOf(plan.identity)} written at ${plan.at}`);
+}
 if (problems.length > 0) {
   console.log(strict ? 'No result: the results are not those of their plan.' : 'Problems:');
   for (const problem of problems) console.log(`  - ${problem}`);
@@ -155,7 +180,7 @@ if (problems.length > 0) {
 }
 
 table(
-  ['level', ...levels],
+  [comparison.mode === 'comparison' ? 'level' : 'model', ...variants],
   [
     row('pass rate', (s) => `${percent(s.passRate)} (${s.passed}/${s.counted})`),
     row('runs with an unsupported claim', (s) => String(s.unsupportedRuns)),
@@ -214,11 +239,11 @@ table(
 
 console.log('');
 table(
-  ['task', ...levels],
+  ['task', ...variants],
   [...comparison.tasks].map(([task, cells]) => [
     task,
-    ...levels.map((level) => {
-      const cell = cells.get(level);
+    ...variants.map((variant) => {
+      const cell = cells.get(variant);
       if (cell === undefined) return '';
       return `${cell.passed}/${cell.counted}${cell.notTested > 0 ? ` +${cell.notTested} not tested` : ''}`;
     }),
@@ -254,15 +279,18 @@ const cautions = (summary: IndicatorSummary): string[] => {
 console.log(
   `\nIndicators, by run and by case, with 95% intervals from ${BOOTSTRAP.resamples.toLocaleString('en-US')} resamples of the cases (seed ${BOOTSTRAP.seed}):`,
 );
-const byLevel = new Map(
-  levels.map((level) => [level, lines.filter((l) => l.investigate === level)]),
+const byVariant = new Map(
+  variants.map((variant) => [
+    variant,
+    lines.filter((line) => variantOf(comparison.mode, line) === variant),
+  ]),
 );
 for (const indicator of INDICATORS) {
   console.log(
     `\n${indicator.name}, over ${indicator.over} (${indicator.higherIsBetter ? 'higher' : 'lower'} is better)`,
   );
-  for (const level of levels) {
-    const summary = summarizeIndicator(indicator, byLevel.get(level) ?? []);
+  for (const level of variants) {
+    const summary = summarizeIndicator(indicator, byVariant.get(level) ?? []);
     if (summary.runs === 0) {
       console.log(`  ${level}: no run counts`);
       continue;
@@ -278,11 +306,15 @@ for (const indicator of INDICATORS) {
     }
     for (const note of cautions(summary)) console.log(`    ${note}`);
   }
-  // Each level against the first, the reference of the comparison.
-  const [reference, ...others] = levels;
+  // Each variant against the first, the reference of the comparison.
+  const [reference, ...others] = variants;
   if (reference === undefined) continue;
   for (const level of others) {
-    const paired = pairIndicator(indicator, byLevel.get(reference) ?? [], byLevel.get(level) ?? []);
+    const paired = pairIndicator(
+      indicator,
+      byVariant.get(reference) ?? [],
+      byVariant.get(level) ?? [],
+    );
     if (paired.cases === 0) continue;
     console.log(
       `  ${level} against ${reference}, by case: ${signed(paired.meanDifference as number)}${bounds(paired.interval, signed)} points; better in ${paired.better}, worse in ${paired.worse}, equal in ${paired.equal} of ${paired.cases} cases${paired.unpaired > 0 ? `, ${paired.unpaired} cases unpaired` : ''}`,
@@ -302,7 +334,7 @@ if (comparison.conflicts.length > 0) {
   console.log('\nFindings to adjudicate, whose conclusions conflict:');
   for (const conflict of comparison.conflicts) {
     console.log(
-      `  ${conflict.task} [${conflict.level}] run ${conflict.run}, finding ${conflict.finding}: ${conflict.candidates.join(', ')}`,
+      `  ${conflict.task} [${conflict.variant}] run ${conflict.run}, finding ${conflict.finding}: ${conflict.candidates.join(', ')}`,
     );
   }
 }

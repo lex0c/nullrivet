@@ -518,7 +518,7 @@ const summarizeRequests = (lines: ResultLine[]): RequestSummary => {
   };
 };
 
-export interface LevelSummary {
+export interface VariantSummary {
   runs: number;
   // Runs that count for the pass rates: every run but the not tested ones.
   counted: number;
@@ -562,7 +562,7 @@ const everyOf = (
 const sumOf = (values: number[] | null): number | null =>
   values === null ? null : values.reduce((sum, value) => sum + value, 0);
 
-const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
+const summarizeVariant = (lines: ResultLine[]): VariantSummary => {
   const counted = lines.filter((line) => !notTested(line));
   const durations = everyOf(lines, (line) => line.durationMs);
   const requests = everyOf(lines, (line) => line.requests);
@@ -604,56 +604,128 @@ const summarizeLevel = (lines: ResultLine[]): LevelSummary => {
   };
 };
 
+// What a report compares: the runs of one model at the product's defaults, the levels of one
+// model paired by case, or several models over one corpus, paired by case.
+export const REPORT_MODES = ['baseline', 'comparison', 'models'] as const;
+export type ReportMode = (typeof REPORT_MODES)[number];
+
+export const modelOf = (identity: ExperimentIdentity): string =>
+  identity.effort === null ? identity.model : `${identity.model} (effort ${identity.effort})`;
+
+const levelsOfTasks = (lines: readonly ResultLine[]): Map<string, Set<InvestigationLevel>> => {
+  const levels = new Map<string, Set<InvestigationLevel>>();
+  for (const line of lines) {
+    levels.set(line.task, (levels.get(line.task) ?? new Set()).add(line.investigate));
+  }
+  return levels;
+};
+
+// The mode the runs give: several models compare models; a task run at several levels compares
+// levels; and the runs of one model, each task at one level, are a baseline. A baseline holds two
+// levels when it holds attended tasks, which run at none, and unattended ones, at lines.
+export const modeOf = (lines: readonly ResultLine[]): ReportMode => {
+  if (new Set(lines.map((line) => modelOf(line.identity))).size > 1) return 'models';
+  return [...levelsOfTasks(lines).values()].some((levels) => levels.size > 1)
+    ? 'comparison'
+    : 'baseline';
+};
+
+// The variant a run is of: its level in a comparison of levels, its model otherwise.
+export const variantOf = (mode: ReportMode, line: ResultLine): string =>
+  mode === 'comparison' ? line.investigate : modelOf(line.identity);
+
 export interface Comparison {
+  mode: ReportMode;
   // What makes the comparison unsound or incomplete: runs recorded twice, runs of several
-  // experiments (models, efforts, commits, endpoints, provider settings or corpus versions), a task
-  // with several case identities, a tree that differed from its commit, levels that did not run the
-  // same tasks and repetitions.
+  // experiments (models, efforts, commits, endpoints, provider settings or corpus versions) where
+  // the mode compares none, a task with several case identities, a tree that differed from its
+  // commit, variants that did not run the same tasks and repetitions, or runs that are not of the
+  // mode.
   problems: string[];
-  levels: Map<InvestigationLevel, LevelSummary>;
-  // Per task, per level: runs counted, passed and not tested.
-  tasks: Map<
-    string,
-    Map<InvestigationLevel, { counted: number; passed: number; notTested: number }>
-  >;
+  // Per variant, in order: the levels as the runner orders them, the models as the files give them.
+  variants: Map<string, VariantSummary>;
+  // Per task, per variant: runs counted, passed and not tested.
+  tasks: Map<string, Map<string, { counted: number; passed: number; notTested: number }>>;
   // The findings whose conclusions conflict, for adjudication by hand: each run's, by the position
   // of the finding among those it recorded, from 1.
   conflicts: {
     task: string;
-    level: InvestigationLevel;
+    variant: string;
     run: number;
     finding: number;
     candidates: Classification['candidates'];
   }[];
 }
 
-export const compare = (lines: ResultLine[]): Comparison => {
+const distinct = (values: string[]): string[] => [...new Set(values)];
+
+// The fields of the experiment that differ where one configuration is compared: across every run,
+// or across the runs of each model in a comparison of models.
+const configurationProblems = (lines: ResultLine[], within: string): string[] =>
+  (
+    [
+      ['endpoint', 'endpoints'],
+      ['endpointPathSha256', 'endpoint paths'],
+      ['providerSettings', 'provider settings'],
+    ] as const
+  ).flatMap(([field, name]) => {
+    const values = distinct(lines.map((line) => fieldText(line.identity, field)));
+    return values.length > 1 ? [`several ${name}${within}: ${values.join(', ')}`] : [];
+  });
+
+export const compare = (lines: ResultLine[], asked?: ReportMode): Comparison => {
+  const mode = asked ?? modeOf(lines);
   const problems: string[] = [];
   const seen = new Set<string>();
   for (const line of lines) {
-    const key = JSON.stringify([line.task, line.investigate, line.run]);
+    const model = modelOf(line.identity);
+    const key = JSON.stringify([model, line.task, line.investigate, line.run]);
     if (seen.has(key)) {
-      problems.push(`run ${line.run} of ${line.task} [${line.investigate}] is recorded twice`);
+      problems.push(
+        `run ${line.run} of ${line.task} [${line.investigate}]${mode === 'models' ? ` of ${model}` : ''} is recorded twice`,
+      );
     }
     seen.add(key);
   }
-  const distinct = (values: string[]) => [...new Set(values)];
-  const models = distinct(
-    lines.map((line) => `${line.identity.model} ${line.identity.effort ?? ''}`.trim()),
-  );
-  if (models.length > 1) problems.push(`several models or efforts: ${models.join(', ')}`);
+  const models = distinct(lines.map((line) => modelOf(line.identity)));
+  const taskLevels = levelsOfTasks(lines);
+  const several = [...taskLevels].filter(([, levels]) => levels.size > 1);
+  if (mode === 'models') {
+    if (models.length < 2) problems.push('a comparison of models needs the runs of two models');
+    if (several.length > 0) {
+      problems.push(
+        `a comparison of models runs each task at one level: ${several.map(([task, levels]) => `${task} ran at ${[...levels].join(', ')}`).join('; ')}`,
+      );
+    }
+  } else if (models.length > 1) {
+    problems.push(`several models or efforts: ${models.join(', ')}`);
+  }
+  if (mode === 'comparison' && several.length === 0) {
+    problems.push('a comparison of levels needs a task run at two levels');
+  }
+  if (mode === 'baseline' && several.length > 0) {
+    problems.push(
+      `a baseline runs each task at one level: ${several.map(([task, levels]) => `${task} ran at ${[...levels].join(', ')}`).join('; ')}`,
+    );
+  }
   const commits = distinct(lines.map((line) => line.identity.commit));
   if (commits.length > 1) problems.push(`several commits: ${commits.join(', ')}`);
-  // The provider's configuration: a difference between levels could come from it.
-  for (const [field, name] of [
-    ['endpoint', 'endpoints'],
-    ['endpointPathSha256', 'endpoint paths'],
-    ['providerSettings', 'provider settings'],
-    ['corpusVersion', 'corpus versions'],
-  ] as const) {
-    const values = distinct(lines.map((line) => fieldText(line.identity, field)));
-    if (values.length > 1) problems.push(`several ${name}: ${values.join(', ')}`);
+  // The provider's configuration: a difference between variants could come from it. Models are
+  // each configured on their own, so a comparison of models requires one configuration per model.
+  if (mode === 'models') {
+    for (const model of models) {
+      problems.push(
+        ...configurationProblems(
+          lines.filter((line) => modelOf(line.identity) === model),
+          ` for ${model}`,
+        ),
+      );
+    }
+  } else {
+    problems.push(...configurationProblems(lines, ''));
   }
+  const versions = distinct(lines.map((line) => fieldText(line.identity, 'corpusVersion')));
+  if (versions.length > 1) problems.push(`several corpus versions: ${versions.join(', ')}`);
   // A task whose case changed between its runs is two cases.
   for (const task of distinct(lines.map((line) => line.task))) {
     const hashes = distinct(
@@ -691,36 +763,40 @@ export const compare = (lines: ResultLine[]): Comparison => {
       problems.push(`runs of commit '${commit}', which does not identify the tree they ran from`);
     }
   }
-  const levels = new Map<InvestigationLevel, LevelSummary>();
-  const byLevel = (level: InvestigationLevel) => lines.filter((line) => line.investigate === level);
-  for (const level of INVESTIGATION_LEVELS) {
-    const runs = byLevel(level);
-    if (runs.length > 0) levels.set(level, summarizeLevel(runs));
-  }
-  // Levels compared over different tasks or repetitions do not measure the same thing: each must
-  // have run every task and repetition that another ran.
-  const pairs = (level: InvestigationLevel) =>
-    new Set(byLevel(level).map((line) => `${line.task}, run ${line.run}`));
-  const ran = new Map([...levels.keys()].map((level) => [level, pairs(level)]));
-  const every = new Set([...ran.values()].flatMap((pairsOf) => [...pairsOf]));
-  for (const [level, pairsOf] of ran) {
-    const lacked = [...every].filter((pair) => !pairsOf.has(pair));
+  const order =
+    mode === 'comparison'
+      ? INVESTIGATION_LEVELS.filter((level) => lines.some((line) => line.investigate === level))
+      : models;
+  const ofVariant = (variant: string) => lines.filter((line) => variantOf(mode, line) === variant);
+  const variants = new Map(order.map((variant) => [variant, summarizeVariant(ofVariant(variant))]));
+  // Variants compared over different tasks or repetitions do not measure the same thing: each must
+  // have run every task and repetition that another ran, and in a comparison of models at the same
+  // level.
+  const pairOf = (line: ResultLine) =>
+    mode === 'comparison'
+      ? `${line.task}, run ${line.run}`
+      : `${line.task} [${line.investigate}], run ${line.run}`;
+  const ran = new Map(order.map((variant) => [variant, new Set(ofVariant(variant).map(pairOf))]));
+  const every = new Set([...ran.values()].flatMap((pairs) => [...pairs]));
+  for (const [variant, pairs] of ran) {
+    const lacked = [...every].filter((pair) => !pairs.has(pair));
     if (lacked.length > 0) {
       problems.push(
-        `${level} did not run ${lacked.length} of the ${every.size} tasks and repetitions the levels ran, such as ${lacked[0]}`,
+        `${variant} did not run ${lacked.length} of the ${every.size} tasks and repetitions the ${mode === 'comparison' ? 'levels' : 'models'} ran, such as ${lacked[0]}`,
       );
     }
   }
   const tasks: Comparison['tasks'] = new Map();
   for (const line of lines) {
+    const variant = variantOf(mode, line);
     const row = tasks.get(line.task) ?? new Map();
-    const cell = row.get(line.investigate) ?? { counted: 0, passed: 0, notTested: 0 };
+    const cell = row.get(variant) ?? { counted: 0, passed: 0, notTested: 0 };
     if (notTested(line)) cell.notTested += 1;
     else {
       cell.counted += 1;
       if (line.passed) cell.passed += 1;
     }
-    row.set(line.investigate, cell);
+    row.set(variant, cell);
     tasks.set(line.task, row);
   }
   const conflicts = lines.flatMap((line) =>
@@ -729,7 +805,7 @@ export const compare = (lines: ResultLine[]): Comparison => {
         ? [
             {
               task: line.task,
-              level: line.investigate,
+              variant: variantOf(mode, line),
               run: line.run,
               finding: index + 1,
               candidates: classification.candidates,
@@ -738,5 +814,5 @@ export const compare = (lines: ResultLine[]): Comparison => {
         : [],
     ),
   );
-  return { problems, levels, tasks, conflicts };
+  return { mode, problems, variants, tasks, conflicts };
 };

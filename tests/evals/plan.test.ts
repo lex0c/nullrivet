@@ -7,6 +7,7 @@ import {
   planAction,
   planDifferences,
   planProblems,
+  plansProblems,
   strictProblems,
 } from '../../evals/plan.ts';
 import { type InvestigationLevel, planRuns } from '../../evals/schedule.ts';
@@ -25,6 +26,7 @@ const LEVELS: InvestigationLevel[] = ['none', 'lines'];
 const PLAN: Plan = {
   at: '2026-12-21T10:00:00.000Z',
   identity: IDENTITY,
+  levels: LEVELS,
   cases: { 'ops/a': 'hash-a', 'ops/b': 'hash-b' },
   runs: planRuns(['ops/a', 'ops/b'], () => LEVELS, 2),
 };
@@ -81,7 +83,7 @@ const allRuns = (): Record<string, unknown>[] =>
 
 const strictOf = (records: Record<string, unknown>[]): string[] => {
   const lines = read(records);
-  return strictProblems(PLAN, lines, compare(lines).problems);
+  return strictProblems([PLAN], lines, compare(lines));
 };
 
 describe('a plan', () => {
@@ -103,6 +105,10 @@ describe('a plan', () => {
       parsePlan(JSON.stringify({ ...PLAN, runs: [PLAN.runs[0], PLAN.runs[0]] })),
     ).toThrow('the plan holds a run twice');
     expect(() => parsePlan('{')).toThrow('the plan is not JSON');
+    expect(() => parsePlan(JSON.stringify({ ...PLAN, levels: ['none', 'none'] }))).toThrow(
+      "the plan's levels are neither null nor known levels, each once",
+    );
+    expect(parsePlan(JSON.stringify({ ...PLAN, levels: null })).levels).toBeNull();
   });
 
   test('differs from another by what it plans, not by when it was written', () => {
@@ -111,10 +117,11 @@ describe('a plan', () => {
       planDifferences(PLAN, {
         ...PLAN,
         identity: { ...IDENTITY, model: 'other' },
+        levels: ['lines'],
         cases: { ...PLAN.cases, 'ops/b': 'changed' },
         runs: PLAN.runs.slice(1),
       }),
-    ).toEqual(['model', 'cases', 'runs']);
+    ).toEqual(['model', 'levels', 'cases', 'runs']);
   });
 });
 
@@ -233,5 +240,57 @@ describe('the fields a line does not record', () => {
       'toolUse',
       'modelRequests',
     ]);
+  });
+});
+
+describe('the plans of a mode', () => {
+  // A baseline of two models: each task at its default, one plan per model.
+  const baselineOf = (model: string): Plan => ({
+    ...PLAN,
+    identity: { ...IDENTITY, model, endpoint: `https://${model}.example` },
+    levels: null,
+    runs: planRuns(['ops/a', 'ops/b'], () => ['lines'], 2),
+  });
+  const runsOf = (plan: Plan): Record<string, unknown>[] =>
+    plan.runs.map(({ task, level, run }) =>
+      runLine(task, level, run, { model: plan.identity.model, endpoint: plan.identity.endpoint }),
+    );
+
+  test('of a comparison of models are one per model, planning the same runs', () => {
+    const [a, b] = [baselineOf('a'), baselineOf('b')];
+    const lines = read([...runsOf(a), ...runsOf(b)]);
+    expect(compare(lines).mode).toBe('models');
+    expect(plansProblems([a, b], lines, 'models')).toEqual([]);
+    expect(plansProblems([a], lines, 'models')).toEqual([
+      'a comparison of models reads the plan of each model',
+      '4 runs are of a model no plan names: b',
+    ]);
+    expect(plansProblems([a, a], read(runsOf(a)), 'models')).toContain('two plans of one model: a');
+    const fewer = { ...b, runs: b.runs.slice(1) };
+    expect(plansProblems([a, fewer], lines, 'models')).toEqual([
+      'the plan of b plans other runs than that of a',
+      'b: 1 runs are not of the plan, such as run 1 of ops/a [lines]',
+    ]);
+  });
+
+  test('of a baseline is one, of each task at its default level', () => {
+    const plan = baselineOf('a');
+    const lines = read(runsOf(plan));
+    expect(compare(lines).mode).toBe('baseline');
+    expect(plansProblems([plan], lines, 'baseline')).toEqual([]);
+    expect(plansProblems([{ ...plan, levels: ['lines'] }], lines, 'baseline')).toEqual([
+      "a baseline runs each task at the product's default level, and its plan asks for lines",
+    ]);
+  });
+
+  test('of a comparison of levels is one, of two levels or more', () => {
+    const lines = read(allRuns());
+    expect(plansProblems([PLAN], lines, 'comparison')).toEqual([]);
+    expect(plansProblems([PLAN, PLAN], lines, 'comparison')).toContain(
+      'a comparison of levels reads one plan, and 2 were given',
+    );
+    expect(plansProblems([{ ...PLAN, levels: ['lines'] }], lines, 'comparison')).toContain(
+      'a comparison of levels plans two levels or more',
+    );
   });
 });

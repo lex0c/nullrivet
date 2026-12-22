@@ -608,11 +608,13 @@ consistency of the reply is not read in it, having no reply. A run not tested co
 
 Each round has a section here, written before its first run, with: the frozen commit and corpus
 version; the cases; the models or variants; the repeats; what the round decides, if anything; and
-the commands. Each command of the runner writes its plan with `--plan` before its first run, and
-the section records the SHA-256 of each plan. Its results are appended after its last run, and are
-those of `bun evals/report.ts --strict --plan`: a run missing from the plan, of another identity,
-recorded before it, or without a field a round records, gives no result, as does a run graded
-again from events that nothing showed to be its own.
+the commands. Each command of the runner writes its plan with `--plan` before its first run, and the
+section records the SHA-256 of each plan: one for the baseline, run without `--investigate` so that
+each task runs at the product's default, and for a comparison of variants; one per model for the
+models round. Its results are appended after its last run, and are those of `bun evals/report.ts
+--strict --plan`: a run missing from the plan, of another identity, recorded before it, or without a
+field a round records, gives no result, as does a run graded again from events that nothing showed
+to be its own.
 
 | Round | Phase | Runs (est.) | Decides |
 |---|---|---:|---|
