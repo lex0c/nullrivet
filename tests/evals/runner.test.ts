@@ -257,6 +257,49 @@ describe('an evaluation of the runner', () => {
     expect(refused.code).toBe(1);
   }, 60_000);
 
+  test('runs the final round by name, with its plan, and of held-out cases alone', async () => {
+    const before = starts;
+    const unplanned = await run('evals/run.ts', [
+      '--model',
+      MODEL,
+      '--held-out',
+      '--results',
+      'final.jsonl',
+    ]);
+    expect(unplanned.stderr).toContain(
+      '--held-out needs --plan: the result of the final round is the strict report of its plan',
+    );
+    expect(unplanned.code).toBe(2);
+    const final = await run('evals/run.ts', [
+      '--model',
+      MODEL,
+      '--held-out',
+      '--results',
+      'final.jsonl',
+      '--plan',
+      'final.plan.json',
+    ]);
+    expect(final.stderr).toContain('--held-out selects no case: the corpus holds no held-out case');
+    expect(final.code).toBe(2);
+    const dev = await run('evals/run.ts', [
+      '--model',
+      MODEL,
+      '--held-out',
+      '--task',
+      TASK,
+      '--results',
+      'final.jsonl',
+      '--plan',
+      'final.plan.json',
+    ]);
+    expect(dev.stderr).toContain(
+      `--task matches no held-out case, and --held-out runs held-out cases alone: ${TASK}`,
+    );
+    expect(dev.code).toBe(2);
+    expect(starts).toBe(before);
+    expect(existsSync(join(tree, 'final.plan.json'))).toBe(false);
+  }, 30_000);
+
   test('refuses a plan whose name the state of the tree does not leave out', async () => {
     const refused = await run('evals/run.ts', [
       ...RUNNER.slice(0, -1),

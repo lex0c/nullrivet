@@ -4,6 +4,7 @@ import {
   type InvestigationLevel,
 } from '../src/agent/investigation.ts';
 import { errorMessage } from '../src/errors.ts';
+import type { Split } from './cases.ts';
 import { type ExperimentIdentity, experimentKey, experimentOf } from './identity.ts';
 import { type RecordedOutcome, readOutcome } from './results.ts';
 import type { EvalRun, EvalTask } from './tasks.ts';
@@ -31,25 +32,29 @@ export interface PlannedRun {
   level: InvestigationLevel;
 }
 
-// The tasks an evaluation runs: those whose name starts with one of `patterns`, or every task
-// without patterns, held-out cases left out of both. A held-out case runs in the final round of the
-// benchmarks alone, so that no model sees it before; a pattern that matches only held-out cases is
-// named in `heldOutOnly`, and one that matches nothing in `unmatched`.
+// The tasks an evaluation of a split runs: its cases whose name starts with one of `patterns`, or
+// all of them without patterns. A held-out case runs in the final round of the benchmarks alone, so
+// that no model sees it before, and the final round runs held-out cases alone; a task that is no
+// case of the corpus is never held out. A pattern that matches only tasks of the other split is
+// named in `otherSplitOnly`, one that matches nothing in `unmatched`, and `leftOut` counts the
+// tasks of the other split the patterns match.
 export const selectTasks = (
   tasks: readonly EvalTask[],
   patterns: readonly string[] | undefined,
-): { selected: EvalTask[]; unmatched: string[]; heldOutOnly: string[]; heldOut: number } => {
+  split: Split = 'dev',
+): { selected: EvalTask[]; unmatched: string[]; otherSplitOnly: string[]; leftOut: number } => {
   const matches = (task: EvalTask) =>
     patterns === undefined || patterns.some((pattern) => task.name.startsWith(pattern));
-  const isHeldOut = (task: EvalTask) => task.case?.split === 'held-out';
+  const inSplit = (task: EvalTask) => (task.case?.split === 'held-out') === (split === 'held-out');
   const matching = (pattern: string) => tasks.filter((task) => task.name.startsWith(pattern));
   return {
-    selected: tasks.filter((task) => matches(task) && !isHeldOut(task)),
+    selected: tasks.filter((task) => matches(task) && inSplit(task)),
     unmatched: (patterns ?? []).filter((pattern) => matching(pattern).length === 0),
-    heldOutOnly: (patterns ?? []).filter(
-      (pattern) => matching(pattern).length > 0 && matching(pattern).every(isHeldOut),
+    otherSplitOnly: (patterns ?? []).filter(
+      (pattern) =>
+        matching(pattern).length > 0 && matching(pattern).every((task) => !inSplit(task)),
     ),
-    heldOut: tasks.filter((task) => matches(task) && isHeldOut(task)).length,
+    leftOut: tasks.filter((task) => matches(task) && !inSplit(task)).length,
   };
 };
 

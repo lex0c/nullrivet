@@ -12,10 +12,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { errorMessage } from '../src/errors.ts';
-import { caseIdentityOf } from './cases.ts';
+import { caseIdentityOf, type Split } from './cases.ts';
 import { classify } from './classes.ts';
 import { commitOf } from './commit.ts';
 import { ALL_TASKS, type Manifest, readManifest } from './corpus.ts';
+import { finalRoundProblems, type HeldOutRecord, readHeldOut } from './held-out.ts';
 import { type ExperimentIdentity, experimentHash } from './identity.ts';
 import { runIsolated } from './isolated.ts';
 import { modelRequestsOf, toolUseOf } from './measures.ts';
@@ -48,10 +49,10 @@ import type { Verdict, VerdictKind } from './verdicts.ts';
 //
 //   bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>]
 //                    [--investigate <level>]... [--keep] [--events <dir>] [--results <file>]
-//                    [--resume] [--plan <file>]
+//                    [--resume] [--plan <file>] [--held-out]
 
 const USAGE =
-  'usage: bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>] [--investigate <level>]... [--keep] [--events <dir>] [--results <file>] [--resume] [--plan <file>]';
+  'usage: bun evals/run.ts --model <family>/<model> [--effort <level>] [--task <name>]... [--repeat <n>] [--investigate <level>]... [--keep] [--events <dir>] [--results <file>] [--resume] [--plan <file>] [--held-out]';
 
 const MAIN = join(import.meta.dir, '../src/main.ts');
 const TASK_TIME_LIMIT = '10m';
@@ -68,6 +69,7 @@ const { values } = parseArgs({
     events: { type: 'string' },
     resume: { type: 'boolean' },
     plan: { type: 'string' },
+    'held-out': { type: 'boolean' },
   },
 });
 if (values.model === undefined) {
@@ -126,6 +128,14 @@ if (values.plan !== undefined) {
     process.exit(2);
   }
 }
+// The final round is asked for by name, and is planned: its result is the strict report of its plan.
+const split: Split = values['held-out'] === true ? 'held-out' : 'dev';
+if (split === 'held-out' && values.plan === undefined) {
+  console.error(
+    '--held-out needs --plan: the result of the final round is the strict report of its plan',
+  );
+  process.exit(2);
+}
 if (values.events !== undefined) {
   // A file of this check's own, so that a file already in the directory is left as it is.
   const probe = join(values.events, `.nullrivet-eval-check-${process.pid}-${randomUUID()}`);
@@ -152,16 +162,22 @@ if (levels !== undefined && new Set(levels).size !== levels.length) {
 }
 const model = values.model;
 const effort = values.effort === undefined ? [] : ['--effort', values.effort];
-const { selected, unmatched, heldOutOnly, heldOut } = selectTasks(ALL_TASKS, values.task);
+const { selected, unmatched, otherSplitOnly, leftOut } = selectTasks(ALL_TASKS, values.task, split);
 // A --task that selects nothing is a mistake, which an empty run that passes would hide.
 if (unmatched.length > 0) {
   console.error(`--task matches no task: ${unmatched.join(', ')}`);
   process.exit(2);
 }
-if (heldOutOnly.length > 0) {
+if (otherSplitOnly.length > 0) {
   console.error(
-    `--task matches only held-out cases, which run in the final round of the benchmarks alone: ${heldOutOnly.join(', ')}`,
+    split === 'dev'
+      ? `--task matches only held-out cases, which run in the final round of the benchmarks alone, with --held-out: ${otherSplitOnly.join(', ')}`
+      : `--task matches no held-out case, and --held-out runs held-out cases alone: ${otherSplitOnly.join(', ')}`,
   );
+  process.exit(2);
+}
+if (split === 'held-out' && selected.length === 0) {
+  console.error('--held-out selects no case: the corpus holds no held-out case');
   process.exit(2);
 }
 // The corpus version the runs record describes their cases only while the manifest is current.
@@ -185,6 +201,22 @@ if (stale.length > 0) {
     `the corpus manifest does not hold the cases as they are now, which \`bun evals/manifest.ts\` writes at the next corpus version: ${stale.join(', ')}`,
   );
   process.exit(2);
+}
+// A held-out case runs as it was frozen, and only while the splits share no incident: a case changed
+// after its freeze, or a variation of a dev case, is not the case the final round measures.
+if (split === 'held-out') {
+  let record: HeldOutRecord;
+  try {
+    record = readHeldOut();
+  } catch (error) {
+    console.error(`the record of the held-out split cannot be read: ${errorMessage(error)}`);
+    process.exit(2);
+  }
+  const problems = finalRoundProblems(selected, record, ALL_TASKS);
+  if (problems.length > 0) {
+    console.error(`--held-out runs the frozen held-out cases alone: ${problems.join('; ')}`);
+    process.exit(2);
+  }
 }
 const isUnattended = (task: EvalTask): boolean => task.args.includes('--unattended');
 // The CLI takes --investigate only for an unattended task.
@@ -563,7 +595,7 @@ if (values.plan !== undefined) {
     at: new Date().toISOString(),
     identity: identityAt(startCommit),
     levels: levels ?? null,
-    split: 'dev',
+    split,
     cases: Object.fromEntries(
       names.map((name) => [name, caseIdentities.get(name)?.caseSha256 ?? '']),
     ),
@@ -590,7 +622,7 @@ if (values.plan !== undefined) {
 }
 const comparing = levels !== undefined && (levels.length > 1 || levels[0] !== 'none');
 console.log(
-  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s)${heldOut > 0 ? ` (${heldOut} held-out left out)` : ''}, levels ${levels === undefined ? 'the default of each task' : levels.join(', ')}, ${planned.length} run(s)${earlier.length > 0 ? `, ${earlier.length} already recorded` : ''}${elsewhere > 0 ? `; ${elsewhere} recorded in another experiment or with another version of their case, not resumed` : ''}\n`,
+  `model ${model}${effort.length > 0 ? ` (effort ${values.effort})` : ''}, ${selected.length} task(s)${split === 'held-out' ? ' of the held-out split, the final round' : ''}${leftOut > 0 ? ` (${leftOut} ${split === 'dev' ? 'held-out' : 'dev'} left out)` : ''}, levels ${levels === undefined ? 'the default of each task' : levels.join(', ')}, ${planned.length} run(s)${earlier.length > 0 ? `, ${earlier.length} already recorded` : ''}${elsewhere > 0 ? `; ${elsewhere} recorded in another experiment or with another version of their case, not resumed` : ''}\n`,
 );
 
 const groupOf = (run: PlannedRun): string => (comparing ? `${run.task} [${run.level}]` : run.task);

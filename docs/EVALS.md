@@ -19,14 +19,15 @@ bun evals/report.ts --strict --plan eval.plan.json eval.jsonl
 |---|---|
 | `--model <id>` | Model to evaluate (required). |
 | `--effort <level>` | Reasoning effort passed to the CLI. |
-| `--task <name>` | Run only the tasks whose name starts with this; repeatable. A name that matches no task is an error. Held-out cases are left out of every selection, and a name that matches only held-out cases is an error: see [Cases](#cases). |
+| `--task <name>` | Run only the tasks whose name starts with this; repeatable. A name that matches no task is an error. Held-out cases are left out of every selection but that of `--held-out`, and a name that matches only held-out cases is an error: see [Cases](#cases). |
 | `--repeat <n>` | Run each task `n` times, from 1 to 100, and report how many runs passed. |
 | `--investigate <level>` | Run each task at this level of `--investigate`: `none` or `lines`; repeatable, to compare levels. A level other than `none` needs unattended tasks. Without it, each task runs at the CLI's default: an unattended task at `lines`, any other at `none`. An unattended task is always given its level, so that a run does not depend on the default. |
 | `--keep` | Keep the task directories, with the run's events in `events.jsonl`; failed ones are always kept. |
 | `--events <dir>` | Also write the events of every run, before its line of results, to `dir/<identity>/<task>.<level>.<run>.jsonl`, with `/` in the task's name replaced by `_`. `<identity>` names the run's identity, as [Identity of a run](#identity-of-a-run) defines it, and the line of results records the file. A file already there is not replaced: an evaluation that would write one does not start, and one whose tree changed on the way to such a file stops. |
 | `--results <file>` | Append one JSON line per run to `file`: see [Results](#results). A file that cannot be written is an error before any run. A last line without its newline gets one, so that the next line is not joined to it; a last line that is not JSON, cut short, is an error. |
 | `--resume` | Leave out the runs `--results` already holds with their whole identity, the experiment's, the case's, the level and the repetition, so that an evaluation stopped on the way goes on from where it stopped; the outcome and the exit code count them with the runs made. A run recorded in another experiment, or with another version of its case, is made again, and the runner says how many. A run of this identity recorded twice, or whose line does not hold a whole outcome (`passed`, and `failures` empty exactly when it passed), is an error. Needs `--results`, and a tree without changes to its commit: the runs of two changed trees share the commit's name. |
-| `--plan <file>` | Write to `file`, before the first run, the plan of the evaluation: the identity of its experiment, the levels asked for (none when each task runs at its default), the split of its cases, `dev`, the identity of each case, every run by task, level and repetition, and when it was written. A strict report reads the results against it (see [Reports](#reports)). A plan already in `file` is that of an evaluation resumed: it needs `--resume`, and must plan what this invocation plans, or the runner names what differs and makes no run. A plan not written yet needs results without lines: written after runs were recorded, it would be later than them, and a strict report would refuse the evaluation once the runs left were made, so the runner makes no run, resumed or not. The name of `file` ends with `.plan.json`, which the state of the tree leaves out, as it does results, so that a plan written inside the repository changes neither the commit of the runs nor that of a grading again. Needs `--results`, and a tree without changes to its commit. |
+| `--plan <file>` | Write to `file`, before the first run, the plan of the evaluation: the identity of its experiment, the levels asked for (none when each task runs at its default), the split of its cases, `dev`, or `held-out` with `--held-out`, the identity of each case, every run by task, level and repetition, and when it was written. A strict report reads the results against it (see [Reports](#reports)). A plan already in `file` is that of an evaluation resumed: it needs `--resume`, and must plan what this invocation plans, or the runner names what differs and makes no run. A plan not written yet needs results without lines: written after runs were recorded, it would be later than them, and a strict report would refuse the evaluation once the runs left were made, so the runner makes no run, resumed or not. The name of `file` ends with `.plan.json`, which the state of the tree leaves out, as it does results, so that a plan written inside the repository changes neither the commit of the runs nor that of a grading again. Needs `--results`, and a tree without changes to its commit. |
+| `--held-out` | Run the final round of the benchmarks: the held-out cases alone, whose names `--task` then selects among, each as it was frozen. Needs `--plan`, since the round's result is the strict report of its plan. The runner makes no run when the corpus holds no held-out case, when a selected case is not frozen or has changed since its freeze, or when the splits share an incident: see [Cases](#cases). |
 
 Each task runs the CLI from the sources with `--json` in a fresh temporary directory, with a time
 limit of 10 minutes, and checks the outcome on disk and in the events. The runner prints one line
@@ -600,7 +601,9 @@ The tasks other than `edits/` are the cases of the corpus of the
 built on (`family`), its difficulty from `L1` to `L4`, its split, `dev` or `held-out`, its origin
 and its tags. The protocol of the benchmarks defines the vocabulary of the tags and the rule that
 gives the difficulty from them; `tests/evals/corpus.test.ts` fails when a case declares a field
-outside that vocabulary, a difficulty other than the rule's, or a family in both splits.
+outside that vocabulary, or a difficulty other than the rule's, and `tests/evals/held-out.test.ts`
+when the splits share an incident: a family, an origin that names a scenario, as
+`aletheia:<scenario>`, or a file or text piped that a held-out case gives as a dev case does.
 
 `evals/corpus.json`, the manifest, lists the `caseSha256` of each case under a corpus version, and
 the runs record that version. A change to a case, its material, prompt, arguments, fields or the
@@ -624,7 +627,10 @@ for a run that did not reach what the case measures. A run passes when it has no
 
 A held-out case runs only in the final round of the benchmarks, so that no prompt or runbook is
 tuned on it: the runner leaves held-out cases out of every selection, and reports how many it left
-out. The `edits/` tasks were written for one round: they record their hashes and no fields, and the
+out. The final round is run with `--held-out`, which selects held-out cases alone. Each is frozen
+before it, in `evals/held-out.json`, which records the `caseSha256` of each frozen case; the
+held-out test fails when a frozen case changes, or when the record names a case that is not
+held-out, and the runner refuses a case that is not frozen as it is. The `edits/` tasks were written for one round: they record their hashes and no fields, and the
 manifest does not list them.
 
 The long-horizon task is the test of context management: the totals can only survive if the

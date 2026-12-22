@@ -218,22 +218,37 @@ describe('selecting the tasks of an evaluation', () => {
   test('leaves held-out cases out of every selection', () => {
     const all = selectTasks(TASKS, undefined);
     expect(names(all.selected)).toEqual(['ops/a', 'edits/c']);
-    expect(all.heldOut).toBe(2);
+    expect(all.leftOut).toBe(2);
     const ops = selectTasks(TASKS, ['ops/']);
     expect(names(ops.selected)).toEqual(['ops/a']);
-    expect(ops.heldOut).toBe(1);
-    expect(ops.heldOutOnly).toEqual([]);
+    expect(ops.leftOut).toBe(1);
+    expect(ops.otherSplitOnly).toEqual([]);
   });
 
   test('names a pattern that matches only held-out cases, and one that matches nothing', () => {
     expect(selectTasks(TASKS, ['ops/b', 'x/'])).toMatchObject({
       selected: [],
-      heldOutOnly: ['ops/b', 'x/'],
+      otherSplitOnly: ['ops/b', 'x/'],
       unmatched: [],
     });
     expect(selectTasks(TASKS, ['ops/a', 'nope'])).toMatchObject({
       unmatched: ['nope'],
-      heldOutOnly: [],
+      otherSplitOnly: [],
+    });
+  });
+
+  test('of the final round, selects held-out cases alone', () => {
+    const all = selectTasks(TASKS, undefined, 'held-out');
+    expect(names(all.selected)).toEqual(['ops/b', 'x/d']);
+    expect(all.leftOut).toBe(2);
+    expect(selectTasks(TASKS, ['ops/'], 'held-out')).toMatchObject({
+      otherSplitOnly: [],
+      leftOut: 1,
+    });
+    // A task that is no case of the corpus is never held out.
+    expect(selectTasks(TASKS, ['ops/a', 'edits/'], 'held-out')).toMatchObject({
+      selected: [],
+      otherSplitOnly: ['ops/a', 'edits/'],
     });
   });
 });

@@ -80,26 +80,43 @@ const filesUnder = (dir: string): string[] =>
     return statSync(path).isDirectory() ? filesUnder(path) : [path];
   });
 
-// The material a task gives: the files its setup writes, by path, content and whether the owner may
-// run them, and the text piped on stdin. The other bits of a file's mode follow the umask of the
-// machine, which would give the same material another hash.
-export const fixtureSha256 = (task: EvalTask): string => {
+// The material a task gives: the files its setup writes, by path, whether the owner may run them,
+// SHA-256 and size, sorted by path, and the SHA-256 of the text piped on stdin. The other bits of a
+// file's mode follow the umask of the machine, which would give the same material another hash.
+export interface Material {
+  files: { path: string; executable: boolean; sha256: string; size: number }[];
+  stdin: string | null;
+}
+
+export const materialOf = (task: EvalTask): Material => {
   const dir = mkdtempSync(join(tmpdir(), 'nullrivet-eval-case-'));
   try {
     task.setup(dir);
     const files = filesUnder(dir)
-      .map((path) => [
-        relative(dir, path),
-        (statSync(path).mode & 0o100) !== 0,
-        sha256(readFileSync(path)),
-      ])
-      .sort(([a], [b]) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0));
-    return sha256(
-      JSON.stringify({ files, stdin: task.input === undefined ? null : sha256(task.input) }),
-    );
+      .map((path) => {
+        const content = readFileSync(path);
+        return {
+          path: relative(dir, path),
+          executable: (statSync(path).mode & 0o100) !== 0,
+          sha256: sha256(content),
+          size: content.length,
+        };
+      })
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return { files, stdin: task.input === undefined ? null : sha256(task.input) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+};
+
+export const fixtureSha256 = (task: EvalTask): string => {
+  const { files, stdin } = materialOf(task);
+  return sha256(
+    JSON.stringify({
+      files: files.map((file) => [file.path, file.executable, file.sha256]),
+      stdin,
+    }),
+  );
 };
 
 // The modules that grade a task, by their path in the repository and content.

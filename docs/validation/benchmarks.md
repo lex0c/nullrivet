@@ -141,9 +141,13 @@ evidence-driven investigation saw the most failures, and add `L4` cases that com
   smoke included. The runner leaves held-out cases out of every selection, a name or a prefix that
   matches one included, and records the split of each run, and its plan the split of the
   evaluation. A report of runs of both splits is unsound, and a strict one gives no result. Running
-  them is the final round's, which phase 2 adds.
+  them is the final round's, asked for by name with `--held-out`, which selects held-out cases
+  alone, needs a plan, and refuses a case that is not frozen as it is: the frozen hashes are
+  recorded in `evals/held-out.json`, and a test fails when a frozen case changes.
 - A family belongs to one split. The two splits share no incident, and a held-out case is not a
-  variation of a `dev` case. A test fails when a family is declared in both.
+  variation of a `dev` case. A test fails when a family is declared in both, when an origin that
+  names a scenario is, and when a held-out case gives a file or a text piped that a `dev` case
+  gives, and the final round does not start.
 - A defect found in a held-out case during the final round excludes the case from the result, with
   the reason reported. The case is not corrected and run again.
 - The repository is public. The held-out split protects the result from prompts and runbooks tuned on
@@ -965,7 +969,7 @@ of the graders, and the change is recorded below with the outcomes it changes.
 
 
 
-Frozen held-out split: none.
+Frozen held-out split: none. `evals/held-out.json` records each held-out case at its freeze.
 
 ## Publication
 

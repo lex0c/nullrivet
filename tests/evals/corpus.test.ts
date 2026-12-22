@@ -49,15 +49,6 @@ describe('the cases of the corpus', () => {
     }
   });
 
-  test('keep each family in one split', () => {
-    const splits = new Map<string, Set<string>>();
-    for (const { case: fields } of CASES) {
-      if (fields === undefined) continue;
-      splits.set(fields.family, (splits.get(fields.family) ?? new Set()).add(fields.split));
-    }
-    expect([...splits].filter(([, of]) => of.size > 1).map(([family]) => family)).toEqual([]);
-  });
-
   test('have an answer key whose cited lines are lines of their material', () => {
     for (const task of CASES) {
       expect([task.name, task.key !== undefined]).toEqual([task.name, true]);
