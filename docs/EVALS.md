@@ -407,6 +407,11 @@ graded again, what showed its events to be its own, by their SHA-256 or their co
 Its runs are all graded as they ran, or all graded again by one version of the graders, which the
 report states. Without problems, it prints the report.
 
+The runs of a held-out case that `evals/held-out.json` excludes, by its name and SHA-256, are left
+out of every report, and a plan of the final round no longer plans them, so that they count for
+nothing, made or not. The report lists each exclusion that applies, with the runs it leaves out and
+its reason.
+
 The report also gives each indicator of the [benchmarks](validation/benchmarks.md#measures), per
 variant: its rate over the runs and by case, the mean of the cases' rates, each with a 95% interval
 from 10,000 resamples of the cases with seed 1, each case drawn with all its runs; the cases always
@@ -630,7 +635,11 @@ tuned on it: the runner leaves held-out cases out of every selection, and report
 out. The final round is run with `--held-out`, which selects held-out cases alone. Each is frozen
 before it, in `evals/held-out.json`, which records the `caseSha256` of each frozen case; the
 held-out test fails when a frozen case changes, or when the record names a case that is not
-held-out, and the runner refuses a case that is not frozen as it is. The `edits/` tasks were written for one round: they record their hashes and no fields, and the
+held-out, and the runner refuses a case that is not frozen as it is. A defect found in a held-out
+case during the final round excludes it from the result: the record's `excluded` list gives the
+case, the `caseSha256` it was frozen with and the reason. The case is not corrected and run again,
+and its exclusion is never removed; the test fails when an exclusion names a case that is not
+frozen, or another SHA-256 than its freeze. The `edits/` tasks were written for one round: they record their hashes and no fields, and the
 manifest does not list them.
 
 The long-horizon task is the test of context management: the totals can only survive if the

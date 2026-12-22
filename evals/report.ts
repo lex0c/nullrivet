@@ -14,6 +14,7 @@ import {
   type VariantSummary,
   variantOf,
 } from './compare.ts';
+import { applyExclusions, type HeldOutRecord, readHeldOut } from './held-out.ts';
 import {
   INDICATORS,
   type IndicatorSummary,
@@ -68,24 +69,33 @@ if (strict && planFiles.length === 0) {
   console.error('--strict needs --plan: a result is that of the runs its plans made');
   process.exit(2);
 }
-const plans: Plan[] = [];
+const readPlans: Plan[] = [];
 for (const file of planFiles) {
   try {
-    plans.push(parsePlan(readFileSync(file, 'utf8')));
+    readPlans.push(parsePlan(readFileSync(file, 'utf8')));
   } catch (error) {
     console.error(`${file}: ${errorMessage(error)}`);
     process.exit(2);
   }
 }
-const lines: ResultLine[] = [];
+const readLines: ResultLine[] = [];
 for (const file of files) {
   try {
-    lines.push(...parseResults(readFileSync(file, 'utf8')));
+    readLines.push(...parseResults(readFileSync(file, 'utf8')));
   } catch (error) {
     console.error(`${file}: ${errorMessage(error)}`);
     process.exit(2);
   }
 }
+// The held-out cases excluded from the final round's result count for nothing in any report of it.
+let record: HeldOutRecord;
+try {
+  record = readHeldOut();
+} catch (error) {
+  console.error(`the record of the held-out split cannot be read: ${errorMessage(error)}`);
+  process.exit(2);
+}
+const { lines, plans, excluded } = applyExclusions(record, readLines, readPlans);
 const comparison = compare(lines, asked as ReportMode | undefined);
 const problems =
   plans.length === 0
@@ -179,6 +189,12 @@ if (verifications.length > 0) {
 console.log('');
 for (const plan of plans) {
   console.log(`Read against the plan of ${modelOf(plan.identity)} written at ${plan.at}`);
+}
+if (excluded.length > 0) {
+  console.log('Excluded from the result, for a defect found in the final round:');
+  for (const { exclusion, runs } of excluded) {
+    console.log(`  - ${exclusion.case}, ${runs} runs: ${exclusion.reason}`);
+  }
 }
 if (problems.length > 0) {
   console.log(strict ? 'No result: the results are not those of their plan.' : 'Problems:');

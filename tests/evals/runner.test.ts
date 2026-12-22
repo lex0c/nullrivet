@@ -300,6 +300,48 @@ describe('an evaluation of the runner', () => {
     expect(existsSync(join(tree, 'final.plan.json'))).toBe(false);
   }, 30_000);
 
+  // After the first test, whose results it reads as those of a final round.
+  test('reports a final round without the runs of a case its record excludes', async () => {
+    const heldOut = readFileSync(join(tree, 'eval.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((text) => {
+        const line = JSON.parse(text);
+        return JSON.stringify({ ...line, case: { ...line.case, split: 'held-out' } });
+      });
+    writeFileSync(join(tree, 'final.jsonl'), `${heldOut.join('\n')}\n`);
+    const plan = JSON.parse(readFileSync(join(tree, 'eval.plan.json'), 'utf8'));
+    writeFileSync(join(tree, 'final.plan.json'), JSON.stringify({ ...plan, split: 'held-out' }));
+    const caseSha256 = plan.cases[TASK];
+    const record = join(tree, 'evals', 'held-out.json');
+    const kept = readFileSync(record, 'utf8');
+    writeFileSync(
+      record,
+      JSON.stringify({
+        frozen: { [TASK]: caseSha256 },
+        excluded: [
+          { case: TASK, caseSha256, reason: 'its key names a line its log does not hold' },
+        ],
+      }),
+    );
+    try {
+      const report = await run('evals/report.ts', [
+        '--strict',
+        '--plan',
+        'final.plan.json',
+        'final.jsonl',
+      ]);
+      expect(report.stderr).toBe('');
+      expect(report.stdout).toContain(
+        `Excluded from the result, for a defect found in the final round:\n  - ${TASK}, 3 runs: its key names a line its log does not hold`,
+      );
+      expect(report.stdout).toContain('0 runs');
+      expect(report.code).toBe(0);
+    } finally {
+      writeFileSync(record, kept);
+    }
+  }, 30_000);
+
   test('refuses a plan whose name the state of the tree does not leave out', async () => {
     const refused = await run('evals/run.ts', [
       ...RUNNER.slice(0, -1),

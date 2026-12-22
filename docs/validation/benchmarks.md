@@ -149,7 +149,9 @@ evidence-driven investigation saw the most failures, and add `L4` cases that com
   names a scenario is, and when a held-out case gives a file or a text piped that a `dev` case
   gives, and the final round does not start.
 - A defect found in a held-out case during the final round excludes the case from the result, with
-  the reason reported. The case is not corrected and run again.
+  the reason reported. The case is not corrected and run again. The exclusion is recorded in
+  `evals/held-out.json`, with the SHA-256 the case was frozen with and the reason, and is never
+  removed: every report leaves the case's runs out and lists the exclusion.
 - The repository is public. The held-out split protects the result from prompts and runbooks tuned on
   its cases, not from models trained on the repository after its publication.
 
