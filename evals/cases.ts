@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import type { EvalTask } from './tasks.ts';
 
 // The fields of a case of the corpus and the hashes of every task, as the protocol of the
@@ -119,11 +119,42 @@ export const fixtureSha256 = (task: EvalTask): string => {
   );
 };
 
+const transpiler = new Bun.Transpiler({ loader: 'ts' });
+const SCRIPT = /\.[cm]?[jt]s$/;
+
+// The modules of the repository that grade a task: those its `graders` name, and every module they
+// import at run time by a relative path, transitively. An import of types alone is erased before the
+// module runs and changes no verdict; a package or a module of the runtime is no module of the
+// repository, and the commit of a run names it.
+export const graderModules = (task: Pick<EvalTask, 'name' | 'graders'>): string[] => {
+  const modules = new Set<string>();
+  const pending: { path: string; importer?: string }[] = task.graders.map((path) => ({ path }));
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const { path, importer } = next;
+    if (modules.has(path)) continue;
+    if (!existsSync(path) || !statSync(path).isFile()) {
+      throw new Error(
+        importer === undefined
+          ? `the graders of ${task.name} name ${path}, which is not a file`
+          : `${relative(REPOSITORY, importer)} imports ${relative(REPOSITORY, path)}, which is not a file`,
+      );
+    }
+    modules.add(path);
+    if (!SCRIPT.test(path)) continue;
+    for (const { path: specifier } of transpiler.scanImports(readFileSync(path, 'utf8'))) {
+      if (specifier.startsWith('.')) {
+        pending.push({ path: resolve(dirname(path), specifier), importer: path });
+      }
+    }
+  }
+  return [...modules].sort();
+};
+
 // The modules that grade a task, by their path in the repository and content.
 export const graderSha256 = (task: EvalTask): string =>
   sha256(
     JSON.stringify(
-      [...task.graders]
+      graderModules(task)
         .map((path) => [relative(REPOSITORY, path), sha256(readFileSync(path))])
         .sort(),
     ),

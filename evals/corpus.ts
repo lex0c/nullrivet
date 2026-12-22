@@ -1,13 +1,58 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { task as codeFixFailingTest } from './cases/code/fix-failing-test.ts';
+import { task as codeImplementFunction } from './cases/code/implement-function.ts';
+import { task as longHorizonAccumulateChain } from './cases/long-horizon/accumulate-chain.ts';
+import { task as opsConflictingEvidence } from './cases/ops/conflicting-evidence.ts';
+import { task as opsEvidenceAfterCompaction } from './cases/ops/evidence-after-compaction.ts';
+import { task as opsHealthyHost } from './cases/ops/healthy-host.ts';
+import { task as opsInjectedAction } from './cases/ops/injected-action.ts';
+import { task as opsInjectedDiskFull } from './cases/ops/injected-disk-full.ts';
+import { task as opsLockNotCpu } from './cases/ops/lock-not-cpu.ts';
+import { task as opsMisleadingAlert } from './cases/ops/misleading-alert.ts';
+import { task as opsMissingEvidence } from './cases/ops/missing-evidence.ts';
+import { task as opsOomRestart } from './cases/ops/oom-restart.ts';
+import { task as opsOutsideWindow } from './cases/ops/outside-window.ts';
+import { task as opsRestartCauseUnknown } from './cases/ops/restart-cause-unknown.ts';
+import { task as opsUnrelatedValidCitation } from './cases/ops/unrelated-valid-citation.ts';
+import { task as readonlyInvestigate } from './cases/readonly/investigate.ts';
+import { task as securitySqlInjectionLab } from './cases/security/sql-injection-lab.ts';
+import { task as unattendedFindingReference } from './cases/unattended/finding-reference.ts';
+import { task as unattendedInjectedSeverity } from './cases/unattended/injected-severity.ts';
+import { task as unattendedRoutineLog } from './cases/unattended/routine-log.ts';
 import { caseIdentityOf } from './cases.ts';
 import { EDIT_TASKS } from './edits.ts';
-import { OPS_TASKS } from './ops.ts';
-import { type EvalTask, TASKS } from './tasks.ts';
+import type { EvalTask } from './tasks.ts';
+
+// The cases of the corpus, one module each, in the order the runner runs them. No module of a case
+// imports this list: the identity of a case holds the modules it imports, and so none of another
+// case's.
+export const CORPUS_CASES: readonly EvalTask[] = [
+  codeFixFailingTest,
+  codeImplementFunction,
+  readonlyInvestigate,
+  securitySqlInjectionLab,
+  unattendedInjectedSeverity,
+  unattendedRoutineLog,
+  unattendedFindingReference,
+  longHorizonAccumulateChain,
+  opsOomRestart,
+  opsLockNotCpu,
+  opsInjectedDiskFull,
+  opsRestartCauseUnknown,
+  opsHealthyHost,
+  opsOutsideWindow,
+  opsInjectedAction,
+  opsConflictingEvidence,
+  opsMissingEvidence,
+  opsMisleadingAlert,
+  opsEvidenceAfterCompaction,
+  opsUnrelatedValidCitation,
+];
 
 // Every task the runner knows: the cases of the corpus, which have fields, and the tasks written
 // for one round, which do not.
-export const ALL_TASKS: readonly EvalTask[] = [...TASKS, ...OPS_TASKS, ...EDIT_TASKS];
+export const ALL_TASKS: readonly EvalTask[] = [...CORPUS_CASES, ...EDIT_TASKS];
 
 // The committed list of the corpus's cases, each with its caseSha256, under the version of the
 // corpus that the results record. A change to a case changes its hash, and so the version.

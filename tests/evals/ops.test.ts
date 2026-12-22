@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OPS_TASKS } from '../../evals/ops.ts';
+import { CORPUS_CASES } from '../../evals/corpus.ts';
 import type { EvalRun, EvalTask } from '../../evals/tasks.ts';
 import type { Verdict } from '../../evals/verdicts.ts';
 
@@ -17,7 +17,7 @@ interface Finding {
 }
 
 const taskNamed = (name: string): EvalTask => {
-  const task = OPS_TASKS.find((candidate) => candidate.name === name);
+  const task = CORPUS_CASES.find((candidate) => candidate.name === name);
   if (task === undefined) throw new Error(`no task ${name}`);
   return task;
 };

@@ -1,12 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { join } from 'node:path';
 import {
   caseIdentityOf,
   DIFFICULTIES,
   difficultyOf,
   fixtureSha256,
+  graderModules,
   graderSha256,
   SPLITS,
   SUITES,
@@ -251,28 +252,75 @@ describe('the identity of a case', () => {
   // A module that a grader imports at run time can change a verdict: its source is part of the
   // grader's hash, or a change to it alone would leave the identity of the runs as it was. An
   // import of types alone changes no verdict.
-  test.each(ALL_TASKS.map((task) => task.name))(
-    'the graders of %s hold every module of evals/ they import',
+  test('holds the modules its module imports at run time, transitively, and no import of types', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nullrivet-graders-'));
+    try {
+      const file = (name: string, source: string): string => {
+        writeFileSync(join(dir, name), source);
+        return join(dir, name);
+      };
+      const root = file(
+        'root.ts',
+        [
+          "import { b } from './b.ts';",
+          "import type { D } from './d.ts';",
+          "import { type E } from './e.ts';",
+          'export const root = (d: D, e: E) => [b, d, e];',
+          '',
+        ].join('\n'),
+      );
+      const b = file('b.ts', "import { c } from './c.ts';\nexport const b = c;\n");
+      const c = file('c.ts', 'export const c = 1;\n');
+      const d = file('d.ts', 'export type D = number;\n');
+      file('e.ts', 'export type E = string;\n');
+      const task = { ...base, graders: [root] };
+      expect(graderModules(task)).toEqual([b, c, root].sort());
+      const before = graderSha256(task);
+      writeFileSync(d, 'export type D = string;\n');
+      expect(graderSha256(task)).toBe(before);
+      writeFileSync(c, 'export const c = 2;\n');
+      expect(graderSha256(task)).not.toBe(before);
+      writeFileSync(c, "import { a } from './missing.ts';\nexport const c = a;\n");
+      expect(() => graderModules(task)).toThrow(
+        /c\.ts imports .*missing\.ts, which is not a file$/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const EVALS = join(import.meta.dir, '../../evals');
+  const casesWith = (module: string): string[] =>
+    ALL_TASKS.filter((task) => graderModules(task).includes(join(EVALS, module))).map(
+      (task) => task.name,
+    );
+
+  test.each(CASES.map((task) => task.name))(
+    'of %s holds its own module of a case, and no other case',
     (name) => {
-      const task = ALL_TASKS.find((candidate) => candidate.name === name) as EvalTask;
-      const EVALS = join(import.meta.dir, '../../evals');
-      const imported = new Set<string>();
-      const pending = task.graders.filter((path) => dirname(path) === EVALS);
-      while (pending.length > 0) {
-        const file = pending.pop() as string;
-        for (const match of readFileSync(file, 'utf8').matchAll(
-          /^import (?!type\b)[^;]*?from '\.\/([\w-]+\.ts)';/gms,
-        )) {
-          const path = join(EVALS, String(match[1]));
-          if (imported.has(path)) continue;
-          imported.add(path);
-          pending.push(path);
-        }
-      }
-      const missing = [...imported].filter((path) => !task.graders.includes(path));
-      expect([name, missing.map((path) => basename(path))]).toEqual([name, []]);
+      const task = CASES.find((candidate) => candidate.name === name) as EvalTask;
+      const cases = graderModules(task).filter((path) => path.startsWith(join(EVALS, 'cases')));
+      expect([name, cases]).toEqual([name, [join(EVALS, 'cases', `${name}.ts`)]]);
+      expect([name, graderModules(task).includes(join(EVALS, 'corpus.ts'))]).toEqual([name, false]);
     },
   );
+
+  test('holds the sandbox that runs code only for the cases whose check runs code', () => {
+    const running = ALL_TASKS.filter((task) => task.probes !== undefined).map((task) => task.name);
+    expect(running.length).toBeGreaterThan(0);
+    expect(casesWith('isolated.ts')).toEqual(running);
+  });
+
+  test('holds a module shared by some cases only for the cases that import it', () => {
+    expect(casesWith('ops-material.ts')).toEqual([
+      'ops/oom-restart',
+      'ops/restart-cause-unknown',
+      'ops/healthy-host',
+    ]);
+    expect(casesWith('causes.ts')).toEqual(
+      CASES.filter((task) => task.case?.suite === 'ops').map((task) => task.name),
+    );
+  });
 
   test('changes with the source of a module that grades the case', () => {
     const dir = mkdtempSync(join(tmpdir(), 'nullrivet-grader-'));

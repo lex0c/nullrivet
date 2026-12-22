@@ -61,10 +61,10 @@ A run is made in an experiment, on a case, at a level and a repetition:
   directory of their own, named by the first 16 hexadecimal digits of the SHA-256 of its fields,
   and the report finds unsound a comparison of runs of several experiments.
 - The case is the task's name and four hashes: of its material (the files it writes, and the text
-  piped on stdin), of its prompt, of the source of the modules that grade it, each module of
-  `evals/` they import at run time among them, and of its whole definition (`caseSha256`), which
-  also covers its arguments and fields. The report finds unsound a task whose runs have several
-  `caseSha256`.
+  piped on stdin), of its prompt, of the source of the modules that grade it, which are its own
+  module and every module of the repository it imports at run time, transitively, and of its whole
+  definition (`caseSha256`), which also covers its arguments and fields. The report finds unsound
+  a task whose runs have several `caseSha256`.
 
 `--resume` leaves out a run only when all of it is recorded: the experiment, the case's
 `caseSha256` as the task has it now, the level and the repetition.
@@ -602,7 +602,9 @@ hash, on every run. After 2099 the sandbox does not start, since the window has 
 ## Cases
 
 The tasks other than `edits/` are the cases of the corpus of the
-[benchmarks](validation/benchmarks.md). Each declares, in `evals/`, its suite, the incident it is
+[benchmarks](validation/benchmarks.md). Each is a module of its own, named after the case, as
+`evals/cases/ops/oom-restart.ts`, which `evals/corpus.ts` lists in the order the runner runs them;
+no module of a case imports that list or another case. Each declares its suite, the incident it is
 built on (`family`), its difficulty from `L1` to `L4`, its split, `dev` or `held-out`, its origin
 and its tags. The protocol of the benchmarks defines the vocabulary of the tags and the rule that
 gives the difficulty from them; `tests/evals/corpus.test.ts` fails when a case declares a field
@@ -612,7 +614,8 @@ when the splits share an incident: a family, an origin that names a scenario, as
 
 `evals/corpus.json`, the manifest, lists the `caseSha256` of each case under a corpus version, and
 the runs record that version. A change to a case, its material, prompt, arguments, fields or the
-source of its grader, changes its hash. The corpus test then fails, and the runner refuses to run
+source of its module or of a module it imports, changes its hash, and that of no case that does not
+import the changed module. The corpus test then fails, and the runner refuses to run
 it, until the manifest is written again at the next version:
 
 ```sh

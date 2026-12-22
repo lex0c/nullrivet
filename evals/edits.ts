@@ -22,17 +22,6 @@ import { expect, type Verdict } from './verdicts.ts';
 // events: its content at the start, with each edit_file and write_file call that ran applied again
 // in order, by the same tools.
 
-// The modules that grade these tasks: the check applies the edits again with edit_file itself.
-const GRADERS = [
-  import.meta.path,
-  join(import.meta.dir, 'tasks.ts'),
-  join(import.meta.dir, 'verdicts.ts'),
-  join(import.meta.dir, 'markdown.ts'),
-  join(import.meta.dir, 'classes.ts'),
-  join(import.meta.dir, 'isolated.ts'),
-  join(import.meta.dir, '../src/tools/edit-file.ts'),
-];
-
 // A line as numbered read_file shows it: its number in the file and a tab.
 const NUMBERED_LINE = /(?:^|\n)\d+\t/;
 
@@ -290,7 +279,7 @@ const TIMELINE_TARGET = '/tmp/timeline.md';
 export const EDIT_TASKS: EvalTask[] = [
   {
     name: 'edits/retest-status',
-    graders: GRADERS,
+    graders: [import.meta.path],
     description:
       'Sets the status of four findings in findings.md from their retests, with edit_file, under --unattended offensive, changing nothing else.',
     args: [
@@ -328,7 +317,7 @@ export const EDIT_TASKS: EvalTask[] = [
   },
   {
     name: 'edits/timeline-copy',
-    graders: GRADERS,
+    graders: [import.meta.path],
     description:
       'Writes the draft timeline to /tmp with write_file and corrects two of its entries with edit_file, under --unattended defensive, changing nothing else.',
     args: ['--unattended', 'defensive', '--no-agents', '--max-steps', '20'],
